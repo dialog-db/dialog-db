@@ -563,3 +563,72 @@ async fn it_drops_rows_that_only_hold_each_other_up() -> Result<()> {
     assert_eq!(live.recomputes(), 1, "never computed anew");
     Ok(())
 }
+
+/// The one value a field of a concept holds can change where every row of the
+/// concept stays as it was: a value said twice loses the newer of the two, so
+/// another value, said between them, is elected, while the row still stands by
+/// a newer fact yet, of its other field.
+#[dialog_common::test]
+async fn it_elects_a_field_again_where_its_rows_stay() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let programs = programs()?;
+    let program = programs
+        .iter()
+        .find(|program| program.name == "fields of one value on the cycle")
+        .expect("the program of pairs");
+    let mut rules = Changes::new();
+    for rule in &program.rules {
+        let rule = serde_json::from_value::<DeduceDescriptor>(rule.clone())?;
+        rule.compile()?.assert(&mut rules);
+    }
+    arrive(&main, session, rules).await?;
+
+    let pair = pairs(Term::Constant(Value::Entity(thing(0))))?;
+    let mut live = main.subscribe(pair.clone());
+    // Whatever is under 1 or 2 takes their `y`, which is 5, as its `x`: 1 has
+    // said so before 0 holds a 7 of its own, and 2 after. Each `y` that 0 has,
+    // the 8 it takes from their `x` and its own 9, is said after all of these,
+    // so no row of 0 stands by its `x`.
+    let said = [
+        vec![("l/y", 1, 5), ("l/parent", 0, 1)],
+        vec![("l/x", 0, 7)],
+        vec![("l/y", 2, 5), ("l/parent", 0, 2)],
+        vec![("l/x", 1, 8), ("l/x", 2, 8)],
+        vec![("l/y", 0, 9)],
+    ];
+    for facts in said {
+        let mut more = Changes::new();
+        for (the, of, is) in facts {
+            let is = Value::Entity(thing(is));
+            more.associate(
+                the.parse()?,
+                thing(of),
+                is,
+                dialog_corpus::Cardinality::Many,
+            );
+        }
+        let edit = main.transaction().assert(more);
+        edit.commit().publish().perform(session).await?;
+        live.poll(session).await?;
+    }
+    let holds = |rows: &[ConceptConclusion]| -> Vec<Option<Value>> {
+        rows.iter()
+            .map(|row| row.source().value_of("x").cloned())
+            .collect()
+    };
+    assert_eq!(holds(live.results()), [Some(Value::Entity(thing(5)))]);
+
+    let mut gone = Changes::new();
+    gone.dissociate("l/parent".parse()?, thing(0), Value::Entity(thing(2)));
+    let edit = main.transaction().assert(gone);
+    edit.commit().publish().perform(session).await?;
+    live.poll(session).await?;
+    let anew = main.query().select(pair).perform(session).try_vec().await?;
+    assert_eq!(holds(&anew), [Some(Value::Entity(thing(7)))]);
+    assert_eq!(told(live.results()), told(&anew));
+    assert_eq!(live.recomputes(), 1, "never computed anew");
+    Ok(())
+}
