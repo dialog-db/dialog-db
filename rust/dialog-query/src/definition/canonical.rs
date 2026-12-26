@@ -11,7 +11,7 @@
 //!   with each variable in it `?`.
 //! - A premise is said once, and a variable that is named once, in a premise,
 //!   is `_`. A layer stays a variable where the premise must hold and picks
-//!   one of the values (all but `claim/many`): it picks one in each layer, and
+//!   one of the values (all but `dialog/claim-many`): it picks one in each layer, and
 //!   with `_` one of all of them. A variable in a set keeps its name too: it
 //!   is what tells its member from another, and two members that are `_` are
 //!   one.
@@ -23,7 +23,7 @@
 //!   that is no place of a number: as an entity, a layer, a key or a rest,
 //!   under `option`, in a set, in what each part after `...` is, in a fold, in
 //!   a type or a kind of node alone, with a type of no number, or under
-//!   `claim/max` or `claim/min`, which pick first and compare after. It stays
+//!   `dialog/claim-max` or `dialog/claim-min`, which pick first and compare after. It stays
 //!   too where it is tied to two numbers, where its type is said in the
 //!   `=`, and where no premise would be left that must hold.
 //!
@@ -279,7 +279,8 @@ fn changed(
         let mut entries = Vec::new();
         for (key, held) in body.entries() {
             let held = match &held {
-                Value::Composite(set) => Draft::Set(
+                // What is no set of members, `:names`, has no variable.
+                Value::Composite(set) if set.is_set() => Draft::Set(
                     set.items()
                         .map(|member| change(&key, &member))
                         .collect::<Result<_, _>>()?,
@@ -316,7 +317,7 @@ fn twins(member: &Value) -> Result<Option<usize>, WriteError> {
         _ => (0, parts(member)),
     };
     Ok(match held.as_slice() {
-        [left, is, right] if word(is) == Some("=") && blanked(left)? == blanked(right)? => {
+        [left, is, right] if word::is_equality(is) && blanked(left)? == blanked(right)? => {
             Some(depth)
         }
         _ => None,

@@ -13,7 +13,7 @@
 //! | `view/html` | It checks a tree of any depth, which no rule does ([#1238](https://github.com/dialog-db/dialog-db/issues/1238)): a [`Macro`](super::Macro), in `phase/view.rs`. |
 //!
 //! A word becomes a rule by taking its line out of [`WORDS`] and its
-//! module away; nothing else asks how a word is expanded. `syntax/expand`
+//! module away; nothing else asks how a word is expanded. `syntax-expand`
 //! inside a query (`supplied.rs`) then has to be given the rules in force,
 //! which it has no session to read.
 //!

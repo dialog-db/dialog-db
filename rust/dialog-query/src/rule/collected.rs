@@ -50,7 +50,7 @@ pub enum CollectedError {
         "?{name} is taken of each member of a set by a run of a set pattern, and {premise} \
          reads it as well: it may be written only under a run of a set in what the rule \
          concludes. To read each member in a premise, take them under a run that is one \
-         variable and read `collection/member` of it"
+         variable and read `collection-member` of it"
     )]
     Premise {
         /// The variable.

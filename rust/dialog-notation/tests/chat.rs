@@ -457,7 +457,7 @@ async fn sends_into_the_primary_through_a_stack<E: Writer>(
         .form()
         .to_string();
     assert!(
-        written.contains("(:channel claim/one {:the :xyz.chat/post"),
+        written.contains("(:channel claim-one {:the :xyz.chat/post"),
         "{written}"
     );
 
@@ -648,7 +648,7 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
             |error| matches!(error, Error::Undeclared(name) if name == ":chat/delete!"),
         ),
         (
-            r#"(induce {:assert #{(_ claim/one {:the :xyz.chat.message/text :of message:1 :is "hi"})}})"#,
+            r#"(induce {:assert #{(_ claim-one {:the :xyz.chat.message/text :of message:1 :is "hi"})}})"#,
             |error| matches!(error, Error::Unplaced(_)),
         ),
     ] {
@@ -738,7 +738,7 @@ fn named_as(word: &str) -> String {
 (claim (:doc/say {{:{word} text}}) {{:the :demo.doc/say}})
 (effect (_ :doc/say! {{:{word} ?t}})
   @name :doc/said
-  ({{:{word} ?t}} entity/from ?d)
+  ({{:{word} ?t}} entity-from ?d)
   (assert (?d :doc/meta {{:{word} ?t :title "said"}})))
 (claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
 (concept (?d :doc/card {{:{word} ?t}})
@@ -1055,7 +1055,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     Ok(())
 }
 
-/// A formula computing from what a concept it reads binds, `math/sum` of
+/// A formula computing from what a concept it reads binds, `math-sum` of
 /// a member of another concept's answer, is accepted and answers: the
 /// concept reading it is a rule like any other, its premises one
 /// conjunction. (A `query` refused it, "computes from ?k, which only a
@@ -1069,7 +1069,7 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
              (concept (?s :seat/entry {:n ?n}) (?s :seat/number ?n))
              (concept (?s :seat/next {:n ?more})
                (?s :seat/entry {:n (integer ?n)})
-               ({:of ?n :with 1} math/sum ?more))
+               ({:of ?n :with 1} math-sum ?more))
              (assert (seat:1 :seat/number 1))
              (assert (seat:2 :seat/number 41))",
         )

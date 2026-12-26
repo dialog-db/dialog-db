@@ -52,7 +52,7 @@
 (deduce {:when #{(?t_own :c/k ?y_own)} :assert #{(?t_own :k/w* {:m ?y_own})} :name :k/w*})
 
 # toggle / an effect with variables of its own
-(induce {:when #{(_ :grocery/toggle! {:item ?item_own}) (?item_own :grocery/done ?was_own) (?was_own boolean/not ?flipped_own)} :assert #{(?item_own :grocery/done ?flipped_own)} :on :grocery/toggle!})
+(induce {:when #{(_ :grocery/toggle! {:item ?item_own}) (?item_own :grocery/done ?was_own) (?was_own boolean-not ?flipped_own)} :assert #{(?item_own :grocery/done ?flipped_own)} :on :grocery/toggle!})
 
 # title / no part
 (assert (card:a :card/title "one"))
@@ -131,10 +131,10 @@
 ! (app/again 1) expands to itself again, through again
 
 # core-form / assert-each with keyword pairs
-(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/tag* "new") (?i :item/name ?n)}})
+(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i)} :assert #{(?i :item/tag* "new") (?i :item/name ?n)}})
 
 # core-form / assert-each
-(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/tag* "new") (?i :item/name ?n)}})
+(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i)} :assert #{(?i :item/tag* "new") (?i :item/name ?n)}})
 
 # core-form / retract-each
 (induce {:when #{(_ :item/add! {:name ?n}) (?i :item/name ?n)} :retract #{(?i :item/tag* "new")}})
@@ -183,7 +183,7 @@
 (deduce {:when #{(?i :item/fresh ?n)} :assert #{(?i :item/known ?n)}})
 
 # effect / asserts
-(induce {:when #{(?c :todo/toggle! {:item ?todo}) (?todo :todo/status ?was) (?was boolean/not ?next)} :assert #{(?todo :todo/status ?next)} :on :todo/toggle!})
+(induce {:when #{(?c :todo/toggle! {:item ?todo}) (?todo :todo/status ?was) (?was boolean-not ?next)} :assert #{(?todo :todo/status ?next)} :on :todo/toggle!})
 
 # effect / asserts and retracts
 (induce {:when #{(?c :item/retag! {:item ?i :from ?a :to ?b})} :assert #{(?i :item/tag* ?b)} :retract #{(?i :item/tag* ?a)} :on :item/retag!})
@@ -220,12 +220,12 @@
 (deduce {:when #{(?p :app/title ?t)} :assert #{(?p :app/page {:html [:h1 ?t]})} :name :app/page})
 
 # concept-elected / the greatest
-(deduce {:when #{(?t :todo/rank* ?rank) (?t :todo/title ?title) ({:subject ?t :rank ?rank} entity/from ?slot_own)} :assert #{(_ claim/many {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/rank :of ?t :is ?rank}) (_ claim/many {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/record :of ?slot_own :is {:rank ?rank :title ?title}})}})
-(deduce {:when #{(_ claim/max {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/rank :of ?t :is ?rank}) ({:subject ?t :rank ?rank} entity/from ?slot_own) (_ claim/one {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/record :of ?slot_own :is ?winner_own}) (?winner_own = {:rank ?rank :title ?title})} :assert #{(?t :todo/best {:rank ?rank :title ?title})} :name :todo/best})
+(deduce {:when #{(?t :todo/rank* ?rank) (?t :todo/title ?title) ({:subject ?t :rank ?rank} entity-from ?slot_own)} :assert #{(_ claim-many {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/rank :of ?t :is ?rank}) (_ claim-many {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/record :of ?slot_own :is {:rank ?rank :title ?title}})}})
+(deduce {:when #{(_ claim-max {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/rank :of ?t :is ?rank}) ({:subject ?t :rank ?rank} entity-from ?slot_own) (_ claim-one {:the :dialog.n.c.xrmyen2ztj4dtt3sp6icyr2fvy/record :of ?slot_own :is ?winner_own}) (?winner_own = {:rank ?rank :title ?title})} :assert #{(?t :todo/best {:rank ?rank :title ?title})} :name :todo/best})
 
 # concept-elected / the least
-(deduce {:when #{(?t :todo/rank* ?rank) (?t :todo/title ?title) ({:subject ?t :rank ?rank} entity/from ?slot_own)} :assert #{(_ claim/many {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/rank :of ?t :is ?rank}) (_ claim/many {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/record :of ?slot_own :is {:rank ?rank :title ?title}})}})
-(deduce {:when #{(_ claim/min {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/rank :of ?t :is ?rank}) ({:subject ?t :rank ?rank} entity/from ?slot_own) (_ claim/one {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/record :of ?slot_own :is ?winner_own}) (?winner_own = {:rank ?rank :title ?title})} :assert #{(?t :todo/first {:rank ?rank :title ?title})} :name :todo/first})
+(deduce {:when #{(?t :todo/rank* ?rank) (?t :todo/title ?title) ({:subject ?t :rank ?rank} entity-from ?slot_own)} :assert #{(_ claim-many {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/rank :of ?t :is ?rank}) (_ claim-many {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/record :of ?slot_own :is {:rank ?rank :title ?title}})}})
+(deduce {:when #{(_ claim-min {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/rank :of ?t :is ?rank}) ({:subject ?t :rank ?rank} entity-from ?slot_own) (_ claim-one {:the :dialog.n.c.emcnlwue75qvxyaowib37xxkr4/record :of ?slot_own :is ?winner_own}) (?winner_own = {:rank ?rank :title ?title})} :assert #{(?t :todo/first {:rank ?rank :title ?title})} :name :todo/first})
 
 # deduce-short / a head and premises
 (deduce {:when #{(?i :item/name ?n) (?i :item/tag* "new")} :assert #{(?i :item/fresh ?n)}})

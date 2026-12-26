@@ -4,7 +4,7 @@
 //! ```clj
 //! (effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
 //!   (?todo :todo/status ?s)
-//!   (?s boolean/not ?next)
+//!   (?s boolean-not ?next)
 //!   (assert (?todo :todo/status ?next)))
 //! ```
 //!
@@ -59,7 +59,7 @@ const CLAIMS: &str = r#"(claim (:todo/title text) :app.todo/title)
 /// Flips a to-do's status when it is toggled.
 const FLIP: &str = r#"(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
   (?todo :todo/status ?s)
-  (?s boolean/not ?next)
+  (?s boolean-not ?next)
   (assert (?todo :todo/status ?next)))"#;
 
 /// The entity `FLIP` was stored under while its name was part of its
@@ -69,7 +69,7 @@ const NAMED_FLIP: &str = "rule:9xTchLurCcTPnDPhY4igqNATfKvZszaVA8wE4HiPrsmM";
 /// `FLIP`, written as the core `induce` it expands to.
 const FLIP_INDUCE: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
                    (?todo :todo/status ?s)
-                   (?s boolean/not ?next)}
+                   (?s boolean-not ?next)}
          :assert #{(?todo :todo/status ?next)}
          :on     :todo/toggle!}
   @name :app.todo/flip)"#;
@@ -273,7 +273,7 @@ fn a_subjectless_head_is_a_trigger() -> Result<()> {
     let rule = one_induced(
         r#"(effect (:todo/toggle! {:item ?todo}) @name :app.todo/flip
              (?todo :todo/status ?s)
-             (?s boolean/not ?next)
+             (?s boolean-not ?next)
              (assert (?todo :todo/status ?next)))"#,
     )?;
     assert_eq!(rule.label(), &label("app.todo/toggle"));
@@ -288,7 +288,7 @@ fn a_subjectless_head_is_a_trigger() -> Result<()> {
 fn an_unlabeled_induce_keeps_its_identity() -> Result<()> {
     let body = r#"#{(?c :todo/toggle! {:item ?todo})
                    (?todo :todo/status ?s)
-                   (?s boolean/not ?next)}"#;
+                   (?s boolean-not ?next)}"#;
     let plain = one_induced(&format!(
         "(induce {{:when {body} :assert #{{(?todo :todo/status ?next)}}}})"
     ))?;
@@ -1159,7 +1159,7 @@ async fn an_effect_says_what_must_not_hold_with_unless() -> Result<()> {
             "(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
                (?todo :todo/status ?s)
                (unless (?todo :todo/seen true))
-               (?s boolean/not ?next)
+               (?s boolean-not ?next)
                (assert (?todo :todo/status ?next)))",
         )
         .await?;
@@ -1316,7 +1316,7 @@ async fn a_revoke_reports_what_is_set_aside_on_a_filesystem_branch() -> Result<(
 /// and no `:name` stored, so labeled with nothing.
 const OLD_FLIP: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
                    (?todo :todo/status ?s :in _)
-                   (?s boolean/not ?next)}
+                   (?s boolean-not ?next)}
          :assert #{(?todo :todo/status ?next)}})"#;
 
 /// The entity `OLD_FLIP` is stored under, which the top-level `assert`
@@ -1411,12 +1411,12 @@ async fn it_refuses_a_write_with_premises_a_rule_about_syntax_gives() -> Result<
     let mut analyzer = analyzer()?;
     analyzer.applied(&check(&analyzer, CLAIMS));
     for text in [
-        "(deduce {:when   #{(?f :syntax/form `(app/mark))}
-                  :assert #{(?f :syntax/expansion* `(assert (?todo :todo/seen true)
+        "(deduce {:when   #{(?f :syntax-form `(app/mark))}
+                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true)
                                       (_ :todo/toggle! {:item ?todo})))}})
          (app/mark)",
-        "(deduce {:when   #{(?f :syntax/form `(app/mark ?todo ?p))}
-                  :assert #{(?f :syntax/expansion* `(assert (?todo :todo/seen true) ?p))}})
+        "(deduce {:when   #{(?f :syntax-form `(app/mark ?todo ?p))}
+                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true) ?p))}})
          (app/mark ?todo (?c :todo/toggle! {:item ?todo}))",
     ] {
         let checked = driven::check(&analyzer, text).await?;
