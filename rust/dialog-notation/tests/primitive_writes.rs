@@ -413,3 +413,41 @@ fn it_judges_a_write_beside_a_named_read_as_in_the_own_name() -> Result<()> {
     assert!((1..200).contains(&taken), "{taken} taken");
     Ok(())
 }
+
+/// Read as any value by a rule in the primitive form throughout, a variable is
+/// refused of every type but `any`, a record as a word, and is taken where the
+/// claim of what is read says that type.
+#[dialog_common::test]
+fn it_refuses_a_primitive_read_of_any_into_every_type() -> Result<()> {
+    let write = "claim/one {:the :xyz.c/b :of ?e :is ?x})";
+    for target in [
+        "text",
+        "natural",
+        "boolean",
+        "entity",
+        "keyword",
+        "[:lo :hi]",
+        "{:x text}",
+        "{:x natural :y (option text)}",
+        "{:x [:lo :hi]}",
+    ] {
+        for (kind, layer) in [("induce", ":memory"), ("deduce", "_")] {
+            let text = rule(
+                kind,
+                "(_ claim/one {:the :xyz.c/a :of ?e :is ?x})",
+                &format!("({layer} {write}"),
+            );
+            let claims = |read: &str| {
+                format!("(claim (:c/a {read}) :xyz.c/a)(claim (:c/b {target}) :xyz.c/b)")
+            };
+            let found = refusals(&claims("any"), &text)?;
+            assert!(
+                matches!(found.as_slice(), [Error::Mistyped(_)]),
+                "{text} into {target}: {found:?}"
+            );
+            let found = refusals(&claims(target), &text)?;
+            assert!(found.is_empty(), "{text} of {target}: {found:?}");
+        }
+    }
+    Ok(())
+}

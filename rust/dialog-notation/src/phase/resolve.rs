@@ -799,6 +799,15 @@ fn unclaimed_write(
 fn untyped(write: &ClaimedWrite, premises: &[Syntax], relations: &Relations) -> Option<Error> {
     let mut found = Vec::new();
     typed_parts(&write.value, &write.claim.value, &mut found);
+    // A record is written whole by a variable too, which no type word says.
+    let mut whole = Vec::new();
+    kinds(&write.value, &write.claim.value, &mut whole);
+    let whole: Vec<(Syntax, Type)> = whole
+        .into_iter()
+        .filter(|(_, kind)| matches!(kind, Type::Record(_)))
+        .map(|(name, kind)| (Syntax::Variable(name), kind.clone()))
+        .collect();
+    found.extend(whole.iter().map(|(part, kind)| (part, kind.clone())));
     let of_any = |name: &str| {
         let mut reads = premises
             .iter()
