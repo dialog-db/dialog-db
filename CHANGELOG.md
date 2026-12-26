@@ -1721,6 +1721,37 @@ What this changes for you:
 
 Why: which children take writes is known before any of them is read.
 
+### A report on the rules says which layer it could not read
+
+[#1808](https://github.com/dialog-db/dialog-db/pull/1808), for [#1637](https://github.com/dialog-db/dialog-db/issues/1637).
+
+`dialog.rule/error`, `dialog.rule/invalid`, `dialog.rule/quarantined`,
+`dialog.rule/dormant` and `dialog.source/invalid` are said of the rules every
+layer holds. Over a durable layer this replica does not hold they left that
+layer out and did not say so, which reads as "nothing is wrong there".
+
+What this changes for you:
+
+- A query or a subscription to one of the five answers the rows of the layers
+  that read, as before, and its `Report` now holds an `Entry::LayerUnread` for
+  each layer that does not, with the tree it stands at and why. In a notation
+  document it is a warning. `Entry` is `non_exhaustive`, so no match breaks.
+- A read of the layer itself fails with `EvaluationError::UnreadLayer`, as
+  before.
+- Once the blocks of the layer are in the local archive, an open stack and a
+  subscription through it read the layer at their next read or poll. Before,
+  only a sync or a stack opened anew did. This holds for every read, not for
+  the reports alone, in whatever order the blocks come, and asks no remote.
+  A layer that a commit through the stack itself met with a block missing
+  still waits for the next sync or for a stack opened anew, as before.
+
+Why: a report that leaves out a layer in silence says that its rules are
+fine, and nobody has looked.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing is rewritten.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
