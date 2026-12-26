@@ -785,3 +785,33 @@ matches. The engine is right about both.
 - 9,008 texts: 8,936 the same either way; no answer differs; six refused by the
   engine alone, one by the inversion alone; the rest differ in the words of a
   refusal.
+
+### The fixes, at `49131af79` (2026-12-26)
+
+**E1 to E4 and E6 are fixed; E7's list is now right.** Every case above was run
+again, with 40 new rules about sets and maps
+(`probes/zz_diff_sets_and_maps.py`: `...`, one key, no key, optional keys, under
+`unless`, inside parts after `...`), and 15,000 new random rule texts (seeds 31
+and 32).
+
+- The random texts: 270 forms differ between the two ways. Each is one of: E5
+  (also for a call inside the form, and turned round under `unless`), one map of
+  one key after `...`, `1` and `1.0` as one member, `(app/p {})`, or the words of a
+  refusal. In none that I looked at is the engine wrong.
+- The first random texts, before and after: four answers changed, all of E3, all
+  to the right one. Nothing newly refused.
+- The 9,008 texts: no answer differs from `46fdc6f06`, and none is newly
+  refused.
+
+E1 is fixed by refusing it. That is sound, but `... {:name ?n ... _}`, "each of
+these records, whatever else it holds", is a pattern an author will write, and
+the inversion took it. It belongs near the top of #1809.
+
+**E8, small. `(quote)` written by an author is now accepted.** It was refused
+("a quote holds one form"). Now `(assert (person:q :a/any (quote)))` lands and
+stores a name that is empty. `whole.rs` says that no text writes that name;
+this one does. No macro I tried was confused by it, since the key of a form's
+map is kept as a quote and not as the name. Keep the refusal for what an author
+writes, and let the lowering alone make it.
+
+Not reviewed: `#1729`, which came in with the merge from integration.
