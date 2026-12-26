@@ -1700,3 +1700,211 @@ async fn zz_two_lists() -> Result<()> {
     }
     Ok(())
 }
+
+/// A probe of #1897, not to land: a read of a derived relation by a known
+/// value answers the same whether or not the rule's body sees the value.
+#[dialog_common::test]
+async fn zz_known_values() -> Result<()> {
+    use crate::repository::branch::cold_lookup_tests::replica_of;
+    use dialog_query::concept::query::NARROWS;
+    use dialog_query::query::Output as _;
+    use std::sync::atomic::Ordering::SeqCst;
+    let types = [
+        None,
+        Some("natural:"),
+        Some("integer:"),
+        Some("float:"),
+        Some("decimal:"),
+        Some("number:"),
+        Some("natural:8"),
+        Some("integer:8"),
+        Some("text:"),
+        Some("entity:"),
+    ];
+    let values = [
+        Value::UnsignedInt(4),
+        Value::UnsignedInt(300),
+        Value::UnsignedInt(0),
+        Value::SignedInt(4),
+        Value::SignedInt(-4),
+        Value::Float(4.0),
+        Value::Float(4.3),
+        Value::Float(-4.0),
+        Value::Float(-0.0),
+        Value::String("4".into()),
+        Value::Entity("list:0".parse()?),
+    ];
+    let typed = |the: String, kind: Option<&str>| match kind {
+        Some(kind) => json!({ "the": the, "as": kind }),
+        None => json!({ "the": the }),
+    };
+    let (mut same, mut found, mut wrong) = (0, 0, Vec::new());
+    for (body, stored) in types.iter().enumerate() {
+        for (head, concluded) in types.iter().enumerate() {
+            // The rule, and what reads it: by a value of another fact, which
+            // is asked under each type, and the entity known or free.
+            let derive: Result<DeductiveRuleDescriptor, _> = serde_json::from_value(json!({
+                "deduce": { "with": { "v": typed(format!("zh{head}/v"), *concluded) } },
+                "when": [{
+                    "assert": { "with": { "v": typed("zb/v".into(), *stored) } },
+                    "where": { "this": variable("this"), "v": variable("v") }
+                }]
+            }));
+            let Ok(Ok(derive)) = derive.map(|derive| derive.compile()) else {
+                continue;
+            };
+            let (env, branch) = replica_of(async |upstream, operator| {
+                for (at, value) in values.iter().enumerate() {
+                    upstream
+                        .transaction()
+                        .assert(fact(
+                            "zb/v".into(),
+                            &format!("thing:{at}").parse()?,
+                            value.clone(),
+                        )?)
+                        .assert(fact(
+                            "za/v".into(),
+                            &format!("ask:{at}").parse()?,
+                            value.clone(),
+                        )?)
+                        .commit()
+                        .publish()
+                        .perform(operator)
+                        .await?;
+                }
+                upstream
+                    .transaction()
+                    .assert(&derive)
+                    .commit()
+                    .publish()
+                    .perform(operator)
+                    .await?;
+                Ok(())
+            })
+            .await?;
+            let mut ruled = 0;
+            for ask in types {
+                for read in [*concluded, ask] {
+                    let out: Result<DeductiveRuleDescriptor, _> = serde_json::from_value(json!({
+                        "deduce": { "with": {
+                            "what": { "the": format!("zo{head}x{ruled}/what"), "as": "entity:", "cardinality": "many" }
+                        } },
+                        "when": [
+                            {
+                                "assert": { "with": { "v": typed("za/v".into(), ask) } },
+                                "where": { "this": variable("this"), "v": variable("v") }
+                            },
+                            {
+                                "assert": { "with": { "v": typed(format!("zh{head}/v"), read) } },
+                                "where": { "this": variable("what"), "v": variable("v") }
+                            }
+                        ]
+                    }));
+                    let Ok(Ok(out)) = out.map(|out| out.compile()) else {
+                        continue;
+                    };
+                    branch
+                        .transaction()
+                        .assert(&out)
+                        .commit()
+                        .publish()
+                        .perform(&env)
+                        .await?;
+                    let name = format!("zo{head}x{ruled}/what");
+                    ruled += 1;
+                    let mut answers = Vec::new();
+                    for narrows in [false, true] {
+                        NARROWS.store(narrows, SeqCst);
+                        let mut rows: Vec<String> = Vec::new();
+                        for at in 0..values.len() {
+                            for free in [false, true] {
+                                for constant in [false, true] {
+                                    // Read alone, the value a constant.
+                                    let mut terms = Parameters::new();
+                                    terms.insert(
+                                        "this".into(),
+                                        match free {
+                                            true => Term::var("this"),
+                                            false => Term::Constant(Value::Entity(
+                                                format!("thing:{at}").parse()?,
+                                            )),
+                                        },
+                                    );
+                                    let asked = values[at].clone();
+                                    terms.insert(
+                                        "v".into(),
+                                        match constant {
+                                            true => Term::Constant(asked),
+                                            false => Term::var("v"),
+                                        },
+                                    );
+                                    let predicate = serde_json::from_value(
+                                        json!({ "with": { "v": typed(format!("zh{head}/v"), read) } }),
+                                    )?;
+                                    let read = branch.select(ConceptQuery { predicate, terms });
+                                    let read = read.perform(&env).try_vec().await;
+                                    match read {
+                                        Ok(read) => {
+                                            rows.extend(read.iter().map(|row| {
+                                                format!(
+                                                    "{at} {free} {constant} {} {:?}",
+                                                    row.entity(),
+                                                    row.view("v")
+                                                )
+                                            }));
+                                        }
+                                        Err(error) => rows.push(format!("{at} {free} {error}")),
+                                    }
+                                }
+                            }
+                        }
+                        // Within a rule, the value bound by the fact asked.
+
+                        let mut terms = Parameters::new();
+                        terms.insert("this".into(), Term::var("this"));
+                        terms.insert("what".into(), Term::var("what"));
+                        let predicate = serde_json::from_value(
+                            json!({ "with": { "what": { "the": name.clone(), "as": "entity:", "cardinality": "many" } } }),
+                        )?;
+                        let read = branch
+                            .select(ConceptQuery { predicate, terms })
+                            .perform(&env)
+                            .try_vec()
+                            .await;
+                        match read {
+                            Ok(read) => rows.extend(read.iter().map(|row| {
+                                format!("rule {} {:?}", row.entity(), row.view("what"))
+                            })),
+                            Err(error) => rows.push(format!("rule {error}")),
+                        }
+                        rows.sort();
+                        found += rows.len();
+                        answers.push(rows);
+                    }
+                    match answers[0] == answers[1] {
+                        true => same += 1,
+                        false => {
+                            let lost: Vec<_> = answers[0]
+                                .iter()
+                                .filter(|row| !answers[1].contains(row))
+                                .collect();
+                            let more: Vec<_> = answers[1]
+                                .iter()
+                                .filter(|row| !answers[0].contains(row))
+                                .collect();
+                            wrong.push(format!(
+                                "body {stored:?} head {concluded:?} ask {ask:?} read {read:?}: lost {lost:?} more {more:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            let _ = body;
+        }
+    }
+    for wrong in &wrong {
+        println!("ZK {wrong}");
+    }
+    println!("ZK same {same}, rows {found}, apart {}", wrong.len());
+    Ok(())
+}

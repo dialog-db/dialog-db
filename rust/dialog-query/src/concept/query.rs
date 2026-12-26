@@ -1194,18 +1194,17 @@ impl ConceptQuery {
                 && app.layer_free()
                 && (app.predicate.attribute_field().is_some() || exact.rule.single_valued())
                 && stored_absent(&exact.attributes, env).await?
-                && let Some(plan) =
-                    rules.plan_exact(&app.seeds(app.election(&rules).is_some()), &first)
+                && let Some(plan) = rules.plan_exact(&app.seeds(app.hides(&rules)), &first)
             {
                 #[cfg(test)]
                 evaluations::note();
-                let elect = app.election(&rules);
+                let (elect, hides) = (app.election(&rules), app.hides(&rules));
                 let declared = declared(&app.predicate);
                 let stored = ConceptNarrowing::reads_stored(narrowing.as_deref());
                 let plan = narrow_disjunction(plan, narrowing.as_deref());
                 let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                 let rows = stream::iter([Ok(first)]).chain(selection);
-                for await merged in app.through(&plan, rows, env, Reading { elect, widen, declared, stored, exact }, descent) {
+                for await merged in app.through(&plan, rows, env, Reading { elect, hides, widen, declared, stored, exact }, descent) {
                     yield merged?;
                 }
                 return;
@@ -1250,7 +1249,7 @@ impl ConceptQuery {
                     );
                     let exact = narrowing.filter(|n| !n.exact_fields.is_empty());
                     let rows = stream::iter([Ok(first)]).chain(selection);
-                    app.through(&plan, rows, env, Reading { elect, widen, declared: None, stored: false, exact }, descent)
+                    app.through(&plan, rows, env, Reading { hides: elect.is_some(), elect, widen, declared: None, stored: false, exact }, descent)
                 };
                 for await merged in read {
                     yield merged?;
@@ -1285,7 +1284,7 @@ impl ConceptQuery {
                     }
                     let copy = input.clone();
                     let single = stream::once(async move { Ok(copy) });
-                    for await merged in app.through(&plan, single, env, Reading { elect: elect.clone(), widen: false, declared: None, stored: false, exact: exact.clone() }, descent.clone()) {
+                    for await merged in app.through(&plan, single, env, Reading { hides: elect.is_some(), elect: elect.clone(), widen: false, declared: None, stored: false, exact: exact.clone() }, descent.clone()) {
                         matched = true;
                         yield merged?;
                     }
@@ -1305,7 +1304,7 @@ impl ConceptQuery {
                         future::ready(rows.map(|rows| stream::iter(rows.into_iter().map(Ok))))
                     })
                     .try_flatten();
-                let planned = app.through(&plan, planned, env, Reading { elect, widen, declared: None, stored: false, exact }, descent);
+                let planned = app.through(&plan, planned, env, Reading { hides: elect.is_some(), elect, widen, declared: None, stored: false, exact }, descent);
                 for await merged in stream_select!(Box::pin(joined), planned) {
                     yield merged?;
                 }
@@ -1388,7 +1387,7 @@ impl ConceptQuery {
                 let plan = app.ranged_plan(&rules, &seeds, &input, &bounds, narrowing.as_deref());
                 let exact = narrowing.clone().filter(|n| !n.exact_fields.is_empty());
                 let single = stream::once(async move { Ok(input) });
-                let reading = Reading { elect: None, widen: false, declared: None, stored: false, exact };
+                let reading = Reading { elect: None, hides: false, widen: false, declared: None, stored: false, exact };
                 for await merged in app.through(&plan, single, env, reading, descent.clone()) {
                     yield merged?;
                 }
@@ -1428,13 +1427,14 @@ impl ConceptQuery {
     {
         let Reading {
             elect,
+            hides,
             widen,
             declared,
             stored,
             exact,
         } = reading;
         let key_operand = entry_key();
-        let into = self.seeds(elect.is_some());
+        let into = self.seeds(hides);
         let back = self.terms.clone();
         // A set-widened read keeps every caller to tell, once the plan
         // has run, which of them nothing matched.
@@ -2313,6 +2313,22 @@ impl ConceptQuery {
         seeds
     }
 
+    /// Whether the covering rule's body is read without the value the caller
+    /// knows ([`seeds`](Self::seeds)): where the rows are elected among, and
+    /// the body may give an entity several, one of which the value would
+    /// hide. A body of one row for each entity hides none, and is read by the
+    /// value. A set-widened read is not: it tells an entity with another
+    /// value from one with none.
+    fn hides(&self, rules: &ConceptRules) -> bool {
+        let single = || {
+            rules
+                .exact()
+                .is_some_and(|exact| exact.rule.single_valued())
+        };
+        let narrows = NARROWS.load(std::sync::atomic::Ordering::SeqCst);
+        self.election(rules).is_some() && !(narrows && !self.widens() && single())
+    }
+
     /// Whether this query reads its attribute concept set-widened: the
     /// caller's value term admits `Nothing`, so an entity no row
     /// matched yields one row with the value `Absent` instead of none.
@@ -3106,11 +3122,18 @@ enum Picked<'a> {
     Declined(Input<'a, Pin<Box<dyn Selection + 'a>>>),
 }
 
+/// A switch for probes, not to land.
+pub static NARROWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// How [`ConceptQuery::through`] reads what its plan derives.
 struct Reading {
     /// The election among an entity's candidates, where the concept
     /// elects one.
     elect: Option<Election>,
+    /// Whether the plan's rows are not read by the value and the key the
+    /// caller knows, since the election could then not see the candidates
+    /// they hide ([`ConceptQuery::seeds`]).
+    hides: bool,
     /// Whether the read is set-widened: a row nothing matched is kept,
     /// widened.
     widen: bool,
