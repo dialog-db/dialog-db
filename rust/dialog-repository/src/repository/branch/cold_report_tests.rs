@@ -17,9 +17,11 @@ use dialog_query::{AttributeQuery, DeductiveRule, InductiveRule, Premise, Propos
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
-use super::cold_lookup_tests::{Env, replica_of};
+use super::cold_lookup_tests::{Env, replica_in};
+use super::syntax_rule_tests::expands;
 use crate::helpers::{Order, arrive};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
+use crate::rules::operator_attr;
 use crate::{Branch, LayerDeclaration, LayerType};
 
 #[cfg(target_arch = "wasm32")]
@@ -32,8 +34,8 @@ const TRIPS: usize = 4;
 
 /// Each report, and how many rows it has of a [`group`] of rules.
 const REPORTS: [(&str, usize); 5] = [
-    ("dialog.rule/error", 5),
-    ("dialog.rule/invalid", 2),
+    ("dialog.rule/error", 6),
+    ("dialog.rule/invalid", 3),
     ("dialog.rule/quarantined", 1),
     ("dialog.rule/dormant", 1),
     ("dialog.source/invalid", 2),
@@ -66,8 +68,9 @@ fn deduce(to: &str, from: &str, unless: Option<&str>) -> Result<DeductiveRule> {
 /// that is sound, two that close a cycle through an absence, one whose need
 /// no rule derives and one the index does not list as reading what it needs,
 /// one refused for the layer variable its source map names, a body that is
-/// no rule, two source maps that do not read, and an effect on a relation
-/// that [`revoked`] puts to sleep.
+/// no rule, two source maps that do not read, an effect on a relation that
+/// [`revoked`] puts to sleep, and two rules about syntax, of which the index
+/// does not list the operator of the second.
 fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {
     let name = |relation: &str| format!("r{at}.l{layer}/{relation}");
     deduce(&name("sound"), &name("base"), None)?.assert(changes);
@@ -120,6 +123,15 @@ fn group(layer: usize, at: usize, changes: &mut Changes) -> Result<()> {
             trigger: Some(name("base")),
         })?
         .assert(changes);
+
+    for (operator, listed) in [("done", true), ("lost", false)] {
+        let rule = expands(&name(operator), &name("made"))?;
+        for (the, is) in rule.facts() {
+            if listed || the != operator_attr() {
+                changes.associate(the, rule.entity().clone(), is, Cardinality::Many);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -142,7 +154,7 @@ fn revoked(layers: usize, groups: usize) -> Result<Changes> {
 /// and what the branch that wrote them reports, in the order of [`REPORTS`].
 async fn replica(layers: usize, groups: usize) -> Result<(Env, Branch, Vec<Vec<String>>)> {
     let mut written = Vec::new();
-    let (env, branch) = replica_of(async |repository, upstream, operator| {
+    let (env, branch) = replica_in(async |repository, upstream, operator| {
         let mut primary = revoked(layers, groups)?;
         for at in 0..groups {
             group(0, at, &mut primary)?;

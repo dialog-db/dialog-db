@@ -44,6 +44,14 @@ stop a working replica from opening, reading, committing or syncing.
   data answers.
 - Setting data aside is visible: a query can ask what was quarantined and
   why. Dropping it silently is not tolerating it.
+- Two kinds of refusal are tolerated differently. Data the replica cannot
+  carry (it does not decode, type or plan) is set aside. Data that runs
+  with a well-defined meaning but is refused locally because it is
+  probably a mistake (an `unless` that can never match, #1171) is not set
+  aside when a peer wrote it: it runs, and the replica reports it as a
+  warning a query can ask for. Setting it aside would drop answers it
+  gives correctly, and its author may not be the one who made it so (a
+  claim another peer retyped).
 
 Test it as a peer: write the bad data through the path a peer's data
 takes (not through the checked local API), then assert the replica still

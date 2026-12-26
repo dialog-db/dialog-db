@@ -117,7 +117,7 @@ fn query(cardinality: &str) -> Result<ConceptQuery> {
 
 /// A replica at the head of an upstream holding the entities and the effect.
 async fn cold_replica() -> Result<(Env, Branch)> {
-    replica_of(async |_, upstream, operator| {
+    replica_of(async |upstream, operator| {
         let mut facts = Vec::new();
         for at in 0..ENTITIES {
             let of = entity(at);
@@ -154,6 +154,14 @@ fn entity(at: usize) -> String {
 /// its blocks, each block it fetches counted, and that fetches nothing on a
 /// guess.
 pub(super) async fn replica_of(
+    write: impl AsyncFnOnce(&Branch, &Peer<VolatileSpace, Session>) -> Result<()>,
+) -> Result<(Env, Branch)> {
+    replica_in(async |_, upstream, operator| write(upstream, operator).await).await
+}
+
+/// As [`replica_of`], of an upstream that `write` writes from other branches
+/// of its repository too.
+pub(super) async fn replica_in(
     write: impl AsyncFnOnce(
         &Repository<SignerCredential>,
         &Branch,
@@ -363,7 +371,7 @@ async fn it_reads_a_relation_of_several_layers_once_for_an_unless() -> Result<()
         }]
     }))?;
     for order in Order::ALL {
-        let (env, branch) = replica_of(async |_, upstream, operator| {
+        let (env, branch) = replica_of(async |upstream, operator| {
             let layers = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?];
             upstream
                 .transact(|mut transaction| {
@@ -427,7 +435,7 @@ async fn it_holds_few_large_rows_of_the_layers_it_reads_on() -> Result<()> {
     // The primary's values are asked for in more than one go, so it is
     // waited for while the others have theirs.
     const FIRST: usize = 40;
-    let (env, branch) = replica_of(async |_, upstream, operator| {
+    let (env, branch) = replica_of(async |upstream, operator| {
         let layers = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?];
         upstream
             .transact(|mut transaction| {
