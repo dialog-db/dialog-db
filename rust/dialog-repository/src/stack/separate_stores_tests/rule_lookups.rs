@@ -609,6 +609,114 @@ async fn it_leaves_a_layer_out_in_a_later_link_of_a_batch_on_the_filesystem() ->
     later_link(apart(&seed, peers).await?).await
 }
 
+/// The block under the root of the tree `layer` stands at that holds what is
+/// stored of `rule` in it, or would, where a commit that saves `rule` into
+/// another layer looks rules up in no block but others.
+async fn held_apart<S: PeerSpace>(
+    replica: &Apart<S>,
+    layer: &Entity,
+    rule: &InductiveRule,
+    relations: &[&str],
+) -> Result<Option<Blake3Hash>> {
+    let env = Failing::new(replica.operator.clone());
+    let revision = replica.stack.pointed(layer).context("a tree")?;
+    let durables = replica.stack.durables();
+    let lines = durables.lines(&durables.pinned());
+    let line = lines
+        .iter()
+        .find(|line| line.layer == *layer)
+        .context("a layer of the stack")?;
+    let own = Selector::new().the(on_attr()).of(rule.this());
+    let found: Vec<_> = Select::from_view(line.view_at(Some(&revision)), own)
+        .perform(&env)
+        .await?
+        .try_collect()
+        .await?;
+    assert!(found.is_empty(), "the layer holds no such rule");
+    let mut read = BTreeSet::from_iter(env.asked());
+    for relation in relations {
+        let others = looked_up_in(replica, layer, relation).await?;
+        read.retain(|block| !others.contains(block));
+    }
+    let root = Blake3Hash::from(*revision.tree.hash());
+    Ok(read.into_iter().find(|block| *block != root))
+}
+
+/// An effect is saved into the primary beside a layer that does not hold it,
+/// whose tree does not read where it would. The layer has no say in it: the
+/// commit lands, the effect runs from then on, and the layer is not left out.
+async fn saved_beside<S: PeerSpace>(replicas: Vec<Apart<S>>, fault: Fault) -> Result<()> {
+    let a = holding(replicas, &[notes()]).await?;
+    let mut apart = None;
+    for index in (0..HELD).step_by(7) {
+        let relation = format!("held/title{index}-0");
+        let rule = step(PING, &relation, TAB)?;
+        let looked_up = [
+            PING,
+            &relation,
+            "dialog.rule/on",
+            "dialog.rule/source",
+            "dialog.rule/induces",
+        ];
+        if let Some(block) = held_apart(&a, &notes(), &rule, &looked_up).await? {
+            apart = Some((relation, rule, block));
+            break;
+        }
+    }
+    let (relation, rule, block) = apart.context("a rule is stored apart")?;
+
+    let failing = Failing::new(a.operator.clone());
+    let branch = a.repository.branch("main").open().perform(&failing).await?;
+    let stack = branch.stack().perform(&failing).await?;
+    failing.fault(block, fault);
+    stack
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await
+        .map_err(|error| anyhow!("{fault:?}: {error}"))?;
+    assert!(failing.failed() > 0, "the commit asked for the block");
+    stack
+        .transaction()
+        .assert(ping("one"))
+        .commit()
+        .publish()
+        .perform(&failing)
+        .await?;
+    assert_eq!(claimed(&a, &stack, &relation, TAB).await?, 1, "{fault:?}");
+    assert_eq!(reasons(&stack, &notes()), Vec::<String>::new());
+    Ok(())
+}
+
+/// The faults of a block a commit saving an effect beside it meets.
+const BESIDE: [Fault; 4] = [Fault::Absent, Fault::Away, Fault::Tampered, Fault::Fails];
+
+#[dialog_common::test]
+async fn it_saves_an_effect_beside_a_layer_that_does_not_read_where_it_would_hold_it() -> Result<()>
+{
+    for (at, fault) in BESIDE.into_iter().enumerate() {
+        let seed = Seed::new(13_110 + at as u64);
+        let _entropy = seed.entropy();
+        saved_beside(apart(&seed, volatile_peers(&seed, 2).await).await?, fault).await?;
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_saves_an_effect_beside_a_layer_that_does_not_read_where_it_would_hold_it_on_the_filesystem()
+-> Result<()> {
+    for (at, fault) in BESIDE.into_iter().enumerate() {
+        let seed = Seed::new(13_120 + at as u64);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let peers = filesystem_peers(&seed, 2, root.path()).await?;
+        saved_beside(apart(&seed, peers).await?, fault).await?;
+    }
+    Ok(())
+}
+
 /// Every fault met at a write's own relation and in a later round, and one
 /// met nowhere.
 const CASES: [(Met, Fault); 11] = [
