@@ -337,3 +337,29 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
     );
     Ok(())
 }
+
+/// A read of a type on a cycle gives the value of that type, though the
+/// cycle's own rules conclude from the newest value of any: `:k/x` is
+/// concluded from the `"x"`, and never holds the `1`.
+#[dialog_common::test]
+async fn it_reads_a_value_of_a_type_the_cycle_did_not_conclude_from() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    for line in [
+        "(claim (:k/e any) :xyz.k/e) (claim (:k/x any) :xyz.k/x)
+         (deduce (?x :k/e ?v) (?x :k/x ?v)) (deduce (?x :k/x ?v) (?x :k/e ?v))",
+        "(assert (t:1 :k/e 1))",
+        "(assert (t:1 :k/e \"x\"))",
+    ] {
+        notebook.submit(line).await?;
+    }
+    for (read, holds) in [
+        ("(?t :k/e 1)", true),
+        ("(?t :k/e \"x\")", true),
+        ("(?t :k/x 1)", false),
+        ("(?t :k/x \"x\")", true),
+    ] {
+        let rows = notebook.submit(&format!("(select {read})")).await?.0;
+        assert_eq!(!rows.is_empty(), holds, "{read}: {rows:?}");
+    }
+    Ok(())
+}

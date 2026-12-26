@@ -1171,17 +1171,17 @@ impl ConceptQuery {
                     .await?;
                 }
                 let mut table = fixpoint::read_out(table, &app.predicate);
-                if let Some((name, _, election)) = &election {
-                    if election.elects() {
-                        // What the type does not read is a value of another
-                        // attribute, and is no candidate.
-                        if let Some(lens) = &lens {
-                            table.retain(|answer| {
-                                answer.row.get(name).is_some_and(|value| lens.reads(value))
-                            });
-                        }
-                        table = election.elect_component(table, name)?;
+                if let Some((name, _, election)) = &election
+                    && election.elects()
+                {
+                    // What the type does not read is a value of another
+                    // attribute, and is no candidate.
+                    if let Some(lens) = &lens {
+                        table.retain(|answer| {
+                            answer.row.get(name).is_some_and(|value| lens.reads(value))
+                        });
                     }
+                    table = election.elect_component(table, name)?;
                 }
                 match ConceptNarrowing::reads_stored(narrowing.as_deref()) {
                     true => fixpoint::hold(&mut table),
