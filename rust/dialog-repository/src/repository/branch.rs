@@ -197,6 +197,8 @@ mod last_across_layers_tests;
 #[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
+mod live_recursion_tests;
+#[cfg(test)]
 mod log_tests;
 #[cfg(test)]
 mod long_recursion_tests;
