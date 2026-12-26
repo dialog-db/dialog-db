@@ -104,7 +104,8 @@ is read in, which agents took on 2026-12-19 (#1261, changed in #1591).
    as `:todo/add!` is refused, and the refusal names the plain name to declare.
 5. For a relation with many values the star comes first: `:demo/tag*!`.
 6. A concept or a view cannot conclude a relation with `!`, or any relation in a
-   channel. A derived fact is in no layer.
+   channel. What a definition derives is in `:memory` where its head names no
+   layer, and in the memory or session layer the head names otherwise.
 
 The mark makes no relation special. Any claim can be written into the channel
 with `!`, and the same claim can be written into the memory by its plain name.
@@ -180,7 +181,8 @@ in `design/notation-integration.md` each hold one of these.
 | Another channel is named with `:in` | "simply to `(assert (:mail/send {}) :in channel:outbox)` when you want to send to other channels" (2026-12-14) | R46 |
 | No mark and no `:in` means the memory | "`(e :r ?v)` is shortcut for `(e :r ?v :in :memory)` then" (2026-12-16) | R45 |
 | The entity comes from the relation and the payload | "I would start with attribute identifier + payload and consider adding revision in the future if it proves problematic" (2026-12-14) | R49 |
-| A page names no channel, an effect may, a concept is in none | "it's not handlers job to decide where command goes"; "Inductive rules can write deductive rules can't" (2026-12-14) | R50 |
+| A page names no channel, an effect may, a definition concludes into none | "it's not handlers job to decide where command goes"; "Inductive rules can write deductive rules can't" (2026-12-14) | R50 |
+| A definition concludes into a layer | "we definitely should be able to deduce things from across layers into some, potentially different, layer" (2026-12-26) | #1848; replaces "a deduction is in no layer" of R50 |
 | A command is not kept and not synced | "I meant ! assertion is command so it isn't retained hence does not replicate and therefor other peers can't react" (2026-12-13) | R62 |
 | Several effects on one relation all run | "allowing only one would really be problematic especially in our setting where others could define effects also" (2026-12-13) | R59 |
 | A command alone at the top level; equal ones are one | "yes, commands only at top level, identical creates make one" (2026-12-22) | `design/macros/design-clauses.md` |
