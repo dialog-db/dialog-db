@@ -113,11 +113,9 @@ impl Constraint {
                 .or_else(|| blank(with).then_some("with"))
         };
         match self {
-            // One side gives the other its value, so one blank is no fault.
-            Constraint::Equality(c) => [&c.this, &c.is]
-                .into_iter()
-                .all(|side| side.as_term().is_some_and(blank))
-                .then_some("this"),
+            // One side gives the other its value, so a blank in one is no
+            // fault. A side that holds one at any depth is a value in no row.
+            Constraint::Equality(c) => (c.this.has_blank() && c.is.has_blank()).then_some("this"),
             Constraint::Coalesce(c) => blank(&c.source).then_some("source"),
             Constraint::TypeOf(c) => blank(&c.of).then_some("of"),
             Constraint::Partition(c) => blank(c.of()).then_some("of"),

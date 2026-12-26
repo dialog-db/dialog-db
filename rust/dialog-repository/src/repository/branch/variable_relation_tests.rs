@@ -10,12 +10,16 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Change, Changes, Entity, Relation, Statement as _, Update as _, Value,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::constraint::Equality;
+use dialog_query::pattern::Pattern;
 use dialog_query::query::{Output as _, PremiseQuery};
 use dialog_query::rule::statement::derives_entities;
-use dialog_query::rule::{DeduceDescriptor, body::WRITES_FORMAT};
+use dialog_query::rule::{DeduceDescriptor, InduceDescriptor, body::WRITES_FORMAT};
 use dialog_query::types::Any;
 use dialog_query::{
     AttributeStatement, ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Premise,
@@ -295,10 +299,16 @@ fn unconstrained() -> Vec<(&'static str, Json)> {
     ]
 }
 
+/// The terms of an equality between two patterns, as a body stores them.
+fn equality(this: impl Into<Pattern>, is: impl Into<Pattern>) -> Json {
+    serde_json::to_value(Equality::between(this, is)).expect("an equality is stored")
+}
+
 /// Bodies holding a constraint with a blank where it needs a value (#1903),
 /// asserted and under `unless`.
 fn blank_inputs() -> Vec<(String, Json)> {
     let blank = || json!({ "?": {} });
+    let one = || Pattern::Term(Term::Constant(Value::UnsignedInt(1)));
     let constraints = [
         ("less", "<", json!({ "of": var("v"), "with": blank() })),
         ("at-most", "<=", json!({ "of": blank(), "with": var("v") })),
@@ -309,6 +319,22 @@ fn blank_inputs() -> Vec<(String, Json)> {
             json!({ "of": blank(), "with": { "natural:": 3 } }),
         ),
         ("equal", "==", json!({ "this": blank(), "is": blank() })),
+        (
+            "equal-parts",
+            "==",
+            equality(
+                Pattern::tuple([one(), Term::blank().into()]),
+                Pattern::tuple([Term::blank().into(), one()]),
+            ),
+        ),
+        (
+            "equal-list",
+            "==",
+            equality(
+                Pattern::tuple([Pattern::Term(Term::var("v")), Term::blank().into()]),
+                Term::<Any>::blank(),
+            ),
+        ),
         (
             "type",
             "type",
@@ -456,6 +482,96 @@ async fn never_running_scenario<S: PeerSpace>(
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
+/// A rule that writes `the` of what `x/n` is, once `beside` holds too.
+fn writing(the: &str, beside: Vec<Json>) -> Json {
+    let mut when = vec![field("x/n", "integer:", "v")];
+    when.extend(beside);
+    json!({
+        "when": when,
+        "induce": { "assert": [{
+            "attribute": { "the": the, "as": "integer:", "cardinality": "many" },
+            "of": var("this"),
+            "is": var("v")
+        }] }
+    })
+}
+
+/// A peer's rule that writes, and compares a blank, writes nothing and is
+/// reported once. The branch still commits, and the rule beside it, woken by
+/// the same write, writes what it did.
+async fn never_writing_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let sound: InduceDescriptor = serde_json::from_value(writing("w/sound", Vec::new()))?;
+    let sound = sound.compile()?;
+    let blank = json!({ "assert": "<", "where": { "of": var("v"), "with": { "?": {} } } });
+    let body = writing("w/never", vec![blank]);
+    let descriptor: InduceDescriptor = serde_json::from_value(body.clone())?;
+    let refused = descriptor.compile().map(|rule| rule.this());
+    assert!(
+        matches!(&refused, Err(TypeError::BlankInput { input: "with", .. })),
+        "{refused:?}"
+    );
+
+    // What the sound rule is stored as, under another entity, its body this.
+    let never: Entity = "rule:never".parse()?;
+    let mut facts = Changes::new();
+    sound.clone().assert(&mut facts);
+    let mut theirs = Changes::new();
+    for (of, the, change) in facts.iter() {
+        let Change::Assert(value, pick) = change else {
+            continue;
+        };
+        let of = match *of == sound.this() {
+            true => never.clone(),
+            false => of.clone(),
+        };
+        let value = match the.as_str() {
+            "dialog.rule/source" => Value::Bytes(serde_ipld_dagcbor::to_vec(
+                &json!({ "format": WRITES_FORMAT, "rule": body }),
+            )?),
+            _ => value.clone(),
+        };
+        theirs.associate(the.clone(), of, value, pick.clone());
+    }
+
+    let branch = seeded(session, peer).await?;
+    branch
+        .transaction()
+        .assert(sound)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    arrive(&branch, session, theirs).await?;
+    branch.refresh(session).await?;
+    branch
+        .transaction()
+        .assert(the!("x/n").of("id:c".parse::<Entity>()?).is(3u32))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    let wrote = read(&branch, session, "w/sound").await?;
+    assert!(
+        wrote.contains(&"id:c UnsignedInt(3)".to_string()),
+        "the rule beside it: {wrote:?}"
+    );
+    assert_eq!(
+        read(&branch, session, "w/never").await?,
+        Vec::<String>::new()
+    );
+    let aside = read(&branch, session, "dialog.rule/invalid").await?;
+    assert!(
+        matches!(aside.as_slice(), [one] if one.starts_with("rule:never ")
+            && one.contains("a blank has none")),
+        "{aside:?}"
+    );
     Ok(())
 }
 
@@ -661,6 +777,13 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 layered_scenario(&session, &peer).await
+            }
+
+            #[dialog_common::test]
+            async fn it_writes_nothing_by_a_peers_rule_that_can_never_run() -> Result<()> {
+                let $root = $make;
+                let (session, peer) = $session;
+                never_writing_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

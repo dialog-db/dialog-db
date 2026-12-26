@@ -582,8 +582,9 @@ pub enum TypeError {
     },
 
     /// A constraint needs a value where its premise holds a blank, which
-    /// binds none: a side of a comparison, `?a > _`, both sides of an equality,
-    /// or the source of a `coalesce`. No other premise can give it one, in any order.
+    /// binds none: a side of a comparison, `?a > _`, a blank in both sides of
+    /// an equality, `[_ 1] = _`, or the source of a `coalesce`. No other
+    /// premise can give it one, in any order.
     #[error(
         "The premise {premise} can never run: it needs a value for `{input}`, \
          and a blank has none"

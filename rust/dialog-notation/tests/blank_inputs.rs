@@ -14,7 +14,8 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim (:c/v natural) :xyz.c/v) (claim (:o/r* any) :xyz.o/r)";
+const CLAIMS: &str = "(claim (:c/v natural) :xyz.c/v) (claim (:o/r* any) :xyz.o/r) \
+    (claim (:c/m natural) :xyz.c/m) (claim (:c/l any) :xyz.c/l)";
 
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [
@@ -36,6 +37,38 @@ const BLANK: [&str; 9] = [
     "({:source _ :fallback 1} coalesce _)",
     "({:of _ :with 1} math-sum _)",
     "({:of _ :by [1 _]} collection-partition {:match _ :rest _})",
+];
+
+/// An `=` neither side of which is ever a value: each holds a blank, at some
+/// depth. `?a` has a value and `?m` may have none.
+const PATTERNS: [&str; 18] = [
+    "([_ _] = _)",
+    "(_ = [_ _])",
+    "([_ _] = [_ _])",
+    "([_] = [_])",
+    "([[_]] = _)",
+    "([?a _] = _)",
+    "(_ = [?a _])",
+    "([?a _] = [?a _])",
+    "([1 _] = [_ 2])",
+    "([_ ... _] = _)",
+    "([?a ... _] = _)",
+    "([?a ...] = _)",
+    "({:k _} = _)",
+    "(_ = {:k _})",
+    "({:k _} = {:k _})",
+    "({:k _ ...} = _)",
+    "({:k 1 ...} = _)",
+    "({:k 1 ... _} = _)",
+];
+
+/// The same under `unless` alone, where a map is open and so holds a blank
+/// for the entries it does not name.
+const OPEN: [&str; 4] = [
+    "({:k ?a} = _)",
+    "({:k ?a} = {:k _})",
+    "({:k ?m} = _)",
+    "({:k (option ?m)} = _)",
 ];
 
 fn refusals(text: &str) -> Result<Vec<Error>> {
@@ -63,6 +96,37 @@ fn it_refuses_a_blank_where_a_value_is_needed() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[dialog_common::test]
+fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
+    let asserted = PATTERNS.iter().map(|premise| premise.to_string());
+    let unless = PATTERNS
+        .iter()
+        .chain(&OPEN)
+        .map(|premise| format!("(unless {premise})"));
+    let mut wrong = Vec::new();
+    for premise in asserted.chain(unless) {
+        for form in FORMS {
+            // `?m` is read as a value that may be missing.
+            let optional = match premise.contains("?m") {
+                true => format!("(?e :c/m (option ?m)) {premise}"),
+                false => premise.clone(),
+            };
+            let text = form.replace('%', &optional);
+            let found = refusals(&text)?;
+            // The premises of a `select` are planned first, and the plan
+            // refuses an asserted one for want of a binding.
+            let planned = form.starts_with("(select") && !premise.starts_with("(unless");
+            if !matches!(found.as_slice(), [Error::Refused(why)]
+                if why.contains("a blank has none") || (planned && why.contains("do not bind")))
+            {
+                wrong.push(format!("{text}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
 
@@ -98,10 +162,20 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
         "(_ = ?a)",
         "({:source ?a :fallback _} coalesce _)",
         "({:source ?a :fallback 1} coalesce _)",
+        "(?e :c/l ?l) (?l = [_ _])",
+        "(?e :c/l ?l) ([_ _] = ?l)",
+        "(?e :c/l ?l) (?l = [_ ...])",
+        "([1 2] = [_ 2])",
+        "([_ 2] = [1 2])",
+        "([?a 2] = _)",
+        "({:k ?a} = _)",
+        "(unless ([?a 2] = [_ 3]))",
     ] {
         let mut notebook = Notebook::open().await?;
         notebook.submit(CLAIMS).await?;
-        notebook.submit("(assert (c:1 :c/v 3))").await?;
+        notebook
+            .submit("(assert (c:1 :c/v 3)) (assert (c:1 :c/l [1 2]))")
+            .await?;
         notebook
             .submit(&format!("(deduce (?e :o/r* 1) (?e :c/v ?a) {premise})"))
             .await?;
