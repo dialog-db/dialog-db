@@ -53,8 +53,7 @@ What this changes for you:
 - A rule whose premises read one number as two types, a natural and a float,
   may write it as either: the number is of both. The engine refused such a
   write as the narrower type.
-- A rule shown back says the type of a number it writes, `(integer 4)`, and of
-  a sized number it reads, `(natural8 ?n)`, which it left out.
+- A rule shown back says the type of a number it writes, `(integer 4)`.
 - A relation of many values, a member of a record, and a retraction compare
   numbers as they did, by the number stored.
 
@@ -76,6 +75,64 @@ that changes nothing the writer can see should change nothing for the others.
 - An older release reads what this one stores, and compares a rule's writes as
   it did before. The exception is an effect that reads one number as two types
   and writes the narrower: an older release sets it aside as invalid.
+
+### Breaking: a rule has one verdict in every order of its premises
+
+[#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
+
+What types a formula's operands is the reads of them, wherever they are
+written. The premises were typed one after another, and a formula's operands
+met a read by a stricter rule than two reads meet, so the order decided
+whether a rule was accepted. A stored rule keeps its premises in an order of
+its own, so one that was accepted could be committed and then set aside as it
+was read back.
+
+What this changes for you:
+
+- `(natural ?n)` times `-1`, or plus `1.5`, is refused in every order,
+  `TypeError::TypeInference`, and the reason names the number, its types and
+  the type the operand is read as. With the arithmetic written first it was
+  accepted and answered nothing. For `-1`, read `?n` as an integer; a natural
+  and an integer will mix ([#1079](https://github.com/dialog-db/dialog-db/issues/1079)).
+- Operands read as a whole number and as a float, `(natural ?n)` plus
+  `(float ?f)`, are refused in every order, as release 0.5.0 refuses them.
+  They were accepted in some. Read both as floats, or make the float whole
+  with `math/floor`, `math/round` or `math/truncate`. A formula's result may
+  still be read as another number type: the two are compared, not computed.
+- `(?t text/length ?n) (integer ?n)` is accepted in every order. So is a
+  formula whose result is read as another number type than its operands, and
+  one of a natural and an integer. Each was accepted in some orders, and
+  answered rightly there. In notation, over declared relations, a mix of
+  number types is refused as before (`Error::Unsupported`).
+- A difference of naturals read as a natural is accepted by the engine, and
+  answers the differences that are naturals. It was refused in every order.
+- Arithmetic of written numbers alone is of their type: `1 + 2` times `1.5`
+  is refused, where it was accepted and answered nothing.
+- A result a row already holds, read as another type, no longer decides the
+  type a written number takes, which made such a row no match.
+
+- Of 4,275 random rules that were accepted in every order, one is
+  refused now, and it answered 3 rows or 5 by its order: `1 + 0 = ?c`, with
+  `?c` read as a float, times `1.5`.
+
+Why: a rule says the same in whatever order it is written, and a rule that is
+accepted has to be one that is read back.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity changes, and there is
+  nothing to run. An older release sets aside a rule accepted here whose
+  formula reads a result as another number type than its operands, or
+  computes a natural with an integer; it reads every other.
+- A stored rule that was set aside only for the order of its premises, such
+  as the length of a text read as an integer, answers once this release opens
+  the branch.
+- A stored rule that is refused in every order now is set aside and listed
+  under `dialog.rule/invalid`. Of what an earlier build of 0.6 stored, that is
+  a rule that computes a natural or an integer with a float. Of what 0.5.0
+  stored it is a rule that answered nothing, such as `1 + 2` times `1.5`. 0.5.0
+  also stores a body reads first, and typed it so before it took a rule, so no
+  store of 0.5.0 holds one it could not read back.
 
 ### A window over a keyed list reads the entries of the window, however it is written
 
@@ -438,26 +495,66 @@ and its answers depend on what had arrived.
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
 
+### A composite costs what its bytes do, however deep it nests
+
+[#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
+
+Two composites beside each other in a set, or under one key of a map, are kept
+in the order of their bytes, and each was written again for every comparison.
+So making or reading a composite took twice as long for each level that has
+two: one of 521 bytes and 20 levels took 14 seconds, and the limit is 128
+levels. The two are now compared part by part, as far as they agree.
+
+What this changes for you:
+
+- Putting the parts of a composite in order, to make, compare or read it, takes
+  at most its depth times its parts. Nearly every value takes its parts alone,
+  whatever its depth.
+- A set of many composites is made several times as fast.
+- A composite read from JSON is written once, not again for each level.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a peer could write a value of a few hundred bytes that no replica would
+finish reading.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. What an older replica holds reads as before, and it
+  reads what this release writes, at the cost it had.
+
 ### A premise that reads a member of a record holds only where the record has it
 
-[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344) and
+[#1364](https://github.com/dialog-db/dialog-db/pull/1364), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
 
 A premise such as `(?t :todo/raw {:y ?y})` read a record without `:y` as well
 where another premise read the same variable as one that may be missing,
 `(?t :todo/flag (option ?y))`, and `:y` was written with no type. The rule
 then answered for a subject whose record does not hold what the premise asks.
 Now only a record a rule builds leaves out a member that is missing; one it
-reads has to hold the member, in whichever order the premises stand.
+reads has to hold the member, in whichever order the premises stand and
+however the record is reached: by a variable, inside another record or a
+list, spread into one (`{:a "k" ... ?r}`), or through a chain of `=`.
 
 What this changes for you:
 
 - **Results differ**: a rule with such a pair of premises no longer answers
   for a subject whose record lacks the member. With `(text ?y)` in the record
   it left the subject out before as well.
-- A record that is built, the head's or one a variable is set equal to, still
-  leaves out a member that is missing. For a rule that means "the record, with
-  or without the member", read the member as one that may be missing:
-  `{:y (option ?y)}`.
+- **A record that is built and then looked up** is read too.
+  `(?t :todo/flag (option ?y)) (?r = {:x ?x :y ?y}) (?t :todo/raw ?r)` found
+  the subject with no flag whose `:todo/raw` is `{:x ?x}`, and no longer does,
+  as `(?t :todo/raw {:x ?x :y ?y})` does not. A record looked up by a
+  concept's field is the same.
+- A record that is only built, the head's or one a variable is set equal to,
+  still leaves out a member that is missing. For a rule that means "the record,
+  with or without the member", read the member as one that may be missing:
+  `{:y (option (text ?y))}` in a record of type `any`, `{:y (option ?y)}` in a
+  concept's.
+- A rule that concludes `?y` itself, or `(max ?y)`, beside such a pair of
+  premises is accepted. It was refused as one whose value only an optional
+  premise binds.
 
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
@@ -1084,6 +1181,28 @@ change an answer.
 
 - Nothing a replica stores changes, and nothing is rewritten.
 
+### A composite reads a scalar once, however often it names it
+
+[#1727](https://github.com/dialog-db/dialog-db/pull/1727), for [#1721](https://github.com/dialog-db/dialog-db/issues/1721).
+
+A composite keeps each scalar once and names it by its place. To check bytes
+that are not canonical, and to put a composite into another one, each of those
+names became a copy of the whole scalar. So a peer's 1 MB that names one long
+text 3,000 times took 2.9 GB to refuse. The names share one scalar now.
+
+What this changes for you:
+
+- To refuse, to read and to nest a composite takes memory in proportion to its
+  bytes. The value above takes 3 MB and 9 ms, where it took 2.9 GB and 2 s.
+- The bytes, the order and the reference of every composite are as before, and
+  no signature changes.
+
+Why: a small value a peer sends could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and an older release reads what this one writes.
+
 ### A batch on a branch reads the branch's metadata
 
 [#1616](https://github.com/dialog-db/dialog-db/pull/1616), for [#1258](https://github.com/dialog-db/dialog-db/issues/1258).
@@ -1426,6 +1545,32 @@ Why: a number is one value whatever type holds it (R78). Two spellings of one ru
   - A rule an earlier release stored with a number written in it keeps its identity and answers by value, with nothing to retract or resubmit.
   - A cell that a cardinality-one assertion left in place, because the asserted number's type read it as that number (a `4.3` under an asserted `4`), stays as it is until it is written again.
   - An older release reads what this one writes.
+
+### Taking a composite apart costs no copy for each name of a scalar
+
+[#1736](https://github.com/dialog-db/dialog-db/pull/1736), for [#1728](https://github.com/dialog-db/dialog-db/issues/1728).
+
+To bind the rest of a map or a list (`...?rest`), to build a value around one,
+to hash a composite, to compare two and to derive its reference each took the
+whole of a scalar at every name of it. They look at it once now and go by its
+place after that. So `...?rest` over a peer's 1 MB, which took a gigabyte for
+each 1,000 names of a long text, takes memory in proportion to its bytes.
+
+What this changes for you:
+
+- New on `Composite`: `after(count)` (a tuple or a list without its first
+  items), `preceded_by(items)`, `without(keys)`, `with(entries)`, `has(key)` and
+  `key_types()`. None decodes the parts it keeps. Use them where you would
+  collect `items()` or `entries()` into another composite.
+- References, equality and the order of composites are as before. What `Hash`
+  writes is not, and nothing stores it.
+
+Why: a query that met such a value paid for it at each row, and an ordinary
+pattern could end a browser tab.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and every reference is as it was.
 
 ### A concept that gathers the keys of a collection has each of them
 
@@ -2251,6 +2396,41 @@ What this changes for you:
 Why: each repeat has markup of its own, so nothing of the first one's node
 is right in the second.
 
+### A signing key on disk is not readable by other users of the machine
+
+[#1750](https://github.com/dialog-db/dialog-db/pull/1750), for [#1747](https://github.com/dialog-db/dialog-db/issues/1747).
+
+On Linux and macOS a signing key and a site secret were written with the
+permissions the process's umask leaves, which with the usual one lets every
+user of the machine read them. They are now made for their owner alone, and
+one that everyone may read is narrowed when it is opened.
+
+What this changes for you:
+
+- Another user can no longer read a key or a site secret, unless they are in a
+  group that may write to a directory above it: a directory shared on purpose
+  keeps working. The file is given to that group where it is of another.
+- A file everyone may read is left so below a directory everyone may write to,
+  and below directories of two groups, since it cannot be told who shares it. A
+  shared directory without the setgid bit, used under umask 002, is such a
+  case.
+- A program that opens these files as another user needs to share a directory
+  so, or to be given the right by hand. One case is a key that root made when
+  something was installed, for a service that runs as a user of its own: once
+  root has opened it with this release the service gets "Permission denied",
+  until it owns the file (`chown`). A file that everyone may not read keeps the
+  permissions it has.
+- Whoever could read a key before may have it still. On a machine others use,
+  consider making a new one.
+
+Why: a key is who its holder is, and nobody chose to share it.
+
+#### Compatibility and migration
+
+- What the files hold is unchanged, and an earlier release opens them as the
+  same user. A key it left readable by everyone is narrowed the first time its
+  owner opens it with this one; there is nothing to run.
+
 ### Breaking: a member written `:in _` reads every layer wherever its definition is read
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139;
@@ -2383,6 +2563,27 @@ anything it reads changed wrote at times its author did not name.
   on every premise. While replicas of both releases share a space, what the
   older one writes that way syncs to the others. Upgrade them together
   where that matters.
+
+### A sized number type is held to its size wherever a rule writes it
+
+[#1749](https://github.com/dialog-db/dialog-db/pull/1749), for [#1689](https://github.com/dialog-db/dialog-db/issues/1689).
+
+`(natural8 ?v)` beside a read, and `(option (natural8 ?v))` for a member of a
+record, were compiled to `natural`, without the size. A fact's own value and a
+member that has to be there kept it.
+
+What this changes for you:
+
+- `{:m (option ?v)}` under a claim of `{:m (option natural8)}` leaves out a
+  record whose `:m` is 300, as it leaves out one whose `:m` is a text. It gave
+  300. Under `float32` it gives the nearest `float32`, as the plain member does.
+- `(natural8 ?v)` alone does not hold of 300, and `(unless (natural8 ?v))`
+  keeps 300.
+- Both now read 2.5 as 2, as `{:m ?v}` under `{:m natural8}` does. They gave
+  no row for it, and the unsized `(natural ?v)` still gives none.
+- A rule with a sized type shows with it when it is read back.
+
+Why: a type means the same wherever it is written.
 
 ### Breaking: a read of a concept is not refused for what one of its clauses binds
 
@@ -2531,6 +2732,48 @@ Why: what a write replaces has to be the claim a read answers with.
 - Nothing is rewritten, and what a replica stores and syncs keeps its form. A
   number that was given another's version before keeps it until it is replaced
   or retracted.
+
+### Breaking: a read of `any` gives a number as it is stored, whatever else reads its variable
+
+[#1754](https://github.com/dialog-db/dialog-db/pull/1754), for [#1081](https://github.com/dialog-db/dialog-db/issues/1081).
+
+Where an `any` read and a read of a number type met in one variable, the
+`any` read took the other's type. A stored `4.3` was read as `4`, and met the
+`natural` `4` beside it. Read through a concept, or under `unless`, the same
+number was `4.3`. So one row was in the join of two reads and in the `unless`
+of the same two.
+
+What this changes for you:
+
+- `(?p :a/any ?v) (?p :a/n ?v)`, `:a/n` a `natural`, no longer holds of a
+  `4.3` and a `4`. It holds of a `4.0` and a `4`. The same goes for `integer`,
+  for a whole number past 2^53 beside a `float`, and for two variables tied
+  by `=`. Where the rule concludes `?v` into a `natural` field, the field's type
+  still rounds the read, and the join holds.
+- A row is in a join or in its `unless`, not in both.
+- A direct read and a read through a concept answer alike.
+- A formula given such a variable computes in the type of the other read,
+  whichever of the two reads ran first: `2^53`, a whole number under `any` and
+  a `float` beside it, plus `1` is what the `float` alone gives.
+- Still rounded: a read of a claim that declares the type, a type written on
+  the variable, `(natural ?v)`, and a read of `any` whose value is concluded,
+  written or sent into a field of a type. A type written as a premise,
+  `(?p :a/any ?v) (natural ?v)`, rounds too, but not beside a typed read of
+  `?v`: there `4.3` is not the `4`, and `(?p :a/any (natural ?v))` rounds it.
+- `(natural ?v)` as a premise asks which number `?v` is, not how it is held:
+  `4.0` is a natural, an integer and a `natural8`, as `4` is a `float`. It
+  answers the same whichever read bound `?v` first, and in an `induce` as in a
+  `deduce`. `(unless (natural ?v))` no longer keeps a `4.0`.
+- A `float32` or a `float64` beside the `any` read still gives it its reading.
+
+Why: adding a read to a rule removes rows, and does not change which numbers
+are equal.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity moves, and there is nothing
+  to run. A stored rule that joins an `any` read with a typed one no longer
+  answers for a number the type cannot hold.
 
 ### An edit after a delete neither fails nor hides a write
 
@@ -3239,6 +3482,51 @@ writing it out and reading it back may not change it.
   the identity of the rule without. Two replicas that upgrade the same rule
   with the two builds hold two rules, one of them needing nothing.
 
+### Retracting one value leaves the other values its commit wrote
+
+[#1419](https://github.com/dialog-db/dialog-db/issues/1419).
+
+A retraction names the writes it takes out by their commit. When one commit
+had written two values of one attribute of an entity, such as two tags, both
+answered to that name. Retracting one of them took the other away too on every
+replica that merged the retraction, and then on the one that had made it.
+
+What this changes for you:
+
+- A retraction takes out the value it retracts, and no other value that the
+  same commit wrote.
+- Replacing a value is not covered. When one commit wrote two values of a cell
+  that both stand and a cardinality one write then replaces one of them, a
+  merge can still take out both. The record of a replacement does not say
+  which value it replaced.
+- Nor is a value that one commit retracts and writes again: its record reads as
+  a replacement, so a merge can still take out the other values beside it.
+- A commit that replaces a value and then takes the new one out again, by
+  retracting it or by replacing it too, now records a retraction of the
+  replaced value as well. Without it that value would come back in a merge.
+- A pull that merges a retraction asks the history which values the commits it
+  names had written, where what it merges does not say. That is up to two round
+  trips more, for one retraction or for hundreds: they are settled together, up
+  to 256 at once.
+- `BufferedBatch::amend_reusing` and `BufferedBatch::apply_telling` take what
+  the batches that wrote the version replaced, from
+  `BufferedBatch::take_replaced`. Pass `Replaced::default()` for a batch that
+  amends nothing. A transaction does this for its `amend()`.
+
+Why: nobody retracted the other value.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what a replica stores and syncs keeps its form: the
+  retraction a commit now adds is one like any other, which older releases
+  read. The retractions already stored are read the new way too.
+- A commit of an older release that replaced a value and took the new one out
+  again has no such retraction. When one earlier commit had written both values,
+  the replaced one can come back: retract it again.
+- A value already lost does not come back: assert it again.
+- A replica on an older release still loses the other value, and passes the
+  loss on. A group is safe once every replica in it is upgraded.
+
 ### `(retract (s :a _))` retracts every fact it matches
 
 [#1131](https://github.com/dialog-db/dialog-db/pull/1131) (target notation C4,
@@ -3547,6 +3835,27 @@ would refuse is refused at the check.
   describes. v0.5.0, and a build of this line from before #1125, cannot
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
+
+### A rule on a cycle reads a concept whatever its fields are called
+
+[#1675](https://github.com/dialog-db/dialog-db/pull/1675), for [#1635](https://github.com/dialog-db/dialog-db/issues/1635).
+
+A read of a concept of several fields answers the rows a stored rule concludes
+of it from itself. A rule is stored without its author's field names, so unless
+they happened to agree with the names asked, those rows were left out.
+
+What this changes for you:
+
+- Such a read answers the rows it left out. The relations of its fields, asked
+  one by one, had them.
+
+Why: a concept is its attributes, not what its fields are called.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. Two replicas of
+  different releases may answer such a concept differently until both are
+  upgraded.
 
 ### A rule that compares a `float` read finds a number that rounds to the bound
 
@@ -4185,6 +4494,38 @@ What this changes for you:
 Why: a value of any size may arrive from a peer, and no value may stop a
 replica from reading.
 
+### A concept that reads another concept's optional field keeps the rows without it
+
+[#1364](https://github.com/dialog-db/dialog-db/pull/1364), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+
+`(concept (?t :c/outer {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))`
+left out every row where `:y` is missing, and said nothing, while a concept
+reading `(?t :todo/flag (option ?y))` itself kept them. Both now keep them:
+a member read as `(option ?y)` makes `?y` one that may be missing, as an
+optional fact does, and a record built of it is built without the member.
+
+What this changes for you:
+
+- Such a concept, and a `deduce` that builds a record of the variable,
+  answer more rows: those where the field is missing. `(option ?y)` in the
+  head is no longer needed to keep them; it answers as before.
+- So does one whose head leaves `?y` out, `(concept (?t :c/outer {:x ?x}) …)`
+  or `(deduce (?t :todo/up ?x) …)` with the same body: it lost the rows as
+  well.
+- **An effect that reads a field so writes more facts**: for a new fact of
+  its head where the field is missing as well. It writes nothing for the
+  facts there before the upgrade. To keep it from writing so, put one in its
+  place whose body requires the field: `(?t :c/opt {:x ?x :y ?y})` where it
+  read `(?t :c/opt {:x ?x :y (option ?y)})`.
+- A body that requires the field, `(?t :c/opt {:y ?y})` or a second read of
+  `?y`, still leaves the row out. So does a concept that folds it,
+  `(max ?y)`.
+- No rule is newly refused: one that concludes `?y` itself is taken or
+  refused as before.
+
+Why: two definitions that say the same answered differently, and the rows
+were lost without a word.
+
 ### A write takes a listing within the claim's, whatever order its cases are written in
 
 [#1306](https://github.com/dialog-db/dialog-db/pull/1306), fixing
@@ -4744,6 +5085,25 @@ What this changes for you:
 - `Pool` has a new method, `get_or_insert`.
 
 Why: a peer opened twice under one name has to act with one key.
+
+### A rule built in Rust has a primitive form
+
+[#1697](https://github.com/dialog-db/dialog-db/pull/1697), for
+[#1665](https://github.com/dialog-db/dialog-db/issues/1665).
+
+`Definition::try_from(&rule)` gives the primitive form of a `DeductiveRule` or
+an `InductiveRule`, whichever way it was built: `Query::rule`, the derive
+macros, premises and writes, or the notation.
+
+What this changes for you:
+
+- `dialog_query::definition` has two new errors, `BuildError` and `Unsayable`.
+  A rule that says what the grammar does not have is refused by a `BuildError`
+  that names the premise or the write.
+- No stored rule, identity or answer changes: nothing calls it yet.
+
+Why: a rule is to be stored in its primitive form, and one built in Rust needs
+the same form as one written in the notation.
 
 ### Fields over one relation each read every value a rule derives for it
 
@@ -5378,9 +5738,10 @@ What this changes for you:
   changes.
 - One way to lose a fact is left,
   [#1419](https://github.com/dialog-db/dialog-db/issues/1419): when one
-  commit writes two values of one attribute of an entity and one of them is
-  retracted, a merge can take the other away too. Written in two commits,
-  both are safe.
+  commit writes two values of one attribute of an entity and a cardinality
+  one write replaces one of them, or a commit retracts one and writes it
+  again, a merge can take the other away too. Written in two commits, both
+  are safe.
 - Nothing is repaired. A fact already lost is not brought back by the
   upgrade: assert it again. A retracted fact that stayed is there until it is
   retracted again.
@@ -15166,6 +15527,11 @@ and names the rule.
   An entity an older release wrote through a parse whose rendering does
   not read back was already refused by its reads and stays so: this
   release refuses the parse instead. Nothing for an embedder to run.
+- A rule with a type of numbers of a size alone, or in a member that may be
+  missing, has another identity when it is written again. One stored by an
+  earlier build of 0.6 keeps its body, and answers without the size until it is
+  retracted. 0.5.0 stored none: its engine had no record patterns, and no
+  notation.
 - Every rule that compiles is stored: nothing stored is rewritten and no
   entity moves. No stored body held an attribute read before, a
   concept's own rule is never stored, and every other rule spells and
@@ -15263,6 +15629,11 @@ and names the rule.
   reaches every replica on sync. Concurrent writes converge on pull
   whichever replica merges, before and after this change and in a mixed
   fleet. Upgrade every writer; an embedder runs nothing.
+- **Rules reading another concept's optional field** (#1364): nothing is
+  rewritten, and no rule changes its identity. A stored rule answers the
+  rows without the field once its replica runs this release; a replica on an
+  older one still leaves them out. The same way, a stored rule that reads a
+  member another premise may miss stops answering for the records without it.
 - Two numbers of one value equal whatever types read them: nothing
   stored or synced changes, no identity moves and nothing is rewritten.
   A stored rule keeps its identity and now keeps the rows its `==`
