@@ -29,6 +29,7 @@
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -438,14 +439,36 @@ impl Pattern {
         }
     }
 
-    /// Whether this pattern, a member of a map, is a variable of a kind
-    /// that may be absent: a member the map may not hold.
+    /// Whether this pattern, a member of a map, is a variable or a blank of
+    /// a kind that may be absent: a member the map may not hold. A rule that
+    /// uses the variable once holds a blank in its place.
     fn optional_member(&self) -> Option<&Term<Any>> {
         match self {
-            Pattern::Term(term @ Term::Variable { name: Some(_), .. }) if term.is_optional() => {
-                Some(term)
-            }
+            Pattern::Term(term @ Term::Variable { .. }) if term.is_optional() => Some(term),
             _ => None,
+        }
+    }
+
+    /// Collect into `found` the variable of every optional member of a
+    /// map in this pattern, at any depth.
+    pub(crate) fn optional_members(&self, found: &mut HashSet<String>) {
+        match self {
+            Pattern::Term(_) => {}
+            Pattern::Map(map) => {
+                for (_, part) in &map.entries {
+                    match part.optional_member().and_then(Term::name) {
+                        Some(name) => {
+                            found.insert(name.to_string());
+                        }
+                        None => part.optional_members(found),
+                    }
+                }
+            }
+            Pattern::List(list) => {
+                for part in &list.items {
+                    part.optional_members(found);
+                }
+            }
         }
     }
 
@@ -499,17 +522,10 @@ impl Pattern {
                     let Value::Composite(others) = leaf(rest)? else {
                         return None;
                     };
-                    if others.kind() != CompositeKind::Map {
+                    if !others.is_map() || entries.iter().any(|(key, _)| others.has(key)) {
                         return None;
                     }
-                    let named: Vec<_> = entries.iter().map(|(key, _)| key.clone()).collect();
-                    let rest: Vec<_> = others.entries().collect();
-                    if rest.iter().any(|(key, _)| named.contains(key)) {
-                        return None;
-                    }
-                    let mut all = entries;
-                    all.extend(rest);
-                    Composite::map(all).ok()?
+                    others.with(entries).ok()?
                 } else {
                     Composite::map(entries).ok()?
                 }
@@ -526,9 +542,10 @@ impl Pattern {
                     if others.kind() != list.kind() {
                         return None;
                     }
-                    items.extend(others.items());
+                    others.preceded_by(items).ok()?
+                } else {
+                    list.holding(items).ok()?
                 }
-                list.holding(items).ok()?
             }
         };
         Some(Value::Composite(composite))
@@ -636,13 +653,11 @@ impl Pattern {
                 match pattern.rest.as_deref() {
                     None | Some(Term::Variable { name: None, .. }) => Ok(true),
                     Some(rest) => {
-                        let others = composite.entries().filter(|(key, _)| {
-                            !pattern.entries.iter().any(|(named, _)| named == key)
-                        });
+                        let named = pattern.entries.iter().map(|(key, _)| key);
                         // Entries read out of a map make a map: what is
                         // refused here is a map past the encoder's
                         // limits, which the one read already is not.
-                        let Ok(others) = Composite::map(others) else {
+                        let Some(others) = composite.without(named) else {
                             return Ok(false);
                         };
                         Ok(unify_leaf(rest, &Value::Composite(others), row))
@@ -671,7 +686,7 @@ impl Pattern {
                     Some(run) => {
                         // Items read out of a tuple make a tuple, and of a
                         // list a list, as above.
-                        let Ok(others) = pattern.holding(items) else {
+                        let Some(others) = composite.after(named) else {
                             return Ok(false);
                         };
                         Ok(unify_leaf(run, &Value::Composite(others), row))
