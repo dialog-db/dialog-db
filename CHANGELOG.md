@@ -2710,7 +2710,8 @@ What this changes for you:
   ?c) (?c :c/has* ?m) (?c :c/member* ?q)`, `... #{[:li ?m]}` is not there for
   a channel with no member. It was drawn with an empty list. So is a page
   with an `unless` on what it determines. List or count what the condition is
-  about, or leave the condition out, to keep the page.
+  about, or leave the condition out, to keep the page. A list of one of many,
+  a tag or a message, does not show what has it.
 - Drawing a set that shows a text many entries lead to takes time in the
   number of entries, no longer in its square.
 - Accepted, and refused before: a keyed spread that shows only a text of its
