@@ -11,6 +11,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 mod owed;
 mod reach;
+mod reach_more;
 
 use std::collections::HashSet;
 
