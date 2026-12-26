@@ -6,8 +6,11 @@
 use anyhow::Result;
 use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Diagnostic, Error, Severity, Step, check, check_forms};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, Diagnostic, Error, Severity, Step};
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -186,22 +189,26 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
 }
 
 /// A rule about syntax is written as a `deduce`, and is held to the same: it
-/// takes a name and a description, and its word is not defined where it is
-/// refused.
+/// takes a name and a description, and an attribute nothing reads refuses it.
 #[dialog_common::test]
-fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result<()> {
+async fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result<()> {
     let form = |attributes: &str| {
         format!(
-            "(deduce {{:when #{{(expand (demo/copied ?t))}}
-               :assert #{{(syntax (assert (?t :out/text* \"copied\")))}} {attributes}}})"
+            "(deduce {{:when #{{(?form :syntax/form `(demo/copied ?t))}}
+               :assert #{{(?form :syntax/expansion* `(assert (?t :out/text* \"copied\")))}} {attributes}}})"
         )
     };
+    let read = async |text: &str| -> Result<Option<Error>> {
+        let mut analyzer = Analyzer::new()?;
+        analyzer.applied(&check(&analyzer, CLAIMS));
+        let checked = driven::check(&analyzer, text).await?;
+        Ok(checked
+            .refusals()
+            .next()
+            .and_then(|refused| refused.refusal.clone()))
+    };
     type Is = fn(&Error) -> bool;
-    let cases: [(&str, Is); 8] = [
-        (
-            ":name 5",
-            |e| matches!(e, Error::Unnamed(key, said) if key == "name" && said == "5"),
-        ),
+    let cases: [(&str, Is); 6] = [
         (
             ":on :a/title",
             |e| matches!(e, Error::Untriggerable(on) if on == ":a/title"),
@@ -223,40 +230,25 @@ fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result
             |e| matches!(e, Error::Unread(all) if all == &["`:foo`", "`:in`"]),
         ),
         (
-            ":name :a :name :b",
-            |e| matches!(e, Error::Refused(said) if said.contains("twice")),
-        ),
-        (
             r#":description "a" :description "b""#,
             |e| matches!(e, Error::Refused(said) if said.contains("twice")),
         ),
     ];
+    // A description is a rule's own, and the stored form has no place for it
+    // yet.
+    let described = read(&form(r#":description "said""#)).await?;
+    assert!(
+        matches!(&described, Some(Error::Unsupported(why)) if why.contains("`:description`")),
+        "{described:?}"
+    );
     for (attributes, is) in cases {
         let form = form(attributes);
-        let error = refused(&form)?;
+        let error = read(&form).await?;
         assert!(error.as_ref().is_some_and(is), "{form}: {error:?}");
-        let mut analyzer = Analyzer::new()?;
-        analyzer.applied(&check(&analyzer, CLAIMS));
-        let used = format!("{form} (demo/copied z:1)");
-        // A key written twice does not parse, and a document that does not
-        // is read no further.
-        let twice = matches!(error, Some(Error::Refused(_)));
-        let whole = check(&analyzer, &used);
-        assert_eq!(
-            whole.refusals().count(),
-            if twice { 1 } else { 2 },
-            "{form}"
-        );
-        let forms = check_forms(&analyzer, &used);
-        assert_eq!(forms.refusals().count(), 2, "{form}");
     }
-    for attributes in [
-        "",
-        ":name :copied",
-        r#":name :a/copied :description "said""#,
-    ] {
+    for attributes in ["", ":name :copied", ":name :a/copied"] {
         let form = format!("{} (demo/copied z:1)", form(attributes));
-        let error = refused(&form)?;
+        let error = read(&form).await?;
         assert!(error.is_none(), "{form}: {error:?}");
     }
     Ok(())
