@@ -24,6 +24,7 @@ use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{Cardinality, ConceptQuery, DeductiveRule, Entity, Match, Parameters, Premise, Term};
 use crate::{Constraint, Proposition, TypeError, Value};
+use dialog_common::ConditionalSend;
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use serde_json::{Value as Json, json};
 use std::cmp::Ordering;
@@ -32,7 +33,10 @@ use std::collections::BTreeSet;
 /// What `work` gives, which has a minute to give it: typing that does not
 /// end is told as that. A browser has no thread to wait on, so there the
 /// runner's own limit tells it.
-fn ends<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+fn ends<T: ConditionalSend + 'static>(
+    what: &str,
+    work: impl FnOnce() -> T + ConditionalSend + 'static,
+) -> T {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::sync::mpsc::channel;
