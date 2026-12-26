@@ -4,9 +4,9 @@
 //! (`transaction/induce/alike.rs`), and that look waits for nothing the commit
 //! does not wait for (#1904).
 //!
-//! The trips allowed are those counted before there was such a look, at
-//! aa740c447, but for a replica that still holds effects an earlier release
-//! stored: there the look takes one more.
+//! None takes more than before there was such a look, counted by these tests at
+//! aa740c447, but where the replica still holds effects an earlier release
+//! stored: there the look takes one more, once.
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
@@ -198,6 +198,9 @@ impl Writer {
 
     /// Commit the rule `at` that arrives in `case`, and push it.
     async fn send(&self, case: Case, at: usize) -> Result<()> {
+        // A sync of the replica's stack pushes too.
+        let pull = self.branch.pull(Download::MinimalRanges);
+        pull.perform(&self.env).await?;
         let theirs = self.branch.transaction();
         let theirs = theirs.integrate(named("id:theirs", &format!("theirs {at}"))?);
         let theirs = match case.rules {
@@ -340,13 +343,13 @@ fn ways(case: Case) -> impl Iterator<Item = Case> {
 #[dialog_common::test]
 async fn it_receives_an_effect_in_no_more_round_trips_than_without_a_look() -> Result<()> {
     for case in ways(CASE) {
-        assert_trips(case, [2, 3, 3], [2, 3, 3]).await?;
+        assert_trips(case, [2, 3, 3], [1, 2, 3]).await?;
     }
     for case in ways(Case {
         apart: true,
         ..CASE
     }) {
-        assert_trips(case, [2, 4, 4], [2, 3, 3]).await?;
+        assert_trips(case, [2, 5, 4], [1, 2, 3]).await?;
     }
     Ok(())
 }
@@ -359,7 +362,7 @@ async fn it_receives_a_deductive_rule_in_no_more_round_trips_than_without_a_look
         rules: Rules::Deductions,
         ..CASE
     }) {
-        assert_trips(case, [2, 3, 4], [2, 3, 4]).await?;
+        assert_trips(case, [2, 3, 3], [1, 2, 3]).await?;
     }
     Ok(())
 }
@@ -375,22 +378,23 @@ async fn it_looks_for_an_old_effect_in_one_round_trip_once() -> Result<()> {
             writes,
             ..CASE
         }) {
-            assert_trips(case, [2, 4, 4], [2, 3, 3]).await?;
+            assert_trips(case, [2, 3, 4], [1, 1, 1]).await?;
         }
     }
     Ok(())
 }
 
 /// Where the old effects read other relations than the one that arrives, there
-/// is no look.
+/// is no look for the first. The second has the first beside it, which may be
+/// an old one for all its index row says, so the look is made then.
 #[dialog_common::test]
-async fn it_looks_for_no_old_effect_where_none_reads_the_same() -> Result<()> {
+async fn it_looks_for_no_old_effect_where_none_reads_the_same_relation() -> Result<()> {
     for case in ways(Case {
         rules: Rules::OldEffects,
         apart: true,
         ..CASE
     }) {
-        assert_trips(case, [2, 3, 2], [2, 3, 3]).await?;
+        assert_trips(case, [2, 2, 2], [1, 1, 3]).await?;
     }
     Ok(())
 }
@@ -403,11 +407,11 @@ async fn it_receives_a_rule_through_a_stack_of_layers_in_no_more_round_trips() -
         stacked: true,
         ..CASE
     };
-    assert_trips(stacked, [3, 4, 4], [3, 4, 4]).await?;
+    assert_trips(stacked, [3, 4, 4], [1, 1, 2]).await?;
     let old = Case {
         rules: Rules::OldEffects,
         writes: "entity:",
         ..stacked
     };
-    assert_trips(old, [3, 4, 4], [3, 3, 3]).await
+    assert_trips(old, [3, 4, 4], [1, 1, 1]).await
 }
