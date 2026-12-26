@@ -3,7 +3,7 @@ use crate::Claim;
 use crate::attribute::Relation;
 use crate::attribute::layer::by_place;
 use crate::attribute::query::pipelined;
-use crate::corpus::{Constrained, CorpusRelation, Selector, decode_value};
+use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
 #[cfg(feature = "trace-hydration")]
@@ -14,7 +14,7 @@ use crate::query::Application;
 use crate::query::Output;
 use crate::schema::estimate_cost;
 use crate::selection::{Match, Part, Scanned, Selection, Standing};
-use crate::type_system::{Primitive, Type as Kind};
+use crate::type_system::{IntervalBound, Primitive, Type as Kind};
 use crate::types::{Any, Record};
 use crate::{
     Entity, EvaluationError, Field, Parameters, Requirement, Schema, Term, Type, Value, try_stream,
@@ -1365,13 +1365,10 @@ impl AttributeQueryAll {
                     && let Some(interval) = kind
                         .refinement()
                         .and_then(|refinement| refinement.interval.as_ref())
-                    && interval.value_type == Type::Symbol
                 {
                     for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
                         let Some(bound) = bound else { continue };
-                        let Some((Value::Symbol(attribute), [])) =
-                            decode_value(Type::Symbol, &bound.encoded)
-                        else {
+                        let Some(Value::Symbol(attribute)) = bound.value() else {
                             continue;
                         };
                         selector = Some(push_attribute_bound(
@@ -1503,15 +1500,18 @@ impl AttributeQueryAll {
                     && let Some(interval) = kind
                         .refinement()
                         .and_then(|refinement| refinement.interval.as_ref())
-                    && let Some((data_type, across)) =
-                        pushable_type(kind.primitive_part().required(), interval.value_type)
                 {
                     let view = kind.literal_reading();
+                    let mut across = false;
                     for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
                         let Some(bound) = bound else { continue };
-                        let Some(value) =
-                            adapt_bound(interval.value_type, &bound.encoded, data_type)
+                        let Some((data_type, spans)) =
+                            pushable_type(kind.primitive_part().required(), bound.value_type)
                         else {
+                            continue;
+                        };
+                        across |= spans;
+                        let Some(value) = adapt_bound(bound, data_type) else {
                             continue;
                         };
                         let pushed = match view {
@@ -1570,14 +1570,13 @@ pub(crate) fn selects_value_range(is: &Term<Any>) -> bool {
     else {
         return false;
     };
-    let Some((data_type, _)) = pushable_type(kind.primitive_part().required(), interval.value_type)
-    else {
-        return false;
-    };
     [&interval.lower, &interval.upper]
         .into_iter()
         .flatten()
-        .any(|bound| adapt_bound(interval.value_type, &bound.encoded, data_type).is_some())
+        .any(|bound| {
+            pushable_type(kind.primitive_part().required(), bound.value_type)
+                .is_some_and(|(data_type, _)| adapt_bound(bound, data_type).is_some())
+        })
 }
 
 /// The term a scan's `is` resolves to over `source`: itself where `source`
@@ -1771,11 +1770,9 @@ fn single_comparable_type(primitive: Primitive) -> Option<Type> {
 /// means no push: an unadaptable literal (`1.5` against integer data, a
 /// string against a symbol column) admits no row of that type, and the
 /// residual comparison already filters them all.
-fn adapt_bound(literal_type: Type, encoded: &[u8], data_type: Type) -> Option<Value> {
-    let (value, rest) = decode_value(literal_type, encoded)?;
-    if !rest.is_empty() {
-        return None;
-    }
+fn adapt_bound(bound: &IntervalBound, data_type: Type) -> Option<Value> {
+    let literal_type = bound.value_type;
+    let value = bound.value()?;
     if literal_type == data_type {
         return Some(value);
     }
@@ -2214,8 +2211,8 @@ mod tests {
                 views: Views::default(),
                 among: None,
                 interval: Some(Box::new(Interval {
-                    value_type: Type::String,
                     lower: Some(IntervalBound {
+                        value_type: Type::String,
                         encoded: encode_value_owned(&Value::String("Q".into())),
                         inclusive: true,
                     }),
@@ -2263,8 +2260,8 @@ mod tests {
                 views: Views::default(),
                 among: None,
                 interval: Some(Box::new(Interval {
-                    value_type: Type::String,
                     lower: Some(IntervalBound {
+                        value_type: Type::String,
                         encoded: encode_value_owned(&Value::String("Q".into())),
                         inclusive: true,
                     }),

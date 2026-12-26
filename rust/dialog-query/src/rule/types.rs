@@ -404,15 +404,15 @@ impl TypeEnv {
                 waiting,
                 &mut current,
                 &mut narrowings,
-            )
+            );
         };
         // What a formula makes of a variable read as a float has the size of
         // that variable, which another formula or an `=` may give it, so
         // these are settled first.
         if !equalities.read.is_empty() {
-            settle(&mut ctx, &equalities.read)?;
+            settle(&mut ctx, &equalities.read);
         }
-        settle(&mut ctx, &[])?;
+        settle(&mut ctx, &[]);
         Self::check_records(&mut ctx, &records)?;
 
         let named: HashMap<String, VarId> = ctx
@@ -489,7 +489,7 @@ impl TypeEnv {
             &[],
             &mut current,
             &mut narrowings,
-        )?;
+        );
         // Last, so a type the head gives has reached every variable tied to
         // its own: a constant narrows what the types leave open, and
         // conflicts with none.
@@ -502,7 +502,7 @@ impl TypeEnv {
                 &[],
                 &mut current,
                 &mut narrowings,
-            )?;
+            );
         }
         Self::check_schemes(&ctx, &schemes)?;
 
@@ -742,7 +742,13 @@ impl TypeEnv {
                     continue;
                 };
                 let before = Self::held(ctx, *var);
-                if before.meet_values(&kind).is_none_or(|met| met == before) {
+                // Only what narrows is taken, or this would not end: naturals
+                // and floats, met with integers, are the integers in two
+                // types where they were in one.
+                if before
+                    .meet_values(&kind)
+                    .is_none_or(|met| met == before || !Self::narrows(&before, &met))
+                {
                     continue;
                 }
                 // The two meet, so this conflicts with nothing.
@@ -765,6 +771,24 @@ impl TypeEnv {
                 return;
             }
         }
+    }
+
+    /// Whether `met`, what `held` was met with something to, comes no later
+    /// than it in the order typing narrows in: that of the widest number type
+    /// one has and the other has not. A type taken away narrows, and so does
+    /// one replaced by types of fewer numbers, an integer by a natural or a
+    /// float by an integer and a natural.
+    fn narrows(held: &Kind, met: &Kind) -> bool {
+        let numbers = |kind: &Kind| {
+            [
+                ValueType::Decimal,
+                ValueType::Float,
+                ValueType::SignedInt,
+                ValueType::UnsignedInt,
+            ]
+            .map(|number| kind.primitive_part().contains(number))
+        };
+        numbers(met) <= numbers(held)
     }
 
     /// What `scheme` says of its variables, from what they hold so far.
@@ -1043,6 +1067,17 @@ impl TypeEnv {
     /// What is only read as a float takes the type of what it reads where the
     /// two share one, so the quotient of a `float:32` is a `float:32`, and
     /// gives it none.
+    ///
+    /// This ends for every input. A round is followed by another only where
+    /// it left a variable of another type, and that type is a meet of the one
+    /// the variable was of, with those it is set equal to or with the one
+    /// it reads: of fewer types, of narrower number types
+    /// ([`Self::narrows`]), or refined further. Types are finitely many. A
+    /// refinement is made of what the premises say: a bound of an interval is
+    /// picked among theirs by a total order, and a set is a union or an
+    /// intersection of theirs. So each of the variables, as many as the
+    /// premises name, narrows finitely often. [`Self::settle_schemes`]
+    /// narrows in the same order.
     fn settle_equalities(
         ctx: &mut Context,
         equalities: &Ties,
@@ -1050,9 +1085,9 @@ impl TypeEnv {
         waiting: &[(VarId, VarId)],
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
-    ) -> Result<(), InferenceError> {
+    ) {
         if equalities.both.is_empty() && equalities.read.is_empty() {
-            return Ok(());
+            return;
         }
         let mut parent: HashMap<VarId, VarId> = HashMap::new();
         let find = |parent: &mut HashMap<VarId, VarId>, mut x: VarId| -> VarId {
@@ -1080,17 +1115,6 @@ impl TypeEnv {
             components.entry(root).or_default().push(v);
         }
 
-        let narrow = |ctx: &mut Context, v: VarId, kind: Kind| {
-            ctx.unify(&Inferred::Variable(v), &Inferred::Static(kind))
-                .map(drop)
-                .map_err(|reason| InferenceError::Conflict {
-                    variable: ctx
-                        .named_vars()
-                        .find_map(|(name, id)| (*id == v).then(|| name.clone()))
-                        .unwrap_or_default(),
-                    reason: reason.to_string(),
-                })
-        };
         loop {
             let mut changed = false;
             for &(value, read) in &equalities.read {
@@ -1098,8 +1122,7 @@ impl TypeEnv {
                 if let Some(kind) = Self::shared(&Self::resolve(ctx, value).required(), &held)
                     && kind != held
                 {
-                    narrow(ctx, read, kind)?;
-                    changed = true;
+                    changed |= ctx.narrow(read, kind);
                 }
             }
             for members in components.values() {
@@ -1111,10 +1134,10 @@ impl TypeEnv {
                     continue;
                 };
                 for &v in members {
-                    if Self::resolve(ctx, v) != meet {
-                        narrow(ctx, v, meet.clone())?;
-                        changed = true;
+                    if Self::resolve(ctx, v) == meet {
+                        continue;
                     }
+                    changed |= ctx.narrow(v, meet.clone());
                 }
             }
             if !changed {
@@ -1122,7 +1145,6 @@ impl TypeEnv {
             }
             Self::settle_schemes(ctx, schemes, waiting, current, narrowings);
         }
-        Ok(())
     }
 
     /// Whether `term` is a variable that reads the value it is set equal to
