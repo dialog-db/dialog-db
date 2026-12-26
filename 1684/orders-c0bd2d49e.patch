@@ -1,0 +1,125 @@
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/induce/trigger/tests/owed.rs b/rust/dialog-repository/src/repository/branch/transaction/induce/trigger/tests/owed.rs
+index b4c688de8..7abfbb53f 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/induce/trigger/tests/owed.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/induce/trigger/tests/owed.rs
+@@ -1066,3 +1066,42 @@ on_both_providers! {
+         it_fires_a_moved_rule_for_what_a_layer_received_on_a_volatile_replica,
+         it_fires_a_moved_rule_for_what_a_layer_received_on_a_filesystem_replica;
+ }
++
++struct Rnd(u64);
++impl Rnd { fn n(&mut self, n: u64) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; ((self.0 >> 11) % n) as usize } }
++/// What a layer receives, in random orders with commits, the layer away, the upgrade, a peer's upgrade and the old body back: each document fires once.
++async fn zz_layers<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
++    let get = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
++    let returns = std::env::var("ZZ_RETURNS").is_ok(); let mut tally = std::collections::BTreeMap::<String, usize>::new(); let mut shown = 0;
++    let titles: Vec<String> = (0..14).map(|i| format!("doc:{i}")).collect(); let repo = test_repo(&operator, &peer).await; let old = "rule:11111111111111111111111111111111"; let body = Value::Bytes(effect(Some(NOTES), None)?.encode());
++    for seed in get("ZZ_FROM", 0)..get("ZZ_TO", 100) { let mut r = Rnd(0x9E3779B97F4A7C15 ^ (seed + 1).wrapping_mul(0xD1B54A32D192ED03)); for _ in 0..5 { r.n(2); }
++        let failing = Failing::new(operator.clone()); let branch = repo.branch(format!("l-{seed}").as_str()).open().perform(&failing).await?;
++        let mut held = Changes::new(); LayerDeclaration::new(NOTES.parse()?, LayerType::Branch).assert(&mut held); for of in &titles { held.associate("doc/title".parse()?, of.parse()?, Value::String("a".into()), Cardinality::Many); }
++        held.associate(source_attr(), old.parse()?, body.clone(), Cardinality::One); also()?.assert(&mut held); arrive(&branch, &operator, held).await?;
++        let mut got: Vec<String> = vec!["doc:0".into()]; let mint = async |n: &Vec<String>| -> Result<Revision> { let mut c = Changes::new(); let of = n.last().unwrap(); c.associate("cmd/done".parse()?, of.parse()?, Value::String("a".into()), Cardinality::Many); let donor = repo.branch(format!("d-{seed}").as_str()).open().perform(&operator).await?; arrive(&donor, &operator, c).await?; donor.refresh(&operator).await?; Ok(donor.revision().context("a revision")?) };
++        let mut at = mint(&got).await?; point(&branch, &operator, &at).await?; alone!(branch, &failing, note("doc:100")?);
++        let mut here = true; let mut away = false; let mut said: Vec<String> = vec![]; let mut moved: Vec<String> = vec![]; let mut along: Vec<String> = vec![]; let mut refused = 0;
++        for step in 0..18 { let last = step >= 14; if last && away { failing.heal(); away = false; said.push("reads again".into()); }
++            let commit = async |how: &str, n: usize| -> Result<()> { if how == "stack" { stacked!(branch, &failing, note(&format!("doc:2{n:02}"))?); } else { alone!(branch, &failing, note(&format!("doc:2{n:02}"))?); } Ok(()) };
++            let pick = match step { 14 if here => 6, 14.. => 3, _ => r.n(9) };
++            let done: Result<()> = match pick {
++                0 | 1 if got.len() < 13 => { got.push(format!("doc:{}", got.len())); at = mint(&got).await?; point(&branch, &operator, &at).await?; branch.refresh(&operator).await?; said.push(format!("{} received{}", got.last().unwrap(), if away { ", away" } else { "" })); if away { failing.fault(Blake3Hash::from(*at.tree.hash()), Fault::Away); } Ok(()) }
++                2 => { said.push("alone".into()); commit("alone", step).await }
++                3 | 4 => { said.push("stack".into()); commit("stack", step).await }
++                5 => { away = !away; said.push(if away { "goes away" } else { "reads again" }.into()); if away { failing.fault(Blake3Hash::from(*at.tree.hash()), Fault::Away); } else { failing.heal(); } Ok(()) }
++                6 if here => { said.push("upgrade".into()); branch.refresh(&failing).await?; match branch.upgrade_rules().perform(&failing).await { Ok(_) => { here = false; branch.refresh(&failing).await?; Ok(()) } Err(e) => Err(e.into()) } }
++                7 if here => { let mut c = Changes::new(); let both = returns && r.n(2) == 0; if !both { c.dissociate(source_attr(), old.parse()?, body.clone()); here = false; } effect(Some(NOTES), None)?.assert(&mut c); arrive(&branch, &operator, c).await?; branch.refresh(&failing).await?; said.push(if both { "a peer's upgrade arrives with the old body" } else { "a peer's upgrade arrives" }.into()); Ok(()) }
++                8 if returns && !here => { let mut c = Changes::new(); c.associate(source_attr(), old.parse()?, body.clone(), Cardinality::One); arrive(&branch, &operator, c).await?; branch.refresh(&failing).await?; here = true; said.push("the old body is back".into()); Ok(()) }
++                _ => Ok(()) };
++            if let Err(e) = done { refused += 1; said.push(format!("REFUSED {}", format!("{e:#}").chars().take(160).collect::<String>())); branch.refresh(&operator).await?; }
++            // what fired, seen with every layer there, and taken away as a peer would
++            branch.refresh(&operator).await?; let stack = branch.stack().perform(&operator).await?; let rows = seen(&stack, &operator, None).await?; let mut taken = Changes::new();
++            for row in &rows { let of = row.split(' ').next().unwrap_or_default().to_string(); taken.dissociate("log/seen".parse()?, of.parse()?, Value::String("a".into())); said.push(format!("[{of}]")); moved.push(of); }
++            let mut terms = Parameters::new(); terms.insert("this".into(), Term::var("this")); let predicate = json!({ "with": { "also": text("log/also", None) } }); let query = ConceptQuery { predicate: serde_json::from_value(predicate)?, terms };
++            let rows2: Vec<ConceptConclusion> = branch.query().select(query).perform(&operator).try_vec().await?; for row in &rows2 { taken.dissociate("log/also".parse()?, row.entity().clone(), Value::String("a".into())); along.push(row.entity().to_string()); }
++            if !rows.is_empty() || !rows2.is_empty() { arrive(&branch, &operator, taken).await?; branch.refresh(&operator).await?; } }
++        let mut bad = false; for (what, fired) in [("moved", &moved), ("along", &along)] { for of in &got { let n = fired.iter().filter(|x| *x == of).count(); let kind = match (of == "doc:0", n) { (true, 0) => "held: right", (true, _) => "held: FIRED", (_, 1) => "came: right", (_, 0) => "came: LOST", _ => "came: TWICE" }; *tally.entry(format!("{what} {kind}")).or_default() += 1; bad |= !kind.ends_with("right"); } }
++        *tally.entry("refused steps".into()).or_default() += refused; if (bad || refused > 0) && shown < 8 { shown += 1; println!("BAD {bad} seed {seed}: moved {moved:?} along {along:?} {said:?}"); } }
++    println!("LAYERS, old body returns {returns}: {tally:?}"); Ok(()) }
++#[tokio::test]
++async fn zz_layer_orders() -> Result<()> { let (operator, peer) = test_session_with_peer().await; zz_layers(operator, peer).await }
+diff --git a/rust/dialog-repository/src/repository/branch/upgrade_firing_tests.rs b/rust/dialog-repository/src/repository/branch/upgrade_firing_tests.rs
+index e058630ee..439a58599 100644
+--- a/rust/dialog-repository/src/repository/branch/upgrade_firing_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/upgrade_firing_tests.rs
+@@ -1258,3 +1258,73 @@ async fn it_fires_no_moved_rule_of_a_replica_the_release_before_wrote() -> Resul
+     }
+     Ok(())
+ }
++
++struct Rnd(u64);
++impl Rnd { fn n(&mut self, n: u64) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; ((self.0 >> 11) % n) as usize } }
++
++/// Names arrive or are written, the old body comes back, the branch upgrades or pulls a peer's upgrade: how often each name fires.
++async fn zz_orders<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>, what: &str) -> Result<()> {
++    let get = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
++    let returns = std::env::var("ZZ_RETURNS").is_ok(); let rule = labels()?; let repo = test_repo(session, peer).await; let mut tally = std::collections::BTreeMap::<&str, usize>::new(); let mut shown = 0;
++    for seed in get("ZZ_FROM", 0)..get("ZZ_TO", 200) { let mut r = Rnd(0x9E3779B97F4A7C15 ^ (seed + 1).wrapping_mul(0xD1B54A32D192ED03)); for _ in 0..5 { r.n(2); }
++        let branch = repo.branch(format!("o-{what}-{seed}").as_str()).open().perform(session).await?;
++        stored(&branch, session, &rule, &[("user/name", "id:ann", text("Ann")), ("out/label", "id:ann", text("Edited"))]).await?;
++        let mut adopted: Vec<String> = vec![]; let mut first = true; let mut old = true; let mut new = false; let mut names: Vec<(String, usize)> = vec![("id:ann".into(), 0)]; let mut said: Vec<String> = vec![];
++        if r.n(4) > 0 { commits(&branch, session, "before").await?; said.push("commit".into()); first = false; } else { said.push("no commit yet".into()); }
++        for step in 0..10 { let mut ran = false;
++            match r.n(7) {
++                0 | 1 => { let of = format!("id:p{step}"); arrived(&branch, session, &[("user/name", of.as_str(), text(&of))]).await?; said.push(format!("{of} arrives")); names.push((of, 0)); }
++                2 => { let of = format!("id:w{step}"); branch.transaction().assert(dialog_query::the!("user/name").of(of.parse::<Entity>()?).is(of.clone())).commit().publish().perform(session).await?; branch.refresh(session).await?; said.push(format!("{of} written")); names.push((of, 0)); ran = true; }
++                3 => { commits(&branch, session, &format!("{step}")).await?; said.push("commit".into()); ran = true; }
++                4 if returns && !old => { stored(&branch, session, &rule, &[]).await?; old = true; said.push("old body back".into()); }
++                5 if old => { upgrades(&branch, session, &rule).await?; old = false; new = true; said.push("upgrade".into()); ran = true; }
++                6 if old => { let mut c = Changes::new(); let source = source_attr(); c.dissociate(source, BEFORE.parse()?, Value::Bytes(rule.encode())); rule.clone().assert(&mut c); arrive(&branch, session, c).await?; branch.refresh(session).await?; old = false; new = true; said.push("a peer's upgrade arrives".into()); }
++                _ => {}
++            }
++            if ran && first { first = false; for (of, _) in &names { if of != &format!("id:w{step}") { adopted.push(of.clone()); } } } if ran { let mut edits = vec![]; for (of, times) in &mut names { if values(&branch, session, "out/label", of).await? == vec![text(if of == "id:ann" { "Ann" } else { of })] { *times += 1; said.push(format!("[{of} fires]")); edits.push(of.clone()); } }
++                if !edits.is_empty() { let edits: Vec<(&str, &str, Value)> = edits.iter().map(|of| ("out/label", of.as_str(), text("Edited"))).collect(); arrived(&branch, session, &edits).await?; } }
++        }
++        if old { continue; } if new { commits(&branch, session, "last").await?; for (of, times) in &mut names { if values(&branch, session, "out/label", of).await? == vec![text(if of == "id:ann" { "Ann" } else { of })] { *times += 1; said.push(format!("[{of} fires]")); } } }
++        let mut bad = false; for (of, times) in &names { let kind = match (of == "id:ann" || adopted.contains(of), *times) { (true, 0) => "held: right", (true, _) => "held: FIRED", (_, 1) => "came: right", (_, 0) => "came: LOST", _ => "came: TWICE" }; *tally.entry(kind).or_default() += 1; bad |= !kind.ends_with("right"); }
++        if bad && shown < 6 { shown += 1; println!("BAD {what} seed {seed}: {said:?}"); }
++    }
++    println!("ORDERS {what}, old body returns {returns}: {tally:?}"); Ok(())
++}
++#[tokio::test]
++async fn zz_upgrades() -> Result<()> { let (session, peer) = test_session_with_peer().await; zz_orders(&session, &peer, "volatile").await?; let root = tempfile::tempdir()?; let (session, peer) = filesystem_session_with_peer(root.path()).await?; zz_orders(&session, &peer, "filesystem").await }
++async fn zz_again<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
++    let rule = labels()?;
++    for how in ["never upgraded", "upgraded"] {
++        let repo = test_repo(session, peer).await; let branch = repo.branch("main").open().perform(session).await?;
++        match how { "upgraded" => { stored(&branch, session, &rule, &[("user/name", "id:ann", text("Ann")), ("out/label", "id:ann", text("Edited"))]).await?; commits(&branch, session, "a").await?; upgrades(&branch, session, &rule).await?; }
++            _ => { arrived(&branch, session, &[("user/name", "id:ann", text("Ann"))]).await?; branch.transaction().assert(rule.clone()).commit().publish().perform(session).await?; branch.refresh(session).await?; } }
++        arrived(&branch, session, &[("user/name", "id:bob", text("Bob"))]).await?; commits(&branch, session, "b").await?;
++        let mut out = vec![];
++        for step in ["before", "retracted here", "installed again here", "retracted by a peer", "installed again by a peer"] {
++            match step { "retracted here" => { branch.transaction().retract(rule.clone()).commit().publish().perform(session).await?; branch.refresh(session).await?; }
++                "installed again here" => { branch.transaction().assert(rule.clone()).commit().publish().perform(session).await?; branch.refresh(session).await?; }
++                "retracted by a peer" => { let mut c = Changes::new(); rule.clone().retract(&mut c); arrive(&branch, session, c).await?; branch.refresh(session).await?; commits(&branch, session, "c").await?; }
++                "installed again by a peer" => { let mut c = Changes::new(); rule.clone().assert(&mut c); arrive(&branch, session, c).await?; branch.refresh(session).await?; commits(&branch, session, "d").await?; } _ => {} }
++            let mut at = vec![]; for of in ["id:ann", "id:bob"] { at.push(format!("{:?}", values(&branch, session, "out/label", of).await?)); let v = values(&branch, session, "out/label", of).await?; let _ = v; arrived(&branch, session, &[("out/label", of, text("Edited"))]).await?; }
++            out.push(format!("{step}: {}", at.join(" ")));
++        }
++        println!("AGAIN {how}: {out:#?}");
++    }
++    Ok(())
++}
++#[tokio::test]
++async fn zz_installed_again() -> Result<()> { let (session, peer) = test_session_with_peer().await; zz_again(&session, &peer).await }
++
++#[tokio::test]
++async fn zz_withdrawn() -> Result<()> { let (session, peer) = test_session_with_peer().await; let (session, peer) = (&session, &peer); let rule = labels()?;
++    for upgraded in [false, true] { for by in ["here", "a peer"] { for back in ["received", "installed here"] {
++        let repo = test_repo(session, peer).await; let branch = repo.branch("main").open().perform(session).await?;
++        if upgraded { stored(&branch, session, &rule, &[("user/name", "id:ann", text("Ann")), ("out/label", "id:ann", text("Edited"))]).await?; commits(&branch, session, "a").await?; upgrades(&branch, session, &rule).await?; }
++        else { arrived(&branch, session, &[("user/name", "id:ann", text("Ann"))]).await?; branch.transaction().assert(rule.clone()).commit().publish().perform(session).await?; branch.refresh(session).await?; }
++        arrived(&branch, session, &[("user/name", "id:bob", text("Bob"))]).await?; commits(&branch, session, "b").await?;
++        arrived(&branch, session, &[("out/label", "id:ann", text("Edited")), ("out/label", "id:bob", text("Edited"))]).await?; commits(&branch, session, "b2").await?;
++        if by == "here" { branch.transaction().retract(rule.clone()).commit().publish().perform(session).await?; branch.refresh(session).await?; } else { let mut c = Changes::new(); rule.clone().retract(&mut c); arrive(&branch, session, c).await?; branch.refresh(session).await?; commits(&branch, session, "c").await?; }
++        arrived(&branch, session, &[("user/name", "id:cat", text("Cat"))]).await?; commits(&branch, session, "d").await?;
++        if back == "received" { let mut c = Changes::new(); rule.clone().assert(&mut c); arrive(&branch, session, c).await?; branch.refresh(session).await?; commits(&branch, session, "e").await?; } else { branch.transaction().assert(rule.clone()).commit().publish().perform(session).await?; branch.refresh(session).await?; }
++        let mut out = vec![]; for of in ["id:ann", "id:bob", "id:cat"] { out.push(format!("{:?}", values(&branch, session, "out/label", of).await?)); }
++        println!("WITHDRAWN by {by}, {back} again, upgraded {upgraded}: {}", out.join(" ")); } } } Ok(()) }

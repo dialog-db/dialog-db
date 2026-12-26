@@ -22,3 +22,8 @@ Run with `RUST_MIN_STACK=33554432`.
 - `ZZ_BASE=1` turns the watch off.
 
 A layer holds 1,200 facts of about 300 bytes, so its tree has more than one level, and the replica pulled with `Download::MinimalRanges` and no budget for reading ahead.
+
+## Second look at #1684, c0bd2d49e
+
+- `1684/orders-c0bd2d49e.patch`: `zz_withdrawn` (a rule withdrawn after the upgrade and received again), `zz_layer_orders` (what a durable layer receives, the layer away at times), `zz_upgrades` (the random orders of the first look). `ZZ_RETURNS=1` lets the old body come back, `ZZ_FROM` and `ZZ_TO` choose the seeds.
+- `1684/withdrawn-cure.patch`: the cure tried for the first.
