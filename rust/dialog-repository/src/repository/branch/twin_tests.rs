@@ -761,6 +761,40 @@ async fn refuses_between_others<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
     Ok(())
 }
 
+/// The second twin took a longer history over before it wrote, so its first
+/// commit stands past every one of the first twin's, and no version both
+/// claim is one it wrote. Another writer carries it to the first.
+#[dialog_common::test]
+async fn it_refuses_a_twin_that_wrote_past_the_others_commits() -> Result<()> {
+    for (ahead, written) in [(1, 1), (3, 1), (3, 2), (5, 3)] {
+        let case = format!("{written} commits, the other's past {ahead} of another writer");
+        let world = World::new(2).await?;
+        let one = world.replica("writer", volatile().await?).await?;
+        one.write("base").await?;
+        one.push(0).await?;
+        one.push(1).await?;
+        let bob = world.replica("bob", volatile().await?).await?;
+        bob.pull(1).await?;
+        bob.write_all("bob", ahead).await?;
+        bob.push(1).await?;
+        let two = world.replica("writer", volatile().await?).await?;
+        two.pull(1).await?;
+        two.write("two").await?;
+        two.push(1).await?;
+        bob.pull(1).await?;
+        bob.write("after").await?;
+        bob.push(1).await?;
+        one.write_all("one", written).await?;
+        one.is_refused(1, &case).await?;
+        one.push(0).await?;
+        let carol = world.replica("carol", volatile().await?).await?;
+        carol.pull(0).await?;
+        carol.write("carol").await?;
+        carol.is_refused(1, &case).await?;
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_refuses_to_merge_two_who_took_a_twin_each() -> Result<()> {
     refuses_between_others(volatile).await

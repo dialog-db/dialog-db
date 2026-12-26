@@ -37,6 +37,7 @@ use dialog_corpus::{
 use dialog_effects::authority::{Identify, OperatorExt as _};
 use dialog_search_tree::{Change, Differential, Prefetch};
 use futures_util::TryStreamExt as _;
+use futures_util::future::try_join_all;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -259,13 +260,18 @@ impl Twins {
             if first.is_none() && !mistaken {
                 continue;
             }
+            // The last commit it claims is one it holds, where it tells the
+            // truth. That one can stand past every commit both claim: a twin
+            // that took a longer history over writes on from there.
+            let claimed = theirs.context.get(&origin).map(|claimed| claimed.edition);
             let last = Version::new(origin, last);
+            let claimed = claimed.map(|edition| Version::new(origin, edition));
+            let records = [claimed.as_ref(), Some(&last), first];
+            let records = records.into_iter().flatten();
             let signed = theirs.head.origin() == origin
-                || self.signed(&last, store).await?
-                || match first {
-                    Some(first) => self.signed(first, store).await?,
-                    None => false,
-                };
+                || try_join_all(records.map(|version| self.signed(version, store)))
+                    .await?
+                    .contains(&true);
             if signed {
                 return Err(raced(branch, &ours.head, &theirs.head));
             }
