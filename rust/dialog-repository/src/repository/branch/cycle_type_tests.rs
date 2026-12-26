@@ -373,3 +373,151 @@ async fn it_filters_a_cycle_by_a_type_on_a_filesystem_branch() -> Result<()> {
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     a_type_filters_a_cycle(&session, &peer).await
 }
+
+/// Prints what the programs of #1824 answer.
+#[dialog_common::test]
+async fn probe_cycle_type_1824() -> Result<()> {
+    let (session, peer) = &test_session_with_peer().await;
+    let one = |the: &str, of: &str, is: Json| {
+        json!({ "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+                "where": { "of": var(of), "is": is } })
+    };
+    let single = |the: &str, when: Vec<Json>| -> Result<DeductiveRule> {
+        let rule = json!({ "deduce": [{ "attribute": { "the": the, "cardinality": "one" },
+            "of": var("e"), "is": var("v") }], "when": when });
+        Ok(serde_json::from_value::<DeduceDescriptor>(rule)?.compile()?)
+    };
+    let stored = |of: &str, is: Value| -> Result<AttributeStatement> {
+        let mut fact = fact("k/e", of, is)?;
+        fact.cardinality = None;
+        Ok(fact)
+    };
+    let up = fact("k/up", "t:2", Value::Entity("t:1".parse()?))?;
+    let text = Value::String("x".into());
+    let number = Value::UnsignedInt(1);
+    for (name, typed_as, first, second) in [
+        (
+            "1: rule reads natural",
+            Some("uint"),
+            number.clone(),
+            text.clone(),
+        ),
+        (
+            "1b: rule reads text",
+            Some("text"),
+            text.clone(),
+            number.clone(),
+        ),
+        ("2: rule reads any", None, number.clone(), text.clone()),
+    ] {
+        for head in ["k/e", "k/z"] {
+            let repo = test_repo(session, peer).await;
+            let branch = repo.branch("main").open().perform(session).await?;
+            let is = match typed_as {
+                Some(kind) => typed("v", kind),
+                None => var("v"),
+            };
+            let made = single(
+                head,
+                vec![one("k/up", "e", typed("y", "entity")), one("k/e", "y", is)],
+            );
+            let rule = match made {
+                Ok(rule) => rule,
+                Err(error) => {
+                    println!("P {name} {head}: {error}");
+                    continue;
+                }
+            };
+            branch
+                .transaction()
+                .assert(&rule)
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+            branch
+                .transaction()
+                .assert(up.clone())
+                .assert(stored("t:1", first.clone())?)
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+            branch
+                .transaction()
+                .assert(stored("t:1", second.clone())?)
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+            for kind in [None, Some("natural:"), Some("text:")] {
+                let mut field = json!({ "the": head, "cardinality": "one" });
+                if let Some(kind) = kind {
+                    field["as"] = json!(kind);
+                }
+                let premise = Premise::Assert(serde_json::from_value::<Proposition>(json!({
+                    "assert": { "with": { "v": field } }, "where": { "this": var("e"), "v": var("v") } }))?);
+                let rows = branch
+                    .query()
+                    .select(PremiseQuery::new(vec![premise], ["e", "v"])?)
+                    .perform(session)
+                    .try_vec()
+                    .await;
+                println!(
+                    "P {name}, into {head}, asked as {kind:?}: {:?}",
+                    rows.map(|rows| spelled(&rows))
+                        .map_err(|error| error.to_string())
+                );
+            }
+        }
+    }
+    for (first, second) in [(10u32, 12u32), (12, 10)] {
+        for with in [false, true] {
+            for swapped in [false, true] {
+                let repo = test_repo(session, peer).await;
+                let branch = repo.branch("main").open().perform(session).await?;
+                let (many, single) = if swapped { ("b", "a") } else { ("a", "b") };
+                let concept = json!({ "with": {
+                    many: { "the": "r/d", "cardinality": "many" },
+                    single: { "the": "r/d", "cardinality": "one" } } });
+                if with {
+                    let rule = rule(
+                        "r/d",
+                        vec![json!({ "assert": concept,
+                        "where": { "this": var("e"), many: var("v"), single: var("w") } })],
+                    )?;
+                    branch
+                        .transaction()
+                        .assert(&rule)
+                        .commit()
+                        .publish()
+                        .perform(session)
+                        .await?;
+                }
+                for number in [first, second] {
+                    branch
+                        .transaction()
+                        .assert(fact("r/d", "t:p", Value::UnsignedInt(number.into()))?)
+                        .commit()
+                        .publish()
+                        .perform(session)
+                        .await?;
+                }
+                let premise = Premise::Assert(serde_json::from_value::<Proposition>(json!({
+                    "assert": concept, "where": { "this": var("e"), many: var("m"), single: var("o") } }))?);
+                let rows = branch
+                    .query()
+                    .select(PremiseQuery::new(vec![premise], ["m", "o"])?)
+                    .perform(session)
+                    .try_vec()
+                    .await?;
+                let rows: BTreeSet<String> = rows
+                    .iter()
+                    .map(|row| format!("{}/{}", named(row.get("m")), named(row.get("o"))))
+                    .collect();
+                println!("P table {first} then {second}, rule {with}, swapped {swapped}: {rows:?}");
+            }
+        }
+    }
+    Ok(())
+}
