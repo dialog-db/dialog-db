@@ -3602,6 +3602,11 @@ impl Scope {
                         )));
                     }
                     (Some(result), None) => result.clone(),
+                    // A number written out is one of the type the formula
+                    // makes: the length `2.0` is `2`.
+                    (None, Some(is @ Term::Number(_))) => {
+                        self.term(is, crate::phase::view::number_made(engine))?
+                    }
                     (None, Some(is)) => self.term(is, None)?,
                     (None, None) => return Err(missing("`is:` part")),
                 };

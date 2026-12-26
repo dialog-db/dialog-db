@@ -955,14 +955,15 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
             continue;
         }
         let found = refusal(&analyzer, &document)?;
-        let Some((Error::Refused(_), message)) = found else {
+        let Some((Error::Unsupported(_), message)) = found else {
             bail!("{document}: {found:?}");
         };
         said.insert(renamed(&message, &as_written));
     }
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
-        said.iter().all(|said| said.contains("read ?a as a float")),
+        said.iter()
+            .all(|said| said.contains("({:of ?a :with 1} math/sum ?b) reads 1.5 as integer")),
         "{said:?}"
     );
 
@@ -1006,14 +1007,15 @@ fn it_names_a_variable_called_as_a_column_is() -> Result<()> {
         }
         let document = format!("(select {})", order.join(" "));
         let found = refusal(&analyzer, &document)?;
-        let Some((Error::Refused(_), message)) = found else {
+        let Some((Error::Unsupported(_), message)) = found else {
             bail!("{document}: {found:?}");
         };
         said.insert(message);
     }
     assert_eq!(said.len(), 1, "{said:#?}");
     assert!(
-        said.iter().all(|said| said.contains("read ?c0 as a float")),
+        said.iter()
+            .all(|said| said.contains("({:of ?c0 :with 1} math/sum ?c3) reads 1.5 as integer")),
         "{said:?}"
     );
     Ok(())
