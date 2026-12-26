@@ -3971,8 +3971,9 @@ pub(crate) fn read_as_disjoint_types(
     // is read as its type and joins as any read does.
     // The reads are asked in one order however the premises are written and
     // their variables named, so the refusal says the same: what a formula
-    // makes or a constant is first, and each premise by its place. The later of two is named first,
-    // so a read of a type is named before the constant beside it.
+    // makes or a constant is first, and each premise by its place. The later
+    // of two is named first, so a read of a type is named before the constant
+    // beside it.
     type Asked = (usize, Vec<(String, String, bool)>);
     let mut asked: Vec<Asked> = made
         .into_iter()

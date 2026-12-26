@@ -112,7 +112,8 @@ fn it_accepts_one_value_read_as_two_number_types() -> Result<()> {
 
 /// A value read three times is refused at the read that contradicts, and
 /// the refusal names a read it contradicts: a text read beside a
-/// `natural8` and a natural read contradicts both.
+/// `natural8` and a natural read contradicts both, and the one named does not
+/// go by what the subjects are called (#1585).
 #[dialog_common::test]
 fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
     let refused = refusals("(select (?p :a/n8 ?x) (?q :a/n ?x) (?r :a/t ?x))")?;
@@ -120,7 +121,7 @@ fn it_names_the_read_a_third_read_contradicts() -> Result<()> {
         matches!(
             refused.as_slice(),
             [Error::Refused(why)]
-                if why.contains("(?r :a/t ?x) reads ?x as text, and (?p :a/n8 ?x) reads it as natural8")
+                if why.contains("(?r :a/t ?x) reads ?x as text, and (?q :a/n ?x) reads it as natural:")
                     && why.contains("no value is both")
         ),
         "{refused:?}"
