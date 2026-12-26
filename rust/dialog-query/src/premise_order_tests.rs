@@ -98,6 +98,10 @@ fn difference(of: Json, subtract: Json, is: Json) -> Json {
     )
 }
 
+fn equal(this: &str, is: &str) -> Json {
+    json!({ "assert": "==", "where": { "this": var(this), "is": var(is) } })
+}
+
 fn length(is: Json) -> Json {
     formula("text/length", json!({ "of": var("t"), "is": is }))
 }
@@ -467,6 +471,58 @@ async fn it_gives_a_formula_one_verdict_in_every_order() -> anyhow::Result<()> {
             ],
             "r",
             Ok(&[0.0, -2.0, -1.0]),
+        ),
+        (
+            "a natural and what is equal to an integer",
+            vec![
+                read("n", "uint"),
+                read_as("minus", "k", "int"),
+                equal("d", "k"),
+                sum(n(), var("d"), r()),
+            ],
+            "r",
+            Ok(&[-1.0, 1.0, 0.0]),
+        ),
+        (
+            "a natural times what two equalities make an integer",
+            vec![
+                read("n", "uint"),
+                read_as("minus", "k", "int"),
+                equal("k", "d"),
+                equal("e", "d"),
+                product(var("e"), n(), r()),
+            ],
+            "r",
+            Ok(&[0.0, -2.0, -1.0]),
+        ),
+        (
+            // The number is each of them, so it is the integer.
+            "a natural and what is equal to an integer and a float",
+            vec![
+                read("n", "uint"),
+                read_as("minus", "k", "int"),
+                read_as("minus", "f", "float"),
+                equal("d", "k"),
+                equal("f", "d"),
+                sum(n(), var("d"), r()),
+            ],
+            "r",
+            Ok(&[-1.0, 1.0, 0.0]),
+        ),
+        (
+            "a natural and what is equal to a float",
+            vec![
+                read("n", "uint"),
+                read_as("half", "f", "float"),
+                equal("d", "f"),
+                sum(n(), var("d"), r()),
+            ],
+            "r",
+            Err(&[
+                "is read as UnsignedInt",
+                "as Float",
+                "not computed together",
+            ]),
         ),
     ];
     let numbers = [

@@ -33,6 +33,9 @@ What this changes for you:
 - A natural and what a formula makes are computed as integers where that may be
   below zero. `?m` plus `?d`, with `?d` the difference of two naturals,
   answered only the rows whose difference is a natural.
+- A variable that is only equal to another, `?d` of `(?d = ?i)`, is computed
+  with in the type `?i` is read as. Beside a natural it was read as one, so an
+  effect lost the rows where `?i` is below zero.
 - A quotient of a natural by an integer is accepted. It divides as floats, as
   every quotient does.
 - What is made of numbers written out is of the type of its value. A natural
