@@ -89,15 +89,22 @@ fn deduce(to: &str, when: &str, unless: Option<&str>) -> Result<DeductiveRule> {
 /// each of the three relations a report has a row, and two rules that
 /// close a cycle through an absence test.
 fn refused() -> Result<Changes> {
+    refused_of("")
+}
+
+/// The same of other rules, `of` telling them apart: held in a layer beside
+/// the others they are rows of their own.
+fn refused_of(of: &str) -> Result<Changes> {
     let mut changes = Changes::new();
     changes.associate(
         source_attr(),
-        "rule:junk".parse()?,
+        format!("rule:junk{of}").parse()?,
         Value::Bytes(b"no rule".to_vec()),
         Cardinality::Many,
     );
-    deduce("p", "base", Some("q"))?.assert(&mut changes);
-    deduce("q", "p", None)?.assert(&mut changes);
+    let (p, q) = (format!("p{of}"), format!("q{of}"));
+    deduce(&p, "base", Some(&q))?.assert(&mut changes);
+    deduce(&q, &p, None)?.assert(&mut changes);
     Ok(changes)
 }
 
@@ -539,7 +546,7 @@ async fn a_layer_not_held<S: PeerSpace>(
 ) -> Result<()> {
     let away = test_repo(env, peer).await;
     let donor = away.branch("donor").open().perform(env).await?;
-    arrive(&donor, env, refused()?).await?;
+    arrive(&donor, env, refused_of("notes")?).await?;
     donor.refresh(env).await?;
     for at in 0..40 {
         let mut filler = Changes::new();
@@ -598,6 +605,7 @@ async fn a_layer_not_held<S: PeerSpace>(
     };
     let away_alone = ["memory:notes".to_string()];
     let mut subscriptions = Vec::new();
+    let mut without = Vec::new();
     for the in ANSWERED {
         let mut subscription = stack.subscription(report_of(the)?);
         for _ in 0..2 {
@@ -609,6 +617,7 @@ async fn a_layer_not_held<S: PeerSpace>(
             assert_eq!(left_out(subscription.report()), away_alone, "{the}: polled");
         }
         assert!(subscription.poll(env).await?.is_none(), "{the}: as it was");
+        without.push(subscription.results().len());
         subscriptions.push(subscription);
     }
     let primary: Vec<PremiseRow> = stack
@@ -679,7 +688,8 @@ async fn a_layer_not_held<S: PeerSpace>(
     let opened = branch.stack().perform(env).await?;
     // Each reads for itself: what one finds again is held for the next, so a
     // poll comes first for one stack and a read for the other.
-    for (subscription, the) in subscriptions.iter_mut().zip(ANSWERED) {
+    let asked = subscriptions.iter_mut().zip(ANSWERED).zip(without);
+    for ((subscription, the), without) in asked {
         let mut held = Vec::new();
         for polls in [arrival.polls_first, !arrival.polls_first] {
             if polls {
@@ -697,7 +707,9 @@ async fn a_layer_not_held<S: PeerSpace>(
         let fresh = opened.query();
         let fresh = fresh.select(report_of(the)?).perform(env).try_vec().await?;
         let fresh = (rows_of(&fresh), Vec::new());
-        assert_eq!(!fresh.0.is_empty(), REPORTS.contains(&the), "{the}");
+        // The layer has rows of its own, so rows without it are told apart.
+        let own = fresh.0.len() > without;
+        assert_eq!(own, REPORTS.contains(&the), "{the}");
         assert_eq!(held, [fresh.clone(), fresh], "{the}: {arrival:?}");
     }
     Ok(())
