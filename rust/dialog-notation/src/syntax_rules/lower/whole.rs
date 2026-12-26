@@ -301,7 +301,8 @@ fn partition(of: Syntax, by: Syntax, matched: Syntax, rest: Syntax) -> Syntax {
 }
 
 /// The key each member of a set is kept under, the empty name, which is no
-/// key of a map. No text writes that name, and a quote of nothing is it.
+/// key of a map. A quote of nothing is it, which a document an author writes
+/// is refused for (`phase::document`).
 fn no_key() -> Syntax {
     phase::apply(QUOTE, Vec::new())
 }

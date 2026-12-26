@@ -2423,8 +2423,10 @@ fn shape_as(
             Syntax::Application(_, operand) if node.applies() == Some(QUOTE) => {
                 match (operand.items.as_slice(), operand.terms.is_empty()) {
                     ([form], true) => form.value()?.into(),
-                    // A quote of nothing is the empty name, which no text
-                    // writes: what a set keeps each member under.
+                    // A quote of nothing is the empty name, what a set keeps
+                    // each member under. Only the driver of rules about
+                    // syntax says it: a document that does is refused as it
+                    // is read (`phase::document`).
                     ([], true) => Syntax::Reference(String::new()).value()?.into(),
                     _ => {
                         return Err(Error::Refused(format!(
