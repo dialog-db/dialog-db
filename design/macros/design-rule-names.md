@@ -31,7 +31,7 @@ as, and would be a version 2 a day later:
 
 - a number with its type, `(integer 4)` (#1751);
 - `(max ?1)` and `(min ?1)` in a write (#1413, below);
-- several premises under one `unless` (#1615, below), if it is taken;
+- several premises under one `unless`, `(unless #{premise …})` (#1615, below);
 - a rational number, where #1211 changes how a number is written;
 - whether `=` holds of two missing values (#1584). If it does, #1526 may write
   two variables that are equal as one. If that comes later, those rules change
@@ -139,10 +139,23 @@ The form has no word for it (`Unsayable::Together`), so such a document would
 pass the check and have no `Definition`. What was run is
 [on #1613](https://github.com/dialog-db/dialog-db/issues/1613#issuecomment-8081342057).
 
-Proposed: `(unless #{premise …})`. A set of one is written without the braces. A
-variable may stand in the set alone where it is the subject of its facts; its
-number comes from the same rounds as any other. To be decided before anything
-is stored.
+Taken by the coordinator, and on #1351 for the maintainer to confirm:
+`(unless #{premise …})`, not all of these together. It is a pull request of its
+own on `definition/`, after #1751 and #1615 and before #1664.
+
+- A set of one is written without the braces, and a premise said twice in a set
+  is said once. So `(unless #{P P})` is `(unless P)`.
+- The order of the members changes no name.
+- A blank subject is said once for the set: a variable that stands in the set
+  alone, as the subject of its facts. It is not `_`, which would lose that the
+  facts are of one subject. In a set that comes down to one member it is `_`
+  again.
+- Any other variable named in the set alone is refused at the check, as it is
+  now.
+- `Unsayable::Together` goes.
+
+A 0.5 rule loses an optional field under `unless`, which 0.5.0 never looked at.
+`upgrade_rules` warns where it had a value (#1666).
 
 ## Who reads what
 
@@ -208,7 +221,7 @@ numbers.
 
 | | Who |
 |---|---|
-| Several premises under `unless`: a set, or a second rule | the maintainer |
+| Several premises under `unless` as a set: taken, to confirm | the maintainer |
 | `=` of two missing values (#1584) | the maintainer |
 | The limit on numbering, 262,144 steps (#1351) | the maintainer |
 | Is a second spelling from a peer another rule | proposed here |
