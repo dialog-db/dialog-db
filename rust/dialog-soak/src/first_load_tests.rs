@@ -112,14 +112,14 @@ fn about_syntax(count: usize) -> Vec<String> {
             _ => format!("(chain{}/w ?t)", at + 1),
         };
         format!(
-            "(deduce {{:when #{{(?f :syntax/form `(chain{at}/w ?t))}} \
-             :assert #{{(?f :syntax/expansion* `{expansion})}}}})"
+            "(deduce {{:when #{{(?f :syntax-form `(chain{at}/w ?t))}} \
+             :assert #{{(?f :syntax-expansion* `{expansion})}}}})"
         )
     });
     let each = (0..count).map(|at| {
         format!(
-            "(deduce {{:when #{{(?f :syntax/form `(app{}/w{at} {{:title ?t :rank ?r}}))}} \
-             :assert #{{(?f :syntax/expansion* `(claim (:open/title{at} text) :demo.open/t{at}))}}}})",
+            "(deduce {{:when #{{(?f :syntax-form `(app{}/w{at} {{:title ?t :rank ?r}}))}} \
+             :assert #{{(?f :syntax-expansion* `(claim (:open/title{at} text) :demo.open/t{at}))}}}})",
             at % 5
         )
     });
