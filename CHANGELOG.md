@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a number a rule concludes is of its claim's type
 
-[#1931](https://github.com/dialog-db/dialog-db/issues/1931).
+[#1937](https://github.com/dialog-db/dialog-db/pull/1937).
 
 ```clj
 (claim (:n/out integer) :demo.n/out)
