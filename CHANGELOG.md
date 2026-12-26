@@ -109,6 +109,30 @@ is how the first page of every list is asked for.
 - Nothing stored or synced changes, no rule's identity moves, and there is
   nothing to run.
 
+### A select may start with a fact that may be missing
+
+[#1803](https://github.com/dialog-db/dialog-db/pull/1803), for [#1124](https://github.com/dialog-db/dialog-db/issues/1124).
+
+`(select (?p :a/n (option ?n)) (?p :a/t ?t))` was refused as "Concept declares
+no required attributes", words about a concept nobody wrote, while the same
+two facts the other way around answered.
+
+What this changes for you:
+
+- Such a select answers a row for each subject the other premises find. A
+  subject without the fact is a row that says only the subject, `(x:2)`.
+- A select in which every fact read of a subject may be missing is still
+  refused, unless it names the subject: nothing says which ones to list. The
+  refusal now says that of the subject, `?p`, and what to write.
+- A select of one named subject, `(select (x:2 :a/n (option ?n)))`, answers.
+
+Why: which premise is written first says what a select reports, not whether it
+can be asked.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
@@ -167,10 +191,6 @@ What this changes for you:
 - `(?x :todo/due (option ?d)) (unless (?x :todo/done-on ?d))` hides no row
   that has no `:todo/due`, also where none has one. Release 0.5.0 hid every
   row that has a `:todo/done-on` there.
-- One case is left: a `float32` with no exact value, such as `0.3`, set
-  against a `float`. An `unless` still hides it below 16 rows and not from 16
-  on. The sized float types are to go
-  ([#1211](https://github.com/dialog-db/dialog-db/issues/1211)).
 
 Why: how many rows there are is not part of the question.
 
@@ -380,8 +400,7 @@ What this changes for you:
   `(?s :seat/entry {:n (integer ?n)})`. Without it the arithmetic is
   refused. A type written on a value nothing else types counts now.
 - A constant is asked as it is spelled: `{:m "t"}` of a concept of naturals
-  answers nothing, where it was refused, and `{:m 0.1}` of one that reads
-  a `float32` is not found; read it with `(float32 ?v)`. A number asked
+  answers nothing, where it was refused. A number asked
   of a member that its definition reads as two number types was refused,
   `Error::Unsupported`, and is compared as it is spelled too.
 - `(option ?v)` of a concept's member with no type is a value or absent.
@@ -398,8 +417,8 @@ What this changes for you:
   view's handler that sends it. What its definitions bind refuses nothing.
   Where the ones known can never give the type written, the rule is taken
   with a warning that names the type they give. A number of a wider type is
-  read as one of the type written, as from a claim of `any`: a `float` 0.1
-  into a `float32` is stored as the nearest `float32`, with that warning.
+  read as one of the type written, as from a claim of `any`, with that
+  warning.
 - **A concept with no written claim cannot be written into a listing.** A
   write of its value into `[:open :done]` is refused, `Error::Unlisted`,
   even where every definition reads a listing: `any` need not be a case. It
@@ -502,6 +521,28 @@ finish reading.
 
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
+
+### A field that may be missing is missing for every read of its type
+
+[#1817](https://github.com/dialog-db/dialog-db/pull/1817) · [#1777](https://github.com/dialog-db/dialog-db/issues/1777)
+
+`(option ?y)` keeps a row without `?y` where the fact is of another type
+than the claim says. A second such read of the same `?y`, beside a concept
+that had read it already, dropped that row: it asked whether there was any
+fact of the relation, and there was one. It now asks for a value it would
+have found itself, as a read of a row that says nothing of `?y` does.
+
+What this changes for you:
+
+- A rule or a select that reads `(option ?y)` twice, once through a concept,
+  answers for an entity whose fact is of another type, as it does with one
+  read. It had no row for it.
+- A second read of any type still finds the fact, so such a row still goes.
+- `OptionalAttributeQuery` on a row whose value is bound absent keeps the
+  row where the only facts are of another type than its `is`.
+
+Why: how often a rule says that a field may be missing decided which
+entities it answered for, and so did the order of its premises.
 
 ### A premise that reads a member of a record holds only where the record has it
 
@@ -1469,6 +1510,65 @@ Why: a buffered write is an entry of the tree like any other.
   loss reaches the replicas that pull it. A group is safe once every replica
   in it is upgraded.
 
+### Breaking: a float has no size
+
+[#1731](https://github.com/dialog-db/dialog-db/pull/1731), for [#1211](https://github.com/dialog-db/dialog-db/issues/1211) and [#1142](https://github.com/dialog-db/dialog-db/issues/1142).
+
+`float:32` and `float:64` are gone. A number has one form in Dialog, and
+`float:` reads it as the 64-bit float nearest it, which is all `float:64`
+did. `float:32` read many stored numbers as one, so a join, a comparison and
+a rule could each answer something else of the same two numbers. Where an
+entry below names `float32` or `float64`, it speaks of development builds:
+neither is a type of this release.
+
+What this changes for you:
+
+- **Notation:** `float32` and `float64` are refused wherever a type is
+  written, `Error::SizedFloat`, naming the word. Write `float`. Both are
+  still names: a case of an enum, a member of a record.
+- **Rust:** a field of `f32` or `f64` declares `float:`.
+  `ValueDataType::F32` and `ValueDataType::F64` are gone, for
+  `ValueDataType::Float`. An `f32` field still reads as the nearest `f32`,
+  but what a query compares and joins is the number stored: `0.1f32` asked of
+  a stored `0.1` finds nothing, as in 0.5.0. A number past the greatest
+  `f32` reads as infinity, where the row was left out.
+- **JSON:** a descriptor or a rule that says `float:32` or `float:64` is read
+  as one that says `float:`.
+- A number written out tied to a variable that an `any` relation and a float
+  one read, `(?p :a/any ?v) (?p :a/f ?v) (?v = 0.1)`, is taken under `float`,
+  and so is arithmetic of such a variable. Both were taken under `float32`
+  and `float64` alone. Beside a `natural` or an `integer` they are refused,
+  as before.
+- A number written with an exponent and no point, `1e300`, is read as a number
+  where no type stands beside it, `(?v < 1e300)` in a rule, as `1.0e300` is.
+  It was refused there.
+
+Why: a type that rounds what it reads makes two numbers equal in one place
+and not in another.
+
+#### Compatibility and migration
+
+- **Facts** are as they were. No release stored a number as a sized float:
+  one written through `float:32` is stored as the `float:` it was rounded to,
+  and every release reads it.
+- **Claims and descriptors** of 0.5.0 that declare `float:32` or `float:64`
+  open, and read as `float:`. One of `float:64` answers as before. One of
+  `float:32` answers the numbers as they are stored, unrounded.
+- **Rules** of 0.5.0 move with every other rule, by `Branch::upgrade_rules`,
+  and nothing more is to be run. One that joined or compared through
+  `float:32` does so by the number stored.
+  It is moved, and not set aside as a rule this release cannot read is, so
+  one of `float:32` may answer other rows than it did. The upgrade names
+  each in the new `RulesUpgraded::sized_floats`, beside `ordered_layers`, for
+  a person to look at. One that a peer of
+  0.5.0 writes after the upgrade answers nothing, and `dialog.rule/invalid`
+  lists it, until `Branch::upgrade_rules` is run again.
+- An attribute declared `float:64` has the identity of one declared `float:`.
+  To find a concept by the identity 0.5.0 gave it, where a field was sized,
+  use `concept_identity_v1_of` with the sizes, `SizedFloats`.
+- A rule a development build of 0.6 stored under a sized float answers nothing
+  until `Branch::upgrade_rules` is run.
+
 ### A stack keeps the layers of the head its primary stands at
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1088).
@@ -1589,7 +1689,6 @@ What this changes for you:
 - **A constant for an optional field** of a concept on a cycle of rules answers the entities that hold it. It failed the query with `Cannot assign variable`.
 - **A sized whole type joined with a `float`, for now, is another.** `(?x :a/w* ?n) (?x :b/f* ?n)` with `:a/w*` an `integer8` answers a stored `1.5` beside a `1` in a select, and a `1` beside a `1.5` in a `deduce`, as before (#1100). Under `integer` both answer the first.
 - **A record that holds a fraction under a whole type** does not fit the claim, as before: a `{:u 1.5}` is no row of a claim of `{:u integer}`, whatever number is asked of it, though a `1.5` under a plain `integer` claim is read as `1`.
-- **Sized floats, for now, are the exception.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest, in a relation that no rule concludes: `0.1` under `float32` finds both `0.1` and `0.10000000149011612`. Where a rule concludes the relation too, a constant meets the number concluded: the rows of such a relation asked for `0.10000000149011612` no longer hold a concluded `0.1`, and a cell of cardinality one that holds both numbers may not answer `0.1`, as before. This goes away with those types (#1211).
 - **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public. An environment of your own that evaluates queries also provides `dialog_corpus::Lookahead` and `dialog_corpus::AtHand`.
 - **Unchanged:** a comparison with a bound, `(?v <= 3)`, compares the number the claim's type reads: a stored `3.5` is within it under `integer` and not under `float`, and `3.0` bounds as `3` does (#1174).
 
@@ -2372,86 +2471,6 @@ Why: which layers a deduction cites is data, and one entity's facts,
 which a peer may have written, must not stop a read from answering the
 rest.
 
-### Breaking: a fold in a named layer folds that layer wherever its definition is read
-
-[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139).
-
-A member of a definition that folds and names its layer, `(?t :todo/tag*
-(count ?n) :in _)`, `:in :memory` or `:in :session`, answered a count of
-`0` when the definition was read `:in :session`. The relation the fold
-is computed into was read in the layer the definition was read in, where
-it holds nothing. It is now read across every layer, since the member's
-own layer has already said what is folded.
-
-So too a member `:in _` reading a concept whose head folds by `count` or
-`distinct`, `(?t :h/f {:x ?x :n ?n} :in _)` of `(concept (?t :h/f {:x ?x
-:n (count ?n)}) …)`: the concept's members were read in the layer the
-other definition was read in, and are now read across every layer.
-
-What this changes for you:
-
-- Such a member answers the same count or set whatever layer its
-  definition is read in, under `unless` too.
-- A definition holding a member that folds has another identity (see
-  compatibility below). One reading a concept whose head folds is kept as
-  a shape, which no branch stores, so nothing stored changes with it.
-- A folding member that names no layer still answers `0` in a definition
-  read in a layer other than the primary (#1261).
-
-Why: a wrong answer nothing reports.
-
-### Breaking: a rule laid over a read that no commit would take fails the read at once
-
-[#1631](https://github.com/dialog-db/dialog-db/pull/1631), for [#1411](https://github.com/dialog-db/dialog-db/issues/1411).
-
-A rule laid over a query (`QueryLayer::with`, `TransactionQuery::with_rule`) or
-a subscription (`Subscription::with`) that concludes into a channel, into
-another layer or an attribute Dialog-DB keeps was refused where the read
-reached what the rule concludes. It is now refused at the first select or poll,
-before anything is read, whatever the read reaches.
-
-What this changes for you:
-
-- A read that answered beside such a rule, since it did not reach it, fails
-  with `EvaluationError::RefusedRule`. Take the rule off the read. A read of
-  `dialog.rule/error` with the rule laid fails too: the error it answered is
-  the reason the refusal gives.
-- A rule that a peer synced no longer makes a query or a subscription that
-  answered fail for a rule laid over it.
-- A laid rule refused for the rules beside it, or for a relation it needs, is
-  left out and reported as before.
-
-Why: the rule's own text says whether it can be taken, so the caller learns it
-at once, and nothing a peer writes decides it.
-
-### An item that goes from one list of a view to another in one commit is drawn as the list it enters draws it
-
-For [#1453](https://github.com/dialog-db/dialog-db/issues/1453).
-
-A row is moved, its node kept, only within one repeat of the template. One
-that leaves a repeat for another, a to-do that goes from open to done, is
-removed and drawn anew. Before, the node of the first list was carried into
-the second.
-
-What this changes for you:
-
-- The item has the second list's text, tag, attributes, listeners and nested
-  lists. It kept those of the first, and with other nested lists the page
-  could fail with "no HTML row is held at …".
-- Focus, selection and what a person typed in such an item are not kept, as
-  the control they were in is another list's. A card that goes between two
-  columns drawn by one repeat keeps them, as before, and does now also while
-  another list of the view holds the same card.
-- A row that moves while its own lists or its key change in the same commit is
-  drawn right. It could fail with "no HTML row is held at …", stand in the
-  wrong place or leave a copy behind. A row that leaves or enters another row
-  that moves in the same commit is drawn anew, and does not keep focus.
-- `Mount::apply` gives `Edit::Remove` and `Edit::Insert` where it gave an
-  `Edit::Move` whose paths were of two chains.
-
-Why: each repeat has markup of its own, so nothing of the first one's node
-is right in the second.
-
 ### Breaking: a claim is stored, and a name a document does not claim is looked up
 
 [#1558](https://github.com/dialog-db/dialog-db/pull/1558), for [#1484](https://github.com/dialog-db/dialog-db/issues/1484).
@@ -2543,6 +2562,86 @@ reads the same.
   found by `check_on`.
 - An older release reads such a database as before, and has no use for the new
   facts, `dialog.claim/value` on the entity the short name is, `todo/title:`.
+
+### Breaking: a fold in a named layer folds that layer wherever its definition is read
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139).
+
+A member of a definition that folds and names its layer, `(?t :todo/tag*
+(count ?n) :in _)`, `:in :memory` or `:in :session`, answered a count of
+`0` when the definition was read `:in :session`. The relation the fold
+is computed into was read in the layer the definition was read in, where
+it holds nothing. It is now read across every layer, since the member's
+own layer has already said what is folded.
+
+So too a member `:in _` reading a concept whose head folds by `count` or
+`distinct`, `(?t :h/f {:x ?x :n ?n} :in _)` of `(concept (?t :h/f {:x ?x
+:n (count ?n)}) …)`: the concept's members were read in the layer the
+other definition was read in, and are now read across every layer.
+
+What this changes for you:
+
+- Such a member answers the same count or set whatever layer its
+  definition is read in, under `unless` too.
+- A definition holding a member that folds has another identity (see
+  compatibility below). One reading a concept whose head folds is kept as
+  a shape, which no branch stores, so nothing stored changes with it.
+- A folding member that names no layer still answers `0` in a definition
+  read in a layer other than the primary (#1261).
+
+Why: a wrong answer nothing reports.
+
+### Breaking: a rule laid over a read that no commit would take fails the read at once
+
+[#1631](https://github.com/dialog-db/dialog-db/pull/1631), for [#1411](https://github.com/dialog-db/dialog-db/issues/1411).
+
+A rule laid over a query (`QueryLayer::with`, `TransactionQuery::with_rule`) or
+a subscription (`Subscription::with`) that concludes into a channel, into
+another layer or an attribute Dialog-DB keeps was refused where the read
+reached what the rule concludes. It is now refused at the first select or poll,
+before anything is read, whatever the read reaches.
+
+What this changes for you:
+
+- A read that answered beside such a rule, since it did not reach it, fails
+  with `EvaluationError::RefusedRule`. Take the rule off the read. A read of
+  `dialog.rule/error` with the rule laid fails too: the error it answered is
+  the reason the refusal gives.
+- A rule that a peer synced no longer makes a query or a subscription that
+  answered fail for a rule laid over it.
+- A laid rule refused for the rules beside it, or for a relation it needs, is
+  left out and reported as before.
+
+Why: the rule's own text says whether it can be taken, so the caller learns it
+at once, and nothing a peer writes decides it.
+
+### An item that goes from one list of a view to another in one commit is drawn as the list it enters draws it
+
+For [#1453](https://github.com/dialog-db/dialog-db/issues/1453).
+
+A row is moved, its node kept, only within one repeat of the template. One
+that leaves a repeat for another, a to-do that goes from open to done, is
+removed and drawn anew. Before, the node of the first list was carried into
+the second.
+
+What this changes for you:
+
+- The item has the second list's text, tag, attributes, listeners and nested
+  lists. It kept those of the first, and with other nested lists the page
+  could fail with "no HTML row is held at …".
+- Focus, selection and what a person typed in such an item are not kept, as
+  the control they were in is another list's. A card that goes between two
+  columns drawn by one repeat keeps them, as before, and does now also while
+  another list of the view holds the same card.
+- A row that moves while its own lists or its key change in the same commit is
+  drawn right. It could fail with "no HTML row is held at …", stand in the
+  wrong place or leave a copy behind. A row that leaves or enters another row
+  that moves in the same commit is drawn anew, and does not keep focus.
+- `Mount::apply` gives `Edit::Remove` and `Edit::Insert` where it gave an
+  `Edit::Move` whose paths were of two chains.
+
+Why: each repeat has markup of its own, so nothing of the first one's node
+is right in the second.
 
 ### A signing key on disk is not readable by other users of the machine
 
@@ -2942,7 +3041,6 @@ What this changes for you:
   `4.0` is a natural, an integer and a `natural8`, as `4` is a `float`. It
   answers the same whichever read bound `?v` first, and in an `induce` as in a
   `deduce`. `(unless (natural ?v))` no longer keeps a `4.0`.
-- A `float32` or a `float64` beside the `any` read still gives it its reading.
 
 Why: adding a read to a rule removes rows, and does not change which numbers
 are equal.
@@ -3746,6 +3844,24 @@ migration measured nine such rules in `layered-todo.clj` that five would
 replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
+
+### A subscription follows the first rule for one entry of a keyed collection
+
+[#1479](https://github.com/dialog-db/dialog-db/pull/1479), for
+[#1276](https://github.com/dialog-db/dialog-db/issues/1276).
+
+A rule reads an entry of a collection, `:setting/theme` of `:user/setting*`,
+through the collection's rules while no rule concludes the entry itself. The
+first such rule changes what it reads, and an open subscription now
+re-evaluates when it arrives, committed here or by a peer.
+
+What this changes for you:
+
+- A subscription answers as a new select does after that rule. It kept the old
+  rows, and no later poll repaired them.
+- A select reads what it read. No read makes another round trip.
+
+Why: a subscription and a select of one query agree after every commit.
 
 ### A read of a ranked field costs less
 
@@ -4583,6 +4699,39 @@ manifest showed with `value_encoding`.
 - Trees are laid out as before: a revision record encodes and is
   signed as an older release's, whatever the head's level, so an older
   release verifies it, and a commit writes the blocks it wrote before.
+
+### A composite is built in memory of its size
+
+[#1793](https://github.com/dialog-db/dialog-db/pull/1793), for [#1781](https://github.com/dialog-db/dialog-db/issues/1781).
+
+To put a composite into another one took it apart, down to each scalar, and
+wrote it again: some 60 bytes of memory for each byte of a value of small
+leaves. A rule that doubles a list up to the 32 MiB a rule may build took
+nearly 2 GB. What is nested is read from its own bytes now, once however often
+it is nested, and a build takes a few bytes for each byte written.
+
+What this changes for you:
+
+- `Composite::list`, `tuple`, `set`, `map`, `after`, `preceded_by`, `with`,
+  `without` and `Draft::value` over composites ask for 3 to 9 bytes for each
+  byte of the result, where it was 25 to 36, and take less time: a list doubled
+  up to 24 MB takes a ninth of it.
+- `Composite::from_bytes` reads or refuses bytes in one or two passes over them
+  and builds nothing, at 2 to 11 bytes for each byte read, where bytes that are
+  not canonical, and sets of composites, took 17 to 61. It refuses 0.5 MB whose
+  table has no offsets in 6 ms, where it took 6 seconds, a time that grew with
+  the square of the size.
+- No result changes: the bytes, the order and every reference are as before, and
+  the same bytes are refused. One error can differ: a table whose offsets are not
+  where its scalars are is `Malformed`, as a body already was, and not
+  `NotCanonical`.
+
+Why: a peer can write such a rule and such bytes, and a browser tab may not be
+given so much.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what is written is the same to the byte.
 
 ### Breaking: a fallback is judged only in the rows it is given in
 

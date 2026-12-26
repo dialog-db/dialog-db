@@ -78,7 +78,6 @@ pub(crate) use self::encode::{scalar_bytes, steps};
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter, Result as FmtResult};
 use std::hash::{Hash, Hasher};
 use std::iter::from_fn;
@@ -88,6 +87,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser::SerializeSeq};
 use thiserror::Error;
 
+use self::check::Shown;
 use self::encode::{Atom, Node, TOKEN_REF, canonical, node, scalar};
 use self::layout::{
     LAYOUT, LIST, MAP, SET, Seq, TABLE, TUPLE, layout_of, read_varint, seq, slot_end,
@@ -360,24 +360,21 @@ impl Composite {
         if layout != LAYOUT {
             return Err(CompositeError::UnsupportedLayout(layout));
         }
-        // Bytes the encoder wrote are shown canonical in one pass, with no
-        // tree built; any others take the full check, whose answer and
-        // error are the definition.
-        if check::canonical(bytes) {
-            return Ok(Self::root(bytes.into()));
+        match check::canonical(bytes) {
+            Shown::Canonical => Ok(Self::root(bytes.into())),
+            Shown::Beside => {
+                let read = Self::root(bytes.into());
+                match encode::in_order(&read)? {
+                    true => Ok(read),
+                    false => Err(CompositeError::NotCanonical),
+                }
+            }
+            // What is wrong with them is said only of those refused.
+            Shown::Not => {
+                Self::root(bytes.into()).check()?;
+                Err(CompositeError::NotCanonical)
+            }
         }
-        Self::from_bytes_fully(bytes)
-    }
-
-    /// [`Composite::from_bytes`] by its definition: every part read into a
-    /// tree, the tree written again, and the two compared.
-    fn from_bytes_fully(bytes: &[u8]) -> Result<Self, CompositeError> {
-        let read = Self::root(bytes.into());
-        let node = read.checked_node()?;
-        if canonical(&node)? != bytes {
-            return Err(CompositeError::NotCanonical);
-        }
-        Ok(read)
     }
 
     /// Splits a composite's bytes into the atoms of its table, each a
@@ -434,7 +431,7 @@ impl Composite {
     #[cfg(test)]
     pub(crate) fn from_layout(bytes: &[u8]) -> Result<Self, CompositeError> {
         let read = Self::root(bytes.into());
-        read.checked_node()?;
+        read.check()?;
         Ok(read)
     }
 
@@ -443,7 +440,7 @@ impl Composite {
     /// refuses unless `limit` is [`SCAN_LIMIT`].
     #[cfg(test)]
     pub(crate) fn layout(&self, limit: usize) -> Vec<u8> {
-        encode::encode(&self.node(), limit)
+        encode::encode(&Node::Held(self.clone()), limit).expect("no more than its buffer holds")
     }
 
     /// Whether this is the composite at the root of its buffer, rather than
@@ -458,7 +455,8 @@ impl Composite {
         if self.is_root() {
             Cow::Borrowed(&self.buffer)
         } else {
-            Cow::Owned(encode::encode(&self.node(), SCAN_LIMIT))
+            let bytes = encode::encode(&Node::Held(self.clone()), SCAN_LIMIT);
+            Cow::Owned(bytes.expect("a part of a composite is no larger than it"))
         }
     }
 
@@ -551,6 +549,7 @@ impl Composite {
             None if table.width == 0 && index < table.count => {
                 let mut at = table.items;
                 for _ in 0..index {
+                    encode::step();
                     at = slot_end(&self.buffer, at, table.end)?;
                 }
                 at
@@ -827,19 +826,9 @@ impl Composite {
             .collect()
     }
 
-    /// Its content, keys and scalars as their slot bytes, read without
-    /// checks: what writing it again reads.
-    fn node(&self) -> Node {
-        // Its buffer was checked by `from_bytes` or written by `canonical`,
-        // which refuses one past `u32::MAX` bytes, the most a varint here
-        // reads: every part of it reads back.
-        self.read_node(self.body, &mut Atoms::of(self))
-            .expect("a composite reads back as the content it was written from")
-    }
-
-    /// Its content, every part checked to read: what [`Self::from_bytes`]
-    /// compares against its canonical encoding.
-    fn checked_node(&self) -> Result<Node, CompositeError> {
+    /// Whether every part of it reads: what is wrong with bytes that do not,
+    /// and nothing of whether they are canonical.
+    fn check(&self) -> Result<(), CompositeError> {
         let table = self.table().ok_or(CompositeError::Malformed)?;
         let body = self.seq().ok_or(CompositeError::Malformed)?;
         if body.kind == TABLE || body.end != self.buffer.len() {
@@ -847,7 +836,10 @@ impl Composite {
         }
         // Every key in the table is a scalar that decodes.
         let mut at = table.items;
-        for _ in 0..table.count {
+        for index in 0..table.count {
+            if table.width > 0 && table.offset(&self.buffer, index) != Some(at) {
+                return Err(CompositeError::Malformed);
+            }
             let end = slot_end(&self.buffer, at, table.end).ok_or(CompositeError::Malformed)?;
             if self.buffer[at] == ValueDataType::Composite.byte() {
                 return Err(CompositeError::Malformed);
@@ -858,10 +850,11 @@ impl Composite {
         if at != table.end {
             return Err(CompositeError::Malformed);
         }
-        self.read_node_checked(self.body, 0, &mut Atoms::of(self))
+        self.check_body(&table, self.body, 0)
     }
 
     fn check_scalar(&self, slot: usize, end: usize) -> Result<(), CompositeError> {
+        encode::looked(end - slot);
         let kind = self.buffer[slot];
         if kind > ValueDataType::Number.byte() {
             return Err(CompositeError::Malformed);
@@ -881,99 +874,43 @@ impl Composite {
         }
     }
 
-    fn read_node_checked(
-        &self,
-        at: usize,
-        depth: usize,
-        atoms: &mut Atoms<'_>,
-    ) -> Result<Node, CompositeError> {
+    fn check_body(&self, table: &Seq, at: usize, depth: usize) -> Result<(), CompositeError> {
         if depth >= MAX_DEPTH {
             return Err(CompositeError::TooDeep);
         }
+        // The table was read to its end, so each of its atoms is there.
+        let names = |index: usize| index < table.count;
         let body = seq(&self.buffer, at).ok_or(CompositeError::Malformed)?;
-        let table = self.table().ok_or(CompositeError::Malformed)?;
         let mut cursor = body.items;
-        // Sized by what was read, never by a count the bytes claim: a count
-        // a level claims is not the items it holds, and 128 levels of such
-        // claims would reserve more memory than there is.
-        let mut parts = Vec::new();
         for index in 0..body.count {
+            encode::step();
             // Where offsets are written, each is where the item is.
             if body.width > 0 && body.offset(&self.buffer, index) != Some(cursor) {
                 return Err(CompositeError::Malformed);
             }
-            let (key, slot) = if body.kind == MAP {
+            let slot = if body.kind == MAP {
                 let (key, slot) =
                     read_varint(&self.buffer, cursor).ok_or(CompositeError::Malformed)?;
-                if key >= table.count {
+                if !names(key) {
                     return Err(CompositeError::Malformed);
                 }
-                (Some(key), slot)
+                slot
             } else {
-                (None, cursor)
+                cursor
             };
             let end = slot_end(&self.buffer, slot, body.end).ok_or(CompositeError::Malformed)?;
             // A slot is a nested composite or a reference to an atom.
-            let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
-                self.read_node_checked(slot + 1, depth + 1, atoms)?
-            } else {
-                let index = self.atom_index(slot, end);
-                let atom = index.and_then(|index| atoms.at(index));
-                Node::Slot(atom.ok_or(CompositeError::Malformed)?)
-            };
-            parts.push((key, value));
+            if self.buffer[slot] == ValueDataType::Composite.byte() {
+                self.check_body(table, slot + 1, depth + 1)?;
+            } else if !self.atom_index(slot, end).is_some_and(names) {
+                return Err(CompositeError::Malformed);
+            }
             cursor = end;
         }
         if cursor != body.end {
             return Err(CompositeError::Malformed);
         }
-        Ok(match body.kind {
-            MAP => Node::Map(
-                parts
-                    .into_iter()
-                    .map(|(key, value)| {
-                        let key = key.and_then(|key| atoms.at(key));
-                        key.map(|key| (key, value)).ok_or(CompositeError::Malformed)
-                    })
-                    .collect::<Result<_, _>>()?,
-            ),
-            TUPLE => Node::Tuple(parts.into_iter().map(|(_, value)| value).collect()),
-            LIST => Node::List(parts.into_iter().map(|(_, value)| value).collect()),
-            SET => Node::Set(parts.into_iter().map(|(_, value)| value).collect()),
-            _ => return Err(CompositeError::Malformed),
-        })
-    }
-
-    fn read_node(&self, at: usize, atoms: &mut Atoms<'_>) -> Option<Node> {
-        let body = seq(&self.buffer, at)?;
-        let mut cursor = body.items;
-        let mut entries = Vec::new();
-        let mut items = Vec::new();
-        while cursor < body.end {
-            let (key, slot) = if body.kind == MAP {
-                let (key, slot) = read_varint(&self.buffer, cursor)?;
-                (Some(key), slot)
-            } else {
-                (None, cursor)
-            };
-            let end = slot_end(&self.buffer, slot, body.end)?;
-            let value = if self.buffer[slot] == ValueDataType::Composite.byte() {
-                self.read_node(slot + 1, atoms)?
-            } else {
-                Node::Slot(atoms.at(self.atom_index(slot, end)?)?)
-            };
-            match key {
-                Some(key) => entries.push((atoms.at(key)?, value)),
-                None => items.push(value),
-            }
-            cursor = end;
-        }
-        Some(match body.kind {
-            TUPLE => Node::Tuple(items),
-            LIST => Node::List(items),
-            SET => Node::Set(items),
-            _ => Node::Map(entries),
-        })
+        Ok(())
     }
 
     /// The composite nested in the slot at `slot`, a view of this buffer.
@@ -1084,35 +1021,6 @@ impl<'de> Deserialize<'de> for Composite {
             Ok(_) => Err(de::Error::custom(CompositeError::Malformed)),
             Err(error) => Err(de::Error::custom(error)),
         }
-    }
-}
-
-/// The atoms of a composite's table as they are named, each found once: to
-/// find where one ends reads it.
-struct Atoms<'a> {
-    composite: &'a Composite,
-    found: BTreeMap<usize, Atom>,
-}
-
-impl<'a> Atoms<'a> {
-    fn of(composite: &'a Composite) -> Self {
-        Atoms {
-            composite,
-            found: BTreeMap::new(),
-        }
-    }
-
-    /// The atom at `index` of the table, sharing the composite's buffer.
-    fn at(&mut self, index: usize) -> Option<Atom> {
-        if let Some(atom) = self.found.get(&index) {
-            return Some(atom.clone());
-        }
-        let range = self.composite.key_range(index)?;
-        let atom = Atom::Held(self.composite.buffer.clone(), range);
-        // Finding its end is a look at its bytes.
-        atom.bytes();
-        self.found.insert(index, atom.clone());
-        Some(atom)
     }
 }
 

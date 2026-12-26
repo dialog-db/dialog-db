@@ -700,7 +700,7 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
 /// Every word a claim types a value by: a member may be named as any of
 /// them, `:text`, and the word written bare as a key, `{text entity}`, is
 /// a keyed collection's key type.
-const TYPE_WORDS: [&str; 22] = [
+const TYPE_WORDS: [&str; 20] = [
     "text",
     "natural",
     "integer",
@@ -719,8 +719,6 @@ const TYPE_WORDS: [&str; 22] = [
     "integer32",
     "integer64",
     "integer128",
-    "float32",
-    "float64",
     "keyword",
     "any",
 ];

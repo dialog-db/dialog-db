@@ -98,9 +98,7 @@ pub fn decode_value(value_type: ValueDataType, bytes: &[u8]) -> Option<(Value, &
         | ValueDataType::I16
         | ValueDataType::I32
         | ValueDataType::I64
-        | ValueDataType::I128
-        | ValueDataType::F32
-        | ValueDataType::F64) => return decode_value(view.storage(), bytes),
+        | ValueDataType::I128) => return decode_value(view.storage(), bytes),
         ValueDataType::UnsignedInt => {
             let (number, rest) = decode_u128(bytes)?;
             (Value::UnsignedInt(number), rest)

@@ -857,8 +857,9 @@ macro_rules! assert_lens {
 /// Through a derived concept whose field is a fixed-width Rust number, a
 /// stored number outside the type's range is not a row at all (skipped,
 /// never an error, and never clamped), and one inside it is observed at
-/// the type's precision: an integer field floors a fraction, `f32` rounds
-/// through single precision, `f64` is exact. Boundary values for every
+/// the type's precision: an integer field floors a fraction, `f64` is exact.
+/// An `f32` field reads what `f64` does and takes each as its nearest,
+/// one past its greatest as an infinity. Boundary values for every
 /// width: the maximum, one past it, the minimum, one below it, the
 /// maximum plus a half, and fractions of both signs.
 #[dialog_common::test]
@@ -1034,7 +1035,7 @@ async fn it_reads_derived_fixed_width_fields_through_their_lens() -> Result<()> 
             (integer(-1), Some(-1.0)),
             (float(2.5), Some(2.5)),
             (float(f64::from(f32::MAX)), Some(f32::MAX)),
-            (float(f64::MAX), None),
+            (float(f64::MAX), Some(f32::INFINITY)),
             (float(f64::INFINITY), Some(f32::INFINITY)),
             (float(f64::NEG_INFINITY), Some(f32::NEG_INFINITY)),
             (natural(16777217), Some(16777216.0)),
@@ -1239,7 +1240,7 @@ async fn it_refuses_a_commit_that_would_write_a_decimal_past_the_place_limit() -
 
 /// A write through a typed concept takes only what the type holds: a
 /// fraction into a natural, `256` into `natural:8`, a negative into a
-/// natural, `2^40` into `integer:32` and `f64::MAX` into `float:32` are
+/// natural and `2^40` into `integer:32` are
 /// refused with [`TypeError::TypeMismatch`] when the statement is built,
 /// before any transaction exists, so nothing reaches the branch. What the
 /// type holds lands and reads as the narrowest type.
@@ -1255,7 +1256,6 @@ async fn it_refuses_a_typed_write_outside_the_field_type_before_commit() -> Resu
         ("natural:", Value::SignedInt(-1)),
         ("integer:32", Value::UnsignedInt(1 << 40)),
         ("integer:8", Value::Float(-128.5)),
-        ("float:32", Value::Float(f64::MAX)),
     ];
     for (declared, value) in refused {
         let concept = typed_concept("item/size", declared);

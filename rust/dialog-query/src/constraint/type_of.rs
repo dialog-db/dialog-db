@@ -126,7 +126,7 @@ impl TypeOf {
 /// reads ran first, so each is a natural, an integer and a float alike. `4.3`
 /// is no natural: a number the kind only reads as another is not in it.
 fn inhabits(kind: &Kind, value: &Value) -> bool {
-    if !value.data_type().is_number() || kind.float_view().is_some() {
+    if !value.data_type().is_number() {
         return kind.admits(value);
     }
     kind.view(value.clone())

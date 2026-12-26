@@ -6,7 +6,12 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::collections::BTreeSet;
+
 use anyhow::Result;
+use dialog_corpus::{Changes, Relation, Statement as _, Value};
+use dialog_notation::{Analyzer, Error, check};
+use dialog_query::{AttributeStatement, Cardinality};
 
 #[path = "support/session.rs"]
 mod session;
@@ -169,6 +174,123 @@ async fn it_reports_the_first_read_beside_a_filter_unless_or_another_subject() -
         );
         rows.sort();
         assert_eq!(rows, expected, "{select}");
+    }
+    Ok(())
+}
+
+/// A select whose first part may be missing answers as the same select
+/// with that part written later does: a row for each subject, with the
+/// fact or without it (#1124).
+#[dialog_common::test]
+async fn it_reports_a_first_read_that_may_be_missing() -> Result<()> {
+    let mut notebook = notebook().await?;
+    for (select, expected) in [
+        (
+            "(select (?p :a/n (option ?n)) (?p :a/t ?t))",
+            vec!["(z:1 :a/n 3)", "(z:2)"],
+        ),
+        (
+            "(select (?p :a/n (option ?n) :a/b (option ?b)) (?p :a/t ?t))",
+            vec!["(z:1 :a/n 3)", "(z:2)"],
+        ),
+        (
+            r#"(select (?p :a/n (option ?n)) (?p :a/t "two"))"#,
+            vec!["(z:2)"],
+        ),
+        (
+            "(select (?p :a/n (option ?n)) (?p :a/t ?t) (unless (?p :a/n 3)))",
+            vec!["(z:2)"],
+        ),
+        ("(select (z:2 :a/n (option ?n)))", vec!["(z:2)"]),
+    ] {
+        let (mut rows, said) = notebook.submit(select).await?;
+        assert!(
+            said.iter().all(|said| said.refusal.is_none()),
+            "{select}: {said:?}"
+        );
+        rows.sort();
+        assert_eq!(rows, expected, "{select}");
+    }
+    Ok(())
+}
+
+/// A select in which every fact read of a subject may be missing says
+/// nothing of which subjects to list, whatever stands beside them, and is
+/// refused in words that name the subject.
+#[dialog_common::test]
+fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, CLAIMS);
+    analyzer.applied(&claims);
+    for (select, subject) in [
+        ("(select (?p :a/n (option ?n)))", "?p"),
+        ("(select (?p :a/n (option ?n) :a/b (option ?b)))", "?p"),
+        ("(select (?p :a/n (option ?n)) (?p :a/b (option ?b)))", "?p"),
+        ("(select (?p :a/n (option ?n)) (?q :a/t ?t))", "?p"),
+        ("(select (?q :a/t ?t) (?p :a/n (option ?n)))", "?p"),
+        (
+            "(select (?p :a/n (option ?n)) ({:source ?n :fallback 9} coalesce ?w))",
+            "?p",
+        ),
+    ] {
+        let checked = check(&analyzer, select);
+        let refused = checked.refusals().next().map(|said| said.refusal.clone());
+        let words = format!("nothing says which {subject} to list");
+        assert!(
+            matches!(&refused, Some(Some(Error::Refused(why))) if why.starts_with(&words)),
+            "{select}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A variable read of a sized type where it may be missing, and of the
+/// open number beside it, answers the same subjects whichever read is
+/// written first, with a number of a peer's that the sized type does not
+/// hold among the facts (#1124).
+#[dialog_common::test]
+async fn it_answers_a_tie_whose_first_read_may_be_missing_beside_a_peers_number() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit("(claim (:a/n8 natural8) :xyz.a/n8) (claim (:a/n natural) :xyz.a/n)")
+        .await?;
+    notebook
+        .submit(
+            "(assert (x:1 :a/n8 1 :a/n 1)) (assert (x:2 :a/n8 2 :a/n 2)) \
+             (assert (x:3 :a/n8 3 :a/n 4)) (assert (x:5 :a/n 0))",
+        )
+        .await?;
+    let mut changes = Changes::new();
+    AttributeStatement {
+        the: "xyz.a/n8".parse::<Relation>()?.into(),
+        of: "x:5".parse()?,
+        is: Value::UnsignedInt(300),
+        cardinality: Some(Cardinality::One),
+    }
+    .assert(&mut changes);
+    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+
+    for select in [
+        "(select (?q :a/n8 (option ?y)) (?q :a/n ?y))",
+        "(select (?q :a/n ?y) (?q :a/n8 (option ?y)))",
+        "(select (?q :a/n (option ?y)) (?q :a/n8 ?y))",
+        "(select (?q :a/n8 ?y) (?q :a/n (option ?y)))",
+    ] {
+        let (rows, said) = notebook.submit(select).await?;
+        assert!(
+            said.iter().all(|said| said.refusal.is_none()),
+            "{select}: {said:?}"
+        );
+        let subjects: BTreeSet<&str> = rows
+            .iter()
+            .filter_map(|row| row.trim_matches(['(', ')']).split(' ').next())
+            .collect();
+        assert_eq!(
+            subjects,
+            BTreeSet::from(["x:1", "x:2"]),
+            "{select}: {rows:?}"
+        );
     }
     Ok(())
 }

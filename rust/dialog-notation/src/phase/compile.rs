@@ -604,13 +604,6 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     if let Some((word, term)) = typed(is) {
         return (term.clone(), Some(word.to_string()), false);
     }
-    // A number a sized float reads is its nearest value of the type,
-    // however the number came to stand there (written in, or put in for
-    // a variable `=` ties to it).
-    if let Some((word, number)) = super::typed_number(is) {
-        let near = super::resolve::nearest(number, &super::claim::Type::Word(word.to_string()));
-        return (near, Some(word.to_string()), false);
-    }
     match is {
         Syntax::Constant(constant) => (is.clone(), carried(constant).map(str::to_string), false),
         other => (other.clone(), None, false),
