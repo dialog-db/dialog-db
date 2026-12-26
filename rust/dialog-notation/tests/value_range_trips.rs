@@ -16,7 +16,7 @@ use dialog_corpus::{
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, Step, answer, apply, check};
+use dialog_notation::{Analyzer, Step, StoredRules, answer, apply, check};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_remote_fs::{FsAddress, simulation};
@@ -141,7 +141,7 @@ async fn site_with(layers: usize, more: &[&str]) -> Result<Site> {
     upstream.set_upstream(served).perform(&operator).await?;
 
     let mut author = Analyzer::new()?;
-    let checked = check(&author, CLAIMS);
+    let checked = check(&author, &upstream, CLAIMS, &operator).await?;
     assert_eq!(checked.refusals().next(), None);
     apply(&mut author, &upstream, &checked, &operator).await?;
     let mut own = Changes::new();
@@ -251,7 +251,7 @@ impl Replica {
             .context("the replica adopts the head")?;
         let stack = branch.stack().perform(&session).await?;
         let mut analyzer = Analyzer::new()?;
-        let told = check(&analyzer, CLAIMS);
+        let told = check(&analyzer, StoredRules::None, CLAIMS, &session).await?;
         analyzer.applied(&told);
         Ok(Self {
             branch,
@@ -263,7 +263,7 @@ impl Replica {
 
     /// How many rows `asked` answers, and what it costs.
     async fn read(&self, asked: &str) -> Result<(usize, Cost)> {
-        let checked = check(&self.analyzer, asked);
+        let checked = check(&self.analyzer, StoredRules::None, asked, &self.session).await?;
         assert_eq!(checked.refusals().next(), None, "{asked}");
         simulation::lockstep(true);
         simulation::reset_tally();
@@ -285,7 +285,7 @@ impl Replica {
 impl Replica {
     /// What the first `wanted` rows of `asked` cost a reader that stops there.
     async fn read_first(&self, asked: &str, wanted: usize) -> Result<Cost> {
-        let checked = check(&self.analyzer, asked);
+        let checked = check(&self.analyzer, StoredRules::None, asked, &self.session).await?;
         assert_eq!(checked.refusals().next(), None, "{asked}");
         let query = checked.steps().iter().find_map(|step| match step {
             Step::Query(query) => Some(query),

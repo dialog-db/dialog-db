@@ -5,6 +5,7 @@ use dialog_search_tree::nodes;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::iter::once;
 
 use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
@@ -26,6 +27,7 @@ use dialog_query::attribute::The;
 use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use dialog_query::concept::query::fixpoint::Continuation;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
+use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
@@ -64,8 +66,13 @@ use crate::repository::ephemeral::Window;
 use crate::repository::fetch::{Driven, alongside};
 use crate::repository::source::{Live, Source, View};
 use crate::repository::{CellSettlement, ReadObservation};
+#[cfg(test)]
+use crate::rules::error::judged;
 use crate::rules::error::need_unread;
-use crate::rules::error::{Hydrated, RuleError, judge, laid, source as rule_source, stored_as};
+use crate::rules::error::{
+    Hydrated, RuleError, judge, judge_definition, laid, misindexed, source as rule_source,
+    stored_as,
+};
 use crate::rules::graph::{
     Body, Found as Bodies, Lists, RuleGraph, RulesAt, builtin as builtin_graph,
 };
@@ -147,7 +154,18 @@ pub struct QueryLayer<'a> {
     /// and the stream that holds it, is no larger than it was before
     /// layers.
     layers: Option<Box<StackLayers<'a>>>,
-    changes: Changes,
+    /// The changes laid over the read, with the store a query reads
+    /// them from once one has built it (see [`overlay`](Self::overlay)).
+    changes: LaidChanges,
+}
+
+impl fmt::Debug for QueryLayer<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("QueryLayer")
+            .field("lines", &self.lines.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The layers of a session a [`QueryLayer`] reads beside its lines.
@@ -161,6 +179,56 @@ struct StackLayers<'a> {
     /// row's `in` binds to, as the stack resolves them where the primary,
     /// as the query pins it, stands (see [`QueryLayer::resolve`]).
     layout: Option<&'a Layout>,
+    /// Where a read of memory layers alone keeps the rule sets it
+    /// assembles between queries (see [`QueryLayer::keeping`]).
+    kept: Option<KeptRules>,
+}
+
+/// The rule sets reads of memory layers alone assemble, kept from one
+/// query to the next.
+///
+/// A branch keeps the rule sets its queries assemble, each with its
+/// plans, for as long as it is open. A read of memory layers alone has
+/// no branch, and keeps them only while its query runs: the next query
+/// decodes, compiles, analyses and plans every rule laid over it again,
+/// which costs far more than answering it over a few facts. A caller
+/// that asks many such queries by the same rules holds one of these and
+/// hands it to each ([`QueryLayer::keeping`]).
+///
+/// A rule set kept here is served only to a read whose layers hold the
+/// same rule facts as the read that assembled it (see
+/// [`RuleKey`]), as a branch's is: a query laying other rules over its
+/// read assembles its own. So what a query answers does not depend on
+/// whether, or what, it keeps.
+#[derive(Clone, Default)]
+pub struct KeptRules {
+    rules: SharedRuleCache,
+    plans: PlanCache,
+}
+
+impl fmt::Debug for KeptRules {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("KeptRules").finish_non_exhaustive()
+    }
+}
+
+impl KeptRules {
+    /// Nothing kept yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Nothing kept yet but what each rule body read is, which is shared
+    /// with this one. For reads that lay different rules, some of them the
+    /// same: one keeps few rule sets for a relation, so reads that lay
+    /// different rules each need their own, and a body is the same rule
+    /// in all of them.
+    pub fn beside(&self) -> Self {
+        Self {
+            rules: Arc::new(self.rules.beside()),
+            plans: PlanCache::default(),
+        }
+    }
 }
 
 /// The lines a query env reads, owned: every tree line, pinned, plus
@@ -297,6 +365,14 @@ impl<'a> QueryLayer<'a> {
     ///
     /// A deductive rule is a `Statement` too, so `.with(rule)` folds it
     /// into the overlay — the query resolves it as a transient rule
+    /// without persisting it.
+    ///
+    /// A layer keeps the store its queries read these changes from (see
+    /// [`overlay`](Self::overlay)), so a caller asking many queries by
+    /// the same rules builds the layer of them once and
+    /// [`join`](Self::join)s a clone of it to each read. Folding more in
+    /// makes a layer with no store kept: no query of it reads what an
+    /// earlier layer held.
     /// without persisting it. One that a commit would refuse for what it
     /// concludes (into a channel, into another layer, or an attribute
     /// Dialog-DB keeps) fails every select of this layer with
@@ -306,14 +382,45 @@ impl<'a> QueryLayer<'a> {
         // Laid over the read and never committed: nothing in it is kept
         // apart as the engine's (R39), so a copy of it committed is the
         // application's write.
-        statement.assert(&mut Overlaid(&mut self.changes));
+        statement.assert(&mut Overlaid(self.changes.edit()));
         self
+    }
+
+    /// Keep the rule sets a query of this layer assembles in `kept`, and
+    /// serve it the ones kept there: for a read of memory layers alone,
+    /// which otherwise assembles them again for every query. A read of a
+    /// branch or a snapshot keeps its rule sets with that line, and
+    /// `kept` is left alone.
+    pub fn keeping(mut self, kept: &KeptRules) -> Self {
+        self.layers.get_or_insert_with(Box::default).kept = Some(kept.clone());
+        self
+    }
+
+    /// What [`keeping`](Self::keeping) named, if anything.
+    fn kept(&self) -> Option<KeptRules> {
+        self.layers
+            .as_deref()
+            .and_then(|layers| layers.kept.clone())
+    }
+
+    /// Where a read of `views` remembers what the body of each rule laid
+    /// over it is: the cache of its first line, or, for a read of memory
+    /// layers alone, what [`keeping`](Self::keeping) named.
+    fn judging(&self, views: &[View]) -> Option<SharedRuleCache> {
+        views
+            .first()
+            .map(View::rule_cache)
+            .or_else(|| self.kept().map(|kept| kept.rules))
     }
 
     /// Merge another layer in: union the lines, fold the other
     /// layer's changes via its `Statement` impl. Accepts anything
     /// convertible into a `QueryLayer` — a `&Branch`, a `&Snapshot`, or
     /// a `Changes`.
+    ///
+    /// A layer with no changes of its own that joins one built with
+    /// [`with`](Self::with) shares that layer's changes, and the store
+    /// kept of them, rather than copying them.
     pub fn join(mut self, other: impl Into<QueryLayer<'a>>) -> Self {
         let other = other.into();
         self.lines.extend(other.lines);
@@ -321,8 +428,11 @@ impl<'a> QueryLayer<'a> {
             let ours = self.layers.get_or_insert_with(Box::default);
             ours.memories.extend(theirs.memories);
             ours.layout = ours.layout.or(theirs.layout);
+            ours.kept = ours.kept.take().or(theirs.kept);
         }
-        other.changes.assert(&mut Overlaid(&mut self.changes));
+        self.changes.lay(other.changes, |theirs, ours| {
+            theirs.assert(&mut Overlaid(ours));
+        });
         self
     }
 
@@ -451,7 +561,7 @@ impl<'a> QueryLayer<'a> {
 
     /// The caller-supplied overlay changes (no auto-injected metadata).
     pub fn changes(&self) -> &Changes {
-        &self.changes
+        self.changes.changes()
     }
 
     /// The schema-metadata [`Changes`] for this layer: every branch's
@@ -489,6 +599,12 @@ impl<'a> QueryLayer<'a> {
     /// queries the metadata alone, which is then the branch's shared
     /// line rather than a new one built for every query.
     ///
+    /// A layer with changes of its own keeps the store built of them,
+    /// and it and its clones hand out the same one for as long as the
+    /// metadata is the same: the same profile and operator, and for a
+    /// read of lines the same heads. The store is this layer's to read:
+    /// one written to is built again for the next query.
+    ///
     /// The lines are pinned here; a query that has pinned them already
     /// takes the overlay for its views with
     /// [`overlay_at`](Self::overlay_at), so the revision facts name the
@@ -503,13 +619,29 @@ impl<'a> QueryLayer<'a> {
         views: &[View<'a>],
         operator: &Capability<Operator>,
     ) -> Ephemeral {
-        let metadata = shared_metadata(views, operator);
-        if self.changes.is_empty() {
-            return metadata;
+        if self.changes.changes().is_empty() {
+            return shared_metadata(views, operator);
         }
-        let mut overlay = self.changes.clone();
-        metadata.export().assert(&mut overlay);
-        Ephemeral::holding(overlay)
+        // A read of no line has the session's metadata, which the
+        // profile and the operator name, so a store kept under them is
+        // found without deriving it. A read of lines has its lines'
+        // too, which its line names as a revision.
+        let (under, metadata) = if views.is_empty() {
+            let under = Under::Session {
+                profile: operator.profile().clone(),
+                operator: operator.did(),
+            };
+            (under, None)
+        } else {
+            let metadata = shared_metadata(views, operator);
+            (Under::Metadata(metadata.revision()), Some(metadata))
+        };
+        self.changes.overlay(under, |changes| {
+            let metadata = metadata.unwrap_or_else(|| shared_metadata(views, operator));
+            let mut overlay = changes.clone();
+            metadata.export().assert(&mut overlay);
+            Ephemeral::holding(overlay)
+        })
     }
 
     /// Stage a query application. Call `.perform(&operator)` to execute.
@@ -704,6 +836,7 @@ impl<'a> From<&'a Ephemeral> for QueryLayer<'a> {
             layers: Some(Box::new(StackLayers {
                 memories: vec![(session_layer(), memory)],
                 layout: None,
+                kept: None,
             })),
             ..Self::default()
         }
@@ -725,7 +858,7 @@ impl<'a> From<&'a Snapshot> for QueryLayer<'a> {
 impl From<Changes> for QueryLayer<'_> {
     fn from(changes: Changes) -> Self {
         Self {
-            changes,
+            changes: LaidChanges::given(changes),
             ..Self::default()
         }
     }
@@ -798,9 +931,8 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // revisions the lines stood at now.
                 let views = layer.pin();
                 let overlay = layer.overlay_at(&views, &operator);
-                if !layer.changes.is_empty()
-                    && let Some(refused) =
-                        refused_laid(&overlay, views.first().map(View::rule_cache))
+                if !layer.changes.changes().is_empty()
+                    && let Some(refused) = refused_laid(&overlay, layer.judging(&views))
                 {
                     let lines = views.iter().map(View::to_source).collect();
                     Err(Box::pin(refuse_laid(refused, overlay.clone(), lines, env)).await)?;
@@ -813,7 +945,8 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                     layer.composite(views, None)
                 };
                 let sources = composite.sources.clone();
-                let query_env = QueryEnv::reporting(composite, overlay, env, reporting);
+                let query_env = QueryEnv::reporting(composite, overlay, env, reporting)
+                    .keeping(layer.kept());
                 let results = Box::pin(query.perform(&query_env));
                 // The query's own stream drives the env's preload queue:
                 // evaluator hints (its own and any concurrent evaluation's)
@@ -942,6 +1075,19 @@ pub(crate) struct QueryEnv<'a> {
     /// The per-query memo rule heads share their source body's rows
     /// through.
     memo: Memo,
+    /// What a read with no line keeps of the rules it reads, for as long
+    /// as the query runs: a branch keeps its rule sets in its own cache,
+    /// and a read of memory layers alone has no branch, so without this
+    /// it would assemble a concept's rule set again for every row that
+    /// reads the concept. `None` where there is a line. Made when the
+    /// read first keeps a rule, so a read handed the cache its caller
+    /// keeps ([`QueryLayer::keeping`]) makes none to throw away.
+    own: Option<Arc<OnceLock<SharedRuleCache>>>,
+    /// The plans a read with no line keeps with the rule sets in `own`,
+    /// where its caller keeps them between queries
+    /// ([`QueryLayer::keeping`]). `None` otherwise: each rule set such a
+    /// read assembles then has a plan cache of its own.
+    plans: Option<PlanCache>,
     /// What a verdict on rules written reads this environment by, held
     /// apart so that an evaluation, which has none, is no larger for it
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
@@ -1099,6 +1245,7 @@ impl<'a> QueryEnv<'a> {
         shared: Report,
         reporting: bool,
     ) -> Self {
+        let own = sources.is_empty().then(Arc::default);
         Self {
             sources,
             layered,
@@ -1111,9 +1258,24 @@ impl<'a> QueryEnv<'a> {
             fixpoint: None,
             ahead: Arc::default(),
             memo: Memo::default(),
+            own,
+            plans: None,
             verdict: None,
             env,
         }
+    }
+
+    /// This environment keeping the rule sets it assembles in `kept`,
+    /// and served the ones kept there, where it reads no line: a line
+    /// keeps them in its own cache.
+    fn keeping(mut self, kept: Option<KeptRules>) -> Self {
+        if let Some(kept) = kept
+            && self.sources.is_empty()
+        {
+            self.own = Some(Arc::new(OnceLock::from(kept.rules)));
+            self.plans = Some(kept.plans);
+        }
+        self
     }
 
     /// A runtime env over `composite`: its lines and its memory layers
@@ -1415,6 +1577,8 @@ impl<'a> QueryEnv<'a> {
             fixpoint: None,
             ahead: self.ahead.clone(),
             memo: Memo::default(),
+            own: self.sources.is_empty().then(Arc::default),
+            plans: None,
             verdict: None,
             env: self.env,
         }
@@ -1918,6 +2082,8 @@ impl Clone for QueryEnv<'_> {
             fixpoint: self.fixpoint.clone(),
             ahead: self.ahead.clone(),
             memo: Memo::default(),
+            own: self.own.clone(),
+            plans: self.plans.clone(),
             env: self.env,
         }
     }
@@ -3194,13 +3360,27 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// What the body `bytes` stored under `entity` is on this release,
-    /// through the first line's rule cache, which remembers either
-    /// outcome: a body that did not compile is judged once, as one that
-    /// did.
+    /// through the rule cache this read keeps rules in, which remembers
+    /// either outcome: a body that did not compile is judged once, as
+    /// one that did.
     fn judged(&self, entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError> {
-        match self.sources.first() {
-            Some(source) => source.as_view().rule_cache().judged(entity, bytes),
+        match self.kept_rules() {
+            Some(cache) => cache.judged(entity, bytes),
             None => judge(entity, bytes),
+        }
+    }
+
+    /// The cache this read keeps judged rules, assembled rule sets and
+    /// derived relations in: the first line's, which lasts as long as
+    /// its branch is open, or for a read with no line its own, which
+    /// lasts as long as the query.
+    fn kept_rules(&self) -> Option<SharedRuleCache> {
+        match self.sources.first() {
+            Some(source) => Some(source.as_view().rule_cache()),
+            None => self
+                .own
+                .as_ref()
+                .map(|own| own.get_or_init(SharedRuleCache::default).clone()),
         }
     }
 
@@ -3333,11 +3513,18 @@ impl<'a> QueryEnv<'a> {
 /// not laid on an overlay.
 type HeldBody = (Vec<u8>, bool);
 
+/// A value held under `dialog.rule/source`, and whether it is stored, as of
+/// [`HeldBody`]: a rule's body where it is bytes, and otherwise a definition.
+type HeldSource = (Entity, Value, bool);
+
 /// What an entity holding rule bodies is, over every layer.
 struct HeldRule {
     entity: Entity,
     /// The rule of the entity, where a body there is one here.
     rule: Option<Hydrated>,
+    /// The rule about syntax of the entity, where a definition there is one.
+    /// No query runs it.
+    syntax: Option<Box<SyntaxRule>>,
     /// Why each other body there is no rule here.
     refused: Vec<RuleError>,
 }
@@ -3377,10 +3564,7 @@ impl Provider<SelectRules> for QueryEnv<'_> {
         // what it reads reuses the set as well, and records the rule
         // reads that assembled it as its own.
         let key = self.rule_key();
-        let cache = self
-            .sources
-            .first()
-            .map(|source| source.as_view().rule_cache());
+        let cache = self.kept_rules();
         // The epoch the run this read belongs to began at, or where
         // none noted one, the epoch now, noted before the cache is asked
         // and before a rule set is assembled. Every rule set of the run
@@ -3434,6 +3618,10 @@ impl Provider<SelectRules> for QueryEnv<'_> {
         // Boxed: nearly every read finds the rule set above, and its
         // future holds none of what assembling one takes.
         let (bundle, skipped) = Box::pin(self.assemble_bundle(&input, &key, under)).await?;
+        #[cfg(test)]
+        if self.sources.is_empty() {
+            assembled_alone::note();
+        }
         let skipped = LeftOut::of(skipped);
         if let Some(skipped) = &skipped {
             Box::pin(self.report_skipped(skipped)).await;
@@ -3449,6 +3637,28 @@ impl Provider<SelectRules> for QueryEnv<'_> {
             );
         }
         Ok(self.continuing(&concept, bundle))
+    }
+}
+
+/// How many rule sets a read with no line assembled on this thread, so a
+/// test can tell that a second read of one concept in a query assembled
+/// none.
+#[cfg(test)]
+mod assembled_alone {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note one rule set assembled.
+    pub(super) fn note() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The rule sets noted since the last take.
+    pub(super) fn take() -> usize {
+        COUNT.with(|count| count.replace(0))
     }
 }
 
@@ -3984,10 +4194,7 @@ impl QueryEnv<'_> {
             return Ok(true);
         }
         let key = self.rule_key();
-        let cache = self
-            .sources
-            .first()
-            .map(|source| source.as_view().rule_cache());
+        let cache = self.kept_rules();
         if let Some(derived) = cache.as_ref().and_then(|cache| cache.derives(&key, name)) {
             #[cfg(test)]
             assert_eq!(
@@ -4128,11 +4335,13 @@ impl QueryEnv<'_> {
     ) -> Result<(ConceptRules, Vec<Entry>), EvaluationError> {
         // Plan cache rides a line (peers share content-addressed plans;
         // any line's cache is correct). The overlay-only query has no
-        // line, so it falls back to a private cache.
+        // line, so it falls back to the one its caller keeps, or to a
+        // private cache.
         let plan_cache = self
             .sources
             .first()
             .map(|source| source.as_view().plan_cache())
+            .or_else(|| self.plans.clone())
             .unwrap_or_default();
         let mut skipped = Vec::new();
         let (bundle, every) = self
@@ -4652,9 +4861,19 @@ impl<'a> QueryEnv<'a> {
             .map_err(|error| DialogCorpusError::Storage(format!("invalid rules: {error}")))?;
         let mut rows: Vec<Fact> = Vec::new();
         for HeldRule {
-            entity, refused, ..
+            entity,
+            syntax,
+            mut refused,
+            ..
         } in self.held_rules(bodies)
         {
+            refused.extend(
+                self.misindexed_boxed(syntax.as_deref())
+                    .await
+                    .map_err(|error| {
+                        DialogCorpusError::Storage(format!("invalid rules: {error}"))
+                    })?,
+            );
             for error in refused {
                 // A variable it names is said as its author wrote it.
                 let error = self.said_boxed(&entity, error).await.map_err(|error| {
@@ -4857,9 +5076,11 @@ impl<'a> QueryEnv<'a> {
         for HeldRule {
             entity,
             rule,
-            refused,
+            syntax,
+            mut refused,
         } in self.held_rules(bodies)
         {
+            refused.extend(self.misindexed_boxed(syntax.as_deref()).await?);
             for error in refused {
                 let error = self.said_boxed(&entity, error).await?;
                 errors.push((entity.clone(), error));
@@ -4930,6 +5151,12 @@ impl<'a> QueryEnv<'a> {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// The rules [`quarantined`](Self::quarantined) sets aside, by name.
+    pub(crate) async fn set_aside(&self) -> Result<BTreeSet<Entity>, EvaluationError> {
+        let aside = self.quarantined().await?.into_iter();
+        Ok(aside.map(|quarantine| quarantine.rule).collect())
     }
 
     /// Every rule the program analysis sets aside, over every deductive
@@ -5034,19 +5261,22 @@ impl<'a> QueryEnv<'a> {
     /// `bodies` ([`rule_bodies_held`](Self::rule_bodies_held)) by the
     /// entity they stand under, in the order first met: the entity's rule,
     /// and why each other body there is none, each reason once.
-    fn held_rules(&self, bodies: Vec<(Entity, Vec<u8>, bool)>) -> Vec<HeldRule> {
+    fn held_rules(&self, bodies: Vec<HeldSource>) -> Vec<HeldRule> {
         let mut places: HashMap<Entity, usize> = HashMap::new();
-        let mut held_there: Vec<(Entity, Vec<HeldBody>)> = Vec::new();
-        for (entity, bytes, held) in bodies {
+        let mut held_there: Vec<(Entity, Vec<HeldBody>, Vec<Value>)> = Vec::new();
+        for (entity, source, held) in bodies {
             let at = *places.entry(entity.clone()).or_insert_with(|| {
-                held_there.push((entity, Vec::new()));
+                held_there.push((entity, Vec::new(), Vec::new()));
                 held_there.len() - 1
             });
-            held_there[at].1.push((bytes, held));
+            match source {
+                Value::Bytes(bytes) => held_there[at].1.push((bytes, held)),
+                definition => held_there[at].2.push(definition),
+            }
         }
         held_there
             .into_iter()
-            .map(|(entity, mut bodies)| {
+            .map(|(entity, mut bodies, definitions)| {
                 bodies.sort();
                 bodies.dedup();
                 let mut rule = None;
@@ -5063,7 +5293,20 @@ impl<'a> QueryEnv<'a> {
                         }
                     }
                 }
-                if rule.is_some() {
+                let mut syntax = None;
+                for definition in definitions {
+                    match judge_definition(&entity, &definition) {
+                        Ok(found) => {
+                            syntax.get_or_insert_with(|| Box::new(found));
+                        }
+                        Err(error) => {
+                            if !refused.contains(&error) {
+                                refused.push(error);
+                            }
+                        }
+                    }
+                }
+                if rule.is_some() || syntax.is_some() {
                     for error in &mut refused {
                         if !error.of_own_body() {
                             *error = RuleError::Beside {
@@ -5075,13 +5318,30 @@ impl<'a> QueryEnv<'a> {
                 HeldRule {
                     entity,
                     rule,
+                    syntax,
                     refused,
                 }
             })
             .collect()
     }
 
-    /// Every stored rule body the layers hold, by the entity it is
+    /// How the index facts beside `syntax`, a rule about syntax, differ from
+    /// what it says: one read by its entity. Boxed and asked only of such a
+    /// rule, as [`said_boxed`](Self::said_boxed) is of an error.
+    async fn misindexed_boxed(
+        &self,
+        syntax: Option<&SyntaxRule>,
+    ) -> Result<Option<RuleError>, EvaluationError> {
+        let Some(rule) = syntax else {
+            return Ok(None);
+        };
+        let facts = self.held_facts(Selector::new().of(rule.entity().clone()));
+        let facts = Box::pin(facts).await?;
+        let facts = facts.iter().map(|fact| (&fact.the, &fact.is));
+        Ok(misindexed(rule, facts))
+    }
+
+    /// Every value the layers hold under `dialog.rule/source`, by the entity it is
     /// stored under: each line's committed rules and session overlay,
     /// the session layers, the staged layers but a channel's, and the
     /// per-query changes. An entity a later
@@ -5092,21 +5352,17 @@ impl<'a> QueryEnv<'a> {
     ///
     /// Each line is recorded, so a subscription re-evaluates when a durable
     /// layer is read at another tree.
-    async fn rule_bodies_held(&self) -> Result<Vec<(Entity, Vec<u8>, bool)>, EvaluationError> {
+    async fn rule_bodies_held(&self) -> Result<Vec<HeldSource>, EvaluationError> {
         let attribute = source_attr();
         let selector = Selector::new().the(attribute.clone());
         let manifest = &self.format().await?.manifest;
-        let mut bodies: Vec<(Entity, Vec<u8>, bool)> = Vec::new();
+        let mut bodies: Vec<HeldSource> = Vec::new();
         // The report covers every layer, one declared later included.
         if let Some(demand) = &self.demand {
             demand.record_layer(None, manifest);
         }
         let mut take = |facts: Vec<Fact>, held: bool| {
-            for fact in facts {
-                if let Value::Bytes(bytes) = fact.is {
-                    bodies.push((fact.of, bytes, held));
-                }
-            }
+            bodies.extend(facts.into_iter().map(|fact| (fact.of, fact.is, held)));
         };
         for (index, source) in self.sources.iter().enumerate() {
             self.record_line(index, manifest);
@@ -5763,14 +6019,13 @@ impl<'a> QueryEnv<'a> {
                 && builtins.is_empty()
                 && let Some(Some(source)) = sole
                 && let Some(attribute) = field.the().attribute()
-                && let Some(covering) = source
-                    .covering(&canonical)
-                    .map_err(|error| EvaluationError::Store(format!("covering rule: {error}")))?
+                && let Some(covering) = source.covering(&canonical)
             {
                 return Ok((
                     bundle.with_exact(Exact {
                         rule: covering,
                         attributes: vec![attribute],
+                        source: source.compiled_identity().into_iter().collect(),
                     }),
                     every,
                 ));
@@ -5916,12 +6171,13 @@ impl<'a> QueryEnv<'a> {
                         }
                     };
                     let exact = match sole {
-                        Some((source, attributes)) => source
-                            .covering(descriptor)
-                            .map_err(|error| {
-                                EvaluationError::Store(format!("covering rule: {error}"))
-                            })?
-                            .map(|rule| Exact { rule, attributes }),
+                        Some((source, attributes)) => {
+                            source.covering(descriptor).map(|rule| Exact {
+                                rule,
+                                attributes,
+                                source: source.compiled_identity().into_iter().collect(),
+                            })
+                        }
                         None => None,
                     };
                     let selecting = Selecting {
@@ -7014,11 +7270,13 @@ impl Branch {
 /// (committed, head-cached) and transient (overlay, fresh) layers must
 /// satisfy.
 mod keys;
+mod laid;
 mod wanted;
 pub(crate) use keys::KeysRequest;
 #[cfg(test)]
 pub(crate) use keys::rows_in_order;
 pub use keys::{CollectionKeys, KeysQuery};
+use laid::{LaidChanges, Under};
 use wanted::Wanted;
 
 #[cfg(test)]
@@ -7985,6 +8243,207 @@ mod rule_tests {
         assert!(
             branch.rule_cache().reused() > reused,
             "the second query must be served the rule set the first assembled"
+        );
+        Ok(())
+    }
+
+    /// `org/employee-peer`: the name of every employee, of each
+    /// employee, read from the derived `org/employee-name` once for each
+    /// of the two.
+    fn peers_of_employees() -> DeductiveRule {
+        let employee = |this: &str, name: &str| {
+            serde_json::json!({
+                "assert": { "with": { "name": { "the": "org/employee-name", "as": "text:" } } },
+                "where": {
+                    "this": { "?": { "name": this } },
+                    "name": { "?": { "name": name } }
+                }
+            })
+        };
+        let json = serde_json::json!({
+            "deduce": { "with": { "peer": {
+                "the": "org/employee-peer", "as": "text:", "cardinality": "many"
+            } } },
+            "when": [employee("this", "name"), employee("other", "peer")]
+        });
+        let d: DeductiveRuleDescriptor = serde_json::from_value(json).expect("descriptor parses");
+        d.compile().expect("rule compiles")
+    }
+
+    /// A read of memory alone has no branch to keep rule sets in, and
+    /// keeps the ones it assembles for as long as the query runs: a
+    /// concept read twice in one query is assembled once.
+    #[dialog_common::test]
+    async fn it_assembles_a_rule_set_once_for_a_read_with_no_line() -> anyhow::Result<()> {
+        let (operator, _profile) = test_session_with_peer().await;
+        let memory = Ephemeral::new();
+        for (who, name) in [("id:alice", "Alice"), ("id:bob", "Bob")] {
+            memory.assert(
+                the!("org/person-name")
+                    .of(who.parse::<Entity>()?)
+                    .is(name.to_string()),
+            )?;
+        }
+
+        // The employees alone: the one concept's rule set.
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("name".into(), Term::var("name"));
+        assembled_alone::take();
+        let employees: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .select(ConceptQuery {
+                predicate: employee_descriptor(),
+                terms,
+            })
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(employees.len(), 2);
+        let alone = assembled_alone::take();
+        assert!(alone >= 1, "the read assembles the concept's rule set");
+
+        // The peers read the employees twice: their own rule set more,
+        // and the employees' still once.
+        let peers = peers_of_employees();
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("peer".into(), Term::var("peer"));
+        let rows: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .with(peers.clone())
+            .select(ConceptQuery {
+                predicate: peers.conclusion().clone(),
+                terms,
+            })
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert!(!rows.is_empty(), "the employees have peers");
+        assert_eq!(
+            assembled_alone::take(),
+            alone + 1,
+            "the second read of the employees assembles nothing"
+        );
+        Ok(())
+    }
+
+    /// A read of memory alone that keeps its rule sets
+    /// ([`QueryLayer::keeping`]) assembles them once for every query
+    /// laying the same rules: the next query assembles none, and reads
+    /// the facts as they are then. A query laying other rules over the
+    /// same memory is not served them, and one that keeps nothing
+    /// assembles its own, so each answers as it would with nothing kept.
+    #[dialog_common::test]
+    async fn it_keeps_the_rule_sets_of_a_read_with_no_line_between_queries() -> anyhow::Result<()> {
+        let (operator, _profile) = test_session_with_peer().await;
+        let memory = Ephemeral::new();
+        let person = |who: &str, name: &str| -> anyhow::Result<()> {
+            memory.assert(
+                the!("org/person-name")
+                    .of(who.parse::<Entity>()?)
+                    .is(name.to_string()),
+            )?;
+            Ok(())
+        };
+        person("id:alice", "Alice")?;
+        person("id:bob", "Bob")?;
+        let employees = || {
+            let mut terms = Parameters::new();
+            terms.insert("this".into(), Term::var("this"));
+            terms.insert("name".into(), Term::var("name"));
+            ConceptQuery {
+                predicate: employee_descriptor(),
+                terms,
+            }
+        };
+        let names = |rows: Vec<ConceptConclusion>| {
+            let mut names: Vec<String> = rows.iter().map(|row| row.entity().to_string()).collect();
+            names.sort();
+            names
+        };
+        let kept = KeptRules::new();
+
+        assembled_alone::take();
+        judged::take();
+        let first: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .keeping(&kept)
+            .select(employees())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(names(first), ["id:alice", "id:bob"]);
+        assert!(assembled_alone::take() >= 1, "the first read assembles");
+        assert_eq!(judged::take(), 1, "and judges the rule once");
+
+        // The same rules over the same memory, a fact more in it: no
+        // rule set is assembled, and the fact is read.
+        person("id:carol", "Carol")?;
+        let second: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .keeping(&kept)
+            .select(employees())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(names(second), ["id:alice", "id:bob", "id:carol"]);
+        assert_eq!(
+            assembled_alone::take(),
+            0,
+            "the second read is served the rule set the first kept"
+        );
+        assert_eq!(judged::take(), 0, "and what its rule was judged to be");
+
+        // No rule laid over the read: the rule set kept for the rule is
+        // not this read's, and no person is an employee.
+        let unruled: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .keeping(&kept)
+            .select(employees())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert!(unruled.is_empty(), "{:?}", names(unruled));
+        assert!(assembled_alone::take() >= 1, "other rules, another set");
+
+        // And the rule again is still served what was kept for it.
+        let third: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .keeping(&kept)
+            .select(employees())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(names(third), ["id:alice", "id:bob", "id:carol"]);
+
+        // Beside what is kept, a rule set is assembled and no body is
+        // judged again.
+        assembled_alone::take();
+        judged::take();
+        let beside: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .keeping(&kept.beside())
+            .select(employees())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(names(beside), ["id:alice", "id:bob", "id:carol"]);
+        assert!(assembled_alone::take() >= 1, "beside it, another set");
+        assert_eq!(judged::take(), 0, "of the same bodies");
+
+        // A read that keeps nothing assembles its own, and answers the
+        // same.
+        assembled_alone::take();
+        let alone: Vec<ConceptConclusion> = QueryLayer::from(&memory)
+            .with(employee_from_person())
+            .select(employees())
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        assert_eq!(names(alone), ["id:alice", "id:bob", "id:carol"]);
+        assert!(
+            assembled_alone::take() >= 1,
+            "nothing kept, assembled again"
         );
         Ok(())
     }
@@ -10242,17 +10701,17 @@ mod transient_pattern_tests {
             .into_instructions()
             .into_iter()
             .collect();
-        assert!(staged.iter().any(|instruction| match instruction {
-            dialog_corpus::Instruction::Assert(fact, _)
-            | dialog_corpus::Instruction::Retract(fact) => fact.of == rule.this(),
-        }));
-        assert!(staged.iter().any(|instruction| match instruction {
-            dialog_corpus::Instruction::Assert(fact, _) => {
+        assert!(
+            staged
+                .iter()
+                .any(|instruction| instruction.fact().of == rule.this())
+        );
+        assert!(staged.iter().any(|instruction| {
+            instruction.asserted().is_some_and(|fact| {
                 fact.of == rule.this()
                     && fact.the == source_attr()
                     && fact.is == Value::Bytes(rule.encode())
-            }
-            dialog_corpus::Instruction::Retract(_) => false,
+            })
         }));
 
         let rows = layer.select(query).perform(&operator).try_vec().await?;

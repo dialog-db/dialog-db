@@ -14,6 +14,7 @@ use std::{
 
 use super::composite::{Body, Read};
 use crate::Blake3Hash;
+use crate::Cardinality;
 use crate::{Composite, DialogCorpusError, Entity, Relation, TypeError, make_reference};
 use base58::{FromBase58, ToBase58};
 use dialog_number::{Number, Rounding};
@@ -292,6 +293,23 @@ impl Value {
             };
         }
         self == asserted
+    }
+
+    /// Whether this stored value and `asserted` are one to a reader through
+    /// the number type `lens`: the type reads both, as one number, as
+    /// `integer:` reads a stored `4.3` and an asserted `4`. Without a type,
+    /// as [`reads_as`](Self::reads_as) says.
+    pub fn reads_through(&self, asserted: &Value, lens: Option<ValueDataType>) -> bool {
+        let Some(lens) = lens else {
+            return self.reads_as(asserted);
+        };
+        match (
+            self.clone().viewed_as(lens),
+            asserted.clone().viewed_as(lens),
+        ) {
+            (Some(stored), Some(asserted)) => stored.same_number(&asserted),
+            _ => false,
+        }
     }
 
     /// Whether this is a narrower representation than `other` of a
@@ -2088,6 +2106,16 @@ impl ValueDataType {
             ValueDataType::List => composite.is_list() || composite.is_set(),
             _ => true,
         }
+    }
+
+    /// Whether a write of `is` under `cardinality`, by an attribute declared
+    /// of this type, is compared with its cell through the type: a number, of
+    /// a type that reads numbers as its own, in a relation of one value.
+    pub fn compares(self, is: &Value, cardinality: Cardinality) -> bool {
+        cardinality.elects()
+            && self.is_number()
+            && self != Self::Number
+            && is.data_type().is_number()
     }
 
     /// Whether this is one of the number types.
