@@ -449,3 +449,11 @@ fn it_names_every_file() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[path = "zz_deny.rs"]
+mod zz_deny;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "zz_trips.rs"]
+mod zz_trips;
+#[path = "zz_type.rs"]
+mod zz_type;
