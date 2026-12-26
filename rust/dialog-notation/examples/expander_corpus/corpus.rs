@@ -496,7 +496,7 @@ pub const CORPUS: &[Macro] = &[
         source: "src/phase/prelude.clj (`effect`, three rules)",
         old: "",
         new: EFFECT,
-        waits: Some("a gathered set spread among the members of a set"),
+        waits: None,
         cases: &[
             same(
                 "asserts",
