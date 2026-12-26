@@ -134,6 +134,9 @@ pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
             Entry::NamesUnread { rule, error } => LeftOut::Other(format!(
                 "the names the author of `{rule}` wrote could not be read: {error}"
             )),
+            Entry::LayerUnread { layer, reason, .. } => LeftOut::Other(format!(
+                "the rules of the layer `{layer}`, which could not be read here: {reason}"
+            )),
             other => LeftOut::Other(format!("{other:?}")),
         })
         .collect()

@@ -459,6 +459,8 @@ pub enum Installation {
     Deduction,
     /// A rule that writes when its premises come to hold.
     Induction,
+    /// A rule about syntax: what a form of its operator stands for.
+    Syntax,
     /// A concept marked as a command's: its facts hold for one round.
     Transient,
 }
@@ -590,6 +592,11 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             }
             Step::Induce(rule) => {
                 did.push(Did::Installed(Installation::Induction, Some(rule.this())));
+                transaction.assert((**rule).clone())
+            }
+            Step::Syntax(rule) => {
+                let entity = rule.entity().clone();
+                did.push(Did::Installed(Installation::Syntax, Some(entity)));
                 transaction.assert((**rule).clone())
             }
             Step::Transient(concept) => {

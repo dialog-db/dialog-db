@@ -9,7 +9,8 @@ mod session;
 use session::Notebook;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, ApplyError, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, ApplyError, apply};
 use dialog_repository::{CommitError, RuleError};
 
 /// Submit `texts` in turn, and expect the last refused for a cycle through

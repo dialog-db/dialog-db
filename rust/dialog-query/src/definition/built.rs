@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::error::{BuildError, Unsayable, shown};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
-    Member, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
+    Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
 };
 use crate::Aggregator;
 use crate::attribute::{self, Keyed, The as Read, layer};
@@ -34,6 +34,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
 use crate::constraint::type_of::{TypeOf, inhabits};
 use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::formula::name::full_of;
 use crate::notation::fold::is_fold;
 use crate::pattern::Pattern;
 use crate::proposition::Proposition;
@@ -83,7 +84,11 @@ impl TryFrom<&DeductiveRule> for Definition {
             Layer::Unsaid => Ok(layer),
             _ => Err(Unsayable::LayeredConclusion),
         })?;
-        Ok(Definition::Deduce(Deduce { when, assert }))
+        Ok(Definition::Deduce(Deduce {
+            when,
+            assert,
+            names: Names::new(),
+        }))
     }
 }
 
@@ -262,7 +267,10 @@ impl Body {
                     self.settle(&mut constraint.left);
                     self.settle(&mut constraint.right);
                 }
-                Premise::Fact(_) | Premise::Typed(_) => {}
+                Premise::Fact(_)
+                | Premise::Typed(_)
+                | Premise::Gathered(_)
+                | Premise::Node { .. } => {}
             }
             if !once.contains(&member) {
                 once.push(member);
@@ -306,6 +314,8 @@ impl Body {
                 .first
                 .iter_mut()
                 .try_for_each(|held| self.lift_part(held, room, types)),
+            // No pattern is read as one ([`shape`]).
+            Shape::Set(_) | Shape::Spread(_) => Ok(()),
         }
     }
 
@@ -351,6 +361,7 @@ impl Body {
                 .first
                 .iter_mut()
                 .try_for_each(|held| self.lift_part(held, room, types)),
+            Shape::Set(_) | Shape::Spread(_) => Ok(()),
         }
     }
 
@@ -436,7 +447,7 @@ impl Body {
                 }
                 Ok(vec![Premise::Formula(Formula {
                     input: record(input),
-                    name: query.name().to_string(),
+                    name: full_of(query.name()),
                     output: given(output),
                 })])
             }
@@ -710,6 +721,7 @@ fn blank() -> Pattern {
 fn record(entries: Vec<(Value, Shape)>) -> Shape {
     Shape::Record {
         entries,
+        each: None,
         rest: None,
     }
 }
@@ -727,7 +739,7 @@ fn shapes(premise: &mut Premise) -> Vec<&mut Shape> {
         Premise::Fact(fact) => vec![&mut fact.is],
         Premise::Formula(formula) => vec![&mut formula.input, &mut formula.output],
         Premise::Constraint(constraint) => vec![&mut constraint.left, &mut constraint.right],
-        Premise::Typed(_) => Vec::new(),
+        Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => Vec::new(),
     }
 }
 
@@ -735,11 +747,21 @@ fn shapes(premise: &mut Premise) -> Vec<&mut Shape> {
 fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
     match shape {
         Shape::Term(term) => see(term),
-        Shape::Record { entries, rest } => {
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => {
             for (_, held) in entries {
                 each_term(held, see);
             }
-            rest.iter().for_each(see);
+            if let Some((key, held)) = each.as_deref() {
+                see(key);
+                each_term(held, see);
+            }
+            if let Some(rest) = rest {
+                each_term(rest, see);
+            }
         }
         Shape::Tuple(items) => {
             for item in &items.first {
@@ -749,6 +771,8 @@ fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
         }
         // A type in a list is said beside it ([`Body::lift`]).
         Shape::List(_) => {}
+        // A set has no parts a variable takes one value from.
+        Shape::Set(_) | Shape::Spread(_) => {}
         // Absent where there is no value, so it gives its variable no type.
         Shape::Optional(_) => {}
     }
@@ -757,11 +781,21 @@ fn each_term<'a>(shape: &'a Shape, see: &mut impl FnMut(&'a Term)) {
 fn each_term_mut(shape: &mut Shape, change: &mut impl FnMut(&mut Term)) {
     match shape {
         Shape::Term(term) => change(term),
-        Shape::Record { entries, rest } => {
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => {
             for (_, held) in entries {
                 each_term_mut(held, change);
             }
-            rest.iter_mut().for_each(change);
+            if let Some((key, held)) = each.as_deref_mut() {
+                change(key);
+                each_term_mut(held, change);
+            }
+            if let Some(rest) = rest {
+                each_term_mut(rest, change);
+            }
         }
         Shape::Tuple(items) | Shape::List(items) => {
             for item in &mut items.first {
@@ -769,7 +803,10 @@ fn each_term_mut(shape: &mut Shape, change: &mut impl FnMut(&mut Term)) {
             }
             items.rest.iter_mut().for_each(change);
         }
-        Shape::Optional(held) => each_term_mut(held, change),
+        Shape::Set(parts) => parts
+            .iter_mut()
+            .for_each(|part| each_term_mut(part, change)),
+        Shape::Spread(held) | Shape::Optional(held) => each_term_mut(held, change),
     }
 }
 
@@ -868,8 +905,15 @@ fn shape(pattern: &Pattern) -> Said<Shape> {
                 .iter()
                 .map(|(key, held)| Ok((key.clone(), shape(held)?)))
                 .collect::<Said<_>>()?,
-            rest: rest(map.rest())?,
+            each: None,
+            rest: rest(map.rest())?.map(|rest| Box::new(Shape::Term(rest))),
         },
+        // The grammar has the first items and a rest. What each of the others
+        // is, or the last of them, it says under a quasiquote alone.
+        Pattern::List(list) if list.each().is_some() || !list.after().is_empty() => {
+            return Err(Unsayable::Pattern(pattern.to_string()));
+        }
+        Pattern::Set(_) => return Err(Unsayable::Pattern(pattern.to_string())),
         Pattern::List(list) => {
             let items = Items {
                 first: list.items().iter().map(shape).collect::<Said<_>>()?,
@@ -1060,7 +1104,7 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
             1 => input.remove(0).1,
             _ => record(input),
         },
-        name: name.to_string(),
+        name: full_of(name),
         output: match answers_is {
             true => output.remove(0).1,
             false => given(output),
@@ -1093,6 +1137,7 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
         Ok(Some(Premise::Constraint(Constraint { left, is, right })))
     };
     match constraint {
+        EngineConstraint::Partition(_) => Err(Unsayable::Pattern(constraint.to_string())),
         EngineConstraint::Equality(held) => {
             compared(shape(&held.this)?, Comparison::Equal, shape(&held.is)?)
         }
@@ -1125,7 +1170,7 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
                     cell("source", &held.source)?,
                     cell("fallback", &held.fallback)?,
                 ]),
-                name: COALESCE.to_string(),
+                name: full_of(COALESCE),
                 output: Shape::Term(bare(&held.is)?),
             })))
         }

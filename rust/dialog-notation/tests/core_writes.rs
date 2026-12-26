@@ -8,7 +8,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Segment, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Segment, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -151,7 +152,7 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `retract`"#,
         ),
         (
-            r#"(assert (:memory claim/one {:the :xyz.n/a :of ?n :is "x"}))"#,
+            r#"(assert (:memory claim-one {:the :xyz.n/a :of ?n :is "x"}))"#,
             |error| matches!(error, Error::Refused(_)),
             "leaves its entity open: a top-level `assert`",
         ),
@@ -236,7 +237,7 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
     let expected = rows(
         &mut notebook,
         "(select (?e :n/note {:x ?x})
-           ({:relation :xyz.n/note :payload {:x ?x}} entity/from ?e))",
+           ({:relation :xyz.n/note :payload {:x ?x}} entity-from ?e))",
     )
     .await?;
     assert_eq!(expected.len(), 1, "{expected:?}");
@@ -446,7 +447,7 @@ fn it_checks_a_rule_of_many_unless_in_linear_time() -> Result<()> {
         let mut least = std::time::Duration::MAX;
         for _ in 0..5 {
             let analyzer = Analyzer::new()?;
-            let start = std::time::Instant::now();
+            let start = dialog_common::time::Instant::now();
             let checked = check(&analyzer, &text);
             least = least.min(start.elapsed());
             anyhow::ensure!(checked.refusals().next().is_none(), "{count} refused");

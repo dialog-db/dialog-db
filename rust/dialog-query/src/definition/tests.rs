@@ -4,12 +4,13 @@ use dialog_corpus::helpers::{composite_bytes_encoded, composite_decodes};
 use std::collections::BTreeSet;
 use std::mem::take;
 
+mod names;
 mod numbers;
 
 /// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
 /// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
 /// abbreviate, `:name` is an entity and any other word a symbol.
-fn value(text: &str) -> Value {
+pub(super) fn value(text: &str) -> Value {
     let mut rest = text;
     let value = parse(&mut rest);
     assert!(rest.trim().is_empty(), "{rest:?} is left of {text:?}");
@@ -99,8 +100,8 @@ fn parse(rest: &mut &str) -> Value {
 /// A rule that reads `is`.
 fn reading(is: &str) -> Value {
     value(&format!(
-        "(deduce {{:when #{{(:memory claim/one {{:the :a/b :of ?0 :is {is}}})}}
-                  :assert #{{(_ claim/one {{:the :c/d :of ?0 :is true}})}}}})"
+        "(deduce {{:when #{{(:memory dialog/claim-one {{:the :a/b :of ?0 :is {is}}})}}
+                  :assert #{{(_ dialog/claim-one {{:the :c/d :of ?0 :is true}})}}}})"
     ))
 }
 
@@ -108,14 +109,14 @@ fn reading(is: &str) -> Value {
 fn holding(held: &str) -> Value {
     value(&format!(
         "(deduce {{:when #{{{held}}}
-                  :assert #{{(_ claim/one {{:the :c/d :of ?0 :is true}})}}}})"
+                  :assert #{{(_ dialog/claim-one {{:the :c/d :of ?0 :is true}})}}}})"
     ))
 }
 
 /// A rule that concludes `is`.
 fn concluding(is: &str) -> Value {
     value(&format!(
-        "(deduce {{:when #{{}} :assert #{{(_ claim/one {{:the :c/d :of ?0 :is {is}}})}}}})"
+        "(deduce {{:when #{{}} :assert #{{(_ dialog/claim-one {{:the :c/d :of ?0 :is {is}}})}}}})"
     ))
 }
 
@@ -136,12 +137,12 @@ fn shape_of(definition: &Definition) -> &Shape {
 fn it_reads_the_effect_of_the_guide() {
     let form = value(
         "(induce
-           {:when   #{(:channel claim/one
+           {:when   #{(:channel dialog/claim-one
                         {:the :demo.grocery/toggle :of _ :is {:item (entity ?0)}})
-                      (:memory claim/one
+                      (:memory dialog/claim-one
                         {:the :demo.grocery/done :of ?0 :is (boolean ?1)})
-                      (?1 boolean/not ?2)}
-            :assert #{(:memory claim/one {:the :demo.grocery/done :of ?0 :is ?2})}
+                      (?1 dialog/boolean-not ?2)}
+            :assert #{(:memory dialog/claim-one {:the :demo.grocery/done :of ?0 :is ?2})}
             :on     :demo.grocery/toggle})",
     );
     let definition = Definition::read(&form).expect("a definition");
@@ -168,7 +169,7 @@ fn it_reads_the_effect_of_the_guide() {
     }))));
     assert!(rule.when.contains(&Member::Holds(Premise::Formula(Formula {
         input: Shape::Term(variable("1", None)),
-        name: "boolean/not".into(),
+        name: "dialog/boolean-not".into(),
         output: Shape::Term(variable("2", None)),
     }))));
     assert_eq!(
@@ -189,26 +190,26 @@ fn it_reads_the_effect_of_the_guide() {
 #[dialog_common::test]
 fn it_writes_each_production_as_it_read_it() {
     let premises = [
-        "(_ claim/one {:the :a/b :of _ :is _})",
-        "(?0 claim/many {:the :a/b :of ?0 :is ?1})",
-        "(session:draft claim/max {:the :a/b :of ?0 :is ?1})",
-        "(_ claim/min {:the :a/b :of a:1 :is ?1})",
-        "(_ claim/one {:the :a/b :of ?0 :is ?1 :deduced true})",
-        "(_ claim/one {:the :a/b :of ?0 :is ?1 :deduced ?2})",
-        "(_ claim/one {:the {:domain :a.list :name ?1} :of ?0 :is ?2})",
-        "(_ claim/one {:the {:domain :a.list :name \"b\"} :of ?0 :is ?2})",
-        "(_ claim/one {:the {:domain :a.list :name _ :by :position} :of ?0 :is ?2})",
-        "(unless (_ claim/one {:the :a/b :of ?0 :is (text _)}))",
-        "(unless (?0 = 3))",
-        "({:of ?0 :with 1} math/sum ?1)",
-        "({:source ?0 :fallback :none} coalesce ?1)",
-        "(?0 text/upper-case \"A\")",
-        "(?0 = [:li ?1])",
-        "(?0 < 10)",
-        "(?0 <= ?1)",
-        "(?0 > ?1)",
-        "(?0 >= ?1)",
-        "(?0 starts-with \"a\")",
+        "(_ dialog/claim-one {:the :a/b :of _ :is _})",
+        "(?0 dialog/claim-many {:the :a/b :of ?0 :is ?1})",
+        "(session:draft dialog/claim-max {:the :a/b :of ?0 :is ?1})",
+        "(_ dialog/claim-min {:the :a/b :of a:1 :is ?1})",
+        "(_ dialog/claim-one {:the :a/b :of ?0 :is ?1 :deduced true})",
+        "(_ dialog/claim-one {:the :a/b :of ?0 :is ?1 :deduced ?2})",
+        "(_ dialog/claim-one {:the {:domain :a.list :name ?1} :of ?0 :is ?2})",
+        "(_ dialog/claim-one {:the {:domain :a.list :name \"b\"} :of ?0 :is ?2})",
+        "(_ dialog/claim-one {:the {:domain :a.list :name _ :by :position} :of ?0 :is ?2})",
+        "(unless (_ dialog/claim-one {:the :a/b :of ?0 :is (text _)}))",
+        "(unless (?0 dialog/= 3))",
+        "({:of ?0 :with 1} dialog/math-sum ?1)",
+        "({:source ?0 :fallback :none} dialog/coalesce ?1)",
+        "(?0 dialog/text-upper-case \"A\")",
+        "(?0 dialog/= [:li ?1])",
+        "(?0 dialog/< 10)",
+        "(?0 dialog/<= ?1)",
+        "(?0 dialog/> ?1)",
+        "(?0 dialog/>= ?1)",
+        "(?0 dialog/starts-with \"a\")",
         "(entity ?0)",
         "([:done :todo] ?0)",
     ];
@@ -259,9 +260,9 @@ fn it_writes_each_production_as_it_read_it() {
         "{:a ?0}",
     ];
     let whole = [
-        "(induce {:when #{} :retract #{(:memory claim/many {:the :a/b :of a:1 :is _})}})",
-        "(induce {:when #{} :assert #{(?0 claim/one {:the :a/b :of a:1 :is 1})}
-                  :retract #{(:memory claim/one {:the :a/b :of a:1 :is 2})} :on :a/go})",
+        "(induce {:when #{} :retract #{(:memory dialog/claim-many {:the :a/b :of a:1 :is _})}})",
+        "(induce {:when #{} :assert #{(?0 dialog/claim-one {:the :a/b :of a:1 :is 1})}
+                  :retract #{(:memory dialog/claim-one {:the :a/b :of a:1 :is 2})} :on :a/go})",
     ];
     let forms = premises
         .iter()
@@ -310,6 +311,7 @@ fn it_holds_every_value_as_a_constant() {
             Shape::Tuple(items(vec![constant(), variable("1")])),
             Shape::Record {
                 entries: vec![(Value::String("a".into()), constant())],
+                each: None,
                 rest: None,
             },
             Shape::Optional(Box::new(constant())),
@@ -396,26 +398,38 @@ fn it_says_where_the_type_of_a_part_goes() {
     }
 }
 
-/// What the grammar is to have is refused as newer, and not as malformed.
+/// What a pattern may be written with and a stored rule cannot say is refused
+/// as that, and not as malformed.
 #[dialog_common::test]
-fn it_says_that_a_part_is_newer() {
+fn it_says_that_a_part_cannot_be_said() {
     for (is, has) in [
         ("[?1 ... ?2 ?3]", "items after the rest"),
         ("[?1 ... _ 3]", "items after the rest"),
-        ("`(?1 ... ?2 ?3)", "items after the rest"),
-        ("`(f [?1 ... ?2 ?3])", "items after the rest"),
         ("[?1 ... [?2 ?3]]", "a pattern after `...`"),
         ("[?1 ... {}]", "a pattern after `...`"),
         ("[?1 ... 2]", "a pattern after `...`"),
-        ("`(f ... (?1 ?2))", "a pattern after `...`"),
-        ("`(f ... (?1 ?2) ?3)", "a pattern after `...`"),
         ("#{... ?1}", "a pattern of a set"),
-        ("`#{:a ... (f ?1)}", "a pattern of a set"),
-        ("`(f #{... _})", "a pattern of a set"),
     ] {
         let refused = Definition::read(&reading(is));
         assert!(
-            matches!(&refused, Err(ReadError::Newer { what, .. }) if *what == has),
+            matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == has),
+            "{is}: {refused:?}"
+        );
+    }
+    // What no release is to write is malformed there too.
+    for (is, part) in [
+        ("[... ?1 ...]", Part::Rest),
+        ("`#{:a ... (f ?1)}", Part::Term),
+        ("[?1 ... ... ?2]", Part::Term),
+        ("`(?1 ... ?2 ...)", Part::Rest),
+        ("[?1 ... ?2 ?]", Part::Term),
+        ("[? ... ?1 ?2]", Part::Term),
+        ("[?1 ... [?]]", Part::Term),
+        ("#{... ?}", Part::Term),
+    ] {
+        let refused = Definition::read(&reading(is));
+        assert!(
+            matches!(&refused, Err(ReadError::Expected { expected, .. }) if *expected == part),
             "{is}: {refused:?}"
         );
     }
@@ -494,16 +508,31 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("(?0)", Part::Premise),
         ("(?0 ?1)", Part::Premise),
         ("(?0 ?1 ?2)", Part::Premise),
-        ("(?0 = ?1 ?2)", Part::Premise),
-        ("(unless (unless (?0 = 1)))", Part::Premise),
-        ("(1 claim/one {:the :a/b :of ?0 :is ?1})", Part::Layer),
-        ("(? claim/one {:the :a/b :of ?0 :is ?1})", Part::Layer),
-        ("(_ claim/one [])", Part::Premise),
-        ("(_ claim/one {:the :a :of ?0 :is ?1})", Part::Attribute),
-        ("(_ claim/one {:the ?2 :of ?0 :is ?1})", Part::Relation),
-        ("(_ claim/one {:the :a/b :of [1] :is ?1})", Part::Term),
+        ("(?0 dialog/= ?1 ?2)", Part::Premise),
+        ("(unless (unless (?0 dialog/= 1)))", Part::Premise),
         (
-            "(_ claim/one {:the {:domain :a :name ?0 :by :name} :of ?0 :is ?1})",
+            "(1 dialog/claim-one {:the :a/b :of ?0 :is ?1})",
+            Part::Layer,
+        ),
+        (
+            "(? dialog/claim-one {:the :a/b :of ?0 :is ?1})",
+            Part::Layer,
+        ),
+        ("(_ dialog/claim-one [])", Part::Premise),
+        (
+            "(_ dialog/claim-one {:the :a :of ?0 :is ?1})",
+            Part::Attribute,
+        ),
+        (
+            "(_ dialog/claim-one {:the ?2 :of ?0 :is ?1})",
+            Part::Relation,
+        ),
+        (
+            "(_ dialog/claim-one {:the :a/b :of [1] :is ?1})",
+            Part::Term,
+        ),
+        (
+            "(_ dialog/claim-one {:the {:domain :a :name ?0 :by :name} :of ?0 :is ?1})",
             Part::Relation,
         ),
     ] {
@@ -512,7 +541,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
     for (is, part) in [
         ("(f 1)", Part::Shape),
         ("()", Part::Shape),
-        ("(count ?1)", Part::Shape),
+        ("(count 1)", Part::Fold),
         ("#{1}", Part::Shape),
         ("(quote)", Part::Shape),
         ("(unquote ?1)", Part::Shape),
@@ -534,7 +563,6 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("`(1 ... )", Part::Rest),
         ("{... [?1]}", Part::Rest),
         ("{?1 2}", Part::Key),
-        ("`#{1}", Part::Shape),
         ("`(1 ?)", Part::Term),
     ] {
         expected(reading(is), part);
@@ -553,10 +581,10 @@ fn it_refuses_what_the_grammar_does_not_have() {
     let write =
         |layer: &str, pick: &str| format!("#{{({layer} {pick} {{:the :a/b :of ?0 :is ?1}})}}");
     for (opens, layer, pick, part) in [
-        ("deduce", ":memory", "claim/one", Part::Layer),
-        ("induce", "_", "claim/one", Part::Layer),
-        ("deduce", "_", "claim/max", Part::WritePick),
-        ("induce", ":memory", "claim/min", Part::WritePick),
+        ("deduce", ":memory", "dialog/claim-one", Part::Layer),
+        ("induce", "_", "dialog/claim-one", Part::Layer),
+        ("deduce", "_", "dialog/claim-max", Part::WritePick),
+        ("induce", ":memory", "dialog/claim-min", Part::WritePick),
     ] {
         let set = write(layer, pick);
         expected(
@@ -567,7 +595,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
     expected(
         value(&format!(
             "(deduce {{:when [] :assert {}}})",
-            write("_", "claim/one")
+            write("_", "dialog/claim-one")
         )),
         Part::Set,
     );
@@ -576,12 +604,12 @@ fn it_refuses_what_the_grammar_does_not_have() {
 /// A struct of the grammar holds its keys, each once, and no other.
 #[dialog_common::test]
 fn it_refuses_a_key_that_is_unknown_missing_or_said_twice() {
-    let head = "(_ claim/one {:the :a/b :of ?0 :is ?1})";
+    let head = "(_ dialog/claim-one {:the :a/b :of ?0 :is ?1})";
     for unknown in [
         format!("(deduce {{:when #{{}} :assert #{{{head}}} :unless #{{}}}})"),
         format!("(deduce {{:when #{{}} :assert #{{{head}}} :retract #{{}}}})"),
-        "(deduce {:when #{(_ claim/one {:the :a/b :of ?0 :is ?1 :by ?2})} :assert #{}})".into(),
-        "(deduce {:when #{} :assert #{(_ claim/one {:the :a/b :of ?0 :is ?1 :deduced true})}})"
+        "(deduce {:when #{(_ dialog/claim-one {:the :a/b :of ?0 :is ?1 :by ?2})} :assert #{}})".into(),
+        "(deduce {:when #{} :assert #{(_ dialog/claim-one {:the :a/b :of ?0 :is ?1 :deduced true})}})"
             .into(),
     ] {
         let refused = Definition::read(&value(&unknown));
@@ -596,7 +624,7 @@ fn it_refuses_a_key_that_is_unknown_missing_or_said_twice() {
         ("(deduce {:when #{}})".into(), "assert"),
         ("(induce {:when #{}})".into(), "assert"),
         (
-            "(deduce {:when #{(_ claim/one {:the :a/b :of ?0})} :assert #{}})".into(),
+            "(deduce {:when #{(_ dialog/claim-one {:the :a/b :of ?0})} :assert #{}})".into(),
             "is",
         ),
     ] {
@@ -606,7 +634,8 @@ fn it_refuses_a_key_that_is_unknown_missing_or_said_twice() {
             "{missing}: {refused:?}"
         );
     }
-    let twice = "(deduce {:when #{(_ claim/one {:the :a/b :of ?0 :is ?1 :is ?2})} :assert #{}})";
+    let twice =
+        "(deduce {:when #{(_ dialog/claim-one {:the :a/b :of ?0 :is ?1 :is ?2})} :assert #{}})";
     let refused = Definition::read(&value(twice));
     assert!(
         matches!(&refused, Err(ReadError::Twice { key, .. }) if key == "\"is\""),
@@ -615,7 +644,7 @@ fn it_refuses_a_key_that_is_unknown_missing_or_said_twice() {
     for (empty, key) in [
         ("(deduce {:when #{} :assert #{}})", "assert"),
         (
-            "(induce {:when #{} :assert #{(:memory claim/one {:the :a/b :of ?0 :is ?1})}
+            "(induce {:when #{} :assert #{(:memory dialog/claim-one {:the :a/b :of ?0 :is ?1})}
                       :retract #{}})",
             "retract",
         ),
@@ -673,6 +702,7 @@ fn it_writes_nothing_the_grammar_cannot_say() {
         let entry = |name: &str| (Value::String("a".into()), variable(name));
         fact.is = Shape::Record {
             entries: vec![entry("1"), entry("2")],
+            each: None,
             rest: None,
         }
     });
@@ -681,6 +711,7 @@ fn it_writes_nothing_the_grammar_cannot_say() {
         with(&|fact, _| {
             fact.is = Shape::Record {
                 entries: vec![(symbol("..."), variable("1"))],
+                each: None,
                 rest: None,
             }
         }),
@@ -707,12 +738,12 @@ fn it_writes_nothing_the_grammar_cannot_say() {
 #[dialog_common::test]
 fn it_reads_or_refuses_any_value_put_in_any_place() {
     let whole = value(
-        "(induce {:when #{(:memory claim/one {:the {:domain :a.b :name ?0 :by :position} :of ?1
+        "(induce {:when #{(:memory dialog/claim-one {:the {:domain :a.b :name ?0 :by :position} :of ?1
                                               :is {:a [(text ?2) ... _] ... ?3}})
-                          (unless (?2 = `(f _ [1])))
-                          ({:of ?2} text/length ?4)}
-                  :assert #{(:memory claim/many {:the :c/d :of ?1 :is (list ?2 by ?0)})}
-                  :retract #{(?5 claim/one {:the :c/d :of ?1 :is (option '(1))})}
+                          (unless (?2 dialog/= `(f _ [1])))
+                          ({:of ?2} dialog/text-length ?4)}
+                  :assert #{(:memory dialog/claim-many {:the :c/d :of ?1 :is (list ?2 by ?0)})}
+                  :retract #{(?5 dialog/claim-one {:the :c/d :of ?1 :is (option '(1))})}
                   :on :c/go})",
     );
     let mut parts = Vec::new();
@@ -824,10 +855,10 @@ fn it_refuses_another_way_to_write_a_definition() {
             "{is}: {refused:?}"
         );
     }
-    let name = "/f/f".parse().map(Value::Symbol);
+    let name = "/dialog/f".parse().map(Value::Symbol);
     if let Ok(name) = name {
         let premise = list(vec![value("?0"), name, value("?1")]);
-        let head = "#{(_ claim/one {:the :c/d :of ?0 :is true})}";
+        let head = "#{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}";
         let set = Value::Composite(Composite::set([premise]).expect("a set"));
         let body = Composite::map([
             (Value::String("when".into()), set),
@@ -874,7 +905,9 @@ fn it_reads_and_writes_a_deep_value_once() {
 /// parts are held in and however a number is.
 #[dialog_common::test]
 fn it_compares_definitions_by_their_value() {
-    let form = holding("(_ claim/one {:the :a/b :of ?0 :is {:a 1 :b ?1}}) (unless (?0 = 3))");
+    let form = holding(
+        "(_ dialog/claim-one {:the :a/b :of ?0 :is {:a 1 :b ?1}}) (unless (?0 dialog/= 3))",
+    );
     let definition = Definition::read(&form).expect("a definition");
     let Definition::Deduce(rule) = &definition else {
         panic!("a deduction");
@@ -917,7 +950,7 @@ fn it_refuses_a_key_of_a_record_said_twice() {
 fn it_refuses_a_fold_in_a_retraction() {
     let rule = |key: &str| {
         value(&format!(
-            "(induce {{:when #{{}} {key} #{{(:memory claim/one {{:the :a/b :of ?0 :is (count ?1)}})}}}})"
+            "(induce {{:when #{{}} {key} #{{(:memory dialog/claim-one {{:the :a/b :of ?0 :is (count ?1)}})}}}})"
         ))
     };
     let refused = Definition::read(&rule(":retract"));
@@ -978,13 +1011,16 @@ fn it_holds_a_type_that_has_a_word() {
 #[dialog_common::test]
 fn it_tells_apart_what_a_rules_identity_does() {
     let entry = |deduced: &str| {
-        format!("(_ claim/one {{:the {{:domain :a.list :name ?1}} :of ?0 :is ?2 {deduced}}})")
+        format!(
+            "(_ dialog/claim-one {{:the {{:domain :a.list :name ?1}} :of ?0 :is ?2 {deduced}}})"
+        )
     };
-    let pattern =
-        |deduced: &str| format!("(_ claim/one {{:the :a/b :of ?0 :is {{:c ?1 ... _}} {deduced}}})");
+    let pattern = |deduced: &str| {
+        format!("(_ dialog/claim-one {{:the :a/b :of ?0 :is {{:c ?1 ... _}} {deduced}}})")
+    };
     let asked = ["", ":deduced true", ":deduced false", ":deduced ?3"];
     let read = |layer: &str, the: &str, of: &str, is: &str| {
-        format!("({layer} claim/one {{:the {the} :of {of} :is {is}}}) ")
+        format!("({layer} dialog/claim-one {{:the {the} :of {of} :is {is}}}) ")
     };
     let checked = |title: &str, body: &str| {
         read("_", ":cmd/target", "?0", "?1")
@@ -1028,7 +1064,10 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
     for (at, name) in names.iter().enumerate() {
         said = said.replace(&format!("{{{at}}}"), &format!("?{name}"));
     }
-    let head = format!("(_ claim/one {{:the :c/d :of ?{} :is true}})", names[0]);
+    let head = format!(
+        "(_ dialog/claim-one {{:the :c/d :of ?{} :is true}})",
+        names[0]
+    );
     let rule = value(&format!(
         "(deduce {{:when #{{{said}}} :assert #{{{head}}}}})"
     ));
@@ -1041,7 +1080,7 @@ fn canonical_of(premises: &str, names: &[String]) -> Value {
 
 /// A read of `is` of `of`, in the layer `layer`.
 fn fact(layer: &str, the: &str, of: &str, is: &str) -> String {
-    format!("({layer} claim/one {{:the {the} :of {of} :is {is}}}) ")
+    format!("({layer} dialog/claim-one {{:the {the} :of {of} :is {is}}}) ")
 }
 
 /// `count` names, in an order that `turn` decides.
@@ -1111,11 +1150,11 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
             5,
         ),
         (
-            fact("_", ":a/b", "{0}", "{1}") + "({1} < {2}) ({:of {1}} math/sum {2})",
+            fact("_", ":a/b", "{0}", "{1}") + "({1} dialog/< {2}) ({:of {1}} dialog/math-sum {2})",
             3,
         ),
         (
-            fact("_", ":a/b", "{0}", "{1}") + "({1} < {2}) ({:of {2}} math/sum {1})",
+            fact("_", ":a/b", "{0}", "{1}") + "({1} dialog/< {2}) ({:of {2}} dialog/math-sum {1})",
             3,
         ),
         // Layers of a checked target: one, two, and which reads share them.
@@ -1129,11 +1168,20 @@ fn it_numbers_variables_alike_whatever_they_are_called() {
         rings(&[3, 4]),
         rings(&[3, 3, 3, 3]),
         // An `=` between two that do the same, and a ring of them.
-        (branches(2, 1).0 + "({1} = {2})", 3),
-        (branches(3, 1).0 + "({1} = {2}) ({2} = {3}) ({3} = {1})", 4),
-        (branches(4, 1).0 + "({1} = {2}) ({3} = {4})", 5),
-        (branches(4, 1).0 + "([{1} {2}] = [{3} {4}])", 5),
-        (branches(4, 1).0 + "([{1} {2}] = [{2} {1}]) ({3} < {4})", 5),
+        (branches(2, 1).0 + "({1} dialog/= {2})", 3),
+        (
+            branches(3, 1).0 + "({1} dialog/= {2}) ({2} dialog/= {3}) ({3} dialog/= {1})",
+            4,
+        ),
+        (
+            branches(4, 1).0 + "({1} dialog/= {2}) ({3} dialog/= {4})",
+            5,
+        ),
+        (branches(4, 1).0 + "([{1} {2}] dialog/= [{3} {4}])", 5),
+        (
+            branches(4, 1).0 + "([{1} {2}] dialog/= [{2} {1}]) ({3} dialog/< {4})",
+            5,
+        ),
         branches(3, 1),
         branches(16, 3),
         branches(7, 2),
@@ -1172,7 +1220,7 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
     assert_ne!(one("[1 _]"), one("[1 '_]"));
     assert_ne!(one("[1 ... _]"), one("[1]"));
     let input = |input: &str| {
-        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({input} f/f {{1}})");
+        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({input} dialog/f {{1}})");
         canonical_of(&said, &names(2, 0))
     };
     assert_ne!(input("{:a 1}"), input("'{:a 1}"));
@@ -1186,7 +1234,7 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
 fn it_reads_a_record_as_all_there_is() {
     let read = |is: &str| canonical_of(&fact("_", ":a/b", "{0}", is), &names(3, 0));
     let equal = |is: &str| {
-        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({{1}} = {is})");
+        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({{1}} dialog/= {is})");
         canonical_of(&said, &names(3, 0))
     };
     for (one, other) in [
@@ -1211,9 +1259,17 @@ fn it_reads_a_record_as_all_there_is() {
         assert_ne!(equal(one), equal(other), "{one}");
     }
     // A number is put in its place in a record as in any other.
-    let tied = |is: &str| canonical_of(&(fact("_", ":a/b", "{0}", is) + "({1} = 1)"), &names(2, 0));
+    let tied = |is: &str| {
+        canonical_of(
+            &(fact("_", ":a/b", "{0}", is) + "({1} dialog/= 1)"),
+            &names(2, 0),
+        )
+    };
     assert_eq!(tied("{:k {1}}"), read("{:k 1}"));
     assert_eq!(tied("{:k {1} ... _}"), read("{:k 1 ... _}"));
+    // After a backtick `(option ?0)` is what a form may leave out, which the
+    // number says nothing of where the form does.
+    assert_ne!(tied("`(a {:k (option {1})})"), read("`(a {:k (option 1)})"));
 }
 
 /// `5.0`, `5` and a signed `5` are one number, which a fact stores in one way.
@@ -1251,8 +1307,8 @@ fn it_tells_the_layers_apart() {
         .collect();
     assert_eq!(distinct.len(), layers.len());
 
-    let unsaid = "(deduce {:when #{(claim/one {:the :a/b :of ?0 :is _})} \
-                  :assert #{(_ claim/one {:the :c/d :of ?0 :is true})}})";
+    let unsaid = "(deduce {:when #{(dialog/claim-one {:the :a/b :of ?0 :is _})} \
+                  :assert #{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}})";
     let refused = Definition::read(&value(unsaid));
     assert!(
         matches!(
@@ -1273,70 +1329,85 @@ fn it_says_each_part_in_one_way() {
     let base = fact("_", ":a/b", "{0}", "{1}") + &fact("_", ":a/c", "{0}", "{2}");
     let with = |more: &str| canonical_of(&format!("{base} {more}"), &names(6, 0));
     for (one, other) in [
-        ("({1} = 1)", "(1 = {1})"),
-        ("({1} < 1)", "(1 > {1})"),
-        ("({1} >= 1)", "(1 <= {1})"),
-        ("({1} < {2})", "({2} > {1})"),
-        ("({1} >= {2})", "({2} <= {1})"),
-        ("({1} = {2})", "({2} = {1})"),
-        ("(unless ({1} = {2}))", "(unless ({2} = {1}))"),
-        ("({1} = [{0} {2}])", "([{0} {2}] = {1})"),
-        ("([{1} {0}] = [{2} {1}])", "([{2} {1}] = [{1} {0}])"),
-        ("((text {1}) = {2})", "({2} = (text {1}))"),
+        ("({1} dialog/= 1)", "(1 dialog/= {1})"),
+        ("({1} dialog/< 1)", "(1 dialog/> {1})"),
+        ("({1} dialog/>= 1)", "(1 dialog/<= {1})"),
+        ("({1} dialog/< {2})", "({2} dialog/> {1})"),
+        ("({1} dialog/>= {2})", "({2} dialog/<= {1})"),
+        ("({1} dialog/= {2})", "({2} dialog/= {1})"),
+        ("(unless ({1} dialog/= {2}))", "(unless ({2} dialog/= {1}))"),
+        ("({1} dialog/= [{0} {2}])", "([{0} {2}] dialog/= {1})"),
         (
-            "(_ claim/one {:the :x/y :of {1} :is {3}})",
-            "(_ claim/one {:the :x/y :of {1} :is _})",
+            "([{1} {0}] dialog/= [{2} {1}])",
+            "([{2} {1}] dialog/= [{1} {0}])",
+        ),
+        ("((text {1}) dialog/= {2})", "({2} dialog/= (text {1}))"),
+        (
+            "(_ dialog/claim-one {:the :x/y :of {1} :is {3}})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is _})",
         ),
         (
-            "(_ claim/one {:the :x/y :of {1} :is (text {3})})",
-            "(_ claim/one {:the :x/y :of {1} :is (text _)})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is (text {3})})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is (text _)})",
         ),
         (
-            "({3} claim/many {:the :x/y :of {1} :is _})",
-            "(_ claim/many {:the :x/y :of {1} :is _})",
+            "({3} dialog/claim-many {:the :x/y :of {1} :is _})",
+            "(_ dialog/claim-many {:the :x/y :of {1} :is _})",
         ),
         (
-            "(unless ({3} claim/one {:the :x/y :of {1} :is _}))",
-            "(unless (_ claim/one {:the :x/y :of {1} :is _}))",
+            "(unless ({3} dialog/claim-one {:the :x/y :of {1} :is _}))",
+            "(unless (_ dialog/claim-one {:the :x/y :of {1} :is _}))",
         ),
         (
-            "(_ claim/one {:the :x/y :of {1} :is _ :deduced {3}})",
-            "(_ claim/one {:the :x/y :of {1} :is _})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is _ :deduced {3}})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is _})",
         ),
-        ("({1} = {2}) ({2} = {1})", "({1} = {2})"),
         (
-            "(unless ({1} = {2})) (unless ({2} = {1}))",
-            "(unless ({1} = {2}))",
+            "({1} dialog/= {2}) ({2} dialog/= {1})",
+            "({1} dialog/= {2})",
+        ),
+        (
+            "(unless ({1} dialog/= {2})) (unless ({2} dialog/= {1}))",
+            "(unless ({1} dialog/= {2}))",
         ),
         // One premise, once the variables that each names once are blanks.
         (
-            "(_ claim/one {:the :x/y :of {1} :is {3}}) (_ claim/one {:the :x/y :of {1} :is {4}})",
-            "(_ claim/one {:the :x/y :of {1} :is _})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is {3}}) (_ dialog/claim-one {:the :x/y :of {1} :is {4}})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is _})",
         ),
         // And then the entity both read is named once as well.
         (
-            "(_ claim/one {:the :x/y :of {5} :is {3}}) (_ claim/one {:the :x/y :of {5} :is {4}})",
-            "(_ claim/one {:the :x/y :of _ :is _})",
+            "(_ dialog/claim-one {:the :x/y :of {5} :is {3}}) (_ dialog/claim-one {:the :x/y :of {5} :is {4}})",
+            "(_ dialog/claim-one {:the :x/y :of _ :is _})",
         ),
     ] {
         assert_eq!(with(one), with(other), "{one}");
     }
     for (one, other) in [
-        ("({1} < {2})", "({2} < {1})"),
-        ("({1} starts-with {2})", "({2} starts-with {1})"),
-        ("({1} starts-with \"a\")", "(\"a\" starts-with {1})"),
-        ("([{1} {0}] = [{2} {1}])", "([{1} {0}] = [{1} {2}])"),
+        ("({1} dialog/< {2})", "({2} dialog/< {1})"),
         (
-            "({3} claim/one {:the :x/y :of {1} :is _})",
-            "(_ claim/one {:the :x/y :of {1} :is _})",
+            "({1} dialog/starts-with {2})",
+            "({2} dialog/starts-with {1})",
         ),
         (
-            "(_ claim/one {:the :x/y :of {1} :is _ :deduced true})",
-            "(_ claim/one {:the :x/y :of {1} :is _})",
+            "({1} dialog/starts-with \"a\")",
+            "(\"a\" dialog/starts-with {1})",
         ),
         (
-            "(_ claim/one {:the :x/y :of {1} :is (option {3})})",
-            "(_ claim/one {:the :x/y :of {1} :is {3}})",
+            "([{1} {0}] dialog/= [{2} {1}])",
+            "([{1} {0}] dialog/= [{1} {2}])",
+        ),
+        (
+            "({3} dialog/claim-one {:the :x/y :of {1} :is _})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is _})",
+        ),
+        (
+            "(_ dialog/claim-one {:the :x/y :of {1} :is _ :deduced true})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is _})",
+        ),
+        (
+            "(_ dialog/claim-one {:the :x/y :of {1} :is (option {3})})",
+            "(_ dialog/claim-one {:the :x/y :of {1} :is {3}})",
         ),
     ] {
         assert_ne!(with(one), with(other), "{one}");
@@ -1422,7 +1493,7 @@ fn it_says_a_number_of_a_type_as_the_one_the_type_has() {
     );
     let one = of(&read(&kept), "true");
     assert_eq!(of(&(read(&typed) + &read(&kept)), "true"), one);
-    let tied = read("(float ?n)") + &format!("(?n = {given})");
+    let tied = read("(float ?n)") + &format!("(?n dialog/= {given})");
     assert_eq!(of(&tied, "true"), one);
     assert_eq!(of(&tied, "(float ?n)"), of(&read(&kept), &kept));
     // Its place with no type has the number as it was given.
@@ -1475,7 +1546,8 @@ fn it_refuses_a_number_its_type_does_not_have() {
         );
         // Through a tie as well.
         let here = Value::UnsignedInt(424_242);
-        let tied = holding(&(fact("_", ":a/n", "?p", &format!("({kind} ?n)")) + "(?n = 424242)"));
+        let tied =
+            holding(&(fact("_", ":a/n", "?p", &format!("({kind} ?n)")) + "(?n dialog/= 424242)"));
         let mut parts = Vec::new();
         collect(&tied, &mut parts);
         let mut at = parts.iter().position(|part| *part == here).expect("it");
@@ -1504,8 +1576,8 @@ fn it_refuses_a_number_its_type_does_not_have() {
 /// The canonical value of the rule of `premises` that concludes `is`.
 fn ruled(premises: &str, is: &str) -> Value {
     let rule = value(&format!(
-        "(deduce {{:when #{{(:memory claim/one {{:the :a/go :of ?p :is true}}) {premises}}}
-                  :assert #{{(_ claim/one {{:the :c/d :of ?p :is {is}}})}}}})"
+        "(deduce {{:when #{{(:memory dialog/claim-one {{:the :a/go :of ?p :is true}}) {premises}}}
+                  :assert #{{(_ dialog/claim-one {{:the :c/d :of ?p :is {is}}})}}}})"
     ));
     let definition = Definition::read(&rule).expect("a definition");
     let canonical = definition.canonical().expect("a canonical value");
@@ -1523,61 +1595,66 @@ fn it_puts_a_tied_number_in_its_place() {
     let read = |is: &str| fact(":memory", ":a/n", "?p", is);
     for (premises, is, in_place, written) in [
         (
-            read("(integer ?n)") + "(?n = 4)",
+            read("(integer ?n)") + "(?n dialog/= 4)",
             "true",
             read("(integer 4)"),
             "true",
         ),
         (
-            read("(integer ?n)") + "(4 = ?n)",
+            read("(integer ?n)") + "(4 dialog/= ?n)",
             "(integer ?n)",
             read("(integer 4)"),
             "(integer 4)",
         ),
-        (read("?n") + "(?n = 4)", "?n", read("4"), "4"),
-        (read("?n") + "(?n = 4) (?n = 4.0)", "?n", read("4"), "4"),
+        (read("?n") + "(?n dialog/= 4)", "?n", read("4"), "4"),
+        (
+            read("?n") + "(?n dialog/= 4) (?n dialog/= 4.0)",
+            "?n",
+            read("4"),
+            "4",
+        ),
         // Each place has its own type.
         (
-            read("(integer ?n)") + "(?n = 4)",
+            read("(integer ?n)") + "(?n dialog/= 4)",
             "(float ?n)",
             read("(integer 4)"),
             "(float 4)",
         ),
         // Through other variables, either way round.
         (
-            read("(integer ?n)") + "(?m = ?n) (?m = ?k) (4 = ?k)",
+            read("(integer ?n)") + "(?m dialog/= ?n) (?m dialog/= ?k) (4 dialog/= ?k)",
             "[?m ?k]",
             read("(integer 4)"),
             "[4 4]",
         ),
         (
-            read("(integer ?n)") + "(?n = 4) (?m = 4) (?m = ?n)",
+            read("(integer ?n)") + "(?n dialog/= 4) (?m dialog/= 4) (?m dialog/= ?n)",
             "?m",
             read("(integer 4)"),
             "4",
         ),
         // In a formula, a comparison, a part of a value and an `unless`.
         (
-            "({:of ?n :with 1} math/sum ?s) (?s > ?n) (?n = 4)".to_string(),
+            "({:of ?n :with 1} dialog/math-sum ?s) (?s dialog/> ?n) (?n dialog/= 4)".to_string(),
             "{:a [?n ?s]}",
-            "({:of 4 :with 1} math/sum ?s) (?s > 4)".to_string(),
+            "({:of 4 :with 1} dialog/math-sum ?s) (?s dialog/> 4)".to_string(),
             "{:a [4 ?s]}",
         ),
         (
-            format!("(unless {}) (?n = 4)", read("[(integer ?n) ?p]")),
+            format!("(unless {}) (?n dialog/= 4)", read("[(integer ?n) ?p]")),
             "true",
             format!("(unless {})", read("[(integer 4) ?p]")),
             "true",
         ),
         (
-            read("`(a ?n ?m)") + "(?n = 4)",
+            read("`(a ?n ?m)") + "(?n dialog/= 4)",
             "`(b ?n ?m)",
             read("`(a 4 ?m)"),
             "`(b 4 ?m)",
         ),
         // One that says nothing.
-        (read("_") + "(?n = 4)", "true", read("_"), "true"),
-        (read("_") + "(4 = 4.0)", "true", read("_"), "true"),
+        (read("_") + "(?n dialog/= 4)", "true", read("_"), "true"),
+        (read("_") + "(4 dialog/= 4.0)", "true", read("_"), "true"),
     ] {
         assert_eq!(
             ruled(&premises, is),
@@ -1595,7 +1672,7 @@ fn it_keeps_a_tie_where_no_number_can_stand() {
     let holds = |canonical: &Value, held: &str| {
         let mut parts = Vec::new();
         collect(canonical, &mut parts);
-        let equal = symbol("=");
+        let equal = Value::Symbol("dialog/=".parse().expect("a symbol"));
         assert!(parts.contains(&equal), "{held}: {canonical:?}");
     };
     for (premises, is) in [
@@ -1607,30 +1684,30 @@ fn it_keeps_a_tie_where_no_number_can_stand() {
         (read("([:a] ?n)"), "true"),
         (read("?n") + "(integer ?n)", "true"),
         (read("?n"), "(count ?n)"),
-        (read("?m") + "(?n = 5)", "?n"),
+        (read("?m") + "(?n dialog/= 5)", "?n"),
         (
-            "(:memory claim/max {:the :a/n :of ?p :is (integer ?n)})".to_string(),
+            "(:memory dialog/claim-max {:the :a/n :of ?p :is (integer ?n)})".to_string(),
             "?n",
         ),
         (
-            "(:memory claim/one {:the {:domain :a.list :name ?n} :of ?p :is 1})".to_string(),
+            "(:memory dialog/claim-one {:the {:domain :a.list :name ?n} :of ?p :is 1})".to_string(),
             "true",
         ),
     ] {
-        let one = ruled(&format!("{premises} (?n = 4)"), is);
+        let one = ruled(&format!("{premises} (?n dialog/= 4)"), is);
         holds(&one, &premises);
-        assert_eq!(one, ruled(&format!("(4 = ?n) {premises}"), is));
+        assert_eq!(one, ruled(&format!("(4 dialog/= ?n) {premises}"), is));
     }
     // A type said in the `=` alone is part of the rule.
-    let typed = ruled(&(read("?n") + "((integer ?n) = 4)"), "true");
+    let typed = ruled(&(read("?n") + "((integer ?n) dialog/= 4)"), "true");
     holds(&typed, "a type in the tie");
     assert_ne!(typed, ruled(&read("4"), "true"));
 
     // A rule keeps a premise that must hold.
-    for premises in ["(?n = 4)", "(4 = 4)"] {
+    for premises in ["(?n dialog/= 4)", "(4 dialog/= 4)"] {
         let rule = value(&format!(
             "(deduce {{:when #{{{premises}}}
-                      :assert #{{(_ claim/one {{:the :c/d :of a:1 :is 4}})}}}})"
+                      :assert #{{(_ dialog/claim-one {{:the :c/d :of a:1 :is 4}})}}}})"
         ));
         let canonical = Definition::read(&rule).map(|rule| rule.canonical());
         holds(
@@ -1644,9 +1721,9 @@ fn it_keeps_a_tie_where_no_number_can_stand() {
 #[dialog_common::test]
 fn it_follows_a_long_chain_of_ties() {
     let links = 2_000;
-    let mut premises = format!("(?v{links} = 4) ");
+    let mut premises = format!("(?v{links} dialog/= 4) ");
     for at in 0..links {
-        premises += &format!("(?v{at} = ?v{}) ", at + 1);
+        premises += &format!("(?v{at} dialog/= ?v{}) ", at + 1);
     }
     let read = |is: &str| fact(":memory", ":a/n", "?p", is);
     assert_eq!(
@@ -1659,10 +1736,11 @@ fn it_follows_a_long_chain_of_ties() {
 /// two, though each is left out where the variable is named nowhere else.
 #[dialog_common::test]
 fn it_tells_apart_the_types_deduced_is_asked_with() {
-    let read =
-        |asked: &str| format!("(_ claim/one {{:the :x/y :of {{0}} :is _ :deduced {asked}}}) ");
+    let read = |asked: &str| {
+        format!("(_ dialog/claim-one {{:the :x/y :of {{0}} :is _ :deduced {asked}}}) ")
+    };
     let of = |said: String| canonical_of(&said, &names(2, 0));
-    let bound = "(unless ({1} = 1))";
+    let bound = "(unless ({1} dialog/= 1))";
     let (bare, typed) = (read("{1}"), read("(boolean {1})"));
     assert_ne!(
         of(format!("{bare} {typed} {bound}")),
@@ -1692,13 +1770,13 @@ fn it_follows_each_step_without_going_over_the_rule_again() {
             })
             .collect();
         premises += &format!(
-            "(_ claim/many {{:the :r/list :of ?0 :is [{}]}}) ",
+            "(_ dialog/claim-many {{:the :r/list :of ?0 :is [{}]}}) ",
             parts.join(" ")
         );
     }
     let rule = Definition::read(&holding(&premises)).expect("a definition");
     let blanks = vec!["_"; count + 1].join(" ");
-    let last = format!("(_ claim/many {{:the :r/list :of ?0 :is [{blanks}]}})");
+    let last = format!("(_ dialog/claim-many {{:the :r/list :of ?0 :is [{blanks}]}})");
     let settled = super::settle::settled(&rule).expect("a definition");
     assert_eq!(settled.write(), Ok(holding(&last)));
 }
@@ -1709,14 +1787,14 @@ fn it_numbers_as_the_format_says() {
     let (premises, count) = rings(&[2, 3]);
     let ring = canonical_of(&premises, &names(count, 0));
     let read = canonical_of(
-        &(fact("{1}", ":a/b", "{0}", "[{2} ... {3}]") + "({2} < {3})"),
+        &(fact("{1}", ":a/b", "{0}", "[{2} ... {3}]") + "({2} dialog/< {3})"),
         &names(4, 0),
     );
     assert_eq!(
         [ring, read].map(|value| value.reference().to_string()),
         [
-            "4c289b1b83856cbe44baa43d22a4dc79767aea8bab07c3286ba38366bb5fc074",
-            "fdb9d45d876206750d539d8d1a99b9da6804961ed58389eb77eef291b3e9251f",
+            "70ada5b31237bec384dd9fc517883a28e3ea260a4f7f20905085bb504c9a4033",
+            "0b1b8a548b5ce2fe25acfe177c3509fd7b92fa8475c904b9508918cb64d6421c",
         ]
     );
 }
@@ -1725,7 +1803,7 @@ fn it_numbers_as_the_format_says() {
 /// `linked` no two items are the same either.
 fn tagged(from: usize, items: usize, linked: bool) -> (String, usize) {
     let mut said = String::new();
-    let differ = |one: usize, other: usize| format!("(unless ({{{one}}} = {{{other}}})) ");
+    let differ = |one: usize, other: usize| format!("(unless ({{{one}}} dialog/= {{{other}}})) ");
     for item in 0..items {
         let at = from + item * 4;
         said.push_str(&fact("_", ":l/item", "{0}", &format!("{{{at}}}")));
@@ -1759,9 +1837,12 @@ fn apart(items: usize) -> (String, usize) {
             &format!("{{{at}}}"),
             &format!("{{{}}}", at + 1),
         ));
-        said.push_str(&format!("({{{}}} < 9) ", at + 1));
+        said.push_str(&format!("({{{}}} dialog/< 9) ", at + 1));
         for other in 0..item {
-            said.push_str(&format!("(unless ({{{}}} = {{{at}}})) ", 1 + other * 2));
+            said.push_str(&format!(
+                "(unless ({{{}}} dialog/= {{{at}}})) ",
+                1 + other * 2
+            ));
         }
     }
     (said, 1 + items * 2)

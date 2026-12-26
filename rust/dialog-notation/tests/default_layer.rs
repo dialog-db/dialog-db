@@ -15,7 +15,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -405,7 +406,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
                 "{CLAIMS}
                  (induce {{:when   #{{(_ :grocery/toggle! {{:item ?item}})
                                      {premise}
-                                     (?done boolean/not ?flipped)}}
+                                     (?done boolean-not ?flipped)}}
                           :assert #{{(?item :grocery/done ?flipped)}}}})"
             ),
         );

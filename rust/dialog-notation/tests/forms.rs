@@ -12,9 +12,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{
-    Analyzer, Checked, Error, Segment, Step, check, check_forms, parse_document,
-};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, Checked, Error, Segment, Step, parse_document};
 
 #[path = "support/session.rs"]
 mod session;
@@ -120,7 +119,7 @@ async fn it_writes_and_takes_back_several_heads_over_one_body() -> Result<()> {
         .submit(
             r#"(effect (_ :grocery/add! {:list ?list :title ?title})
                  @name :grocery/add
-                 ({:list ?list :title ?title} entity/from ?item)
+                 ({:list ?list :title ?title} entity-from ?item)
                  (assert (?item :grocery/name ?title :grocery/done false))
                  (assert (?list :list/title* ?title)))
                (induce {:when    #{(_ :grocery/toggle! {:item ?item})}
@@ -268,7 +267,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
                (effect (_ :grocery/toggle! {:item ?item})
                  @name :grocery/toggle
                  (?item :grocery/done ?done)
-                 (?done boolean/not ?flipped)
+                 (?done boolean-not ?flipped)
                  (assert (?item :grocery/done ?flipped)))"#,
         )
         .await?;
@@ -276,7 +275,7 @@ async fn it_reads_formulas_and_constraints_in_the_agreed_spelling() -> Result<()
         rows(
             &mut notebook,
             "(select (?i :grocery/count ?c) (?i :grocery/count ?c)
-               ({:of ?c :with 1} math/sum ?more) (?more < 10))"
+               ({:of ?c :with 1} math-sum ?more) (?more < 10))"
         )
         .await?,
         ["(item:1 :grocery/count 2)"]
@@ -355,12 +354,12 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
     let refused =
         refusals("(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?n text/reverse ?r))")?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("the formula text/reverse")),
+        matches!(refused.as_slice(), [Error::UnknownFormula(_, name, _)] if name == "text/reverse"),
         "{refused:?}"
     );
     let refused = refusals(
         "(induce {:when   #{(?i :grocery/name ?n)
-                            ({?n ?i} entity/from ?e)}
+                            ({?n ?i} entity-from ?e)}
                   :assert #{(?e :grocery/done true)}})",
     )?;
     assert!(
@@ -377,7 +376,7 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
         "{refused:?}"
     );
     let refused =
-        refusals("(select (?i :grocery/count ?c) (?i :grocery/count ?c) (?c boolean/and ?d))")?;
+        refusals("(select (?i :grocery/count ?c) (?i :grocery/count ?c) (?c boolean-and ?d))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("give them as a record")),
         "{refused:?}"

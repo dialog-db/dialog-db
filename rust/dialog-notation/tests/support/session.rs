@@ -9,8 +9,9 @@
 
 use anyhow::Result;
 use dialog_corpus::{Changes, Statement as _};
+use dialog_notation::compiler::check;
 use dialog_notation::live::LiveError;
-use dialog_notation::{Analyzer, ApplyError, Diagnostic, Step, apply, check};
+use dialog_notation::{Analyzer, ApplyError, Diagnostic, Step, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
@@ -212,7 +213,8 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
     /// document checked and applied by the crate's own driver,
     /// [`apply`], and the answers said as text.
     pub async fn submitted(&mut self, text: &str) -> Result<(Vec<String>, Vec<Diagnostic>)> {
-        let checked = check(&self.analyzer, text);
+        let checked =
+            dialog_notation::check(&self.analyzer, &self.branch, text, &self.operator).await?;
         let applied = match apply(&mut self.analyzer, &self.branch, &checked, &self.operator).await
         {
             Ok(applied) => applied,

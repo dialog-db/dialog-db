@@ -87,7 +87,7 @@ async fn it_refuses_every_write_of_a_name_the_engine_keeps() -> Result<()> {
     for attribute in KEPT {
         for (what, write) in writes() {
             let document = format!("{} {write}", claims(attribute));
-            let checked = dialog_notation::check(
+            let checked = dialog_notation::compiler::check(
                 &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
                 &document,
             );
@@ -121,7 +121,7 @@ async fn it_refuses_every_write_of_a_name_the_engine_keeps() -> Result<()> {
 #[dialog_common::test]
 fn it_reads_a_name_the_engine_keeps() -> Result<()> {
     for attribute in KEPT {
-        let read = dialog_notation::check(
+        let read = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!("(claim (:kept/v text) :{attribute}) (select (?r :kept/v ?v))"),
         );
@@ -157,6 +157,35 @@ async fn it_takes_the_declarations_an_application_still_writes() -> Result<()> {
             1,
             "{attribute}"
         );
+    }
+    Ok(())
+}
+
+/// The name an author gives a relation has a namespace, and one that is not
+/// `dialog/`: every other is Dialog's, for a name with no slash is short for
+/// the same name under `dialog/`. A claim and a concept of one is refused,
+/// `Error::DialogName`, and what stands beside it is not written.
+#[dialog_common::test]
+async fn it_refuses_a_claim_and_a_concept_of_a_name_that_is_dialogs() -> Result<()> {
+    for name in ["title", "title*", "dialog/title"] {
+        for document in [
+            format!("(claim (:{name} text) :xyz.t/title)"),
+            format!("(concept (?t :{name} {{:n ?n}}) (?t :t/n ?n))"),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            let refused = notebook
+                .submit(&format!(
+                    "(claim (:t/n text) :xyz.t/n) {document} (assert (x:1 :t/n \"beside\"))"
+                ))
+                .await
+                .map_err(|error| error.downcast::<Error>());
+            assert!(
+                matches!(&refused, Err(Ok(Error::DialogName(said))) if *said == format!(":{name}")),
+                "{document}: {refused:?}"
+            );
+            let (facts, _) = held(&mut notebook, "xyz.t/n").await?;
+            assert!(facts.is_empty(), "{document}: {facts:?}");
+        }
     }
     Ok(())
 }

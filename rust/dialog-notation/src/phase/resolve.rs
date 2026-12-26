@@ -7,7 +7,7 @@
 //! (?item :grocery/done ?done)
 //! ; resolves, through (claim (:grocery/done boolean)
 //! ;                     {:the :demo.grocery/done :cardinality :one}), to
-//! (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+//! (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //! ```
 //!
 //! - The layer is the claim's, `:channel` for a command; with none, a
@@ -21,7 +21,7 @@
 //!   or a name under one of them: any other names no layer, which the
 //!   engine refuses a rule for at install, and is refused here, read or
 //!   written, [`Error::UnknownLayer`].
-//! - The relation is `claim/one` or `claim/many`, as the claim's
+//! - The relation is `claim-one` or `claim-many`, as the claim's
 //!   cardinality says.
 //! - A read types a variable or a hole by the claim, `(boolean ?done)`;
 //!   a constant carries its own type, and a write's value is what binds
@@ -41,20 +41,20 @@
 //!   refused, [`Error::Subjectless`], or [`Error::Undeclared`] where no
 //!   claim declares its relation.
 //! - The derivation of an invocation, `({:relation :todo/create
-//!   :payload {…}} entity/from ?invocation)`, names its relation by its
+//!   :payload {…}} entity-from ?invocation)`, names its relation by its
 //!   short name; it resolves to the attribute of the claim the payload
 //!   fits, and the payload is typed as the write's value is
 //!   ([`super::claim::invocation`]):
 //!
 //!   ```clj
 //!   (induce {:when   #{({:relation :todo/create :payload {:list list:home
-//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
+//!                        :title "Buy milk" :position "a"}} entity-from ?invocation)}
 //!            :assert #{(?invocation :todo/create
 //!                        {:list list:home :title "Buy milk" :position "a"})}})
 //!   ; resolves to
 //!   (induce {:when   #{({:relation :app.todo/create :payload {:list list:home
-//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
-//!            :assert #{(:channel claim/one
+//!                        :title "Buy milk" :position "a"}} entity-from ?invocation)}
+//!            :assert #{(:channel claim-one
 //!                        {:the :app.todo/create :of ?invocation
 //!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
 //!   ```
@@ -68,7 +68,7 @@
 //!   ```clj
 //!   (?view = [:input {:onchange (?invocation :grocery/toggle {:item ?item})}])
 //!   ; resolves to
-//!   (?view = [:input {:onchange (:channel claim/one
+//!   (?view = [:input {:onchange (:channel claim-one
 //!                                 {:the :demo.grocery/toggle :of ?invocation
 //!                                  :is {:item ?item}})}])
 //!   ```
@@ -85,7 +85,7 @@ use crate::written::Segment;
 use super::claim::{Claim, Field, Relations, Type};
 use super::compile::key_name;
 use super::core::{Core, Kind, Member};
-use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
+use super::primitive::{Definition, Fact, Premise, Selector, The};
 use super::{
     Refusal, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
     written_type,
@@ -228,6 +228,29 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
             Ok(resolved)
         })
         .map_err(|(at, error)| (at, given.said(error)))
+}
+
+/// [`resolve`] of what an author wrote, which says which of the values it
+/// reads and writes may be missing ([`super::optional`]). A rule the
+/// notation makes for a fold reads what is there, and says nothing of it.
+pub fn resolve_written(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    let premises: Vec<&Syntax> = core.when.iter().map(|member| &member.form).collect();
+    if let Some((at, error)) = super::optional::unsaid(&premises, relations) {
+        return Err((core.when[at].written(&[]), error));
+    }
+    if let Some((at, error)) = super::optional::unfit(core, relations) {
+        return Err((core.assert[at].written(&[Segment::Item(1)]), error));
+    }
+    let core = &super::optional::present(core);
+    let resolved = resolve(core, relations)?;
+    if let Some(error) = super::optional::writes_nothing(core) {
+        return Err((core.assert[0].written(&[]), error));
+    }
+    let keys: Vec<&Syntax> = core.keys.iter().map(|(_, value)| value).collect();
+    match super::optional::unbound(&premises, &keys) {
+        Some((at, error)) => Err((core.when[at].written(&[]), error)),
+        None => Ok(resolved),
+    }
 }
 
 /// [`resolve`], where every fact `core` asserts names its entity.
@@ -464,7 +487,10 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                 (Role::Write, "retract") => Role::Retract,
                 (role, _) => role,
             };
-            let (fact, mut used) = fact(member, relations, role, unmarked)?;
+            let (mut fact, mut used, claim) = resolved(member, relations, role, unmarked)?;
+            if matches!(role, Role::Write | Role::Retract) {
+                fact.is = through(fact.is, &claim.value);
+            }
             placed(&fact, member)?;
             if set == "assert" {
                 conclusion_layer(&fact, member, core.kind)?;
@@ -578,23 +604,19 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
     (!unread.is_empty()).then_some(Error::Unread(unread))
 }
 
-/// What is refused of the attributes of `form`, a rule about syntax: it
-/// fires on nothing, its `:name` is a keyword, and nothing reads any other
-/// attribute but a `:description` that is text ([`unread`]).
-pub(crate) fn unread_by_syntax(form: &Syntax) -> Option<Refusal> {
-    let core = match Core::read(form) {
-        Ok(core) => core?,
-        Err(refusal) => return Some(refusal),
-    };
-    if let Some(on) = core.key("on") {
-        return Some((Vec::new(), Error::Untriggerable(on.to_string())));
+/// What is refused of the attributes of `core`, a rule about syntax: it
+/// fires on nothing, and nothing reads an attribute but its `:name`, what the
+/// names of its templates mean (`:names`) and a `:description` that is text
+/// ([`unread`]).
+#[cfg(feature = "repository")]
+pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
+    match core.key("on") {
+        Some(on) => Some(Error::Untriggerable(on.to_string())),
+        None => {
+            let keys = core.keys.iter().filter(|(key, _)| key != "names");
+            unread(&keys.cloned().collect::<Vec<_>>(), true)
+        }
     }
-    if let Some(name) = core.key("name")
-        && name.as_label().is_none()
-    {
-        return Some((Vec::new(), Error::Unnamed("name".into(), name.to_string())));
-    }
-    unread(&core.keys, true).map(|error| (Vec::new(), error))
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;
@@ -626,7 +648,7 @@ fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refu
 /// send is, by every premise that binds it ([`super::view::bound_types`]):
 /// a fact's claim, an election or a fold, an `=` to a value, a list or a
 /// record written out, and a formula by what the engine makes of its
-/// inputs, `math/difference` of two naturals an integer. A number is
+/// inputs, `math-difference` of two naturals an integer. A number is
 /// typed by its kind and its size ([`super::claim::number_holds`]): an
 /// integer concluded into a natural, a float into an integer, a natural
 /// into a float, or an unsized value into a sized field, is refused, but
@@ -2468,7 +2490,7 @@ fn unlisted(
                     ),
                     Bound::Read(kind) => Some(kind.form().to_string()),
                     Bound::Constant(constant) => Some(constant.to_string()),
-                    Bound::Output(name) if name == "entity/from" => Some("entity".to_string()),
+                    Bound::Output(name) if name == "entity-from" => Some("entity".to_string()),
                     Bound::Output(name) => Some(format!("the output of `{name}`")),
                 })
                 .chain(shared.clone())
@@ -2496,7 +2518,7 @@ fn unlisted(
 /// assert when the event fires, a fact inside a value
 /// (`guide/src/definitions.md`, "Resolving and inlining", E3). It
 /// resolves through its claim as a fact a rule writes does: the write,
-/// `(:channel claim/one {:the :demo.grocery/toggle :of ?invocation
+/// `(:channel claim-one {:the :demo.grocery/toggle :of ?invocation
 /// :is {:item ?item}})`, stands where the handler was written. What
 /// derives its entity, when it was written with none, is among the
 /// premises already ([`super::subject`]). A refusal of a handler is said at the
@@ -2665,7 +2687,7 @@ pub(crate) fn premise(
 }
 
 /// `premise` with the relation the derivation of an invocation names,
-/// `({:relation :todo/create :payload {…}} entity/from ?invocation)`,
+/// `({:relation :todo/create :payload {…}} entity-from ?invocation)`,
 /// resolved: its short name the attribute of the claim the payload fits,
 /// and the payload typed as a write of that claim holds it
 /// ([`super::claim::invocation`]), with the use of the relation. A
@@ -2684,7 +2706,7 @@ fn derivation(
     else {
         return Ok((premise, None));
     };
-    if name != "entity/from" {
+    if name != "entity-from" {
         return Ok((premise, None));
     }
     let get = |wanted: &str| {
@@ -2748,14 +2770,14 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
     };
     let tree = premise.form();
     match name.as_str() {
-        "entity/from" => match premise {
+        "entity-from" => match premise {
             Premise::Formula {
                 input: Syntax::Map(_),
                 ..
             } => Ok(()),
             Premise::Formula { input, .. } => Err(Error::Refused(format!(
-                "{tree} derives an entity from {input}: `entity/from` takes a record, \
-                 `({{:todo ?t}} entity/from ?e)`"
+                "{tree} derives an entity from {input}: `entity-from` takes a record, \
+                 `({{:todo ?t}} entity-from ?e)`"
             ))),
             _ => Ok(()),
         },
@@ -2766,19 +2788,11 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
              concept, `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
              grouped by the rest of its record"
         ))),
-        other => Err(Error::Unsupported(format!(
-            "{tree} applies the formula {other}: the formulas are {}, `entity/from` and {}",
-            CONSTRAINTS
-                .iter()
-                .map(|name| format!("`{name}`"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            ENGINE_FORMULAS
-                .iter()
-                .map(|(name, _)| format!("`{name}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
+        asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
+            "{tree} applies the formula {asked}, which is asked in a `select` alone: its code is \
+             the notation's, and no stored rule can hold it"
         ))),
+        other => Err(Error::unknown_formula(&tree.to_string(), other)),
     }
 }
 
@@ -3079,6 +3093,29 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
     let sized = kind.word().filter(|word| sized_number(word));
     match (role, sized, &written) {
         (Role::Write | Role::Conclude, Some(word), Syntax::Variable(_)) => {
+            super::apply(word, vec![written])
+        }
+        _ => written,
+    }
+}
+
+/// `written`, the value an effect or an assert stores in a field of
+/// `kind`, or a retraction takes out of one, said to be of the field's type where that is a number type,
+/// sized or not, `(integer ?k)` or `(integer 4)`. The commit compares a
+/// number with the one its cell holds through the type it is written
+/// through, so that an integer 4 leaves a 4.3 as it is (#1510) and
+/// retracting it takes the 4.3 out, and a stored rule keeps no claim to learn the type from.
+fn through(written: Syntax, kind: &Type) -> Syntax {
+    let kind = match kind {
+        Type::Keyed { value, .. } => value,
+        kind => kind,
+    };
+    let Some(word) = kind.word().filter(|word| super::claim::number(word)) else {
+        return written;
+    };
+    match &written {
+        Syntax::Variable(_) => super::apply(word, vec![written]),
+        Syntax::Constant(constant) if constant.data_type().is_number() => {
             super::apply(word, vec![written])
         }
         _ => written,
@@ -3791,7 +3828,7 @@ pub(crate) fn tied_across_number_types(
 /// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
 /// by exact value (#1078).
 /// What a formula makes and a value written out are values as a read is
-/// (#1288): `({:of ?n :with 1} math/sum ?x) (?p :a/t ?x)` of a text claim
+/// (#1288): `({:of ?n :with 1} math-sum ?x) (?p :a/t ?x)` of a text claim
 /// matches nothing either. A number of any type is one here: which numbers
 /// two number types share is said of claims alone.
 pub(crate) fn read_as_disjoint_types(
@@ -3846,16 +3883,12 @@ pub(crate) fn read_as_disjoint_types(
         let (read, name, _, at) = reads.into_iter().next()?;
         return Some((premises[at].clone(), Error::Disjoint(read, name, said)));
     }
-    // A value only facts whose value may be missing read, and no `=`
-    // ties, may be missing in every read: missing matches missing, so
-    // reads of it of no common type still answer where all are missing
-    // (#1077). A value some read requires is there, and each read of it
-    // must hold it.
-    let mut required: std::collections::BTreeSet<String> = premises
-        .iter()
-        .filter_map(tied_variables)
-        .flat_map(|(this, is)| [find(&root, this), find(&root, is)])
-        .collect();
+    // A value only facts whose value may be missing read may be missing in
+    // every read, also under several names an `=` ties: missing matches
+    // missing, so reads of it of no common type still answer where all are
+    // missing (#1077, #1094). A value some read requires is there, and each
+    // read of it must hold it.
+    let mut required: std::collections::BTreeSet<String> = Default::default();
     for premise in premises {
         let members = members_of(premise);
         for (name, _, optional) in typed_reads(&members, relations) {

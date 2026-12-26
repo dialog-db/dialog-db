@@ -493,6 +493,13 @@ pub(crate) fn reads_a_fold(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> boo
         || fold_beside(tree).is_some()
 }
 
+/// Whether the pattern of the select `tree` gathers the rows of its
+/// premises, `(select (?t :out/m (max ?v)) (?t :c/v* ?v))`.
+#[cfg(feature = "repository")]
+pub(crate) fn folds_rows(tree: &Syntax) -> bool {
+    head_fold(tree).is_some() || fold_beside(tree).is_some()
+}
+
 /// Of a select whose head writes several relations, `(?t :out/m (max
 /// ?v) :c/name ?n)`, its head and a variable one of them folds that a
 /// premise names where it could bind it ([`named_by_a_premise`]): a fold
@@ -554,7 +561,7 @@ fn head_fold(tree: &Syntax) -> Option<(&Syntax, &'static str, String, &[Syntax])
 /// Whether a premise among `premises` names `variable` where it could
 /// bind it: a read, either side of an equality, or a formula's output.
 /// Not a comparison, `(0 < ?v)`, which tests it, a formula's input,
-/// `({:of ?v :with 1} math/sum ?n)`, which reads it, or a premise under
+/// `({:of ?v :with 1} math-sum ?n)`, which reads it, or a premise under
 /// `unless`, which reads what holds no row.
 fn named_by_a_premise(variable: &str, premises: &[Syntax]) -> bool {
     let named = Syntax::Variable(variable.to_string());
@@ -596,7 +603,7 @@ const PLAIN: &str = "a read of one relation, naming no layer by `:in` and of no 
 /// value it may miss, a formula applied by name, or an equality of two
 /// variables or of a variable and a value written out in full. A head
 /// fold beside any other premise is refused (to confirm: widening the
-/// fold to it). A primitive resolver fact, `(_ claim/one {…})`, has a
+/// fold to it). A primitive resolver fact, `(_ claim-one {…})`, has a
 /// formula's shape and is plain too: both paths read it as a fact, and it
 /// binds nothing the fold counts ([`head_binds`]).
 fn plain(premise: &Syntax) -> bool {
@@ -756,7 +763,7 @@ fn mentions(tree: &Syntax, part: &Syntax) -> bool {
 }
 
 /// Whether `variable` is the output of a formula among `others`, `(?x
-/// math/floor ?n)`, which binds it: only a formula the engine computes
+/// math-floor ?n)`, which binds it: only a formula the engine computes
 /// makes a value. A comparison, `(?w > ?v)`, tests its sides and makes
 /// nothing, and a word a rule about syntax expands is not counted.
 fn made_by_a_formula(variable: &str, others: &[&Syntax]) -> bool {
@@ -1615,7 +1622,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{BINDINGS_ASKED, lift_head};
-    use crate::{Analyzer, Error, check, parse};
+    use crate::check::check;
+    use crate::{Analyzer, Error, parse};
 
     /// A head fold's refusal asks once of each variable whether a premise
     /// binds it, however many premises name it: `?a` below is named by

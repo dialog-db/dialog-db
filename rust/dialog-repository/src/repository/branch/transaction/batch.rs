@@ -51,6 +51,8 @@ use crate::rules::error::{
     set_aside_report,
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
+use crate::rules::source_attr;
+use crate::rules::syntax::refuse_joint;
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -313,19 +315,29 @@ impl Moved {
 pub(super) fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
     let mut retracted = Vec::new();
     for (the, of, change) in changes.log() {
-        let Change::Retract(value) = change else {
-            continue;
-        };
-        let selector = Selector::new()
-            .the(the.clone())
-            .of(of.clone())
-            .is(value.clone());
-        if !overlay.scan(&selector).is_empty() {
-            retracted.push(Fact {
-                the: the.clone(),
-                of: of.clone(),
-                is: value.clone(),
-            });
+        let cell = Selector::new().the(the.clone()).of(of.clone());
+        match change {
+            Change::Retract(value) => {
+                if !overlay.scan(&cell.is(value.clone())).is_empty() {
+                    retracted.push(Fact {
+                        the: the.clone(),
+                        of: of.clone(),
+                        is: value.clone(),
+                    });
+                }
+            }
+            Change::RetractThrough(..) => {
+                let mut held = overlay.numbers(the, of);
+                let named = change.clone().named(&mut held);
+                if held.contains(named.value()) {
+                    retracted.push(Fact {
+                        the: the.clone(),
+                        of: of.clone(),
+                        is: named.value().clone(),
+                    });
+                }
+            }
+            Change::Assert(..) | Change::AssertThrough(..) => {}
         }
     }
     retracted
@@ -424,12 +436,12 @@ impl TransactionBatch {
         written
             .iter()
             .filter_map(|(of, the, change)| match change {
-                Change::Assert(is, _) => Some(Fact {
+                Change::Assert(is, _) | Change::AssertThrough(is, _) => Some(Fact {
                     the: the.clone(),
                     of: of.clone(),
                     is: is.clone(),
                 }),
-                Change::Retract(_) => None,
+                Change::Retract(_) | Change::RetractThrough(..) => None,
             })
             .collect()
     }
@@ -1890,16 +1902,14 @@ pub(super) fn refuse_unwritable<'a>(
     changes: impl Iterator<Item = &'a Change>,
 ) -> Result<(), CommitError> {
     for change in changes {
-        match change {
-            Change::Assert(dialog_corpus::Value::Float(float), _) if float.is_nan() => {
+        match change.asserted() {
+            Some(dialog_corpus::Value::Float(float)) if float.is_nan() => {
                 return Err(dialog_corpus::DialogCorpusError::InvalidValue(
                     "NaN is not a value".into(),
                 )
                 .into());
             }
-            Change::Assert(dialog_corpus::Value::Decimal(decimal), _)
-                if decimal.exceeds_decimal_places() =>
-            {
+            Some(dialog_corpus::Value::Decimal(decimal)) if decimal.exceeds_decimal_places() => {
                 return Err(dialog_corpus::DialogCorpusError::InvalidValue(format!(
                     "a decimal has at most {} places after the point",
                     dialog_corpus::MAX_DECIMAL_PLACES
@@ -2013,6 +2023,8 @@ where
     };
     // The rules the link writes, by the names they lead from and to.
     let mut own_rules: Option<RuleGraph> = None;
+    // The rules about syntax it writes that the line holds.
+    let mut standing: Vec<Entity> = Vec::new();
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     // A deductive rule is refused, too, where with the rules beneath it
@@ -2021,17 +2033,31 @@ where
     // can act. Only a commit writing a deductive rule pays for the look,
     // and its rules are held by the boxed check alone.
     {
-        let typed = {
-            let rules = refuse_invalid_rules(&changes, &view.rule_cache())?;
-            (!rules.is_empty() && !changes.restates()).then(|| {
+        let (typed, syntax) = {
+            let (rules, syntax) = refuse_invalid_rules(&changes, &view.rule_cache())?;
+            let typed = (!rules.is_empty() && !changes.restates()).then(|| {
                 let (composite, changes) = (&composite, &changes);
                 let metadata = shared_metadata(from_ref(&view), &operator);
                 Box::pin(async move {
                     refuse_self_test(composite, metadata.clone(), changes, &rules, env).await?;
                     refuse_recursion(composite, metadata, changes, rules, env).await
                 })
-            })
+            });
+            let source = source_attr();
+            let withdrawn = || {
+                let retracted = |(the, of, change): &(CorpusRelation, Entity, Change)| {
+                    let gone = *the == source && matches!(change, Change::Retract(_));
+                    gone.then(|| of.clone())
+                };
+                changes.log().iter().filter_map(retracted).collect()
+            };
+            let syntax = (!syntax.is_empty())
+                .then(|| Box::pin(refuse_joint(view.to_source(), syntax, withdrawn(), env)));
+            (typed, syntax)
         };
+        if let Some(syntax) = syntax {
+            standing = syntax.await?;
+        }
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
             // next is fetched in the same round trips.
@@ -2069,7 +2095,7 @@ where
     // them below: the declarations they hold are written as machinery.
     let mut written = changes;
     let mut transients = transients;
-    let shares = written.take_shares();
+    let mut shares = written.take_shares();
     let mut asked = tell.map(Asked::new);
     if let Some(asked) = &mut asked {
         let primary = memory_layer();
@@ -2081,6 +2107,22 @@ where
                 asked.wrote(layer, the, of, change);
             }
         }
+    }
+    // A retraction through a type is, from here on, one of the fact the
+    // type reads as its number.
+    let through = Box::pin(succession::name_retracted(
+        &composite,
+        &shared_metadata(from_ref(&view), &operator),
+        &mut written,
+        &mut shares,
+        env,
+    ))
+    .await?;
+    if let Some(asked) = &mut asked {
+        for (layer, fact, held) in through {
+            asked.found(&layer, fact, held);
+        }
+        let primary = memory_layer();
         // The publish takes these out of the overlay.
         for fact in overlay_retractions(&written, view.to_source().overlay()) {
             asked.found(&primary, fact, true);
@@ -2175,6 +2217,10 @@ where
         env,
     ))
     .await?;
+    // One the line holds keeps the claim it has, and its age with it.
+    for rule in &standing {
+        changes.take_cell(&source_attr(), rule);
+    }
     // A rule the link retracts does not fire in it.
     let retracted = withdraw::retracted_rules(&changes);
     if !retracted.is_empty() {
@@ -2279,7 +2325,7 @@ where
     // A write of the link's own into one is refused, nothing written. A
     // retraction from one loses nothing.
     let lost = shares.iter().filter(|(layer, _)| dropped.contains(layer));
-    if let Some(refused) = unbound(lost, |change| matches!(change, Change::Assert(..))) {
+    if let Some(refused) = unbound(lost, |change| change.asserted().is_some()) {
         return Err(refused);
     }
     // What a rule asserted into one stays in it, and is reported: a
@@ -2636,7 +2682,7 @@ async fn without_deduced_retractions(
             .iter()
             .filter_map(|(of, the, change)| match change {
                 Change::Retract(is) => Some((of.clone(), the.clone(), is.clone())),
-                Change::Assert(..) => None,
+                Change::Assert(..) | Change::AssertThrough(..) | Change::RetractThrough(..) => None,
             })
             .collect();
         for (of, the, is) in retracted {
@@ -2761,14 +2807,15 @@ async fn stands(
     if written(view, the, of, is).await? {
         return Ok(Stands::Written);
     }
+    // No layer holds it, so whatever answers is deduced. The read does not
+    // ask for that: a relation on a cycle of rules cannot say it.
     let read = AttributeQuery::new(
         Term::from(Relation::from(the.clone())),
         Term::from(of.clone()),
         Term::Constant(is.clone()),
         Term::blank(),
         Some(Cardinality::Many),
-    )
-    .with_deduced(Term::from(true));
+    );
     let deduced = Box::pin(Application::perform(read, view).try_vec())
         .await
         .map_err(|error| CommitError::Induction(error.to_string()))?;

@@ -154,7 +154,7 @@ async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result<()> {
     let loops = "(assert (p:1 :p/lo 3)) (assert (p:1 :p/up p:2)) (assert (p:2 :p/up p:1))";
-    let count = "({:of ?t :with 1} math/sum ?u)";
+    let count = "({:of ?t :with 1} math-sum ?u)";
     for (kind, step) in [
         (
             "integer",
@@ -271,7 +271,7 @@ fn orders<'a>(rules: &[&'a str]) -> Vec<Vec<&'a str>> {
 async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
     let record = "(deduce (?p :k/a {:at ?t}) (?p :p/w ?q) (?q :k/a ?t))";
     let other = "(deduce (?p :k/a {:to ?t}) (?p :p/w ?q) (?q :k/a ?t))";
-    let sum = "(deduce (?p :k/a ?u) (?p :p/w ?q) (?q :k/a ?t) ({:of ?t :with 1} math/sum ?u))";
+    let sum = "(deduce (?p :k/a ?u) (?p :p/w ?q) (?q :k/a ?t) ({:of ?t :with 1} math-sum ?u))";
     let facts = "(assert (p:3 :p/w p:2)) (assert (p:4 :p/up p:2)) (assert (p:2 :p/up p:1)) \
                  (assert (p:1 :p/lo 3))";
     for (kind, making) in [

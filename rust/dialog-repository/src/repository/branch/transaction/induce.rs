@@ -89,7 +89,7 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select,
-    Selector, Statement, Undo, Value,
+    Selector, Statement, Undo, Value, ValueDataType,
 };
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
@@ -102,7 +102,7 @@ use dialog_query::source::Unplaced;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
-    Premise, Proposition, Term,
+    Premise, Proposition, Term, Type,
 };
 use futures_util::future::{join, try_join, try_join_all, try_join3};
 use futures_util::{StreamExt as _, TryStreamExt};
@@ -121,12 +121,13 @@ use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    source_selector, transient_attr,
+    sources_of, transient_attr,
 };
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use dormancy::Dormancy;
+use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 use std::fmt::Display;
 use std::iter::once;
@@ -627,7 +628,7 @@ where
         // What this round's heads said of the claims the view holds: the
         // ones asserted again, no news, so not in `novelty`, and the ones
         // an assertion under one succeeds (see `note_held_claim`).
-        let mut held_claims = Changes::new();
+        let mut held_claims = HeldClaims::default();
         let mut emitted_transients = Changes::new();
         // One pass runs the rules over what the round reacts to. In the
         // first, each layer that was behind the others then runs its own
@@ -650,6 +651,10 @@ where
             let mut replace_attrs: BTreeSet<Relation> = BTreeSet::new();
             for instruction in &stimulus.rows {
                 match instruction {
+                    Instruction::AssertThrough(a, _) => {
+                        assert_rows.push(a.clone());
+                        replace_attrs.insert(a.the.clone());
+                    }
                     Instruction::Assert(a, policy) => {
                         assert_rows.push(a.clone());
                         if policy.elects() {
@@ -668,11 +673,7 @@ where
             let mut touched: BTreeSet<Reach> = stimulus
                 .rows
                 .iter()
-                .map(|instruction| match instruction {
-                    Instruction::Assert(a, _) | Instruction::Retract(a) => {
-                        Reach::Relation(a.the.clone())
-                    }
-                })
+                .map(|instruction| Reach::Relation(instruction.fact().the.clone()))
                 .collect();
 
             // Installation handles current state: a rule is itself a fact,
@@ -1052,7 +1053,7 @@ where
                 // apart: a match deriving what a commit would refuse is set
                 // aside whole, and the rule's other matches land.
                 let mut derived = Changes::new();
-                let mut held = Changes::new();
+                let mut held = HeldClaims::default();
                 let mut emitted = Changes::new();
                 let mut emits = Emits {
                     rule: &entity,
@@ -1111,7 +1112,7 @@ where
                         derived
                             .iter_in()
                             .filter(|(layer, _, _, change)| {
-                                matches!(change, Change::Assert(..)) && held.durable.contains(layer)
+                                change.asserted().is_some() && held.durable.contains(layer)
                             })
                             .map(|(layer, of, the, _)| Derived {
                                 rule: entity.clone(),
@@ -1122,7 +1123,7 @@ where
                     );
                 }
                 absorb(&mut novelty, derived);
-                absorb(&mut held_claims, held);
+                held_claims.absorb(held);
                 absorb(&mut emitted_transients, emitted);
             }
         }
@@ -1145,9 +1146,7 @@ where
         // on a held claim settle instead of flipping it round after
         // round. A claim an assertion under one succeeds in the round is
         // replaced, whatever else asserts it, and stays retracted.
-        if !held_claims.is_empty() {
-            novelty.withdraw_retractions(&held_claims);
-        }
+        held_claims.settle(&mut novelty);
 
         // Fold durable novelty into the commit; promote this round's
         // emissions to the next round's stimulus. The incoming
@@ -1453,13 +1452,13 @@ impl OverlayTriggers {
             }
         } else if *attribute == *TRANSIENT {
             match change {
-                Change::Assert(_, _) => {
+                Change::Assert(..) | Change::AssertThrough(..) => {
                     self.transient.insert(entity.clone());
                 }
-                Change::Retract(_) if holder.is_none() => {
+                Change::Retract(_) | Change::RetractThrough(..) if holder.is_none() => {
                     self.unmarked.insert(entity.clone());
                 }
-                Change::Retract(_) => {}
+                Change::Retract(_) | Change::RetractThrough(..) => {}
             }
         }
     }
@@ -2195,8 +2194,9 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
-        let claims = committed(&self.view, source_selector(entity), env).await?;
-        Ok(source_bodies(claims))
+        let bodies = self.view.rule_cache().bodies_of(entity);
+        let claims = committed(&self.view, bodies, env).await?;
+        Ok(source_bodies(sources_of(entity, claims)))
     }
 }
 
@@ -2295,7 +2295,7 @@ struct Emits<'e> {
     /// The durable heads the matches derive.
     novelty: &'e mut Changes,
     /// What the heads say of the claims the view holds.
-    held_claims: &'e mut Changes,
+    held_claims: &'e mut HeldClaims,
     /// The heads landing in a channel.
     transients: &'e mut Changes,
     /// How a match is judged.
@@ -2389,7 +2389,7 @@ fn staged(composite: &Composite, changes: &Changes) -> (Staged, Composite, Vec<S
 #[derive(Default)]
 struct Scratch {
     novelty: Changes,
-    held_claims: Changes,
+    held_claims: HeldClaims,
     transients: Changes,
     aside: Vec<String>,
 }
@@ -2430,10 +2430,8 @@ async fn foresee<Env: RuleEnv>(
         stimulus.land_in(layer, rows);
     }
     let arrived = from..stimulus.rows.len();
-    let rows = stimulus.rows.iter().filter_map(|row| match row {
-        Instruction::Assert(fact, _) => Some(fact.clone()),
-        Instruction::Retract(_) => None,
-    });
+    let rows = stimulus.rows.iter().filter_map(Instruction::asserted);
+    let rows = rows.cloned();
     let rows: Vec<Fact> = rows.collect();
 
     let overlay = OverlayTriggers::scan(changes);
@@ -2963,8 +2961,9 @@ fn seed_groups(query: &dialog_query::ConceptQuery, rows: &[Fact]) -> Vec<Vec<usi
 }
 
 /// Binds `rows` into `query`: each row's value where its attribute
-/// matches a field, the key too for a collection field, and its subject
-/// as `this`. `None` when a row matches no field or contradicts a
+/// matches a field, a number read as the field's type, the key too for a
+/// collection field, and its subject as `this`. `None` when a row matches
+/// no field, holds a number its field's type does not read, or contradicts a
 /// binding (a constant it does not read as, or another row's value).
 fn seed<'r>(
     query: &dialog_query::ConceptQuery,
@@ -3052,13 +3051,15 @@ fn bind_seed(
 }
 
 /// One cell a match writes: the write's polarity, the entity it is
-/// about, its attribute, value, cardinality and layer.
+/// about, its attribute, value, cardinality, the type its attribute declares
+/// and its layer.
 type WrittenCell = (
     Polarity,
     Entity,
     Relation,
     Value,
     dialog_corpus::Cardinality,
+    Option<ValueDataType>,
     Option<Entity>,
 );
 
@@ -3131,11 +3132,16 @@ async fn emit_matches<'a>(
                 continue;
             }
         };
+        let cells = name_retracted(view, cells, |layer| match layer {
+            None => transient_head,
+            Some(layer) => *layer == control || view.is_channel(layer),
+        })
+        .await?;
         // A cell landing in a channel, as a command's cell naming no layer
         // lands in the loopback, is that channel's data; every other one
         // is judged as a commit would judge it, were it staged.
         let mut refused = false;
-        for (polarity, of, attribute, value, cardinality, layer) in &cells {
+        for (polarity, of, attribute, value, cardinality, lens, layer) in &cells {
             let layer = match layer {
                 None if transient_head => Some(&control),
                 layer => layer.as_ref(),
@@ -3162,10 +3168,11 @@ async fn emit_matches<'a>(
                     is: value.clone(),
                 };
                 let instruction = match polarity {
-                    Polarity::Assert => Instruction::Assert(fact, *cardinality),
+                    Polarity::Assert => asserting(fact, *cardinality, *lens),
                     Polarity::Retract => Instruction::Retract(fact),
                 };
-                if is_novel_in(view, &instruction, layer).await? {
+                let held = held_by(view, &instruction, layer).await?;
+                if is_novel(&instruction, held.as_ref()) {
                     note(emits.aside, reason);
                     refused = true;
                 }
@@ -3186,7 +3193,7 @@ async fn emit_matches<'a>(
         // so a head landing there keeps its cardinality and succeeds no
         // claim of the line.
         let mut shared: Vec<(Entity, Instruction, Polarity)> = Vec::new();
-        for (polarity, of, attribute, value, cardinality, layer) in cells {
+        for (polarity, of, attribute, value, cardinality, lens, layer) in cells {
             let fact = Fact {
                 the: attribute,
                 of,
@@ -3241,11 +3248,8 @@ async fn emit_matches<'a>(
                     shared.push((layer, Instruction::Retract(fact), Polarity::Retract));
                 }
                 (Some(layer), Polarity::Assert) => {
-                    shared.push((
-                        layer,
-                        Instruction::Assert(fact, cardinality),
-                        Polarity::Assert,
-                    ));
+                    let write = asserting(fact, cardinality, lens);
+                    shared.push((layer, write, Polarity::Assert));
                 }
                 // A retracting write dissociates the exact bound triple,
                 // cardinality-independent.
@@ -3256,12 +3260,13 @@ async fn emit_matches<'a>(
                 // says: many appends, and one succeeds the newest claim,
                 // resolved against the view at commit.
                 (_, Polarity::Assert) => {
-                    dialog_corpus::Update::associate(
+                    dialog_corpus::Update::associate_through(
                         &mut asserted,
                         fact.the,
                         fact.of,
                         fact.is,
                         cardinality,
+                        lens,
                     );
                 }
             }
@@ -3273,7 +3278,7 @@ async fn emit_matches<'a>(
         // deriving the cell derive: an evaluation error one of them
         // raises sets this match aside, before any of it lands, and what
         // the store fails with fails the commit.
-        let mut kept = Changes::new();
+        let mut kept = HeldClaims::default();
         match Box::pin(super::succession::resolve_against(
             view,
             &mut asserted,
@@ -3295,16 +3300,22 @@ async fn emit_matches<'a>(
             }
             Err(error) => return Err(error),
         }
-        absorb(emits.held_claims, kept);
+        emits.held_claims.absorb(kept);
         dispatched.assert(emits.transients);
         if shared.is_empty() && retracted.is_empty() && asserted.is_empty() {
             continue;
         }
         let (novelty, held_claims) = (&mut *emits.novelty, &mut *emits.held_claims);
         for (layer, instruction, polarity) in shared {
-            let novel = is_novel_in(view, &instruction, Some(&layer)).await?;
-            note_held_claim(held_claims, Some(&layer), &instruction, novel, polarity);
-            if novel {
+            let held = held_by(view, &instruction, Some(&layer)).await?;
+            note_held_claim(
+                held_claims,
+                Some(&layer),
+                &instruction,
+                held.as_ref(),
+                polarity,
+            );
+            if is_novel(&instruction, held.as_ref()) {
                 match instruction {
                     Instruction::Assert(a, cardinality) => dialog_corpus::Update::associate_in(
                         novelty,
@@ -3314,6 +3325,17 @@ async fn emit_matches<'a>(
                         a.is,
                         cardinality,
                     ),
+                    Instruction::AssertThrough(a, lens) => {
+                        dialog_corpus::Update::associate_through_in(
+                            novelty,
+                            layer,
+                            a.the,
+                            a.of,
+                            a.is,
+                            dialog_corpus::Cardinality::One,
+                            Some(lens),
+                        )
+                    }
                     Instruction::Retract(a) => {
                         dialog_corpus::Update::dissociate_in(novelty, layer, a.the, a.of, a.is)
                     }
@@ -3322,12 +3344,22 @@ async fn emit_matches<'a>(
         }
         for (polarity, changes) in [(Polarity::Retract, retracted), (Polarity::Assert, asserted)] {
             for instruction in changes.into_instructions() {
-                let novel = is_novel(view, &instruction).await?;
-                note_held_claim(held_claims, None, &instruction, novel, polarity);
-                if novel {
+                let held = held_by(view, &instruction, None).await?;
+                note_held_claim(held_claims, None, &instruction, held.as_ref(), polarity);
+                if is_novel(&instruction, held.as_ref()) {
                     match instruction {
                         Instruction::Assert(a, policy) => {
                             dialog_corpus::Update::associate(novelty, a.the, a.of, a.is, policy)
+                        }
+                        Instruction::AssertThrough(a, lens) => {
+                            dialog_corpus::Update::associate_through(
+                                novelty,
+                                a.the,
+                                a.of,
+                                a.is,
+                                dialog_corpus::Cardinality::One,
+                                Some(lens),
+                            )
                         }
                         Instruction::Retract(a) => {
                             dialog_corpus::Update::dissociate(novelty, a.the, a.of, a.is)
@@ -3340,43 +3372,73 @@ async fn emit_matches<'a>(
     Ok(())
 }
 
+/// `cells`, with each that retracts a number through a number type as one of
+/// the fact its type reads as the number in the round view, as a commit names
+/// it. One bound for a channel, which `loops` tells, is a row of that
+/// channel and stays as it is.
+async fn name_retracted(
+    view: &QueryEnv<'_>,
+    cells: Vec<WrittenCell>,
+    loops: impl Fn(Option<&Entity>) -> bool,
+) -> Result<Vec<WrittenCell>, CommitError> {
+    let through = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
+        let lens = lens.filter(|lens| lens.compares(is, *cardinality))?;
+        (*polarity == Polarity::Retract && !loops(layer.as_ref())).then_some(lens)
+    };
+    if !cells.iter().any(|cell| through(cell).is_some()) {
+        return Ok(cells);
+    }
+    let mut named = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let Some(lens) = through(&cell) else {
+            named.push(cell);
+            continue;
+        };
+        let (polarity, of, the, is, cardinality, _, layer) = cell;
+        let from = layer.clone().unwrap_or_else(memory_layer);
+        let mut held = super::succession::held_in(view, &from, &the, &of).await?;
+        let change = Change::RetractThrough(is, lens).named(&mut held);
+        let is = change.value().clone();
+        named.push((polarity, of, the, is, cardinality, None, layer));
+    }
+    Ok(named)
+}
+
+/// The write of `fact` under `cardinality` through `lens`, the type its
+/// attribute declares, as a batch records it.
+fn asserting(
+    fact: Fact,
+    cardinality: dialog_corpus::Cardinality,
+    lens: Option<ValueDataType>,
+) -> Instruction {
+    match lens.filter(|lens| lens.compares(&fact.is, cardinality)) {
+        Some(lens) => Instruction::AssertThrough(fact, lens),
+        None => Instruction::Assert(fact, cardinality),
+    }
+}
+
 /// Note in `held_claims` what a write of `polarity` says of a claim the
-/// round view holds: an assertion of it that is no news (`novel` false)
-/// reaffirms it, and a retraction of it that an assertion under one
-/// wrote, the claim a write under one succeeds, replaces it. Every other
-/// write says nothing of a held claim the round must weigh: a retracting
-/// write's retraction is what a reaffirmation withdraws (see
-/// [`Changes::withdraw_retractions`]).
+/// round view holds, `held` ([`held_by`]): an assertion that is no news
+/// asserts it again, or, an integer 4 over a 4.3, holds by it for another
+/// number, and a retraction of it that an assertion under one wrote, the
+/// claim a write under one succeeds, replaces it. Every other write says
+/// nothing of a held claim the round must weigh: a retracting write's
+/// retraction is what the assertions of the round withdraw or give way to
+/// (see [`HeldClaims::settle`]).
 fn note_held_claim(
-    held_claims: &mut Changes,
+    held_claims: &mut HeldClaims,
     layer: Option<&Entity>,
     instruction: &Instruction,
-    novel: bool,
+    held: Option<&Value>,
     polarity: Polarity,
 ) {
-    use dialog_corpus::Update as _;
-    match (instruction, novel, polarity) {
-        (Instruction::Assert(a, _), false, _) => match layer {
-            Some(layer) => held_claims.associate_in(
-                layer.clone(),
-                a.the.clone(),
-                a.of.clone(),
-                a.is.clone(),
-                dialog_corpus::Cardinality::Many,
-            ),
-            None => held_claims.associate(
-                a.the.clone(),
-                a.of.clone(),
-                a.is.clone(),
-                dialog_corpus::Cardinality::Many,
-            ),
-        },
-        (Instruction::Retract(a), true, Polarity::Assert) => match layer {
-            Some(layer) => {
-                held_claims.dissociate_in(layer.clone(), a.the.clone(), a.of.clone(), a.is.clone())
-            }
-            None => held_claims.dissociate(a.the.clone(), a.of.clone(), a.is.clone()),
-        },
+    match (instruction, held, polarity) {
+        (Instruction::Assert(a, _) | Instruction::AssertThrough(a, _), Some(is), _) => {
+            held_claims.hold(layer, &a.the, &a.of, is.clone(), &a.is)
+        }
+        (Instruction::Retract(a), Some(_), Polarity::Assert) => {
+            held_claims.succeed(layer, &a.the, &a.of, a.is.clone())
+        }
         _ => {}
     }
 }
@@ -3488,19 +3550,66 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
             continue;
         }
         let layer = named.filter(|layer| *layer != memory_layer());
+        // A write that declares no type holds what the body reads.
+        let kind = write.attribute.content_type().map(Kind::from);
+        let inferred = (write.value().name()).and_then(|name| rule.analysis().types.get(name));
         cells.push((
             polarity,
             of,
             attribute,
-            value,
+            held_as(kind.as_ref().or(inferred), value),
             write.attribute.cardinality(),
+            write.attribute.content_type(),
             layer,
         ));
     }
     Ok(cells)
 }
 
-/// Whether applying `instruction` would change the view: asserting a
+/// `value` as a write of the type `kind` holds it: a number in the type, or
+/// in the narrowest that holds it where `kind` does not (`300` into
+/// `natural:8`), is no one type of number or nothing says one, and any other
+/// value as it is. Never another number.
+///
+/// A match holds the number in one type or another: which premise ran first
+/// decides, and whether its row is in this commit, in the type it was
+/// written in, or was there before, in the one it is stored in. A fact is
+/// stored the same either way, but a command is handed on as the match holds
+/// it, so `7` and `7.0` would be two.
+fn held_as(kind: Option<&Kind>, value: Value) -> Value {
+    const NARROWEST_FIRST: [Type; 4] = [
+        Type::UnsignedInt,
+        Type::SignedInt,
+        Type::Float,
+        Type::Decimal,
+    ];
+    if !value.data_type().is_number() {
+        return value;
+    }
+    let held = |kind: &Kind| {
+        kind.view(value.clone())
+            .filter(|viewed| viewed.same_number(&value))
+    };
+    // A sized type is one of all numbers, read through its size.
+    let sized = |kind: &Kind| match kind {
+        Kind::Refined(_, refinement) => !refinement.views.is_empty(),
+        Kind::Primitive(_) => false,
+    };
+    let one = kind.filter(|kind| {
+        let numbers = NARROWEST_FIRST
+            .iter()
+            .filter(|number| kind.primitive_part().contains(**number));
+        sized(kind) || numbers.count() == 1
+    });
+    let narrowest = || {
+        let mut numbers = NARROWEST_FIRST.into_iter();
+        numbers.find_map(|number| held(&Kind::from(number)))
+    };
+    one.and_then(held).or_else(narrowest).unwrap_or(value)
+}
+
+/// Whether applying `instruction` would change the view, which holds `held`
+/// of what it writes ([`held_by`]): asserting a
 /// triple already present (or replacing with the value already held)
 /// contributes nothing, and neither does retracting an absent triple.
 /// This is the fixpoint's convergence test — a rule whose head
@@ -3509,37 +3618,38 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
 /// identical state, and what one sibling's write means beside
 /// another's is settled at the end of the round (see
 /// [`note_held_claim`]).
-async fn is_novel<'a>(view: &QueryEnv<'a>, instruction: &Instruction) -> Result<bool, CommitError> {
-    is_novel_in(view, instruction, None).await
+fn is_novel(instruction: &Instruction, held: Option<&Value>) -> bool {
+    match instruction {
+        Instruction::Assert(..) | Instruction::AssertThrough(..) => held.is_none(),
+        Instruction::Retract(_) => held.is_some(),
+    }
 }
 
-/// [`is_novel`], judged within `layer` when one is named: a head landing
-/// in a layer is novel unless that layer holds it. One under cardinality
-/// one is novel unless a read of the layer returns it: the layer may hold
-/// it beside a newer value, which the write succeeds.
-async fn is_novel_in<'a>(
+/// The value the view holds already where `instruction` writes one, in
+/// `layer` when one is named: the value itself, or, of an assertion under
+/// cardinality one in a layer, the one a read of the layer returns, through
+/// the type it is written through, where that is the number written. The
+/// layer may hold the value beside a newer one, which the write succeeds.
+async fn held_by<'a>(
     view: &QueryEnv<'a>,
     instruction: &Instruction,
     layer: Option<&Entity>,
-) -> Result<bool, CommitError> {
-    let fact = match instruction {
-        Instruction::Assert(a, _) | Instruction::Retract(a) => a,
-    };
+) -> Result<Option<Value>, CommitError> {
+    let fact = instruction.fact();
     let mut selector = Selector::new()
         .the(fact.the.clone())
         .of(fact.of.clone())
         .is(fact.is.clone());
     if let Some(layer) = layer {
-        if let Instruction::Assert(fact, dialog_corpus::Cardinality::One) = instruction {
-            return Ok(!super::succession::reads_as(view, layer, fact).await?);
+        if let Instruction::Assert(fact, dialog_corpus::Cardinality::One)
+        | Instruction::AssertThrough(fact, _) = instruction
+        {
+            return super::succession::read_as(view, layer, fact, instruction.lens()).await;
         }
         selector = selector.in_layer(layer.clone());
     }
     let present = !select(view, selector).await?.is_empty();
-    Ok(match instruction {
-        Instruction::Assert(_, _) => !present,
-        Instruction::Retract(_) => present,
-    })
+    Ok(present.then(|| fact.is.clone()))
 }
 
 /// A differential check, in tests only: every seeded firing also seeds
@@ -3553,7 +3663,9 @@ async fn is_novel_in<'a>(
 /// tests reach, not only where a test was written for it.
 #[cfg(test)]
 mod oracle {
-    use super::{Emits, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches};
+    use super::{
+        Emits, HeldClaims, InductiveRule, QueryEnv, Seeding, emit_matches, seeded_matches,
+    };
     use crate::CommitError;
     use dialog_corpus::{Changes, Fact};
     use std::cell::Cell;
@@ -3621,7 +3733,7 @@ mod oracle {
         transient_head: bool,
         rows: &[Fact],
         view: &QueryEnv<'_>,
-        before: (Changes, Changes, Changes, Vec<String>),
+        before: (Changes, HeldClaims, Changes, Vec<String>),
         emits: &Emits<'_>,
     ) -> Result<(), CommitError> {
         let (mut expected_novelty, mut expected_held_claims, mut expected_transients, mut aside) =
@@ -3663,8 +3775,12 @@ mod oracle {
 }
 
 mod dormancy;
+pub(crate) mod held;
 mod lag;
 mod trigger;
+
+#[cfg(test)]
+mod seeded_number_tests;
 
 #[cfg(test)]
 mod subject_tests;
@@ -4355,7 +4471,9 @@ mod tests {
             .into_instructions()
             .into_iter()
             .filter_map(|instruction| match instruction {
-                Instruction::Assert(a, _) => Some((a.the.to_string(), a.of, a.is)),
+                Instruction::Assert(a, _) | Instruction::AssertThrough(a, _) => {
+                    Some((a.the.to_string(), a.of, a.is))
+                }
                 Instruction::Retract(_) => None,
             })
             .collect();

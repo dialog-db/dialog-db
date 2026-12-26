@@ -1,0 +1,173 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 58f9d3bd7..b172e745e 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2133,6 +2133,7 @@ dependencies = [
+  "dialog-corpus",
+  "dialog-credentials",
+  "dialog-effects",
++ "dialog-notation",
+  "dialog-peer",
+  "dialog-query",
+  "dialog-remote-fs",
+diff --git a/rust/dialog-query/src/definition.rs b/rust/dialog-query/src/definition.rs
+index c4a194354..6f094c97e 100644
+--- a/rust/dialog-query/src/definition.rs
++++ b/rust/dialog-query/src/definition.rs
+@@ -111,7 +111,7 @@ mod word;
+ mod write;
+ 
+ pub use error::{CanonicalError, Part, ReadError, WriteError};
+-pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
++pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, spike_entity, version_of};
+ pub use word::{NodeWord, TypeWord};
+ 
+ /// A rule in its primitive form. See the [module](self). Two are equal where
+diff --git a/rust/dialog-query/src/definition/named.rs b/rust/dialog-query/src/definition/named.rs
+index 08093364b..cc336e872 100644
+--- a/rust/dialog-query/src/definition/named.rs
++++ b/rust/dialog-query/src/definition/named.rs
+@@ -200,6 +200,11 @@ impl NamedDefinition {
+     }
+ }
+ 
++/// Spike.
++pub fn spike_entity(value: &Value) -> Entity {
++    entity("deduce", 1, value).unwrap()
++}
++
+ fn entity(kind: &str, version: u64, value: &Value) -> Result<Entity, CanonicalError> {
+     let name = format!(
+         "{kind}:{}:{}",
+diff --git a/rust/dialog-query/src/definition/syntax.rs b/rust/dialog-query/src/definition/syntax.rs
+index 3647920b8..76c9bb7f3 100644
+--- a/rust/dialog-query/src/definition/syntax.rs
++++ b/rust/dialog-query/src/definition/syntax.rs
+@@ -366,6 +366,12 @@ impl SyntaxRule {
+ impl Statement for SyntaxRule {
+     fn assert(self, update: &mut impl Update) {
+         for (the, is) in self.facts() {
++            if std::env::var("SPIKE").as_deref() == Ok("index")
++                && let Value::Entity(on) = &is
++            {
++                let held: Relation = "spike.rule/held".parse().unwrap();
++                update.record(held, on.clone(), self.value().clone(), Cardinality::Many);
++            }
+             update.record(the, self.entity().clone(), is, Cardinality::Many);
+         }
+     }
+diff --git a/rust/dialog-repository/src/rules/syntax.rs b/rust/dialog-repository/src/rules/syntax.rs
+index 97965ec14..c3197a6a1 100644
+--- a/rust/dialog-repository/src/rules/syntax.rs
++++ b/rust/dialog-repository/src/rules/syntax.rs
+@@ -337,7 +337,56 @@ impl SyntaxRules {
+                     .the(the.clone())
+                     .is(Value::Entity(key.clone()))
+             });
+-            let listings = self.select(selectors, env).await?;
++            let spike = std::env::var("SPIKE").unwrap_or_default();
++            if spike == "index" {
++                let held: Relation = "spike.rule/held".parse().unwrap();
++                let ons: BTreeSet<Entity> = asked.iter().map(|(_, on)| on.clone()).collect();
++                let selectors = ons
++                    .iter()
++                    .map(|on| Selector::new().the(held.clone()).of(on.clone()));
++                let rows = self.select(selectors, env).await?;
++                let mut under: BTreeMap<Entity, Vec<Entity>> = BTreeMap::new();
++                for (on, facts) in ons.iter().zip(rows) {
++                    for (fact, standing) in facts {
++                        let rule = dialog_query::definition::spike_entity(&fact.is);
++                        under.entry(on.clone()).or_default().push(rule.clone());
++                        if !self.read.contains(&rule) {
++                            self.judge(rule, vec![(fact, standing)]);
++                        }
++                    }
++                }
++                take(&mut named);
++                for place in asked {
++                    let listing = under.get(&place.1).cloned().unwrap_or_default();
++                    self.found.insert(place, listing);
++                }
++                seen.extend(open.iter().cloned());
++                open = (open.iter())
++                    .flat_map(|place| &self.found[place])
++                    .filter_map(|entity| self.rule(entity))
++                    .flat_map(onward)
++                    .filter(|place| !seen.contains(place))
++                    .collect();
++                continue;
++            }
++            let mut whole: BTreeMap<Entity, Vec<(Fact, Standing)>> = BTreeMap::new();
++            let listings = if spike.starts_with("region") {
++                let mut regions = vec![operator_attr(), crate::rules::source_attr()];
++                if spike == "region4" {
++                    regions.extend([derives_attr(), reads_attr()]);
++                }
++                let regions = regions.into_iter().map(|the| Selector::new().the(the));
++                let (listings, mut regions) = futures_util::try_join!(
++                    self.select(selectors, env),
++                    self.select(regions, env)
++                )?;
++                for (fact, standing) in regions.swap_remove(1) {
++                    whole.entry(fact.of.clone()).or_default().push((fact, standing));
++                }
++                listings
++            } else {
++                self.select(selectors, env).await?
++            };
+             let listings: Vec<Vec<Entity>> = (listings.into_iter())
+                 .map(|facts| facts.into_iter().map(|(fact, _)| fact.of).collect())
+                 .collect();
+@@ -346,9 +395,14 @@ impl SyntaxRules {
+                 .filter(|entity| !self.read.contains(entity))
+                 .collect();
+             let entities: Vec<Entity> = entities.into_iter().collect();
+-            let sources = self
+-                .select(entities.iter().map(source_selector), env)
+-                .await?;
++            let sources = if spike.starts_with("region") {
++                (entities.iter())
++                    .map(|entity| whole.remove(entity).unwrap_or_default())
++                    .collect()
++            } else {
++                self.select(entities.iter().map(source_selector), env)
++                    .await?
++            };
+             for (entity, facts) in entities.into_iter().zip(sources) {
+                 self.judge(entity, facts);
+             }
+diff --git a/rust/dialog-soak/Cargo.toml b/rust/dialog-soak/Cargo.toml
+index 358753feb..dfcd0b9c2 100644
+--- a/rust/dialog-soak/Cargo.toml
++++ b/rust/dialog-soak/Cargo.toml
+@@ -41,3 +41,6 @@ tokio = { workspace = true, features = ["rt", "macros", "sync", "time", "test-ut
+ unsafe_code = "forbid"
+ # This cfg is used by the dialog_common::test proc macro for wasm inner tests
+ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dialog_test_wasm_integration)"] }
++
++[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
++dialog-notation = { path = "../dialog-notation" }
+diff --git a/rust/dialog-soak/src/join.rs b/rust/dialog-soak/src/join.rs
+index d9ef0ba02..03256ef8b 100644
+--- a/rust/dialog-soak/src/join.rs
++++ b/rust/dialog-soak/src/join.rs
+@@ -221,7 +221,7 @@ pub(crate) fn meta_facts(members: usize) -> Result<Vec<Instruction>> {
+ /// The concept the seeded rule derives: an open card, title and rank
+ /// projected off the bug entity. No `open/*` fact is ever written, so
+ /// every row exists only through the rule.
+-fn open_card_descriptor() -> Result<ConceptDescriptor> {
++pub(crate) fn open_card_descriptor() -> Result<ConceptDescriptor> {
+     Ok(serde_json::from_value(serde_json::json!({
+         "with": {
+             "title": { "the": "open/title", "as": "text:" },
+diff --git a/rust/dialog-soak/src/lib.rs b/rust/dialog-soak/src/lib.rs
+index 1905b9e73..84c3b6147 100644
+--- a/rust/dialog-soak/src/lib.rs
++++ b/rust/dialog-soak/src/lib.rs
+@@ -64,3 +64,6 @@ mod rule_lookup_tests;
+ /// the whole process's, and `cargo test` runs the tests of a crate at once.
+ #[cfg(test)]
+ static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
++
++#[cfg(test)]
++mod first_load_tests;
