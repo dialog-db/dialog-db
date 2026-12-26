@@ -921,6 +921,11 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     ]),
                     None => BTreeMap::from([("is".to_string(), right.clone())]),
                 };
+                if let Some((cases, _)) = super::listing(right) {
+                    let cases = cases.into_iter().map(keyword).collect();
+                    terms.insert("as".into(), Syntax::Reference("entity".into()));
+                    terms.insert("cases".into(), Syntax::Tuple(cases));
+                }
                 for (key, part) in entries {
                     match member(key) {
                         Some(cell @ ("source" | "fallback")) => {

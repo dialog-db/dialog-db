@@ -565,6 +565,25 @@ impl Mistyped {
         )
     }
 
+    /// The warning on a write into a claim that lists its cases, of a concept
+    /// whose definitions known give `left`, cases it does not list, too.
+    pub(crate) fn left_out(
+        &self,
+        concepts: &str,
+        left: &std::collections::BTreeSet<&String>,
+    ) -> String {
+        let left: Vec<String> = left.iter().map(|case| format!(":{case}")).collect();
+        format!(
+            "{} writes {}, which the definitions of {concepts} known here bind as {}, where its \
+             claim takes {}: {} is not concluded, as the claim does not list it",
+            self.write,
+            self.variable,
+            self.bound,
+            self.declared,
+            left.join(" or ")
+        )
+    }
+
     /// What is said of the misfit, in the words of what was written: a
     /// write, or a select's head that folds.
     fn said(&self) -> String {
