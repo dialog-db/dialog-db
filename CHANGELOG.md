@@ -4770,8 +4770,10 @@ What this changes for you:
 - The same goes for a written entity or text, and for a blank with a type,
   `(?t :k/e (integer _))`.
 - So it is where the rules are on a cycle, `(deduce (?x :k/e ?v) (?x :k/up ?y)
-  (?y :k/e ?v))`. The value a read of a type elects is an answer to that read
-  alone: the rules of the cycle go on concluding from the newest value.
+  (?y :k/e ?v))`. The value such a read elects is an answer to that read
+  alone, so it may be one the rules of the cycle conclude nothing from. Two
+  reads on a cycle still differ (#1824): that of a rule on it which itself
+  reads by a type, and one whose own typed variable changes what it concludes.
 - A read of any type, `(?t :k/e ?v)`, elects the newest value of all, as before.
 
 Why: that a rule may conclude a relation should not change what a stored value
