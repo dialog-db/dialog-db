@@ -1726,3 +1726,83 @@ async fn zz_window_probe() -> Result<()> {
     }
     Ok(())
 }
+
+/// A probe of #1897, not to land: what each round trip of a first read of a
+/// derived list fetches, on demand and fetching ahead.
+#[dialog_common::test]
+async fn zz_window_trace() -> Result<()> {
+    use crate::helpers::Order as Answered;
+    use crate::repository::branch::cold_lookup_tests::replica_of;
+    use dialog_capability::Provider;
+    use dialog_corpus::{FetchBudget, Speculation};
+    for size in [512, 10_000] {
+        for ahead in [false, true] {
+            for apart in [false, true] {
+                SPLIT.store(apart, std::sync::atomic::Ordering::SeqCst);
+                let list = List {
+                    shape: Shape::Derived,
+                    model: MODEL.into(),
+                    size,
+                    order: Order::Written,
+                };
+                let lower = size / 2;
+                let (env, branch) = replica_of(async |upstream, operator| {
+                    list.write(upstream, operator).await?;
+                    list.bound(upstream, operator, lower, lower + WIDTH).await?;
+                    let mut transaction = upstream.transaction();
+                    for rule in list.rules(Held::Fact, lower, lower + WIDTH)? {
+                        transaction = transaction.assert(&rule);
+                    }
+                    transaction.commit().publish().perform(operator).await?;
+                    Ok(())
+                })
+                .await?;
+                if ahead {
+                    Provider::<Speculation>::execute(&env, ())
+                        .await
+                        .set_budget(FetchBudget::default());
+                }
+                let mut subscription = branch.subscribe(list.query()?);
+                let (answered, rounds) =
+                    env.rounds(Answered::ALL[0], subscription.poll(&env)).await;
+                answered?;
+                println!(
+                    "ZT {size} ahead={ahead} apart={apart}: {} trips {rounds:?}",
+                    rounds.len()
+                );
+                let fetched = env.fetched();
+                let mut at = 0;
+                for (round, count) in rounds.iter().enumerate() {
+                    let held: Vec<String> = fetched[at..(at + count).min(fetched.len())]
+                        .iter()
+                        .take(4)
+                        .map(|block| {
+                            let text: String = block
+                                .iter()
+                                .map(|byte| match byte.is_ascii_graphic() {
+                                    true => *byte as char,
+                                    false => ' ',
+                                })
+                                .collect();
+                            let words: Vec<&str> = text
+                                .split_whitespace()
+                                .filter(|word| word.len() > 4)
+                                .take(5)
+                                .collect();
+                            format!(
+                                "{}b {}",
+                                block.len(),
+                                words.join(" ").chars().take(90).collect::<String>()
+                            )
+                        })
+                        .collect();
+                    if size == 512 || round < 14 {
+                        println!("ZT   {round}: {count} {held:?}");
+                    }
+                    at += count;
+                }
+            }
+        }
+    }
+    Ok(())
+}
