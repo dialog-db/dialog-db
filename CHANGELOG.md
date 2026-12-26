@@ -3904,8 +3904,11 @@ What this changes for you:
 - A fact that arrived since the replica last ran its rules, by a pull just
   before the upgrade, still fires a moved rule, once.
 - A rule you install that the store did not hold still fires over what holds.
-- An application that installs its rules at each start fires nothing for it over
-  an upgraded store. A moved rule that is withdrawn and then comes back is new,
+- Call `Branch::upgrade_rules` before your application installs its rules. After
+  it, installing them again at each start fires nothing. A rule installed before
+  it still counts as new and fires over what holds, so an edit made to what it
+  had written is lost
+  ([#1859](https://github.com/dialog-db/dialog-db/issues/1859)). A moved rule that is withdrawn and then comes back is new,
   and fires over what holds.
 - A peer that pulls an upgraded branch does not fire the moved rules over what
   it holds either, nor do two replicas that each upgrade and then sync. A rule

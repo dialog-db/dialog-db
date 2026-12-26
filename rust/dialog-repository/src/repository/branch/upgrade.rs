@@ -14,8 +14,13 @@
 //! module where the body would have moved ([`moved_to`]); it reads the
 //! earlier formats in no other case, and keeps nothing of them.
 //!
-//! The migration It reads every rule body
-//! the branch holds, and each one stored under an entity that is not
+//! Run it when a store an earlier release wrote is first opened on this one,
+//! before the application installs its rules. A rule installed before it is
+//! new under its identity here, and fires over all that holds, also over what
+//! its earlier body had met: a value it had written, and a person had then
+//! changed, goes back to the rule's own.
+//!
+//! The migration reads every rule body the branch holds, and each one stored under an entity that is not
 //! its identity is retracted from that entity and asserted again, which
 //! writes it under its identity with every index a current install
 //! writes.
@@ -323,7 +328,11 @@ impl Branch {
     /// every body stored in an earlier format, the bodies spelling picks
     /// among them, and every body naming the earlier loopback,
     /// `control:`, as a layer, renamed `channel:`. See the
-    /// [module documentation](self) for when to run it.
+    /// [module documentation](self) for what it moves.
+    ///
+    /// Call it before the application installs its own rules on a store an
+    /// earlier release wrote: a rule installed first counts as new, and fires
+    /// again over what it had met.
     pub fn upgrade_rules(&self) -> UpgradeRules<'_> {
         UpgradeRules { branch: self }
     }
