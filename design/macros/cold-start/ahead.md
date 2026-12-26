@@ -50,8 +50,9 @@ are 699,022 KiB before and 701,113 after. Trips with reading ahead:
 | Every card, after a chain of four macros | 6 to 9 | 5 to 7 |
 | Open cards, after a chain of four macros | 8 to 22 | 7 to 20 |
 
-A check alone fetches 7 blocks where it fetched 5, 28 to 173 KiB more. After it
-the queries need most of those anyway.
+A check alone fetches 6 to 8 blocks where it fetched 5, 33 to 306 KiB more. A
+page read after it needs those anyway, so a check and a page together fetch no
+more than before. See "On a slow network".
 
 Chains of ordinary rules, which those loads do not have, are in `chains.txt`: a
 chain of five rules read on a fresh replica, and the commit of a rule that reads
@@ -79,6 +80,43 @@ trips more. That is why the request names `deduce:`. Once ordinary rules are
 stored as definitions too (#1630), the two regions are one. Then a space of 1500
 rules has more than four blocks of them and a check there reads as it does today
 without the request: `BODY_BLOCKS` is the number to look at again.
+
+## On a slow network
+
+A trip saved is worth less where bytes are slow. The same 128 loads, timed on the
+commit before this change and on the one with it (`slow.txt`), over a link that
+transfers share: 1.6 Mbps with 300 ms a trip, and 20 Mbps with 200 ms.
+
+| | Loads | Slower | Same | Faster | Mean change |
+|---|---|---|---|---|---|
+| Pages, most after a check, 1.6 Mbps | 56 | 0 | 9 | 47 | 0.55 s less |
+| The same, 20 Mbps | 56 | 2 | 8 | 46 | 0.24 s less |
+| A check with no page after it, 1.6 Mbps | 8 | 6 | 0 | 2 | 0.51 s more |
+| The same, 20 Mbps | 8 | 0 | 0 | 8 | 0.14 s less |
+
+The two slower pages take 15 and 54 ms more with the same trips and bytes, less
+than one row differs between runs.
+
+A check waits for every block of definitions it asks for beside the index, also
+those it turns out not to use. At 1.6 Mbps that costs 0.4 to 1.3 s where the
+blocks are 140 KiB or more (3.35 s in place of 2.08 at worst among 1000 cards),
+and a trip saves 0.3 s. A page read after the check finds them there, so the two
+together are done sooner.
+
+Tried for the check, at 1000 cards. Its time at 1.6 Mbps beside 135 rules and 300
+macros, and that of the open cards after a check of a chain of four macros:
+
+| | The check | The chain, then the page |
+|---|---|---|
+| Before this change | 2.08 s | 14.53 s |
+| As it is: four blocks, waited for | 3.35 s | 12.54 s |
+| Four blocks, not waited for | 3.35 s | 12.54 s |
+| Two blocks | 2.37 s | 13.44 s |
+| Nothing asked for ahead | 2.37 s | 13.44 s |
+
+Not waiting gains nothing: the block a check does need shares the link with the
+others. A limit in bytes would need the sizes of blocks, which an index node does
+not hold. With 30 macros, a limit of two blocks changes nothing.
 
 ## The block by entity
 
@@ -152,7 +190,8 @@ So nothing here has to be decided before the migration.
 `git apply design/macros/cold-start/ahead/probe.patch`, then
 `cargo test -p dialog-soak --lib cold_probe -- --nocapture` with `ENTITIES`,
 `RULES`, `MACROS` and `NETS` as in `README.md`. `FREE=root` and `FREE=rules`
-give the bounds, `TRACE=1` prints each block fetched with its place in the chain.
+give the bounds, `NETS=3g,mobile` are the networks of `slow.txt`, and `TRACE=1`
+prints each block fetched with its place in the chain.
 
 `chains.patch` prints a `COST` line per number of rules from
 `it_fetches_only_what_a_written_rule_can_reach` when `SEED` names the chain.

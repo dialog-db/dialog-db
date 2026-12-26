@@ -85,7 +85,7 @@ fn rule(when: impl IntoIterator<Item = Value>, assert: Value) -> Result<SyntaxRu
 }
 
 /// A rule that expands `(operator ?x)` to `(made ?x)`.
-fn expands(operator: &str, made: &str) -> Result<SyntaxRule> {
+pub(super) fn expands(operator: &str, made: &str) -> Result<SyntaxRule> {
     rule(
         [reads_form(operator)],
         fact("dialog.syntax/expansion", form(made)),
