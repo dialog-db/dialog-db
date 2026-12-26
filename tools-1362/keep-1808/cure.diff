@@ -1,0 +1,34 @@
+diff --git a/rust/dialog-repository/src/repository/branch/subscription.rs b/rust/dialog-repository/src/repository/branch/subscription.rs
+index 592c89cdd..3727a2f17 100644
+--- a/rust/dialog-repository/src/repository/branch/subscription.rs
++++ b/rust/dialog-repository/src/repository/branch/subscription.rs
+@@ -1232,8 +1232,14 @@ where
+         self.repoint(env, current.as_ref()).await?;
+         let demand = Demand::new().counting_on(&self.demand);
+         // A full evaluation says afresh what it leaves out.
+-        self.report = Report::default();
+-        let results = self.evaluate(env, &demand, &self.query).await?;
++        let said = std::mem::take(&mut self.report);
++        let results = match self.evaluate(env, &demand, &self.query).await {
++            Ok(results) => results,
++            Err(error) => {
++                self.report = said;
++                return Err(error);
++            }
++        };
+         self.recomputes += 1;
+ 
+         let delta = self.results.replace(results);
+diff --git a/rust/dialog-repository/src/stack/durable.rs b/rust/dialog-repository/src/stack/durable.rs
+index e9740ffeb..06e4f082d 100644
+--- a/rust/dialog-repository/src/stack/durable.rs
++++ b/rust/dialog-repository/src/stack/durable.rs
+@@ -1464,7 +1464,7 @@ impl Durables {
+                 let held = match held? {
+                     Ok(held) => held,
+                     Err(why) => {
+-                        let early = why.later;
++                        let early = true;
+                         self.fault(&tree, why);
+                         if early {
+                             self.early.write().insert(tree);

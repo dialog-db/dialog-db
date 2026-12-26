@@ -7,3 +7,8 @@ Probes of #1808 at 99450516c, against its base f5decb577. `S` is the folder that
 - `sep.rs`: goes at the end of `stack/separate_stores_tests.rs`: what is asked of whom while a layer does not read, offline and where the remote has no tree.
 - `patch.py`: adds a cold read of two reports and a stack of ten layers to the `layers` scenario of dialog-soak.
 - `b.sh`, `all.sh`: build them.
+
+For the head 247ad4e84, where a report names the layer that does not read:
+
+- `zz1808b.rs`: in place of `zz1808.rs`. `zz_random` takes `LAYERS` (1 or 2) and `WITH`, a list of `own` (commits of the stack), `else` (commits of another handle) and `join` (reads and a poll at once), or `none`. At the end it prints what the open stack, its subscription and a stack opened anew answer.
+- `cure.diff`: the two changes with which all of them agree in every run.
