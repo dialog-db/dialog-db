@@ -585,3 +585,63 @@ documents. A concept with several definitions, or `max` and `min` over bound
 lists, is covered as far as those have it.
 
 Not run for either: wasm, the filesystem store, the branches' own suites, cost.
+
+## Rule bodies read by attribute (#1792), at `8dcb4dbcf`
+
+Reviewed against `6b2fd864e`. Programs: `probes/bodies-by-attribute.rs` (a module
+of `syntax_rule_tests`), its `.patch` (an environment variable that reads bodies
+as before) and its `.py` (compares the two). In every trial the two ways were run
+on the same data.
+
+No wrong answer was found. What is open is a cost, and how it is told.
+
+- **A1, the maintainer's to decide** (ran): a commit can wait once more than
+  before. A replica of 135 rules checks a document and reads, takes a peer's
+  commit, and then commits a rule. Of 60 replicas, 47 take the same trips, 12 one
+  more, 1 two more, and none fewer: 2.63 to 2.93 on average where the peer wrote
+  a rule, 2.37 to 2.53 where it wrote a fact. At 500 rules, 3 of 8 take one more.
+  `round-trips.md` asks for his word for that, and the description names one
+  other case only, the first read after a commit.
+  - Before the commit the same replicas save two trips, one in the check and one
+    in the read. So the trade looks good; it is not this review's to take.
+  - The flag is not the cause. With the commit's check and its dispatch always by
+    entity, 14 of 60 still take one more. The likely cause, from reading: a read
+    by entity used to bring blocks of the index by entity that the commit then
+    writes beside, and nothing brings them now.
+- **A2, the description** (ran, over the branch's own files): the table of a
+  chain of five rules is the first 16 names of `chains.txt`. The 44 names after
+  it say otherwise at 60 rules: the read goes from 2.34 to 2.48 trips, more for
+  15 names and fewer for 9. Over all 60 names it is 2.37 before and 2.42 after,
+  where the table says 2.4 and 2.3. At 300 rules both runs agree (4.8 to 3.3). In
+  a small space the change buys a chain nothing.
+- **A3, small** (ran): after a peer's rule, checking a macro again takes one more
+  trip on 3 of 30 replicas.
+
+What was asked:
+
+- *Can the flag make a reader miss or misjudge a body?* None found.
+  - Both selectors name the same facts of the rule, since what begins as its name
+    is dropped by every reader.
+  - Demand is recorded as the range of the selector that was used, and a change
+    is matched against ranges of every index. A rule set served from the cache
+    brings the ranges it was assembled under, so a flag that turns in between
+    changes nothing.
+  - (ran) A subscription over a rule whose index arrives first, then a body under
+    a longer name, then the body, and then each goes: it holds what a fresh query
+    answers at every step.
+  - (from reading) One way stays open and was not reached in a trial. Offline, a
+    replica may hold the body's block in one index and not in the other. A commit
+    whose check meets that is judged without the rule (`RecursionUnchecked`),
+    which is also what happens today to a body that is not held at all.
+- *Can a peer exploit the prefix?* No more than before (ran). 2,000 bodies under
+  names that begin as a rule's cost a cold read 34 blocks in 4 trips. Before, the
+  same facts cost it 36 in 6, and 2,000 bodies under the rule's own name 48 in 6
+  (now 34 in 4).
+- *Do the numbers hold?* The 128 loads do: 94 take fewer trips, 34 the same, none
+  more, and the bytes are 699,022 and 699,643 KiB as written. By the simulated
+  clock 59 of the 64 loads on a network are faster and 2 slower, by 26 and 9 ms.
+  For the chains see A2.
+- (ran) A check of a form that no rule reads takes the same trips as before, cold
+  and after a peer's commit.
+
+Not run: wasm, the filesystem store, the branch's own suites, a real network.

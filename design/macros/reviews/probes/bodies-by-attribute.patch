@@ -1,0 +1,69 @@
+diff --git a/rust/dialog-repository/src/repository/branch/session.rs b/rust/dialog-repository/src/repository/branch/session.rs
+index 901d79fbc..0e793e016 100644
+--- a/rust/dialog-repository/src/repository/branch/session.rs
++++ b/rust/dialog-repository/src/repository/branch/session.rs
+@@ -3107,7 +3107,10 @@ impl<'a> QueryEnv<'a> {
+         source: &Source,
+         rule: &Entity,
+     ) -> Result<Vec<Fact>, DialogCorpusError> {
+-        let bodies = source.as_view().rule_cache().bodies_of(rule);
++        let bodies = match self.verdict.is_some() && std::env::var("ZZ_FIX").is_ok() {
++            true => source_selector(rule),
++            false => source.as_view().rule_cache().bodies_of(rule),
++        };
+         let facts = self.select_tree(source, bodies).await?;
+         Ok(sources_of(rule, facts))
+     }
+diff --git a/rust/dialog-repository/src/repository/branch/syntax_rule_tests.rs b/rust/dialog-repository/src/repository/branch/syntax_rule_tests.rs
+index 1c15e1782..b24846e55 100644
+--- a/rust/dialog-repository/src/repository/branch/syntax_rule_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/syntax_rule_tests.rs
+@@ -4,6 +4,7 @@
+ #[cfg(target_arch = "wasm32")]
+ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+ 
++pub(super) mod zz;
+ mod ahead;
+ mod sync;
+ 
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/induce.rs b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+index 69fb1a6cc..ccf8e18c9 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/induce.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+@@ -1887,7 +1887,10 @@ impl<'a> Dispatch<'a> {
+         if self.view.revision().is_none() {
+             return Ok(Vec::new());
+         }
+-        let bodies = self.view.rule_cache().bodies_of(entity);
++        let bodies = match std::env::var("ZZ_FIX").is_ok() {
++            true => crate::rules::source_selector(entity),
++            false => self.view.rule_cache().bodies_of(entity),
++        };
+         let claims = committed(&self.view, bodies, env).await?;
+         Ok(source_bodies(sources_of(entity, claims)))
+     }
+diff --git a/rust/dialog-repository/src/rules.rs b/rust/dialog-repository/src/rules.rs
+index 93230f515..6e63b616e 100644
+--- a/rust/dialog-repository/src/rules.rs
++++ b/rust/dialog-repository/src/rules.rs
+@@ -186,6 +186,7 @@ pub(crate) fn source_selector(rule: &Entity) -> Selector<Constrained> {
+ /// a peer may have written: a reader takes those `of` the rule alone
+ /// ([`sources_of`]).
+ pub(crate) fn stored_source_selector(rule: &Entity) -> Selector<Constrained> {
++    if std::env::var("ZZ_OLD").is_ok() { return source_selector(rule); }
+     Selector::new()
+         .the(source_attr())
+         .of_starting_with(rule.to_string())
+diff --git a/rust/dialog-repository/src/rules/syntax.rs b/rust/dialog-repository/src/rules/syntax.rs
+index 040d99e91..c087bf57b 100644
+--- a/rust/dialog-repository/src/rules/syntax.rs
++++ b/rust/dialog-repository/src/rules/syntax.rs
+@@ -355,7 +355,7 @@ impl SyntaxRules {
+             // The rules listed are not known yet. Where all definitions
+             // lie in a few blocks, those are asked for beside the listings,
+             // and the reads below wait for nothing.
+-            let listings = match take(&mut first) {
++            let listings = match take(&mut first) && std::env::var("ZZ_OLD").is_err() {
+                 true => alongside(looking, || self.bring_bodies(env)).await?,
+                 false => looking.await?,
+             };
