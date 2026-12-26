@@ -85,6 +85,18 @@ macro_rules! define_formulas {
                 vec![ $( ($name, <$ty>::cells().into()), )* ]
             }
 
+            /// The formula `name` of `terms`: `None` where a rule can hold
+            /// none of the name.
+            pub(crate) fn named(
+                name: &str,
+                terms: Parameters,
+            ) -> Option<Result<Self, crate::error::TypeError>> {
+                match name {
+                    $( $name => Some(<$ty>::apply(terms).map(Self::$variant)), )*
+                    _ => None,
+                }
+            }
+
             /// Returns the static cell definitions for this formula.
             pub(crate) fn cells(&self) -> &'static Cells {
                 match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS, Self::SyntaxExpand(_) => &EXPAND_CELLS }

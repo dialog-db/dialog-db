@@ -1,0 +1,224 @@
+//! What a definition is lowered to beside what the notation compiles the same
+//! rule to (#1663).
+
+use dialog_corpus::Relation;
+use dialog_notation::{Analyzer, Step, check};
+use dialog_query::definition::{
+    Deduce, Definition, Fact, Kind, Layer, Lowered, Member, Pick, Premise, Shape, Term, The,
+    TypeWord, Write, Written,
+};
+use dialog_query::{DeductiveRule, Type, Value};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// The rule the notation makes of a read of a member that may be missing, of
+/// the type `word`.
+fn compiled(word: &str) -> DeductiveRule {
+    let text = format!(
+        "(claim (:c/w any) :xyz.c/w) (claim (:c/out any) :xyz.c/out)
+         (claim (:c/r {{:k (option {word})}}) :xyz.c/r)
+         (deduce (?p :c/out ?w) (?p :c/w ?w) (?p :c/r {{:k (option ({word} ?v))}}))"
+    );
+    let analyzer = Analyzer::new().expect("an analyzer");
+    let checked = check(&analyzer, &text);
+    checked
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{text}: {:?}", checked.diagnostics()))
+}
+
+/// The rule the same definition is lowered to.
+fn lowered(kind: Type) -> DeductiveRule {
+    let term = |name: &str, kind| Term::Variable {
+        name: name.into(),
+        kind,
+    };
+    let the = |name: &str| The::Relation(name.parse::<Relation>().expect("a relation"));
+    let read = |name: &str, is| {
+        Member::Holds(Premise::Fact(Fact {
+            layer: Layer::Unsaid,
+            pick: Pick::One,
+            the: the(name),
+            of: term("p", None),
+            is,
+            deduced: None,
+        }))
+    };
+    let kind = Kind::Type(TypeWord::new(kind).expect("a word"));
+    let member = Shape::Optional(Box::new(Shape::Term(term("v", Some(kind)))));
+    let definition = Definition::Deduce(Deduce {
+        when: vec![
+            read("xyz.c/w", Shape::Term(term("w", None))),
+            read(
+                "xyz.c/r",
+                Shape::Record {
+                    entries: vec![(Value::String("k".into()), member)],
+                    rest: Some(Term::Blank { kind: None }),
+                },
+            ),
+        ],
+        assert: vec![Write {
+            layer: Layer::Unsaid,
+            pick: Pick::One,
+            the: the("xyz.c/out"),
+            of: term("p", None),
+            is: Written::Each(Shape::Term(term("w", None))),
+        }],
+    });
+    match definition.lower() {
+        Ok(Lowered::Deduce(rule)) => *rule,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A member that may be missing is the notation's rule, of each type, a
+/// sized number's among them.
+#[dialog_common::test]
+fn it_lowers_a_member_that_may_be_missing_as_the_notation_does() {
+    for (word, kind) in [
+        ("text", Type::String),
+        ("natural", Type::UnsignedInt),
+        ("integer", Type::SignedInt),
+        ("float", Type::Float),
+        ("natural8", Type::U8),
+        ("natural64", Type::U64),
+        ("integer16", Type::I16),
+    ] {
+        assert_eq!(compiled(word).this(), lowered(kind).this(), "{word}");
+    }
+}
+
+/// A variable that is read at two types and written at one of them has one
+/// definition, whichever read is written first.
+#[dialog_common::test]
+fn it_says_the_type_of_a_write_whichever_read_is_first() {
+    let claims = "(claim (:c/n8 natural8) :xyz.c/n8) (claim (:c/i8 integer8) :xyz.c/i8)";
+    let canonical = |body: &str| {
+        let analyzer = Analyzer::new().expect("an analyzer");
+        let checked = check(&analyzer, &format!("{claims} {body}"));
+        let rule = checked.steps().iter().find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            _ => None,
+        });
+        let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
+        let definition = Definition::try_from(&rule).expect("a definition");
+        definition.canonical().expect("a value")
+    };
+    for write in ["n8", "i8"] {
+        assert_eq!(
+            canonical(&format!(
+                "(deduce (?p :c/{write} ?n) (?p :c/n8 ?n) (?p :c/i8 ?n))"
+            )),
+            canonical(&format!(
+                "(deduce (?p :c/{write} ?n) (?p :c/i8 ?n) (?p :c/n8 ?n))"
+            )),
+            "{write}"
+        );
+    }
+}
+
+/// A number tied to a variable stands in the variable's place in the canonical
+/// value, so the rule lowered from it is another to the engine. Its definition
+/// is the same one: a number is said to be of a type only where the variable
+/// was, in a read and in a write.
+#[dialog_common::test]
+fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
+    let claims = "(claim (:c/any any) :xyz.c/any) (claim (:c/i integer) :xyz.c/i)
+         (claim (:c/f float) :xyz.c/f) (claim (:c/out any) :xyz.c/out)
+         (claim (:c/outi integer) :xyz.c/outi)";
+    for body in [
+        "(?p :c/out ?n) (?p :c/any ?n) (?n = 1.5)",
+        "(?p :c/out ?n) (?p :c/any ?n) (?n = 1)",
+        "(?p :c/out ?n) (?p :c/any ?n) (?n = -1)",
+        "(?p :c/out ?n) (?p :c/i ?n) (?n = 1)",
+        "(?p :c/out ?n) (?p :c/f ?n) (?n = 1)",
+        "(?p :c/outi ?n) (?p :c/i ?n) (?n = 1)",
+        "(?p :c/out ?n) (?p :c/any ?m) (?n = ?m) (?m = 1)",
+        "(?p :c/out ?n) (?p :c/any ?n) (unless (?p :c/i ?n)) (?n = 1)",
+    ] {
+        let analyzer = Analyzer::new().expect("an analyzer");
+        let checked = check(&analyzer, &format!("{claims} (deduce {body})"));
+        let rule = checked.steps().iter().find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            _ => None,
+        });
+        let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
+        let value = |rule: &DeductiveRule| {
+            let written = Definition::try_from(rule).expect("a definition");
+            written.canonical().expect("a value")
+        };
+        let first = value(&rule);
+        let canonical = Definition::read(&first).expect("a definition");
+        let Ok(Lowered::Deduce(lowered)) = canonical.lower() else {
+            panic!("{body}: {canonical:?}");
+        };
+        assert_eq!(value(&lowered), first, "{body}");
+    }
+}
+
+/// The rule the notation compiles, taken as its definition and lowered, is
+/// that rule, so what a rule is stored as and lowered to does not grow each
+/// time it is read back. A quotient is not among them: the type its operand is
+/// read through has no word yet (#1665).
+#[dialog_common::test]
+fn it_lowers_the_definition_of_a_rule_to_the_rule() {
+    let claims = "(claim (:c/t text) :xyz.c/t) (claim (:c/n natural) :xyz.c/n)
+         (claim (:c/e entity) :xyz.c/e) (claim (:c/many* natural) {:the :xyz.c/many :cardinality :many})
+         (claim (:c/r {:k natural :m (option text)}) :xyz.c/r) (claim (:c/out any) :xyz.c/out)
+         (claim (:c/outs* any) {:the :xyz.c/outs :cardinality :many})
+         (claim (:c/n8 natural8) :xyz.c/n8) (claim (:c/i8 integer8) :xyz.c/i8)
+         (claim (:c/out8 integer8) :xyz.c/out8)";
+    let mut moved = Vec::new();
+    for body in [
+        "(deduce (?p :c/out ?n) (?p :c/n ?n))",
+        "(deduce (?p :c/out ?t) (?p :c/n 3) (?p :c/t ?t))",
+        "(deduce (?p :c/out 1) (?p :c/t _))",
+        "(deduce (?p :c/out -4) (?p :c/t _))",
+        "(deduce (?p :c/outs* 1.5) (?p :c/out _))",
+        "(deduce (?p :c/out {:n ?n :t ?t}) (?p :c/n ?n) (?p :c/t (option ?t)))",
+        "(deduce (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t _)))",
+        "(deduce (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t \"a\")))",
+        "(deduce (?p :c/out ?k) (?p :c/r {:k ?k}))",
+        "(deduce (?p :c/out ?k) (?p :c/r {:k ?k :m (option ?m)}))",
+        "(deduce (?p :c/out ?n) (?p :c/n ?n) (?n > 2) (unless (?n = 5)))",
+        "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math/sum ?s))",
+        "(deduce (?p :c/out ?l) (?p :c/t ?t) (?t text/length ?l))",
+        "(deduce (?q :c/outs* ?n) (?p :c/n ?n) (?p :c/e ?q))",
+        "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math/sum ?m) ({:of ?m :times 2} math/product ?s))",
+        "(deduce (?p :c/out ?s) (?p :c/n ?s) ({:of 1 :with 2} math/sum ?s))",
+        "(deduce (?p :c/outs* ?n) (?p :c/many* ?n))",
+        "(deduce (?p :c/out8 ?n) (?p :c/n8 ?n) (?p :c/i8 ?n))",
+        "(deduce (?p :c/out8 ?n) (?p :c/i8 ?n) (?p :c/n8 ?n))",
+        "(deduce (?p :c/out (count ?n)) (?p :c/many* ?n))",
+        "(deduce (?p :c/out [?n ?t]) (?p :c/n ?n) (?p :c/t ?t))",
+    ] {
+        let analyzer = Analyzer::new().expect("an analyzer");
+        let checked = check(&analyzer, &format!("{claims} {body}"));
+        let Some(rule) = checked.steps().iter().find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            _ => None,
+        }) else {
+            moved.push(format!("{body}\n  {:?}", checked.diagnostics()));
+            continue;
+        };
+        let written = Definition::try_from(&rule).expect("a definition");
+        let value = written.canonical().expect("a value");
+        let canonical = Definition::read(&value).expect("a definition");
+        match canonical.lower() {
+            Ok(Lowered::Deduce(lowered)) => {
+                let again = Definition::try_from(lowered.as_ref()).expect("a definition");
+                let same = again.canonical().expect("a value") == value;
+                if lowered.this() != rule.this() || !same {
+                    moved.push(format!("{body}\n  {canonical:?}"));
+                }
+            }
+            other => moved.push(format!("{body}\n  {other:?}")),
+        }
+    }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
+}

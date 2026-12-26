@@ -68,6 +68,8 @@ mod deep_keyed_chain;
 mod default_layer;
 #[path = "definition_built.rs"]
 mod definition_built;
+#[path = "definition_lowered.rs"]
+mod definition_lowered;
 #[path = "definition_types.rs"]
 mod definition_types;
 #[path = "descriptions.rs"]

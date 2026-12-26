@@ -88,6 +88,7 @@ use std::collections::BTreeSet;
 mod built;
 mod canonical;
 mod error;
+mod lower;
 mod number;
 mod once;
 mod read;
@@ -99,6 +100,7 @@ mod word;
 mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
+pub use lower::{LowerError, Lowered, Place};
 pub use word::TypeWord;
 
 /// A rule in its primitive form. See the [module](self). Two are equal where
