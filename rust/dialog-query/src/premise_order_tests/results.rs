@@ -179,3 +179,104 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// The examples of #1785 and #1845, in every order of their premises.
+#[dialog_common::test]
+async fn it_answers_the_reported_programs_in_every_order() -> anyhow::Result<()> {
+    let (statements, _) = things(&[vec![
+        ("one", Value::Float(1.0)),
+        ("zero", Value::UnsignedInt(0)),
+        ("four", Value::UnsignedInt(4)),
+        ("half", Value::Float(0.5)),
+        ("two", Value::UnsignedInt(2)),
+        ("big", Value::UnsignedInt(300)),
+    ]])?;
+    let r = || var("r");
+    let unless = |made: Json| json!({ "unless": made });
+    let mut cases: Vec<(String, &str, Vec<Json>, Option<f64>)> = vec![
+        (
+            "1.5 less 1.0 is not 0".into(),
+            "any",
+            vec![
+                read_as("one", "c", "float"),
+                difference(json!(1.5), var("c"), r()),
+                read_as("zero", "r", "natural8"),
+            ],
+            None,
+        ),
+        (
+            "1 times 1.5 is not 1".into(),
+            "any",
+            vec![
+                read_as("one", "r", "natural8"),
+                product(r(), json!(1.5), r()),
+            ],
+            None,
+        ),
+        (
+            "0.5 concluded into a natural:8 is 0".into(),
+            "natural8",
+            vec![
+                read_as("half", "h", "float"),
+                product(var("h"), json!(1), r()),
+            ],
+            Some(0.0),
+        ),
+        (
+            "2.25 times a natural:8 is a fraction".into(),
+            "any",
+            vec![
+                read_as("two", "t", "natural8"),
+                product(json!(2.25), var("t"), r()),
+            ],
+            Some(4.5),
+        ),
+        (
+            "300 and a natural:8 are past 255".into(),
+            "any",
+            vec![
+                read_as("two", "t", "natural8"),
+                read_as("big", "b", "uint"),
+                sum(var("b"), var("t"), r()),
+            ],
+            Some(302.0),
+        ),
+        (
+            "-4 times a natural:8 is below zero".into(),
+            "any",
+            vec![
+                read_as("two", "t", "natural8"),
+                product(json!(-4), var("t"), r()),
+            ],
+            Some(-8.0),
+        ),
+    ];
+    for kind in ["uint", "int", "natural8", "any"] {
+        for (made, of) in [
+            (sum(json!(-4), json!(8), r()), "four"),
+            (product(json!(0), json!(-4), r()), "zero"),
+            (sum(json!(0.5), json!(3.5), r()), "four"),
+        ] {
+            cases.push((
+                format!("{made} leaves out {of} read as {kind}"),
+                "any",
+                vec![read_as(of, "r", kind), unless(made)],
+                None,
+            ));
+        }
+    }
+    over!(statements, answer, {
+        for (name, head, premises, expected) in cases {
+            let expected: Rows = expected
+                .into_iter()
+                .map(|number| row(0, &Held::Number(number)))
+                .collect();
+            for order in orders(&premises) {
+                let rule = rule_into("r", head, &order)
+                    .map_err(|error| anyhow::anyhow!("{name}: {error}"))?;
+                assert_eq!(answer(rule).await?, expected, "{name}: {order:?}");
+            }
+        }
+    });
+    Ok(())
+}
