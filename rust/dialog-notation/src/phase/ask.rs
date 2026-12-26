@@ -294,7 +294,7 @@ fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refus
         }
     }
     let read_from = usize::from(projected.is_some());
-    let mut read = asking.premises(&operand.items, read_from, &Path::new())?;
+    let mut read = asking.premises(&operand.items, read_from, &Path::new(), Side::Holds)?;
     // A select reports its first part. A fact of several relations asked
     // on its own reports each relation and reads them all. A fact
     // reported beside other premises is read too, as every other fact of
@@ -592,10 +592,25 @@ struct Asking<'a> {
     keys: RefCell<super::compile::Keys>,
 }
 
+/// Which premises of a select are read.
+#[derive(Clone, Copy)]
+enum Side {
+    /// Those that must hold.
+    Holds,
+    /// Those under `unless`, which must not.
+    Unless,
+}
+
 impl Asking<'_> {
     /// The premises among `items` from `from`, as the analyzer reads
-    /// them.
-    fn premises(&self, items: &[Syntax], from: usize, base: &Path) -> Result<Vec<Syntax>, Refusal> {
+    /// them: what must hold, or what must not, as `side` says.
+    fn premises(
+        &self,
+        items: &[Syntax],
+        from: usize,
+        base: &Path,
+        side: Side,
+    ) -> Result<Vec<Syntax>, Refusal> {
         let mut read = Vec::new();
         for (index, item) in items.iter().enumerate().skip(from) {
             let at = super::joined(base, [Segment::Item(index)]);
@@ -616,7 +631,7 @@ impl Asking<'_> {
             }
             if is_fact(item) {
                 for one in super::read::split(item, &at)? {
-                    read.push(self.fact(&one)?);
+                    read.push(self.fact(&one, side)?);
                 }
             } else if let Some((input, supplied, output)) = formula_parts(item)
                 && crate::supplied::NAMES.contains(&supplied)
@@ -643,7 +658,7 @@ impl Asking<'_> {
                         Error::Refused(format!("{item}: `unless` takes a premise")),
                     ));
                 }
-                let inner = self.premises(&operand.items, 0, &at)?;
+                let inner = self.premises(&operand.items, 0, &at, Side::Unless)?;
                 read.push(apply("unless", inner));
             } else {
                 return Err((at, Error::Unknown(item.to_string())));
@@ -782,7 +797,7 @@ impl Asking<'_> {
     }
 
     /// A fact of one relation read, as the analyzer reads it.
-    fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
+    fn fact(&self, member: &Member, side: Side) -> Result<Syntax, Refusal> {
         let fact = super::resolve::body(member, self.relations, super::resolve::Unmarked::Memory)
             .map_err(|(at, error)| match error {
             // A select's head of no subject reports nothing, whatever
@@ -800,7 +815,10 @@ impl Asking<'_> {
             }
             error => (at, error),
         })?;
-        let fact = self.keys.borrow_mut().apart(&fact);
-        super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
+        match side {
+            Side::Holds => super::compile::engine_read(&self.keys.borrow_mut().apart(&fact)),
+            Side::Unless => super::compile::engine_absent(&fact),
+        }
+        .map_err(|error| (member.written(&[]), error))
     }
 }
