@@ -1,0 +1,139 @@
+diff --git a/rust/dialog-notation/tests/view.rs b/rust/dialog-notation/tests/view.rs
+index bdaba679e..03d0d3d8c 100644
+--- a/rust/dialog-notation/tests/view.rs
++++ b/rust/dialog-notation/tests/view.rs
+@@ -4025,3 +4025,134 @@ async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
+     }
+     Ok(())
+ }
++
++
++#[allow(warnings)]
++mod zy {
++use super::*;
++use std::collections::{BTreeMap, BTreeSet};
++const YDOC: &str = r#"
++    (claim (:s/title text) {:the :xyz.s/title :cardinality :one})
++    (claim (:s/one entity) {:the :xyz.s/one :cardinality :one})
++    (claim (:s/by entity) {:the :xyz.s/by :cardinality :one})
++    (claim (:s/name text) {:the :xyz.s/name :cardinality :one})
++    (claim (:s/has* entity) :xyz.s/has)
++    (claim (:s/tag* text) :xyz.s/tag)
++    (claim (:s/log {text entity}) {:the :xyz.s.log :cardinality :one})
++    (claim (:s/view {:html any}) {:the :xyz.s/view})"#;
++const ASK: &str = "(select (page:1 :s/view {:html ?view}))";
++struct Rng(u64);
++impl Rng { fn n(&mut self, n: usize) -> usize { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; ((self.0 >> 11) % n as u64) as usize } }
++fn rng(seed: u64) -> Rng { let mut r = Rng(0x9E3779B97F4A7C15 ^ (seed + 1).wrapping_mul(0xD1B54A32D192ED03)); for _ in 0..5 { r.n(2); } r }
++type P = (&'static str, usize, Option<usize>, usize); // relation, subject var, key var, object var; var 0 is ?p
++#[derive(Clone, Default, Debug)]
++struct Row { shows: Vec<usize>, key: Option<usize>, kids: Vec<Row> }
++#[derive(Clone, Debug)]
++struct V { ps: Vec<P>, root: Row, ents: BTreeSet<usize>, n: usize }
++type Facts = Vec<(String, &'static str, String, String)>;
++impl V {
++  fn make(r: &mut Rng) -> V { let mut v = V { ps: vec![], root: Row::default(), ents: BTreeSet::from([0]), n: 1 }; let mut hidden = vec![];
++    // the root: its title is always there
++    let t = v.new(false); v.ps.push(("title", 0, None, t)); if r.n(2) == 0 { v.root.shows.push(t); }
++    let mut line = vec![0]; if r.n(2) == 0 { let c = v.new(true); v.ps.push(("one", 0, None, c)); line.push(c); match r.n(3) { 0 => v.root.shows.push(c), 1 => { let n = v.new(false); v.ps.push(("name", c, None, n)); v.root.shows.push(n); } _ => hidden.push(c) } }
++    let kids = 1 + r.n(2); let mut budget = 3; let mut root = std::mem::take(&mut v.root); for _ in 0..kids { if budget > 0 { let k = v.row(r, &line, &mut hidden, 1, &mut budget); root.kids.push(k); } } v.root = root; v }
++  fn new(&mut self, e: bool) -> usize { let i = self.n; self.n += 1; if e { self.ents.insert(i); } i }
++  fn row(&mut self, r: &mut Rng, line: &[usize], hidden: &mut Vec<usize>, depth: usize, budget: &mut usize) -> Row { *budget -= 1; let mut row = Row::default(); let mut line = line.to_vec();
++    let es: Vec<usize> = line.iter().copied().filter(|x| self.ents.contains(x)).collect();
++    let mut from = es[if r.n(3) == 0 { r.n(es.len()) } else { es.len() - 1 }]; let hs: Vec<usize> = hidden.iter().copied().filter(|x| self.ents.contains(x)).collect(); if !hs.is_empty() && r.n(4) == 0 { from = hs[r.n(hs.len())]; }
++    let own = self.n; let hops = [1, 1, 2, 2, 3][r.n(5)]; let mut at = from; let loose = r.n(12) == 0;
++    for h in 0..hops { let next = self.new(true); match r.n(8) { _ if loose && h == 0 => {} 0 | 1 | 2 => self.ps.push(("has", at, None, next)), 3 => self.ps.push(("has", next, None, at)), 4 => self.ps.push(("by", at, None, next)), 5 => self.ps.push(("by", next, None, at)), 6 => { let t = self.new(false); self.ps.push(("tag", at, None, t)); self.ps.push(("tag", next, None, t)); if r.n(4) == 0 { row.shows.push(t); } else { hidden.push(t); } } _ => { let k = self.new(false); self.ps.push(("log", at, Some(k), next)); if row.key.is_none() && r.n(3) > 0 { row.key = Some(k); } else { hidden.push(k); } } } at = next; line.push(next); if h + 1 < hops && r.n(4) == 0 { row.shows.push(next); } else if h + 1 < hops { hidden.push(next); } }
++    match r.n(4) { 0 => row.shows.push(at), 1 => { row.shows.push(at); let n = self.new(false); self.ps.push(("name", at, None, n)); row.shows.push(n); } 2 => { let n = self.new(false); self.ps.push(("name", at, None, n)); row.shows.push(n); hidden.push(at); } _ => { let n = self.new(false); self.ps.push(("tag", at, None, n)); row.shows.push(n); hidden.push(at); } }
++    if r.n(3) == 0 { // a second way, or a condition
++      let es: Vec<usize> = line.iter().copied().filter(|x| self.ents.contains(x)).collect(); let a = es[r.n(es.len())]; let b = es[r.n(es.len())]; if a != b { let rel = ["has", "by"][r.n(2)]; self.ps.push((rel, a, None, b)); } else { let z = self.new(r.n(2) == 0); if self.ents.contains(&z) { self.ps.push((["has", "by"][r.n(2)], a, None, z)); } else { self.ps.push(("tag", a, None, z)); } hidden.push(z); } }
++    if loose { if !self.ps.iter().any(|p| p.1 == own || p.3 == own) { let n = self.new(false); self.ps.push(("name", own, None, n)); } }
++    if depth < 3 { for _ in 0..[0, 1, 1, 2][r.n(4)] { if *budget > 0 { let k = self.row(r, &line, hidden, depth + 1, budget); row.kids.push(k); } } }
++    row }
++  fn say(&self, names: &[String]) -> (Vec<String>, String) { let v = |i: usize| format!("?{}", names[i]);
++    let mut seen = BTreeSet::new(); let ps = self.ps.iter().filter(|p| seen.insert(**p)).map(|(r, a, k, b)| { let used = self.uses(*b) > 1; match (r, k) { (&"log", Some(k)) => format!("({} :s/log {{{} {}}})", v(*a), v(*k), v(*b)), _ => format!("({} :s/{r}{} {})", v(*a), if ["has", "tag"].contains(r) { "*" } else { "" }, if used || self.shown(*b) { v(*b) } else { "_".into() }) } }).collect();
++    fn row(x: &Row, v: &dyn Fn(usize) -> String, tag: &str) -> String { let mut o = format!("[:{tag}"); for s in &x.shows { o += &format!(" [:b {}]", v(*s)); } for k in &x.kids { o += &match k.key { Some(q) => format!(" [:div ... {{{} {}}}]", v(q), row(k, v, "li")), None => format!(" [:div ... #{{{}}}]", row(k, v, "p")) }; } o + "]" }
++    (ps, format!("(?view = {})", row(&self.root, &v, "main"))) }
++  fn uses(&self, i: usize) -> usize { self.ps.iter().map(|p| (p.1 == i) as usize + (p.2 == Some(i)) as usize + (p.3 == i) as usize).sum() }
++  fn shown(&self, i: usize) -> bool { fn f(x: &Row, i: usize) -> bool { x.shows.contains(&i) || x.key == Some(i) || x.kids.iter().any(|k| f(k, i)) } f(&self.root, i) }
++  fn swapped(&self) -> V { let mut v = self.clone(); fn f(x: &mut Row) { x.kids.reverse(); for k in &mut x.kids { f(k); } } f(&mut v.root); v }
++  /// what each repeat should hold: path of the repeat -> tuples of what its line shows
++  fn ways(&self, from: &BTreeSet<usize>, to: &BTreeSet<usize>, foreign: &BTreeSet<usize>) -> BTreeSet<usize> { let mut used = BTreeSet::new();
++    fn walk(me: &V, at: usize, from: &BTreeSet<usize>, shut: &BTreeSet<usize>, seen: &mut Vec<usize>, via: &mut Vec<usize>, used: &mut BTreeSet<usize>) { if from.contains(&at) { used.extend(via.iter().copied()); return } for (i, p) in me.ps.iter().enumerate() { if via.contains(&i) { continue } let vs: Vec<usize> = [Some(p.1), p.2, Some(p.3)].into_iter().flatten().collect(); if !vs.contains(&at) || vs.iter().any(|v| shut.contains(v)) { continue } for v in vs { if seen.contains(&v) { continue } seen.push(v); via.push(i); walk(me, v, from, shut, seen, via, used); via.pop(); seen.pop(); } } }
++    let shut: BTreeSet<usize> = foreign.iter().copied().filter(|v| !from.contains(v) && !to.contains(v)).collect(); for t in to { if !from.contains(t) { let mut one = BTreeSet::new(); walk(self, *t, from, &shut, &mut vec![*t], &mut vec![], &mut one); if one.is_empty() { walk(self, *t, from, &BTreeSet::new(), &mut vec![*t], &mut vec![], &mut one); } used.extend(one); } } used }
++  /// what holds the texts among `of`
++  fn holds(&self, of: &BTreeSet<usize>) -> BTreeSet<usize> { self.ps.iter().filter(|p| of.contains(&p.3) && ["title", "name", "tag"].contains(&p.0)).map(|p| p.1).collect() }
++  /// L: what the ways and all that hangs on them answer, so what must show. H: what the ways alone answer, so all that may.
++  fn want(&self, facts: &Facts) -> BTreeMap<String, BTreeSet<Vec<String>>> { let mut out = BTreeMap::new(); let mut all: BTreeSet<usize> = BTreeSet::new(); every(&self.root, &mut all);
++    fn go(me: &V, x: &Row, path: String, mut line: Vec<usize>, mut above: BTreeSet<usize>, mut ways: BTreeSet<usize>, all: &BTreeSet<usize>, facts: &Facts, out: &mut BTreeMap<String, BTreeSet<Vec<String>>>) {
++      let shown: BTreeSet<usize> = x.shows.iter().copied().chain(x.key).collect(); let mut inner = BTreeSet::new(); for k in &x.kids { every(k, &mut inner); } let own: BTreeSet<usize> = shown.iter().copied().chain(me.holds(&shown).into_iter().filter(|v| !inner.contains(v) && !above.contains(v))).collect(); let foreign: BTreeSet<usize> = all.iter().copied().filter(|v| !own.contains(v) && !above.contains(v)).collect(); let mut w = me.ways(&above, &own, &foreign);
++      if w.is_empty() { for t in &own { let rest: BTreeSet<usize> = own.iter().copied().filter(|v| v != t).collect(); w.extend(me.ways(&rest, &BTreeSet::from([*t]), &foreign)); } if w.is_empty() { w.extend(me.ps.iter().enumerate().filter(|(_, p)| own.contains(&p.3) || own.contains(&p.1)).map(|(i, _)| i).take(1)); } }
++      ways.extend(w); line.extend(&x.shows); above.extend(&own);
++      let on: BTreeSet<usize> = ways.iter().flat_map(|i| { let p = me.ps[*i]; [Some(p.1), p.2, Some(p.3)] }).flatten().chain([0]).collect();
++      // what hangs: every premise that is reached from the ways
++      let mut hang = ways.clone(); let mut seen = on.clone(); loop { let was = hang.len(); for (i, p) in me.ps.iter().enumerate() { let vs: Vec<usize> = [Some(p.1), p.2, Some(p.3)].into_iter().flatten().collect(); if !hang.contains(&i) && vs.iter().any(|v| seen.contains(v)) { hang.insert(i); seen.extend(vs); } } if hang.len() == was { break } }
++      for (set, tag) in [(&hang, "L"), (&ways, "H")] { let ps: Vec<&P> = set.iter().map(|i| &me.ps[*i]).collect(); let mut sols = BTreeSet::new(); solve(&ps, &mut BTreeMap::new(), facts, &mut |b| { sols.insert(line.iter().map(|v| b.get(v).cloned().unwrap_or("?".into())).collect::<Vec<_>>()); }); out.insert(format!("{tag}{path}"), sols); }
++      for (i, k) in x.kids.iter().enumerate() { go(me, k, format!("{path}/{i}"), line.clone(), above.clone(), ways.clone(), all, facts, out); } }
++    go(self, &self.root, String::new(), vec![], BTreeSet::from([0]), BTreeSet::new(), &all, facts, &mut out); out }
++}
++fn every(x: &Row, a: &mut BTreeSet<usize>) { a.extend(&x.shows); a.extend(x.key); for k in &x.kids { every(k, a); } }
++fn solve(ps: &[&P], b: &mut BTreeMap<usize, String>, facts: &Facts, f: &mut dyn FnMut(&BTreeMap<usize, String>)) { b.insert(0, "page:1".into());
++  // the premise with the most bound first
++  let Some((i, _)) = ps.iter().enumerate().max_by_key(|(_, p)| b.contains_key(&p.1) as usize * 2 + b.contains_key(&p.3) as usize) else { f(b); return };
++  let p = ps[i]; let mut rest = ps.to_vec(); rest.remove(i);
++  for (a, r, k, o) in facts { if *r != p.0 { continue } let mut c = b.clone(); let mut ok = true; for (v, x) in [(Some(p.1), a), (p.2, k), (Some(p.3), o)] { if let Some(v) = v { match c.get(&v) { Some(y) => ok &= y == x, None => { c.insert(v, x.clone()); } } } } if ok { solve(&rest, &mut c, facts, f); } } }
++/// the tuples each repeat drew, and repeats with a row drawn twice
++fn got(html: &str) -> (BTreeMap<String, BTreeSet<Vec<String>>>, BTreeSet<String>) { let mut out = BTreeMap::new(); let mut twice = BTreeSet::new();
++  fn el(s: &str, at: &mut usize, path: &str, line: &[String], out: &mut BTreeMap<String, BTreeSet<Vec<String>>>, twice: &mut BTreeSet<String>) { *at += s[*at..].find('>').unwrap() + 1; let mut line = line.to_vec(); let mut div = 0; let mut subs = vec![];
++    loop { let r = &s[*at..]; if r.starts_with("</") { *at += r.find('>').unwrap() + 1; break } if r.starts_with("<b>") { let e = r.find("</b>").unwrap(); line.push(r[3..e].into()); *at += e + 4; } else if r.starts_with("<div>") { *at += 5; let mut rows = BTreeSet::new(); let p = format!("{path}/{div}"); while !s[*at..].starts_with("</div>") { let st = *at; let l = line.clone(); el(s, at, &p, &l, out, twice); if !rows.insert(s[st..*at].to_string()) { twice.insert(p.clone()); } } *at += 6; div += 1; } else { panic!("{r}") } }
++    let _: &mut Vec<u8> = &mut subs; out.entry(path.to_string()).or_default().insert(line); }
++  let mut at = 0; while at < html.len() { el(html, &mut at, "", &[], &mut out, &mut twice); } (out, twice) }
++fn canon(html: &str) -> String { fn node(s: &str, at: &mut usize) -> String { let end = *at + s[*at..].find('>').unwrap(); let open = &s[*at..=end]; let name: String = open[1..].chars().take_while(|c| c.is_alphanumeric()).collect(); *at = end + 1; let mut kids = vec![];
++    loop { if s[*at..].starts_with("</") { *at += s[*at..].find('>').unwrap() + 1; break; } if s[*at..].starts_with('<') { kids.push(node(s, at)); } else { let e = *at + s[*at..].find('<').unwrap(); kids.push(s[*at..e].to_string()); *at = e; } }
++    if kids.iter().all(|k| k.starts_with("<p>") || k.starts_with("<li>")) { kids.sort(); } format!("{open}{}</{name}>", kids.concat()) }
++  let mut at = 0; let mut out = String::new(); while at < html.len() { out += &node(html, &mut at); } out }
++fn page(nb: &Notebook, body: &[String]) -> Result<Page, String> { let view = format!("(view/html (?p :s/view ?view) {})", body.join(" ")); let mut a = analyzer().map_err(|e| e.to_string())?; let c = check(&mut a, &format!("{YDOC}\n{view}"));
++  if let Some(r) = c.refusals().next() { return Err(r.refusal.as_ref().map(|e| format!("{e:?}").chars().take_while(|c| c.is_alphanumeric() || *c == '(').collect::<String>()).unwrap_or(r.message.clone())); }
++  Page::new(nb, &[YDOC, &view], ASK).map_err(|e| format!("PAGE {e}")) }
++fn env(n: &str, d: u64) -> u64 { std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d) }
++fn fact(f: &(String, &str, String, String)) -> String { let (a, r, k, o) = f; match *r { "log" => format!("({a} :s/log {{\"{k}\" {o}}})"), "title" | "name" => format!("({a} :s/{r} \"{o}\")"), "tag" => format!("({a} :s/tag* \"{o}\")"), "has" => format!("({a} :s/has* {o})"), _ => format!("({a} :s/{r} {o})") } }
++fn one(r: &mut Rng) -> (String, &'static str, String, String) { let e = format!("e:{}", r.n(5)); let o = if r.n(5) == 0 { "page:1".to_string() } else { e.clone() }; let a = if r.n(4) == 0 { "page:1".to_string() } else { format!("e:{}", r.n(5)) }; match r.n(8) { 0 | 1 | 2 => (a, "has", String::new(), o), 3 => (a, "tag", String::new(), ["r", "g", "b"][r.n(3)].into()), 4 => (a, "log", ["a", "b", "c"][r.n(3)].into(), e), 5 => (a, "by", String::new(), o), 6 => (e.clone(), "name", String::new(), format!("n{}", &e[2..])), _ => ("page:1".into(), "one", String::new(), e) } }
++fn put(facts: &mut Facts, f: (String, &'static str, String, String)) { facts.retain(|x| !(x == &f || (!["has", "tag"].contains(&f.1) && x.0 == f.0 && x.1 == f.1 && x.2 == f.2))); facts.push(f); }
++#[tokio::test]
++async fn zy_views() -> Result<()> { let small = env("ZY_SAY", 0) == 1;
++  for seed in env("ZY_FROM", 0)..env("ZY_TO", 5) { let mut r = rng(seed); let mut nb = Notebook::open().await?; write(&mut nb, YDOC).await?; let mut facts: Facts = vec![("page:1".into(), "title", String::new(), "Home".into())];
++    for i in 0..5 { if i != 4 { put(&mut facts, (format!("e:{i}"), "name", String::new(), format!("n{i}"))); } let b = r.n(5); if r.n(4) > 0 { put(&mut facts, (format!("e:{i}"), "by", String::new(), format!("e:{b}"))); } } put(&mut facts, ("page:1".into(), "one", String::new(), "e:0".into())); for _ in 0..34 { let f = one(&mut r); put(&mut facts, f); }
++    write(&mut nb, &facts.iter().map(|f| format!("(assert {})", fact(f))).collect::<Vec<_>>().join("\n")).await?;
++    let mut kept = vec![]; let mut writes = rng(seed + 1_000_000);
++    for nth in 0..env("ZY_VIEWS", 10) { let mut r = rng(seed * 1000 + nth + 77); let v = V::make(&mut r); let names: Vec<String> = (0..v.n).map(|i| if i == 0 { "p".into() } else { format!("v{i}") }).collect(); let (ps, view) = v.say(&names); let mut body = ps.clone(); body.push(view.clone());
++      let run = |body: Vec<String>| { let nb = &nb; async move { match page(nb, &body) { Err(e) => (format!("REFUSED {e}"), None), Ok(mut p) => match p.step(nb).await { Err(e) => (format!("FAILED {e}"), None), Ok(_) => (canon(&p.html()), Some(p)) } } } };
++      let (base, p) = run(body.clone()).await; let text = body.join(" "); let mut notes: Vec<String> = vec![];
++      let mut other = vec![]; for o in 0..3 { let mut b = ps.clone(); for i in (1..b.len()).rev() { b.swap(i, r.n(i + 1)); } b.push(view.clone()); other.push(("ORDER", b, false)); }
++      for o in 0..3 { let mut ns: Vec<usize> = (1..v.n).collect(); for i in (1..ns.len()).rev() { ns.swap(i, r.n(i + 1)); } let names: Vec<String> = std::iter::once("p".to_string()).chain(ns.iter().map(|i| format!("v{i}"))).collect(); let (mut b, w) = v.say(&names); b.push(w); other.push(("NAMES", b, false)); }
++      { let (mut b, w) = v.swapped().say(&names); b.push(w); other.push(("SWAP", b, true)); }
++      for (kind, b, swap) in other { let t = b.join(" "); let (g, _) = run(b).await; let same = if swap && !g.starts_with("REF") && !base.starts_with("REF") && !g.starts_with("FAIL") && !base.starts_with("FAIL") { g.len() == base.len() && { let mut a: Vec<char> = g.chars().collect(); let mut c: Vec<char> = base.chars().collect(); a.sort(); c.sort(); a == c } } else { g == base }; if !same && !notes.iter().any(|n| n.starts_with(kind)) { notes.push(format!("{kind} gives {g} for {t}")); } }
++      let bad = |g: &String| g.starts_with("REF") || g.starts_with("FAIL") || g.starts_with("PAGE");
++      { // one list written twice, anywhere
++        let mut at: Vec<Vec<usize>> = vec![]; fn all(x: &Row, p: Vec<usize>, at: &mut Vec<Vec<usize>>) { for (i, k) in x.kids.iter().enumerate() { let mut p = p.clone(); p.push(i); at.push(p.clone()); all(k, p, at); } } all(&v.root, vec![], &mut at);
++        for _ in 0..2 { let pick = at[r.n(at.len())].clone(); let mut c = v.clone(); let n; { let mut row = &mut c.root; for i in &pick[..pick.len() - 1] { row = &mut row.kids[*i]; } n = row.kids.len(); let k = row.kids[*pick.last().unwrap()].clone(); row.kids.push(k); }
++          let (mut b, w) = c.say(&names); for i in (1..b.len()).rev() { b.swap(i, r.n(i + 1)); } b.push(w); let t = b.join(" "); let (g, _) = run(b).await;
++          if bad(&g) != bad(&base) { notes.push(format!("COPY gives {g} for {t}")); continue } if bad(&g) { continue }
++          let (have, _) = got(&base); let (now, _) = got(&g); let dir: String = pick[..pick.len() - 1].iter().map(|i| format!("/{i}")).collect(); let (from, to) = (format!("{dir}/{}", pick.last().unwrap()), format!("{dir}/{n}"));
++          let under = |k: &String, d: &String| k == d || k.starts_with(&format!("{d}/")); let rest: BTreeMap<_, _> = now.iter().filter(|(k, _)| !under(k, &to)).map(|(k, v)| (k.clone(), v.clone())).collect(); let copied: BTreeMap<_, _> = now.iter().filter(|(k, _)| under(k, &to)).map(|(k, v)| (format!("{from}{}", &k[to.len()..]), v.clone())).collect(); let orig: BTreeMap<_, _> = have.iter().filter(|(k, _)| under(k, &from)).map(|(k, v)| (k.clone(), v.clone())).collect();
++          if rest != have || copied != orig { notes.push(format!("COPY gives {g} for {t}")); } } }
++      if let Some(x) = v.root.kids[0].shows.last().copied() { // a count of what the first list shows last, beside it
++        let (mut b, w) = v.say(&names); b.push(w.replacen("[:main", &format!("[:main [:i (count ?{})]", names[x]), 1)); let t = b.join(" "); let (g, _) = run(b).await;
++        if bad(&g) { if !bad(&base) { notes.push(format!("COUNT gives {g} for {t}")); } } else if bad(&base) { notes.push(format!("COUNT gives {g} for {t}")); } else if g.is_empty() || base.is_empty() { if g != base { notes.push(format!("COUNTPAGE gives {g} for {t}")); } } else {
++          let (i, j) = (g.find("<i>").unwrap_or(0), g.find("</i>").unwrap_or(0)); let n = g.get(i + 3..j).unwrap_or("none").to_string(); let without = format!("{}{}", &g[..i], &g[(j + 4).min(g.len())..]);
++          let mut c = v.clone(); c.root.kids.push(Row { shows: vec![x], key: None, kids: vec![] }); let last = format!("/{}", c.root.kids.len() - 1); let (mut b2, w2) = c.say(&names); b2.push(w2); let t2 = b2.join(" "); let (g2, _) = run(b2).await; let (mut all, _) = got(&g2); let shown: BTreeSet<String> = all.remove(&last).map(|rows| rows.iter().filter_map(|l| l.last().cloned()).collect()).unwrap_or_default();
++          if bad(&g2) || all != got(&base).0 { notes.push(format!("BESIDE gives {g2} for {t2}")); }
++          if without != base { notes.push(format!("COUNTREST gives {g} for {t}")); } if n != shown.len().to_string() { notes.push(format!("COUNTED {n} not {} in {g} for {t}", shown.len())); } } }
++      if base.starts_with("REFUSED") || base.starts_with("FAILED") { notes.insert(0, base.clone()); } else { let (g, twice) = got(&base); let want = v.want(&facts); for (path, w) in &want { let e = BTreeSet::new(); let low = path.starts_with('L'); let g = g.get(&path[1..]).unwrap_or(&e); let like = |x: &Vec<String>, y: &Vec<String>| x.iter().zip(y).all(|(a, b)| a == b || a == "?" || b == "?"); let miss: Vec<_> = if low { w.iter().filter(|x| !g.iter().any(|y| like(x, y))).collect() } else { vec![] }; let more: Vec<_> = if low { vec![] } else { g.iter().filter(|x| !w.iter().any(|y| like(x, y))).collect() }; if !miss.is_empty() { notes.push(format!("MISSING {path} {miss:?}")); } if !more.is_empty() { notes.push(format!("EXTRA {path} {more:?}")); } }
++        for t in twice { let mut row = &v.root; for i in t.split('/').skip(1) { row = &row.kids[i.parse::<usize>().unwrap()]; } if row.shows.iter().any(|s| v.ps.iter().any(|p| p.0 == "tag" && p.3 == *s)) { continue } notes.push(format!("TWICE {t}")); } }
++      println!("Y {seed}/{nth} {} | {text} | {base} | {}", if notes.is_empty() { "right".to_string() } else { notes.iter().map(|n| if n.starts_with("REFUSED") { n.clone() } else { n.split(' ').next().unwrap().to_string() }).collect::<Vec<_>>().join("+") }, notes.join(" ;; "));
++      if let Some(p) = p { kept.push((nth, body, p)); } }
++    for _ in 0..env("ZY_STEPS", 5) { let f = if writes.n(3) == 0 { let i = writes.n(facts.len()); if facts[i].1 == "title" { continue } let f = facts.remove(i); format!("(retract {})", fact(&f)) } else { let f = one(&mut writes); put(&mut facts, f.clone()); format!("(assert {})", fact(&f)) }; write(&mut nb, &f).await?;
++      for (nth, body, p) in &mut kept { if let Err(e) = p.step(&nb).await { println!("L {seed}/{nth} FAILED {e} after {f} | {}", body.join(" ")); continue } let mut q = page(&nb, body).map_err(|e| anyhow::anyhow!(e))?; q.step(&nb).await?; println!("L {seed}/{nth} {}", if canon(&p.html()) == canon(&q.html()) { "same".into() } else { format!("DIFFERS after {f} | {} | {} | {}", body.join(" "), p.html(), q.html()) }); } } }
++  Ok(()) }
++#[tokio::test]
++async fn zy_file() -> Result<()> { let text = std::fs::read_to_string(std::env::var("ZY_FILE")?)?; for block in text.split("\n\n") { let mut l = block.lines(); let Some(facts) = l.next() else { continue }; let mut nb = Notebook::open().await?; write(&mut nb, YDOC).await?; write(&mut nb, facts).await?; for b in l { println!("B {b}\n   {}", match page(&nb, &[b.to_string()]) { Err(e) => format!("REFUSED {e}"), Ok(mut p) => { p.step(&nb).await?; p.html() } }); } } Ok(()) }
++}
