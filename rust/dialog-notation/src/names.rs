@@ -210,14 +210,17 @@ async fn ahead<S: Read<E>, E: Reader>(
     };
     // What the document claims itself is asked for when it is applied
     // ([`standing`]).
-    let claims = trees.iter().filter_map(|tree| {
+    let claims = trees.iter().flat_map(|tree| {
         let form = match tree {
             Syntax::Said(form, _) => form,
             form => form,
         };
-        (form.applies() == Some("claim")).then_some(())?;
-        let stored = claimed::StoredClaim::of(&Claim::read(form).ok()?).ok()?;
-        values_of(&stored.name)
+        let claim = (form.applies() == Some("claim")).then(|| Claim::read(form).ok());
+        let stored = claim
+            .flatten()
+            .and_then(|claim| claimed::StoredClaim::of(&claim).ok());
+        let places: Vec<Entity> = stored.iter().flat_map(|stored| stored.places()).collect();
+        places.into_iter().filter_map(values_on)
     });
     let claims = join_all(claims.map(|query| async move {
         let _ = store.read(query, &[], env).await;
@@ -232,9 +235,14 @@ fn primary() -> Option<Entity> {
 
 /// Every claim stored under the short name `name`.
 fn values_of(name: &str) -> Option<AttributeQueryAll> {
+    values_on(claimed::called(name)?)
+}
+
+/// Every claim stored on `of`, a short name or a relation.
+fn values_on(of: Entity) -> Option<AttributeQueryAll> {
     Some(AttributeQueryAll::new(
         Term::from(CLAIM_VALUE.parse::<dialog_query::Relation>().ok()?),
-        Term::from(claimed::called(name)?),
+        Term::from(of),
         Term::var("is"),
         Term::var("cause"),
     ))
@@ -332,9 +340,13 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
     let held = join_all(claims.iter().map(|claim| async move {
         let stored = &claim.stored;
         // What a session layer holds goes with the session.
-        let values = values_of(&stored.name)?.with_layer(Term::from(primary.clone()));
-        let values = store.read(values, &[], env).await.ok()?.rows;
-        let holds = values.iter().any(|fact| fact.is == stored.value);
+        let places = join_all(stored.places().map(|of| async move {
+            let values = values_on(of)?.with_layer(Term::from(primary.clone()));
+            let values = store.read(values, &[], env).await.ok()?.rows;
+            Some(values.iter().any(|fact| fact.is == stored.value))
+        }));
+        // Where one of the two is missing, both are written.
+        let holds = places.await.into_iter().all(|holds| holds == Some(true));
         holds.then(|| (stored.this.clone(), stored.name.clone()))
     }));
     let said: Vec<&crate::Meta> = checked

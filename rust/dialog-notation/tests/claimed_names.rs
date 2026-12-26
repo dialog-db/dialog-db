@@ -14,8 +14,10 @@ use dialog_notation::{
     Analyzer, ApplyError, Aside, Checked, Declaration, Error, Meta, Step, StoredClaim, Syntax,
     apply, check, check_forms_on, check_on,
 };
-use dialog_query::Statement;
+use dialog_query::attribute::query::all::AttributeQueryAll;
+use dialog_query::{Relation, Statement, Term};
 use dialog_repository::Branch;
+use futures_util::TryStreamExt;
 
 #[path = "support/filesystem.rs"]
 #[cfg(not(target_arch = "wasm32"))]
@@ -894,6 +896,100 @@ on_both!(
     sets_aside,
     it_sets_aside_a_claim_a_peer_wrote_that_is_none_on_a_volatile_branch,
     it_sets_aside_a_claim_a_peer_wrote_that_is_none_on_a_filesystem_branch
+);
+
+/// The entities the claim `stored` is stored on.
+async fn places<E: Writer>(desk: &Desk<'_, E>, stored: &StoredClaim) -> Result<Vec<String>> {
+    let all = AttributeQueryAll::new(
+        Term::from("dialog.claim/value".parse::<Relation>()?),
+        Term::var("of"),
+        Term::Constant(stored.value.clone()),
+        Term::var("cause"),
+    );
+    let read = desk.branch.query();
+    let rows: Vec<_> = read
+        .select(all)
+        .perform(desk.operator)
+        .try_collect()
+        .await?;
+    let mut places: Vec<String> = rows.iter().map(|row| row.of.to_string()).collect();
+    places.sort();
+    Ok(places)
+}
+
+/// A claim is stored under its relation as under its name, the same value, so
+/// that a write that names the relation alone can be held to it. Either may
+/// come alone, by a peer: under its relation alone it is no name's, and what
+/// a name means is what is under the name. A document that makes the claim
+/// stores the one that is missing, and its retraction takes both.
+async fn stores_under_its_relation<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
+    let own = "(claim (:todo/title text) :app.todo/title)";
+    let claim = stored(own)?;
+    let (name, relation) = ("todo/title:", "app.todo/title:");
+    let at = |of: &str| -> Result<Meta> {
+        Ok(Meta {
+            the: "dialog.claim/value".parse()?,
+            of: of.parse()?,
+            is: claim.value.clone(),
+        })
+    };
+    desk.submit(own).await?;
+    assert_eq!(places(&desk, &claim).await?, [relation, name]);
+    // The relation is no short name.
+    let checked = desk.check("(select (?t :app.todo/title ?x))").await?;
+    assert_eq!(checked.taken(), []);
+
+    // A peer takes back the one under the name.
+    let gone = at(name)?;
+    desk.arrive(|changes| gone.retract(changes)).await?;
+    assert_eq!(places(&desk, &claim).await?, [relation]);
+    assert!(matches!(desk.refused(TITLES).await?, Error::Undeclared(_)));
+    desk.submit(own).await?;
+    assert_eq!(places(&desk, &claim).await?, [relation, name]);
+
+    // And the one under the relation.
+    let gone = at(relation)?;
+    desk.arrive(|changes| gone.retract(changes)).await?;
+    assert_eq!(places(&desk, &claim).await?, [name]);
+    let checked = desk.check(TITLES).await?;
+    no_refusal(&checked);
+    assert_eq!(checked.taken().len(), 1);
+    desk.submit(own).await?;
+    assert_eq!(places(&desk, &claim).await?, [relation, name]);
+    let stands = desk.branch.revision();
+    desk.submit(own).await?;
+    assert_eq!(desk.branch.revision(), stands);
+
+    // Another name of it is one fact more, and all go together, as does one
+    // that is under its relation alone.
+    desk.submit(&format!("{own} (claim (:task/label text) :app.todo/title)"))
+        .await?;
+    assert_eq!(
+        places(&desk, &claim).await?,
+        [relation, "task/label:", name]
+    );
+    let retract = format!("(retract {})", claim.this);
+    desk.submit(&retract).await?;
+    assert_eq!(places(&desk, &claim).await?, Vec::<String>::new());
+    let alone = at(relation)?;
+    desk.arrive(|changes| alone.assert(changes)).await?;
+    desk.submit(&retract).await?;
+    assert_eq!(places(&desk, &claim).await?, Vec::<String>::new());
+
+    // A collection is stored under its domain.
+    let list = "(claim (:todo/list {text natural}) :app.todo.list)";
+    desk.submit(list).await?;
+    assert_eq!(
+        places(&desk, &stored(list)?).await?,
+        ["app.todo.list:", "todo/list:"]
+    );
+    Ok(())
+}
+
+on_both!(
+    stores_under_its_relation,
+    it_stores_a_claim_under_its_relation_too_on_a_volatile_branch,
+    it_stores_a_claim_under_its_relation_too_on_a_filesystem_branch
 );
 
 /// A claim is taken back by its entity, with its names. One retracted and

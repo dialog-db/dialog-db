@@ -2288,6 +2288,9 @@ What this changes for you:
   `StackTransaction::read_ahead` are new: they read what the commit reads
   whatever it writes, and nothing where an earlier commit left it.
 - `(retract claim:…)` takes a claim back, under every name it has.
+- A claim is stored under its relation too, `app.todo/title:`, with the same
+  value, so that a write that names only the relation can be held to it (#1296).
+  Nothing reads it there yet, and it adds no round trip.
 - A claim that is stored is not written again, nor is what is said of it, `@name`,
   `@my/tag` or the comment above it, so a document of claims and reads makes no
   revision when it is evaluated again. A description changed and changed back is

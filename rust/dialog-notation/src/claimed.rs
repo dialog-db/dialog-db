@@ -29,6 +29,15 @@
 //! means but the claim. A claim may have several names, a fact of each, and
 //! one name may be several claims'.
 //!
+//! The same fact is stored under its relation, `app.todo/title:`, or the
+//! domain of a collection, `app.todo.list:`, so that a write that names the
+//! relation and no short name can be held to it. A short name is never
+//! spelled as a relation is, so the two are told apart. Neither fact needs
+//! the other: a claim found under its relation alone, as where a peer took
+//! its name back, is a claim of that relation that no name means, and one
+//! found under a name alone is what the name means. Applying a document that
+//! makes the claim stores whichever is missing.
+//!
 //! What a concept declares for itself is stored as no claim: no author
 //! wrote it, and it is worked out again whenever the concept is defined.
 
@@ -52,7 +61,7 @@ pub(crate) use read::read;
 const SCHEME: &str = "claim:";
 
 /// A claim as it is stored: the value that says it, one short name, which
-/// it is stored under, and the entity the value names.
+/// it is stored under beside its relation, and the entity the value names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredClaim {
     /// Its entity: `claim:` and the reference of its value.
@@ -91,9 +100,18 @@ impl StoredClaim {
         })
     }
 
+    /// The entities it is stored on: its short name's and its relation's.
+    pub(crate) fn places(&self) -> impl Iterator<Item = Entity> + use<> {
+        let name = called(&self.name);
+        name.into_iter().chain(kept_under(&self.value))
+    }
+
     fn write(self, mut write: impl FnMut(Relation, Entity, Value)) {
-        if let (Ok(the), Some(name)) = (CLAIM_VALUE.parse(), called(&self.name)) {
-            write(the, name, self.value);
+        let Ok(the) = CLAIM_VALUE.parse::<Relation>() else {
+            return;
+        };
+        for of in self.places() {
+            write(the.clone(), of, self.value.clone());
         }
     }
 }
@@ -150,6 +168,21 @@ pub(crate) fn called(name: &str) -> Option<Entity> {
         Syntax::Constant(Value::Entity(name)) => Some(name),
         _ => None,
     }
+}
+
+/// The entity the claim stored as `value` is stored on for its relation:
+/// `app.todo/title:`, or `app.todo.list:` of the domain of a collection.
+fn kept_under(value: &Value) -> Option<Entity> {
+    let Value::Composite(claim) = value else {
+        return None;
+    };
+    let mut entries = claim.entries();
+    let (_, the) = entries.find(|(key, _)| matches!(key, Value::String(key) if key == "the"))?;
+    let Value::Symbol(the) = the else {
+        return None;
+    };
+    let the = the.as_str();
+    called(the.strip_prefix('/').unwrap_or(the))
 }
 
 /// `kind` as plain data.
