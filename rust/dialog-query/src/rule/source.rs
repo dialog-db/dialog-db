@@ -517,21 +517,20 @@ mod tests {
     fn it_maps_nothing_a_report_does_not_print() {
         let mut bound = body(Some(var("layer")), None);
         bound["when"][1]["assert"]["with"]["layer"]["as"] = "entity:".into();
-        let bound: DeductiveRule = serde_json::from_value(serde_json::json!({
-            "deduce": { "with": bound["with"] }, "when": bound["when"]
-        }))
-        .expect("a deduction");
         for rule in [
-            bound,
             deduction(None, None),
             deduction(Some("session:x".into()), None),
             deduction(None, Some("at")),
         ] {
             assert!(rule.source_map().is_none(), "{rule:?}");
         }
-        let body = body(Some(var("layer")), None);
+        let placed: DeductiveRule = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": bound["with"] }, "when": bound["when"]
+        }))
+        .expect("a deduction");
+        assert!(placed.source_map().is_none(), "{placed:?}");
         let induction: InductiveRule = serde_json::from_value(serde_json::json!({
-            "assert!": { "with": body["with"] }, "when": body["when"]
+            "assert!": { "with": bound["with"] }, "when": bound["when"]
         }))
         .expect("an induction");
         let mut installed = crate::Changes::new();
