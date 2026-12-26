@@ -813,7 +813,10 @@ What this changes for you:
   each memory layer as it stood then.
 - A write of the branch and of a memory layer together, made on another thread
   while a poll begins, can still be met half done: the poll then answers with
-  one of the two, and the next poll puts it right.
+  one of the two, and the next poll puts it right. Where writes and polls run
+  on two threads this is met more often than before
+  ([#1910](https://github.com/dialog-db/dialog-db/issues/1910)). On one thread,
+  as in a browser worker, it is not met.
 - A poll asks the store for what it asked before.
 
 Why: an answer made of two heads is one no reader could have been given.
