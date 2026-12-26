@@ -145,14 +145,14 @@ fn meets(a: &Value, one: Option<Type>, b: &Value, other: Option<Type>) -> bool {
 }
 
 /// The pairs of numbers, by place, two reads of one variable hold of. A
-/// read of `any` takes the type the other read gives the variable (#1071).
+/// read of `any` gives the number as it is stored, whatever the other reads
+/// (#1081).
 fn joined(numbers: &[Value], one: Option<Type>, other: Option<Type>) -> BTreeSet<(usize, usize)> {
-    let (first, second) = (one.or(other), other.or(one));
     let places = 0..numbers.len();
     places
         .clone()
         .flat_map(|left| places.clone().map(move |right| (left, right)))
-        .filter(|(left, right)| meets(&numbers[*left], first, &numbers[*right], second))
+        .filter(|(left, right)| meets(&numbers[*left], one, &numbers[*right], other))
         .collect()
 }
 
@@ -915,9 +915,8 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
     let mut questions = Vec::new();
     for (left, one) in CLAIMS {
         for (right, other) in CLAIMS {
-            // The claim says the type of `o`'s member; `u`'s has none, so
-            // the other side is read as its own claim says.
-            for (concept, one) in [("o", one.or(other)), ("u", one)] {
+            // The claim says the type of `o`'s member, and none of `u`'s.
+            for concept in ["o", "u"] {
                 let pairs = (0..grid.numbers.len())
                     .flat_map(|p| (0..grid.numbers.len()).map(move |q| (p, q)))
                     .filter(|(p, q)| meets(&grid.numbers[*p], one, &grid.numbers[*q], other))

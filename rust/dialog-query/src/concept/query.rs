@@ -32,8 +32,8 @@ use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
-use crate::rule::deductive::DeductiveRule;
 use crate::rule::deductive::within::{LAYER, Within};
+use crate::rule::deductive::{DeductiveRule, names_onto};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Layers, Selection, Standing};
 use crate::selective::{Ranking, Selective};
@@ -2904,6 +2904,24 @@ impl ConceptQuery {
         };
         ConceptQuery {
             predicate: ConceptDescriptor::of_attribute(field),
+            terms,
+        }
+    }
+
+    /// This query over `target`, the same concept under other field names:
+    /// the terms re-keyed onto its names, each field's onto a field of the
+    /// same attribute. The query itself where the names are already
+    /// `target`'s, or its fields are not the same.
+    pub(crate) fn respelled(self, target: &ConceptDescriptor) -> Self {
+        let Some(names) = names_onto(&self.predicate, target).filter(|names| !names.is_empty())
+        else {
+            return self;
+        };
+        let terms = self
+            .terms
+            .rekeyed(|param| names.get(param).map_or(param, String::as_str).to_string());
+        ConceptQuery {
+            predicate: target.clone(),
             terms,
         }
     }
