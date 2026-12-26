@@ -5,6 +5,11 @@
 //!
 //! The notation refuses to write a float into such a field, so the rules here
 //! are built as an embedder builds them, or as a peer stores them.
+//!
+//! A test is the one writer of its branch, so it publishes with the call that
+//! fails when a commit loses a race.
+
+#![allow(deprecated)]
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

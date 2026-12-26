@@ -32,7 +32,6 @@ use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::matching::reads_several;
-use crate::negation::Negation;
 use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
@@ -41,6 +40,7 @@ use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::types::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::slice::from_ref;
 
 mod read;
 
@@ -1565,7 +1565,7 @@ impl TypeEnv {
             let mut mentions = 0;
             let mut read = false;
             for premise in premises {
-                if Self::ties(core::slice::from_ref(premise)).next().is_some() {
+                if Self::ties(from_ref(premise)).next().is_some() {
                     continue;
                 }
                 let parameters = premise.parameters();
