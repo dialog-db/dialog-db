@@ -149,7 +149,7 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
                 from += 2;
             }
             let premises = operand.items.get(from..).unwrap_or_default();
-            if let Ok(None) = super::expand::formula::bound_at(variable, premises) {
+            if let Ok(None) = super::expand::word::concept::bound_at(variable, premises) {
                 return Err((
                     at_value,
                     Error::Unmarked(
@@ -230,14 +230,14 @@ fn html_of(value: &Syntax) -> Option<&str> {
 /// `:html` of the head's record `value` to markup is, `(?html = [:ul
 /// …])`; `None` where none does, or the field is no variable. A second
 /// binding of it is refused as a concept's is, [`Error::BoundTwice`]
-/// (`super::expand::formula::bound_at`): the view expands to that
+/// (`super::expand::word::concept::bound_at`): the view expands to that
 /// concept.
 pub(crate) fn markup_at(
     value: &Syntax,
     premises: &[Syntax],
 ) -> Result<Option<usize>, (usize, Error)> {
     match html_of(value) {
-        Some(html) => super::expand::formula::bound_at(html, premises),
+        Some(html) => super::expand::word::concept::bound_at(html, premises),
         None => Ok(None),
     }
 }
@@ -787,6 +787,22 @@ pub(crate) fn values_made(
         .collect()
 }
 
+/// The number type `premise`, a formula that is no arithmetic, makes its
+/// variable of, a length a natural: Dialog-DB types it so before any row,
+/// where what arithmetic makes follows what it is read beside.
+pub(crate) fn number_made(premise: &Syntax) -> Option<(&str, String)> {
+    let (input, formula, Syntax::Variable(name)) = formula_parts(premise)? else {
+        return None;
+    };
+    if is_arithmetic(formula) || matches!(formula, "=" | "coalesce") {
+        return None;
+    }
+    match formula_results(formula, input, &BTreeMap::new(), true)? {
+        Bound::Typed(kind) => Some((name, number(&kind)?.to_string())),
+        _ => None,
+    }
+}
+
 /// The type of what Dialog-DB's formula `name` gives, `is`, from
 /// `input`, as the engine declares it (`dialog_query::formula`): every
 /// formula a rule of the notation may name, [`crate::compile::ENGINE_FORMULAS`]
@@ -834,6 +850,8 @@ fn formula_result(
         "boolean/and" | "boolean/or" | "boolean/not" => word("boolean"),
         "float/parse" => word("float"),
         "entity/from" | "layer/memory" => word("entity"),
+        // A member of a collection is whatever the collection holds.
+        "collection/member" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
 }
@@ -2346,9 +2364,11 @@ fn unmet(
 
 /// What the check of a write asks of each variable: all that `=` ties it to
 /// ([`meet_ties`]), a relation typed by `typed_by`, and of a number every
-/// float type it is read as too. [`met`] leaves those out where another read
-/// is of a whole number type, as what a rule compiles to rests on that, but
-/// the number is a float all the same and a float field holds it ([`unfit`]).
+/// float type it is read as and every type a premise makes it of too.
+/// [`met`] leaves the floats out where another read is of a whole number
+/// type, and what is made where any read types the variable, as what a rule
+/// compiles to rests on that. But the number is of each all the same, and a
+/// field of any holds it ([`unfit`]): a count read as an integer is a natural.
 ///
 /// A refusal is by [`Claim::written`], and a warning may be by
 /// [`Claim::reads`].
@@ -2362,9 +2382,9 @@ pub(crate) fn types_checked(
     let mut types = nearest.clone();
     meet_ties(premises, &mut types);
     let root = tied_classes(premises);
-    let mut floats: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
+    let mut numbers: BTreeMap<String, Vec<Bound>> = BTreeMap::new();
     let mut read = |name: &str, bound: Bound| {
-        let held = floats.entry(class_of(&root, name)).or_default();
+        let held = numbers.entry(class_of(&root, name)).or_default();
         if !held.contains(&bound) {
             held.push(bound);
         }
@@ -2378,7 +2398,15 @@ pub(crate) fn types_checked(
     {
         read(&name, Bound::Typed(kind));
     }
-    // What a formula or a fold makes, which no claim types.
+    // What a formula or a fold makes, beside a read of the variable.
+    for premise in premises {
+        for (name, bound) in made(premise, relations, &nearest) {
+            if number_words(&bound).is_some() && nearest.get(&name) != Some(&bound) {
+                read(&name, bound);
+            }
+        }
+    }
+    // And where no claim types it.
     for (name, bound) in nearest {
         let is_float = match &bound {
             Bound::Typed(kind) => number(kind).is_some_and(|word| number_kind(word) == "float"),
@@ -2389,7 +2417,7 @@ pub(crate) fn types_checked(
         }
     }
     for (name, bound) in &mut types {
-        let Some(floats) = floats.get(&class_of(&root, name)) else {
+        let Some(numbers) = numbers.get(&class_of(&root, name)) else {
             continue;
         };
         let mut each: Vec<Bound> = match bound.clone() {
@@ -2398,9 +2426,9 @@ pub(crate) fn types_checked(
             bound => vec![bound],
         };
         let before = each.len();
-        for float in floats {
-            if !each.contains(float) {
-                each.push(float.clone());
+        for number in numbers {
+            if !each.contains(number) {
+                each.push(number.clone());
             }
         }
         if each.len() > before {
@@ -2408,6 +2436,41 @@ pub(crate) fn types_checked(
         }
     }
     types
+}
+
+/// The variables `premise` makes a value of, each with what it makes it,
+/// whatever else binds the variable: what a fold in it makes, and what a
+/// formula does of operands of `types`.
+fn made(
+    premise: &Syntax,
+    relations: &Relations,
+    types: &BTreeMap<String, Bound>,
+) -> Vec<(String, Bound)> {
+    match formula_parts(premise) {
+        None => folded(premise, relations),
+        Some((_, "=", _)) => Vec::new(),
+        Some((input, "coalesce", Syntax::Variable(name))) => coalesced(input, types)
+            .map(|bound| vec![(name.clone(), bound.clone())])
+            .unwrap_or_default(),
+        Some((input, formula, Syntax::Variable(name))) => {
+            formula_results(formula, input, types, true)
+                .map(|bound| vec![(name.clone(), bound)])
+                .unwrap_or_default()
+        }
+        Some(_) => Vec::new(),
+    }
+}
+
+/// What a fold in a premise is read through holds, its value or its
+/// identity over an empty group (`super::fold`): what its `:source` does.
+fn coalesced<'a>(input: &Syntax, types: &'a BTreeMap<String, Bound>) -> Option<&'a Bound> {
+    let Syntax::Map(input) = input else {
+        return None;
+    };
+    input.iter().find_map(|(key, value)| match value {
+        Syntax::Variable(source) if member(key) == Some("source") => types.get(source),
+        _ => None,
+    })
 }
 
 /// [`bound_types`] for the warning on a write, with a value read of a
@@ -2545,17 +2608,8 @@ fn types_with(
                         learned.push((name.clone(), Bound::Written(value.clone())));
                     }
                 }
-                // What a fold in a premise is read through, its value or
-                // its identity over an empty group (`super::fold`): of
-                // what the fold makes.
-                (Syntax::Map(input), "coalesce", Syntax::Variable(name)) => {
-                    let source = input.iter().find_map(|(key, value)| match value {
-                        Syntax::Variable(source) if member(key) == Some("source") => {
-                            types.get(source)
-                        }
-                        _ => None,
-                    });
-                    if let Some(kind) = source {
+                (input, "coalesce", Syntax::Variable(name)) => {
+                    if let Some(kind) = coalesced(input, &types) {
                         learned.push((name.clone(), kind.clone()));
                     }
                 }
