@@ -1227,6 +1227,13 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 }
                 continue;
             }
+            // One that reads what may be missing as if it never were is
+            // refused, by its premises as written: closed, they would name
+            // the variables the equalities leave.
+            let premises: Vec<&Syntax> = body.iter().collect();
+            if !super::optional::unsaid(&premises, known).is_empty() {
+                continue;
+            }
             // One whose equalities are all it holds, `(?layer = :memory)`
             // beside an `unless`, keeps them: they are what must hold.
             let holds = |tree: &Syntax| {

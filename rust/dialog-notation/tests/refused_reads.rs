@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/spellings.rs"]
 mod spellings;
@@ -187,24 +188,68 @@ fn it_names_reads_nothing_tells_apart_in_one_order() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn zz_tied() -> Result<()> {
-    let mut analyzer = Analyzer::new()?;
-    let claims = check(&analyzer, "(claim (:c/n integer) :xyz.c/n) (claim (:c/t text) :xyz.c/t) (claim (:c/nick (option text)) :xyz.c/nick) (claim (:c/pet (option text)) :xyz.c/pet) (claim (:out/n integer) :xyz.out/n)");
+/// A read of what may be missing as if it never were is refused at the
+/// premise as written and in its words, though an equality ties its variable
+/// to another: in a definition as in a select, whatever the order (#1919).
+#[dialog_common::test]
+fn it_refuses_a_tied_read_where_it_is_written() -> Result<()> {
+    let mut analyzer = analyzer()?;
+    let claims = check(
+        &analyzer,
+        "(claim (:w/nick (option text)) :app.w/nick) (claim (:w/pet (option text)) :app.w/pet)
+         (claim (:out/n natural) :app.out/n)",
+    );
     assert_eq!(claims.refusals().next(), None);
     analyzer.applied(&claims);
-    for (a, b, c) in [
-        ("(?c :c/nick ?t1)", "(?c :c/t ?t2)", "(?t1 = ?t2)"),
-        ("(?c :c/nick ?t1)", "(?c :c/pet ?t2)", "(?t1 = ?t2)"),
+    let nick = "(?e :w/nick ?a)";
+    for (premises, reads) in [
+        (
+            ["(?e :w/n ?n)", nick, "(?e :w/t ?b)", "(?a = ?b)"],
+            &[nick][..],
+        ),
+        (
+            ["(?e :w/n ?n)", nick, "(?e :w/pet ?b)", "(?a = ?b)"],
+            &[nick, "(?e :w/pet ?b)"],
+        ),
+        (["(?e :w/n ?n)", nick, "(?e :w/t ?b)", "(?b = ?a)"], &[nick]),
+        (
+            ["(?e :w/n ?n)", nick, "(?e :w/t _)", "(?a = \"x\")"],
+            &[nick],
+        ),
     ] {
-        for body in [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]] {
-            let body = body.join(" ");
-            for text in [format!("(deduce (?c :out/n ?n) (?c :c/n ?n) {body})"), format!("(select (?c :c/n ?n) {body})")] {
-                println!("ZZ {text}");
-                for said in check(&analyzer, &text).refusals() {
-                    println!("ZZ      {}", format!("{said:?}").replace('\n', " "));
+        for form in [
+            "(select %)",
+            "(deduce (?e :out/n ?n) %)",
+            "(concept (?e :row/r* {:n ?n}) %)",
+        ] {
+            let mut read = 0;
+            for (document, names) in spellings(form, &premises) {
+                let back: BTreeMap<String, String> = names
+                    .into_iter()
+                    .map(|(name, other)| (other, name))
+                    .collect();
+                // A select's first part is what it asks for, and no equality
+                // is.
+                if renamed(&document, &back).starts_with("(select (?a =")
+                    || renamed(&document, &back).starts_with("(select (?b =")
+                {
+                    continue;
                 }
+                read += 1;
+                let checked = check(&analyzer, &document);
+                let mut said: Vec<String> = Vec::new();
+                for refused in checked.refusals() {
+                    let Some(Error::ReadUnmarked(unmarked)) = &refused.refusal else {
+                        panic!("{document}: {refused:?}");
+                    };
+                    let at = refused.form.as_ref().expect("a premise").to_string();
+                    assert_eq!(at, unmarked.premise, "{document}");
+                    said.push(renamed(&at, &back));
+                }
+                said.sort();
+                assert_eq!(said, reads, "{document}");
             }
+            assert!(read > 20, "{form}: {read}");
         }
     }
     Ok(())
