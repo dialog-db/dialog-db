@@ -26,13 +26,14 @@ use crate::attribute::layer::finds_deduced_in as finds_deduced;
 use crate::attribute::query::all::{pushes_interval, read_kind};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
+use crate::error::TypeError;
 use crate::matching;
 use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
-use crate::rule::deductive::DeductiveRule;
+use crate::rule::deductive::{DeductiveRule, names_onto};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
@@ -2729,6 +2730,27 @@ impl ConceptQuery {
             terms,
         }
     }
+
+    /// This query with the field names of `target`, the same concept under
+    /// others: each field takes the name of a field of the same attribute,
+    /// and the terms are re-keyed with them. Each field is read in the layer
+    /// it was, whatever layer `target` reads its own in. The query itself
+    /// where the names are already `target`'s, or the fields are not the
+    /// same.
+    pub(crate) fn respelled(self, target: &ConceptDescriptor) -> Result<Self, TypeError> {
+        let Some(names) = names_onto(&self.predicate, target).filter(|names| !names.is_empty())
+        else {
+            return Ok(self);
+        };
+        let named = |name: &str| names.get(name).map_or(name, String::as_str).to_string();
+        let fields: Vec<_> = (self.predicate.with().iter())
+            .map(|(name, field)| (named(name), field.clone()))
+            .collect();
+        Ok(ConceptQuery {
+            predicate: ConceptDescriptor::try_from(fields)?,
+            terms: self.terms.rekeyed(named),
+        })
+    }
 }
 
 /// Whether nothing is stored under any of `attributes`, in any layer
@@ -3229,12 +3251,17 @@ impl Election {
 /// their numbers as stored, `declared` is the type that reads them to be
 /// ranked.
 fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) -> Vec<Candidate> {
-    let mut picked: Vec<Candidate> = Vec::new();
-    let mut at: HashMap<Vec<u8>, usize> = HashMap::new();
-    for candidate in candidates {
-        match at.get(&candidate.entity) {
-            Some(&index) => {
-                let incumbent = &picked[index];
+    // Where each entity's candidate lies among `candidates`, in the order
+    // the entities were first seen. An entity is hashed once a candidate,
+    // read where the candidate holds it, and the table has room for every
+    // one from the start: growing it would hash each of them again.
+    let mut picked: Vec<usize> = Vec::new();
+    let mut at: HashMap<&[u8], usize> = HashMap::with_capacity(candidates.len());
+    for (index, candidate) in candidates.iter().enumerate() {
+        match at.entry(&candidate.entity) {
+            hash_map::Entry::Occupied(slot) => {
+                let held = &mut picked[*slot.get()];
+                let incumbent = &candidates[*held];
                 if ranking.aggregate.prefers_as(
                     &ranking.listed,
                     declared,
@@ -3243,16 +3270,24 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) 
                 ) || (candidate.value == incumbent.value
                     && candidate.standing > incumbent.standing)
                 {
-                    picked[index] = candidate;
+                    *held = index;
                 }
             }
-            None => {
-                at.insert(candidate.entity.clone(), picked.len());
-                picked.push(candidate);
+            hash_map::Entry::Vacant(slot) => {
+                slot.insert(picked.len());
+                picked.push(index);
             }
         }
     }
-    picked
+    drop(at);
+    let mut candidates: Vec<Option<Candidate>> = candidates.into_iter().map(Some).collect();
+    let mut chosen = Vec::with_capacity(picked.len());
+    chosen.extend(
+        picked
+            .into_iter()
+            .filter_map(|index| candidates[index].take()),
+    );
+    chosen
 }
 
 /// The row of each entity `ranking` prefers, as [`pick`] picks among the
@@ -3481,6 +3516,52 @@ fn entry_key() -> &'static str {
 mod tests {
     use crate::premise::reading;
     use crate::query::Application as _;
+    mod picking {
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+        use super::super::{Candidate, Source, pick};
+        use crate::selective::{Ranking, Selective};
+        use crate::{Match, Value};
+
+        fn candidate((entity, value): (&str, u128)) -> Candidate {
+            Candidate {
+                entity: entity.as_bytes().to_vec(),
+                this: Value::String(entity.into()),
+                value: Value::UnsignedInt(value),
+                key: None,
+                standing: None,
+                deduced: false,
+                met: false,
+                source: Source::Owned(Match::new()),
+            }
+        }
+
+        /// One candidate for each entity, in the order the entities were
+        /// first seen, whichever of its candidates is picked and wherever
+        /// the others stand among them.
+        #[dialog_common::test]
+        fn it_picks_one_of_each_entity_in_the_order_first_seen() {
+            let candidates = [("a", 1), ("b", 5), ("a", 3), ("c", 2), ("b", 4), ("a", 2)];
+            for (aggregate, expected) in [
+                (Selective::Max, [("a", 3), ("b", 5), ("c", 2)]),
+                (Selective::Min, [("a", 1), ("b", 4), ("c", 2)]),
+            ] {
+                let picked = pick(
+                    candidates.map(candidate).to_vec(),
+                    &Ranking::new(aggregate, Vec::new()),
+                    None,
+                );
+                let picked: Vec<_> = picked
+                    .into_iter()
+                    .map(|candidate| (candidate.entity, candidate.value))
+                    .collect();
+                let expected = expected
+                    .map(|(entity, value)| (entity.as_bytes().to_vec(), Value::UnsignedInt(value)));
+                assert_eq!(picked, expected, "{aggregate:?}");
+            }
+        }
+    }
     mod entry_form {
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

@@ -281,3 +281,74 @@ async fn it_passes_on_a_newer_field_of_a_row_that_is_older_as_a_whole() -> Resul
     );
     Ok(())
 }
+
+/// A concept is the same whatever its fields are called, and a stored rule
+/// keeps no name its author gave: what a rule concludes is answered under
+/// the names asked, here each the other's in the rule.
+#[dialog_common::test]
+async fn it_answers_under_the_names_asked_what_a_rule_concludes_under_others() -> Result<()> {
+    let asked = concept(json!({ "left": one("left/value"), "right": one("right/value") }));
+    let ruled = concept(json!({ "left": one("right/value"), "right": one("left/value") }));
+    let number = Value::UnsignedInt;
+    let commits = [vec![
+        (the!("next/value"), "a:1", Value::Entity(entity("a:2"))),
+        (the!("left/value"), "a:2", number(9)),
+        (the!("right/value"), "a:2", number(1)),
+    ]];
+    let expected: Vec<String> = ["a:1", "a:2"]
+        .map(|of| row(of, &[&number(9), &number(1)]))
+        .into();
+    for ruled in [&asked, &ruled] {
+        let rules = vec![following(ruled)?];
+        assert_eq!(
+            answered(&commits, rules, &asked, &["left", "right"]).await?,
+            expected
+        );
+    }
+    Ok(())
+}
+
+/// A rule reads the concept under other field names and in a layer of its
+/// own: it is the same concept, read in the layer the rule names and not in
+/// the one asked.
+#[dialog_common::test]
+async fn it_reads_in_its_own_layer_a_concept_a_rule_calls_otherwise() -> Result<()> {
+    let within = |the: &str, layer: &str| json!({ "the": the, "cardinality": "one", "in": layer });
+    let asked = concept(json!({ "left": one("left/value"), "right": one("right/value") }));
+    let number = Value::UnsignedInt;
+    let commits = [vec![
+        (the!("next/value"), "a:1", Value::Entity(entity("a:2"))),
+        (the!("left/value"), "a:2", number(9)),
+        (the!("right/value"), "a:2", number(1)),
+    ]];
+    // The facts are in the primary, so a read in the session finds none.
+    for (layer, found) in [("memory:", &["a:1", "a:2"][..]), ("session:", &["a:2"])] {
+        let read_there = concept(json!({
+            "left": within("right/value", layer),
+            "right": within("left/value", layer),
+        }));
+        let concluded = concept(json!({ "left": one("right/value"), "right": one("left/value") }));
+        let whole = rule(
+            concluded,
+            vec![
+                read(
+                    concept(json!({ "value": link("next/value") })),
+                    &[("this", "this"), ("value", "next")],
+                ),
+                read(
+                    read_there,
+                    &[("this", "next"), ("left", "left"), ("right", "right")],
+                ),
+            ],
+        )?;
+        let expected: Vec<String> = (found.iter())
+            .map(|of| row(of, &[&number(9), &number(1)]))
+            .collect();
+        assert_eq!(
+            answered(&commits, vec![whole], &asked, &["left", "right"]).await?,
+            expected,
+            "read in {layer}"
+        );
+    }
+    Ok(())
+}

@@ -1674,6 +1674,44 @@ impl Type {
         }
     }
 
+    /// What this type reads a number as and nothing else of it: its number
+    /// types and the sized ones it reads through. `None` where it holds none.
+    pub(crate) fn number_reading(&self) -> Option<Type> {
+        let numbers = self.primitive_part().intersect(Primitive::NUMBERS)?;
+        let views = self.refinement().map(|refinement| &refinement.views);
+        Some(match views.filter(|views| !views.is_empty()) {
+            // A sized type reads a number the same whichever number types it
+            // is met with.
+            Some(views) => Type::Refined(
+                Primitive::NUMBERS,
+                Refinement {
+                    views: *views,
+                    ..Refinement::default()
+                },
+            ),
+            None => Type::Primitive(numbers),
+        })
+    }
+
+    /// This type with every number, each read as it is stored: its other
+    /// members and refinements stay, and what it reads a number through goes.
+    pub(crate) fn reading_every_number(&self) -> Type {
+        let primitive = self.primitive_part().union(Primitive::NUMBERS);
+        match self.refinement() {
+            Some(refinement) => {
+                let refinement = Refinement {
+                    views: Views::default(),
+                    ..refinement.clone()
+                };
+                match refinement.is_empty() {
+                    true => Type::Primitive(primitive),
+                    false => Type::Refined(primitive, refinement),
+                }
+            }
+            None => Type::Primitive(primitive),
+        }
+    }
+
     /// Set intersection: the meet of both memberships and both
     /// refinements. Returns `None` when the result is empty: no
     /// admissible shapes survive.
