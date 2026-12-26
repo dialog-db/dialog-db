@@ -55,6 +55,9 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
     for held in when.iter_mut() {
         settle_premise(premise_of(held))?;
     }
+    if let Definition::Deduce(rule) = &mut definition {
+        super::names::settle(&mut rule.names, &rule.assert);
+    }
     Ok(definition)
 }
 
