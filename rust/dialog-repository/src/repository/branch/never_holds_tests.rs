@@ -11,8 +11,8 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
 use dialog_query::{DeductiveRule, InductiveRule, Parameters, Term};
-use futures_util::TryStreamExt as _;
 use serde_json::json;
+use std::iter::once;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -32,9 +32,7 @@ fn when(beside: &[serde_json::Value]) -> Vec<serde_json::Value> {
             "title": { "?": { "name": "text" } }
         }
     });
-    std::iter::once(title)
-        .chain(beside.iter().cloned())
-        .collect()
+    once(title).chain(beside.iter().cloned()).collect()
 }
 
 /// `?name` tied to `is`.
