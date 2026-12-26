@@ -3,11 +3,15 @@
 //! relations directly does (#1262): the field is optional in the new
 //! concept as well, whether its head says `(option ?y)` or `?y`.
 
+#![allow(deprecated)]
+
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::{Analyzer, Step, check};
+use dialog_query::Proposition;
+use dialog_query::error::TypeError;
 
 #[path = "support/session.rs"]
 mod session;
@@ -235,34 +239,185 @@ async fn it_keeps_a_row_missing_a_member_of_a_nested_record() -> Result<()> {
     Ok(())
 }
 
-/// A rule that concludes the variable itself requires it, whatever record
-/// it holds it in too: such a rule was taken before the field was kept in
-/// the record, so one may be stored, and it answers as it did.
+/// Reads of a field that may be missing: the relation itself, another
+/// concept's optional field, an optional member of a record, and each of the
+/// first two beside a record built of it.
+const OPTIONAL: [&str; 5] = [
+    "(?t :todo/title ?x) (?t :todo/flag (option ?y))",
+    "(?t :c/opt {:x ?x :y (option ?y)})",
+    "(?t :todo/title ?x) (?t :todo/raw {:y (option (text ?y))})",
+    "(?t :todo/title ?x) (?t :todo/flag (option ?y)) (?r = {:x ?x :y ?y})",
+    "(?t :c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y})",
+];
+
+/// Rules whose head says `?y` itself, `BODY` standing for their premises,
+/// and what each concludes.
+const CONCLUDING: [(&str, &str); 4] = [
+    (
+        "(concept (?t :c/read {:x ?x :top (max ?y)}) BODY)",
+        ":c/read",
+    ),
+    ("(concept (?t :c/read ?y) BODY)", ":c/read"),
+    ("(deduce (?t :todo/copy ?y) BODY)", ":todo/copy"),
+    (
+        "(effect (?t :todo/go _) BODY (assert (?t :todo/copy ?y)))",
+        ":todo/copy",
+    ),
+];
+
+/// The claims of the rules above, over [`DEFINED`] and [`TODOS`].
+const CONCLUDED: &str = r#"
+    (claim (:todo/raw any) :app.todo/raw)
+    (claim (:todo/copy text) :app.todo/copy)
+    (claim (:todo/go text) :app.todo/go)
+    (assert (t:1 :todo/raw {:y "f"})) (assert (t:2 :todo/raw {:x "without"}))"#;
+
+/// A rule whose head says a variable itself concludes nothing where the
+/// variable is missing, so it is refused where only a read that may miss it
+/// binds it, and with one message, whichever read that is (#1358). Nothing
+/// is written.
 #[dialog_common::test]
-async fn it_requires_a_field_the_head_concludes_by_itself() -> Result<()> {
+async fn it_refuses_a_head_that_says_a_field_that_may_be_missing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    notebook.submit(DEFINED).await?;
-    notebook.submit(TODOS).await?;
-    notebook
-        .submit(
-            "(claim (:todo/pair any) :app.todo/pair)
-             (claim (:todo/copy text) :app.todo/copy)
-             (concept (?t :c/greatest {:x ?x :top (max ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))
-             (deduce (?t :todo/copy ?y)
-               (?t :c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y}) (?t :todo/pair ?r))",
-        )
-        .await?;
-    notebook
-        .submit(r#"(assert (t:1 :todo/pair {:x "with" :y "f"}))"#)
-        .await?;
-    assert_eq!(
-        notebook.submit("(select (?t :c/greatest ?v))").await?.0,
-        vec![r#"(t:1 :c/greatest {:top "f" :x "with"})"#]
-    );
-    assert_eq!(
-        notebook.submit("(select (?t :todo/copy ?v))").await?.0,
-        vec![r#"(t:1 :todo/copy "f")"#]
-    );
+    for document in [DEFINED, TODOS, CONCLUDED] {
+        notebook.submit(document).await?;
+    }
+    let before = notebook.branch.revision();
+    for (rule, _) in CONCLUDING {
+        for body in OPTIONAL {
+            let rule = rule.replace("BODY", body);
+            let checked = notebook.check(&rule);
+            let refusals: Vec<String> = checked
+                .refusals()
+                .map(|refused| refused.message.clone())
+                .collect();
+            assert_eq!(refusals.len(), 1, "{rule}: {refusals:?}");
+            assert!(
+                refusals[0]
+                    .contains("the rule's head says ?y, which only an optional premise binds"),
+                "{rule}: {refusals:?}"
+            );
+            assert!(
+                refusals[0].contains("write `?y` in place of that `(option …)`"),
+                "{rule}: {refusals:?}"
+            );
+            assert!(notebook.submit(&rule).await.is_err(), "{rule}");
+        }
+    }
+    assert_eq!(notebook.branch.revision(), before);
+    Ok(())
+}
+
+/// What that refusal says to write, `?y` in place of the `(option …)`, is
+/// taken for every one of the rules it refuses.
+#[dialog_common::test]
+async fn it_takes_what_the_refusal_of_a_missing_field_says_to_write() -> Result<()> {
+    for (rule, _) in CONCLUDING {
+        for body in OPTIONAL {
+            let mut notebook = Notebook::open().await?;
+            for document in [DEFINED, TODOS, CONCLUDED] {
+                notebook.submit(document).await?;
+            }
+            let advised = rule
+                .replace("BODY", body)
+                .replace("(option ?y)", "?y")
+                .replace("(option (text ?y))", "?y");
+            assert!(!advised.contains("option"), "{advised}");
+            notebook.submit(&advised).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The same rules are taken where another premise holds the variable: a read
+/// of the relation, a comparison, or a record that is read and names it.
+#[dialog_common::test]
+async fn it_takes_a_head_that_says_a_field_another_premise_holds() -> Result<()> {
+    for (rule, name) in CONCLUDING {
+        for body in OPTIONAL {
+            for held in [
+                "(?t :todo/flag ?y)",
+                r#"(?y > "a")"#,
+                "(?t :todo/raw {:y ?y})",
+            ] {
+                let mut notebook = Notebook::open().await?;
+                for document in [DEFINED, TODOS, CONCLUDED] {
+                    notebook.submit(document).await?;
+                }
+                let rule = rule.replace("BODY", &format!("{body} {held}"));
+                notebook.submit(&rule).await?;
+                notebook
+                    .submit(r#"(assert (t:1 :todo/go "x")) (assert (t:2 :todo/go "x"))"#)
+                    .await?;
+                let rows = notebook
+                    .submit(&format!("(select (?t {name} ?v))"))
+                    .await?
+                    .0;
+                assert_eq!(rows.len(), 1, "{rule}: {rows:?}");
+                assert!(rows[0].starts_with("(t:1 "), "{rule}: {rows:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A rule of the refused form that a peer stored is not set aside: it
+/// answers the rows that hold the field, beside every other rule.
+#[dialog_common::test]
+async fn it_reads_a_stored_rule_whose_head_says_a_field_that_may_be_missing() -> Result<()> {
+    for (rule, name) in [CONCLUDING[0], CONCLUDING[2]] {
+        let (mut main, other) = Notebook::open_two().await?;
+        for document in [DEFINED, TODOS, CONCLUDED] {
+            main.submit(document).await?;
+        }
+        // The peer's rule is one the check takes, less the premise it takes
+        // it for: what a release before this check stored.
+        let taken = rule.replace("BODY", &format!("{} (?t :todo/flag ?y)", OPTIONAL[4]));
+        let checked = main.check(&taken);
+        let mut stored = other.branch.transaction();
+        let mut stripped = 0;
+        for step in checked.steps() {
+            let Step::Deduce(rule) = step else {
+                panic!("a rule that derives alone: {step:?}");
+            };
+            let mut descriptor = rule.canonical_descriptor().expect("a head of writes");
+            let when = &mut descriptor.deduce.when;
+            let before = when.len();
+            when.retain(|premise| {
+                !(matches!(premise, Proposition::Attribute(_))
+                    && format!("{premise:?}").contains("app.todo/flag"))
+            });
+            // A fold is ranked by a rule of its own, over what this one
+            // concludes.
+            if when.len() == before {
+                stored = stored.assert((**rule).clone());
+                continue;
+            }
+            stripped += before - when.len();
+            let rule = descriptor.compile()?;
+            assert!(matches!(
+                rule.clone().strict(),
+                Err(TypeError::RequiredHeadFromOptional { .. })
+            ));
+            stored = stored.assert(rule);
+        }
+        assert_eq!(stripped, 1, "{taken}");
+        stored.commit().publish().perform(&other.operator).await?;
+        main.branch
+            .set_upstream(&other.branch)
+            .perform(&main.operator)
+            .await?;
+        main.branch
+            .pull(dialog_repository::Download::MinimalRanges)
+            .perform(&main.operator)
+            .await?;
+        let (rows, diagnostics) = main.submit(&format!("(select (?t {name} ?v))")).await?;
+        assert!(diagnostics.is_empty(), "none set aside: {diagnostics:?}");
+        assert_eq!(rows.len(), 1, "{name}: {rows:?}");
+        assert!(rows[0].starts_with("(t:1 "), "{name}: {rows:?}");
+        let unrelated = main.submit("(select (?t :c/opt {:x ?x}))").await?.0;
+        assert_eq!(unrelated.len(), 2, "{unrelated:?}");
+    }
     Ok(())
 }
 
@@ -381,6 +536,44 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
         let rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
         let expected: &[&str] = if replacement.is_some() { &[FIRST] } else { &[] };
         assert_eq!(rows, expected, "{replacement:?}");
+    }
+    Ok(())
+}
+
+/// A rule that names a member that may be missing and concludes without it
+/// keeps the record that lacks it, as a select of the same read does, over a
+/// relation of one value and of many. A member of another type is no such
+/// record to either.
+#[dialog_common::test]
+async fn it_concludes_of_a_record_without_a_member_it_does_not_say() -> Result<()> {
+    for relation in [":c/a", ":c/a*"] {
+        for members in [
+            "{:n ?v :m (option (text ?w))}",
+            "{:n ?v :m (option ?w)}",
+            "{:n (integer ?v) :m (option (text ?w))}",
+        ] {
+            let mut notebook = Notebook::open().await?;
+            let read = format!("(?x {relation} {members})");
+            notebook
+                .submit(&format!(
+                    "(claim (:c/a any) :xyz.c/a)
+                     (claim (:c/a* any) {{:the :xyz.c/many :cardinality :many}})
+                     (claim (:o/v* any) {{:the :xyz.o/v :cardinality :many}})
+                     (assert (c:1 {relation} {{:n 2}}))
+                     (assert (c:2 {relation} {{:n 3 :m \"t\"}}))
+                     (assert (c:3 {relation} {{:n 4 :m :k}}))
+                     (deduce (?x :o/v* ?v) {read})"
+                ))
+                .await?;
+            let another = members.contains("(option ?w)");
+            let mut expected = vec!["(c:1 :o/v* 2)", "(c:2 :o/v* 3)"];
+            expected.extend(another.then_some("(c:3 :o/v* 4)"));
+            let mut rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
+            rows.sort();
+            assert_eq!(rows, expected, "{read}");
+            let selected = notebook.submit(&format!("(select {read})")).await?.0;
+            assert_eq!(selected.len(), expected.len(), "{read}: {selected:?}");
+        }
     }
     Ok(())
 }

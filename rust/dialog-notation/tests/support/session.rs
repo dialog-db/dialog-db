@@ -177,6 +177,17 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         })
     }
 
+    /// `text` checked, with nothing written to the branch. Where it is taken,
+    /// its definitions are known from here on.
+    #[allow(dead_code)]
+    pub fn check(&mut self, text: &str) -> dialog_notation::Checked {
+        let checked = check(&self.analyzer, text);
+        if checked.refusals().next().is_none() {
+            self.analyzer.applied(&checked);
+        }
+        checked
+    }
+
     /// Submit a document: one transaction for what it writes, installs
     /// and issues, then its queries against the result. The report is
     /// every row, as written, sorted. Whatever refuses it is in the
