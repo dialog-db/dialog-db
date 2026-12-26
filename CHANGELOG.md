@@ -769,6 +769,54 @@ Why: neither premise order nor variable naming may change an answer, a
 refusal or a choice of claim; a planner is free to reorder premises,
 and two authors name the same rule's variables differently.
 
+### Breaking: a `deduce` is written with a map, and `concept` is the short way to derive a relation
+
+[#1722](https://github.com/dialog-db/dialog-db/pull/1722), for
+[#1625](https://github.com/dialog-db/dialog-db/issues/1625).
+
+`(deduce HEAD premise…)` and `(deduce* [HEAD…] premise…)` are gone. A `deduce`
+takes a map, `(deduce {:when #{premise…} :assert #{fact…}})`, and `concept` is
+how a rule that derives one relation of a subject is written short.
+
+What this changes for you:
+
+- A `deduce` or `deduce*` that is no map is refused, and the error shows the form
+  that says the same, with what is said of it, `@name` and the like:
+  `(deduce (?x :a/b ?y) (?x :a/c ?y))` is `(concept (?x :a/b ?y) (?x :a/c ?y))`.
+  The form shown was checked first, so it is never one that is refused. A rule
+  that is refused however it is written is refused with why, and shows no form:
+  one that concludes of a number, or one with a number tied under an `unless`
+  whose read cannot hold it.
+- A concept's relation is only read. A rule for a relation that a text also
+  asserts or retracts is written with the map, as are one of several facts and
+  one of a fact with no subject, one with a `:name`, one that counts a value tied
+  to a constant, and one that concludes a value of one type where its name has
+  claims of several.
+- A `concept` takes what a short `deduce` took: an entry of a keyed relation,
+  `(concept (?l :list/item* {?title ?t}) …)`, and a value or a record whose type
+  is not word for word that of its claim. Where its name has one claim, what it
+  concludes is checked against that claim, and a refusal says which value does
+  not fit. A record with a member its claim does not have, or without one it
+  always has, is refused as before.
+- A number tied to the variable a `concept` concludes is concluded as written:
+  `(?v = 1)` and `(?v = 1.0)` are two rules, where the short `deduce` made one,
+  and the value answered can change: of a float read tied to `1`, a relation of
+  `any` held `1.0`, and holds `1`. The map does as the short `deduce` did.
+- What a map ties to a text or a variable is not put in place, as it is in a
+  `concept`: `(?p :a/t ?x) (?x = "u")` and `(?p :a/t "u")` are two rules in a map,
+  and were one in a short `deduce`. The map the error shows has it in place.
+
+Why: the two forms said one thing, and which to use was the author's to guess.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run. A rule stored
+  from a short `deduce` answers as before. The `concept` or the map the error shows
+  is the same rule, but for the number case above, where a `concept` is another:
+  it then stands beside the stored one, so write the map there, or retract the
+  old rule. A map written by hand is the same rule only with what is tied to a
+  text or a variable put in place.
+
 ### Breaking: a variable tied to a constant elects among the values of its kind, in every form
 
 [#1436](https://github.com/dialog-db/dialog-db/issues/1436).
@@ -1012,54 +1060,6 @@ What this changes for you:
 
 Why: a row that nothing stored gives any more is a wrong answer, and it
 stayed until the query was opened again.
-
-### Breaking: a `deduce` is written with a map, and `concept` is the short way to derive a relation
-
-[#1722](https://github.com/dialog-db/dialog-db/pull/1722), for
-[#1625](https://github.com/dialog-db/dialog-db/issues/1625).
-
-`(deduce HEAD premise…)` and `(deduce* [HEAD…] premise…)` are gone. A `deduce`
-takes a map, `(deduce {:when #{premise…} :assert #{fact…}})`, and `concept` is
-how a rule that derives one relation of a subject is written short.
-
-What this changes for you:
-
-- A `deduce` or `deduce*` that is no map is refused, and the error shows the form
-  that says the same, with what is said of it, `@name` and the like:
-  `(deduce (?x :a/b ?y) (?x :a/c ?y))` is `(concept (?x :a/b ?y) (?x :a/c ?y))`.
-  The form shown was checked first, so it is never one that is refused. A rule
-  that is refused however it is written is refused with why, and shows no form:
-  one that concludes of a number, or one with a number tied under an `unless`
-  whose read cannot hold it.
-- A concept's relation is only read. A rule for a relation that a text also
-  asserts or retracts is written with the map, as are one of several facts and
-  one of a fact with no subject, one with a `:name`, one that counts a value tied
-  to a constant, and one that concludes a value of one type where its name has
-  claims of several.
-- A `concept` takes what a short `deduce` took: an entry of a keyed relation,
-  `(concept (?l :list/item* {?title ?t}) …)`, and a value or a record whose type
-  is not word for word that of its claim. Where its name has one claim, what it
-  concludes is checked against that claim, and a refusal says which value does
-  not fit. A record with a member its claim does not have, or without one it
-  always has, is refused as before.
-- A number tied to the variable a `concept` concludes is concluded as written:
-  `(?v = 1)` and `(?v = 1.0)` are two rules, where the short `deduce` made one,
-  and the value answered can change: of a float read tied to `1`, a relation of
-  `any` held `1.0`, and holds `1`. The map does as the short `deduce` did.
-- What a map ties to a text or a variable is not put in place, as it is in a
-  `concept`: `(?p :a/t ?x) (?x = "u")` and `(?p :a/t "u")` are two rules in a map,
-  and were one in a short `deduce`. The map the error shows has it in place.
-
-Why: the two forms said one thing, and which to use was the author's to guess.
-
-#### Compatibility and migration
-
-- Nothing stored or synced changes, and there is nothing to run. A rule stored
-  from a short `deduce` answers as before. The `concept` or the map the error shows
-  is the same rule, but for the number case above, where a `concept` is another:
-  it then stands beside the stored one, so write the map there, or retract the
-  old rule. A map written by hand is the same rule only with what is tied to a
-  text or a variable put in place.
 
 ### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
 
