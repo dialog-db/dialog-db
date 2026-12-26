@@ -136,7 +136,22 @@ where
                     return Ok(credential);
                 }
                 Ok(other) => passed = Some(format!("{} holds {}", base.uri(), other.did())),
-                Err(storage_fx::StorageError::NotFound(_)) => {}
+                Err(storage_fx::StorageError::NotFound(_)) => {
+                    let occupied = S::occupied(&base)
+                        .await
+                        .map_err(|error| storage_fx::StorageError::Storage(error.to_string()))?;
+                    // What is left of a space, or a copy of one without its
+                    // key file: whose it was is not known, so it may be the
+                    // recorded one, and the original is not to be written in
+                    // its stead.
+                    if occupied {
+                        return Err(storage_fx::StorageError::Missing {
+                            name: name.into(),
+                            repository,
+                            reason: format!("{} holds no identity", base.uri()),
+                        });
+                    }
+                }
                 // Something is there, and it may be a copy of the recorded
                 // one: the original is not to be written in its stead.
                 Err(error) => return Err(error),

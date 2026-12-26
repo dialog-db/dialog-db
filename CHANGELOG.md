@@ -748,6 +748,14 @@ What this changes for you:
   with the identity and the facts they had. They were not found.
 - A copy of a peer's directory opens the spaces in the copy. It opened those of
   the original while that was there, and wrote into them.
+- A copy's space that lacks its key file, as a backup that skips keys leaves
+  it, is refused, `StorageError::Missing`, and so is anything else under that
+  name in the base directory that names no repository. It was taken for absent,
+  and the original opened in its stead.
+- A copy and its original have one key, so they are one replica. Do not write
+  in both and sync them: they mint the same versions, and commits of one can be
+  lost without an error. To work on in two places, make a second replica that
+  syncs with the first.
 - `open` on a name creates a space only when nothing is known of the name. When
   the repository recorded under it is nowhere, it answers the new
   `StorageError::Missing`, and when its identity does not read, the error of

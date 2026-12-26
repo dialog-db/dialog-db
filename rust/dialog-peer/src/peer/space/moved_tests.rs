@@ -304,6 +304,60 @@ async fn it_does_not_replace_a_space_that_is_gone() -> Result<()> {
     Ok(())
 }
 
+/// A copy that lacks the file that says whose space it is, as a backup that
+/// skips keys leaves it. It is refused, and not taken for the original.
+#[dialog_common::test]
+async fn it_does_not_take_a_copy_without_its_identity_for_the_original() -> Result<()> {
+    let without: [fn(&Path) -> std::io::Result<()>; 6] = [
+        |notes| fs::remove_file(notes.join("credential/key/self")),
+        |notes| fs::remove_dir_all(notes.join("credential")),
+        // An empty directory.
+        |notes| {
+            fs::remove_dir_all(notes)?;
+            fs::create_dir(notes)
+        },
+        // A file, and a directory where the identity's file was.
+        |notes| {
+            fs::remove_dir_all(notes)?;
+            fs::write(notes, b"notes")
+        },
+        |notes| {
+            fs::remove_file(notes.join("credential/key/self"))?;
+            fs::create_dir(notes.join("credential/key/self"))
+        },
+        // A link that leads nowhere.
+        #[cfg(unix)]
+        |notes| {
+            fs::remove_dir_all(notes)?;
+            std::os::unix::fs::symlink("nowhere", notes)
+        },
+        #[cfg(not(unix))]
+        |notes| fs::remove_dir_all(notes.join("credential/key")),
+    ];
+    for (at, without) in without.into_iter().enumerate() {
+        let (_root, a, b, did) = kept().await?;
+        copy(&a, &b)?;
+        without(&b.join("notes"))?;
+        let copied = start(&b, &b).await?;
+        let original = files(&a)?;
+        for name in ["notes", did.as_ref()] {
+            let opened = copied.open(name).await.map(|space| space.did());
+            assert!(
+                matches!(
+                    opened,
+                    Err(OpenRepositoryError::Storage(
+                        StorageError::Missing { .. } | StorageError::Storage(_)
+                    ))
+                ),
+                "{at}: {opened:?}"
+            );
+        }
+        assert!(files(&a)? == original, "{at}: the original was written");
+        assert_eq!(start(&a, &a).await?.open("notes").await?.did(), did);
+    }
+    Ok(())
+}
+
 /// The file that says whose space it is, emptied: where the space is
 /// recorded, and in a copy of it, which does not fall back to the original.
 #[dialog_common::test]

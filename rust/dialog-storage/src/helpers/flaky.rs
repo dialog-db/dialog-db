@@ -162,6 +162,10 @@ where
     async fn load(location: &Location) -> Result<Self, Self::Error> {
         Ok(Self::new(M::load(location).await?))
     }
+
+    async fn occupied(location: &Location) -> Result<bool, Self::Error> {
+        M::occupied(location).await
+    }
 }
 
 #[cfg(test)]
