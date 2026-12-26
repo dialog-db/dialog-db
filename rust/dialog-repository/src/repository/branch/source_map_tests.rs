@@ -1794,8 +1794,9 @@ async fn it_names_the_rules_left_out_once_on_a_filesystem_branch() -> Result<()>
     named_once_scenario(&session, &peer).await
 }
 
-/// A head and an older snapshot, read in turn, each assemble their rule set
-/// and read the names of the rules left out once, whether they hold the same
+/// A head and an older snapshot, read in turn, assemble their rule sets and
+/// read the names of the rules left out three times between them (the head's
+/// again once it is read again), then no more, whether they hold the same
 /// rule facts or not.
 async fn read_in_turn_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
@@ -1822,11 +1823,13 @@ async fn read_in_turn_scenario<S: PeerSpace>(
             Ok(())
         };
         in_turn().await?;
-        let first = cost();
+        in_turn().await?;
+        assert_eq!(cache.assembled(), 3, "same rule facts: {same}");
+        let settled = cost();
         for _ in 0..3 {
             in_turn().await?;
         }
-        assert_eq!(cost(), first, "same rule facts: {same}");
+        assert_eq!(cost(), settled, "same rule facts: {same}");
     }
     Ok(())
 }
