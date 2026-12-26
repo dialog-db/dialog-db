@@ -74,7 +74,7 @@ async fn replica(stored: &Value, other: Option<&str>) -> Result<(Env, Branch)> {
 
 /// 16,000 facts of 4 in an attribute sorted before the one read, or after
 /// it, are a level more of the tree and the ends of their run. Read through,
-/// they were 40 blocks and more.
+/// they were 44 blocks.
 #[dialog_common::test]
 async fn it_fetches_no_numbers_of_another_attribute() -> Result<()> {
     for (stored, found) in [(Value::Float(4.3), 1), (Value::UnsignedInt(99), 0)] {

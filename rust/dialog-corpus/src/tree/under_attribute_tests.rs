@@ -12,6 +12,7 @@ use futures_util::{TryStreamExt as _, stream};
 
 use super::{Corpus, CorpusExt as _, UnderAttribute, spill_cache};
 use crate::helpers::CountingBlocks;
+use crate::key::fact_index_keys;
 use crate::selector::Constrained;
 use crate::{ArchiveDelta, Cardinality, Fact, Instruction, NUMBER_BAND, Selector, Value};
 
@@ -86,7 +87,7 @@ async fn scanned(
         reverse, rows,
         "the reverse scan is the forward scan reversed"
     );
-    Ok((rows, reads as usize))
+    Ok((rows, reads))
 }
 
 /// Every value and attribute beside one another, some of them written, or
@@ -208,8 +209,7 @@ fn it_passes_over_only_what_holds_nothing() -> anyhow::Result<()> {
         ..Manifest::default()
     };
     let key = |the: &str, is: Value| -> anyhow::Result<Vec<u8>> {
-        let [_, _, key] =
-            <[_; 3]>::from(crate::key::fact_index_keys(&fact(the, 1, is)?, &manifest));
+        let [_, _, key] = <[_; 3]>::from(fact_index_keys(&fact(the, 1, is)?, &manifest));
         Ok(key.as_ref().to_vec())
     };
     let four = || Value::UnsignedInt(4);
