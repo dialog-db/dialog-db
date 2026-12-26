@@ -132,8 +132,9 @@ pub(crate) fn groups(edges: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
 /// each class of variables tied to a constant replaced by it (but a number a
 /// read reads, which keeps its tie), each other class by one
 /// of its variables, and the equalities that tied them left out. A
-/// class tied to two constants is refused, naming both. `optional` are
-/// the variables only optional fields bind, which nothing ties.
+/// class tied to constants that are no one value is refused, once every
+/// equality is read, naming each. `optional` are the variables only
+/// optional fields bind, which nothing ties.
 #[cfg(test)]
 pub(crate) fn closed(
     head: &Syntax,
@@ -383,8 +384,9 @@ fn read_variables(tree: &Syntax, found: &mut Vec<String>) {
 
 /// The classes `body`'s own equalities tie its variables into, each
 /// with the constant it is tied to, and which premises tied them. A
-/// class tied to two constants is refused, naming both. `optional` are
-/// the variables only optional fields bind, which nothing ties.
+/// class tied to constants that are no one value is refused, once every
+/// equality is read, naming each. `optional` are the variables only
+/// optional fields bind, which nothing ties.
 fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<bool>), Error> {
     let mut classes = Classes::default();
     let mut consumed = vec![false; body.len()];
@@ -399,13 +401,14 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
             continue;
         }
         match (this, is) {
-            (Syntax::Variable(a), Syntax::Variable(b)) => classes.join(a, b)?,
-            (Syntax::Variable(a), Syntax::Constant(_)) => classes.fix(a, is)?,
-            (Syntax::Constant(_), Syntax::Variable(b)) => classes.fix(b, this)?,
+            (Syntax::Variable(a), Syntax::Variable(b)) => classes.join(a, b),
+            (Syntax::Variable(a), Syntax::Constant(_)) => classes.fix(a, is),
+            (Syntax::Constant(_), Syntax::Variable(b)) => classes.fix(b, this),
             _ => continue,
         }
         consumed[at] = true;
     }
+    classes.settle()?;
     Ok((classes, consumed))
 }
 
@@ -825,14 +828,15 @@ fn equality(this: &Syntax, is: &Syntax) -> Syntax {
     Syntax::Application(Box::new(this.clone()), Parameters { items, terms })
 }
 
-/// Variables tied into classes, each class with at most one constant.
+/// Variables tied into classes, each class with at most one constant once
+/// it is settled ([`Classes::settle`]).
 #[derive(Default)]
 struct Classes {
     parent: BTreeMap<String, String>,
+    /// Each constant a class is tied to, by its root.
+    constants: BTreeMap<String, Vec<Syntax>>,
+    /// The one constant a class is tied to, by its root.
     constant: BTreeMap<String, Syntax>,
-    /// Each class's variables, joined in the order they were tied: what
-    /// a refusal names as the chain.
-    chain: BTreeMap<String, Vec<String>>,
 }
 
 impl Classes {
@@ -850,43 +854,60 @@ impl Classes {
         root
     }
 
-    fn join(&mut self, a: &str, b: &str) -> Result<(), Error> {
+    fn join(&mut self, a: &str, b: &str) {
         let (ra, rb) = (self.root(a), self.root(b));
         if ra == rb {
-            return Ok(());
+            return;
         }
-        let mut chain = self.chain.remove(&ra).unwrap_or_else(|| vec![ra.clone()]);
-        chain.extend(self.chain.remove(&rb).unwrap_or_else(|| vec![rb.clone()]));
-        let joined = match (self.constant.remove(&ra), self.constant.remove(&rb)) {
-            (Some(x), Some(y)) => Some(one_constant(&x, &y).ok_or_else(|| two(&chain, &x, &y))?),
-            (x, y) => x.or(y),
-        };
-        self.parent.insert(rb, ra.clone());
-        if let Some(constant) = joined {
-            self.constant.insert(ra.clone(), constant);
+        if let Some(constants) = self.constants.remove(&rb) {
+            self.constants
+                .entry(ra.clone())
+                .or_default()
+                .extend(constants);
         }
-        self.chain.insert(ra, chain);
-        Ok(())
+        self.parent.insert(rb, ra);
     }
 
-    fn fix(&mut self, name: &str, constant: &Syntax) -> Result<(), Error> {
+    fn fix(&mut self, name: &str, constant: &Syntax) {
         let root = self.root(name);
-        let kept = match self.constant.get(&root) {
-            Some(held) => match one_constant(held, constant) {
-                Some(kept) => kept,
-                None => {
-                    let chain = self
-                        .chain
-                        .get(&root)
-                        .cloned()
-                        .unwrap_or_else(|| vec![root.clone()]);
-                    return Err(two(&chain, held, constant));
+        self.constants
+            .entry(root)
+            .or_default()
+            .push(constant.clone());
+    }
+
+    /// Give each class the one constant its ties make it, every tie being
+    /// read. A class tied to constants that are no one value is refused,
+    /// naming all its variables and all its constants, so the refusal is
+    /// the same in whatever order the ties are written. Of several such
+    /// classes, the refusal is the first by its own words.
+    fn settle(&mut self) -> Result<(), Error> {
+        let mut refused = Vec::new();
+        for (root, members) in self.members(&[]) {
+            let Some(constants) = self.constants.get(&root) else {
+                continue;
+            };
+            let mut values: Vec<Syntax> = Vec::new();
+            for constant in constants {
+                let same = values
+                    .iter_mut()
+                    .find_map(|held| Some((one_constant(held, constant)?, held)));
+                match same {
+                    Some((kept, held)) => *held = kept,
+                    None => values.push(constant.clone()),
                 }
-            },
-            None => constant.clone(),
-        };
-        self.constant.insert(root, kept);
-        Ok(())
+            }
+            match values.as_slice() {
+                [one] => {
+                    self.constant.insert(root, one.clone());
+                }
+                several => refused.push(apart(&members, several)),
+            }
+        }
+        match refused.into_iter().min() {
+            Some(why) => Err(Error::Refused(why)),
+            None => Ok(()),
+        }
     }
 
     /// Whether `a` and `b` are tied, one class: a variable no equality
@@ -953,14 +974,24 @@ fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
     )
 }
 
-/// The refusal of a class tied to two constants.
-fn two(chain: &[String], x: &Syntax, y: &Syntax) -> Error {
-    let named: Vec<String> = chain.iter().map(|name| format!("?{name}")).collect();
-    Error::Refused(format!(
-        "{} {} tied to both {x} and {y}, which no value is: a definition that holds of nothing",
+/// Why a class of the variables `members` is refused, tied to `values`,
+/// constants of which no two are one value: in words that do not follow
+/// the order its ties are written in.
+fn apart(members: &[String], values: &[Syntax]) -> String {
+    let mut named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
+    named.sort();
+    let mut said: Vec<String> = values.iter().map(ToString::to_string).collect();
+    said.sort();
+    let said = match said.as_slice() {
+        [first, second] => format!("both {first} and {second}"),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [] => String::new(),
+    };
+    format!(
+        "{} {} tied to {said}, which no value is: a definition that holds of nothing",
         named.join(", "),
         if named.len() == 1 { "is" } else { "are" },
-    ))
+    )
 }
 
 /// `definition`, a `(concept head …)`, closed over its body's equalities as
