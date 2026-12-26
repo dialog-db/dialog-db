@@ -1935,8 +1935,8 @@ What this changes for you:
   `PullError::WriterRacedItself`, and changes nothing. Its two heads may be of
   different versions now, and `theirs` may be the head of another writer that
   merged the other replica's commits.
-- A replica of another writer that holds one side's commits, and pulls the
-  other's head, answers the same.
+- A replica of another writer that holds one side's commits, and pulls a head
+  that holds the other's, answers the same, whoever wrote either head.
 - To go on, keep one of the two replicas. In the other, read what it wrote
   since they parted, and write that again in a replica that has pulled the
   remote. Give every machine a key of its own.
@@ -1946,7 +1946,9 @@ What this changes for you:
   not sign. Such a pull goes on: it sets the claim aside, keeps and merges the
   commits you have not pushed, and logs a warning. Before, those commits were
   dropped without an error.
-- A pull takes no more round trips than it did.
+- A pull that merges takes no more round trips than it did. A pull of a remote
+  that stands at an older head, which this replica has seen by another way and
+  whose tree it never read, takes up to three, once for each such head.
 
 Why: a commit that was reported as written and pushed must not go away without
 an error, and a peer must not be able to stop a replica.

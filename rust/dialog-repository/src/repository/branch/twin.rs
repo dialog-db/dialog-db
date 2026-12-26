@@ -24,22 +24,24 @@
 //! what it has yet to publish.
 
 use std::collections::BTreeSet;
+use std::future::ready;
 use std::sync::Arc;
 
 use dialog_corpus::history::{
     Context, Edition, History as _, Origin, TreeHistory, Version, Watermark, context_in,
-    region_entry,
 };
-use dialog_corpus::{DialogCorpusError, history_key_version, merge};
-use dialog_effects::authority::{Identify, OperatorExt as _};
-use dialog_search_tree::{Change, Prefetch};
+use dialog_corpus::{
+    COVERAGE_KEY_TAG, Datum, DialogCorpusError, HISTORY_KEY_TAG, Key, State, history_key_version,
+    merge,
+};
+use dialog_search_tree::{Change, Differential, Prefetch};
 use futures_util::TryStreamExt as _;
 use tracing::warn;
 
 use super::migrate::aligned;
 use super::pull::raced;
 use crate::repository::archive::TreeEnv;
-use crate::{Branch, Index, PullError, ResolveEnv, Revision, branch_of, origin_of};
+use crate::{Branch, Index, PullError, ResolveEnv, Revision};
 
 /// One side of a pull: its head, what the head has seen, and its tree.
 pub(super) struct Side {
@@ -99,6 +101,72 @@ pub(super) async fn context_of(
     Ok(Some(context))
 }
 
+/// What another writer's head claims of keys that did not sign it: for each
+/// line, the last edition the base holds, past which the claim is doubted.
+#[derive(Clone)]
+pub(crate) struct Doubts {
+    lines: Vec<(Origin, Option<Watermark>)>,
+}
+
+impl Doubts {
+    /// What a head that says `claimed` is taken to have seen.
+    pub(super) fn believed(&self, claimed: &Context) -> Context {
+        let mut believed: Context = claimed
+            .iter()
+            .filter(|(origin, _)| self.lines.iter().all(|(doubted, _)| doubted != *origin))
+            .map(|(origin, watermark)| (*origin, *watermark))
+            .collect();
+        for (origin, settled) in &self.lines {
+            if let Some(settled) = settled {
+                believed.set(*origin, *settled);
+            }
+        }
+        believed
+    }
+
+    /// Whether `version` is one the head has only its own word for.
+    fn doubts(&self, version: &Version) -> bool {
+        self.lines.iter().any(|(origin, settled)| {
+            *origin == version.origin
+                && settled.is_none_or(|settled| settled.edition < version.edition)
+        })
+    }
+
+    /// `changes`, which the head brings, without what it says under a doubted
+    /// version: else this replica's own head would carry it to the others.
+    pub(super) fn screen(
+        self,
+        changes: impl Differential<Key, State<Datum>>,
+    ) -> impl Differential<Key, State<Datum>> {
+        changes.try_filter_map(move |change| ready(Ok(self.keep(change))))
+    }
+
+    fn keep(&self, change: Change<Key, State<Datum>>) -> Option<Change<Key, State<Datum>>> {
+        let Change::Add(mut entry) = change else {
+            return Some(change);
+        };
+        if matches!(
+            entry.key.as_ref().first(),
+            Some(&HISTORY_KEY_TAG | &COVERAGE_KEY_TAG)
+        ) {
+            let recorded = history_key_version(&entry.key);
+            let doubted = recorded.is_ok_and(|version| self.doubts(&version));
+            return (!doubted).then_some(Change::Add(entry));
+        }
+        if let State::Added(datum) = &entry.value {
+            let doubted: Vec<Version> = datum
+                .versions()
+                .filter(|version| self.doubts(version))
+                .copied()
+                .collect();
+            if !doubted.is_empty() {
+                entry.value = State::Added(datum.retire_covered(&doubted)?);
+            }
+        }
+        Some(Change::Add(entry))
+    }
+}
+
 /// A key the two sides do not agree on: `origin` is its line, `last` the last
 /// edition both claim, and `settled` the last the base holds.
 struct Contested {
@@ -109,47 +177,47 @@ struct Contested {
 
 impl Twins {
     /// Refuse the pull when the two sides hold different commits under one
-    /// version, of this replica's writer or of either head's.
+    /// version, of any writer both have seen.
     ///
-    /// Answered from the two contexts, reading neither head's tree, unless
-    /// both have seen revisions of a writer past the ones the base holds.
-    /// While a key has one writer that takes a second way for its commits to
-    /// reach the upstream, or a sync whose base was not recorded.
+    /// Answered from the contexts of the two and of the base, reading neither
+    /// head's tree, unless both have seen revisions of a writer past the ones
+    /// the base holds. While a key has one writer that takes a second way for
+    /// its commits to reach the upstream, or a sync whose base was not
+    /// recorded.
     ///
     /// Another writer's head can claim commits of a key that did not sign
-    /// them, and that must not stop the pull. When it does, this is what to
-    /// take the head as having seen: of that key, what the base holds.
-    /// `None` when the two sides agree.
+    /// them, and that must not stop the pull. When it does, this is what not
+    /// to believe of it. `None` when the two sides agree.
     pub(super) async fn refuse<Env: ResolveEnv>(
         &self,
         branch: &Branch,
         store: &dyn TreeEnv,
         env: &Env,
-    ) -> Result<Option<Arc<Context>>, PullError> {
+    ) -> Result<Option<Doubts>, PullError> {
         let (ours, theirs) = (&self.ours, &self.theirs);
-        let authority = Identify.perform(env).await?;
-        let line = branch_of(branch.of(), authority.profile(), branch.name());
-        let origins = BTreeSet::from([
-            origin_of(&line, &authority.did()),
-            ours.head.origin(),
-            theirs.head.origin(),
-        ]);
-        let mut contested = Vec::new();
-        for origin in origins {
-            let (Some(our), Some(their)) = (ours.context.get(&origin), theirs.context.get(&origin))
-            else {
-                continue;
-            };
-            let last = our.edition.min(their.edition);
-            let settled = self.settled(branch, &origin, store).await?;
-            if settled.is_none_or(|settled| settled.edition < last) {
-                contested.push(Contested {
-                    origin,
-                    settled,
-                    last,
-                });
-            }
+        let shared: Vec<_> = ours
+            .context
+            .iter()
+            .filter_map(|(origin, our)| {
+                let their = theirs.context.get(origin)?;
+                Some((*origin, our.edition.min(their.edition)))
+            })
+            .collect();
+        if shared.is_empty() {
+            return Ok(None);
         }
+        let settled = self.settled(branch, &shared, store).await?;
+        let contested: Vec<_> = shared
+            .into_iter()
+            .map(|(origin, last)| Contested {
+                origin,
+                settled: settled.get(&origin).copied(),
+                last,
+            })
+            .filter(|Contested { settled, last, .. }| {
+                settled.is_none_or(|settled| settled.edition < *last)
+            })
+            .collect();
         let differing = match contested.is_empty() {
             true => BTreeSet::new(),
             false => Box::pin(self.differing(&contested, branch, store, env)).await?,
@@ -191,18 +259,7 @@ impl Twins {
             "the upstream's head claims commits of a key that did not sign them; \
              they are set aside, and what this branch holds of that key is kept"
         );
-        let mut believed: Context = theirs
-            .context
-            .iter()
-            .filter(|(origin, _)| doubted.iter().all(|(doubted, _)| doubted != *origin))
-            .map(|(origin, watermark)| (*origin, *watermark))
-            .collect();
-        for (origin, settled) in doubted {
-            if let Some(settled) = settled {
-                believed.set(origin, settled);
-            }
-        }
-        Ok(Some(Arc::new(believed)))
+        Ok(Some(Doubts { lines: doubted }))
     }
 
     /// Whether the upstream's tree holds the record of `version`, signed by
@@ -257,29 +314,36 @@ impl Twins {
         alone.iter().map(history_key_version).collect()
     }
 
-    /// What the base holds of `origin`, if it holds any.
+    /// What the base holds of the writers `shared` names, and maybe of
+    /// others.
     async fn settled(
         &self,
         branch: &Branch,
-        origin: &Origin,
+        shared: &[(Origin, Edition)],
         store: &dyn TreeEnv,
-    ) -> Result<Option<Watermark>, DialogCorpusError> {
+    ) -> Result<Context, DialogCorpusError> {
         let Some((tree, version)) = &self.base else {
-            return Ok(None);
+            return Ok(Context::new());
         };
-        if let Some(version) = version {
-            if let Some(context) = branch.contexts().cached(version).await {
-                return Ok(context.get(origin).copied());
-            }
-            if version.origin == *origin {
-                // The count only weighs which side of a merge is smaller, and
-                // it is at most this.
-                return Ok(Some(Watermark {
-                    edition: version.edition,
-                    count: version.edition.successor().value(),
-                }));
-            }
+        let Some(version) = version else {
+            return context_in(tree, &store).await;
+        };
+        if let Some(context) = branch.contexts().cached(version).await {
+            return Ok(Context::clone(&context));
         }
-        region_entry(tree, origin, &store).await
+        let mut context = match shared {
+            [(origin, _)] if *origin == version.origin => Context::new(),
+            _ => context_in(tree, &store).await?,
+        };
+        // The region holds where the head's own chain began. The count only
+        // weighs which side of a merge is smaller, and it is at most this.
+        context.set(
+            version.origin,
+            Watermark {
+                edition: version.edition,
+                count: version.edition.successor().value(),
+            },
+        );
+        Ok(context)
     }
 }

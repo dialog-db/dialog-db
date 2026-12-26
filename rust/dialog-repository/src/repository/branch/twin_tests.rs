@@ -17,7 +17,6 @@ use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::helpers::entropy;
 use dialog_corpus::history::{Edition, Origin, Version, Watermark};
-use dialog_corpus::tree::CorpusExt as _;
 use dialog_corpus::{
     ArchiveDelta, Cardinality, Datum, Fact, Instruction, Selector, State, Value, context_entry,
     history_key,
@@ -591,6 +590,90 @@ async fn it_is_not_stopped_by_a_lying_peer_on_a_filesystem_replica() -> Result<(
     believes_no_lie(async || directory(&root).await).await
 }
 
+/// What a lying peer said of a writer is not carried on by the writer's own
+/// head: a replica that has the commits themselves takes it.
+#[dialog_common::test]
+async fn it_does_not_carry_a_lie_on() -> Result<()> {
+    for lie in [(1, 1), (2, 2), (50, 9)] {
+        let lie = Lie {
+            claims: lie.0,
+            records: lie.1,
+        };
+        let world = World::new(2).await?;
+        let writer = world.replica("writer", volatile().await?).await?;
+        let liar = world.replica("other", volatile().await?).await?;
+        let honest = world.replica("third", volatile().await?).await?;
+        writer.write("base").await?;
+        writer.push(0).await?;
+        liar.pull(0).await?;
+        honest.pull(0).await?;
+        let kept = writer.write_all("mine", 2).await?;
+        writer.push(1).await?;
+        honest.pull(1).await?;
+        honest.write("honest").await?;
+        liar.write("theirs").await?;
+        let head = writer.branch.revision().context("a head")?;
+        liar.tell(lie, head.origin()).await?;
+        liar.push(0).await?;
+
+        writer.sync(0).await?;
+        honest
+            .sync(0)
+            .await
+            .with_context(|| format!("{lie:?}: the pull lands"))?;
+        let expected = all(&[&kept, &["theirs".into(), "honest".into()]]);
+        assert_eq!(honest.notes().await?, expected, "{lie:?}");
+    }
+    Ok(())
+}
+
+/// Two writers each take one twin's commits, and a third merges them. It is
+/// neither twin, and no head it meets is theirs.
+async fn refuses_between_others<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    for (first, second) in [(1, 1), (1, 2), (2, 1), (3, 1), (2, 3)] {
+        let world = World::new(2).await?;
+        let one = world.replica("writer", disk().await?).await?;
+        one.write("base").await?;
+        one.push(0).await?;
+        one.push(1).await?;
+        let two = world.replica("writer", disk().await?).await?;
+        two.pull(1).await?;
+        one.write_all("one", first).await?;
+        one.push(0).await?;
+        two.write_all("two", second).await?;
+        two.push(1).await?;
+        for (name, remote) in [("alice", 0), ("bob", 1)] {
+            let replica = world.replica(name, disk().await?).await?;
+            replica.pull(remote).await?;
+            replica.write(name).await?;
+            replica.push(remote).await?;
+        }
+        let carol = world.replica("carol", disk().await?).await?;
+        carol.pull(0).await?;
+        carol
+            .is_refused(1, &format!("{first} and {second}"))
+            .await?;
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_refuses_to_merge_two_who_took_a_twin_each() -> Result<()> {
+    refuses_between_others(volatile).await
+}
+
+/// Native only, as `it_is_not_stopped_by_a_lying_peer_on_a_filesystem_replica`
+/// is: the web run of `it_refuses_to_merge_two_who_took_a_twin_each` pins the
+/// same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_refuses_to_merge_two_who_took_a_twin_each_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    refuses_between_others(async || directory(&root).await).await
+}
+
 /// The blocks a pull of `remote` fetches, and the round trips it takes.
 async fn cost(who: &Replica<VolatileSpace>, remote: usize) -> Result<(usize, u64)> {
     let env = Counting::new(who.session.clone()).in_rounds();
@@ -614,10 +697,12 @@ async fn write_many(who: &Replica<VolatileSpace>, name: &str, many: usize) -> Re
     Ok(())
 }
 
-/// Telling two writers apart costs a pull no round trip. The bounds are what
-/// each pull took before it was asked.
+/// Telling two writers apart costs a pull that merges no round trip: the
+/// bounds are what each took before it was asked. A remote at an older head
+/// this replica has seen, and whose tree it never read, is the exception. Its
+/// version answered that pull at no read, and what tells is in the tree.
 #[dialog_common::test]
-async fn it_asks_no_round_trip_of_a_pull() -> Result<()> {
+async fn it_asks_no_round_trip_of_a_merge() -> Result<()> {
     let _entropy: entropy::Seeded = Seed::new(7).entropy();
     let mut excess = Vec::new();
     let mut expect = |pull: &str, took: (usize, u64), trips: u64| {
@@ -658,6 +743,44 @@ async fn it_asks_no_round_trip_of_a_pull() -> Result<()> {
     other.push(1).await?;
     write_many(&writer, "more", 1_200).await?;
     expect("a first merge", cost(&writer, 1).await?, 2);
+
+    // A remote stands at a head it has seen by another, and never read.
+    let world = World::new(2).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    let other = world.replica("other", volatile().await?).await?;
+    write_many(&writer, "base", 1_200).await?;
+    writer.push(0).await?;
+    writer.push(1).await?;
+    writer.write("more").await?;
+    writer.push(0).await?;
+    other.pull(0).await?;
+    expect("an older head never read", cost(&other, 1).await?, 3);
+    expect("the same head again", cost(&other, 1).await?, 0);
+
+    // Every writer both know is asked about, however many they are.
+    let world = World::new(1).await?;
+    let writer = world.replica("writer", volatile().await?).await?;
+    write_many(&writer, "base", 1_200).await?;
+    writer.push(0).await?;
+    let mut others = Vec::new();
+    for at in 0..50 {
+        let name = format!("other{at}");
+        let other = world.replica(&name, volatile().await?).await?;
+        other.pull(0).await?;
+        other.write(&name).await?;
+        other.sync(0).await?;
+        others.push(other);
+    }
+    others[0].write("once").await?;
+    expect("a merge of 50 writers", cost(&others[0], 0).await?, 4);
+    others[0].push(0).await?;
+    for other in &others {
+        other.write("again").await?;
+        other.sync(0).await?;
+    }
+    others[0].write("more").await?;
+    let took = cost(&others[0], 0).await?;
+    expect("a second merge of them", took, 4);
 
     assert!(excess.is_empty(), "{excess:#?}");
     Ok(())

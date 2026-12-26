@@ -1969,6 +1969,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         (&base, &upstream, local),
         ours_context.clone(),
         strangers,
+        None,
         durables.archive(),
         store,
     )
