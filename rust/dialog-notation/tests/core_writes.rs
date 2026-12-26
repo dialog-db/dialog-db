@@ -152,7 +152,7 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `retract`"#,
         ),
         (
-            r#"(assert (:memory claim/one {:the :xyz.n/a :of ?n :is "x"}))"#,
+            r#"(assert (:memory claim-one {:the :xyz.n/a :of ?n :is "x"}))"#,
             |error| matches!(error, Error::Refused(_)),
             "leaves its entity open: a top-level `assert`",
         ),
@@ -237,7 +237,7 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
     let expected = rows(
         &mut notebook,
         "(select (?e :n/note {:x ?x})
-           ({:relation :xyz.n/note :payload {:x ?x}} entity/from ?e))",
+           ({:relation :xyz.n/note :payload {:x ?x}} entity-from ?e))",
     )
     .await?;
     assert_eq!(expected.len(), 1, "{expected:?}");

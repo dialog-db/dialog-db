@@ -180,6 +180,20 @@ pub(crate) fn source_selector(rule: &Entity) -> Selector<Constrained> {
     Selector::new().the(source_attr()).of(rule.clone())
 }
 
+/// [`source_selector`] for a read of a tree, which finds the body in the
+/// index by attribute. There the bodies of the rules about syntax lie in one
+/// region, which their first lookup asks for ahead where it is small
+/// ([`syntax`]). An exact entity would be read from the index by entity, a
+/// block nobody asked for, and a cold read would wait for it once more.
+///
+/// It can give a fact of an entity whose name goes on from the rule's, which
+/// a peer may have written: a reader takes those `of` the rule alone.
+pub(crate) fn stored_source_selector(rule: &Entity) -> Selector<Constrained> {
+    Selector::new()
+        .the(source_attr())
+        .of_starting_with(rule.to_string())
+}
+
 /// Extract the rule entities from a batch of `dialog.rule/conclusion`
 /// facts — each fact's `of` is a rule entity.
 pub(crate) fn rule_entities(conclusion_claims: Vec<Fact>) -> Vec<Entity> {

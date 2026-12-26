@@ -14,6 +14,295 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a relation of syntax is written `:syntax-form`
+
+For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
+
+```clj
+(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+  (?form :syntax-form `(app/greet ?who ?text)))
+```
+
+What this changes for you:
+
+- `:syntax/form`, `:syntax/expansion*`, `:syntax/claim*`, `:syntax/induction*`,
+  `:syntax/deduction*`, `:syntax/error*`, `:syntax/warning*`, `:syntax/origin*`
+  and `:syntax/approved-with*` have a `-` for the `/`. A name of before is one of
+  an author's that nobody claims, `Error::Undeclared`. Entries below this one
+  use the names of before.
+- `:syntax-form` is short for `:dialog/syntax-form`, and one rule written both
+  ways is one rule. A keyword that is a value stays as written.
+
+Why: `:syntax/form` read as a name of an author's namespace `syntax`, which is
+now open to authors.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored macro says `:dialog.syntax/form`, as
+  before, and keeps its identity.
+
+### Breaking: a word is Dialog's with no slash or under `dialog/`, and every other is open to macros
+
+For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
+`design/macros/stored-syntax-rules.md`, call 10, argues it.
+
+What this changes for you:
+
+- A macro may be for a word under `claim/`, `collection/`, `math/`, `syntax/`,
+  `text/` or `view/`, which were Dialog's. `view/html` is the one that stays
+  refused, until it is a rule as others are.
+- A claim and a concept named with no namespace, `:title`, or under `dialog/`
+  is refused, `Error::DialogName`. Name it `:app/title`.
+- A word a host's display expands (`Analyzer::with_macro`, `view/tui`) is that
+  host's: a macro for it is refused there, `Error::Builtin`, and one another
+  replica stored takes no part there. Anywhere else it is a word as any.
+- `dialog_query::definition::syntax::OWN_NAMESPACES` is gone. Ask
+  `is_dialog_operator`.
+- `SyntaxRules::except` leaves out the rules for the words it is given.
+
+Why: a library's `view/tui` or `math/matrix` is a third party's as `app/greet`
+is, and a name Dialog adds later takes none of an author's.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An older release sets aside a macro for one of
+  the words that are open now, with a warning.
+- A document that claims a name with no namespace has to be respelled. Facts are
+  kept under the attribute the claim says, so none of them move.
+
+### `(app/p ... _)` is any use of a word, and a macro hands on what may be missing
+
+For [#1876](https://github.com/dialog-db/dialog-db/issues/1876) and
+[#1877](https://github.com/dialog-db/dialog-db/issues/1877).
+`design/macros/engine-gaps.md` argues it.
+
+```clj
+(deduce (?f :syntax/expansion* `(app/log ?p {:name ?name :note (option ?note)}))
+  (?f :syntax/form `(app/person ?p {:name ?name :note (option ?note)})))
+```
+
+`(app/person person:bob {:name "Bob"})` comes to
+`(app/log person:bob {:name "Bob"})`.
+
+What this changes for you:
+
+- A pattern `(app/p ... _)` fits `(app/p {:a 1})`. It fitted parts in order
+  alone, and said nothing of the uses it left out. `(app/p ... ?rest)` does not
+  fit it, as before: `?rest` is a list of parts.
+- `(option ?note)` may stand as the value of a key in the named parts of a form
+  whose word is an author's. It was refused there
+  (`CollectedError::NothingLeftOut`). Where the other macro needs the key, the
+  use is refused.
+- A use that leaves out a key a macro of its word needs, and fits otherwise, is
+  refused by `Error::Lacking`, which names the key. It was `Error::Unknown`.
+
+Why: a pattern that reads as open left uses out, and a macro built on another
+could not pass along what it had not been given.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. No release has stored a rule about syntax.
+
+### Breaking: a name with no slash is short for the same name under `dialog/`
+
+[#1893](https://github.com/dialog-db/dialog-db/pull/1893), for [#1871](https://github.com/dialog-db/dialog-db/issues/1871).
+
+An author writes a formula by a name with no slash, and a stored definition
+holds the full one:
+
+```clj
+({:of ?a :with ?b} math-sum ?c)          ; an author's
+({:of ?0 :with ?1} dialog/math-sum ?2)   ; stored
+```
+
+So `math/sum` is now `math-sum`, `text/upper-case` `text-upper-case`,
+`entity/from` `entity-from`, `syntax/read` `syntax-read`, and `dialog/position`
+may be written `position`. A pick in a primitive form is `claim-one`,
+`claim-many`, `claim-max` or `claim-min`. `=`, `<`, `starts-with` and
+`coalesce` are written as before, and stored as `dialog/=` and so on.
+`view/html` keeps its name. Entries below this one use the names of before.
+
+What this changes for you:
+
+- Text of the notation that says `math/sum` or `claim/one` is refused,
+  `Error::UnknownFormula`, and the message gives the new name.
+  `scripts/rename-formulas.py PATH` in the repository respells files.
+- Any other formula there is none of is refused as `Error::UnknownFormula` too,
+  with the names there are. It was `Error::Unsupported`. In the answers of
+  `syntax-analyze` its code is `unknown-formula`.
+- `Definition::write` gives the full names and `Definition::read` takes no
+  others: a short name, or one of before, is `ReadError::Spelling`.
+  `definition::Formula::name` is the full name.
+- `dialog_notation::supplied::{READ, EXPAND, ANALYZE}` are the notation's names,
+  `syntax-read` and so on. The engine's are in `dialog_query::supplied`.
+- A macro's premises are stored with the full names too, and one with a formula
+  this replica has none of is set aside with a warning, as a rule of a newer
+  version is. What a pattern or a template says stays as it is written.
+- `dialog_query::formula::name` turns one spelling into another.
+- The JSON form of a premise is as it was: `"assert": "math/sum"`.
+
+Why: one rule says whose a name is. Dialog's are those with no slash and those
+under `dialog/`, so a formula added later takes no name of an author's.
+
+#### Compatibility and migration
+
+- No rule stored by a release or on this branch is rewritten, and none changes
+  its identity: rule bodies hold the JSON form, whose names stay. A rule stored
+  from text of before answers as it did, and is shown back with the new names.
+- Text of the notation kept in a space, such as the source of a notebook's cell,
+  is not rewritten. It is refused when it is next checked, and has to be
+  respelled.
+- The canonical value of a rule ([#1613](https://github.com/dialog-db/dialog-db/issues/1613))
+  changes for every rule. A stored macro is kept and named by it, so one stored
+  from this branch before this change is read no more: it is set aside with a
+  warning, and an approval that names it names nothing. Store it again from its
+  text. No release stored one.
+
+### Breaking: a relation named in a macro means what the macro's author claims
+
+[#1858](https://github.com/dialog-db/dialog-db/pull/1858). `design/macros/template-names.md` argues it.
+
+```clj
+; one document
+(claim (:app/greeting text) :demo.app/greeting)
+(concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
+  (?form :syntax/form `(app/greet ?who ?text)))
+
+; another, on another replica
+(claim (:app/greeting text) :other.app/salute)
+(app/greet person:ada "Hello") ; writes demo.app/greeting
+```
+
+The name in the template used to mean what the document that used the macro
+claimed, so this wrote `other.app/salute`, and was refused where the document
+claimed no such name. The stored rule now carries what the names of its
+templates mean.
+
+What this changes for you:
+
+- A document that uses a macro needs no claim of the names the macro writes.
+- To write a relation of the user's, take it as a part of the form,
+  `(app/greet-as ?rel ?who ?text)`: a name the form is given means what the
+  document that gives it says.
+- `dialog_query::definition::Deduce` has a field, `names`, and there are
+  `definition::{Claimed, Names}`. `syntax_rules::stored` fills it from the
+  claims it is given, and `syntax_rules::told` says it as `:names`.
+- A form that holds one name as two relations, where a rule about the form says
+  that name in its pattern, is refused, `Error::TwoMeanings`. One the document
+  and the author claim alike is one relation.
+- A template that names a relation its author claims nowhere is refused where
+  the macro is written, `Error::Unclaimed`: write the claim beside the macro. The
+  name of a concept needs one too, and the command a page's handler posts. A
+  keyword that may be data, as a value or as a part of another macro's form, is
+  not refused.
+- Markup a macro writes that posts a command its author claims is refused,
+  `Error::Posted`, where the document that uses it does not claim the command
+  as the author does: a page posts text, which that document's claims read.
+- A template that writes the relation of approvals under a name its author
+  claims is refused where the rule is written, `Error::Approves`.
+
+Why: a macro is shared by syncing it, and its author cannot know what other
+documents call their relations. A rule that wrote another relation for each
+reader was no one rule.
+
+#### Compatibility and migration
+
+- A stored rule about syntax whose templates name a relation its author claims
+  has one more key, `:names`, so its entity differs from the one a build of
+  this branch gave it. No release stored such a rule, so nothing is migrated: a
+  rule stored by such a build keeps its entity and its old meaning, and the
+  text submitted again is another rule.
+- An older release expands nothing by a stored rule, with this key or without.
+
+### A cold read finds stored rules in fewer round trips
+
+Part of [#1410](https://github.com/dialog-db/dialog-db/issues/1410). `design/macros/cold-start/ahead.md` has the numbers.
+
+A replica that holds part of a space asked for the bodies of rules ahead, and
+then read them from another index, so it waited for them once more. It now reads
+them from the blocks it asked for. A branch on which no read has asked ahead,
+such as one that only commits, reads them as before. The first lookup of the rules
+about syntax a document uses asks for all of them beside the index, where they
+lie in four blocks or fewer.
+
+What this changes for you:
+
+- A first read that a rule answers takes one round trip less where it fetches
+  ahead, and more of them less where a chain of rules answers it among hundreds
+  of others. A check of a document whose macros the branch stores takes one
+  less, or up to four where macros expand to other macros.
+- A check alone can fetch a few blocks more than the rules it uses.
+- A commit of a rule on a branch that was read before can take a round trip or
+  two more: 5 of 30 did, right after a peer's commit was merged.
+- No API changes.
+
+Why: on a cold replica each round trip is a wait for the network.
+
+### Breaking: a number is written through its claim's type
+
+[#1738](https://github.com/dialog-db/dialog-db/pull/1738), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
+
+A claim's type says how it reads the numbers of its relation: an `integer`
+claim reads a stored `4.3` as `4`. A write now compares through the type too.
+Asserting `4` through that claim over the `4.3` changes nothing, since the
+claim reads `4` there already, and asserting `5` replaces it. An app of
+lower precision that writes back what it read no longer takes away the
+detail another app keeps.
+
+What this changes for you:
+
+- `(assert (?p :p/score 4))` under `(claim (:p/score integer) …)` leaves a
+  stored `4.3`, and records nothing. So do an effect, an `induce`, a typed
+  concept or attribute written from Rust, and a write into any layer. Through
+  `decimal:2` a `4.36` leaves a `4.369`. Release 0.5.0 left the `4.3` too;
+  the builds since [#1120](https://github.com/dialog-db/dialog-db/pull/1120)
+  wrote the `4`.
+- Under a claim of `any` a `4` is the number four and replaces a `4.3`, as it
+  does under `float`. A number written with no declared type, such as
+  `the!("item/size").of(item).is(4)`, is written the same way.
+- A stored effect says the type it writes through, of a written number as of a
+  variable, `:is (integer 4)`, so it writes the same on a replica that has
+  the rule and not the claim. You still write a plain `4`.
+- Rules that retract the `4.3` and write a `4` through `integer` in one round
+  leave the `4`: a write that would have changed nothing takes the place of
+  the number it read, once that number is retracted.
+- `Change` and `Instruction` have a new variant, `AssertThrough(…, type)`, a
+  number asserted under cardinality one through a type. A `match` on either
+  needs an arm for it; `Change::asserted`, `Instruction::asserted` and
+  `Instruction::fact` answer for both kinds of assertion. `Update` has
+  `associate_through` and `associate_through_in`, which are `associate` and
+  `associate_in` where a type implementing it does not say otherwise.
+  `Attribution` has a field `lens`, and `ConceptField` a method `associate`,
+  which a derived concept writes each field with.
+- A rule whose premises read one number as two types, a natural and a float,
+  may write it as either: the number is of both. The engine refused such a
+  write as the narrower type.
+- A rule shown back says the type of a number it writes, `(integer 4)`.
+- An effect that writes a whole number no float is, tied to a variable as in
+  `(?k = 9007199254740993)`, into a `float` field keeps the nearest float,
+  as it does where the number is written in the field itself.
+- A relation of many values, a member of a record, and a retraction compare
+  numbers as they did, by the number stored.
+
+Why: a type says how an attribute sees a relation several apps share. A write
+that changes nothing the writer can see should change nothing for the others.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no fact is stored in a new form.
+- An effect or `induce` that writes a number through a claim of a number type
+  is stored with that type, so it is another rule than the one an earlier
+  release stored for the same document. An effect submitted again under its
+  name replaces the earlier one. An `induce` with no name submitted again
+  stands beside the earlier one, and both fire: retract the earlier one.
+- A rule stored before is not changed. One that writes a variable says no type
+  and still replaces a `4.3` with a `4`. One that writes a number says the
+  type the number was spelled in, `natural` for a `4`, and is compared
+  through that.
+- An older release reads what this one stores, and compares a rule's writes as
+  it did before. The exception is an effect that reads one number as two types
+  and writes the narrower: an older release sets it aside as invalid.
+
 ### A rule registry answers a concept by the names its reader gives
 
 [#1833](https://github.com/dialog-db/dialog-db/pull/1833), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).
@@ -38,6 +327,26 @@ Why: a name is the reader's, and says which of its fields a value is for.
 #### Compatibility and migration
 
 - Nothing stored or synced changes.
+
+### An `unless` that ties a missing value to a record answers
+
+[#1928](https://github.com/dialog-db/dialog-db/pull/1928), for [#1908](https://github.com/dialog-db/dialog-db/issues/1908).
+
+`(?p :k/q (option ?g)) (unless (?g = {:m 1 ... _}))` was accepted, and every
+read of it failed at the first subject that has no `:k/q`. A missing value is
+no record, so the subject is now kept, as it is by `(unless (?g = 1))`.
+
+What this changes for you:
+
+- A select, a `deduce`, a concept or an `induce` with such an `unless` answers
+  where it failed with `Constraint violation: ?~1 == {…}`. The same holds for a
+  tuple, `(unless (?g = [1 _]))`, and with the sides of the `=` turned round.
+- In Rust, `Equality` over a composite gives no row where the other side is
+  missing. `EvaluationError::ConstraintViolation` is left for an equality
+  neither side of which is decided.
+
+Why: what is accepted has to run, and a peer could write such a rule and break
+the reads of its conclusion on every replica that pulled it.
 
 ### Breaking: rules about syntax are evaluated in one place, and the expander is gone
 
@@ -124,6 +433,12 @@ What this changes for you:
   `_` and a premise under `unless` bind nothing that may be missing and are
   written as before. No existing document is refused by this: a whole claim
   could not be typed `(option …)`.
+- **Breaking.** So is one read from a member of a record claimed
+  `(option …)`, `(?p :app/card {:nick ?n})`
+  ([#1878](https://github.com/dialog-db/dialog-db/issues/1878)). It skipped
+  the records without the member. Write `{:nick (option ?n)}`, and `(text ?n)`
+  beside it for the records that have it. A concept that no claim is written
+  for is read as before.
 - An entity that only optional premises name is refused
   (`Error::OnlyOptional`). It was refused for a named variable with a message
   of the engine's, and for `_` when the select ran.
@@ -243,9 +558,9 @@ check that knew of none refused, or misread, what the branch defines.
 #### Compatibility and migration
 
 - What a stored rule reads and writes is kept by the attribute, and a claim's
-  `(option …)` is no part of it. So a rule that reads plainly, or writes what
-  may be missing, runs as it did on any replica once the claim is changed;
-  it is refused only when its text is submitted again. Nothing is rewritten.
+  `(option …)` is no part of it, of a whole value or of a member. So a rule
+  that reads plainly, or writes what may be missing, runs as it did on any
+  replica; it is refused only when its text is submitted again. Nothing is rewritten.
 - A macro that marks a key (above) is stored as it is written, in the
   encoding there was. An older release refuses the rule and uses no form by
   it, with a warning at the form. It also refuses a document that claims
@@ -1063,7 +1378,6 @@ What this changes for you:
   steps inside a form are among `Rules::steps`, each with the way to the
   place it applied at.
 
-||||||| base
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
@@ -1920,6 +2234,31 @@ it admits, and nothing said which one it was.
 - A history that 0.5.0 wrote with such a hole is opened, read, pulled and
   merged past it.
 
+### A poll of a live query answers as of one head
+
+[#1827](https://github.com/dialog-db/dialog-db/pull/1827), for [#678](https://github.com/dialog-db/dialog-db/issues/678).
+
+A poll that finds many entities touched evaluates its query once for each.
+Each evaluation read the branch at the head it stood at by then, and a stack's
+layers likewise, so a commit landing in the middle gave rows of two heads in
+one answer. The next poll put it right.
+
+What this changes for you:
+
+- What a poll answers held at one head: the one it found when it began. A
+  commit, or a write into a memory layer or into the session overlay, that
+  lands while it reads is answered by the next poll.
+- Through a stack each durable layer is read where that head points it, and
+  each memory layer as it stood then.
+- A write of the branch and of a memory layer together, made on another thread
+  while a poll begins, can still be met half done: the poll then answers with
+  one of the two, and the next poll puts it right. Where writes and polls run
+  on two threads this is met more often than before
+  ([#1910](https://github.com/dialog-db/dialog-db/issues/1910)).
+- A poll asks the store for what it asked before.
+
+Why: an answer made of two heads is one no reader could have been given.
+
 ### Breaking: a stored fold is named by its own rule, and nothing else answers under its name
 
 [#1608](https://github.com/dialog-db/dialog-db/pull/1608), for
@@ -1960,6 +2299,38 @@ What this changes for you:
 Why: what a count answers must not depend on what a peer chose to store
 under its name, and the name can now be checked from the rule's bytes
 alone.
+
+### Breaking: an `=` holds where both of its values are missing
+
+[#1821](https://github.com/dialog-db/dialog-db/pull/1821), for [#1584](https://github.com/dialog-db/dialog-db/issues/1584) and [#1094](https://github.com/dialog-db/dialog-db/issues/1094).
+
+`(?v = ?w)` says what one name in both places says: both are the same value,
+or both are missing. A select, a concept and a short `deduce` answered so
+already. A `deduce` with `:when` did not.
+
+What this changes for you:
+
+- `(?p :a/n (option ?v)) (?p :a/m (option ?w)) (?v = ?w)` in a `deduce` with
+  `:when` also answers a subject that has neither. To have only those that hold
+  a value, read one of the two without `option`.
+- Two optional reads with no type in common, a natural and a boolean, may be
+  tied by `=`, and answer where both are missing. That was refused, or accepted
+  by some forms. A select of them begins with a plain read: one that begins with
+  an optional read or with the `=` is refused, as before.
+- `(unless (?v = ?w))` leaves out the subjects that have neither, as before.
+- A rule's head writes of such a variable what it writes of the one it is tied
+  to: `{:x ?w}` leaves the member out, `(count ?w)` counts none.
+
+Why: a rule contradicted itself. A subject with neither value passed neither
+`(?v = ?w)` nor `(unless (?v = ?w))`, and one body answered differently in a
+select and in a rule.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity changes, and there is
+  nothing to run. A stored rule that ties two values that may both be missing
+  derives more once this release opens the branch: the subjects where both are.
+  An older release beside it, on the same data, does not derive them.
 
 ### Breaking: a rule saved again keeps its place in the order of installs
 
@@ -3023,7 +3394,7 @@ What this changes for you:
 - **A tie, `(?v = 1)`,** compares what the read gives `?v` in a select and a `deduce`: over an `integer` claim it holds of a stored `1.5`, which reads as `1`. In a concept it is the `1` written in the read, and finds only the stored `1` (#1281).
 - **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
 - **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
-- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it. Do not rely on that for a claim of a whole type: by design a `4` written through an `integer` claim over a stored `4.3` is to change nothing, and #1510 brings that back.
+- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it. Do not rely on that for a claim of a whole type: by design a `4` written through an `integer` claim over a stored `4.3` changes nothing, which #1510 brings back.
 - **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer`, and dropped one that rested on two facts when either went (#1299). One asked with a number under `decimal:N` missed each number whose places read as it, a `1.5` for a `1` under `decimal:0`.
 - **A number written under `decimal:N`** in a concept of several fields finds every row that the field alone finds. Some were lost, by how many facts the branch held (#1320).
 - **A concept of fields of cardinality many asked for one number** either merges the scans of its fields or looks the other fields up entity by entity. A number's estimate was often far too high, so numbers that few entities hold were merged as well, also where the look-ups were many times the faster. Up to 20 times as many entities may hold the other fields as the number for a merge, as before. From there it looks them up where what it looks up is held locally. Where that would have to be fetched, it merges until about 256 times as many, since a merge then fetches fewer blocks. Of 10,000 entities, on a replica that holds none of the tree and fetches nothing ahead:
@@ -3638,6 +4009,24 @@ R48 agreed claims lose `:in`).
   An embedder calls nothing: no stored fact moves, and no
   `Branch::upgrade_rules` is needed.
 
+### A row that says a field is missing is held to the facts the read asks for
+
+[#1860](https://github.com/dialog-db/dialog-db/pull/1860) · [#1830](https://github.com/dialog-db/dialog-db/issues/1830)
+
+An `OptionalAttributeQuery` with a constant `deduced`, or a constant `cause`,
+reads only the facts that are of it. A row that said the value is missing was
+still dropped where the relation had any other fact.
+
+What this changes for you:
+
+- Such a row is kept where the read finds nothing: over a written fact with
+  `deduced: true`, over a deduced one with `deduced: false`, and under a cause
+  that no fact has.
+- A read that names neither, or a variable for either, answers as before.
+
+Why: a row that says nothing of the value learned that it is missing, so
+which premise ran first decided whether there was an answer.
+
 ### Breaking: a count, a length and any other number a premise makes equals a stored number of its value
 
 [#1740](https://github.com/dialog-db/dialog-db/pull/1740), for [#1440](https://github.com/dialog-db/dialog-db/issues/1440).
@@ -4030,6 +4419,40 @@ What this changes for you:
 
 Why: a rule stored under 0.6 cannot be told what its author meant after
 the fact, so the stored form has to say it before the release.
+
+### Breaking: a rule that tests for what it concludes stops no read
+
+[#1868](https://github.com/dialog-db/dialog-db/pull/1868), for [#1843](https://github.com/dialog-db/dialog-db/issues/1843).
+
+A rule that concludes `d/a` unless `{d/a, s/b}` holds tests for what it
+concludes itself. It was accepted, and from then on every read of `d/a`, and
+every read of `dialog.rule/quarantined`, failed with "negates its own
+conclusion". One such rule from a peer was enough. It is now set aside and
+reported like any other rule on a cycle, and the rest answers.
+
+What this changes for you:
+
+- Reads of a relation such a rule concludes answer what is stored and what the
+  other rules conclude. The rule is listed under `dialog.rule/quarantined`.
+- A rule that concludes `d/a` and `d/b` and tests for `d/a` alone goes on
+  concluding `d/b`. Before, reads of both failed.
+- A read of two relations one rule concludes no longer gives a row from the
+  part of that rule that is set aside. A read of `d/a` alone gave no such value,
+  and a read of `d/a` with `d/b` did, where nothing was stored under either.
+- Such a rule can still be written, and answers nothing. The commit will refuse
+  it with [#1638](https://github.com/dialog-db/dialog-db/issues/1638).
+- `DeductiveRule::covering` returns `Option<DeductiveRule>`, where it returned a
+  `Result` of one: a body that does not compile under the concept read is no
+  shortcut, and no error. `Exact` has a new field, `source`, the identities its
+  rule is installed under.
+
+Why: a rule a peer wrote must not stop a working replica from reading.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A replica that holds such a rule reads again
+  once it is upgraded, with nothing to run. Release 0.5.0 fails the same reads
+  while it holds the rule; retracting the rule cures it there.
 
 ### Breaking: an effect fires on the relation in its head alone
 

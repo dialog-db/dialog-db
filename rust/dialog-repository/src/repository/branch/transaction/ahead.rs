@@ -239,12 +239,12 @@ async fn foretell_arrivals<Env: RuleEnv>(
     let mut bodies = Vec::new();
     let (index, source) = (reads_attr(), source_attr());
     for row in arrivals.rows.iter().flat_map(|(_, rows)| rows) {
-        let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = row;
+        let fact = row.fact();
         touched.insert(Reach::Relation(fact.the.clone()));
         if fact.the == index {
             arrived.insert(fact.of.clone());
         }
-        if let Instruction::Assert(fact, _) = row
+        if let Some(fact) = row.asserted()
             && fact.the == source
             && let Value::Bytes(body) = &fact.is
         {

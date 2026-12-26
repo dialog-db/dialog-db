@@ -11,19 +11,36 @@
 //!
 //! ```clj
 //! (claim (:app.do/part* any) :app.do.form/part)
-//! (deduce {:when   #{(?f :syntax/form `(app/do ?part))}
+//! (deduce {:when   #{(?f :syntax-form `(app/do ?part))}
 //!          :assert #{(?f :app.do/part* ?part)}})
 //! ; is stored as
 //! (deduce {:version "1"
-//!          :when   #{(_ claim/one {:the :dialog.syntax/form :of ?0
+//!          :when   #{(_ dialog/claim-one {:the :dialog.syntax/form :of ?0
 //!                                  :is `(app/do ?1)})}
-//!          :assert #{(_ claim/many {:the :app.do.form/part :of ?0 :is ?1})}})
+//!          :assert #{(_ dialog/claim-many {:the :app.do.form/part :of ?0 :is ?1})}})
 //! ```
 //!
-//! A pattern and a template are stored as they are written: a name in one
+//! A pattern and a template are stored as they are written. What a name in a
+//! template means is stored beside them, by the claim of the rule's author:
+//!
+//! ```clj
+//! (claim (:app/greeting text) :demo.app/greeting)
+//! (deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
+//!          :assert #{(?f :syntax-expansion*
+//!                        `(assert (?who :app/greeting ?text)))}})
+//! ; is stored with
+//! :names {app/greeting #{{:the :demo.app/greeting :many false :type text}}}
+//! ```
+//!
+//! So the rule means one thing wherever it is used, and two authors who claim
+//! one name as two relations wrote two rules. A name the author claims nowhere
 //! is what the form that uses the rule means by it. The parts of a call
 //! written with names, `(app/do name: ?n)`, are the call of a map, which is
 //! how the reader gives `(app/do {:name ?n})` too.
+//!
+//! What stands between two parts, a formula, a comparison or a pick, is stored
+//! by its full name, `dialog/math-sum`, and told by the short one. In a pattern
+//! or a template it is syntax, and stays as it is written.
 //!
 //! What the stored form has no words for is refused by name, before
 //! anything is stored: a claim of a type other than `any`, a variable key
@@ -39,6 +56,7 @@ use std::sync::Arc;
 use dialog_corpus::{Composite, Entity, Relation, Value};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::definition::{Definition, Member, Pick, Premise, The};
+use dialog_query::formula::name::{NAMESPACE, short};
 
 use dialog_repository::SyntaxRules;
 
@@ -46,21 +64,23 @@ use super::ahead;
 use super::approval::Approvals;
 
 use super::engine::{Expanded, Gathered, Rules};
+use super::names::{self, NAMES};
 use super::reading::{Reading, Readings};
 use super::{Eval, lower};
 use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
+use crate::phase;
+use crate::phase::claim::{Claim, Relations};
 use crate::phase::expand::SHAPES;
-use crate::phase::{self, core::Core};
 use crate::primitive::{QUASIQUOTE, QUOTE, TYPES};
 use crate::syntax::{Syntax, number};
 use crate::{Error, read};
 
-/// The domain the relations of syntax are kept under, and the one they are
-/// written under.
+/// The domain the relations of syntax are kept under, and what the names they
+/// are written by begin with.
 const KEPT: &str = "dialog.syntax/";
-const WRITTEN: &str = "syntax/";
+const WRITTEN: &str = lower::WRITTEN;
 
 /// The rule `rule` is, as it is stored, the relations it names by what
 /// `claims` say of them.
@@ -68,13 +88,27 @@ const WRITTEN: &str = "syntax/";
 /// The value reads back as the rule: one that would not is refused here,
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    let mut relations = Relations::new();
+    let read = claims.iter().filter_map(|claim| Claim::read(claim).ok());
+    read.for_each(|claim| relations.declare(claim));
+    stored_by(rule, claims, &relations)
+}
+
+/// [`stored`], the names its templates write by what `relations` say of them:
+/// those its author's document has, claimed there or before it.
+pub(super) fn stored_by(
+    rule: &Syntax,
+    claims: &[Syntax],
+    relations: &Relations,
+) -> Result<SyntaxRule, Error> {
     let read = lower::read(rule, &phase::Words::new())?;
+    let read = by_author(read, relations);
     // The name is no part of the rule, and is held to what any rule's is.
     let named = read.core.keys.iter().find(|(key, _)| key == "name");
     if let Some((key, name)) = named.filter(|(_, name)| name.as_label().is_none()) {
         return Err(Error::Unnamed(key.clone(), name.to_string()));
     }
-    let stored = defined(&read.core, &attributes(claims)).map_err(|error| match error {
+    let stored = defined(&read, &attributes(claims)).map_err(|error| match error {
         Error::Refused(why) => Error::Refused(format!("{rule}: {why}")),
         error => error,
     })?;
@@ -100,13 +134,50 @@ pub(super) fn entities<'a>(
     let kept = attributes(&claims);
     rules
         .into_iter()
-        .map(|rule| Some(defined(&rule.core, &kept).ok()?.entity().clone()))
+        .map(|rule| Some(defined(rule, &kept).ok()?.entity().clone()))
         .collect()
 }
 
-/// The rule `core` says, as it is stored, and not whether the driver reads it.
-pub(super) fn defined(core: &Core, kept: &Kept) -> Result<SyntaxRule, Error> {
-    if let Some((key, form)) = core.keys.iter().find(|(key, _)| key != "name") {
+/// `read`, with the claims `relations` have of the names its templates write
+/// where it does not say them itself.
+pub(super) fn by_author(mut read: lower::Read, relations: &Relations) -> lower::Read {
+    if read.core.key(NAMES).is_none() {
+        read.names = names::of_author(&read.core, relations);
+    }
+    read
+}
+
+/// Why `rule` is refused, where its templates name a relation that neither it
+/// nor `relations` claim ([`names::unclaimed`]).
+pub(super) fn unclaimed(rule: &Syntax, relations: &Relations) -> Option<Error> {
+    // One that does not read is refused for that.
+    let mut read = lower::read(rule, &phase::Words::new()).ok()?;
+    if let Some(said) = names::said(&read.core).ok()? {
+        read.names = said;
+    }
+    names::unclaimed(&read, relations)
+}
+
+/// `rule` with what `relations` say of the names its templates write said in it,
+/// where they say anything.
+pub(super) fn saying_names(rule: &Syntax, relations: &Relations) -> Result<Syntax, Error> {
+    let read = by_author(lower::read(rule, &phase::Words::new())?, relations);
+    if read.names.is_empty() || read.core.key(NAMES).is_some() {
+        return Ok(rule.clone());
+    }
+    let mut core = read.core;
+    // A `concept` is given the relation it defines for a name.
+    core.keys
+        .retain(|(key, _)| key != "name" || read.name.is_some());
+    core.keys.push((NAMES.into(), names::form(&read.names)));
+    Ok(core.form())
+}
+
+/// The rule `read` is, as it is stored, and not whether the driver reads it.
+pub(super) fn defined(read: &lower::Read, kept: &Kept) -> Result<SyntaxRule, Error> {
+    let core = &read.core;
+    let known = |key: &str| key == "name" || key == NAMES;
+    if let Some((key, form)) = core.keys.iter().find(|(key, _)| !known(key)) {
         return Err(unsupported(form, &format!("the key `:{key}`")));
     }
     let mut when = Vec::new();
@@ -122,7 +193,10 @@ pub(super) fn defined(core: &Core, kept: &Kept) -> Result<SyntaxRule, Error> {
     }
     let body = map(vec![("when", set(when)?), ("assert", set(concluded)?)])?;
     let value = list(vec![symbol("deduce")?, body])?;
-    let definition = Definition::read(&value).map_err(refused)?;
+    let mut definition = Definition::read(&value).map_err(refused)?;
+    if let Definition::Deduce(rule) = &mut definition {
+        rule.names = names::stored(&read.names)?;
+    }
     SyntaxRule::new(&definition).map_err(refused)
 }
 
@@ -193,8 +267,11 @@ pub async fn expand_stored<E: Reader>(
                 .or_insert_with(|| error.to_string());
         }
     }
+    let by = &evaluated.by.0;
     Ok(Compiled {
-        forms: evaluated.forms,
+        forms: (evaluated.forms.into_iter())
+            .map(|form| Ok(form?.shown(by)))
+            .collect(),
         unread,
     })
 }
@@ -466,14 +543,14 @@ pub(super) fn applied(form: &Syntax, words: &mut BTreeSet<String>) {
 /// The rule as the driver reads it, which is refused where it does not say
 /// the same rule: a value may hold what no text says.
 pub(super) fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
-    let Definition::Deduce(body) = rule.definition() else {
+    let Definition::Deduce(deduce) = rule.definition() else {
         return Err(Error::Refused(format!(
             "{} concludes nothing",
             rule.entity()
         )));
     };
     let unread = || Error::Unsupported(format!("{} has no written form", rule.entity()));
-    let written = Definition::Deduce(body.clone())
+    let written = Definition::Deduce(deduce.clone())
         .write()
         .map_err(|_| unread())?;
     let parts = items(&written).ok_or_else(unread)?;
@@ -500,7 +577,12 @@ pub(super) fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
         text.push_str(&format!(":{key} #{{{members}}}\n  "));
     }
     text.push_str("})");
-    one(&text)
+    let mut form = one(&text)?;
+    let names = names::read(&deduce.names)?;
+    if let (false, Some(operand)) = (names.is_empty(), form.operand_mut()) {
+        operand.terms.insert(NAMES.into(), names::form(&names));
+    }
+    Ok(form)
 }
 
 /// `value`, of a member of a stored rule, with a variable of its own in the
@@ -613,6 +695,21 @@ pub(super) fn attributes(claims: &[Syntax]) -> Kept {
     kept
 }
 
+/// `premise`, of three parts, with the name between its two shapes in full:
+/// `dialog/math-sum` for `math-sum`, `dialog/=` for `=`. A name of another
+/// namespace is no formula, and stays for the reader to refuse.
+fn named_in_full(premise: &Value) -> Result<Value, Error> {
+    let parts = items(premise);
+    let Some([input, name, output]) = parts.as_deref() else {
+        return Ok(premise.clone());
+    };
+    let name = match word(name).filter(|name| !name.contains('/')) {
+        Some(short) => symbol(&format!("{NAMESPACE}{short}"))?,
+        None => name.clone(),
+    };
+    list(vec![input.clone(), name, output.clone()])
+}
+
 /// A premise or a conclusion as it is stored.
 fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
     let fact = phase::fact_parts(written);
@@ -628,7 +725,7 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
                     Some([Syntax::Variable(_) | Syntax::Blank])
                 )
         };
-        return match sides {
+        return match &sides {
             Some(sides) if sides.iter().any(|side| side.applies() == Some(QUOTE)) => {
                 Err(unsupported(written, "a tree written after `'`"))
             }
@@ -638,6 +735,7 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
             None if !is_type() => Err(unsupported(written, "this premise")),
             _ => match data(&written.form())? {
                 value if quotes_a_value(&value) => Err(unsupported(written, QUOTED_VALUE)),
+                value if sides.is_some() => named_in_full(&value),
                 value => Ok(value),
             },
         };
@@ -668,7 +766,11 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
     if !attribute.starts_with(KEPT) && quotes_a_value(&is) {
         return Err(unsupported(written, QUOTED_VALUE));
     }
-    let pick = if many { "claim/many" } else { "claim/one" };
+    let pick = if many {
+        "dialog/claim-many"
+    } else {
+        "dialog/claim-one"
+    };
     list(vec![
         symbol("_")?,
         symbol(pick)?,
@@ -845,8 +947,8 @@ fn fact(value: &Value) -> Option<String> {
         return text(value);
     };
     let many = match word(pick) {
-        Some("claim/many") => true,
-        Some("claim/one") => false,
+        Some("dialog/claim-many") => true,
+        Some("dialog/claim-one") => false,
         _ => return compared(&parts),
     };
     let Value::Composite(body) = held else {
@@ -869,21 +971,19 @@ fn fact(value: &Value) -> Option<String> {
     Some(format!("({} :{} {})", text(&of)?, called(the, many), is?))
 }
 
-/// The text of a formula or a constraint of three parts. An `=` is stored with
-/// its sides in an order of the grammar's, and the driver reads the variable it
-/// takes apart on the left.
+/// The text of a formula or a constraint of three parts, its name short, as an
+/// author writes it. An `=` is stored with its sides in an order of the
+/// grammar's, and the driver reads the variable it takes apart on the left.
 fn compared(parts: &[Value]) -> Option<String> {
-    let mut written = Vec::new();
-    for part in parts {
-        written.push(operand(part)?);
-    }
-    if let [left, sign, _] = parts
-        && word(sign) == Some("=")
-        && items(left).is_some()
-    {
-        written.swap(0, 2);
-    }
-    Some(format!("({})", written.join(" ")))
+    let [left, name, right] = parts else {
+        return None;
+    };
+    let name = short(word(name)?);
+    let (first, last) = match name == "=" && items(left).is_some() {
+        true => (right, left),
+        false => (left, right),
+    };
+    Some(format!("({} {name} {})", operand(first)?, operand(last)?))
 }
 
 /// What the driver is given a relation kept under `the` as: one of syntax by the
@@ -1123,7 +1223,7 @@ mod tests {
     /// A rule as a peer may store it: not asked whether the driver reads it.
     fn peers(text: &str) -> Result<SyntaxRule, Error> {
         let read = lower::read(&one(text)?, &phase::Words::new())?;
-        defined(&read.core, &attributes(&[]))
+        defined(&read, &attributes(&[]))
     }
 
     /// Each thing a rule may say that the engine does not take yet, one of
@@ -1132,8 +1232,8 @@ mod tests {
     /// the other rules are read.
     #[dialog_common::test]
     fn it_leaves_out_a_peers_rule_that_the_engine_cannot_say() -> Result<(), Error> {
-        let good = "(deduce {:when   #{(?f :syntax/form `(app/greet ?who))}
-                             :assert #{(?f :syntax/expansion* `(app/met ?who))}})";
+        let good = "(deduce {:when   #{(?f :syntax-form `(app/greet ?who))}
+                             :assert #{(?f :syntax-expansion* `(app/met ?who))}})";
         for (when, assert) in [
             ("(app/two (in {:a (option [?a ?b])}))", "(app/out)"),
             (
@@ -1148,8 +1248,8 @@ mod tests {
             ),
         ] {
             let text = format!(
-                "(deduce {{:when #{{(?f :syntax/form `{when})}}
-                          :assert #{{(?f :syntax/expansion* `{assert})}}}})"
+                "(deduce {{:when #{{(?f :syntax-form `{when})}}
+                          :assert #{{(?f :syntax-expansion* `{assert})}}}})"
             );
             let refused = stored(&one(&text)?, &[]).map(|_| ());
             assert!(
