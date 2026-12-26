@@ -28,6 +28,7 @@ const CLAIMS: &str = r#"
     (claim (:c/nick (option text)) :xyz.c/nick)
     (claim (:c/pal (option entity)) :xyz.c/pal)
     (claim (:c/alias (option text)) :xyz.c/alias)
+    (claim (:c/card {:name text :nick (option text) :age (option integer)}) :xyz.c/card)
     (claim (:app/page {:html any}) :xyz.app/page)
     (claim (:app/save {:t text :n integer}) :xyz.app/save)"#;
 
@@ -391,6 +392,38 @@ fn it_says_every_value_that_may_be_missing() -> Result<()> {
         &premises,
         &[&parts[..], &["(option ?n)"]].concat(),
     )
+}
+
+/// Each member of a record that may be missing and is read as if it never were
+/// is said, beside the others of the record.
+#[dialog_common::test]
+fn it_says_every_member_that_may_be_missing() -> Result<()> {
+    let card = "(?c :c/card {:name ?m :nick ?k :age ?a})";
+    for form in [
+        "(select (?c :c/n ?n) %)",
+        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+    ] {
+        assert_refused(form, &[card, "(?c :no/a ?x)"], &[card, ":no/a"])?;
+        let said = refused(&form.replace('%', card))?;
+        let missing = |(error, _): &(Error, String)| matches!(error, Error::ReadUnmarked(_));
+        assert_eq!(said.len(), 2, "{said:#?}");
+        assert!(said.iter().all(missing), "{said:#?}");
+    }
+    Ok(())
+}
+
+/// A pick by the name it had is said with the name it has, where it is read and
+/// where it is written.
+#[dialog_common::test]
+fn it_says_every_pick_by_an_old_name() -> Result<()> {
+    let said = refused(
+        "(deduce {:when #{(_ claim/one {:the :xyz.t/a :of ?x :is ?a})} \
+         :assert #{(_ claim/one {:the :xyz.t/c :of ?x :is ?a})}})",
+    )?;
+    let renamed = |(error, _): &(Error, String)| matches!(error, Error::UnknownFormula(_, _, instead) if instead.contains("`claim-one`"));
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(said.iter().all(renamed), "{said:#?}");
+    Ok(())
 }
 
 /// Each read of what may be missing is said whose subject nothing says, and

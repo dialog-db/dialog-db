@@ -537,13 +537,17 @@ fn concluded(
         return Ok((fact, None));
     }
     if !is_fact(&member.form) {
-        return Err((
-            member.written(&[]),
-            Error::Refused(format!(
+        let error = match formula_parts(&member.form) {
+            // A pick by the name it had.
+            Some((_, name, _)) if name.starts_with("claim/") => {
+                Error::unknown_formula(&member.form.to_string(), name)
+            }
+            _ => Error::Refused(format!(
                 "{} is no fact: what a rule writes is written `(subject :relation value)`",
                 member.form
             )),
-        ));
+        };
+        return Err((member.written(&[]), error));
     }
     let role = match (role, set) {
         (Role::Write, "retract") => Role::Retract,

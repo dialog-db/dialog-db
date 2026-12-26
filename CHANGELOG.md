@@ -2828,7 +2828,8 @@ What this changes for you:
 - Each variable tied to two constants, each value read as two types and each
   sum of two number types is said, whatever the variables are named. One was
   chosen, by the order or by the names.
-- Each read of a value that may be missing which does not say so is said, each
+- Each read of a value that may be missing which does not say so is said, and
+  each member of a record so read, each
   one of a subject nothing says, and each value written `(option ?x)` where
   there always is one. The first was.
 - A display macro may say several refusals of a form: `Macro::refusals`, which
