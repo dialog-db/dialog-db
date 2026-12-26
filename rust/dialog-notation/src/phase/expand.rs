@@ -1004,6 +1004,12 @@ impl Words {
         Ok(self)
     }
 
+    /// The words a built-in macro expands, `view/html` among them.
+    #[cfg(feature = "repository")]
+    pub(crate) fn builtins(&self) -> impl Iterator<Item = &str> {
+        self.macros.iter().map(|kept| kept.word())
+    }
+
     /// The built-in macro of `word`, where one is registered.
     pub fn builtin(&self, word: &str) -> Option<&dyn Macro> {
         self.macros

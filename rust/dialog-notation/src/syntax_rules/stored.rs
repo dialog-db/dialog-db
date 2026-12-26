@@ -11,7 +11,7 @@
 //!
 //! ```clj
 //! (claim (:app.do/part* any) :app.do.form/part)
-//! (deduce {:when   #{(?f :syntax/form `(app/do ?part))}
+//! (deduce {:when   #{(?f :syntax-form `(app/do ?part))}
 //!          :assert #{(?f :app.do/part* ?part)}})
 //! ; is stored as
 //! (deduce {:version "1"
@@ -25,8 +25,8 @@
 //!
 //! ```clj
 //! (claim (:app/greeting text) :demo.app/greeting)
-//! (deduce {:when   #{(?f :syntax/form `(app/greet ?who ?text))}
-//!          :assert #{(?f :syntax/expansion*
+//! (deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
+//!          :assert #{(?f :syntax-expansion*
 //!                        `(assert (?who :app/greeting ?text)))}})
 //! ; is stored with
 //! :names {app/greeting #{{:the :demo.app/greeting :many false :type text}}}
@@ -70,6 +70,7 @@ use super::{Eval, lower};
 use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
+use crate::pattern::optional::WRITTEN;
 use crate::phase;
 use crate::phase::claim::{Claim, Relations};
 use crate::phase::expand::SHAPES;
@@ -77,10 +78,8 @@ use crate::primitive::{QUASIQUOTE, QUOTE, TYPES};
 use crate::syntax::{Syntax, number};
 use crate::{Error, read};
 
-/// The domain the relations of syntax are kept under, and the one they are
-/// written under.
+/// The domain the relations of syntax are kept under.
 const KEPT: &str = "dialog.syntax/";
-const WRITTEN: &str = "syntax/";
 
 /// The rule `rule` is, as it is stored, the relations it names by what
 /// `claims` say of them.
@@ -1232,8 +1231,8 @@ mod tests {
     /// the other rules are read.
     #[dialog_common::test]
     fn it_leaves_out_a_peers_rule_that_the_engine_cannot_say() -> Result<(), Error> {
-        let good = "(deduce {:when   #{(?f :syntax/form `(app/greet ?who))}
-                             :assert #{(?f :syntax/expansion* `(app/met ?who))}})";
+        let good = "(deduce {:when   #{(?f :syntax-form `(app/greet ?who))}
+                             :assert #{(?f :syntax-expansion* `(app/met ?who))}})";
         for (when, assert) in [
             ("(app/two (in {:a (option [?a ?b])}))", "(app/out)"),
             (
@@ -1248,8 +1247,8 @@ mod tests {
             ),
         ] {
             let text = format!(
-                "(deduce {{:when #{{(?f :syntax/form `{when})}}
-                          :assert #{{(?f :syntax/expansion* `{assert})}}}})"
+                "(deduce {{:when #{{(?f :syntax-form `{when})}}
+                          :assert #{{(?f :syntax-expansion* `{assert})}}}})"
             );
             let refused = stored(&one(&text)?, &[]).map(|_| ());
             assert!(

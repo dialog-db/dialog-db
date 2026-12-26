@@ -202,35 +202,69 @@ async fn it_sets_aside_a_rule_of_a_constant_its_relation_cannot_hold_on_a_filesy
 }
 
 /// An effect that writes such a constant out is no such rule: it stores the
-/// fact, which a read of the constant's own type finds. One that ties a
-/// variable to it wrote nothing, and is refused as a deduction is.
+/// fact, which a read of the constant's own type finds, and one that retracts
+/// it takes that fact out. One that ties a variable to it wrote and retracted
+/// nothing, and is refused as a deduction is.
 #[dialog_common::test]
-async fn it_writes_a_constant_of_another_kind_by_an_effect() -> Result<()> {
+async fn it_writes_and_retracts_a_constant_of_another_kind_by_an_effect() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     let repo = test_repo(&session, &peer).await;
-    let branch = repo.branch("main").open().perform(&session).await?;
-    let induction =
-        |rule: &Json| json!({ "induce": { "assert": rule["deduce"] }, "when": rule["when"] });
-    let [written, tied] = concluding("natural:", &json!("four")).map(|rule| induction(&rule));
-    let tied: InduceDescriptor = serde_json::from_value(tied)?;
-    let refused = tied.compile();
-    assert!(
-        matches!(
-            &refused,
-            Err(TypeError::TypeInference { reason }) if reason.contains("holds no \"four\"")
-        ),
-        "{refused:?}"
+    let four = (
+        "natural:",
+        json!("four"),
+        "text:",
+        Value::from("four".to_string()),
     );
-    let written: InduceDescriptor = serde_json::from_value(written)?;
-    let transaction = branch.transaction().assert(written.compile()?);
-    transaction.commit().publish().perform(&session).await?;
-    let title = dialog_query::the!("doc/title")
-        .of("doc:1".parse::<Entity>()?)
-        .is("hello".to_owned());
-    let transaction = branch.transaction().assert(title);
-    transaction.commit().publish().perform(&session).await?;
-    let four = vec![("doc:1".parse()?, Value::String("four".into()))];
-    assert_eq!(answers(&branch, &session, "out/k", "text:").await?, four);
-    assert_eq!(answers(&branch, &session, "out/k", "natural:").await?, []);
+    let below = ("natural:", json!(-4), "integer:", Value::SignedInt(-4));
+    for (at, (kind, is, own, held)) in [four, below].into_iter().enumerate() {
+        let branch = format!("main-{at}");
+        let branch = repo
+            .branch(branch.as_str())
+            .open()
+            .perform(&session)
+            .await?;
+        let [written, tied] = concluding(kind, &is);
+        for writes in ["assert", "retract"] {
+            let tied = json!({ "induce": { writes: tied["deduce"] }, "when": tied["when"] });
+            let descriptor: InduceDescriptor = serde_json::from_value(tied)?;
+            let refused = descriptor.compile();
+            assert!(
+                matches!(
+                    &refused,
+                    Err(TypeError::TypeInference { reason })
+                        if reason.contains(&format!("which holds no {is}"))
+                ),
+                "{writes} {is}: {refused:?}"
+            );
+
+            // Each is woken by a title of its own.
+            let mut premise = titled();
+            premise["assert"]["with"]["title"]["the"] = json!(format!("doc/{writes}"));
+            let effect = json!({ "induce": { writes: written["deduce"] }, "when": [premise] });
+            let effect: InduceDescriptor = serde_json::from_value(effect)?;
+            let transaction = branch.transaction().assert(effect.compile()?);
+            transaction.commit().publish().perform(&session).await?;
+        }
+        for (wakes, found) in [
+            ("doc/assert", vec![("doc:1".parse()?, held)]),
+            ("doc/retract", vec![]),
+        ] {
+            let mut title = Changes::new();
+            title.associate(
+                wakes.parse()?,
+                "doc:1".parse()?,
+                Value::String("hello".into()),
+                Cardinality::Many,
+            );
+            let transaction = branch.transaction().assert(title);
+            transaction.commit().publish().perform(&session).await?;
+            assert_eq!(
+                answers(&branch, &session, "out/k", own).await?,
+                found,
+                "{wakes}"
+            );
+            assert_eq!(answers(&branch, &session, "out/k", kind).await?, []);
+        }
+    }
     Ok(())
 }

@@ -1372,9 +1372,7 @@ impl TypeEnv {
         };
         (!held).then(|| {
             let written = as_written(value);
-            format!(
-                "it concludes {written} into {the}, which is read as {kind} and holds no {written}"
-            )
+            format!("it concludes {written} into {the}, read as {kind}, which holds no {written}")
         })
     }
 

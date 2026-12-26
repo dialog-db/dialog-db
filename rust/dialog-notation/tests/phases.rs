@@ -517,22 +517,22 @@ async fn all_is_refused_as_a_name_nothing_defines_is_in_every_position() -> Resu
 async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> Result<()> {
     let rule = |conclusions: &str| {
         format!(
-            "(deduce {{:when #{{(?f :syntax/form `(app/twice ?a))}} :assert #{{{conclusions}}} :name :twice}})"
+            "(deduce {{:when #{{(?f :syntax-form `(app/twice ?a))}} :assert #{{{conclusions}}} :name :twice}})"
         )
     };
     let use_ = "(app/twice (item:1 :grocery/done true))";
     for (several, single) in [
         (
-            "(?f :syntax/expansion* `(assert ?a)) (?f :syntax/expansion* `(frobnicate ?a))",
-            "(?f :syntax/expansion* `(frobnicate ?a))",
+            "(?f :syntax-expansion* `(assert ?a)) (?f :syntax-expansion* `(frobnicate ?a))",
+            "(?f :syntax-expansion* `(frobnicate ?a))",
         ),
         (
-            "(?f :syntax/expansion* `(assert ?a)) (?f :syntax/expansion* `42)",
-            "(?f :syntax/expansion* `42)",
+            "(?f :syntax-expansion* `(assert ?a)) (?f :syntax-expansion* `42)",
+            "(?f :syntax-expansion* `42)",
         ),
         (
-            "(?f :syntax/expansion* `(assert ?a)) (?f :syntax/expansion* `(select ?a))",
-            "(?f :syntax/expansion* `(select ?a))",
+            "(?f :syntax-expansion* `(assert ?a)) (?f :syntax-expansion* `(select ?a))",
+            "(?f :syntax-expansion* `(select ?a))",
         ),
     ] {
         let both = driven_refusals(&format!("{}\n{use_}", rule(several))).await?;
@@ -626,8 +626,8 @@ fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> 
 /// the command flips the flag.
 #[dialog_common::test]
 async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
-    const TOGGLE: &str = r#"(deduce {:when   #{(?f :syntax/form `(app/toggle ?flag ?command))}
-         :assert #{(?f :syntax/expansion* `(effect (_ ?command {:item ?item})
+    const TOGGLE: &str = r#"(deduce {:when   #{(?f :syntax-form `(app/toggle ?flag ?command))}
+         :assert #{(?f :syntax-expansion* `(effect (_ ?command {:item ?item})
                              (?item ?flag ?was)
                              (?was boolean-not ?flipped)
                              (assert (?item ?flag ?flipped))))}
@@ -1309,8 +1309,8 @@ async fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Res
         ("app/nest", "(app/nest [[[[[[[[?x]]]]]]]])", true),
     ] {
         let refused = driven_refusals(&format!(
-            "(deduce {{:when #{{(?f :syntax/form `({word} ?x))}} \
-             :assert #{{(?f :syntax/expansion* `{template})}}}})
+            "(deduce {{:when #{{(?f :syntax-form `({word} ?x))}} \
+             :assert #{{(?f :syntax-expansion* `{template})}}}})
              ({word} 1)",
         ))
         .await?;
@@ -1688,8 +1688,8 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
 async fn it_refuses_a_document_rule_for_a_word_of_dialogs() -> Result<()> {
     for word in ["concept", "effect", "assert", "unless", "view/html"] {
         let refused = driven_refusals(&format!(
-            "(deduce {{:when #{{(?f :syntax/form `({word} ?x))}} \
-             :assert #{{(?f :syntax/expansion* `(assert ?x))}}}})",
+            "(deduce {{:when #{{(?f :syntax-form `({word} ?x))}} \
+             :assert #{{(?f :syntax-expansion* `(assert ?x))}}}})",
         ))
         .await?;
         assert!(
@@ -1707,9 +1707,9 @@ async fn it_refuses_a_document_rule_for_a_word_of_dialogs() -> Result<()> {
 async fn it_refuses_a_rule_about_syntax_that_a_form_expands_to() -> Result<()> {
     let refused = driven_refusals(
         "(claim (:g/name text) :xyz.g/name)
-         (deduce (?f :syntax/expansion* `(deduce (?g :syntax/expansion* (assert (?w :g/name \"x\")))
-                                                 (?g :syntax/form (app/named ?w))))
-                 (?f :syntax/form `(app/define ?w)))
+         (deduce (?f :syntax-expansion* `(deduce (?g :syntax-expansion* (assert (?w :g/name \"x\")))
+                                                 (?g :syntax-form (app/named ?w))))
+                 (?f :syntax-form `(app/define ?w)))
          (app/define ?q)
          (app/named x:1)",
     )
@@ -1730,11 +1730,11 @@ async fn it_refuses_a_rule_about_syntax_that_a_form_expands_to() -> Result<()> {
 async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> {
     let concluding = |count: usize, form: &dyn Fn(usize) -> String| {
         let conclusions: Vec<String> = (0..count)
-            .map(|at| format!("(?f :syntax/expansion* `{})", form(at)))
+            .map(|at| format!("(?f :syntax-expansion* `{})", form(at)))
             .collect();
         format!(
             "(claim (:g/done boolean) :xyz.g/done) (claim (:g/seen integer) :xyz.g/seen)
-             (deduce {{:when #{{(?f :syntax/form `(app/many))}} :assert #{{{}}} :name :many}})
+             (deduce {{:when #{{(?f :syntax-form `(app/many))}} :assert #{{{}}} :name :many}})
              (app/many)",
             conclusions.join(" ")
         )
@@ -1768,8 +1768,8 @@ async fn it_says_the_limit_a_rule_concluding_many_forms_crosses() -> Result<()> 
 #[dialog_common::test]
 async fn it_refuses_an_unless_that_expands_to_no_form() -> Result<()> {
     let rule = "(claim (:todo/title text) :xyz.todo/title)
-        (deduce {:when   #{(?f :syntax/form `(app/nothing ?x))}
-                 :assert #{(?f :syntax/expansion* `(frobnicate ?x))}
+        (deduce {:when   #{(?f :syntax-form `(app/nothing ?x))}
+                 :assert #{(?f :syntax-expansion* `(frobnicate ?x))}
                  :name   :app/nothing})";
     let refusals = async |text: &str| -> Result<(Vec<Error>, usize)> {
         let checked = driven::check(&Analyzer::new()?, &format!("{rule}\n{text}")).await?;
