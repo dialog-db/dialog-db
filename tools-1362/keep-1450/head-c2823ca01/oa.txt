@@ -1,0 +1,1 @@
+(?p :z/title ?h) (?p :z/has* ?s) (?s :z/by ?w) (?s :z/has* ?m) (?m :z/by ?w) (?w :z/tag* ?t) (?view = [:main [:ul ... #{[:li [:b ?s] [:ul ... #{[:li [:b ?m] [:i ?w]]}] [:ul ... #{[:li [:b ?t] [:i ?w]]}]]}]])
