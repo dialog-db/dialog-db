@@ -427,18 +427,19 @@ const CONTENTS: [&str; 8] = ["0-", "1-", "2-", "3-", "4-", "5-", "6-", "7-"];
 /// Measured over 152 contents: 99 of 100 random choices of eight of them
 /// stay within every limit here, so eight other names are expected to pass.
 /// A limit is at most 26% above the average. One trip more in every read
-/// goes over it for 13 of the 18 windows of these eight.
+/// goes over it for 16 of the 18 windows of these eight. The other two,
+/// `by-name` and `many` in one layer, are held by [`most`].
 fn together(name: &str, layers: usize) -> (u64, u64) {
     match (name, layers) {
         ("named", 1) => (35, 37),
         ("by-name", 1) => (54, 57),
         ("by-page", 1) => (43, 45),
         ("any-page", 1) => (49, 66),
-        ("any-log", 1) => (48, 71),
+        ("any-log", 1) => (47, 71),
         ("held", 1) => (67, 75),
         ("computed", 1) => (67, 74),
         ("many", 1) => (53, 242),
-        ("many-held", 1) => (67, 91),
+        ("many-held", 1) => (66, 91),
         ("named", _) => (34, 84),
         ("by-name", _) => (53, 135),
         ("by-page", _) => (42, 97),
@@ -447,7 +448,7 @@ fn together(name: &str, layers: usize) -> (u64, u64) {
         ("held", _) => (67, 175),
         ("computed", _) => (68, 174),
         ("many", _) => (58, 355),
-        ("many-held", _) => (66, 205),
+        ("many-held", _) => (65, 205),
         _ => (0, 0),
     }
 }
