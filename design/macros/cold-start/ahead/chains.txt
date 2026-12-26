@@ -119,72 +119,48 @@ ahead 300 44
   then_read  before 1.23 after 1.20  diff {-1: 9, 0: 27, 1: 8}
   chain+then before 7.30 after 7.32  diff {-2: 1, -1: 8, 0: 25, 1: 9, 2: 1}
 
-## With the blocks by entity (bring_rules), 24 names, 6 on demand
-demand 60 6
-  fact       before 4.33 after 4.33  diff {0: 6}
-  apart      before 4.17 after 4.17  diff {0: 6}
-  chained    before 4.33 after 4.33  diff {0: 6}
-  any        before 4.33 after 4.67  diff {-1: 1, 0: 2, 1: 3}
-  read       before 3.67 after 4.00  diff {-1: 1, 0: 2, 1: 3}
-  then_read  before 0.17 after 0.50  diff {-1: 1, 0: 2, 1: 3}
-  chain+then before 4.50 after 4.83  diff {-1: 1, 0: 2, 1: 3}
-demand 300 6
-  fact       before 6.00 after 6.00  diff {0: 6}
-  apart      before 6.00 after 6.00  diff {0: 6}
-  chained    before 6.00 after 6.00  diff {0: 6}
-  any        before 5.33 after 5.33  diff {-1: 1, 0: 4, 1: 1}
-  read       before 5.50 after 5.50  diff {-1: 1, 0: 4, 1: 1}
-  then_read  before 1.17 after 1.17  diff {-1: 1, 0: 4, 1: 1}
-  chain+then before 7.17 after 7.17  diff {-1: 1, 0: 4, 1: 1}
-demand 2000 6
-  fact       before 6.00 after 6.00  diff {0: 6}
-  apart      before 6.00 after 6.00  diff {0: 6}
-  chained    before 9.17 after 9.17  diff {0: 6}
-  any        before 6.17 after 6.17  diff {-1: 1, 0: 4, 1: 1}
-  read       before 8.67 after 8.67  diff {0: 6}
-  then_read  before 2.00 after 2.00  diff {0: 6}
-  chain+then before 11.17 after 11.17  diff {0: 6}
-ahead 60 24
-  fact       before 4.12 after 4.12  diff {0: 24}
-  apart      before 4.08 after 4.08  diff {0: 24}
-  chained    before 4.12 after 4.12  diff {0: 24}
-  any        before 4.21 after 4.29  diff {-1: 2, 0: 18, 1: 4}
-  read       before 2.25 after 2.25  diff {-2: 1, -1: 3, 0: 15, 1: 5}
-  then_read  before 0.17 after 0.42  diff {-1: 2, 0: 17, 1: 2, 2: 3}
-  chain+then before 4.29 after 4.54  diff {-1: 2, 0: 17, 1: 2, 2: 3}
-ahead 300 24
-  fact       before 6.00 after 6.08  diff {0: 23, 2: 1}
-  apart      before 6.00 after 6.08  diff {0: 23, 2: 1}
-  chained    before 6.12 after 6.21  diff {0: 23, 2: 1}
-  any        before 5.29 after 5.29  diff {-1: 4, 0: 17, 1: 2, 2: 1}
-  read       before 4.83 after 3.21  diff {-3: 4, -2: 8, -1: 11, 0: 1}
-  then_read  before 1.21 after 1.12  diff {-1: 4, 0: 18, 1: 2}
-  chain+then before 7.33 after 7.33  diff {-1: 4, 0: 17, 1: 2, 2: 1}
-ahead 2000 24
-  fact       before 6.17 after 6.25  diff {-2: 2, 0: 19, 2: 3}
-  apart      before 6.17 after 6.25  diff {-2: 2, 0: 19, 2: 3}
-  chained    before 9.71 after 9.79  diff {-2: 2, 0: 19, 2: 3}
-  any        before 6.33 after 6.38  diff {-2: 2, -1: 2, 0: 16, 1: 2, 2: 1, 3: 1}
-  read       before 7.92 after 4.17  diff {-5: 3, -4: 13, -3: 7, -2: 1}
-  then_read  before 2.00 after 2.00  diff {0: 24}
-  chain+then before 11.71 after 11.79  diff {-2: 2, 0: 19, 2: 3}
+## With the block by entity asked for and not waited for, 16 names
+ahead 60 16
+  fact       before 4.25 after 4.19  diff {-1: 1, 0: 15}
+  apart      before 4.12 after 4.12  diff {0: 16}
+  chained    before 4.19 after 4.19  diff {0: 16}
+  any        before 4.38 after 4.19  diff {-1: 4, 0: 11, 1: 1}
+  read       before 2.62 after 2.19  diff {-2: 1, -1: 5, 0: 10}
+  then_read  before 0.31 after 0.25  diff {-1: 4, 0: 9, 1: 3}
+  chain+then before 4.50 after 4.44  diff {-1: 4, 0: 9, 1: 3}
+ahead 300 16
+  fact       before 6.12 after 6.00  diff {-2: 1, 0: 15}
+  apart      before 6.12 after 6.00  diff {-2: 1, 0: 15}
+  chained    before 6.25 after 6.12  diff {-2: 1, 0: 15}
+  any        before 5.38 after 5.38  diff {-2: 1, -1: 1, 0: 11, 1: 3}
+  read       before 4.75 after 3.25  diff {-3: 1, -2: 8, -1: 5, 0: 2}
+  then_read  before 1.12 after 1.25  diff {-1: 1, 0: 12, 1: 3}
+  chain+then before 7.38 after 7.38  diff {-2: 1, -1: 1, 0: 11, 1: 3}
+ahead 2000 16
+  fact       before 6.12 after 6.38  diff {-2: 1, 0: 12, 2: 3}
+  apart      before 6.12 after 6.38  diff {-2: 1, 0: 12, 2: 3}
+  chained    before 9.62 after 9.88  diff {-2: 1, 0: 12, 2: 3}
+  any        before 6.31 after 6.44  diff {-2: 1, -1: 2, 0: 9, 1: 2, 2: 2}
+  read       before 7.81 after 4.25  diff {-5: 1, -4: 7, -3: 8}
+  then_read  before 2.00 after 2.00  diff {0: 16}
+  chain+then before 11.62 after 11.88  diff {-2: 1, 0: 12, 2: 3}
 
-## The commits after a peer's (zz_warm, 20 seeds, 135 rules): prev = bodies by attribute only, small = with bring_rules
-small 40
-  check none   2.00 -> 2.00 [(0, 40)]
-  check nest   1.00 -> 0.00 [(-1, 40)]
-  read t0      3.85 -> 2.00 [(-2, 34), (-1, 6)]
-  |check none  1.00 -> 1.00 [(0, 40)]
-  |check nest  1.02 -> 1.07 [(0, 38), (1, 2)]
-  |read t0     1.40 -> 1.32 [(-1, 4), (0, 35), (1, 1)]
-  |read t1     1.15 -> 1.12 [(-1, 2), (0, 37), (1, 1)]
-  |commit      2.52 -> 2.67 [(0, 35), (1, 4), (2, 1)]
-prev 40
-  check none   2.00 -> 2.00 [(0, 40)]
-  check nest   1.00 -> 0.00 [(-1, 40)]
-  read t0      3.85 -> 2.85 [(-1, 40)]
-  |check none  1.00 -> 1.00 [(0, 40)]
-  |check nest  1.02 -> 1.07 [(0, 38), (1, 2)]
-  |read t0     1.40 -> 1.43 [(0, 39), (1, 1)]
-  |read t1     1.15 -> 1.15 [(-1, 1), (0, 38), (1, 1)]
-  |commit      2.52 -> 2.80 [(0, 31), (1, 7), (2, 2)]
+## The commits after a peer's (zz_warm, 135 rules): prev = bodies by attribute only, none = as it is
+none 30
+  check none   2.00 -> 2.00 [(0, 30)]
+  check nest   1.00 -> 0.00 [(-1, 30)]
+  read t0      3.87 -> 2.87 [(-1, 30)]
+  |check none  1.00 -> 1.00 [(0, 30)]
+  |check nest  1.03 -> 1.10 [(0, 28), (1, 2)]
+  |read t0     1.50 -> 1.50 [(0, 30)]
+  |read t1     1.20 -> 1.17 [(-1, 1), (0, 29)]
+  |commit      2.47 -> 2.67 [(0, 25), (1, 4), (2, 1)]
+prev 30
+  check none   2.00 -> 2.00 [(0, 30)]
+  check nest   1.00 -> 0.00 [(-1, 30)]
+  read t0      3.87 -> 2.87 [(-1, 30)]
+  |check none  1.00 -> 1.00 [(0, 30)]
+  |check nest  1.03 -> 1.10 [(0, 28), (1, 2)]
+  |read t0     1.50 -> 1.50 [(0, 30)]
+  |read t1     1.20 -> 1.20 [(-1, 1), (0, 28), (1, 1)]
+  |commit      2.47 -> 2.70 [(0, 24), (1, 5), (2, 1)]

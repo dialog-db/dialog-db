@@ -3112,20 +3112,17 @@ impl<'a> QueryEnv<'a> {
         let bodies = source.as_view().rule_cache().bodies_of(rule);
         // Read by attribute, a body no longer brings the block its rule lies
         // in by entity. In a small space the facts the rule reads lie there
-        // too, and a commit of a rule writes there. So it is asked for, and
-        // nothing waits for it.
+        // too, and a commit of a rule writes there. So this read asks for it
+        // and does not wait. A request is walked down every line, so in a
+        // stack it would fetch from the lines that lack the rule as well.
         let by_entity = source_selector(rule);
-        if self.verdict.is_none() && bodies != by_entity {
-            let selector = by_entity;
-            let likelihood = Likelihood::Likely;
-            Provider::<Preload>::execute(
-                self,
-                PreloadRequest {
-                    selector,
-                    likelihood,
-                },
-            )
-            .await;
+        let alone = self.sources.len() == 1 && self.verdict.is_none();
+        if alone && bodies != by_entity {
+            let request = PreloadRequest {
+                selector: by_entity,
+                likelihood: Likelihood::Needed,
+            };
+            Provider::<Preload>::execute(self, request).await;
         }
         let facts = self.select_tree(source, bodies).await?;
         Ok(sources_of(rule, facts))

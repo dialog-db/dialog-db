@@ -23,8 +23,7 @@ then read them from another index, so it waited for them once more. It now reads
 them from the blocks it asked for. Where nothing is asked for ahead, such as in
 the check of a commit, they are read as before. The first lookup of the rules
 about syntax a document uses asks for all of them beside the index, where they
-lie in four blocks or fewer, and a first look for a rule does the same for the
-other blocks of the rules a space holds.
+lie in four blocks or fewer.
 
 What this changes for you:
 
