@@ -254,6 +254,47 @@ pub(crate) fn resolve_whole(
         .map_err(|refusals| refusals.said(&|error| given.said(error)))
 }
 
+/// [`resolve`] of what an author wrote, which says which of the values it
+/// reads and writes may be missing ([`super::optional`]). A rule the
+/// notation makes for a fold reads what is there, and says nothing of it.
+///
+/// Of a core form with several problems this is the refusal of the one
+/// written first; a check of a document says each.
+pub fn resolve_written(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    resolve_written_whole(core, relations, Judged::Whole).map_err(Refusals::first)
+}
+
+/// [`resolve_written`], a core form with several problems being refused with
+/// each of them ([`Refusals`]).
+pub(crate) fn resolve_written_whole(
+    core: &Core,
+    relations: &Relations,
+    judged: Judged,
+) -> Result<Resolved, Refusals> {
+    let premises: Vec<&Syntax> = core.when.iter().map(|member| &member.form).collect();
+    let premise = |(at, error): (usize, Error)| (core.when[at].written(&[]), error);
+    let written = |(at, error): (usize, Error)| {
+        let value = core.assert[at].written(&[Segment::Item(1)]);
+        (value, error)
+    };
+    let unsaid = super::optional::unsaid(&premises, relations);
+    let unfit = super::optional::unfit(core, relations);
+    let mut said: Vec<Refusal> = unsaid.into_iter().map(premise).collect();
+    said.extend(unfit.into_iter().map(written));
+    let present = &super::optional::present(core);
+    let resolved = Refusals::beside(said, resolve_whole(present, relations, judged))?;
+    if judged == Judged::Whole {
+        let keys: Vec<&Syntax> = core.keys.iter().map(|(_, value)| value).collect();
+        let unbound = super::optional::unbound(&premises, &keys);
+        let mut refused: Vec<Refusal> = unbound.into_iter().map(premise).collect();
+        if let Some(error) = super::optional::writes_nothing(present) {
+            refused.push((present.assert[0].written(&[]), error));
+        }
+        Refusals::gathered(refused)?;
+    }
+    Ok(resolved)
+}
+
 /// [`resolve`], where every fact `core` asserts names its entity.
 fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Resolved, Refusals> {
     let mut uses = Vec::new();
@@ -659,23 +700,15 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
     (!unread.is_empty()).then_some(Error::Unread(unread))
 }
 
-/// What is refused of the attributes of `form`, a rule about syntax: it
-/// fires on nothing, its `:name` is a keyword, and nothing reads any other
-/// attribute but a `:description` that is text ([`unread`]).
-pub(crate) fn unread_by_syntax(form: &Syntax) -> Option<Refusal> {
-    let core = match Core::read(form) {
-        Ok(core) => core?,
-        Err(refusal) => return Some(refusal),
-    };
-    if let Some(on) = core.key("on") {
-        return Some((Vec::new(), Error::Untriggerable(on.to_string())));
+/// What is refused of the attributes of `core`, a rule about syntax: it
+/// fires on nothing, and nothing reads an attribute but its `:name` and a
+/// `:description` that is text ([`unread`]).
+#[cfg(feature = "repository")]
+pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
+    match core.key("on") {
+        Some(on) => Some(Error::Untriggerable(on.to_string())),
+        None => unread(&core.keys, true),
     }
-    if let Some(name) = core.key("name")
-        && name.as_label().is_none()
-    {
-        return Some((Vec::new(), Error::Unnamed("name".into(), name.to_string())));
-    }
-    unread(&core.keys, true).map(|error| (Vec::new(), error))
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;

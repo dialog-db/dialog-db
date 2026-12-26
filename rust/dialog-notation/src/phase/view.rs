@@ -162,7 +162,7 @@ fn keyed(view: &Syntax) -> Result<Syntax, Refusal> {
                 from += 2;
             }
             let premises = operand.items.get(from..).unwrap_or_default();
-            if let Ok(None) = super::expand::formula::bound_at(variable, premises) {
+            if let Ok(None) = super::expand::word::concept::bound_at(variable, premises) {
                 return Err((
                     at_value,
                     Error::Unmarked(
@@ -243,14 +243,14 @@ fn html_of(value: &Syntax) -> Option<&str> {
 /// `:html` of the head's record `value` to markup is, `(?html = [:ul
 /// …])`; `None` where none does, or the field is no variable. A second
 /// binding of it is refused as a concept's is, [`Error::BoundTwice`]
-/// (`super::expand::formula::bound_at`): the view expands to that
+/// (`super::expand::word::concept::bound_at`): the view expands to that
 /// concept.
 pub(crate) fn markup_at(
     value: &Syntax,
     premises: &[Syntax],
 ) -> Result<Option<usize>, (usize, Error)> {
     match html_of(value) {
-        Some(html) => super::expand::formula::bound_at(html, premises),
+        Some(html) => super::expand::word::concept::bound_at(html, premises),
         None => Ok(None),
     }
 }
@@ -862,6 +862,8 @@ fn formula_result(
         "boolean/and" | "boolean/or" | "boolean/not" => word("boolean"),
         "float/parse" => word("float"),
         "entity/from" | "layer/memory" => word("entity"),
+        // A member of a collection is whatever the collection holds.
+        "collection/member" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
 }

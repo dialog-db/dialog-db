@@ -687,6 +687,100 @@ async fn it_fires_an_attribute_reader_on_a_written_and_a_deduced_fact_on_a_files
     trigger_scenario(&session, &peer).await
 }
 
+/// Criterion 8 of a relation on a cycle of rules, whose rows do not say
+/// whether they were deduced: a retraction in the session layer or in a
+/// durable one is accepted, of what the rules derive, of what the layer
+/// holds and of what nothing holds, and hides nothing written after it.
+async fn cycle_tombstone_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    use crate::{LayerDeclaration, LayerType};
+
+    let durable: Entity = "memory:aside".parse()?;
+    for layer in [session_layer(), durable.clone()] {
+        let repository = test_repo(session, peer).await;
+        let branch = repository.branch("main").open().perform(session).await?;
+        branch
+            .transaction()
+            .assert(LayerDeclaration::new(durable.clone(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        branch.refresh(session).await?;
+        for (the, from) in [(DEDUCED, SOURCE), (SOURCE, DEDUCED)] {
+            let when = vec![json!({
+                "assert": { "with": { "value": { "the": from, "as": "text:" } } },
+                "where": { "this": variable("this"), "value": variable("value") }
+            })];
+            install(&branch, session, &deduce_from(the, when, vec![])?).await?;
+        }
+        let said = |the: &str, of: &str, is: &str| claim(the, &entity(of), is, Cardinality::Many);
+        commit(&branch, session, vec![said(SOURCE, "a", "same")]).await?;
+
+        let stack = branch.stack().perform(session).await?;
+        let select = ["this", "value"];
+        let read = || attribute_read(Cardinality::Many, Term::blank(), Term::blank());
+        stack
+            .transaction()
+            .assert(said(DEDUCED, "b", "held").at(layer.clone()))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(
+            stack_rows(&stack, session, read(), &select).await?,
+            vec!["id:a same".to_string(), "id:b held".to_string()]
+        );
+        for (of, is) in [("a", "same"), ("a", "nowhere"), ("b", "held")] {
+            stack
+                .transaction()
+                .retract(said(DEDUCED, of, is).at(layer.clone()))
+                .commit()
+                .publish()
+                .perform(session)
+                .await?;
+        }
+        assert_eq!(
+            stack_rows(&stack, session, read(), &select).await?,
+            vec!["id:a same".to_string()],
+            "in {layer}: the deduction stands, and what the layer held is gone"
+        );
+        stack
+            .transaction()
+            .assert(said(DEDUCED, "a", "same"))
+            .retract(said(SOURCE, "a", "same"))
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(
+            stack_rows(&stack, session, read(), &select).await?,
+            vec!["id:a same".to_string()],
+            "in {layer}: the retraction of the deduction hides no written fact"
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_retracts_from_a_layer_what_a_cycle_of_rules_derives_on_a_volatile_branch() -> Result<()>
+{
+    let (session, peer) = test_session_with_peer().await;
+    cycle_tombstone_scenario(&session, &peer).await
+}
+
+/// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_retracts_from_a_layer_what_a_cycle_of_rules_derives_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    cycle_tombstone_scenario(&session, &peer).await
+}
+
 /// Criterion 8: retracting, in the session layer, a fact that holds only
 /// by deduction does nothing to the deduction, and the retraction must
 /// not hide a fact of the same value written after it.
