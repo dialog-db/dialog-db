@@ -30,12 +30,16 @@ pub struct ValueShape {
     /// places of another: it is told by this wherever it stands, and not by
     /// what it holds.
     digest: OnceLock<Reference>,
+    /// How many leaves are looked at, at most, to tell whether a value is of
+    /// this shape: its own, and those of each shape a leaf's type holds.
+    checks: usize,
 }
 
 impl ValueShape {
     /// The shape of `pattern`, each of its variables of the type it declares.
     pub(crate) fn of(pattern: &Pattern) -> Self {
         let leaves = Cell::new(0);
+        let checks = Cell::new(1_usize);
         Self {
             blanks: pattern.map_terms(&|term| {
                 let kind = match term {
@@ -44,6 +48,8 @@ impl ValueShape {
                     // it, after a value is elected, as a plain read's is.
                     variable => variable.kind().map(|kind| kind.without_interval()),
                 };
+                let within = kind.as_ref().map_or(0, Type::shape_checks);
+                checks.set(checks.get().saturating_add(1).saturating_add(within));
                 match kind {
                     // Within a pattern a variable takes the number its type
                     // reads and no other, and a blank takes one its type
@@ -57,7 +63,27 @@ impl ValueShape {
                 }
             }),
             digest: OnceLock::new(),
+            checks: checks.get(),
         }
+    }
+
+    /// [`Self::of`], or where that takes more than `most` checks, the shape
+    /// of `pattern` alone, of whatever its variables hold.
+    pub(crate) fn within(pattern: &Pattern, most: usize) -> Self {
+        let shape = Self::of(pattern);
+        if shape.checks <= most {
+            return shape;
+        }
+        Self::of(&pattern.map_terms(&|term| match (term, term.kind()) {
+            (Term::Variable { .. }, Some(kind)) if kind.has_shape() => {
+                term.clone().with_kind(kind.without_shapes())
+            }
+            _ => term.clone(),
+        }))
+    }
+
+    pub(crate) fn checks(&self) -> usize {
+        self.checks
     }
 
     /// The members of a type a value of this shape is of.
@@ -182,6 +208,54 @@ mod tests {
         assert!(shape.admits(&tuple([number(4), number(5)])?));
         assert!(!shape.admits(&tuple([number(4), Value::Float(4.3)])?));
         assert!(!shape.admits(&tuple([number(4), text("a")])?));
+        Ok(())
+    }
+
+    /// `?v0` is equal to two maps that each hold `?v1`, which is equal to two
+    /// that each hold `?v2`, and so on: what a peer may write. The shapes of
+    /// the first look at a bounded number of leaves, the same whatever order
+    /// the premises are in, and take the value the rule does.
+    #[dialog_common::test]
+    fn it_bounds_the_shapes_a_rule_uses_many_times_over() -> anyhow::Result<()> {
+        use crate::pattern::MapPattern;
+        const LEVELS: usize = 60;
+        let key = |key: &str| Value::String(key.to_string());
+        let mut premises = Vec::new();
+        for level in 0..LEVELS {
+            for beside in ["k0", "k1"] {
+                let map = MapPattern::new([
+                    (
+                        key("a"),
+                        Pattern::from(Term::<Any>::var(format!("v{}", level + 1))),
+                    ),
+                    (key(beside), Pattern::from(Term::<Any>::blank())),
+                ])?
+                .with_rest(Term::<Any>::blank());
+                premises.push(Premise::from(Constraint::Equality(Equality::between(
+                    Pattern::from(Term::<Any>::var(format!("v{level}"))),
+                    Pattern::Map(map),
+                ))));
+            }
+        }
+        let kind = |premises: &[Premise]| -> anyhow::Result<Type> {
+            Ok(TypeEnv::infer(premises)?.get("v0").expect("typed").clone())
+        };
+        let forward = kind(&premises)?;
+        assert!(forward.shape_checks() <= 2048, "{}", forward.shape_checks());
+        premises.reverse();
+        assert_eq!(forward, kind(&premises)?);
+        let nest = |inmost: Value, levels: usize| -> anyhow::Result<Value> {
+            (0..levels).try_fold(inmost, |held, _| {
+                Ok(Value::Composite(Composite::map([
+                    (key("a"), held),
+                    (key("k0"), number(0)),
+                    (key("k1"), number(1)),
+                ])?))
+            })
+        };
+        assert!(forward.admits(&nest(number(4), LEVELS)?));
+        assert!(!forward.admits(&nest(number(4), 1)?));
+        assert!(!forward.admits(&number(4)));
         Ok(())
     }
 }

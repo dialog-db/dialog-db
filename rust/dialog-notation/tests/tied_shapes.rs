@@ -1,6 +1,8 @@
 //! A value within a map or a tuple is read as the value alone is (#1753):
 //! each program here is asked of a value, of a record that holds it and of a
-//! tuple that holds it, and the three answer alike.
+//! tuple that holds it, and the three answer alike. One case is not so yet:
+//! `unless` over a variable that only another premise types (#1851), pinned
+//! in `it_differs_under_unless_where_another_premise_types_the_value`.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -179,5 +181,47 @@ async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()>
         wrong.len(),
         wrong.join("\n")
     );
+    Ok(())
+}
+
+/// Under `unless`, a map or a tuple holds the types the rule gives its
+/// variables, so it calls absent only what the positive read does not find. A
+/// plain variable that another premise types is read there as of any type, so
+/// the rule and its `unless` both hold: #1851 is to change that, and then this
+/// test says one thing of all three.
+#[dialog_common::test]
+async fn it_differs_under_unless_where_another_premise_types_the_value() -> Result<()> {
+    for (held, unless_holds) in [
+        (["", ""], true),
+        (["{:m ", "}"], false),
+        (["[", "]"], false),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        let program = holding(
+            "(claim (:c/a any) :xyz.c/a) (claim (:c/b any) :xyz.c/b)
+             (claim (:c/label* text) :xyz.c/label)
+             (claim (:o/r* any) :xyz.o/r) (claim (:o/n* any) :xyz.o/n)
+             (concept (?x :k/p ?v) (?x :c/a ?v)) (concept (?x :k/p ?v) (?x :c/b ?v))
+             (deduce (?x :o/r* true) (_ :c/label* ?v) (?r = <?v>) (?x :k/p ?r))
+             (deduce (?x :o/n* true) (?x :c/a _) (_ :c/label* ?v) (?r = <?v>)
+                 (unless (?x :k/p ?r)))
+             (assert (l:1 :c/label* \"done\"))",
+            held,
+        );
+        notebook.submit(&program).await?;
+        for write in [
+            "(assert (c:1 :c/a <\"done\">))",
+            "(assert (c:1 :c/b <:done>))",
+        ] {
+            notebook.submit(&holding(write, held)).await?;
+        }
+        for (read, holds) in [(":o/r*", true), (":o/n*", unless_holds)] {
+            let rows = notebook
+                .submit(&format!("(select (?x {read} ?v))"))
+                .await?
+                .0;
+            assert_eq!(!rows.is_empty(), holds, "{held:?} {read}: {rows:?}");
+        }
+    }
     Ok(())
 }

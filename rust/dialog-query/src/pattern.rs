@@ -738,7 +738,13 @@ fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
         Term::Constant(constant) => value == constant || value.reads_as(constant),
         Term::Variable { name: None, .. } => term
             .kind()
-            .is_none_or(|kind| kind.admits(value) || kind.view(value.clone()).is_some()),
+            // Only a number is read as another value. What is no number is
+            // asked of the type once: a type may hold a shape whose own
+            // leaves hold others, and twice at each would double with depth.
+            .is_none_or(|kind| {
+                kind.admits(value)
+                    || (value.data_type().is_number() && kind.view(value.clone()).is_some())
+            }),
         variable => row.bind(variable, value.clone()).is_ok(),
     }
 }

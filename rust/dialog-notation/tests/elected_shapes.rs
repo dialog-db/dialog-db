@@ -9,6 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::live::{Live, Standing};
+use dialog_notation::{Analyzer, Step, check};
 use dialog_repository::Download;
 
 #[path = "support/session.rs"]
@@ -361,4 +362,80 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
         wrong.join("\n")
     );
     Ok(())
+}
+
+/// A rule no local writer can write, as a peer's arrives: each `?v` is equal
+/// to two maps that hold the next, so what each value has to match doubles at
+/// every level. It answers, and so does what does not read it. A rule that
+/// took twice the time at each level would not end here.
+#[dialog_common::test]
+async fn it_answers_a_peers_rule_that_uses_each_shape_twice() -> Result<()> {
+    const LEVELS: usize = 32;
+    let claims = "(claim (:x/p* any) :xyz.x/p) (claim (:o/v* any) :xyz.o/v)
+        (claim (:k/e any) :xyz.k/e)";
+    let ties: String = (0..LEVELS)
+        .map(|at| format!("(?v{at} = {{:a ?v{} :k0 _ ... _}})", at + 1))
+        .collect();
+    let written = format!("{claims} (deduce (?x :o/v* ?v{LEVELS}) (?x :x/p* ?v0) {ties})");
+    let checked = check(&Analyzer::new()?, &written);
+    let rule = checked.steps().iter().find_map(|step| match step {
+        Step::Deduce(rule) => Some((**rule).clone()),
+        _ => None,
+    });
+    let Some(rule) = rule else {
+        anyhow::bail!("no rule compiled: {:?}", checked.refusals().next());
+    };
+    let mut body = serde_json::to_value(&rule)?;
+    let mut doubled = 0;
+    double(&mut body, &mut doubled);
+    assert_eq!(doubled, LEVELS, "each tie is there twice: {body}");
+    let peers: dialog_query::DeductiveRule = serde_json::from_value(body)?;
+
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(claims).await?;
+    let mut changes = dialog_corpus::Changes::new();
+    {
+        use dialog_corpus::Statement as _;
+        peers.assert(&mut changes);
+    }
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let nest = |inmost: &str| {
+        (0..LEVELS).fold(inmost.to_string(), |held, _| {
+            format!("{{:a {held} :k0 0 :k1 1}}")
+        })
+    };
+    notebook
+        .submit(&format!(
+            "(assert (x:1 :x/p* {})) (assert (x:2 :x/p* {{:a 1 :k0 0 :k1 1}})) (assert (x:3 :k/e 3))",
+            nest("7")
+        ))
+        .await?;
+    let rows = notebook.submit("(select (?x :o/v* ?v))").await?.0;
+    assert_eq!(rows, ["(x:1 :o/v* 7)"], "{rows:?}");
+    let rows = notebook.submit("(select (?x :k/e ?v))").await?.0;
+    assert_eq!(rows, ["(x:3 :k/e 3)"], "{rows:?}");
+    Ok(())
+}
+
+/// Puts beside each premise that names the key `k0` the same one naming `k1`,
+/// and counts them.
+fn double(body: &mut serde_json::Value, doubled: &mut usize) {
+    match body {
+        serde_json::Value::Array(items) if items.len() > 1 => {
+            let twins: Vec<_> = items
+                .iter()
+                .map(ToString::to_string)
+                .filter(|item| item.contains("k0"))
+                .filter_map(|item| serde_json::from_str(&item.replace("k0", "k1")).ok())
+                .collect();
+            *doubled += twins.len();
+            items.extend(twins);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|item| double(item, doubled)),
+        serde_json::Value::Object(fields) => {
+            fields.values_mut().for_each(|field| double(field, doubled))
+        }
+        _ => {}
+    }
 }

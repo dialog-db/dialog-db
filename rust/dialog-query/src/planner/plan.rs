@@ -768,13 +768,8 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
     };
     let membership = own.primitive_part();
     let kept = membership.intersect(tied.primitive_part())?;
-    match tied
-        .refinement()
-        .and_then(|refined| refined.among.as_deref())
-    {
-        Some(Among::Shapes(shapes)) => shapes
-            .iter()
-            .try_fold(own, |kind, shape| kind.with_shape(shape.clone())),
+    match tied.refinement().and_then(|refined| refined.among.as_ref()) {
+        Some(among) if matches!(among.as_ref(), Among::Shapes(_)) => own.with_shapes(among),
         _ => (kept != membership).then(|| Kind::from(kept)),
     }
 }

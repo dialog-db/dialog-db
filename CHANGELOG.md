@@ -4979,6 +4979,9 @@ What this changes for you:
 - What a rule writes or ties is as before: a head `[(natural ?a)]` over a
   stored `4.3` concludes `[4.3]`, though the plain head `(natural ?a)`
   concludes `4`.
+- Under `unless`, a map or a tuple of a variable that another premise types
+  calls absent only what the read outside `unless` does not find. The plain
+  variable there is still read as of any type (#1851).
 - A fact a peer wrote of a concept's relation, of a value that is no record of
   the concept, no longer hides the row the concept derives of that subject from
   a read of the record, `(?t :todo/home {:name ?n})`. A read of any value,

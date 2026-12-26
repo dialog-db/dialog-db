@@ -1572,14 +1572,25 @@ impl Type {
     /// Constrain this type's values to those of `shape`. `None` where this
     /// type holds no value of its kind.
     pub(crate) fn with_shape(self, shape: Arc<ValueShape>) -> Option<Type> {
-        let membership = self
-            .primitive_part()
-            .intersect(shape.membership().union(Primitive::NOTHING))?;
+        self.with_shapes(&Arc::new(Among::Shapes(BTreeSet::from([shape]))))
+    }
+
+    /// Constrain this type's values to those of every shape of `among`,
+    /// which is shared by each type it is given to.
+    pub(crate) fn with_shapes(self, among: &Arc<Among>) -> Option<Type> {
+        let Among::Shapes(shapes) = among.as_ref() else {
+            return None;
+        };
+        let membership = shapes
+            .iter()
+            .try_fold(self.primitive_part(), |membership, shape| {
+                membership.intersect(shape.membership().union(Primitive::NOTHING))
+            })?;
         if membership.required().is_empty() {
             return None;
         }
         let shaped = Refinement {
-            among: Some(Arc::new(Among::Shapes(BTreeSet::from([shape])))),
+            among: Some(among.clone()),
             ..Refinement::default()
         };
         let refinement = match &self {
@@ -1587,6 +1598,17 @@ impl Type {
             Type::Primitive(_) => shaped,
         };
         Some(Type::Refined(membership, refinement))
+    }
+
+    /// How many leaves the shapes of this type look at, at most, to tell
+    /// whether a value is of them.
+    pub(crate) fn shape_checks(&self) -> usize {
+        match self.refinement().and_then(|held| held.among.as_deref()) {
+            Some(Among::Shapes(shapes)) => shapes
+                .iter()
+                .fold(0, |checks, shape| checks.saturating_add(shape.checks())),
+            _ => 0,
+        }
     }
 
     /// This type of values of any shape.
