@@ -1,0 +1,30 @@
+diff --git a/rust/dialog-query/src/concept/query/fixpoint.rs b/rust/dialog-query/src/concept/query/fixpoint.rs
+index 1bbff8348..1f481cc54 100644
+--- a/rust/dialog-query/src/concept/query/fixpoint.rs
++++ b/rust/dialog-query/src/concept/query/fixpoint.rs
+@@ -1801,6 +1801,13 @@ where
+         true => &untyped,
+         false => &split.rule.analysis().types,
+     };
++    let ranked: Vec<Premise> = match stages.keeping && std::env::var("RANKED").is_ok() {
++        true => Planner::with_types(base.clone(), types.clone())
++            .plan_about(&scope, Given::Fitting, false)
++            .map(|plan| plan.steps.iter().map(|step| step.as_premise()).collect())
++            .unwrap_or_default(),
++        false => Vec::new(),
++    };
+     while !base.is_empty() || !siblings.is_empty() {
+         let (mut ready, later): (Vec<Premise>, Vec<Premise>) = base
+             .into_iter()
+@@ -1830,8 +1837,9 @@ where
+             };
+         }
+         let kept = ready.iter().enumerate().filter(|_| stages.keeping);
+-        let mut kept = kept.filter_map(|(at, premise)| Some((at, looks_up(premise, &scope)?)));
+-        if let Some((at, of)) = kept.next() {
++        let kept = kept.filter_map(|(at, premise)| Some((at, looks_up(premise, &scope)?, ranked.iter().position(|it| it == premise))));
++        let first = kept.min_by_key(|(at, _, rank)| (rank.is_none(), *rank, *at)).map(|(at, of, _)| (at, of));
++        if let Some((at, of)) = first {
+             let premise = ready.remove(at);
+             base.extend(ready);
+             // Planned about the entity alone, as its rows answer for every
