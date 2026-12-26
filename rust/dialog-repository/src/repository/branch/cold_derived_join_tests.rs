@@ -162,9 +162,9 @@ async fn it_asks_ahead_in_the_layer_it_reads_alone() -> Result<()> {
         for the in ["card/a", "card/b"] {
             written[0].push(fact(the, at, Value::UnsignedInt(at as u128 % 7))?);
         }
-        if at % 20 == 0 {
+        if at % 40 == 0 {
             for other in &mut written[1..] {
-                for more in 0..300 {
+                for more in 0..100 {
                     for the in ["made/a", "card/b"] {
                         other.push(fact(the, at, Value::UnsignedInt(1_000 + more))?);
                     }

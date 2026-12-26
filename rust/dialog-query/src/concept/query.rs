@@ -25,9 +25,9 @@ use std::fmt;
 
 use crate::attribute::The;
 use crate::attribute::layer::by_place;
+use crate::attribute::query::Pipelined;
 use crate::attribute::query::all::{pushes_interval, read_kind};
 use crate::attribute::query::dynamic::DynamicAttributeQuery;
-use crate::attribute::query::pipelined;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::matching;
@@ -52,14 +52,14 @@ use crate::{
 };
 use dialog_capability::Provider;
 use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
-use futures_util::{Stream, StreamExt, TryStreamExt, future::Either, stream};
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::fmt::Display;
 use std::future;
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::ptr;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -1707,12 +1707,8 @@ impl ConceptQuery {
                     };
                     let ahead = of_entity(&first).is_some();
                     let rows = stream::once(async { Ok(first) }).chain(rows);
-                    let rows = match ahead {
-                        true => Either::Left(pipelined(rows, env, of_entity)),
-                        false => Either::Right(rows),
-                    };
-                    for await input in rows {
-                        let input = input?;
+                    let mut rows = Pipelined::new(rows, env, of_entity).only_where(ahead);
+                    while let Some(input) = rows.next().await? {
                         let written = written_out(&app.terms, &input);
                         let independent = app
                             .terms
@@ -1819,7 +1815,8 @@ impl ConceptQuery {
                                     // free run, and keeps the rows of the entity
                                     // asked for.
                                     let seeded = entity.as_ref().filter(|_| recall.entity.name().is_some());
-                                    let shared = recall.rows_for_within(seeded, env, &descent).await?;
+                                    let shared = pin!(recall.rows_for_within(seeded, env, &descent));
+                                    let shared = rows.during(shared).await?;
                                     for (index, row) in shared.iter().enumerate() {
                                         let read = |term: &Term<Any>| match row.lookup(term) {
                                             Ok(Binding::Present(value)) => Some(value),
@@ -1896,11 +1893,11 @@ impl ConceptQuery {
                                     let mut scoped = extract_parameters(&input, &seed)
                                         .map_err(|e| EvaluationError::Store(e.to_string()))?;
                                     scoped.share();
-                                    let results: Vec<Match> = conjunction
+                                    let answers = conjunction
                                         .clone()
                                         .evaluate_within(scoped.seed(), env, descent.clone())
-                                        .try_collect()
-                                        .await?;
+                                        .try_collect();
+                                    let results: Vec<Match> = rows.during(pin!(answers)).await?;
                                     // The layer an installed head's write spells,
                                     // looked up once for all its rows.
                                     let write_layer = head
