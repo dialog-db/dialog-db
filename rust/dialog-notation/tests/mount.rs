@@ -847,7 +847,7 @@ fn it_keys_rows_as_the_engine_does_and_orders_them_by_value() -> Result<()> {
 #[test]
 #[ignore]
 fn it_measures_a_first_frame_and_a_one_row_edit() -> Result<()> {
-    use std::time::Instant;
+    use dialog_common::time::Instant;
     let key = |n: usize| RowKey::new([("k", Some(Value::String(format!("{n:06}"))))]);
     let holes = |n: usize| -> Holes {
         [("title".to_string(), Some(Value::String(format!("t{n}"))))]

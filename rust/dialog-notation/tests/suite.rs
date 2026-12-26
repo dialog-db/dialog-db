@@ -44,10 +44,14 @@ mod chat_scale;
 mod check_state;
 #[path = "closure.rs"]
 mod closure;
+#[path = "collection_member.rs"]
+mod collection_member;
 #[path = "collections.rs"]
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "computed_numbers.rs"]
+mod computed_numbers;
 #[path = "concept_layer.rs"]
 mod concept_layer;
 #[path = "conformance.rs"]
@@ -128,6 +132,8 @@ mod head_fold_names;
 mod inferred;
 #[path = "inherited.rs"]
 mod inherited;
+#[path = "inner_forms.rs"]
+mod inner_forms;
 #[path = "joined_reads.rs"]
 mod joined_reads;
 #[path = "key_range_trips.rs"]
@@ -234,6 +240,8 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_claim.rs"]
+mod optional_claim;
 #[path = "optional_layer.rs"]
 mod optional_layer;
 #[path = "optional_layer_live.rs"]
@@ -314,6 +322,8 @@ mod revision_relations;
 mod round_trip;
 #[path = "rule_identities.rs"]
 mod rule_identities;
+#[path = "rule_relations.rs"]
+mod rule_relations;
 #[path = "said_of_definitions.rs"]
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
@@ -322,6 +332,8 @@ mod said_of_forms;
 mod select_trips;
 #[path = "send.rs"]
 mod send;
+#[path = "set_pattern.rs"]
+mod set_pattern;
 #[path = "shaped.rs"]
 mod shaped;
 #[path = "shared_reads.rs"]
@@ -342,6 +354,30 @@ mod store;
 mod stored_pick;
 #[path = "supplied.rs"]
 mod supplied;
+#[path = "syntax_approval.rs"]
+mod syntax_approval;
+#[path = "syntax_differential.rs"]
+mod syntax_differential;
+#[path = "syntax_either.rs"]
+mod syntax_either;
+#[path = "syntax_identity.rs"]
+mod syntax_identity;
+#[path = "syntax_keyed.rs"]
+mod syntax_keyed;
+#[path = "syntax_origin.rs"]
+mod syntax_origin;
+#[path = "syntax_rule_told.rs"]
+mod syntax_rule_told;
+#[path = "syntax_rules_engine.rs"]
+mod syntax_rules_engine;
+#[path = "syntax_rules_synced.rs"]
+mod syntax_rules_synced;
+#[path = "syntax_select.rs"]
+mod syntax_select;
+#[path = "syntax_set_meaning.rs"]
+mod syntax_set_meaning;
+#[path = "syntax_value_cost.rs"]
+mod syntax_value_cost;
 #[path = "tied_constants.rs"]
 mod tied_constants;
 #[path = "tied_number_types.rs"]
