@@ -67,7 +67,8 @@ names is known when the rule is stored, and it stands in the value.
    ("I do not think we should make custom forms for the syntax rules").
 2. **The version stands in the value, `:version "1"`, and in the entity.** Both
    are his; the key and its spelling were confirmed on 12-24.
-3. **A version counts the newest construct a rule uses. [mine, provisional]**
+3. **A version counts the newest construct a rule uses.** Confirmed by him on
+   2026-12-26 ("Exactly").
    So only a rule that uses an addition gets the higher number. It stands in one
    function, `Definition::version`. Not taken: one number for the whole grammar,
    which renames every rule each time.

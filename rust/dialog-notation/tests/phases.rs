@@ -1298,7 +1298,8 @@ async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<
 /// A document's rule about syntax that doubles a form at each step is
 /// refused as an expansion that does not end, past what the form may
 /// grow to, long before the steps run out. One that nests a form deeper
-/// at each step is refused too.
+/// at each step is refused too, in the words of whichever way the rules are
+/// evaluated.
 #[dialog_common::test]
 async fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Result<()> {
     for (word, template, deep) in [
@@ -1314,7 +1315,7 @@ async fn it_refuses_a_rule_about_syntax_that_grows_a_form_without_bound() -> Res
         assert!(
             match refused.as_slice() {
                 [Error::Endless(endless)] => !deep && endless.form == format!("({word} 1)"),
-                [Error::Refused(why)] => deep && why.contains("nest at most 128 deep"),
+                [Error::Refused(why)] => deep && why.contains("128 deep"),
                 _ => false,
             },
             "{word}: {refused:?}"
