@@ -59,6 +59,13 @@ pub(super) async fn write_atomic(
     Err(unsupported())
 }
 
+pub(super) async fn create_atomic(
+    _handle: &FileSystemHandle,
+    _contents: &[u8],
+) -> Result<bool, FileSystemError> {
+    Err(unsupported())
+}
+
 pub(super) async fn rename(
     _from: &FileSystemHandle,
     _to: &FileSystemHandle,

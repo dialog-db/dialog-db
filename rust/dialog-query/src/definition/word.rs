@@ -9,8 +9,6 @@ use std::fmt;
 pub(super) const QUOTE: &str = "quote";
 /// Opens a list that is data with variables in it.
 pub(super) const QUASIQUOTE: &str = "quasiquote";
-/// Opens a term inside a quasiquote.
-pub(super) const UNQUOTE: &str = "unquote";
 /// Stands before what takes the rest.
 pub(super) const REST: &str = "...";
 /// Stands where nothing is said.
@@ -58,6 +56,17 @@ pub(super) fn named(entity: &Entity) -> Option<&str> {
 /// it is a symbol that reads as a variable, a blank or `...`.
 pub(super) fn is_mark(value: &Value) -> bool {
     word(value).is_some_and(|word| word.starts_with('?') || word == BLANK || word == REST)
+}
+
+/// Whether a symbol that [is a mark](is_mark) stands anywhere in `value`.
+pub(super) fn holds_mark(value: &Value) -> bool {
+    match value {
+        Value::Composite(held) if held.is_map() => held
+            .entries()
+            .any(|(key, value)| is_mark(&key) || holds_mark(&value)),
+        Value::Composite(held) => held.items().any(|item| holds_mark(&item)),
+        value => is_mark(value),
+    }
 }
 
 /// The types a term is said to be of, but a decimal of so many places.

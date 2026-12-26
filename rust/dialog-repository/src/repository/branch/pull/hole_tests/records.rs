@@ -93,6 +93,8 @@ struct Lines<S: PeerSpace> {
     one: Line<S>,
     /// Another process at `a`, under an identity of its own.
     two: Line<S>,
+    /// The tags of the sessions of `one` and `two`, to open them again by.
+    tags: [String; 2],
     /// A line whose merges are greater than those of `a`.
     b: Line<S>,
     /// A line whose merges are greater than those of `a`, or lesser than
@@ -111,6 +113,28 @@ enum Stands {
     Other,
 }
 
+/// The branch `name` of `repo`, under an identity whose origin there `fits`:
+/// the first that does, of those `who` is numbered by. Identities are spread
+/// evenly over the order, and `fits` takes a quarter of them or more, so few
+/// are tried. Answers the tag of its session too.
+async fn line_of<S: PeerSpace>(
+    profile: &Peer<S>,
+    repo: &str,
+    (name, who): (&str, &str),
+    fits: impl Fn(&Origin) -> bool,
+) -> Result<(Line<S>, String)> {
+    let mut at = 0u64;
+    loop {
+        let tag = format!("{who}-{at}");
+        let env = session!(profile, tag.as_bytes());
+        let line = Line::open(env, repo, name, profile).await?;
+        if fits(&line.origin().await?) {
+            return Ok((line, tag));
+        }
+        at += 1;
+    }
+}
+
 async fn lines<S: PeerSpace>(
     profile: &Peer<S>,
     first: Peer<S, Session>,
@@ -122,25 +146,29 @@ where
     let repo = unique_name("repo");
     let main = Line::open(first, &repo, "main", profile).await?;
     main.write("post:base").await?;
-    let one = Line::open(session!(profile, b"one"), &repo, "a", profile).await?;
+    // Those of `a` are from the middle half of the order, so that a quarter
+    // of all identities is above both, and another below.
+    let middle = Origin::from([0x40; 32])..Origin::from([0xc0; 32]);
+    let (one, tag) = line_of(profile, &repo, ("a", "one"), |origin| {
+        middle.contains(origin)
+    })
+    .await?;
     one.pull(&main).await?;
-    let two = Line::open(session!(profile, b"two"), &repo, "a", profile).await?;
+    let (two, other) = line_of(profile, &repo, ("a", "two"), |origin| {
+        middle.contains(origin)
+    })
+    .await?;
     let (first, second) = (one.origin().await?, two.origin().await?);
 
     // Merges of one edition are ordered by origin, so a line is given an
     // identity that orders it as the case needs.
     let mut beside = Vec::new();
     for (name, above) in [("b", true), ("x", stands == Stands::Other)] {
-        let mut tag = 0u8;
-        let line = loop {
-            let env = session!(profile, &[name.as_bytes()[0], tag]);
-            let line = Line::open(env, &repo, name, profile).await?;
-            let origin = line.origin().await?;
-            if (above && origin > first.max(second)) || (!above && origin < first) {
-                break line;
-            }
-            tag += 1;
-        };
+        let (line, _) = line_of(profile, &repo, (name, name), |origin| match above {
+            true => *origin > first.max(second),
+            false => *origin < first,
+        })
+        .await?;
         line.pull(&main).await?;
         beside.push(line);
     }
@@ -156,6 +184,7 @@ where
         repo,
         one,
         two,
+        tags: [tag, other],
         b,
         x,
         third,
@@ -274,7 +303,13 @@ async fn keeps_what_another_process_keeps<S: PeerSpace>(
     );
 
     // `two` starts again, so it knows what the cell holds alone.
-    let two = Line::open(session!(profile, b"two"), &lines.repo, "a", profile).await?;
+    let two = Line::open(
+        session!(profile, lines.tags[1].as_bytes()),
+        &lines.repo,
+        "a",
+        profile,
+    )
+    .await?;
     two.write("post:after").await?;
     let tree = two.branch.revision().expect("a head").tree;
     let history = TreeHistory::from_root(two.branch.subject(), tree.hash(), &two.env);
@@ -341,7 +376,13 @@ async fn carries_after_a_lost_race<S: PeerSpace>(
 ) -> Result<()> {
     let lines = lines(profile, env, Stands::Other).await?;
     lines.carrying().await?;
-    let again = Line::open(session!(profile, b"one"), &lines.repo, "a", profile).await?;
+    let again = Line::open(
+        session!(profile, lines.tags[0].as_bytes()),
+        &lines.repo,
+        "a",
+        profile,
+    )
+    .await?;
     lines.one.pull(&lines.x).await?;
     assert_ne!(again.head(), lines.one.head());
     again.write("post:again").await?;
@@ -384,7 +425,13 @@ async fn carries_after_a_head_moved_while_read<S: PeerSpace>(
 ) -> Result<()> {
     let lines = lines(profile, env, Stands::Other).await?;
     lines.carrying().await?;
-    let again = Line::open(session!(profile, b"one"), &lines.repo, "a", profile).await?;
+    let again = Line::open(
+        session!(profile, lines.tags[0].as_bytes()),
+        &lines.repo,
+        "a",
+        profile,
+    )
+    .await?;
     let gated = Gated {
         inner: &again.env,
         shut: AtomicBool::new(true),

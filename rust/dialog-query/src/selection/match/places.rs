@@ -1,8 +1,8 @@
 #[cfg(feature = "count-rows")]
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::mem::{swap, take};
 use std::sync::Arc;
 
@@ -32,8 +32,9 @@ pub(crate) fn one_a_place(rows: Vec<Match>) -> Vec<Match> {
     }
     let mut held: HashMap<u64, Vec<usize>> = HashMap::with_capacity(rows.len());
     let mut kept: Vec<Match> = Vec::new();
+    let key = RandomState::new();
     for row in rows {
-        let alike = held.entry(row.bound_hash()).or_default();
+        let alike = held.entry(row.bound_hash(&key)).or_default();
         let layers = row.layers();
         let same = alike.iter().find(|at| {
             let other = &kept[**at];
@@ -101,13 +102,12 @@ pub fn rows_built() -> usize {
 }
 
 impl Match {
-    /// A hash of what this row binds, whatever order it was bound in.
-    fn bound_hash(&self) -> u64 {
+    /// A hash of what this row binds, whatever order it was bound in, under
+    /// `key`: a peer that knew the key could choose values whose rows all hash
+    /// alike.
+    fn bound_hash(&self, key: &RandomState) -> u64 {
         self.all_bindings().fold(0, |sum, (name, slot)| {
-            let mut hasher = DefaultHasher::new();
-            name.hash(&mut hasher);
-            slot.binding().hash(&mut hasher);
-            sum.wrapping_add(hasher.finish())
+            sum.wrapping_add(key.hash_one((name, slot.binding())))
         })
     }
 

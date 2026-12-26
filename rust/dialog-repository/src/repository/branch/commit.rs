@@ -16,7 +16,7 @@ use dialog_corpus::history::{
     Context, Edition, Origin, RevisionRecord, TreeHistory, Version, extend_skips,
 };
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::{Stamp, WriteScope};
+use dialog_corpus::tree::{Replaced, Stamp, WriteScope};
 use dialog_corpus::{Datum, DialogCorpusError, Entity, Fact, Instruction, Key, NUMBER_BAND, State};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
@@ -29,6 +29,7 @@ use dialog_search_tree::nodes;
 #[cfg(feature = "helpers")]
 use futures_util::stream::{Empty, empty};
 use futures_util::{Stream, StreamExt as _, stream};
+use std::mem::take;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -445,6 +446,7 @@ where
             revision,
             record,
             context,
+            replaced: _,
         } = match minted {
             // A no-op verdict is only true of the head it was judged
             // against, and this early return never reaches the publish CAS
@@ -502,22 +504,7 @@ where
         // buffered write on a replica that may by then be offline, or
         // without the grant the records retracted.
         if !inducible.load(Ordering::Relaxed) {
-            let watermark = branch.induction_cell();
-            watermark.resolve().perform(env).await?;
-            if let (Some(standing), Some(built_on)) = (watermark.content(), built_on)
-                && standing == built_on
-            {
-                // The head is already published, so this commit stands
-                // whatever happens here. A watermark another writer moved
-                // in the meantime is left where it is: the lag is caught up
-                // by the next inducing instant, as above. Its
-                // `VersionMismatch` must not reach the caller, which takes
-                // it for a lost head and applies the commit again.
-                match watermark.publish(revision.clone()).perform(env).await {
-                    Ok(()) | Err(PublishError::VersionMismatch { .. }) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
+            Box::pin(carry_watermark(branch, built_on, &revision, env)).await?;
         }
 
         Ok(revision)
@@ -586,6 +573,7 @@ where
             revision,
             record,
             context,
+            replaced: _,
         } = match minted {
             Outcome::Unchanged(base) => return Ok(base),
             Outcome::Minted(minted) => *minted,
@@ -610,6 +598,41 @@ where
     }
 }
 
+/// Move the induction watermark of `branch` from `built_on`, where it stands
+/// there, to `revision`, a commit no rule had to run over, and what the
+/// rules owe the durable layers with it: that is owed still.
+async fn carry_watermark<Env>(
+    branch: &Branch,
+    built_on: Option<Revision>,
+    revision: &Revision,
+    env: &Env,
+) -> Result<(), CommitError>
+where
+    Env: Provider<Resolve> + Provider<Publish> + ConditionalSync,
+{
+    let watermark = branch.induction_cell();
+    let mark = branch.owed().beside(watermark, env).await?;
+    let (Some((standing, owed)), Some(built_on)) = (mark, built_on) else {
+        return Ok(());
+    };
+    if standing != built_on {
+        return Ok(());
+    }
+    branch
+        .owed()
+        .record(Some(standing.edition), revision, owed, env)
+        .await?;
+    // The head is already published, so this commit stands whatever happens
+    // here. A watermark another writer moved in the meantime is left where
+    // it is: the lag is caught up by the next inducing instant. Its
+    // `VersionMismatch` must not reach the caller, which takes it for a lost
+    // head and applies the commit again.
+    match watermark.publish(revision.clone()).perform(env).await {
+        Ok(()) | Err(PublishError::VersionMismatch { .. }) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// A revision minted by [`Mint`] and persisted, but not yet adopted:
 /// the branch adopts it through its head cell, a snapshot by value.
 pub(crate) struct Minted {
@@ -621,6 +644,8 @@ pub(crate) struct Minted {
     /// at no read. `None` leaves the memo to the first reader that needs
     /// the whole map.
     pub(crate) context: Option<Arc<Context>>,
+    /// What the commit replaced, for one that amends it.
+    pub(crate) replaced: Replaced,
 }
 
 /// How a [`Mint`] came out.
@@ -684,6 +709,8 @@ pub(crate) struct Amended {
     /// The revision's causal context, when the commit that minted it
     /// had it.
     pub(crate) context: Option<Arc<Context>>,
+    /// What the commits that minted it replaced.
+    pub(crate) replaced: Replaced,
 }
 
 impl<Changes> Mint<'_, Changes>
@@ -696,7 +723,7 @@ where
     /// entity, a snapshot's own lineage.
     #[tracing::instrument(skip_all, name = "commit")]
     pub(crate) async fn perform<Env>(
-        self,
+        mut self,
         env: &Env,
         line: impl FnOnce(&Did, &Did) -> (Entity, Origin),
     ) -> Result<Outcome, CommitError>
@@ -832,6 +859,10 @@ where
         // for callers that want the history-independent form (see
         // `Commit::canonicalize`).
         let mut delta = ArchiveDelta::zero();
+        let replaced = match &mut self.amend {
+            Some(amended) => take(&mut amended.replaced),
+            None => Replaced::default(),
+        };
         let batch = match (self.told, &self.amend) {
             (Some(told), amend) => {
                 let stamp = match amend {
@@ -843,6 +874,7 @@ where
                     &tree,
                     &store,
                     stamp,
+                    replaced,
                     changes,
                     self.scope,
                     told,
@@ -855,6 +887,7 @@ where
                     &tree,
                     &store,
                     version,
+                    replaced,
                     changes,
                     self.scope,
                 )
@@ -872,7 +905,7 @@ where
                 .await?
             }
         };
-        let batch = if self.machinery.is_empty() {
+        let mut batch = if self.machinery.is_empty() {
             batch
         } else {
             // Boxed: the second pass over the write path is a large future.
@@ -916,12 +949,17 @@ where
             return Ok(Outcome::Unchanged(base.clone()));
         }
 
+        let replaced = batch.take_replaced();
+
         // An amend replaces its base in place: the revision keeps its
         // version, record, and causal context, since none of them depend
         // on the tree, and only the tree it names moves to include the
         // batch. The record is already in the tree; the batch folded its
         // history into what the base recorded.
-        if let Some(Amended { record, context }) = self.amend {
+        if let Some(Amended {
+            record, context, ..
+        }) = self.amend
+        {
             let Some(mut revision) = base_revision.cloned() else {
                 return Err(CommitError::Amend(
                     "there is no revision to amend".to_string(),
@@ -941,6 +979,7 @@ where
                 revision,
                 record,
                 context,
+                replaced,
             })));
         }
 
@@ -1073,6 +1112,7 @@ where
             revision,
             record,
             context,
+            replaced,
         })))
     }
 }

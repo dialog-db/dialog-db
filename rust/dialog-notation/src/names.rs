@@ -37,14 +37,16 @@
 //! ([`Checked::set_aside`](crate::Checked::set_aside)).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::pin::pin;
 
 use dialog_corpus::tree::{CLAIM_VALUE, META_NAME};
 use dialog_corpus::{Entity, Value};
 use dialog_query::Term;
+use dialog_query::attribute::query::DynamicAttributeQuery;
 use dialog_query::attribute::query::all::AttributeQueryAll;
 use dialog_query::error::EvaluationError;
 use dialog_query::rule::statement::{derives_attr, on_attr, on_entity, source_attr};
-use futures_util::future::{join, join_all, join3, try_join, try_join_all};
+use futures_util::future::{Either, join, join_all, join3, select, try_join, try_join_all};
 
 use crate::analyze::Analyzer;
 use crate::check::{Checked, check, check_forms};
@@ -377,6 +379,9 @@ async fn warm<S: Read<E>, E: Reader>(
     .await;
 }
 
+/// What `@description` and the comment above a form say of it.
+const META_DESCRIPTION: &str = "dialog.meta/description";
+
 /// What a document says of claims that the database holds already, so it is
 /// not written again.
 #[derive(Debug, Default)]
@@ -418,7 +423,11 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
             _ => None,
         })
         .collect();
-    if claims.is_empty() {
+    // A document that says all it means, and claims nothing, asks nothing
+    // here. One whose names were looked up asks what is read by the relations
+    // they came to, which nothing could ask before: together, so that the
+    // lookup is paid for.
+    if claims.is_empty() && checked.taken.is_empty() {
         return Standing::default();
     }
     let Some(primary) = primary() else {
@@ -433,38 +442,57 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         let holds = values.iter().any(|fact| fact.is == stored.value);
         holds.then(|| (stored.this.clone(), stored.name.clone()))
     }));
-    let said = checked.steps().iter().filter_map(|step| match step {
-        Step::Relate(said) => {
-            let of = match said.the.as_str() == CLAIM_VALUE {
-                true => claimed::entity(&said.is).ok()?,
-                false => said.of.clone(),
-            };
-            (claimed::is_claim(&of) && !retracted.contains(&of)).then_some(said)
-        }
-        _ => None,
-    });
-    let said = join_all(said.map(|said| async move {
-        let query = AttributeQueryAll::new(
+    let said: Vec<&crate::Meta> = checked
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::Relate(said) => {
+                let of = match said.the.as_str() == CLAIM_VALUE {
+                    true => claimed::entity(&said.is).ok()?,
+                    false => said.of.clone(),
+                };
+                (claimed::is_claim(&of) && !retracted.contains(&of)).then_some(said)
+            }
+            _ => None,
+        })
+        .collect();
+    let all = &said;
+    let said = join_all(said.iter().map(|&said| async move {
+        // A claim is read by each of its names, and has one description: the
+        // one that is read, and not each that is stored. One that lost to a
+        // later one is written again.
+        let one = said.the.as_str() == META_DESCRIPTION;
+        let query = DynamicAttributeQuery::new(
             Term::from(dialog_query::Relation::from(said.the.clone())),
             Term::from(said.of.clone()),
             Term::var("is"),
             Term::var("cause"),
+            Some(match one {
+                true => dialog_query::Cardinality::One,
+                false => dialog_query::Cardinality::Many,
+            }),
         )
         .with_layer(Term::from(primary.clone()));
         let held = store.read(query, &[], env).await.ok()?.rows;
         held.iter()
-            .any(|fact| fact.is == said.is)
+            .any(|fact| match one {
+                // Where the document says two of one claim, either stands:
+                // to write the other would change them at each evaluation.
+                true => all.iter().any(|other| {
+                    (&other.the, &other.of, &other.is) == (&said.the, &said.of, &fact.is)
+                }),
+                false => fact.is == said.is,
+            })
             .then(|| said.clone())
     }));
-    let on = claims
-        .iter()
-        .take(AHEAD)
-        .filter_map(|claim| on_entity(&claim.claim.the.parse().ok()?));
     let written = checked
         .steps()
         .iter()
         .filter_map(|step| match step {
             Step::Assert(facts) | Step::Retract(facts) => Some(facts.this.clone()),
+            // A rule is looked for where it is stored.
+            Step::Deduce(rule) => Some(rule.this()),
+            Step::Induce(rule) => Some(rule.this()),
             _ => None,
         })
         .collect();
@@ -472,18 +500,57 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         Step::Query(query) => Some(query.scans()),
         _ => None,
     });
-    let asked = join_all(
-        asked
-            .flatten()
-            .take(AHEAD)
-            .map(|query| store.begin(query, env)),
-    );
+    let asked: Vec<AttributeQueryAll> = asked.flatten().take(AHEAD).collect();
+    // The rules of each relation the document claims or, where it claims
+    // nothing, reads.
+    let mut on: BTreeSet<Entity> = claims
+        .iter()
+        .take(AHEAD)
+        .filter_map(|claim| on_entity(&claim.claim.the.parse().ok()?))
+        .collect();
+    if claims.is_empty() {
+        on.extend(asked.iter().filter_map(|query| match query.the() {
+            Term::Constant(Value::Symbol(the)) => on_entity(the),
+            _ => None,
+        }));
+    }
+    let asked = join_all(asked.into_iter().map(|query| store.begin(query, env)));
     let ahead = join(warm(on, written, store, env), asked);
-    let (claims, said, _) = join3(held, said, ahead).await;
+    // What a commit reads first whatever it writes, asked beside the rest: a
+    // document that says nothing new does not wait for it.
+    let writes = checked.steps().iter().any(writes);
+    let commit = match writes || !claims.is_empty() {
+        true => store.begin_commit(env),
+        false => Box::pin(async {}),
+    };
+    let answered = pin!(join3(held, said, ahead));
+    let (claims, said) = match select(answered, commit).await {
+        Either::Left(((claims, said, _), commit)) => {
+            let stands =
+                claims.iter().all(Option::is_some) && said.iter().all(Option::is_some) && !writes;
+            if !stands {
+                commit.await;
+            }
+            (claims, said)
+        }
+        Either::Right(((), answered)) => {
+            let (claims, said, _) = answered.await;
+            (claims, said)
+        }
+    };
     Standing {
         claims: claims.into_iter().flatten().collect(),
         said: said.into_iter().flatten().collect(),
     }
+}
+
+/// Whether `step` writes, whatever is said of a claim aside, which is
+/// written only where it does not stand.
+fn writes(step: &Step) -> bool {
+    !matches!(
+        step,
+        Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) | Step::Relate(_)
+    )
 }
 
 /// The entities `trees` write or ask for facts of by their own name, each

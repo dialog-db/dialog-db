@@ -1534,6 +1534,10 @@ pub struct Relations {
     /// a database gave leave open, with those claims as a document writes
     /// them: no claim is found by it while the document is read.
     contested: BTreeMap<String, Vec<String>>,
+    /// Those of [`contested`](Self::contested) that only a concept leaves
+    /// open: a write of one means its claims, which are held
+    /// ([`fitting`](Self::fitting)).
+    writable: BTreeSet<String>,
     /// Of a name a concept was found for by its rules, the retraction of
     /// each of those rules ([`defined_by`](Self::defined_by)).
     definitions: BTreeMap<String, Vec<String>>,
@@ -2193,20 +2197,29 @@ impl Relations {
                     (Ok(one), Ok(other)) if one == other
                 )
         };
-        let open = all.values().enumerate().any(|(at, one)| {
-            all.values().skip(at + 1).any(|other| {
-                match (one.the == other.the, one.cardinality == other.cardinality) {
-                    (true, false) => true,
-                    (false, true) => alike(&one.value, &other.value),
-                    _ => false,
-                }
+        let open = |claims: &[&Claim]| {
+            claims.iter().enumerate().any(|(at, one)| {
+                claims[at + 1..].iter().any(|other| {
+                    match (one.the == other.the, one.cardinality == other.cardinality) {
+                        (true, false) => true,
+                        (false, true) => alike(&one.value, &other.value),
+                        _ => false,
+                    }
+                })
             })
-        });
-        if open {
+        };
+        if open(&all.values().collect::<Vec<_>>()) {
             let lines: BTreeSet<String> = all.values().map(Claim::line).collect();
             self.contested
                 .insert(name.to_string(), lines.into_iter().collect());
-            return Vec::new();
+            // A concept is never what a write means, so where the claims
+            // beside it leave nothing open a write means them.
+            let claims: Vec<&Claim> = all.values().filter(|claim| !claim.concept).collect();
+            if claims.is_empty() || open(&claims) {
+                return Vec::new();
+            }
+            self.writable.insert(name.to_string());
+            fresh.retain(|claim| !claim.concept);
         }
         for claim in &fresh {
             let claims = self.claims.entry(claim.name.clone()).or_default();
@@ -2221,6 +2234,7 @@ impl Relations {
     /// database says of it is not looked at.
     pub(crate) fn claim_here(&mut self, name: &str) {
         self.contested.remove(bare(name));
+        self.writable.remove(bare(name));
         let (of, rest) = std::mem::take(&mut self.supplied)
             .into_iter()
             .partition(|claim| bare(&claim.name) == bare(name));
@@ -2377,7 +2391,12 @@ impl Relations {
         role: Role,
     ) -> Result<&Claim, (Option<usize>, Error)> {
         let retracts = role == Role::Retract;
-        let declared = self.claims(name);
+        let declared = match role {
+            Role::Write | Role::Retract if self.writable.contains(bare(name)) => {
+                self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
+            }
+            _ => self.claims(name),
+        };
         let claimed = declared.iter().any(|claim| !claim.concept);
         // A claim written for the relation a concept derives into says what
         // the relation holds: the concept is no second meaning of the name.

@@ -2,6 +2,10 @@
 //! the relation is an entry of at once: where the two keys lie in two
 //! leaves of the index, a cold read asks for one block more and waits no
 //! longer, and where they lie in one, it asks for no block twice.
+//!
+//! The stored facts of the relation are read beside the lookups, as they
+//! are read whatever those find. Here none are stored, so the leaf they
+//! would lie on is one request beside the path of the rest.
 // Seeds with the one-shot `.commit().publish().perform(..)`, as the
 // scenarios do.
 #![allow(deprecated)]
@@ -108,14 +112,16 @@ async fn it_looks_two_keys_in_two_leaves_up_in_the_trips_of_one() -> Result<()> 
     let mut costs = Vec::new();
     for phase in phases {
         let trips = phase.round_trips.context("the phase counts its chain")?;
+        assert_eq!(phase.duplicate_requests, 0, "no block is asked for twice");
         costs.push((trips, phase.traffic.requests));
     }
     let [one_leaf, two_leaves] = costs[..] else {
         anyhow::bail!("two reads, two costs: {costs:?}");
     };
     assert_eq!(
-        one_leaf.1, one_leaf.0,
-        "both lookups walk one path, and no block of it is asked for twice: {costs:?}"
+        one_leaf.1,
+        one_leaf.0 + 1,
+        "both lookups walk one path, and the stored facts are one leaf beside it: {costs:?}"
     );
     assert_eq!(
         two_leaves.1,

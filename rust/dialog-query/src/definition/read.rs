@@ -75,16 +75,6 @@ impl Definition {
     /// anyone. What is read has `value` as its [`Definition::write`]: a value
     /// that says the same in another way is refused.
     pub fn read(value: &Value) -> Result<Definition, ReadError> {
-        let definition = Self::said(value)?;
-        match definition.write() {
-            Ok(written) if written == *value => Ok(definition),
-            Ok(written) => Err(super::error::differing(value, &written)),
-            Err(_) => expected(Part::Definition, value),
-        }
-    }
-
-    /// The definition `value` says, in whatever way.
-    fn said(value: &Value) -> Result<Definition, ReadError> {
         let parts = list(value);
         let Some([opens, body]) = parts.as_deref() else {
             return expected(Part::Definition, value);
@@ -182,6 +172,14 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             }
             if !word::is_formula(name) {
                 return expected(Part::Premise, value);
+            }
+            if spelled != name
+                && name
+                    .split('/')
+                    .next()
+                    .is_some_and(|domain| domain != name && !domain.is_empty())
+            {
+                return Err(ReadError::spelling(value, "its name has no `/` before it"));
             }
             Ok(Premise::Formula(Formula {
                 input: shape(left)?,
@@ -315,26 +313,35 @@ fn is_position(entity: &Entity) -> bool {
 }
 
 /// What `value` says of the term after it: a type by its word, or the cases.
-fn kind(value: &Value) -> Option<Kind> {
+fn kind(value: &Value) -> Result<Option<Kind>, ReadError> {
     let Value::Composite(composite) = value else {
-        return word(value).and_then(word::TypeWord::read).map(Kind::Type);
+        return Ok(word(value).and_then(word::TypeWord::read).map(Kind::Type));
     };
     if !composite.is_tuple() {
-        return None;
+        return Ok(None);
     }
-    let cases = composite.items().map(|case| match case {
-        Value::Entity(case) => Some(case),
-        _ => None,
-    });
-    let cases: BTreeSet<Entity> = cases.collect::<Option<_>>()?;
-    (!cases.is_empty()).then_some(Kind::Cases(cases))
+    let mut cases = BTreeSet::new();
+    let mut ordered = true;
+    for case in composite.items() {
+        let Value::Entity(case) = case else {
+            return Ok(None);
+        };
+        ordered &= cases.last().is_none_or(|last| *last < case);
+        cases.insert(case);
+    }
+    match (cases.is_empty(), ordered) {
+        (true, _) => Ok(None),
+        (_, true) => Ok(Some(Kind::Cases(cases))),
+        (_, false) => Err(ReadError::spelling(value, "its cases in order, each once")),
+    }
 }
 
 /// The term `(type ?0)` or `(type _)` is. `None` where `value` is no list
 /// that opens with a type.
 fn typed(value: &Value) -> Result<Option<Term>, ReadError> {
     let parts = list(value).unwrap_or_default();
-    let Some(kind) = parts.first().and_then(kind) else {
+    let kind = parts.first().map(kind).transpose()?.flatten();
+    let Some(kind) = kind else {
         return Ok(None);
     };
     match parts.get(1).filter(|_| parts.len() == 2).and_then(word) {
@@ -354,6 +361,12 @@ fn term(value: &Value) -> Result<Term, ReadError> {
         }
         return match list(value).as_deref() {
             Some([opens, held]) if word(opens) == Some(word::QUOTE) => {
+                if super::write::bare(held) {
+                    return Err(ReadError::spelling(
+                        value,
+                        "with no quote, which says no more",
+                    ));
+                }
                 Ok(Term::Constant(held.clone()))
             }
             _ => expected(Part::Term, value),
@@ -375,8 +388,7 @@ fn term(value: &Value) -> Result<Term, ReadError> {
 enum Mode {
     /// As they stand: a list is a form of the grammar.
     Plain,
-    /// Under a quasiquote: a list is a list, but one that opens with
-    /// `unquote`.
+    /// Under a quasiquote: a list is a list, whatever it opens with.
     Quoted,
 }
 
@@ -384,24 +396,47 @@ fn shape(value: &Value) -> Result<Shape, ReadError> {
     if let Some([opens, held]) = list(value).as_deref() {
         match word(opens) {
             Some(word::OPTION) => return shape(held).map(|held| Shape::Optional(Box::new(held))),
-            Some(word::QUASIQUOTE) => return quoted(held),
+            Some(word::QUASIQUOTE) => {
+                return match (list(held), held) {
+                    (Some(items), _) => sequence(held, items, Mode::Quoted).map(Shape::List),
+                    // One of data is under a quote, and not under this.
+                    (None, Value::Composite(set)) if set.is_set() => match word::holds_mark(held) {
+                        true => parts(held, Mode::Quoted),
+                        false => expected(Part::Shape, held),
+                    },
+                    _ => Err(ReadError::spelling(
+                        value,
+                        "with no quasiquote, which only a list stands under",
+                    )),
+                };
+            }
             _ => {}
         }
     }
     parts(value, Mode::Plain)
 }
 
+/// A part under a quasiquote. One with no variable, blank or `...` in it is a
+/// constant.
 fn quoted(value: &Value) -> Result<Shape, ReadError> {
-    let Some(items) = list(value) else {
-        return parts(value, Mode::Quoted);
+    let read = match list(value) {
+        Some(items) => Shape::List(sequence(value, items, Mode::Quoted)?),
+        None => parts(value, Mode::Quoted)?,
     };
-    if items.first().and_then(word) == Some(word::UNQUOTE) {
-        return match items.as_slice() {
-            [_, held] => shape(held),
-            _ => expected(Part::Shape, value),
-        };
-    }
-    sequence(value, items, Mode::Quoted).map(Shape::List)
+    let constant = |part: &Shape| matches!(part, Shape::Term(Term::Constant(_)));
+    let whole = match &read {
+        Shape::Tuple(Items { first, rest }) | Shape::List(Items { first, rest }) => {
+            rest.is_none() && first.iter().all(constant)
+        }
+        Shape::Record { entries, rest } => {
+            rest.is_none() && entries.iter().all(|(_, held)| constant(held))
+        }
+        _ => false,
+    };
+    Ok(match whole {
+        true => Shape::Term(Term::Constant(value.clone())),
+        false => read,
+    })
 }
 
 fn parts(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
@@ -414,7 +449,21 @@ fn parts(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
     if composite.is_map() {
         return record(value, composite.entries(), mode);
     }
-    // A set takes no pattern: under a quote it is a constant.
+    if composite.is_set() {
+        return match (word::holds_mark(value), mode) {
+            (true, _) => {
+                for member in composite.items() {
+                    if word(&member) != Some(word::REST) {
+                        part(&member, mode)?;
+                    }
+                }
+                Err(ReadError::newer(value, "a pattern of a set"))
+            }
+            (false, Mode::Quoted) => Ok(Shape::Term(Term::Constant(value.clone()))),
+            // Outside a quasiquote a constant set is under a quote.
+            (false, Mode::Plain) => expected(Part::Shape, value),
+        };
+    }
     match term(value) {
         Ok(term) => Ok(Shape::Term(term)),
         Err(ReadError::Expected {
@@ -432,32 +481,48 @@ fn part(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
     }
 }
 
-/// What takes the rest: a variable or a blank.
-fn rest(value: &Value, mode: Mode) -> Result<Term, ReadError> {
-    match part(value, mode)? {
-        Shape::Term(term @ (Term::Variable { .. } | Term::Blank { .. })) => Ok(term),
-        _ => expected(Part::Rest, value),
-    }
+/// What takes the rest: a variable or a blank. `None` where `value` is
+/// something else.
+fn rest(value: &Value, mode: Mode) -> Result<Option<Term>, ReadError> {
+    let taken = match (value, mode) {
+        (Value::Composite(_), Mode::Plain) => typed(value)?,
+        (Value::Composite(_), Mode::Quoted) => None,
+        _ => Some(term(value)?),
+    };
+    Ok(taken.filter(|taken| !matches!(taken, Term::Constant(_))))
 }
 
 fn sequence(value: &Value, mut items: Vec<Value>, mode: Mode) -> Result<Items, ReadError> {
     let at = items.iter().position(|item| word(item) == Some(word::REST));
-    let rest = match at {
-        None => None,
-        Some(at) if at + 2 == items.len() => {
-            let taken = items.pop().map(|last| rest(&last, mode)).transpose()?;
-            items.pop();
-            taken
-        }
-        Some(_) => return expected(Part::Rest, value),
+    let after = at.map(|at| items.split_off(at)).unwrap_or_default();
+    let first = items
+        .iter()
+        .map(|item| part(item, mode))
+        .collect::<Result<_, _>>()?;
+    let Some((_, after)) = after.split_first() else {
+        return Ok(Items { first, rest: None });
     };
-    Ok(Items {
-        first: items
-            .iter()
-            .map(|item| part(item, mode))
-            .collect::<Result<_, _>>()?,
-        rest,
-    })
+    let Some(taken) = after.first() else {
+        return expected(Part::Rest, value);
+    };
+    if after[1..].iter().any(|item| word(item) == Some(word::REST)) {
+        return expected(Part::Rest, value);
+    }
+    let rest = rest(taken, mode)?;
+    if rest.is_none() || after.len() > 1 {
+        // It is newer only where each part of it is one of the grammar.
+        for item in after {
+            part(item, mode)?;
+        }
+        return Err(ReadError::newer(
+            value,
+            match rest {
+                None => "a pattern after `...`",
+                Some(_) => "items after the rest",
+            },
+        ));
+    }
+    Ok(Items { first, rest })
 }
 
 fn record(
@@ -469,12 +534,19 @@ fn record(
     let mut taken = None;
     for (key, item) in held {
         if word(&key) == Some(word::REST) {
-            if taken.replace(rest(&item, mode)?).is_some() {
+            let Some(rest) = rest(&item, mode)? else {
+                return expected(Part::Rest, &item);
+            };
+            if taken.replace(rest).is_some() {
                 return expected(Part::Rest, value);
             }
         } else if word::is_mark(&key) {
             return expected(Part::Key, &key);
         } else if entries.last().is_some_and(|(last, _)| *last == key) {
+            // As data a key may have several values.
+            if matches!(mode, Mode::Quoted) && !word::holds_mark(value) {
+                return Ok(Shape::Term(Term::Constant(value.clone())));
+            }
             // A map holds a key's values beside each other.
             return Err(ReadError::Twice {
                 form: "a record",

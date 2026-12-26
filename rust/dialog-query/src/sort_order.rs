@@ -11,8 +11,32 @@
 //!
 //! [`SortOrder`] names that variable. It is the physical property a merge join
 //! needs: two scans can be merge-joined on a variable only if both yield their
-//! output sorted on it. Nothing consumes it yet; it is surfaced so the planner
-//! can, without changing how any scan runs today.
+//! output sorted on it. The terms are all a plan has to go by, so it says which
+//! reads may be merged. Whether a read answers in that order is asked again when
+//! the merge runs. One that does not is joined as it streams, and the others are
+//! held as far as they are read (`held_merge_join`), so what the merge answers is
+//! in the order of that one. Where two do not, where the one that does not is an
+//! optional field, and where rows are kept to one a place, the merge sorts them
+//! first:
+//!
+//! | read | joined on | answers in its order |
+//! |---|---|---|
+//! | a relation, of one value or many | the entity | yes |
+//! | a relation, its value written out or bound | the entity | yes |
+//! | every relation of one entity | the relation | yes |
+//! | an attribute concept, stored or derived | the entity | yes |
+//! | a keyed collection's entry at one key | the entity | yes |
+//! | a keyed collection's entries | the entity | no: the key leads |
+//! | a relation some rule derives | either | no: as it is gathered |
+//! | a relation of one entity, in a layer or not | the value | no: long values are led by a hash, and a layer's winner is met where its first claim is |
+//! | a relation, the entity left blank | the value | no: the entity leads |
+//! | a relation, its text by its beginning | the entity | no: the text leads |
+//! | the relations of a domain | the entity | no: the relation leads |
+//! | every relation, the value bound | the entity | no: the relation leads |
+//!
+//! A merge takes every step of a body, so what it answers is no input of
+//! another merge but as a relation some rule derives: out of order as a fact,
+//! and sorted by the read of its attribute concept.
 
 use crate::attribute::Relation;
 use crate::attribute::query::all::{AttributeQueryAll, selects_value_range};
@@ -153,9 +177,14 @@ pub(crate) fn sort_order_of(
 impl DynamicAttributeQuery {
     /// The variable this scan's output is sorted on, for either cardinality.
     ///
+    /// This is what the terms say, all that a plan knows of a scan. What the
+    /// read answers for a row may still be out of this order (a relation some
+    /// rule derives, for one), which
+    /// [`answers_unsorted`](Self::answers_unsorted) says when it runs.
+    ///
     /// A cardinality-one (`Only`) scan reads the same index in the same order
-    /// as a cardinality-many (`All`) scan and merely selects a winner per
-    /// group, so its output is sorted on the same variable. This lets a merge
+    /// as a cardinality-many (`All`) scan and selects a winner per cell, so on
+    /// the entity its output is sorted alike. This lets a merge
     /// join over a concept's attribute premises apply regardless of their
     /// cardinality. The two differ for an interval on the value: a scan under
     /// `all` always reads the range, and one under `last` reads it only when a

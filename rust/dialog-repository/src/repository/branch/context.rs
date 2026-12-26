@@ -16,7 +16,7 @@ use dialog_capability::{Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::{
-    Context, ContextCache, Held, History, RevisionRecord, Version, Watermark, context_in,
+    Context, ContextCache, Held, History, Origin, RevisionRecord, Version, Watermark, context_in,
     region_entry, region_writes,
 };
 use dialog_corpus::{Datum, DialogCorpusError, Key, State, context_entry};
@@ -208,6 +208,33 @@ pub(crate) struct Successor {
     /// in it (or the parent's shape made it free). `None` otherwise: the
     /// first reader that needs it reads the region then.
     pub(crate) context: Option<Arc<Context>>,
+}
+
+/// Read ahead the one entry [`successor`] reads of `parent`'s region for a
+/// commit by `origin`, where it reads one: a takeover, of a head whose
+/// context is not remembered. It is known before the commit is, and what the
+/// commit writes does not turn on it, so nothing has to wait for it. A
+/// failure is left for [`successor`] to say.
+pub(crate) async fn begin_successor<S>(
+    parent: &Revision,
+    origin: &Origin,
+    contexts: &ContextCache,
+    subject: &Subject,
+    store: &S,
+) where
+    S: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Clone
+        + ConditionalSync,
+{
+    if parent.region
+        && parent.origin() != *origin
+        && parent.own_watermark().is_some()
+        && contexts.cached(&parent.version()).await.is_none()
+    {
+        let tree = Index::at(subject.clone(), NodeHash::from(*parent.tree.hash()));
+        let _ = region_entry(&tree, origin, store).await;
+    }
 }
 
 /// Work out the [`Successor`] of `parent` minted as `version`, reading as

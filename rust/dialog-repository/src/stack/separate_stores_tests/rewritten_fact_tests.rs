@@ -270,3 +270,88 @@ async fn it_holds_what_it_has_seen_after_any_syncs_on_the_filesystem() -> Result
     }
     Ok(())
 }
+
+/// The values `doc/label` of `doc:pair` holds in `area`, as `replica` reads
+/// them.
+async fn labels<S: PeerSpace>(replica: &Apart<S>, area: usize) -> Result<BTreeSet<String>> {
+    let layer = match area {
+        PRIMARY => dialog_corpus::MEMORY.parse()?,
+        _ => notes(),
+    };
+    let query = AttributeQuery::from(
+        Term::<QueryRelation>::from(QueryRelation::from("doc/label".parse::<Relation>()?))
+            .of(Term::<Entity>::var("e"))
+            .is(Term::<String>::var("v")),
+    )
+    .with_layer(Term::Constant(Value::Entity(layer)));
+    let claims: Vec<dialog_query::Claim> = replica
+        .stack
+        .query()
+        .select(query)
+        .perform(&replica.operator)
+        .try_vec()
+        .await?;
+    let label = |claim: dialog_query::Claim| match claim.is {
+        Value::String(label) => Some(label),
+        _ => None,
+    };
+    Ok(claims.into_iter().filter_map(label).collect())
+}
+
+/// `a` writes two labels of one document in one commit, `b` takes them over,
+/// and `a` retracts one while `b` works on: the other stands on both, in
+/// `area` (#1419).
+async fn one_of_two_retracted<S: PeerSpace>(replicas: Vec<Apart<S>>, area: usize) -> Result<()> {
+    let (a, b) = pair(replicas);
+    let change = |labels: &[&str], asserted: bool| -> Result<Changes> {
+        let mut changes = Changes::new();
+        for label in labels {
+            let statement = AttributeStatement {
+                the: QueryRelation::from("doc/label".parse::<Relation>()?),
+                of: "doc:pair".parse()?,
+                is: Value::String(label.to_string()),
+                cardinality: Some(Cardinality::Many),
+            };
+            match (area, asserted) {
+                (PRIMARY, true) => statement.assert(&mut changes),
+                (PRIMARY, false) => statement.retract(&mut changes),
+                (_, true) => statement.at(notes()).assert(&mut changes),
+                (_, false) => statement.at(notes()).retract(&mut changes),
+            }
+        }
+        Ok(changes)
+    };
+    a.write("layer").await?;
+    a.commit(change(&["red", "blue"], true)?).await?;
+    a.sync(Download::QueriedRanges).await?;
+    b.sync(Download::QueriedRanges).await?;
+    a.commit(change(&["red"], false)?).await?;
+    for (replica, writes) in [(&a, 2), (&b, 4)] {
+        for index in 0..writes {
+            let id = format!("{}{index}", replica.name);
+            replica.commit(WRITES[area](&id, true)).await?;
+        }
+        replica.sync(Download::QueriedRanges).await?;
+    }
+    let replicas = vec![a, b];
+    quiesce(&replicas).await?;
+    for replica in &replicas {
+        assert_eq!(
+            labels(replica, area).await?,
+            BTreeSet::from(["blue".to_string()]),
+            "{} in area {area}",
+            replica.name
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_the_other_value_of_a_commit_in_the_primary_and_in_a_layer() -> Result<()> {
+    for area in [PRIMARY, LAYER] {
+        let seed = Seed::new(1419 + area as u64);
+        let _entropy = seed.entropy();
+        one_of_two_retracted(apart(&seed, volatile_peers(&seed, 2).await).await?, area).await?;
+    }
+    Ok(())
+}

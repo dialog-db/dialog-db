@@ -2,9 +2,11 @@ use crate::registry::RegistryEnv;
 use crate::repository::upgrade::stamp;
 use crate::{OpenRepositoryError, PeersEnv, Repository, RepositoryMemoryExt as _, UpgradeError};
 use dialog_capability::{Capability, Provider};
+use dialog_credentials::Credential;
 
 use dialog_effects::memory::List;
 use dialog_effects::space::{self, SpaceExt};
+use dialog_effects::storage::StorageError;
 
 /// Command to open (load-or-create) a repository.
 ///
@@ -30,21 +32,38 @@ impl OpenRepository {
             + PeersEnv,
     {
         let repository = match self.0.clone().load().perform(env).await {
-            Ok(credential) => {
-                let repository = Repository::from(credential);
-                repository.upgrade().perform(env).await?;
-                repository
-            }
-            Err(_) => {
-                let repository = Repository::from(self.0.create().perform(env).await?);
-                stamp(&repository.subject(), env)
-                    .await
-                    .map_err(UpgradeError::from)?;
-                repository
-            }
+            Ok(credential) => upgraded(credential, env).await?,
+            Err(_) => match self.0.clone().create().perform(env).await {
+                Ok(credential) => {
+                    let repository = Repository::from(credential);
+                    stamp(&repository.subject(), env)
+                        .await
+                        .map_err(UpgradeError::from)?;
+                    repository
+                }
+                // There is one after all: another process or tab made it
+                // meanwhile, or it could not be read, which the second load
+                // then says.
+                Err(StorageError::AlreadyExists(_)) => {
+                    let credential = self.0.load().perform(env).await?;
+                    upgraded(credential, env).await?
+                }
+                Err(error) => return Err(error.into()),
+            },
         };
 
         repository.subject().registry().open().perform(env).await?;
         Ok(repository)
     }
+}
+
+/// The repository `credential` was loaded for, its storage brought to the
+/// current layout.
+async fn upgraded<Env>(credential: Credential, env: &Env) -> Result<Repository, OpenRepositoryError>
+where
+    Env: Provider<List> + RegistryEnv + PeersEnv,
+{
+    let repository = Repository::from(credential);
+    repository.upgrade().perform(env).await?;
+    Ok(repository)
 }
