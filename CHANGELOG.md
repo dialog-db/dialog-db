@@ -1455,7 +1455,7 @@ them, and what a commit is accepted with has to be read afterwards.
 
 ### An effect fires once for a fact, also where two writers of one replica meet
 
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1737](https://github.com/dialog-db/dialog-db/issues/1737).
+[#1839](https://github.com/dialog-db/dialog-db/pull/1839), for [#1737](https://github.com/dialog-db/dialog-db/issues/1737).
 
 A commit moves the branch's head first, and then the mark that says how far
 the effects have run. A second handle of the replica, a second tab over one
@@ -15856,7 +15856,7 @@ and names the rule.
   `try_this`, `try_encode` or `rule_identity_v2`, or matching
   `RuleWithoutIdentity`, changes as above.
 - How far the effects have run
-  ([#PR](https://github.com/dialog-db/dialog-db/pull/PR)): nothing synced
+  ([#1839](https://github.com/dialog-db/dialog-db/pull/1839)): nothing synced
   changes, nothing is rewritten and nothing has to be run. The mark a replica
   keeps is where it was, and an older release goes on from it. The cell beside
   it, which a build of 0.6 may hold, says more now, in the same form. A tab
