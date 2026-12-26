@@ -170,6 +170,9 @@ pub struct TypeEnv {
     /// The variables whose reads read a number in more than one way
     /// ([`Self::reads_apart`]).
     apart: HashSet<String>,
+    /// The variables the head alone reads through a sized number type
+    /// ([`Self::viewed_by_head`]).
+    concluded: HashSet<String>,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -291,6 +294,9 @@ impl TypeEnv {
         // read beside it, so across number types it would match through
         // that type's lens and not by value.
         let missing = Self::missing_reads(premises);
+        // The variables a read gives as they are stored, in whatever number
+        // type that is.
+        let mut stored: Vec<VarId> = Vec::new();
 
         for premise in premises {
             // Negation premises don't contribute; they filter on
@@ -354,6 +360,11 @@ impl TypeEnv {
                     widened.push((var_name.to_string(), premise.to_string()));
                 }
                 let var = ctx.var_for_name(var_name);
+                if Self::reads_facts(proposition)
+                    && slot_kind.primitive_part().includes(Primitive::NUMBERS)
+                {
+                    stored.push(var);
+                }
                 let unified = if missing.contains(var_name) {
                     ctx.unify(&lift(&slot_kind), &Inferred::Variable(var))
                 } else {
@@ -415,6 +426,15 @@ impl TypeEnv {
             Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
         }
 
+        // A read of any number gives it as it is stored, so what a formula
+        // makes is compared with it and does not say what it is read as.
+        for scheme in &mut schemes {
+            for made in [&mut scheme.results, &mut scheme.signed] {
+                made.retain(|var| {
+                    !stored.contains(var) || Self::number(&Self::held(&ctx, *var)).is_some()
+                });
+            }
+        }
         // What a formula makes is of the type that formula computes in, and
         // not of that of a number it is later computed with, so such an
         // operand waits for its own: `?m + ?d` of a natural `?m` and a
@@ -535,6 +555,7 @@ impl TypeEnv {
         }
         Self::check_schemes(&ctx, &schemes)?;
 
+        let concluded = Self::concluded(&ctx, premises, head, &equalities.both);
         let tied = Self::tied_to_constants(&ctx, &constants, &equalities.both);
         let mut by_name = HashMap::new();
         for (name, var_id) in ctx.named_vars() {
@@ -567,6 +588,7 @@ impl TypeEnv {
             tied,
             typed_slots: fit::typed(premises, &by_name),
             apart: Self::read_apart(premises),
+            concluded,
             by_name,
             narrowings,
             dead_optionality,
@@ -943,6 +965,17 @@ impl TypeEnv {
             .cloned();
         let of = match widest.clone() {
             Some(kind) => match Self::number(&kind) {
+                Some(number) if kind.sized_view().is_some() => {
+                    // A sized type is how its own numbers are read, and
+                    // neither what is beside them nor what is made of them.
+                    let fraction = scheme.literals.iter().any(|literal| {
+                        !literal.made && !literal.value.admissible().contains(ValueType::SignedInt)
+                    });
+                    Kind::from(match fraction && Self::rank(number) < 2 {
+                        true => ValueType::Float,
+                        false => Self::computed(scheme, number),
+                    })
+                }
                 Some(number) if Self::computed(scheme, number) != number => {
                     Kind::from(Self::computed(scheme, number))
                 }
@@ -976,7 +1009,6 @@ impl TypeEnv {
                 }),
         );
         if read.len() == scheme.operands.len() || widest.is_none() {
-            // A sized operand leaves it open whether the result is whole.
             let image = Kind::from(signed(of.primitive_part()));
             let results = scheme.results.iter().map(|var| (var, &of));
             let images = scheme.signed.iter().map(|var| (var, &image));
@@ -1302,6 +1334,58 @@ impl TypeEnv {
         a.intersect(b).filter(|shared| {
             shared.sized_view().is_none() || shared.primitive_part().intersect(whole).is_some()
         })
+    }
+
+    /// Whether `proposition` reads facts, of the store or deduced.
+    fn reads_facts(proposition: &Proposition) -> bool {
+        matches!(
+            proposition,
+            Proposition::Attribute(_) | Proposition::OptionalAttribute(_) | Proposition::Concept(_)
+        )
+    }
+
+    /// The variables of `head` in a field of a sized number type that no
+    /// read of `premises` binds, nor one `equalities` ties to such a read
+    /// ([`Self::viewed_by_head`]).
+    fn concluded(
+        ctx: &Context,
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        equalities: &[(VarId, VarId)],
+    ) -> HashSet<String> {
+        let mut concluded: Vec<&String> = head
+            .iter()
+            .filter(|(_, declared)| declared.sized_view().is_some())
+            .map(|(field, _)| field)
+            .collect();
+        if concluded.is_empty() {
+            return HashSet::new();
+        }
+        let named: HashMap<&String, VarId> =
+            ctx.named_vars().map(|(name, var)| (name, *var)).collect();
+        let mut read: HashSet<VarId> = HashSet::new();
+        for premise in premises {
+            if let Premise::Assert(proposition) = premise
+                && Self::reads_facts(proposition)
+            {
+                let parameters = premise.parameters();
+                let names = parameters.leaves().filter_map(|term| term.name());
+                read.extend(names.filter_map(|name| named.get(&name.to_string())));
+            }
+        }
+        loop {
+            let before = read.len();
+            for (a, b) in equalities {
+                if read.contains(a) || read.contains(b) {
+                    read.extend([*a, *b]);
+                }
+            }
+            if read.len() == before {
+                break;
+            }
+        }
+        concluded.retain(|field| named.get(field).is_none_or(|var| !read.contains(var)));
+        concluded.into_iter().cloned().collect()
     }
 
     /// The variables an optional attribute read of `premises` binds its
@@ -1763,6 +1847,23 @@ impl TypeEnv {
     /// value itself, so it holds within `unless` as outside it.
     pub fn tied(&self, name: &str) -> Option<&Kind> {
         self.tied.get(name)
+    }
+
+    /// Whether the variable `name` is read through a sized number type for
+    /// being concluded into a field of one, and no premise reads it. Such a
+    /// field holds its type's value of what a formula makes: `0.5` into a
+    /// `natural:8` is `0`. A number another premise reads is compared with
+    /// what a formula makes by value: `0.5` is not the `0` that a
+    /// `natural:8` reads (#1785).
+    pub(crate) fn viewed_by_head(&self, name: &str) -> bool {
+        self.concluded.contains(name)
+    }
+
+    /// Read `name`, which an equality ties to a variable the head alone
+    /// reads through the sized type `kind`, through that type too.
+    pub(crate) fn view_by_head(&mut self, name: String, kind: Kind) {
+        self.concluded.insert(name.clone());
+        self.insert(name, kind);
     }
 
     /// Record a variable's type directly, bypassing inference. Used

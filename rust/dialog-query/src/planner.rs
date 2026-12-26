@@ -452,11 +452,11 @@ impl Planner {
         self.proved = proved;
         self.relative = relative_ranges(&self.premises);
         if formulas {
-            self.sized = outputs
-                .as_ref()
-                .unwrap_or(&*types)
+            let types = outputs.as_ref().unwrap_or(&*types);
+            self.sized = types
                 .iter()
                 .filter(|(_, kind)| kind.sized_view().is_some() && !kind.is_optional())
+                .filter(|(name, _)| types.viewed_by_head(name))
                 .map(|(name, kind)| (name.clone(), kind.clone()))
                 .collect();
         }
@@ -1151,10 +1151,11 @@ fn takes_proved_range(query: &AttributeQuery, proved: &Environment) -> bool {
 }
 
 /// `types`, with each variable no sized number type reads that an `==`
-/// where it must hold ties to one a sized number type reads typed as that
+/// where it must hold ties to one the head alone reads through a sized
+/// number type typed as that
 /// one is, `None` where there is none: a formula deriving such a variable reads what it
 /// makes through the type ([`plan::viewed_outputs`]), as it does deriving
-/// the variable tied to it, so `?r` read as `natural:8` and `(?r == ?q)`
+/// the variable tied to it, so `?r` concluded into a `natural:8` and `(?r == ?q)`
 /// of a quotient `?q` compare the whole number below the quotient, as the
 /// quotient written into `?r` does.
 fn tied_to_sized(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
@@ -1162,6 +1163,7 @@ fn tied_to_sized(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
         types
             .get(name)
             .filter(|kind| kind.sized_view().is_some() && !kind.is_optional())
+            .filter(|_| types.viewed_by_head(name))
     };
     let mut tied: Vec<(String, Kind)> = Vec::new();
     for premise in premises {
@@ -1188,7 +1190,7 @@ fn tied_to_sized(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
     }
     let mut types = types.clone();
     for (name, kind) in tied {
-        types.insert(name, kind);
+        types.view_by_head(name, kind);
     }
     Some(types)
 }

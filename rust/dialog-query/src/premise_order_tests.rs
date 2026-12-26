@@ -220,6 +220,8 @@ macro_rules! over {
     }};
 }
 
+mod results;
+
 /// Each case is accepted in every order, and answers what `m/out` lists,
 /// or is refused in every order as a conflict of types, in one message.
 #[dialog_common::test]

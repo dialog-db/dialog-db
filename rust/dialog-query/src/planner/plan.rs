@@ -974,8 +974,8 @@ pub(crate) fn viewed_inputs(
     renamed
 }
 
-/// `formula`, and the variables the rule types as a sized number type
-/// ([`Kind::sized_view`]) that it derives read through the type: such an
+/// `formula`, and the variables the head alone types as a sized number type
+/// ([`TypeEnv::viewed_by_head`]) that it derives read through the type: such an
 /// output is derived into a variable of its own, and an equality binds
 /// the rule's variable to it through the type, as a scan's value is
 /// bound, so a quotient concluded into a `natural:8` field is the
@@ -995,7 +995,10 @@ pub(crate) fn viewed_outputs(formula: FormulaQuery, types: &TypeEnv, into: &mut 
         let Some(name) = term.name().filter(|_| output) else {
             continue;
         };
-        if let Some(kind) = types.get(name).filter(|kind| kind.sized_view().is_some()) {
+        if let Some(kind) = types
+            .get(name)
+            .filter(|kind| kind.sized_view().is_some() && types.viewed_by_head(name))
+        {
             viewed.push((name.to_string(), format!("{name}{DERIVED}"), kind.clone()));
         }
     }
