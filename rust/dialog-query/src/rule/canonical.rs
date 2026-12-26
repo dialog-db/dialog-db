@@ -3286,16 +3286,18 @@ fn encode_premise(premise: &Premise) -> Option<Vec<u8>> {
         bytes.extend(reference::proposition(proposition)?.as_bytes());
         return Some(bytes);
     }
-    // A read of a concept is written with every field of it, so the buffer
-    // starts at what most take and does not grow to it step by step.
+    // The buffer has room from the start, and does not grow to its size
+    // step by step.
     let mut bytes = Vec::with_capacity(ENCODED);
     bytes.push(tag);
     serde_ipld_dagcbor::to_writer(&mut bytes, proposition).ok()?;
     Some(bytes)
 }
 
-/// How many bytes an encoded premise is given room for at first.
-const ENCODED: usize = 512;
+/// How many bytes an encoded premise is given room for at first. More would
+/// allocate what most premises never fill, and less grows the buffer more
+/// often.
+const ENCODED: usize = 128;
 
 fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, TypeError> {
     serde_ipld_dagcbor::to_vec(value).map_err(|error| TypeError::TypeInference {
