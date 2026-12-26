@@ -129,7 +129,7 @@ fn premise(premise: &Premise) -> Result<Draft, WriteError> {
         }
         Premise::Constraint(Constraint { left, is, right }) => list(vec![
             shape(left)?,
-            words(word::comparison_name(*is))?,
+            qualified(word::comparison_name(*is))?,
             shape(right)?,
         ]),
         Premise::Gathered(Gathered {
