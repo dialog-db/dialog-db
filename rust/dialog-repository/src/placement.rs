@@ -836,7 +836,7 @@ pub(crate) fn refuse_layered_declarations(
                         ),
                     });
                 }
-                Change::Retract(_) => {}
+                Change::Retract(_) | Change::RetractThrough(..) => {}
             }
         }
     }
@@ -1058,7 +1058,7 @@ impl Layers {
                 continue;
             };
             match change {
-                Change::Retract(_) => {
+                Change::Retract(_) | Change::RetractThrough(..) => {
                     if self.declared.get(entity) == Some(&kind) {
                         self.declared.remove(entity);
                     }
