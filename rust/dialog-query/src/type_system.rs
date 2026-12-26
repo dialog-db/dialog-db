@@ -136,6 +136,16 @@ impl Primitive {
             | Self::bit_for(ValueType::Float),
     };
 
+    /// Every shape but the whole numbers, absence among them: what a
+    /// variable is of that reads another as a float, by an `=` of the two.
+    /// It takes the other's value and says nothing of the other's type, so
+    /// type inference does not tie the two: a quotient reads its operands
+    /// through one, and an operand is read as it is everywhere else.
+    pub const FRACTIONAL: Self = Self {
+        bits: Self::ANY.bits
+            & !(Self::bit_for(ValueType::UnsignedInt) | Self::bit_for(ValueType::SignedInt)),
+    };
+
     /// All stored numbers, including exact decimals. The machine
     /// arithmetic schemes keep their original NUMERIC bound.
     pub const NUMBERS: Self = Self {
