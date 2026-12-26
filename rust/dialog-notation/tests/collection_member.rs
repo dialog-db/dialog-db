@@ -1,4 +1,4 @@
-//! `collection/member`, the engine's formula from a list or a set held
+//! `collection-member`, the engine's formula from a list or a set held
 //! as one value to its members, named by a rule over data: one row for
 //! each member, and a test of membership where the member is given.
 
@@ -21,10 +21,10 @@ const POSTS: &str = r#"
 (assert (post:3 :post/tags []))
 (deduce (?p :post/tag* ?tag)
   (?p :post/tags ?tags)
-  (?tags collection/member ?tag))
+  (?tags collection-member ?tag))
 (deduce (?p :post/pinned true)
   (?p :post/tags ?tags)
-  (?tags collection/member "datalog"))"#;
+  (?tags collection-member "datalog"))"#;
 
 /// The rows `select` answers over [`POSTS`], sorted.
 async fn rows(select: &str) -> Result<Vec<String>> {

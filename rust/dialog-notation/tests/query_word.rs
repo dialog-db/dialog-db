@@ -215,7 +215,8 @@ async fn a_later_definition_stands_beside_the_stored_one_until_it_is_retracted()
     assert_eq!(titles(&mut notebook).await?, titled(&["one", "two"]));
 
     let written = Syntax::try_from(&read(&first)?[0])?;
-    let stored = dialog_notation::syntax_rules::stored(&written, &[])?;
+    let claims = [Syntax::try_from(&read(&many(CARDS))?[0])?];
+    let stored = dialog_notation::syntax_rules::stored(&written, &claims)?;
     notebook
         .submit(&format!("(retract {})", stored.entity()))
         .await?;

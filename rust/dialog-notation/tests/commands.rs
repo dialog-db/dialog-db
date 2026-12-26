@@ -234,26 +234,26 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
         resolved(
             "(induce {:when   #{(_ :grocery/toggle! {:item ?item})
                                 (?item :grocery/item {:done ?done})
-                                (?done boolean/not ?flipped)}
+                                (?done boolean-not ?flipped)}
                       :assert #{(?item :grocery/done ?flipped)}})",
             &grocery
         )
         .map_err(|(_, e)| e)?,
         core_form(
             r#"(induce
-                 {:when   #{(:channel claim/one
+                 {:when   #{(:channel claim-one
                               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
-                            (:memory claim/one
+                            (:memory claim-one
                               {:the :demo.grocery/item :of ?item :is {:done (boolean ?done) ... _}})
-                            (?done boolean/not ?flipped)}
-                  :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
+                            (?done boolean-not ?flipped)}
+                  :assert #{(:memory claim-one {:the :demo.grocery/done :of ?item :is ?flipped})}})"#
         )
     );
     let todo = relations(TODO)?;
     assert_eq!(
         resolved(
             "(induce {:when   #{(?task :todo/create! {:list ?list :title ?title :position ?position})
-                                ({:todo ?task} entity/from ?todo)}
+                                ({:todo ?task} entity-from ?todo)}
                       :assert #{(?todo :todo/title ?title :todo/status :todo)
                                 (?list :list/item {?position ?todo})
                                 (?task :command/status! :done)}})",
@@ -262,23 +262,23 @@ fn it_resolves_a_receive_to_one_fact_in_the_claims_layer() -> Result<()> {
         .map_err(|(_, e)| e)?,
         core_form(
             r#"(induce
-                 {:when   #{(:channel claim/one
+                 {:when   #{(:channel claim-one
                               {:the :app.todo/create :of ?task
                                :is {:list (entity ?list) :title (text ?title)
                                     :position (text ?position) ... _}})
-                            ({:todo ?task} entity/from ?todo)}
-                  :assert #{(:memory claim/one {:the :app.todo/title :of ?todo :is ?title})
-                            (:memory claim/one {:the :app.todo/status :of ?todo :is :todo})
-                            (:memory claim/one {:the {:domain :app.list.item :name ?position}
+                            ({:todo ?task} entity-from ?todo)}
+                  :assert #{(:memory claim-one {:the :app.todo/title :of ?todo :is ?title})
+                            (:memory claim-one {:the :app.todo/status :of ?todo :is :todo})
+                            (:memory claim-one {:the {:domain :app.list.item :name ?position}
                                                 :of ?list :is ?todo})
-                            (:channel claim/one {:the :dialog.command/status :of ?task :is :done})}})"#
+                            (:channel claim-one {:the :dialog.command/status :of ?task :is :done})}})"#
         )
     );
     Ok(())
 }
 
 /// A send in a rule's head resolves to the write and the derivation of
-/// its entity: the `entity/from` formula in `:when`, the variable it
+/// its entity: the `entity-from` formula in `:when`, the variable it
 /// derives as `:of`. One sent as data resolves to the write alone, of the
 /// entity that derivation gives. The primitive form prints, reads back as
 /// itself, and compiles to what the written form compiles to.
@@ -289,14 +289,14 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     let primitive = r#"(induce
          {:when   #{({:relation :app.todo/create
                        :payload {:list list:home :position "a" :title "Buy milk"}}
-                     entity/from ?invocation)}
-          :assert #{(:channel claim/one
+                     entity-from ?invocation)}
+          :assert #{(:channel claim-one
                       {:the :app.todo/create :of ?invocation
                        :is {:list list:home :position "a" :title "Buy milk"}})}})"#;
     let sent = resolved(data, &todo).map_err(|(_, e)| e)?;
     assert_eq!(
         sent.to_string(),
-        "(assert (:channel claim/one {:the :app.todo/create :of \
+        "(assert (:channel claim-one {:the :app.todo/create :of \
          id:AGWeNjqzicrq7JNQvBwL3vpFYrFyQWbtEohbByGZbR65 :is {:list list:home :position \"a\" \
          :title \"Buy milk\"}}))"
     );
@@ -322,9 +322,9 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
     let head = "(induce {:when   #{(?todo :todo/tag* \"done\")}
                          :assert #{(:todo/complete! {:todo ?todo})}})";
     let primitive = r#"(induce
-         {:when   #{(:memory claim/many {:the :app.todo/tag :of ?todo :is "done"})
-                    ({:relation :app.todo/complete :payload {:todo ?todo}} entity/from ?invocation)}
-          :assert #{(:channel claim/one
+         {:when   #{(:memory claim-many {:the :app.todo/tag :of ?todo :is "done"})
+                    ({:relation :app.todo/complete :payload {:todo ?todo}} entity-from ?invocation)}
+          :assert #{(:channel claim-one
                       {:the :app.todo/complete :of ?invocation :is {:todo ?todo}})}})"#;
     assert_eq!(
         resolved(head, &todo).map_err(|(_, e)| e)?,
@@ -343,9 +343,9 @@ fn it_resolves_a_send_to_the_write_and_the_derivation_of_its_entity() -> Result<
         )
         .map_err(|(_, e)| e)?
         .to_string(),
-        "(induce {:when #{(:memory claim/many {:the :app.todo/tag :of ?invocation :is \"done\"}) \
-         ({:relation :app.todo/complete :payload {:todo ?invocation}} entity/from \
-         ?invocation-2)} :assert #{(:channel claim/one {:the :app.todo/complete :of \
+        "(induce {:when #{(:memory claim-many {:the :app.todo/tag :of ?invocation :is \"done\"}) \
+         ({:relation :app.todo/complete :payload {:todo ?invocation}} entity-from \
+         ?invocation-2)} :assert #{(:channel claim-one {:the :app.todo/complete :of \
          ?invocation-2 :is {:todo ?invocation}})}})"
     );
     Ok(())
@@ -449,7 +449,7 @@ async fn it_refuses_a_send_to_a_relation_not_declared() -> Result<()> {
     assert!(
         rows(
             &mut notebook,
-            "(select ({:relation :todo/archive :payload {:todo todo:1}} entity/from ?e))"
+            "(select ({:relation :todo/archive :payload {:todo todo:1}} entity-from ?e))"
         )
         .await
         .map(|found| found.is_empty())
@@ -473,7 +473,7 @@ const PING: &str = r#"
   (?view = [:button {:onclick (:demo/ping! {:n ?n})}]))
 (concept (?x :demo/expected ?e)
   (?x :demo/go ?n)
-  ({:relation :demo.test/ping :payload {:n ?n}} entity/from ?e))"#;
+  ({:relation :demo.test/ping :payload {:n ?n}} entity-from ?e))"#;
 
 /// A command declared with `command`, sent as data, from a rule's head
 /// and from a handler, is received as a fact of its invocation; each
@@ -556,7 +556,7 @@ async fn it_writes_a_second_fact_of_the_invocation_it_derives() -> Result<()> {
             r#"{PING}
                (claim (:demo/note* text) {{:the :demo.test/note :cardinality :many}})
                (induce {{:when   #{{(?x :demo/go ?n)
-                                   ({{:relation :demo/ping! :payload {{:n ?n}}}} entity/from ?task)}}
+                                   ({{:relation :demo/ping! :payload {{:n ?n}}}} entity-from ?task)}}
                         :assert #{{(?task :demo/ping! {{:n ?n}}) (?task :demo/note* "sent by a rule")}}}})"#
         ))
         .await?;
@@ -626,7 +626,7 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
     let derived = rows(
         &mut notebook,
         r#"(select (?e :todo/title ?x)
-                   ({:relation :app.todo/title :payload ?x} entity/from ?e))"#,
+                   ({:relation :app.todo/title :payload ?x} entity-from ?e))"#,
     )
     .await?;
     assert_eq!(derived.len(), 1, "{derived:?}");
@@ -658,7 +658,7 @@ async fn it_derives_the_subject_of_a_fact_written_with_none_and_refuses_one_retr
 const MADE_UNDER: &str = "
 (claim (:todo/made-under* entity) {:the :app.todo/made-under :cardinality :many})
 (induce {:when   #{(?task :todo/create! {:list ?list :title ?title :position ?position})
-                   ({:todo ?task} entity/from ?todo)}
+                   ({:todo ?task} entity-from ?todo)}
          :assert #{(?todo :todo/made-under* ?task)}})";
 
 /// The forms of the todo list the notation accepts, as one document,
@@ -693,14 +693,14 @@ fn accepted(sends: bool) -> Result<String> {
 }
 
 /// The invocation of `:todo/create!` with the members `payload`, and the
-/// todo made under it, each as `entity/from` derives it when asked.
+/// todo made under it, each as `entity-from` derives it when asked.
 async fn derived(notebook: &mut Notebook, payload: &str) -> Result<(String, String)> {
     let found = rows(
         notebook,
         &format!(
             "(select (?todo :todo/made-under* ?task)
-               ({{:relation :app.todo/create :payload {{{payload}}}}} entity/from ?task)
-               ({{:todo ?task}} entity/from ?todo))"
+               ({{:relation :app.todo/create :payload {{{payload}}}}} entity-from ?task)
+               ({{:todo ?task}} entity-from ?todo))"
         ),
     )
     .await?;
@@ -960,7 +960,7 @@ fn it_refuses_a_keyword_key_no_attribute_can_be_named() -> Result<()> {
     );
     let refused = refusals(
         claims,
-        "(induce {:when   #{({:todo/create ?e} entity/from ?e)}
+        "(induce {:when   #{({:todo/create ?e} entity-from ?e)}
                   :assert #{(doc:1 :doc/index* {:todo ?e})}})",
     )?;
     assert!(
@@ -993,8 +993,8 @@ async fn it_derives_an_invocation_from_a_payload_whatever_its_members_are_named(
     let derivation = r#"(induce
          {:when   #{({:relation :demo.note/post
                       :payload  {:is "d" :of "e" :payload "c" :relation "b" :the "a"}}
-                     entity/from ?invocation)}
-          :assert #{(:channel claim/one
+                     entity-from ?invocation)}
+          :assert #{(:channel claim-one
                       {:the :demo.note/post :of ?invocation
                        :is {:is "d" :of "e" :payload "c" :relation "b" :the "a"}})}})"#;
     assert_eq!(steps(&claims, send)?, steps(&claims, derivation)?);
@@ -1033,10 +1033,10 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
         .replace("?invocation[0]", "?invocation"),
         core_form(
             r#"(induce
-                 {:when   #{(:memory claim/many {:the :demo.grocery/request :of ?request :is ?payload})
+                 {:when   #{(:memory claim-many {:the :demo.grocery/request :of ?request :is ?payload})
                             ({:relation :demo.grocery/toggle :payload ?payload}
-                             entity/from ?invocation)}
-                  :assert #{(:channel claim/one
+                             entity-from ?invocation)}
+                  :assert #{(:channel claim-one
                               {:the :demo.grocery/toggle :of ?invocation :is ?payload})}})"#
         )
         .to_string()
@@ -1067,10 +1067,10 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
         .submit(
             "(concept (?r :grocery/whole* ?e)
                (?r :grocery/request* ?p)
-               ({:relation :demo.grocery/toggle :payload ?p} entity/from ?e))
+               ({:relation :demo.grocery/toggle :payload ?p} entity-from ?e))
              (concept (?r :grocery/written* ?e)
                (?r :grocery/request* _)
-               ({:relation :demo.grocery/toggle :payload {:item item:1}} entity/from ?e))",
+               ({:relation :demo.grocery/toggle :payload {:item item:1}} entity-from ?e))",
         )
         .await?;
     let whole = rows(&mut notebook, "(select (?r :grocery/whole* ?e))").await?;
@@ -1100,10 +1100,10 @@ const SCHEDULE: &str = r#"
          :assert #{(?todo :todo/scheduled* ?task)}})
 (concept (?todo :todo/dated-schedule ?task)
   (?todo :todo/title _)
-  ({:relation :app.todo/schedule :payload {:todo ?todo :due "monday"}} entity/from ?task))
+  ({:relation :app.todo/schedule :payload {:todo ?todo :due "monday"}} entity-from ?task))
 (concept (?todo :todo/undated-schedule ?task)
   (?todo :todo/title _)
-  ({:relation :app.todo/schedule :payload {:todo ?todo}} entity/from ?task))"#;
+  ({:relation :app.todo/schedule :payload {:todo ?todo}} entity-from ?task))"#;
 
 /// The last word of the row of `found` about `todo`: what it says of it.
 fn said_of(found: &[String], todo: &str) -> String {
@@ -1134,13 +1134,13 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
         .replace("?invocation[0]", "?invocation"),
         core_form(
             r#"(induce
-                 {:when   #{(:channel claim/one
+                 {:when   #{(:channel claim-one
                               {:the :app.todo/plan :of _ :is {:todo (entity ?todo) ... _}})
-                            (:memory claim/one {:the :app.todo/due :of ?todo :is (option (text ?due))})
+                            (:memory claim-one {:the :app.todo/due :of ?todo :is (option (text ?due))})
                             ({:relation :app.todo/schedule
                               :payload  {:due (option (text ?due)) :todo ?todo}}
-                             entity/from ?invocation)}
-                  :assert #{(:channel claim/one
+                             entity-from ?invocation)}
+                  :assert #{(:channel claim-one
                               {:the :app.todo/schedule :of ?invocation
                                :is {:due (option (text ?due)) :todo ?todo}})}})"#
         )
@@ -1321,7 +1321,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
                     (claim (:note/seen* text) :demo.note/seen)
                     (concept (?e :note/derived ?d)
                       (?e :note/text ?t)
-                      ({:relation :demo.note/text :payload ?t} entity/from ?d))"#;
+                      ({:relation :demo.note/text :payload ?t} entity-from ?d))"#;
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(claims).await?;
     assert!(said.is_empty(), "{said:?}");
@@ -1368,7 +1368,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
 /// A `deduce` whose head has no subject concludes the fact of the
 /// entity its relation and its value derive, one subject a value: its
 /// value is never one of several of a subject, so a value a formula
-/// computes, `(?t text/upper-case ?u)`, or a premise reads of any
+/// computes, `(?t text-upper-case ?u)`, or a premise reads of any
 /// subject, `(?e :n/text ?t)`, is accepted as a constant is, and each
 /// value read is concluded once. It was refused as a value a subject
 /// has several of.
@@ -1386,7 +1386,7 @@ async fn it_deduces_a_fact_with_no_subject_of_whatever_value_its_premises_bind()
         .await?;
     for (rule, select, values) in [
         (
-            "(deduce (:n/up ?u) (?e :n/text ?t) (?t text/upper-case ?u))",
+            "(deduce (:n/up ?u) (?e :n/text ?t) (?t text-upper-case ?u))",
             "(select (?e :n/up ?u))",
             [r#":n/up "A""#, r#":n/up "B""#],
         ),
