@@ -741,17 +741,18 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
 
 /// [`unmet`] of `rule`, a definition kept on a branch, by the definitions in
 /// force now: what is said, by the write and the variable it is of. Its
-/// facts are read by the names the claims of their attributes have.
+/// facts are read by the names the claims of their attributes have, and a
+/// variable written is read without the number type a kept write shows it
+/// under, `(integer ?v)`, which is its claim's and says nothing of what the
+/// rule binds.
 pub(crate) fn unmet_of(
     rule: &Definition,
     relations: &Relations,
 ) -> std::collections::BTreeMap<(String, String), String> {
-    let named = |fact: &Fact| {
+    let named = |fact: &Fact, value: Syntax| {
         let (attribute, value) = match &fact.the {
-            The::Attribute(attribute) => (attribute, fact.is.clone()),
-            The::Entry { domain, key, .. } => {
-                (domain, Syntax::Map(vec![(key.clone(), fact.is.clone())]))
-            }
+            The::Attribute(attribute) => (attribute, value),
+            The::Entry { domain, key, .. } => (domain, Syntax::Map(vec![(key.clone(), value)])),
             The::Variable(_) => return None,
         };
         let claims = relations.kept_under(attribute).into_iter();
@@ -767,18 +768,35 @@ pub(crate) fn unmet_of(
     let mut core = rule.core();
     for (member, premise) in core.when.iter_mut().zip(&rule.when) {
         if let Premise::Fact(fact) = premise
-            && let Some(form) = named(fact)
+            && let Some(form) = named(fact, fact.is.clone())
         {
             member.form = form;
         }
     }
     let writes = rule.assert.iter().chain(&rule.retract);
     for (member, fact) in core.assert.iter_mut().chain(&mut core.retract).zip(writes) {
-        if let Some(form) = named(fact) {
+        if let Some(form) = named(fact, undeclared(&fact.is)) {
             member.form = form;
         }
     }
     unmet_writes(&core, relations)
+}
+
+/// `value`, what a kept rule writes, without the number type its variable is
+/// shown under, `?v` of `(integer ?v)`.
+fn undeclared(value: &Syntax) -> Syntax {
+    if let Syntax::Application(operator, operand) = value
+        && let ([inner], true) = (operand.items.as_slice(), operand.terms.is_empty())
+        && let Some(word) = operator.as_label()
+    {
+        if word == "option" {
+            return super::apply(word, vec![undeclared(inner)]);
+        }
+        if matches!(inner, Syntax::Variable(_)) && super::claim::number(word) {
+            return inner.clone();
+        }
+    }
+    value.clone()
 }
 
 /// What [`unmet`] says, by the write and the variable it is of.

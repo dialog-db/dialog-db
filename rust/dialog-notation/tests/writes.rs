@@ -1965,6 +1965,100 @@ async fn it_warns_at_the_retraction_that_leaves_a_kept_rule_nothing() -> Result<
     Ok(())
 }
 
+/// Every message that warns of a write no definition known fits, by the text
+/// from the write on.
+fn unmet(checked: &Checked) -> Vec<String> {
+    let said = checked.diagnostics().iter().map(|said| &said.message);
+    said.filter(|message| message.contains("known here bind as "))
+        .cloned()
+        .collect()
+}
+
+/// The warning at the retraction is the one the rule is given written after
+/// it, word for word after what names the rule retracted: of a `deduce` and
+/// of an `effect`, which keeps a number written with its type, into every
+/// type of number and into text.
+#[dialog_common::test]
+async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Result<()> {
+    let read = |claim: &str| format!("(concept (?x :k/w* ?v) (?x {claim} ?v))");
+    let types = [
+        (":c/n", ":out/natural*"),
+        (":c/i", ":out/integer*"),
+        (":c/f", ":out/float*"),
+        (":c/t", ":out/text*"),
+    ];
+    let mut warned = 0;
+    for (gone, _) in types {
+        for (left, _) in types.iter().filter(|(left, _)| *left != gone) {
+            for (_, target) in types {
+                for write in [
+                    format!("(deduce (?t {target} ?v) (?t :k/w* ?v))"),
+                    format!("(effect (?t :k/w* ?v) @name :app.c/x (assert (?t {target} ?v)))"),
+                    format!(
+                        "(effect (?t :c/t _) @name :app.c/x (?t :k/w* ?v) (assert (?t {target} ?v)))"
+                    ),
+                ] {
+                    let mut analyzer = claimed()?;
+                    let retract = retraction(&mut analyzer, &read(gone));
+                    assert!(taken(&mut analyzer, &read(left)));
+                    let mut after = analyzer.clone();
+                    assert!(taken(&mut after, &retract));
+                    let after = check(&after, &write);
+                    let already = check(&analyzer, &write);
+                    if already.refusals().next().is_some() || !unmet(&already).is_empty() {
+                        continue;
+                    }
+                    analyzer.applied(&already);
+                    if after.refusals().next().is_some() {
+                        continue;
+                    }
+                    let at = check(&analyzer, &retract);
+                    let bare: Vec<String> = unmet(&at)
+                        .iter()
+                        .map(|said| {
+                            let (named, said) = said.split_once(": ").expect("names the rule");
+                            assert!(named.starts_with("a rule kept concludes less without rule"));
+                            // The rule's entity holds a colon too.
+                            said.split_once(": ").expect("then the write").1.to_string()
+                        })
+                        .collect();
+                    assert_eq!(bare, unmet(&after), "{gone} beside {left}: {write}");
+                    warned += bare.len();
+                }
+            }
+        }
+    }
+    assert!(warned > 0);
+    Ok(())
+}
+
+/// Of several definitions one document retracts, those that fitted the write
+/// are named, and no other. A kept rule the document writes again is warned
+/// of once, where it is written, in either order.
+#[dialog_common::test]
+async fn it_names_the_retraction_that_took_the_fitting_definition() -> Result<()> {
+    let read = |claim: &str| format!("(concept (?x :k/w* ?v) (?x {claim} ?v))");
+    let write = "(deduce (?t :out/text* ?v) (?t :k/w* ?v))";
+    let mut analyzer = claimed()?;
+    let text = retraction(&mut analyzer, &read(":c/t"));
+    let float = retraction(&mut analyzer, &read(":c/f"));
+    assert!(taken(&mut analyzer, &read(":c/n")));
+    assert!(taken(&mut analyzer, write));
+
+    for both in [format!("{text} {float}"), format!("{float} {text}")] {
+        let said = unmet(&check(&analyzer, &both));
+        let entity = text.trim_start_matches("(retract ").trim_end_matches(')');
+        assert_eq!(said.len(), 1, "{both}: {said:?}");
+        assert!(said[0].contains(entity), "{both}: {said:?}");
+    }
+    for again in [format!("{text} {write}"), format!("{write} {text}")] {
+        let said = unmet(&check(&analyzer, &again));
+        assert_eq!(said.len(), 1, "{again}: {said:?}");
+        assert!(!said[0].contains("a rule kept"), "{again}: {said:?}");
+    }
+    Ok(())
+}
+
 /// A write into a listing refused for a concept no claim is written for
 /// says the claim to write, and the document is taken once each claim said
 /// is written before it, as said: the text, and what the rule concludes.

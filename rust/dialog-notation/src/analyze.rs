@@ -1451,9 +1451,11 @@ impl Analyzer {
     /// What to warn of each rule kept whose write no definition left of the
     /// concepts it reads fits, where one did before the document last
     /// analyzed: what the write is warned of where it is written after the
-    /// retraction. It is said of each rule retracted that defined a concept
-    /// the rule reads, or one such a concept is read of. A rule the document
-    /// itself writes is warned of where it is written.
+    /// retraction. It is said of each rule retracted whose definition alone,
+    /// were it still there, would fit the write, and where none alone would,
+    /// of each that defined a concept the rule reads, or one such a concept
+    /// is read of. A rule the document itself writes, one kept already
+    /// included, is warned of where it is written.
     fn misfitted(&self) -> Vec<(Entity, String)> {
         use crate::phase::primitive::Definition;
         use crate::phase::resolve::unmet_of;
@@ -1461,8 +1463,15 @@ impl Analyzer {
             return Vec::new();
         };
         let mut said = Vec::new();
+        let written = |rules: &Vec<Entity>| {
+            let mut ruled = self.ruled.iter();
+            ruled.any(|ruled| matches!(ruled, Ruled::Keeps { rules: new, .. } if new == rules))
+        };
+        // What the relations would be with one definition let go still there,
+        // found once a write is to be told of.
+        let mut with: Vec<Option<crate::phase::Relations>> = vec![None; self.lost.len()];
         let kept = self.stored.iter();
-        for (_, tree) in kept.filter(|(rules, _)| before.rules.contains(rules)) {
+        for (_, tree) in kept.filter(|(rules, _)| before.rules.contains(rules) && !written(rules)) {
             let Ok(definition) = Definition::read(tree) else {
                 continue;
             };
@@ -1472,16 +1481,31 @@ impl Analyzer {
             }
             let was = unmet_of(&definition, &before.relations);
             now.retain(|write, _| !was.contains_key(write));
+            if now.is_empty() {
+                continue;
+            }
             let reached = self.reached(tree);
-            let blamed = self
-                .lost
-                .iter()
-                .filter(|(_, (_, attribute), _)| reached.contains(attribute));
-            for (rule, _, _) in blamed {
-                said.extend(now.values().map(|message| {
+            let mut blamed = Vec::new();
+            for (at, (rule, concept, lost)) in self.lost.iter().enumerate() {
+                if !reached.contains(&concept.1) {
+                    continue;
+                }
+                let relations = with[at].get_or_insert_with(|| {
+                    let mut relations = self.state.relations.clone();
+                    relations.hold(concept, lost);
+                    relations.reshape(concept);
+                    crate::phase::document::settle_reads(&mut relations);
+                    relations
+                });
+                blamed.push((rule, unmet_of(&definition, relations)));
+            }
+            for (write, message) in &now {
+                let fitted = |unmet: &BTreeMap<_, _>| !unmet.contains_key(write);
+                let any = blamed.iter().any(|(_, unmet)| fitted(unmet));
+                for (rule, _) in blamed.iter().filter(|(_, unmet)| !any || fitted(unmet)) {
                     let message = format!("a rule kept concludes less without {rule}: {message}");
-                    (rule.clone(), message)
-                }));
+                    said.push(((*rule).clone(), message));
+                }
             }
         }
         said
