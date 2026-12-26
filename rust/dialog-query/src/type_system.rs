@@ -1589,6 +1589,21 @@ impl Type {
         Some(Type::Refined(membership, refinement))
     }
 
+    /// This type of values of any shape.
+    pub(crate) fn without_shapes(&self) -> Self {
+        match self {
+            Type::Refined(primitive, refinement) if self.has_shape() => {
+                let mut open = refinement.clone();
+                open.among = None;
+                match open.is_empty() {
+                    true => Type::Primitive(*primitive),
+                    false => Type::Refined(*primitive, open),
+                }
+            }
+            other => other.clone(),
+        }
+    }
+
     /// Whether this type is of the values of a shape ([`ValueShape`]).
     pub(crate) fn has_shape(&self) -> bool {
         self.refinement()

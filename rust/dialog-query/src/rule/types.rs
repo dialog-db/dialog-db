@@ -621,8 +621,9 @@ impl TypeEnv {
         for _ in 0..tying.len().min(SHAPES_WITHIN) {
             let mut found: BTreeMap<String, Vec<Arc<ValueShape>>> = BTreeMap::new();
             for equality in &tying {
-                let typed = (*equality).clone().typed(self);
-                for (side, other) in [(&typed.this, &typed.is), (&typed.is, &typed.this)] {
+                let side = |side: &Pattern| Equality::typed_side(side.clone(), self);
+                let (this, is) = (side(&equality.this), side(&equality.is));
+                for (side, other) in [(&this, &is), (&is, &this)] {
                     let (true, Some(name)) = (holds_shape(side), other.name()) else {
                         continue;
                     };

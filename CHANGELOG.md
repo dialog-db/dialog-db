@@ -4976,6 +4976,9 @@ What this changes for you:
   `[1 2]` stands and does not match.
 - A member is the number it is: `{:m (natural ?v)}` finds the `{:m 4}` beside a
   newer `{:m 4.3}`.
+- What a rule writes or ties is as before: a head `[(natural ?a)]` over a
+  stored `4.3` concludes `[4.3]`, though the plain head `(natural ?a)`
+  concludes `4`.
 - A fact a peer wrote of a concept's relation, of a value that is no record of
   the concept, no longer hides the row the concept derives of that subject from
   a read of the record, `(?t :todo/home {:name ?n})`. A read of any value,

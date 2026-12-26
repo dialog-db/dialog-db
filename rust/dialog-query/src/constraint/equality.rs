@@ -115,15 +115,29 @@ impl Equality {
     /// holds where the equality binds the variable too. So a member of a
     /// record bound by an optional field is of a kind that may be absent,
     /// and the record is built without it where it is.
+    ///
+    /// The shapes of a variable are left out. They say what a read of it
+    /// elects among, while the equality itself decides what is equal to the
+    /// map or the list: one it builds, as for a head, is of the values it is
+    /// built from, whatever type a member is read through.
     pub(crate) fn typed(self, types: &TypeEnv) -> Self {
+        let equal = |pattern| Self::typed_as(pattern, types, Kind::without_shapes);
         Self {
-            this: Self::typed_side(self.this, types),
-            is: Self::typed_side(self.is, types),
+            this: equal(self.this),
+            is: equal(self.is),
         }
     }
 
-    /// `pattern`, a side of an equality, as [`typed`](Self::typed) types it.
+    /// `pattern`, a side of an equality, with each variable that declares no
+    /// type of all that `types` infers of it, its shapes among it: what a
+    /// variable equal to `pattern` is read by.
     pub(crate) fn typed_side(pattern: Pattern, types: &TypeEnv) -> Pattern {
+        Self::typed_as(pattern, types, Kind::clone)
+    }
+
+    /// `pattern` with each variable that declares no type of what `said`
+    /// makes of the one `types` infers.
+    fn typed_as(pattern: Pattern, types: &TypeEnv, said: impl Fn(&Kind) -> Kind) -> Pattern {
         let leaf = |term: &Term<Any>| match term.name().and_then(|name| types.get(name)) {
             Some(kind) if term.kind().is_none() => {
                 let name = term.name().unwrap_or_default();
@@ -131,7 +145,7 @@ impl Equality {
                 // equality carries the number as it is.
                 let kind = match types.reads_apart(name) {
                     true => kind.reading_every_number(),
-                    false => kind.clone(),
+                    false => said(kind),
                 };
                 Term::typed_var(name.to_string(), kind)
             }

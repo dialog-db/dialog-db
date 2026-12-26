@@ -127,3 +127,57 @@ async fn it_reads_a_value_within_another_as_it_reads_the_value() -> Result<()> {
     );
     Ok(())
 }
+
+/// A type written on a member says what a read elects among, and not what a
+/// rule may write or tie: `[(natural ?a)]` built of a `4.3` holds the `4.3`,
+/// in every form and whether the tie has a name or none.
+#[dialog_common::test]
+async fn it_builds_a_value_of_a_member_its_type_reads_as_another() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (stored, kind) in [
+        ("4.3", "natural"),
+        ("9007199254740993", "float"),
+        ("4", "natural"),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        let member = format!("({kind} ?a)");
+        notebook
+            .submit(&format!(
+                "(claim (:a/n any) :xyz.a/n) (claim (:a/m any) :xyz.a/m) (claim (:o/r any) :xyz.o/r)
+                 (claim (:o/e any) :xyz.o/e) (claim (:o/i any) :xyz.o/i)
+                 (claim (:o/t* any) :xyz.o/t)
+                 (deduce (?p :o/r [{member}]) (?p :a/n ?a))
+                 (concept (?p :k/c {{:k {member}}}) (?p :a/n ?a))
+                 (effect (?p :a/m _) @name :t/e (?p :a/n ?a) (assert (?p :o/e [0 {member}])))
+                 (induce {{:when #{{(?p :a/m _) (?p :a/n ?a)}} :assert #{{(?p :o/i [{member}])}}}})
+                 (deduce (?p :o/t* 1) (?p :a/n ?a) (?r = [{member}]))
+                 (deduce (?p :o/t* 2) (?p :a/n ?a) (_ = [{member}]))
+                 (assert (t:1 :a/n {stored}))
+                 (assert (t:1 :a/m 1))"
+            ))
+            .await?;
+        for (read, holds) in [
+            ("(?p :o/r ?v)", format!("[{stored}]")),
+            ("(?p :k/c ?v)", format!("{{:k {stored}}}")),
+            ("(?p :o/e ?v)", format!("[0 {stored}]")),
+            ("(?p :o/i ?v)", format!("[{stored}]")),
+            ("(?p :o/t* 1)", String::new()),
+            ("(?p :o/t* 2)", String::new()),
+            (&format!("(?p :a/n ?a) (?r = [{member}])"), String::new()),
+            (&format!("(?p :a/n ?a) (_ = [{member}])"), String::new()),
+        ] {
+            match notebook.submit(&format!("(select {read})")).await {
+                Ok((rows, ..)) if rows.len() == 1 && rows[0].contains(&holds) => {}
+                Ok((rows, ..)) => wrong.push(format!("{member} of {stored}, {read}: {rows:?}")),
+                Err(error) => wrong.push(format!("{member} of {stored}, {read}: {error:#}")),
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
