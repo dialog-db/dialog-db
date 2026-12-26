@@ -1736,14 +1736,9 @@ where
                 None => body.try_collect().await?,
             };
             for matched in results {
-                let Some(row) = project(&member.descriptor, &matched) else {
-                    continue;
-                };
-                let fields = fields_of(&member.descriptor, &row, &matched);
-                let mut answer = Answer::new(row, standing_of(&member.descriptor, &matched));
-                answer.fields = fields;
-                answer.layers = matched.layers();
-                table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
+                if let Some(answer) = seed_answer(&member.descriptor, &matched) {
+                    table.insert(&ProgramAnalysis::node(&member.descriptor), answer);
+                }
             }
         }
     }
@@ -1780,6 +1775,61 @@ where
     let mut table = InMemoryAnswerTable::default();
     let rows = evaluate_table_within(root, analysis, env, &mut table, descent).await?;
     elect_fields(root, analysis, &table, rows)
+}
+
+/// `rows`, those a component holds of `root`, an attribute concept, with the
+/// stored claims a read of it through `kind` elects. `stored` is the concept's
+/// own rule.
+///
+/// The component reads its stored claims once for every reader, through the
+/// type `root` declares: of a cell of one value it holds the newest of any
+/// type, though a reader of a type elects among the claims of that type. What
+/// is added is a candidate for the reader alone, and concludes nothing on the
+/// cycle, whose rules read the newest.
+pub(crate) async fn with_stored_of<'a, Env>(
+    rows: Vec<Answer>,
+    root: &ConceptDescriptor,
+    stored: &DeductiveRule,
+    kind: &Kind,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<Vec<Answer>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let plan = stored
+        .plan(&Environment::new())
+        .reading_stored()
+        .narrowed(&[(
+            ConceptDescriptor::VALUE.to_string(),
+            kind.without_interval(),
+        )]);
+    let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+    let found: Vec<Match> = match stored.reducer() {
+        Some(reducer) => reducer.fold_held(body, declared(root)).await?,
+        None => body.try_collect().await?,
+    };
+    let node = ProgramAnalysis::node(root);
+    let mut table = InMemoryAnswerTable::default();
+    let found = found
+        .iter()
+        .filter_map(|matched| seed_answer(root, matched));
+    for answer in rows.into_iter().chain(found) {
+        table.insert(&node, answer);
+    }
+    table.advance();
+    Ok(table.total(&node))
+}
+
+/// The answer `matched`, a row of the body of a rule that reads no member of
+/// its component, is of `descriptor`.
+fn seed_answer(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Answer> {
+    let row = project(descriptor, matched)?;
+    let fields = fields_of(descriptor, &row, matched);
+    let mut answer = Answer::new(row, standing_of(descriptor, matched));
+    answer.fields = fields;
+    answer.layers = matched.layers();
+    Some(answer)
 }
 
 /// Of `rows`, those `table` holds of `root`, the ones holding in each field

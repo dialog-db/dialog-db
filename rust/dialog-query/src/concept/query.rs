@@ -244,7 +244,36 @@ pub struct ConceptNarrowing {
     pub(crate) stored: bool,
 }
 
+/// Whether `kind` is of every value, so that it narrows no read.
+fn reads_any(kind: &Kind) -> bool {
+    matches!(kind, Kind::Primitive(p) if *p == Primitive::ALL || *p == Primitive::ANY)
+}
+
 impl ConceptNarrowing {
+    /// `narrowing`, with the value of an attribute of any type narrowed to
+    /// `kind`, the type the caller reads it through ([`lens`]), unless it is
+    /// narrowed already. A constant and a blank of a type narrow nothing at
+    /// plan time, and a stored scan that is not told the type elects a value
+    /// of another one and passes over the value asked for.
+    fn electing(narrowing: Option<Arc<Self>>, kind: &Kind) -> Arc<Self> {
+        let kind = kind.without_interval();
+        let any = reads_any(&kind);
+        let mut narrowing = narrowing.unwrap_or_else(|| {
+            Arc::new(Self {
+                fields: Vec::new(),
+                exact_fields: Vec::new(),
+                stored: false,
+            })
+        });
+        let value = ConceptDescriptor::VALUE;
+        if !any && !narrowing.fields.iter().any(|(name, _)| name == value) {
+            Arc::make_mut(&mut narrowing)
+                .fields
+                .push((value.to_string(), kind));
+        }
+        narrowing
+    }
+
     /// Whether `narrowing` reads numbers [as stored](Self::stored).
     fn reads_stored(narrowing: Option<&Self>) -> bool {
         narrowing.is_some_and(|narrowing| narrowing.stored)
@@ -1115,12 +1144,38 @@ impl ConceptQuery {
                 // consumed, ranked past the values of its cell it
                 // displaced, so it competes as it would had its relation
                 // not been recursive.
+                let mut table = table;
+                let election = app.predicate.attribute_field().map(|(name, field)| {
+                    (name.to_string(), field.content_type(), Election::of(field))
+                });
+                // The type an attribute of any type is read through. A bound
+                // is no part of it: it is checked of the value elected.
+                let lens = match &election {
+                    Some((_, None, election)) if election.elects() => lens(&app.terms)
+                        .map(|kind| kind.without_interval())
+                        .filter(|kind| !reads_any(kind)),
+                    _ => None,
+                };
+                if let Some(kind) = &lens {
+                    let own = rules.implicit();
+                    let predicate = &app.predicate;
+                    table = Box::pin(fixpoint::with_stored_of(
+                        table, predicate, own, kind, env, &descent,
+                    ))
+                    .await?;
+                }
                 let mut table = fixpoint::read_out(table, &app.predicate);
-                if let Some((name, field)) = app.predicate.attribute_field() {
-                    let election = Election::of(field);
-                    if election.elects() {
-                        table = election.elect_component(table, name)?;
+                if let Some((name, _, election)) = &election
+                    && election.elects()
+                {
+                    // What the type does not read is a value of another
+                    // attribute, and is no candidate.
+                    if let Some(lens) = &lens {
+                        table.retain(|answer| {
+                            answer.row.get(name).is_some_and(|value| lens.reads(value))
+                        });
                     }
+                    table = election.elect_component(table, name)?;
                 }
                 match ConceptNarrowing::reads_stored(narrowing.as_deref()) {
                     true => fixpoint::hold(&mut table),
@@ -1659,6 +1714,12 @@ impl ConceptQuery {
                     let election = match app.predicate.attribute_field() {
                         Some((_, field)) => Election::of(field),
                         None => Election::plain(Cardinality::One),
+                    };
+                    let narrowing = match (&lens, &declared) {
+                        (Some(kind), None) if election.elects() => {
+                            Some(ConceptNarrowing::electing(narrowing, kind))
+                        }
+                        _ => narrowing,
                     };
                     let this_term = app.terms.get("this").cloned();
                     let key_operand = entry_key();
