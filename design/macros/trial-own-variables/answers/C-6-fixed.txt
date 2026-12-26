@@ -1,0 +1,6 @@
+### T3
+(deduce (?f :syntax/expansion* `(?t :todo/due _))
+  (?f :syntax/form `(app/has-due ?t)))
+### T6
+(deduce (?f :syntax/expansion* `(_ :comment/on ?t))
+  (?f :syntax/form `(app/commented ?t)))

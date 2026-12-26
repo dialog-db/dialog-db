@@ -10,12 +10,13 @@ use anyhow::Result;
 use dialog_corpus::Value;
 use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{Datum, Field, Fired, HtmlMount, HtmlNode, Read, Refused};
+use dialog_notation::compiler::check;
 use dialog_notation::view::mount::{
     Broadcast, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, Mount, RowKey,
 };
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

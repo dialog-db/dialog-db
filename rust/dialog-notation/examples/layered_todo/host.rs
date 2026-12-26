@@ -282,9 +282,15 @@ fn spend(count: &mut usize) -> bool {
 /// limit is not started again on every step.
 pub const LIMIT: usize = 20_000;
 
-/// `text` checked by `analyzer`, refused whole on its first refusal.
-fn checked(analyzer: &Analyzer, text: &str) -> Result<Checked> {
-    let checked = check(analyzer, text);
+/// `text` checked by `analyzer` and by the rules about syntax `branch`
+/// stores, refused whole on its first refusal.
+async fn checked<E: Writer>(
+    analyzer: &Analyzer,
+    branch: &Branch,
+    text: &str,
+    env: &E,
+) -> Result<Checked> {
+    let checked = check(analyzer, branch, text, env).await?;
     if let Some(refused) = checked.refusals().next() {
         return Err(HostError::refused(refused).into());
     }
@@ -313,7 +319,7 @@ impl Host {
         env: &E,
     ) -> Result<Self> {
         let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = checked(&analyzer, document)?;
+        let checked = checked(&analyzer, &branch, document, env).await?;
         if install {
             dialog_notation::apply(&mut analyzer, &branch, &checked, env).await?;
         } else {
@@ -340,7 +346,8 @@ impl Host {
             .map_err(|selected| HostError::Views(selected.len()))?;
         let mut kept = Kept::new(&stack, &subscription)?;
         let log = kept.step(env).await?;
-        let begun = check(&analyzer, BEGUN).refusals().next().is_none();
+        let begun = check(&analyzer, &branch, BEGUN, env).await?;
+        let begun = begun.refusals().next().is_none();
         Ok(Host {
             branch,
             stack,
@@ -540,7 +547,7 @@ impl Host {
     /// ops of what it changed; those ops.
     pub async fn send<E: Writer>(&mut self, text: &str, env: &E) -> Result<Vec<WireOp>> {
         self.kept(env).await?;
-        let checked = checked(&self.analyzer, text)?;
+        let checked = checked(&self.analyzer, &self.branch, text, env).await?;
         self.commit(&checked, env).await
     }
 
@@ -575,7 +582,7 @@ impl Host {
     /// Every row the selects of `text` answer through the stack, as
     /// text, sorted.
     pub async fn rows<E: Writer>(&mut self, text: &str, env: &E) -> Result<Vec<String>> {
-        let checked = checked(&self.analyzer, text)?;
+        let checked = checked(&self.analyzer, &self.branch, text, env).await?;
         let mut rows = Vec::new();
         for form in dialog_notation::answer(&self.stack, &checked, env)
             .await
@@ -640,7 +647,15 @@ impl Host {
                 return Err(refused.into());
             }
         };
-        let checked = check_trees(&self.analyzer, vec![send]);
+        let checked = check_trees(&self.analyzer, &self.branch, vec![send], env).await;
+        let checked = match checked {
+            Ok(checked) => checked,
+            Err(error) => {
+                // The branch could not be read: nothing was written.
+                self.put_back(fired);
+                return Err(error.into());
+            }
+        };
         if let Some(refused) = checked.refusals().next() {
             self.put_back(fired);
             return Err(HostError::refused(refused).into());

@@ -29,12 +29,14 @@ pub enum Part {
     Term,
     /// What stands where a value does.
     Shape,
-    /// A constant that is no composite.
+    /// A constant that is no composite, or a variable under a quasiquote.
     Key,
     /// What stands after `...`, and last.
     Rest,
     /// `(count ?0)`.
     Fold,
+    /// What stands under `:names`.
+    Names,
 }
 
 impl fmt::Display for Part {
@@ -43,7 +45,7 @@ impl fmt::Display for Part {
             Part::Definition => "a definition, `(deduce {…})` or `(induce {…})`",
             Part::Set => "a set",
             Part::Premise => {
-                "a premise: a fact `(layer pick {…})`, `(input name output)` or `(type term)`"
+                "a premise: a fact `(layer pick {…})`, `(input name output)`, `(type term)` or a node of a form, `(keyword term)`"
             }
             Part::Write => "a fact to write, `(layer pick {:the … :of … :is …})`",
             Part::Layer => {
@@ -58,8 +60,9 @@ impl fmt::Display for Part {
             Part::Shape => {
                 "a value: a term, `{…}`, `[…]`, `(option …)`, `(quote …)` or `(quasiquote …)`"
             }
-            Part::Key => "a key of a record, a constant that is no composite",
-            Part::Rest => "`...` before the last item, with a variable or `_` after it",
+            Part::Key => "a key of a record, a constant that is no composite, or one variable or `_` under a quasiquote",
+            Part::Rest => "`...` before the last item, with a variable or `_` after it, or `{?0 ?1}` in a map under a quasiquote",
+            Part::Names => "what the names of a rule mean, `{:app/name #{{:the … :many … :type …}}}`: a map of at least one name, with no `*` and no `!`, to the set of its claims, and left out where there is none",
             Part::Fold => {
                 "a fold of a variable, `(count ?0)`, `(distinct ?0)` or `(list ?0 by ?1)`, and none \
                  in a retraction"
@@ -103,10 +106,11 @@ pub enum ReadError {
         /// How it is written.
         instead: &'static str,
     },
-    /// A part the grammar is to have and this release does not read: one a
-    /// newer release wrote. The rule is not malformed.
-    #[error("{found} has {what}, which a newer release writes and this one does not read")]
-    Newer {
+    /// A part that a pattern may be written with and the grammar has no words
+    /// for. That it is of a newer release is said of its version alone
+    /// ([`NamedError::Newer`](super::NamedError::Newer)).
+    #[error("{found} has {what}, which a stored rule cannot say")]
+    Unsaid {
         /// The part, cut short where it is long.
         found: String,
         /// What it has.
@@ -140,8 +144,8 @@ impl ReadError {
         }
     }
 
-    pub(super) fn newer(found: &Value, what: &'static str) -> Self {
-        ReadError::Newer {
+    pub(super) fn unsaid(found: &Value, what: &'static str) -> Self {
+        ReadError::Unsaid {
             found: shown(found),
             what,
         }
@@ -331,9 +335,12 @@ pub enum Unsayable {
     /// A blank of another type than its field is declared as.
     #[error("the field `{0}` is declared of one type and left blank under another")]
     TwoTypes(String),
-    /// A type said of a constant.
-    #[error("it says the type of a constant")]
-    TypedConstant,
+    /// A constant, and a type said of it or of its relation that it is not of.
+    #[error("{0} is not of the type {1}")]
+    NotOfType(String, String),
+    /// An `unless` of what holds in every match.
+    #[error("it always holds, so an `unless` of it never does")]
+    Always,
     /// The greatest or the least by an order the attribute lists.
     #[error("it takes one value by the order its attribute lists them in")]
     ListedOrder,
@@ -352,6 +359,10 @@ pub enum Unsayable {
     /// What has no spelling in a list that holds a variable.
     #[error("{0} is no part of a list")]
     PartOfList(String),
+    /// A pattern of a set, or one that says what each item of a list is or
+    /// what its last items are.
+    #[error("it holds the pattern {0}, and a rule written so has no such pattern yet")]
+    Pattern(String),
     /// Relations a rule needs another to derive.
     #[error("it needs a rule to derive {0}")]
     Needs(String),
@@ -373,6 +384,18 @@ pub enum CanonicalError {
          that say again what others say"
     )]
     Alike,
+    /// It is larger than a definition is stored.
+    #[error(
+        "it is {size} bytes, and a definition is at most {}",
+        super::named::SIZE
+    )]
+    Large {
+        /// How large it is.
+        size: usize,
+    },
+    /// Its value is not one that reads back.
+    #[error("its value does not read back: {0}")]
+    Unread(Box<ReadError>),
     /// It is not a definition.
     #[error(transparent)]
     Read(#[from] ReadError),
