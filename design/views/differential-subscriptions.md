@@ -155,30 +155,93 @@ record, `{?k {:text ?it :done ?id}}`, it keeps its fields in the order
 written.
 
 **How premises are given out among repeats (built, `view/shape.rs`
-`assign`).** First each variable is given a part, then each premise.
+`assign` and `view/shape/ways.rs`).** The premises are ways between
+variables: `(?p :p/has* ?m) (?m :m/by ?a)` is a way from `?p` to `?a`
+through `?m`. Each part, the root or a repeat, reads those that lead from
+the rows above it to what it shows (#1362, #1393). Neither the order of the
+premises nor how far one thing is from another plays a part. Four sentences
+say which rows there are:
 
-1. The subject's variables are the root's. What a part's row shows is
-   that part's; where a row shows what a row above it shows, the
-   variable is the one above's, and where two rows beside each other
-   show it, it is of both.
-2. Any other variable is of the part whose shown variables it is fewest
-   premises from, never going through a variable of another part. Where
-   two parts on one line are as near, it is the outer one's: the outer
-   row reads it once, and the inner rows take it fixed (so the chat page
-   keeps its channel `?c` at the root, though the lines read it too).
-   Where parts beside each other are as near, it is of each. One nothing
-   reaches is the root's.
-3. A premise is read by the innermost part of its variables, and so
-   stands in that part's level query and every level below it. Where its
-   variables are of several parts beside each other it is read by each,
-   unless two of its variables are each of one of those parts alone: then
-   it joins two repeats' rows, and is refused as `ShapeError::Crossed`.
-4. Each repeat reads a premise (`Unread` otherwise), and every variable a
+1. **What tells rows apart is what they show.** A set has one row for each
+   thing it shows, and a list inside the row holds everything that belongs to
+   that thing within the page and the rows around it. Over `(?p :p/has* ?s)
+   (?s :s/has* ?m) (?m :m/by ?w) (?w :w/name ?n)`, in `... #{[:li ?n ...
+   #{[:p ?m]}]}`, an author stands once, with their messages of every
+   section.
+   The subject's variables are the root's. What a row shows that a row above
+   it shows is the one above's. A text or a number stands for what holds it,
+   `?m` for the `?x` of `(?m :m/text ?x)`, and an entry's key for whose entry
+   it is; so two things of one name are two rows. What a formula or `=`
+   gives stands for what holds that which it is given. Where a list inside
+   the row shows the holder, the row is one of the text: `... #{[:p ?t ...
+   #{[:li ?a]}]}` over `(?a :a/tag ?t)` groups the things under each tag. A
+   keyed spread's rows are told apart by its key too, whether or not the row
+   writes it.
+2. **A list's rows follow from the premises, the page and the lists around
+   it, and what is written inside its own row.** A row reads every premise on
+   a way between two things it shows, or from one of them to the rows above,
+   and what hangs on such a way: a condition, `(?m :m/pin _)`. What only a
+   list inside the row shows, or needs for what it shows, is that list's: over
+   `(?p :p/has* ?c) (?c :c/name ?n) (?c :c/has* ?m) (?m :m/text ?x)`, in `...
+   #{[:p ?n ... #{[:li ?x]}]}`, a room stands with no message too, and with
+   no list inside it is one of the rooms that have a message. The row keeps
+   what holds it together and to the row it stands in: where two lists inside
+   it could each take one of the only two ways to it, it asks for both. A list
+   inside a list comes after it, and takes no row of the outer one away.
+3. **What stands beside it changes nothing.** The rooms of the last example
+   beside a list of the messages, `[:ul ... #{[:p ?n]}] [:ul ... #{[:li
+   ?x]}]`, are those that have a message.
+4. **What the page, or a row, determines is asked by that page or row, unless
+   a list inside it shows what it leads to.** *Determines* is told from the
+   claims alone (§3.1): `?c` of `(?p :p/one ?c)` where `:p/one` holds one
+   value, and never of `:p/has*`, whatever is stored. The entry at a key is
+   determined by the key and whose entry it is, where the claim holds one at
+   each, so a row that shows only the key asks what is said of the entry.
+   *Shows* is a list inside at any depth, and a count or another fold as well
+   as the thing itself or a text it has one of, a name. One of many, a tag or
+   a message, is something the thing has and does not stand for it: a page
+   whose one author has no name, `(?p :p/by ?a) (?a :a/name _)`, is not there,
+   whether its list is of the author's tags or of their messages. So over `(?p :p/one ?c) (?c :c/has* ?m) (?c :c/member*
+   ?q)` a page with `... #{[:li ?m]}` is there where the channel has a member,
+   as a filter; with `... #{[:li ?q]}` beside it the page stands with the
+   messages, and the members are empty. `(unless (?c :c/closed _))` is asked
+   by the page. It is the same for a row: of many rooms, `(?p :p/has* ?r)
+   (?r :r/by ?o)`, each determines its owner.
+   One more way to what a list goes through leads to what the list shows, so
+   it is the list's and no such filter: with `(?c :c/by ?p)`, a page that its
+   channel is not of stands with an empty list of messages, and so does each
+   of two lists. What a row determines counts as the row here, so `(?o :o/by
+   ?m) (?o :o/to* ?m)` are both the list's where the row shows a room, `?o` is
+   its owner and the list goes on from `?m`. What ties the row to another
+   thing stays the row's: over `(?p :p/has* ?m) (?m :m/by ?o) (?p :p/by ?o)`
+   the messages are those of the page's author, whatever list inside goes on
+   from `?o`.
+
+Whether a list shows an entity or a text it has one of makes no difference to any
+of the four (`tests/view.rs`,
+`it_draws_the_rows_that_the_four_sentences_say`; `tests/support/model.rs`
+works the rows out from the facts by the same four). What follows from them,
+and what is refused:
+
+5. *Everything else on a way is asked for and not kept*: there is one. An
+   author whom two messages lead to stands once in `... #{[:li ?a]}`,
+   whether `:m/by` holds one value or many.
+6. A premise between what two lists beside each other show is asked by each,
+   of the things there are: over `(?p :p/has* ?a) (?p :p/to* ?b) (?a :a/block*
+   ?b)` one list holds what blocks some `?b`, the other what some `?a`
+   blocks. `unless` and a comparison bind nothing, so they are no way, and
+   are read the same.
+7. A page reads its subject itself. Where only its lists would, it reads the
+   nearest thing it determines that they go through, `?c` of `(?app
+   :app/channel ?c)`. A premise that no part reads would be refused as
+   `ShapeError::Crossed`, and not left out in silence.
+8. Each repeat reads a premise (`Unread` otherwise), and every variable a
    part shows is bound on its line (`Unbound` otherwise). A repeat tells
    its rows apart by its own variables that nothing above it determines
-   (§3.1), never a variable of a repeat inside it, and orders them by the
-   key of the entry that introduces them (`Ordered` where two would).
-5. The root reads its subject outside the repeats (`Unrooted`
+   (§3.1), and a keyed one orders them by the key of the entry that
+   introduces them (`Ordered` where two would). A set promises no order, so
+   any number of entries may lead to it.
+9. The root reads its subject outside the repeats (`Unrooted`
    otherwise). The value of a subject is there for each subject the
    root's premises find, with its rows or with none (§3.4): a repeat with
    no rows stands empty. Where only a repeat reads the subject, nothing
@@ -192,7 +255,7 @@ written.
    row's removal would be the root's, which the change notation and §3.4
    both say it is not (`tests/lists.rs`,
    `it_refuses_a_view_it_cannot_shape_and_writes_nothing`, by variant).
-6. A shaped rule reads another's value only by placing it, as a call
+10. A shaped rule reads another's value only by placing it, as a call
    (§3.8). A read of a shaped rule's value that leaves a variable of it
    unplaced, or that another premise reads, filters by it, and nothing of
    a shaped rule is stored to read: it is refused as `Filtered`. A shaped
@@ -209,32 +272,27 @@ which, so a caller and a test tell them apart by variant.
 
 Examples, each a test:
 
-- Example (i) is kept: `?l` is two premises from what the root shows
-  and one from `?ln`, so it is the lists'; `?c` is the cards';
-  `(?c :card/items {?k ?i})` is read by the items, the innermost of `?i`
-  and `?c`. The lists' rows are told apart by `?l` and the items' by
+- Example (i) is kept: `?ln` brings `?l`, which holds it, and `?ct` brings
+  `?c`; `(?c :card/items {?k ?i})` is on the way from a card to its items,
+  and is read by them. The lists' rows are told apart by `?l` and the items' by
   `?i`, and two items and two tags of one card are two rows each, never
   their product (`tests/conformance.rs`,
   `it_keeps_a_structure_four_levels_deep_as_its_rule_means_it` and
   `it_keeps_a_structure_of_records_as_its_rule_means_it`).
 - A repeat joined on a variable the root reads and does not show is
   kept: in `{:owner ?n :items [... #{{:text ?it}}]}` over `(?b
-  :board/owner ?o) (?o :user/name ?n) (?i :item/owner ?o)`, `?o` is one
-  premise from `?n` and two from `?it`, so it is the root's;
+  :board/owner ?o) (?o :user/name ?n) (?i :item/owner ?o)`, `?o` holds the
+  `?n` that the root shows, so it is the root's;
   `(?b :board/owner ?o)` stays at the root, and a board whose owner has
   no item has the value `{:owner "Ann" :items []}`
   (`it_keeps_a_repeat_joined_on_a_variable_the_root_reads`).
 - Two repeats beside each other over the same rows are kept, each
   reading the premises: `[:div [:ul ... #{[:li ?title]}] [:ol
   ... #{[:li ?title]}]]` (`tests/lists.rs`).
-- A premise that joins two repeats beside each other is refused:
-  `{:items [... #{?it}] :tags [... #{?gt}]}` over `(?i
-  :item/tag ?g)`, whose `?i` is the items' alone and `?g` the tags'
-  alone, is `Crossed`. Each repeat holds its own rows, so what joins them
-  is read inside one of them (`it_refuses_a_premise_that_joins_two_repeats_beside_each_other`).
-  The maintainer's sibling requirement, "many lists containing many items
-  containing many items", nests repeats and puts repeats beside each
-  other over their own rows; it needs no such join.
+- A premise between what two repeats beside each other show is read by
+  each: in `{:items [... #{?it}] :tags [... #{?gt}]}` over `(?i :item/tag
+  ?g)` the items are those that have a tag, and the tags those of an item
+  (`it_reads_a_premise_between_two_repeats_beside_each_other_in_each`).
 
 The select `(select (b:1 :board/view ?v))` returns the rows of each
 repeat as a vector, in order:
@@ -433,7 +491,7 @@ The smallest example is `... #{[:li ?title]}` over `(?t :todo/title
 **Identity is natural, never written.** A part's own variables are those
 `assign` gives it (never a variable of a part above it, which is fixed by
 the parent row, and never one of a repeat inside it, the G3 fix). Of
-these, a variable is **determined** when one premise of the part fixes
+these, a variable is **determined** when one premise of its line fixes
 it from variables already fixed, starting from the parent row's
 variables, and repeating until nothing more is fixed:
 
@@ -451,12 +509,22 @@ Toggling a grocery item is then a `set` of its row's `done`, since the
 grocery list declares `:grocery/item` one a subject.
 
 A row's **identity is its own variables that are not determined**, in
-the order its premises first name them. So over `(?t :todo/title
+the order the row shows them, entities first, then what only holds what it
+shows. So over `(?t :todo/title
 ?title)` the identity is `?t`, and a rename is a `set` in place; over
 `(?c :card/tag* ?tag)` it is `?c ?tag`, one row per value; over a join
 `(?m :membership/user ?u) (?m :membership/group ?g)` read from `?g`
 fixed, it is `?m` (the user is fixed by the membership). Nothing is
 annotated.
+
+**A set draws each item once** (#1362). A variable that only led to the item
+is no part of its identity: over `(?p :p/tag* ?t) (?i :i/tag* ?t) (?i
+:i/name ?x)`, a row that shows `?x` is one of `?i`, however many tags `?i`
+shares with `?p`. The entity decides, and not the text: two entities of one
+name are two rows. A value that is no entity has no identity of its own, and
+is told apart by what holds it: over `(?c :card/tag* ?tag)` the row that
+shows `?tag` stays `?c ?tag`. The count of a set, `(count ?i)`, is of those
+rows.
 
 The root is one per subject: its identity is the subject. A root hole
 that is not determined by the subject, a cardinality-many value shown

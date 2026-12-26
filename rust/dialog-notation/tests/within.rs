@@ -101,8 +101,8 @@ async fn it_collects_a_reads_variable_as_a_set() -> Result<()> {
 }
 
 /// A gathered premise's own variable used elsewhere in the value is
-/// refused at the check, `ShapeError::Unbound`: what the gathered
-/// premise first binds is its own.
+/// refused at the check, `ShapeError::Undetermined`: it can take a value
+/// for each that is gathered, and the row is one.
 #[dialog_common::test]
 async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -115,7 +115,7 @@ async fn it_refuses_a_reads_own_variable_used_outside_it() -> Result<()> {
     )
     .await;
     assert!(
-        matches!(&error, Error::Shape(ShapeError::Unbound(name)) if name == "k"),
+        matches!(&error, Error::Shape(ShapeError::Undetermined(name)) if name == "k"),
         "{error:?}"
     );
     Ok(())
@@ -209,6 +209,32 @@ async fn it_points_a_keyed_read_collecting_its_value_at_the_named_read() -> Resu
     assert!(
         matches!(&error, Error::Refused(why) if why.contains("{_ (distinct ?b)}")),
         "{error:?}"
+    );
+    Ok(())
+}
+
+/// One read may bind what a row shows and what it gathers: the row is
+/// there for what it shows, and counts the rest.
+#[dialog_common::test]
+async fn it_counts_a_member_of_the_read_that_binds_the_row() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let defined = r#"
+        (claim (:c/x text) :app.c/x)
+        (claim (:c/y* text) :app.c/y)
+        (concept (?t :c/req* {:x ?x :y ?y}) (?t :c/x ?x) (?t :c/y* ?y))
+        (concept (?t :c/r {:x ?x :all (count ?y)}) (?t :c/x ?x) (?t :c/req* {:x ?x :y ?y}))
+        (assert (t:1 :c/x "a"))
+        (assert (t:1 :c/y* "p"))
+        (assert (t:1 :c/y* "q"))
+        (assert (t:2 :c/x "b"))
+        (assert (t:2 :c/y* "p"))"#;
+    notebook.submit(defined).await?;
+    assert_eq!(
+        report(&mut notebook, "(select (?t :c/r ?r))").await?,
+        vec![
+            r#"(t:1 :c/r {:x "a" :all 2})"#,
+            r#"(t:2 :c/r {:x "b" :all 1})"#,
+        ]
     );
     Ok(())
 }
