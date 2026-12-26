@@ -303,6 +303,11 @@ let
       name,
       args ? "",
       target ? null,
+      # What to compile before the archive's own command compiles the rest:
+      # arguments for `cargo test --no-run`. They have to select what the
+      # archive selects of the same units (profile, target, features), or
+      # the archive compiles them again.
+      first ? null,
     }:
     let
       isWasm = target == "wasm32-unknown-unknown";
@@ -347,7 +352,11 @@ let
         pname = "tests-${name}";
         cargoArtifacts = dependencies;
 
-        buildPhaseCargoCommand = archive "./tests-${name}.tar.zst";
+        buildPhaseCargoCommand =
+          pkgs.lib.optionalString (first != null) ''
+            cargo test --no-run ${first}
+          ''
+          + archive "./tests-${name}.tar.zst";
 
         installPhaseCommand = ''
           mkdir -p $out
