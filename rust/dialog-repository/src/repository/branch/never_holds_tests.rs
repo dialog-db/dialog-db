@@ -2,7 +2,9 @@
 //! written, since they can never do what they say (#1849, #1274): one whose
 //! premises tie a variable to two values, and one whose `unless` leaves
 //! nothing out. Each is held, is no error, and changes no other answer: the
-//! first never fires, and the second concludes for every row.
+//! first never fires, and the second concludes for every row and is told by
+//! `dialog.rule/warning` (#1228), which a claim declared again under another
+//! type moves.
 
 use anyhow::Result;
 use dialog_corpus::{Changes, Entity, Statement as _, Value};
@@ -10,7 +12,9 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::Output as _;
-use dialog_query::{DeductiveRule, InductiveRule, Parameters, Term};
+use dialog_query::{
+    AttributeDescriptor, Cardinality, DeductiveRule, InductiveRule, Parameters, Term, Type,
+};
 use serde_json::json;
 use std::iter::once;
 
@@ -102,14 +106,56 @@ async fn never_holds_scenario<S: PeerSpace>(
     };
     let never = effect("mail/never", &contradicted)?;
     let always = effect("mail/always", &[])?;
-    let concluded: DeductiveRule = serde_json::from_value(json!({
-        "deduce": { "with": { "text": { "the": "mail/unread", "as": "text:" } } },
-        "when": when(&[tie("k", json!(3.5))]),
-        "unless": [{
-            "assert": { "with": { "n": { "the": "doc/count", "as": "integer:" } } },
-            "where": { "this": { "?": { "name": "this" } }, "n": { "?": { "name": "k" } } }
-        }]
-    }))?;
+    // An `unless` of an integer that is `3.5`, tied to it and written in it,
+    // and of the count of `4`, which is no entity.
+    let without = |attribute: &str,
+                   beside: &[serde_json::Value],
+                   terms: serde_json::Value|
+     -> Result<DeductiveRule> {
+        Ok(serde_json::from_value(json!({
+            "deduce": { "with": { "text": { "the": attribute, "as": "text:" } } },
+            "when": when(beside),
+            "unless": [{
+                "assert": { "with": { "n": { "the": "doc/count", "as": "integer:" } } },
+                "where": terms
+            }]
+        }))?)
+    };
+    let (this, k) = (
+        json!({ "?": { "name": "this" } }),
+        json!({ "?": { "name": "k" } }),
+    );
+    let concluded = without(
+        "mail/unread",
+        &[tie("k", json!(3.5))],
+        json!({ "this": this, "n": k }),
+    )?;
+    let through = without(
+        "mail/through",
+        &[
+            tie("j", json!(3.5)),
+            tie("k", json!({ "?": { "name": "j" } })),
+        ],
+        json!({ "this": this, "n": k }),
+    )?;
+    let written = without("mail/written", &[], json!({ "this": this, "n": 3.5 }))?;
+    let subject = without(
+        "mail/subject",
+        &[tie("k", json!(4))],
+        json!({ "this": k, "n": { "?": {} } }),
+    )?;
+    // One that may match, `4.0` of an integer, is told nothing of.
+    let matching = without(
+        "mail/matching",
+        &[tie("k", json!(4.0))],
+        json!({ "this": this, "n": k }),
+    )?;
+    let unmatched = [
+        ("mail/unread", &concluded),
+        ("mail/through", &through),
+        ("mail/written", &written),
+        ("mail/subject", &subject),
+    ];
 
     let repo = test_repo(session, peer).await;
     let local = repo.branch("main").open().perform(session).await?;
@@ -118,7 +164,10 @@ async fn never_holds_scenario<S: PeerSpace>(
     let mut changes = Changes::new();
     (&never).assert(&mut changes);
     (&always).assert(&mut changes);
-    (&concluded).assert(&mut changes);
+    for (_, rule) in unmatched {
+        rule.assert(&mut changes);
+    }
+    (&matching).assert(&mut changes);
     arrive(&remote, session, changes).await?;
     local
         .pull(crate::Download::MinimalRanges)
@@ -146,7 +195,11 @@ async fn never_holds_scenario<S: PeerSpace>(
             "the peer's rule is held"
         );
     }
-    for diagnostic in ["dialog.rule/invalid", "dialog.rule/error"] {
+    for diagnostic in [
+        "dialog.rule/invalid",
+        "dialog.rule/error",
+        "dialog.rule/quarantined",
+    ] {
         assert_eq!(read(diagnostic).await?, Vec::new(), "{diagnostic}");
     }
     assert_eq!(read("doc/title").await?, both, "the commit lands");
@@ -155,8 +208,106 @@ async fn never_holds_scenario<S: PeerSpace>(
         read("mail/always").await?.contains(&both[1]),
         "the effect beside it fires"
     );
-    assert_eq!(read("mail/unread").await?, both, "it leaves nothing out");
+    for (attribute, _) in unmatched {
+        assert_eq!(
+            read(attribute).await?,
+            both,
+            "{attribute} leaves nothing out"
+        );
+    }
+    assert_eq!(read("mail/matching").await?, both);
+    let mut told = read("dialog.rule/warning").await?;
+    let mut expected: Vec<Entity> = unmatched.iter().map(|(_, rule)| rule.this()).collect();
+    told.sort();
+    expected.sort();
+    let rules: Vec<Entity> = told.iter().map(|(rule, _)| rule.clone()).collect();
+    assert_eq!(rules, expected, "{told:?}");
+    for (rule, why) in told {
+        let says = match rule == subject.this() {
+            true => "unmatched: `unless` asks for doc/count of 4, which is no entity:",
+            false => "unmatched: `unless` asks for doc/count with 3.5, which is no integer:",
+        };
+        assert!(why.starts_with(says), "{why}");
+    }
     Ok(())
+}
+
+/// A claim declared again under a type that holds no `3.5` makes the `unless`
+/// of a rule accepted before one that never matches: it is told, and the rule
+/// answers as it says. While a claim that holds one stands too, it is not.
+async fn retyped_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let ratio = |kind: Type| {
+        AttributeDescriptor::new(
+            dialog_query::the!("doc/ratio"),
+            "",
+            Cardinality::One,
+            Some(kind),
+        )
+    };
+    let rule: DeductiveRule = serde_json::from_value(json!({
+        "deduce": { "with": { "text": { "the": "mail/uneven", "as": "text:" } } },
+        "when": when(&[tie("k", json!(3.5))]),
+        "unless": [{
+            "assert": { "with": { "n": { "the": "doc/ratio", "as": "float:" } } },
+            "where": { "this": { "?": { "name": "this" } }, "n": { "?": { "name": "k" } } }
+        }]
+    }))?;
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    entitled(&branch, session, "doc:1", "hello").await?;
+    let hello = vec![("doc:1".parse::<Entity>()?, "hello".to_string())];
+    let warned = async || texts(&branch, session, "dialog.rule/warning").await;
+    branch
+        .transaction()
+        .declare(&ratio(Type::Float))?
+        .assert(&rule)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(warned().await?, Vec::new());
+
+    branch
+        .transaction()
+        .declare(&ratio(Type::SignedInt))?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    assert_eq!(warned().await?, Vec::new(), "a float may still be there");
+
+    branch
+        .transaction()
+        .revoke(&ratio(Type::Float))?
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let told = warned().await?;
+    assert!(
+        matches!(told.as_slice(), [(of, why)] if *of == rule.this()
+            && why.starts_with("unmatched: `unless` asks for doc/ratio with 3.5, which is no integer:")),
+        "{told:?}"
+    );
+    assert_eq!(texts(&branch, session, "mail/uneven").await?, hello);
+    for diagnostic in ["dialog.rule/invalid", "dialog.rule/error"] {
+        assert_eq!(texts(&branch, session, diagnostic).await?, Vec::new());
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_warns_of_a_claim_retyped_under_a_rule_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    retyped_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_warns_of_a_claim_retyped_under_a_rule_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    retyped_scenario(&session, &peer).await
 }
 
 #[dialog_common::test]

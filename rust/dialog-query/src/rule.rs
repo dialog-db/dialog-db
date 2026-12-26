@@ -60,6 +60,8 @@ pub mod source;
 pub mod statement;
 /// Type inference over a rule's premises.
 pub mod types;
+/// What a rule asks for under `unless` that nothing holds.
+pub mod unmatched;
 /// When trait and tuple implementations.
 pub mod when;
 /// A rule's head: a set of writes.

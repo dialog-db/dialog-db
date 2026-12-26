@@ -2091,6 +2091,7 @@ mod tests {
             "dialog.rule/quarantined",
             "dialog.rule/error",
             "dialog.rule/dormant",
+            "dialog.rule/warning",
             "dialog.rule/set-aside",
             "dialog.attribute/revoked",
             "dialog.rulex/source",

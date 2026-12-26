@@ -11,6 +11,7 @@ use dialog_capability::{Capability, Fork, Provider, Resume, Subject};
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
+use dialog_corpus::tree::ATTRIBUTE_STORAGE;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
     AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
@@ -21,7 +22,10 @@ use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
 use dialog_effects::authority::{Identify, Operator, OperatorExt as _};
 use dialog_effects::memory::Resolve;
-use dialog_query::attribute::The;
+use dialog_query::attribute::declaration::{
+    DecodedDeclaration, identifier_attr, revocation, revoked_attr, trigger_identifier,
+};
+use dialog_query::attribute::{Declaration, The};
 use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use dialog_query::concept::query::fixpoint::Continuation;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
@@ -29,13 +33,14 @@ use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
+use dialog_query::rule::unmatched::Unmatched;
 use dialog_query::selection::Match;
 use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
 };
 use dialog_query::type_system::reads_concluded;
-use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
+use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection, Type};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::Manifest;
 use futures_util::future::{join, join_all, try_join, try_join_all};
@@ -76,7 +81,7 @@ use crate::rules::{
     SharedRuleCache, assemble, builtin, builtin_derived, builtin_deriving, conclusion_attr,
     derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
     head_onto, invalid_attr, own_body, quarantined_attr, rule_entities, source_attr, source_bodies,
-    source_selector,
+    source_selector, warning_attr,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -2272,6 +2277,10 @@ impl<'a> QueryEnv<'a> {
                 let rows = Box::pin(self.select_source_invalid(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
+            if input.attribute() == Some(&*WARNING) {
+                let rows = Box::pin(self.select_warning(input)).await?;
+                return Ok(A::rows(in_order(rows, order).await?));
+            }
             if input.attribute() == Some(&*DORMANT) {
                 let rows = Box::pin(self.select_dormant(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
@@ -4319,6 +4328,9 @@ static SOURCE_INVALID: LazyLock<CorpusRelation> = LazyLock::new(source_invalid_a
 /// The `dialog.rule/dormant` attribute, compared on every select.
 static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
+/// The `dialog.rule/warning` attribute, compared on every select.
+static WARNING: LazyLock<CorpusRelation> = LazyLock::new(warning_attr);
+
 impl<'a> QueryEnv<'a> {
     /// The rule facts of the layers this query reads rules from.
     fn rule_key(&self) -> RuleKey {
@@ -4486,6 +4498,113 @@ impl<'a> QueryEnv<'a> {
         )))
     }
 
+    /// `dialog.rule/warning` rows: one per thing to say of a rule the layers
+    /// hold and evaluate, of the rule's entity and valued with what, narrowed
+    /// by the selector's entity and value. Nothing stored under the attribute
+    /// is read (see [`warnings`](Self::warnings)).
+    async fn select_warning(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        let warnings = self
+            .warnings()
+            .await
+            .map_err(|error| DialogCorpusError::Storage(format!("rule warnings: {error}")))?;
+        let rows: Vec<Fact> = warnings
+            .into_iter()
+            .map(|(rule, why)| Fact {
+                the: WARNING.clone(),
+                of: rule,
+                is: Value::String(why.to_string()),
+            })
+            .filter(|row| {
+                input.entity().is_none_or(|of| *of == row.of)
+                    && input.value().is_none_or(|is| *is == row.is)
+            })
+            .collect();
+        Ok(Box::pin(stream::iter(
+            rows.into_iter().map(|row| Ok(row.into())),
+        )))
+    }
+
+    /// Every rule the layers hold with an `unless` that never matches, with
+    /// why, sorted by rule: one asking for a value no value of the type it
+    /// reads is, or none of a type the relation is declared with on the
+    /// primary. The rule is evaluated as it says. The declarations are read
+    /// for the relations such an `unless` names alone, so a branch whose
+    /// rules hold none reads nothing.
+    pub(crate) async fn warnings(&self) -> Result<Vec<(Entity, Unmatched)>, EvaluationError> {
+        let mut warnings: Vec<(Entity, Unmatched)> = Vec::new();
+        let mut declared: BTreeMap<String, Vec<Option<Type>>> = BTreeMap::new();
+        let bodies = self.rule_bodies_held().await?;
+        for HeldRule { entity, rule, .. } in self.held_rules(bodies) {
+            let reads = match rule {
+                Some(Hydrated::Deductive(rule)) => rule.analysis().negated_constants(),
+                Some(Hydrated::Inductive(rule)) => rule.analysis().negated_constants(),
+                None => continue,
+            };
+            for read in reads {
+                let mut why = read.misread();
+                if why.is_none() {
+                    let the = read.the.to_string();
+                    let kinds = match declared.get(&the) {
+                        Some(kinds) => kinds,
+                        None => {
+                            let kinds = self.declared_types(&the).await?;
+                            declared.entry(the).or_insert(kinds)
+                        }
+                    };
+                    why = read.undeclared(kinds);
+                }
+                if let Some(why) = why
+                    && !warnings.contains(&(entity.clone(), why.clone()))
+                {
+                    warnings.push((entity.clone(), why));
+                }
+            }
+        }
+        warnings.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(warnings)
+    }
+
+    /// The type of each declaration of `identifier` the primary holds, `None`
+    /// for one of any value. One that does not decode counts for nothing.
+    async fn declared_types(&self, identifier: &str) -> Result<Vec<Option<Type>>, EvaluationError> {
+        let Some(primary) = self.sources.first() else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .declarations(primary, identifier)
+            .await
+            .map_err(|error| EvaluationError::Store(format!("{error:?}")))?
+            .into_iter()
+            .map(|declared| declared.attribute.content_type())
+            .collect())
+    }
+
+    /// The declarations under `identifier` `source` holds that decode.
+    async fn declarations(
+        &self,
+        source: &Source,
+        identifier: &str,
+    ) -> Result<Vec<DecodedDeclaration>, DialogCorpusError> {
+        let named = Selector::new()
+            .the(identifier_attr())
+            .is(Value::String(identifier.to_string()));
+        let mut declarations = Vec::new();
+        for fact in self.select_declared(source, named).await? {
+            let held = self
+                .select_declared(source, Selector::new().of(fact.of.clone()))
+                .await?;
+            let facts = held
+                .iter()
+                .filter(|held| ATTRIBUTE_STORAGE.contains(&held.the.as_str()))
+                .map(|held| (&held.the, &held.is));
+            declarations.extend(Declaration::read(&fact.of, facts).ok());
+        }
+        Ok(declarations)
+    }
+
     /// Every effect the layers hold that is dormant, with its trigger,
     /// sorted by rule: an inductive rule whose body fires on an
     /// identifier the primary holds revoked (`dialog.attribute/revoked`)
@@ -4496,11 +4615,6 @@ impl<'a> QueryEnv<'a> {
     /// `dialog.rule/trigger` index fact beside it, which a peer may have
     /// written. A branch holding no revocation reads one empty range.
     pub(crate) async fn dormant(&self) -> Result<Vec<(Entity, CorpusRelation)>, EvaluationError> {
-        use dialog_corpus::tree::ATTRIBUTE_STORAGE;
-        use dialog_query::attribute::Declaration;
-        use dialog_query::attribute::declaration::{
-            identifier_attr, revocation, revoked_attr, trigger_identifier,
-        };
         let Some(primary) = self.sources.first() else {
             return Ok(Vec::new());
         };
@@ -4517,31 +4631,11 @@ impl<'a> QueryEnv<'a> {
         }
         let mut sleeping: BTreeSet<String> = BTreeSet::new();
         for identifier in revoked {
-            let mut declared = false;
-            for fact in self
-                .select_declared(
-                    primary,
-                    Selector::new()
-                        .the(identifier_attr())
-                        .is(Value::String(identifier.clone())),
-                )
+            let declared = self
+                .declarations(primary, &identifier)
                 .await
-                .map_err(store)?
-            {
-                let held = self
-                    .select_declared(primary, Selector::new().of(fact.of.clone()))
-                    .await
-                    .map_err(store)?;
-                let facts = held
-                    .iter()
-                    .filter(|held| ATTRIBUTE_STORAGE.contains(&held.the.as_str()))
-                    .map(|held| (&held.the, &held.is));
-                if Declaration::read(&fact.of, facts).is_ok() {
-                    declared = true;
-                    break;
-                }
-            }
-            if !declared {
+                .map_err(store)?;
+            if declared.is_empty() {
                 sleeping.insert(identifier);
             }
         }
