@@ -1,0 +1,285 @@
+//! The parts of a definition that can be said in several ways, each said in
+//! one. This comes before its variables are numbered, and rests on no name an
+//! author chose.
+
+use super::canonical::blanked;
+use super::once::once;
+use super::tie::untied;
+use super::write::shape;
+use super::{
+    Comparison, Constraint, Definition, Fact, Fold, Formula, Items, Layer, Member, Premise, Shape,
+    Term, The, Write, WriteError, Written,
+};
+use crate::corpus::Draft;
+use std::collections::BTreeSet;
+use std::mem::swap;
+
+/// `definition` with each of its parts said in one way, and each of its
+/// premises once.
+pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError> {
+    let mut definition = definition.clone();
+    let (when, mut writes) = match &mut definition {
+        Definition::Deduce(rule) => (&mut rule.when, vec![&mut rule.assert]),
+        Definition::Induce(rule) => (&mut rule.when, vec![&mut rule.assert, &mut rule.retract]),
+    };
+    untied(when, &mut writes)?;
+    for held in when.iter_mut() {
+        terms(premise_of(held), &mut near);
+    }
+    let mut written = BTreeSet::new();
+    for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
+        if let Written::Each(is) = &mut write.is {
+            terms_of(is, &mut near);
+            settle(is);
+        }
+        names_of_write(write, &mut written);
+    }
+    for held in when.iter_mut() {
+        let premise = premise_of(held);
+        match premise {
+            Premise::Fact(Fact { is, .. }) => ordered(is),
+            Premise::Constraint(Constraint { left, right, .. }) => {
+                ordered(left);
+                ordered(right);
+            }
+            Premise::Formula(Formula { input, output, .. }) => {
+                ordered(input);
+                ordered(output);
+            }
+            Premise::Typed(_) => {}
+        }
+        settle_premise(premise)?;
+    }
+    once(when, &written)?;
+    // Which side of an `=` is first goes by which of its variables are left.
+    for held in when.iter_mut() {
+        settle_premise(premise_of(held))?;
+    }
+    Ok(definition)
+}
+
+/// Says a number with a type as the one the type has for it. One that it has
+/// none for is left for `write` to refuse.
+fn near(term: &mut Term) {
+    if let Term::Number { kind, value } = term
+        && let Some(held) = kind.held(value)
+    {
+        *value = held;
+    }
+}
+
+pub(super) fn premise_of(member: &mut Member) -> &mut Premise {
+    let (Member::Holds(premise) | Member::Unless(premise)) = member;
+    premise
+}
+
+/// `each` of the terms of `premise`.
+pub(super) fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term)) {
+    match premise {
+        Premise::Fact(Fact {
+            the,
+            of,
+            is,
+            deduced,
+            ..
+        }) => {
+            if let The::Entry { name, .. } = the {
+                each(name);
+            }
+            each(of);
+            terms_of(is, each);
+            deduced.iter_mut().for_each(each);
+        }
+        Premise::Constraint(Constraint { left, right, .. }) => {
+            terms_of(left, each);
+            terms_of(right, each);
+        }
+        Premise::Formula(Formula { input, output, .. }) => {
+            terms_of(input, each);
+            terms_of(output, each);
+        }
+        Premise::Typed(term) => each(term),
+    }
+}
+
+pub(super) fn terms_of(shape: &mut Shape, each: &mut dyn FnMut(&mut Term)) {
+    let rest = match shape {
+        Shape::Term(term) => return each(term),
+        Shape::Optional(held) => return terms_of(held, each),
+        Shape::Record { entries, rest } => {
+            for (_, held) in entries {
+                terms_of(held, each);
+            }
+            rest
+        }
+        Shape::Tuple(Items { first, rest }) | Shape::List(Items { first, rest }) => {
+            for held in first {
+                terms_of(held, each);
+            }
+            rest
+        }
+    };
+    rest.iter_mut().for_each(each);
+}
+
+/// Adds the names of the variables of `write` to `names`.
+fn names_of_write(write: &mut Write, names: &mut BTreeSet<String>) {
+    if let Layer::Variable(name) = &write.layer {
+        names.insert(name.clone());
+    }
+    let mut each = |term: &mut Term| {
+        if let Term::Variable { name, .. } = term {
+            names.insert(name.clone());
+        }
+    };
+    if let The::Entry { name, .. } = &mut write.the {
+        each(name);
+    }
+    each(&mut write.of);
+    match &mut write.is {
+        Written::Each(is) => terms_of(is, &mut each),
+        Written::Fold(Fold::Count(of) | Fold::Distinct(of)) => each(of),
+        Written::Fold(Fold::List { of, by }) => {
+            each(of);
+            each(by);
+        }
+    }
+}
+
+/// Puts the entries of each record of `shape` in the order of their keys.
+fn ordered(shape: &mut Shape) {
+    match shape {
+        Shape::Term(_) => {}
+        Shape::Optional(held) => ordered(held),
+        Shape::Record { entries, .. } => {
+            entries.iter_mut().for_each(|(_, held)| ordered(held));
+            // As a value holds them, `1` and `1.0` being one key.
+            entries.sort_by_cached_key(|(key, _)| {
+                let key = Draft::Tuple(vec![Draft::Value(key.clone())]).value();
+                key.ok().map(|key| *key.reference().as_bytes())
+            });
+        }
+        Shape::Tuple(Items { first, .. }) | Shape::List(Items { first, .. }) => {
+            first.iter_mut().for_each(ordered);
+        }
+    }
+}
+
+fn settle_premise(premise: &mut Premise) -> Result<(), WriteError> {
+    match premise {
+        Premise::Fact(Fact { is, deduced, .. }) => {
+            settle(is);
+            // Either is what a read takes that does not ask.
+            if matches!(deduced, Some(Term::Blank { .. })) {
+                *deduced = None;
+            }
+        }
+        Premise::Constraint(constraint) => {
+            settle(&mut constraint.left);
+            settle(&mut constraint.right);
+            direct(constraint)?;
+        }
+        Premise::Formula(Formula { input, output, .. }) => {
+            // The record of a formula names its several inputs, which one
+            // input that is a map does not.
+            for side in [input, output] {
+                match side {
+                    Shape::Record { entries, .. } => {
+                        entries.iter_mut().for_each(|(_, held)| settle(held));
+                    }
+                    side => settle(side),
+                }
+            }
+        }
+        Premise::Typed(_) => {}
+    }
+    Ok(())
+}
+
+/// Gives a comparison one direction. A constant stands after what is no
+/// constant. Else `>` and `>=` are written as `<` and `<=`, and of the sides
+/// of `=` the one with the lesser reference is first, each variable being `?`.
+/// Where these are the same the numbers of the variables decide.
+fn direct(constraint: &mut Constraint) -> Result<(), WriteError> {
+    let turned = match constraint.is {
+        Comparison::Equal => Comparison::Equal,
+        Comparison::Less => Comparison::Greater,
+        Comparison::LessOrEqual => Comparison::GreaterOrEqual,
+        Comparison::Greater => Comparison::Less,
+        Comparison::GreaterOrEqual => Comparison::LessOrEqual,
+        Comparison::StartsWith => return Ok(()),
+    };
+    let constant =
+        |side: &Shape| matches!(side, Shape::Term(Term::Constant(_) | Term::Number { .. }));
+    let (left, right) = (constant(&constraint.left), constant(&constraint.right));
+    let turns = match constraint.is {
+        _ if left != right => left,
+        Comparison::Equal => {
+            // Where only the names tell the sides apart, they put them in some
+            // order, so that a premise said both ways is said twice.
+            let key = |side: &Shape| -> Result<_, WriteError> {
+                let side = shape(side)?.value()?;
+                Ok((blanked(&side)?, *side.reference().as_bytes()))
+            };
+            key(&constraint.right)? < key(&constraint.left)?
+        }
+        is => matches!(is, Comparison::Greater | Comparison::GreaterOrEqual),
+    };
+    if turns {
+        swap(&mut constraint.left, &mut constraint.right);
+        constraint.is = turned;
+    }
+    Ok(())
+}
+
+/// Makes a composite that has no variable in it a constant: `[1 2]` is
+/// `'[1 2]`.
+fn settle(shape: &mut Shape) {
+    if let Some(constant) = settled_parts(shape)
+        // One that cannot be made is left for `write` to refuse.
+        && let Ok(held) = constant.value()
+    {
+        *shape = Shape::Term(Term::Constant(held));
+    }
+}
+
+/// What `shape` is where it has no variable in it. Where it has one, the
+/// parts of it that have none are made constants. So each part is made once.
+fn settled_parts(shape: &mut Shape) -> Option<Draft> {
+    let (parts, open): (Vec<&mut Shape>, bool) = match shape {
+        Shape::Term(Term::Constant(value)) => return Some(Draft::Value(value.clone())),
+        Shape::Term(_) => return None,
+        Shape::Optional(held) => (vec![held.as_mut()], true),
+        Shape::Record { entries, rest } => (
+            entries.iter_mut().map(|(_, held)| held).collect(),
+            rest.is_some(),
+        ),
+        Shape::Tuple(items) | Shape::List(items) => {
+            (items.first.iter_mut().collect(), items.rest.is_some())
+        }
+    };
+    let (parts, drafts): (Vec<_>, Vec<_>) = parts
+        .into_iter()
+        .map(|part| {
+            let draft = settled_parts(part);
+            (part, draft)
+        })
+        .unzip();
+    if open || drafts.iter().any(Option::is_none) {
+        for (part, draft) in parts.into_iter().zip(drafts) {
+            if let Some(Ok(held)) = draft.map(|draft| draft.value()) {
+                *part = Shape::Term(Term::Constant(held));
+            }
+        }
+        return None;
+    }
+    let drafts = drafts.into_iter().flatten();
+    match shape {
+        Shape::Record { entries, .. } => {
+            let keys = entries.iter().map(|(key, _)| key.clone());
+            Some(Draft::Map(keys.zip(drafts).collect()))
+        }
+        Shape::List(_) => Some(Draft::List(drafts.collect())),
+        _ => Some(Draft::Tuple(drafts.collect())),
+    }
+}

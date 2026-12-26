@@ -49,6 +49,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 tracing = { workspace = true }
 [dev-dependencies]
+dialog-capability = { workspace = true, features = ["test-features"] }
 dialog-did-web = { workspace = true, features = ["test-fetch"] }
 futures-util = { workspace = true }
 dialog-storage = { workspace = true, features = ["helpers"] }

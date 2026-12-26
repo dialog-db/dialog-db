@@ -1,7 +1,9 @@
 use crate::attribute::Relation;
 use crate::attribute::query::DynamicAttributeQuery;
+use crate::concept::query::nesting::Descent;
 use crate::environment::Environment;
 use crate::query::Application;
+use crate::rule::deductive::within::LAYER;
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::{Primitive, Type as Kind};
@@ -29,8 +31,10 @@ use std::fmt::{Formatter, Result as FmtResult};
 ///   matches it, nothing is yielded: that is a value *mismatch*, not
 ///   absence;
 /// - when the row already binds `is` to `Absent`, the row passes
-///   through only if the entity truly has no fact; a fact would
-///   contradict the claimed absence.
+///   through only if this read finds no value either; one it finds
+///   would contradict the claimed absence. A fact of a type the read
+///   does not take is none it finds, there as in a row that binds
+///   nothing (#1777).
 ///
 /// The associative layer stays scalar: the wrapped query's `is` term
 /// carries a plain value kind, and the widening (`T ∪ Nothing`) is
@@ -83,6 +87,21 @@ impl OptionalAttributeQuery {
         }
     }
 
+    /// This left-join asking whether its rows were deduced (`deduced:`).
+    pub fn with_deduced(self, deduced: Term<bool>) -> Self {
+        Self {
+            query: self.query.with_deduced(deduced),
+        }
+    }
+
+    /// This left-join of the entity `of` and the value `is` (see
+    /// [`DynamicAttributeQuery::reading`]).
+    pub fn reading(&self, of: Term<Entity>, is: Term<Any>) -> Self {
+        Self {
+            query: self.query.reading(of, is),
+        }
+    }
+
     /// Unwrap into the scalar lookup, dropping the left-join. The
     /// planner uses this to demote an optional lookup whose value variable was
     /// narrowed to non-optional by rule inference: when a sibling
@@ -111,6 +130,15 @@ impl OptionalAttributeQuery {
         let mut schema = self.query.schema();
 
         if let Some(field) = schema.get_mut("of") {
+            field.requirement = Requirement::required();
+        }
+        // Read within a layer ([`LAYER`]), the layer is one a positive
+        // member of the rule binds: run before it, the read would bind
+        // the layer it found the entity's value in, or none, rather than
+        // read the layer the rule is evaluated in.
+        if matches!(self.query.layer(), Term::Variable { name: Some(name), .. } if **name == *LAYER)
+            && let Some(field) = schema.get_mut("in")
+        {
             field.requirement = Requirement::required();
         }
         if let Some(field) = schema.get_mut("is") {
@@ -146,6 +174,21 @@ impl OptionalAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_within(env, selection, Descent::default())
+    }
+
+    /// [`evaluate`](Self::evaluate), the reads of a relation some rule
+    /// derives polled on `descent`: that of the read this is a premise
+    /// of (see [`nesting`](crate::concept::query::nesting)).
+    pub(crate) fn evaluate_within<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        descent: Descent<'a>,
+    ) -> impl Selection + 'a
+    where
+        Env: crate::Scope<'a>,
+    {
         let selector = self;
         try_stream! {
             for await candidate in selection {
@@ -173,18 +216,13 @@ impl OptionalAttributeQuery {
                 let claimed_absent = is_term.name().is_some_and(|name| base.absent(name));
 
                 if claimed_absent {
-                    // The row claims the value is absent. A fact for
-                    // this entity would contradict that claim; no fact
-                    // confirms it and the row passes through unchanged.
-                    let probe = DynamicAttributeQuery::new(
-                        selector.query.the().clone(),
-                        selector.query.of().clone(),
-                        Term::blank(),
-                        Term::blank(),
-                        Some(Cardinality::Many),
-                    );
+                    // The row claims the value is absent. A value this
+                    // read finds for the entity in the layer read would
+                    // contradict that claim; none confirms it and the row
+                    // passes through unchanged.
+                    let probe = selector.contradiction(&is_term);
                     let inner: Pin<Box<dyn Selection + 'a>> =
-                        Box::pin(Application::evaluate(probe, base.clone().seed(), env));
+                        probe.evaluate_within(env, base.clone().seed(), descent.clone());
                     let mut found = false;
                     for await extension in inner {
                         extension?;
@@ -197,11 +235,19 @@ impl OptionalAttributeQuery {
                     continue;
                 }
 
-                let value_pinned = base.is_present(&is_term);
+                // A cause or a `deduced:` the row binds is compared with
+                // the fact's, as a value is.
+                let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
+                let deduced_term: Term<Any> = Term::<Any>::from(selector.query.deduced());
+                let compared = base.is_present(&is_term)
+                    || [&cause_term, &deduced_term]
+                        .into_iter()
+                        .any(|term| term.name().is_some() && base.is_present(term));
 
-                let inner: Pin<Box<dyn Selection + 'a>> = Box::pin(
-                    Application::evaluate(selector.query.clone(), base.clone().seed(), env),
-                );
+                let inner: Pin<Box<dyn Selection + 'a>> = selector
+                    .query
+                    .clone()
+                    .evaluate_within(env, base.clone().seed(), descent.clone());
                 let mut produced = false;
                 for await extension in inner {
                     let extension = extension?;
@@ -209,19 +255,52 @@ impl OptionalAttributeQuery {
                     yield extension;
                 }
 
-                // Set-widening: the entity has no such fact, and the
-                // value was not pinned Present (a pinned value with no
-                // matching fact is a mismatch, not absence).
-                if !produced && !value_pinned {
+                // Set-widening: the entity has no such fact, and nothing
+                // the row binds was compared with one (a bound value with
+                // no matching fact is a mismatch, not absence).
+                if !produced && !compared {
                     let mut fallback = base;
                     fallback.bind_absent(&is_term)?;
-                    let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
                     fallback.bind_absent(&cause_term)?;
+                    // A layer an earlier premise bound is the layer read,
+                    // which found nothing there: it stays as it was bound.
                     let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
-                    fallback.bind_absent(&layer_term)?;
+                    if !fallback.contains(&layer_term) {
+                        fallback.bind_absent(&layer_term)?;
+                    }
+                    fallback.bind_absent(&deduced_term)?;
                     yield fallback;
                 }
             }
+        }
+    }
+}
+
+impl OptionalAttributeQuery {
+    /// The read that finds a value where one `is` stands for is there to be
+    /// found: of the type `is` is read as, so that a row is held against what
+    /// this read finds and not against every fact of the relation. Of no type,
+    /// any fact is one, and none has to be elected.
+    fn contradiction(&self, is: &Term<Any>) -> DynamicAttributeQuery {
+        let query = &self.query;
+        let (value, cardinality) = match is.kind() {
+            Some(kind) => (
+                Term::<Any>::blank().with_kind(kind.required()),
+                query.cardinality(),
+            ),
+            None => (Term::blank(), Cardinality::Many),
+        };
+        let probe = DynamicAttributeQuery::new(
+            query.the().clone(),
+            query.of().clone(),
+            value,
+            Term::blank(),
+            Some(cardinality),
+        )
+        .with_layer(query.layer().clone());
+        match query.ranking() {
+            Some(pick) if is.kind().is_some() => probe.ranked(pick.clone()),
+            _ => probe,
         }
     }
 }
@@ -366,6 +445,54 @@ mod tests {
         Ok(())
     }
 
+    /// An optional read in a layer an earlier premise bound, `maybe
+    /// (person/nickname ?person ?nickname in: ?where)` with `?where`
+    /// bound to `memory:`, where the entity holds nothing in that layer:
+    /// one fallback row, the value Absent and `?where` still the layer it
+    /// was bound to. Before, binding `?where` Absent over the bound layer
+    /// failed with `EvaluationError::Assignment`.
+    #[dialog_common::test]
+    async fn it_keeps_a_bound_layer_on_a_miss() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        let bob = Entity::new()?;
+        let memory: Entity = "memory:".parse()?;
+        let mut input = Match::new();
+        input.bind(&Term::var("person"), Value::Entity(bob))?;
+        input.bind(&Term::var("where"), Value::Entity(memory.clone()))?;
+
+        let read = optional_nickname().with_layer(Term::var("where"));
+        let results: Vec<Match> = Selection::try_vec(read.evaluate(&source, input.seed())).await?;
+        assert_eq!(results.len(), 1, "set-widening yields one fallback row");
+        assert_eq!(results[0].lookup(&Term::var("nickname"))?, Binding::Absent);
+        assert_eq!(
+            results[0].lookup(&Term::var("where"))?,
+            Binding::Present(Value::Entity(memory))
+        );
+        Ok(())
+    }
+
+    /// An optional read within a layer ([`LAYER`]) requires the layer
+    /// bound, as it does the entity: a positive member of the rule binds
+    /// it first. Any other optional read leaves its layer optional.
+    #[dialog_common::test]
+    fn it_requires_the_layer_a_rule_is_read_within() {
+        let within = optional_nickname().with_layer(Term::var(LAYER));
+        let schema = within.schema();
+        assert_eq!(
+            schema.get("in").expect("in field").requirement,
+            Requirement::required()
+        );
+        let free = optional_nickname().with_layer(Term::var("where"));
+        assert_eq!(
+            free.schema().get("in").expect("in field").requirement,
+            Requirement::Optional
+        );
+    }
+
     /// A pinned Present value with no matching fact is a mismatch,
     /// not absence: zero rows, no fallback.
     #[dialog_common::test]
@@ -440,6 +567,71 @@ mod tests {
             Selection::try_vec(optional_nickname().evaluate(&source, claims_absent_bob.seed()))
                 .await?;
         assert_eq!(results.len(), 1, "no fact confirms the claimed absence");
+        Ok(())
+    }
+
+    /// A fact the read does not take, of another type, is none it finds, so it
+    /// contradicts no claimed absence. A read of any type finds it. A row that
+    /// claims nothing learns the same of the read, whatever facts there are.
+    #[dialog_common::test]
+    async fn it_checks_claimed_absence_against_what_it_reads() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let (named, numbered, both) = (Entity::new()?, Entity::new()?, Entity::new()?);
+        let nickname = |of: &Entity| the!("person/nickname").of(of.clone());
+        branch
+            .transaction()
+            .assert(nickname(&named).is("Ali".to_string()))
+            .assert(nickname(&numbered).is(5u32))
+            .assert(nickname(&both).is("Ali".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch
+            .transaction()
+            .assert(nickname(&both).is(5u32))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        for (of, is, missing) in [
+            (&named, Term::<String>::var("nickname").into(), Some(false)),
+            (&named, Term::<u32>::var("nickname").into(), Some(true)),
+            (
+                &numbered,
+                Term::<String>::var("nickname").into(),
+                Some(true),
+            ),
+            (&numbered, Term::<u32>::var("nickname").into(), Some(false)),
+            (&numbered, Term::<Any>::var("nickname"), Some(false)),
+            (&both, Term::<String>::var("nickname").into(), None),
+            (&both, Term::<u32>::var("nickname").into(), None),
+            (&both, Term::<Any>::var("nickname"), Some(false)),
+        ] {
+            for cardinality in [Cardinality::One, Cardinality::Many] {
+                let read = OptionalAttributeQuery::new(
+                    Term::from(the!("person/nickname")),
+                    Term::<Entity>::var("person"),
+                    is.clone(),
+                    Term::blank(),
+                    Some(cardinality),
+                );
+                let mut row = Match::new();
+                row.bind(&Term::var("person"), Value::Entity(of.clone()))?;
+                let mut claims = row.clone();
+                claims.bind_absent(&Term::var("nickname"))?;
+                let found: Vec<Match> =
+                    Selection::try_vec(read.clone().evaluate(&source, row.seed())).await?;
+                let absent = found[0].absent("nickname");
+                assert!(missing.is_none_or(|missing| missing == absent), "{read}");
+                let kept: Vec<Match> =
+                    Selection::try_vec(read.clone().evaluate(&source, claims.seed())).await?;
+                assert_eq!(kept.len(), usize::from(absent), "{read}");
+            }
+        }
         Ok(())
     }
 

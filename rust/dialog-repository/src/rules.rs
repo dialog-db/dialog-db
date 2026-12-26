@@ -10,7 +10,13 @@
 //! the attribute, every head of one rule sharing a single evaluation of
 //! its body. A rule written against one concept is therefore seen by
 //! every concept selecting any attribute it derives, a plain
-//! one-attribute read included. The union of those heads, plus the
+//! one-attribute read included. Of those heads a read keeps the ones
+//! whose type its own type reads (`DeductiveRule::concludes_for`, read
+//! from each rule's own head, every number type reading every other):
+//! two rules concluding one relation under two types answer two
+//! attributes, and a read declaring no type sees both, as it sees
+//! stored facts of every type. The `derives` index stays keyed by the
+//! relation alone. The union of those heads, plus the
 //! implicit read of each attribute's stored facts, is what the query
 //! engine plans.
 //!
@@ -51,14 +57,18 @@
 //!   bug structurally impossible.
 
 pub(crate) mod error;
+pub(crate) mod graph;
+pub(crate) mod layer_names;
+pub(crate) mod source;
 
 use crate::report::Entry;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::history::REVISION_ATTRIBUTE;
@@ -70,6 +80,7 @@ use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::error::EvaluationError;
 use dialog_query::formula::revision::{RevisionParentQuery, RevisionQuery, RevisionSlotQuery};
 use dialog_query::rule::statement::{Reach, derives_entities};
+use dialog_query::selection::Standing;
 use dialog_query::session::Quarantine;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::types::Any;
@@ -77,20 +88,25 @@ use dialog_query::{
     AttributeQuery, Cardinality, ConceptQuery, DeductiveRule, Descriptor, FormulaQuery,
     InductiveRule, Parameters, Premise, Proposition, Term, the,
 };
-use dialog_search_tree::{Cache, Manifest};
-use parking_lot::RwLock;
+use dialog_search_tree::{Cache, KeyRanges, Manifest};
+use parking_lot::{Mutex, RwLock};
 
+use crate::EphemeralRevision;
 use crate::{Revision, schema};
 use dialog_common::Blake3Hash;
+use graph::{RuleEdit, RuleGraph, RulesAt};
 
 // The `dialog.rule/*` vocabulary and the Statement lowerings that
 // install/uninstall a rule by plain assertion/retraction live with the
 // rule types themselves; this module re-uses them for its selectors,
 // caches, and dispatch probing.
 pub(crate) use dialog_query::rule::statement::{
-    conclusion_attr, derives_attr, error_attr, head_entities, invalid_attr, on_attr,
+    conclusion_attr, derives_attr, dormant_attr, error_attr, head_entities, invalid_attr, on_attr,
     quarantined_attr, reads_attr, source_attr,
 };
+
+/// What every `dialog.rule/*` attribute starts with.
+pub(crate) const RULE_FACTS: &str = "dialog.rule/";
 
 /// Whether facts of `the` are rule facts: every `dialog.rule/*` attribute
 /// and the `dialog.concept/transient` marker. Rule resolution reads
@@ -99,7 +115,7 @@ pub(crate) use dialog_query::rule::statement::{
 /// they were.
 pub(crate) fn is_rule_attribute(the: &Relation) -> bool {
     let name = the.as_str();
-    name.starts_with("dialog.rule/") || name == "dialog.concept/transient"
+    name.starts_with(RULE_FACTS) || name == "dialog.concept/transient"
 }
 
 /// The `dialog.concept/transient` marker attribute. A concept carrying it
@@ -119,7 +135,7 @@ pub struct Transient(pub Entity);
 
 impl Statement for Transient {
     fn assert(self, update: &mut impl Update) {
-        update.associate(
+        update.record(
             transient_attr(),
             self.0,
             Value::Boolean(true),
@@ -128,7 +144,7 @@ impl Statement for Transient {
     }
 
     fn retract(self, update: &mut impl Update) {
-        update.dissociate(transient_attr(), self.0, Value::Boolean(true));
+        update.unrecord(transient_attr(), self.0, Value::Boolean(true));
     }
 }
 
@@ -162,12 +178,47 @@ pub(crate) fn rule_entities(conclusion_claims: Vec<Fact>) -> Vec<Entity> {
     conclusion_claims.into_iter().map(|a| a.of).collect()
 }
 
-/// Extract the source bytes from a `dialog.rule/source` fact batch.
-pub(crate) fn source_bytes(source_claims: Vec<Fact>) -> Option<Vec<u8>> {
-    source_claims.into_iter().find_map(|a| match a.is {
-        Value::Bytes(bytes) => Some(bytes),
-        _ => None,
-    })
+/// Every body of a `dialog.rule/source` fact batch. An entity may hold
+/// more than one: a peer writes what it likes there, and an earlier
+/// release stored some rules in two formats. Which of them is the
+/// entity's rule is told by [`own_body`], never by which comes first.
+pub(crate) fn source_bodies(source_claims: Vec<Fact>) -> Vec<Vec<u8>> {
+    source_claims
+        .into_iter()
+        .filter_map(|a| match a.is {
+            Value::Bytes(bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the entity holding `bodies` is, each judged by `judged`: the rule
+/// of the body that hashes to the entity, whatever stands beside it. Of
+/// two bodies of one rule the smallest by its bytes is read, so every
+/// replica reads the same. With no rule among them it is why, said of the
+/// body nearest to being the entity's
+/// ([`RuleError::nearness`](error::RuleError::nearness)), the smallest of
+/// two as near. `None` where there is no body.
+pub(crate) fn own_body(
+    mut bodies: Vec<Vec<u8>>,
+    mut judged: impl FnMut(&[u8]) -> Result<error::Hydrated, error::RuleError>,
+) -> Option<Result<error::Hydrated, error::RuleError>> {
+    bodies.sort();
+    let mut refused: Option<error::RuleError> = None;
+    for body in &bodies {
+        match judged(body) {
+            Ok(rule) => return Some(Ok(rule)),
+            Err(error) => {
+                if refused
+                    .as_ref()
+                    .is_none_or(|held| error.nearness() > held.nearness())
+                {
+                    refused = Some(error);
+                }
+            }
+        }
+    }
+    refused.map(Err)
 }
 
 /// The built-in rules concluding `concept`, if it is one of the
@@ -290,35 +341,47 @@ pub(crate) fn builtin_rules() -> &'static [DeductiveRule] {
     })
 }
 
-/// The built-in rules deriving the attribute concept `attribute`, each
-/// re-headed onto it: how a query over one attribute of a built-in
-/// concept sees the built-in derivation.
-/// Whether a built-in rule derives the relation whose trigger key is
-/// `on`: the key alone decides, so a caller formed it from the
-/// attribute without describing or hashing a concept.
-pub(crate) fn builtin_derives(on: &Entity) -> bool {
-    static KEYS: OnceLock<HashSet<Entity>> = OnceLock::new();
-    KEYS.get_or_init(|| builtin_rules().iter().flat_map(derives_entities).collect())
-        .contains(on)
+/// The names of the `derives` keys a built-in rule is filed under,
+/// whatever the layers hold.
+pub(crate) fn builtin_derived() -> &'static HashSet<String> {
+    static RELATIONS: OnceLock<HashSet<String>> = OnceLock::new();
+    RELATIONS.get_or_init(|| {
+        builtin_rules()
+            .iter()
+            .flat_map(derives_entities)
+            .filter_map(|on| derived_relation(&on).map(str::to_string))
+            .collect()
+    })
 }
 
-pub(crate) fn builtin_deriving(attribute: &Entity) -> Vec<DeductiveRule> {
+/// The name a `derives` key holds after its `on:`: a relation's, or a
+/// keyed collection's half of its domain (`l/_symbol`).
+pub(crate) fn derived_relation(on: &Entity) -> Option<&str> {
+    on.as_str().strip_prefix("on:")
+}
+
+/// The heads by which the built-in rules derive the relation whose
+/// trigger key is `on`: how a query over one attribute of a built-in
+/// concept sees the built-in derivation. They are every one, whatever
+/// type each concludes: which of them a read under a type takes is
+/// [`DeductiveRule::concludes_for`]'s to say, as it is of the rules a
+/// layer holds.
+pub(crate) fn builtin_deriving(on: &Entity) -> &'static [DeductiveRule] {
     static HEADS: OnceLock<HashMap<Entity, Vec<DeductiveRule>>> = OnceLock::new();
     HEADS
         .get_or_init(|| {
             let mut heads: HashMap<Entity, Vec<DeductiveRule>> = HashMap::new();
             for rule in builtin_rules() {
                 for head in rule.heads().expect("built-in rules split per attribute") {
-                    heads
-                        .entry(ConceptDescriptor::of_attribute(&head.field).this())
-                        .or_default()
-                        .push(head.rule);
+                    for on in derives_keys(&ConceptDescriptor::of_attribute(&head.field)) {
+                        heads.entry(on).or_default().push(head.rule.clone());
+                    }
                 }
             }
             heads
         })
-        .get(attribute)
-        .cloned()
+        .get(on)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
@@ -441,6 +504,9 @@ fn projection_rule(conclusion: ConceptDescriptor, formula: FormulaQuery) -> Dedu
         Term::blank(),
         Some(Cardinality::One),
     )
+    // The revision a layer's pointer names is written by the engine and
+    // deduced by no rule: read as written, it asks for no rules.
+    .with_deduced(Term::from(false))
     .into();
 
     DeductiveRule::new(conclusion, vec![slot.into(), scan, formula.into()])
@@ -457,10 +523,47 @@ pub struct RuleCache {
     /// What this cache shares with every other branch's in the
     /// environment.
     content: Arc<RuleContent>,
+    /// How many times the rules set aside over cycles the analysis
+    /// missed (`learned`) have changed, under any key: moved only under
+    /// the write lock, with the change, and read without a lock by a read
+    /// about to begin (see [`learned_epoch`](Self::learned_epoch)).
+    learned_epoch: AtomicU64,
     /// How many assembled rule sets were served, so a test can tell a
     /// reuse from a rebuild.
     #[cfg(test)]
     reused: AtomicUsize,
+    /// How many rule sets were assembled and recorded, so a test can
+    /// tell a read that asked for rules from one that asked for none.
+    #[cfg(test)]
+    assembled: AtomicUsize,
+    /// How many `derives` keys were looked up and recorded.
+    #[cfg(test)]
+    looked_up: AtomicUsize,
+    /// How many commits of rules the rule graph cleared, so a test can
+    /// tell one from a commit whose program was looked at.
+    #[cfg(test)]
+    pub(crate) cleared: AtomicUsize,
+    /// Whether a test turned off the comparison of what a commit is judged
+    /// by with every rule held, which reads them all: only one counting
+    /// what a commit reads does.
+    #[cfg(test)]
+    pub(crate) uncompared: AtomicBool,
+    /// Whether a test has a typed read of a relation evaluate every rule
+    /// concluding the relation, whatever type each concludes it under.
+    #[cfg(test)]
+    pub(crate) untyped: AtomicBool,
+    /// The relations reads selected facts of, by name, so a test can tell
+    /// which rules a read evaluated by what their bodies read.
+    #[cfg(test)]
+    pub(crate) selected: Mutex<HashSet<String>>,
+    /// How many reads of a stored rule's bodies or maps were made to say
+    /// a refusal in written names, so a test can tell what a report costs.
+    #[cfg(test)]
+    pub(crate) names_read: AtomicUsize,
+    /// How many times a head's revocations were scanned from its tree,
+    /// so a test can tell a scan from a set carried or served.
+    #[cfg(test)]
+    revocation_scans: AtomicUsize,
 }
 
 /// The committed trigger footprint at a branch head: every `on:`
@@ -477,6 +580,48 @@ pub(crate) struct TriggerFootprint {
 
 /// A tree root, or `None` for a line with no tree yet.
 type Root = Option<[u8; 32]>;
+
+/// The rules as they stood before what arrived, in a read of the state
+/// before it: the ones that arrived, and when the others were installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Earlier {
+    /// The rules read as if they were not stored, each with the layer it
+    /// is stored in.
+    pub(crate) without: Vec<(Entity, Entity)>,
+    /// The install of each rule whose index row left or was dated anew:
+    /// the layer, the rule, the `on:` entity it was indexed at, and the
+    /// standing it had there. Rules are set aside by their installs, so a
+    /// rule put back with none would be the newest, and another set aside
+    /// than was.
+    pub(crate) dated: Vec<(Entity, Entity, Entity, Standing)>,
+}
+
+impl Earlier {
+    /// Whether `rule`, stored in `layer`, had not arrived.
+    pub(crate) fn lacks(&self, layer: &Entity, rule: &Entity) -> bool {
+        self.without
+            .iter()
+            .any(|(holds, out)| holds == layer && out == rule)
+    }
+
+    /// When `rule`, indexed at `key` of `layer`, was installed, where that
+    /// is not what the layer says now.
+    pub(crate) fn installed(
+        &self,
+        layer: &Entity,
+        rule: &Entity,
+        key: &Entity,
+    ) -> Option<Installed> {
+        self.dated
+            .iter()
+            .find(|(holds, of, at, _)| holds == layer && of == rule && at == key)
+            .map(|(.., standing)| Installed::Committed(standing.clone()))
+    }
+}
+
+/// What a read of the state before a pull reads otherwise; `None` in every
+/// other read.
+pub(crate) type Before = Option<Arc<Earlier>>;
 
 /// The rule facts of the layers a rule set was assembled over: what the
 /// set is a function of, so a later read whose layers hold the same rule
@@ -497,17 +642,102 @@ pub(crate) struct RuleKey {
     pub(crate) overlays: Vec<(usize, Blake3Hash)>,
     /// Each staged layer that holds rule facts, likewise.
     pub(crate) staged: Vec<(usize, Blake3Hash)>,
+    /// The rules of the lines read as they stood before what arrived.
+    pub(crate) earlier: Before,
 }
+
+impl RuleKey {
+    /// Whether the overlays and staged writes hold the rule facts those of
+    /// `other` do. The lines may hold others.
+    fn lays_what(&self, other: &Self) -> bool {
+        self.overlays == other.overlays
+            && self.staged == other.staged
+            && self.earlier == other.earlier
+    }
+}
+
+/// All that a query of lines alone reads: their rules, the root of each
+/// line's tree, and what each overlay holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FactsKey {
+    pub(crate) rules: RuleKey,
+    pub(crate) lines: Vec<Root>,
+    pub(crate) overlays: Vec<EphemeralRevision>,
+}
+
+/// The rules a recursion is evaluated without, kept.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    pub(crate) rules: Vec<Quarantine>,
+    /// The relations whose facts alone decide it, where some rule is left
+    /// out and they can be named.
+    pub(crate) reads: Option<BTreeSet<Relation>>,
+    /// Whether the query it was found by laid nothing over the branch that
+    /// `reads` names: then it is the branch's, for any such query.
+    pub(crate) plain: bool,
+}
+
+/// What was found of each recursion over one set of facts.
+#[derive(Debug)]
+struct Settled {
+    facts: FactsKey,
+    /// The number that names `facts` while this is held.
+    over: u64,
+    /// By the concepts of each recursion.
+    verdicts: BTreeMap<Vec<Entity>, Arc<Kept>>,
+}
+
+/// What a cache holds of one recursion ([`RuleCache::settled`]).
+pub(crate) struct SettledHere {
+    /// The number that names the facts asked about.
+    pub(crate) over: u64,
+    /// What was found over them.
+    pub(crate) kept: Option<Arc<Kept>>,
+    /// Where nothing was, what was last found over others, with those.
+    pub(crate) before: Option<(FactsKey, Arc<Kept>)>,
+}
+
+/// The rules each recursion is evaluated without, by its concepts.
+type Verdicts = BTreeMap<Vec<Entity>, Vec<Quarantine>>;
+
+/// How many heads a rule cache holds the trigger footprint of
+/// ([`RuleCacheInner::footprints`]): a primary and the durable layers of
+/// a stack, each at the head a commit builds on and the one it mints.
+const FOOTPRINTS: usize = 8;
+
+/// How many rule graphs a cache holds of its line, and how many of the
+/// layers in memory over it ([`RuleCacheInner::graphs`]): the one a commit
+/// builds on and the one it mints. A line's holds the rules commits through
+/// this handle reached and the names they asked about, about 1 KB a rule,
+/// so what a cache keeps is bounded by twice those, whatever the line
+/// holds; the two share all but the latest edits, unless a commit wrote
+/// more than a graph carries beside its base.
+const GRAPHS: usize = 2;
 
 #[derive(Debug, Default)]
 struct RuleCacheInner {
     /// Which rule entities derive an attribute, each with the standing
-    /// of the commit installing it, as of a branch head. Keyed by the
+    /// of the commit it is installed since, as of a branch head. Keyed by the
     /// attribute's `on:` entity and tagged with the head it was scanned
     /// at, so a head advance (commit/pull) re-scans it.
     derived: HashMap<Entity, (Revision, Vec<(Entity, Installed)>)>,
-    /// The committed trigger footprint, as of a branch head.
-    footprint: Option<(Revision, TriggerFootprint)>,
+    /// The committed trigger footprints, each as of the head it was
+    /// scanned at, the latest last: at most [`FOOTPRINTS`]. A stack's
+    /// primary and its durable layers share this cache and each line has
+    /// a head of its own, so one slot would be taken by each line in
+    /// turn and every dispatch would scan them all again.
+    footprints: VecDeque<(Revision, TriggerFootprint)>,
+    /// A superset of the identifiers the committed
+    /// `dialog.attribute/revoked` facts name, each set as of a head, the
+    /// latest last: at most [`FOOTPRINTS`]. Scanned from a head's tree
+    /// only where no commit reached the head (a pull, a merge, an open),
+    /// and otherwise carried from the head a commit built on, with the
+    /// identifiers the commit revokes added and none removed. What
+    /// commit-time dispatch asks before it probes whether an effect's
+    /// trigger is revoked: an identifier missing here is not revoked, and
+    /// one held here is confirmed by an exact probe (see
+    /// `transaction/induce/dormancy.rs`).
+    revocations: VecDeque<(Revision, Arc<BTreeSet<String>>)>,
     /// Committed inductive-rule entities watching an `on:` entity, as
     /// of a branch head.
     triggers: HashMap<Entity, (Revision, Vec<Entity>)>,
@@ -532,6 +762,71 @@ struct RuleCacheInner {
     /// Every rule the program analysis sets aside over layers holding
     /// these rule facts, with the rule-discovery reads finding them.
     quarantined: Option<(RuleKey, Vec<Quarantine>, RuleDemand)>,
+    /// Every rule set aside because a read went round a cycle through it
+    /// that the program analysis did not see, over layers holding these
+    /// rule facts: learned as reads meet such cycles, kept for the newest
+    /// few keys, and gone with them, so a cycle a rule's retraction
+    /// opens is not held against the rules that remain.
+    ///
+    /// Kept in memory only: nothing about it is written, so each process
+    /// holding the branch, and each replica, learns it again on its first
+    /// read that meets the cycle, and reports it from then on.
+    ///
+    /// Every rule set in `bundles` under a key was assembled without
+    /// exactly the rules listed here under that key: a set is recorded
+    /// only where this did not change while it was assembled
+    /// ([`RuleCache::record_bundle`]), and a key's sets are dropped
+    /// whenever its list changes ([`RuleCache::learn`]).
+    ///
+    /// Each rule is kept with the epoch it was set aside at, so a run
+    /// that began before it assembles its rule sets with the rule still
+    /// in them ([`RuleCache::learned_at`]).
+    learned: Vec<(RuleKey, Vec<(u64, Quarantine)>)>,
+    /// The rules each recursion was last evaluated without, over layers
+    /// holding these rule facts, as it does not end with them: by the
+    /// concepts of the recursion. Told by each evaluation of one that may
+    /// not end, and only reported: the next evaluation judges anew, over
+    /// the facts it reads. In memory only, as `learned` is, and kept for the
+    /// newest few keys.
+    unsettled: Vec<(RuleKey, Verdicts)>,
+    /// The same, by all the rules and facts read, so a query over them again
+    /// need not judge again. Any commit, pull or write to an overlay gives
+    /// another key, under which a verdict is kept on while no fact its
+    /// recursion reads changed. The newest few keys are kept, each under a
+    /// number that names it.
+    settled: VecDeque<Settled>,
+    /// The number of the next key of `settled`.
+    settled_next: u64,
+    /// How many times a recursion was judged, for a test to tell a verdict
+    /// kept from one found again.
+    #[cfg(test)]
+    times_judged: usize,
+    /// The relations, by their `on:` entities, whose rules this branch's
+    /// program analysis is not shown: a test's stand-in for a cycle the
+    /// analysis does not see (see [`hide_from_analysis`]).
+    ///
+    /// [`hide_from_analysis`]: crate::helpers::hide_from_analysis
+    #[cfg(any(test, feature = "helpers"))]
+    hidden: Vec<Entity>,
+    /// The relations, by their `on:` entities, a recursion through which
+    /// fails here, for a test (see
+    /// [`fail_recursion`](crate::helpers::fail_recursion)).
+    #[cfg(any(test, feature = "helpers"))]
+    failing: Vec<Entity>,
+    /// Whether some rule derives into the relation or the keyed
+    /// collection a `derives` key names, by the key's name, for the keys
+    /// asked about over layers holding these rule facts: a no is kept as
+    /// a yes is. Kept beside the rule sets assembled over them and keyed
+    /// alike, so it stands exactly as long as they do: a write of a rule
+    /// fact on any layer, a pull or a merge gives a new key, under which
+    /// each is looked up afresh. The newest few keys are kept, so a
+    /// branch's reads and a transaction's, whose staged rules key answers
+    /// of their own, do not evict each other's.
+    derives: Vec<(RuleKey, HashMap<String, bool>)>,
+    /// The rules of a line or a layer by the names they lead from and to,
+    /// each graph under the rule facts it is a function of, the latest
+    /// last: at most [`GRAPHS`] of the line and as many of layers.
+    graphs: VecDeque<(RulesAt, Arc<RuleGraph>)>,
     /// A tree root and the rules root it carries: the root of the newest
     /// tree before it whose commit changed a rule fact. Recorded by a
     /// commit that changes none, as the head it minted; any other head
@@ -548,7 +843,7 @@ pub(crate) struct RuleContent {
     /// A rule's head re-spelled onto an attribute concept, keyed by
     /// (rule entity, attribute concept entity). Both halves are
     /// content-addressed, so an entry is never stale.
-    heads: Cache<(Entity, Entity), DeductiveRule>,
+    heads: Cache<(Entity, Entity), Arc<[DeductiveRule]>>,
     /// Hydrated rule bodies, keyed by the rule entity and the hash of the
     /// bytes they were decoded from. A body is looked up only with bytes
     /// the reader read itself, so the cache decodes and never answers
@@ -610,6 +905,24 @@ impl RuleContent {
 /// How many spellings of one concept keep an assembled rule set each.
 const SPELLINGS: usize = 4;
 
+/// What became of a rule a read chose to set aside
+/// ([`RuleCache::learn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Learned {
+    /// It is set aside now, and was not before.
+    Aside,
+    /// Nothing is: the rules set aside changed since the read began.
+    Moved,
+    /// Nothing is: it was set aside already, and nothing changed since
+    /// the read began.
+    Known,
+}
+
+/// How many answers a [`RuleKey`] keeps of which keys rules derive. Past
+/// it they are dropped and looked up again: the names asked about come
+/// from queries and rule bodies, which nothing bounds.
+const ANSWERS: usize = 4096;
+
 /// A rule set assembled for one descriptor, as of the rule facts of the
 /// layers it was resolved from.
 #[derive(Debug, Clone)]
@@ -628,7 +941,83 @@ struct Bundle {
 
 /// The rules an assembled rule set left out: `None` when it left out
 /// none.
-pub(crate) type Skipped = Option<Arc<[Entry]>>;
+pub(crate) type Skipped = Option<Arc<LeftOut>>;
+
+/// The rules a rule set left out, each reason in stored names, and what
+/// was said of them in the names their authors wrote.
+///
+/// The rule set stands while the rule facts of its layers do, and the
+/// names are read from more than those (the source maps, which a commit
+/// may change alone), so what was said is kept with what it was read
+/// over: a query over anything else reads the maps again, and one over
+/// the same, a poll's evaluation of each entity it touches among them,
+/// reads none however many rules a peer wrote.
+/// Evaluations that run at once and find nothing kept each read the maps:
+/// at most a poll's window of them. What was said goes with the rule set
+/// it is kept beside: a head and a snapshot holding other rule facts, read
+/// in turn, assemble the rule set and read the names again each time.
+#[derive(Debug, Default)]
+pub(crate) struct LeftOut {
+    entries: Vec<Entry>,
+    /// What was said, the newest last, at most [`SPELLINGS`]: a branch's
+    /// reads and those of a query laying a map do not evict each other's.
+    said: Mutex<Vec<(SaidOver, Said)>>,
+}
+
+/// What [`LeftOut`]'s entries were said over: all a name is read from.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SaidOver {
+    /// Each line's tree, with the name of the durable layer it is.
+    pub(crate) lines: Vec<(Option<Entity>, Root)>,
+    /// The bodies and maps of the rules left out held in no tree, each
+    /// with whether the query's own overlay holds it, whose maps are read
+    /// before any other's.
+    pub(crate) held: Vec<(bool, Fact)>,
+}
+
+/// The entries a [`LeftOut`] is reported as.
+#[derive(Clone, Debug)]
+pub(crate) struct Said {
+    pub(crate) entries: Arc<[Entry]>,
+    /// What the reads of the names demanded, recorded by a subscription
+    /// that is told them again.
+    pub(crate) demand: RuleDemand,
+}
+
+impl LeftOut {
+    /// The rules `entries` says were left out, `None` where there are
+    /// none.
+    pub(crate) fn of(entries: Vec<Entry>) -> Skipped {
+        (!entries.is_empty()).then(|| {
+            Arc::new(Self {
+                entries,
+                said: Mutex::default(),
+            })
+        })
+    }
+
+    /// The rules left out, in stored names.
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// What was said over `over`, if anything was.
+    pub(crate) fn said(&self, over: &SaidOver) -> Option<Said> {
+        let said = self.said.lock();
+        let (_, said) = said.iter().find(|(at, _)| at == over)?;
+        Some(said.clone())
+    }
+
+    /// Keep what was `said` over `over`.
+    pub(crate) fn keep(&self, over: SaidOver, said: Said) {
+        let mut kept = self.said.lock();
+        kept.retain(|(at, _)| *at != over);
+        if kept.len() == SPELLINGS {
+            kept.remove(0);
+        }
+        kept.push((over, said));
+    }
+}
 
 /// Where a rule body sits in a rule cache: the entity it is stored under
 /// and the hash of its bytes. A cache probes once per read of a body, and
@@ -699,6 +1088,24 @@ impl RuleDemand {
         Self(keyed.into())
     }
 
+    /// What `demand` records as deciding its reads.
+    pub(crate) fn decided(demand: &crate::Demand) -> Self {
+        let ranges = |ranges: &KeyRanges<Key>| {
+            let ranges = ranges.iter();
+            ranges
+                .map(|(start, end)| start.clone()..=end.clone())
+                .collect()
+        };
+        let (_, decided) = demand.snapshot();
+        Self(
+            demand
+                .manifest()
+                .map(|manifest| (manifest, ranges(&decided)))
+                .into_iter()
+                .collect(),
+        )
+    }
+
     /// Record these ranges as `demand`'s rule demand.
     pub(crate) fn record(&self, demand: &crate::Demand) {
         for (manifest, ranges) in self.0.iter() {
@@ -757,15 +1164,15 @@ impl RuleCache {
         self.inner.write().derived.insert(on, (head, entities));
     }
 
-    /// The head of `rule` deriving the relation indexed by `attribute`, if recorded.
-    pub(crate) fn head(&self, rule: &Entity, attribute: &Entity) -> Option<DeductiveRule> {
+    /// The heads of `rule` deriving the relation indexed by `attribute`, if recorded.
+    pub(crate) fn head(&self, rule: &Entity, attribute: &Entity) -> Option<Arc<[DeductiveRule]>> {
         self.content
             .heads
             .get_cached(&(rule.clone(), attribute.clone()))
     }
 
-    /// Record the head of `rule` re-spelled onto `attribute`.
-    pub(crate) fn record_head(&self, rule: Entity, attribute: Entity, head: DeductiveRule) {
+    /// Record the heads of `rule` re-spelled onto `attribute`.
+    pub(crate) fn record_head(&self, rule: Entity, attribute: Entity, head: Arc<[DeductiveRule]>) {
         self.content.heads.insert((rule, attribute), head);
     }
 
@@ -787,6 +1194,270 @@ impl RuleCache {
     pub(crate) fn carry_rules_root(&self, previous: Root, root: Root) {
         let rules = self.rules_root(previous);
         self.inner.write().rules_root = Some((root, rules));
+    }
+
+    /// Has every recursion through `node` fail here, for a test.
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn fail(&self, node: Entity) {
+        self.inner.write().failing.push(node);
+    }
+
+    /// Whether a recursion through `component` fails here, for a test.
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn fails(&self, component: &[Entity]) -> bool {
+        let inner = self.inner.read();
+        inner.failing.iter().any(|node| component.contains(node))
+    }
+
+    /// What was found of the recursion through `component` over `facts`, with
+    /// the number that names them. Where nothing was, what was last found over
+    /// other lines under the same rules laid over them, with what those were:
+    /// it holds here too if no rule and none of its [`Kept::reads`] changed
+    /// since.
+    pub(crate) fn settled(&self, facts: &FactsKey, component: &[Entity]) -> SettledHere {
+        let mut inner = self.inner.write();
+        let held = inner.settled.iter().find(|held| held.facts == *facts);
+        let kept = held.and_then(|held| held.verdicts.get(component).cloned());
+        let over = held.map(|held| held.over);
+        let before = kept.is_none().then(|| {
+            let mut newest = inner.settled.iter().rev();
+            newest.find_map(|held| {
+                let kept = held.verdicts.get(component)?;
+                (held.facts.rules.lays_what(&facts.rules) && kept.reads.is_some())
+                    .then(|| (held.facts.clone(), kept.clone()))
+            })
+        });
+        let over = over.unwrap_or_else(|| {
+            let over = inner.settled_next;
+            inner.settled_next += 1;
+            if inner.settled.len() == SPELLINGS {
+                inner.settled.pop_front();
+            }
+            inner.settled.push_back(Settled {
+                facts: facts.clone(),
+                over,
+                verdicts: BTreeMap::new(),
+            });
+            over
+        });
+        SettledHere {
+            over,
+            kept,
+            before: before.flatten(),
+        }
+    }
+
+    /// Keeps what was found of the recursion through `component` over `facts`,
+    /// if those are still the ones `over` named when the evaluation began.
+    /// `true` where nothing was kept of it there yet.
+    pub(crate) fn settle(
+        &self,
+        facts: &FactsKey,
+        over: u64,
+        component: Vec<Entity>,
+        kept: Arc<Kept>,
+    ) -> bool {
+        let mut inner = self.inner.write();
+        let mut all = inner.settled.iter_mut();
+        match all.find(|held| held.over == over && held.facts == *facts) {
+            Some(held) if !held.verdicts.contains_key(&component) => {
+                held.verdicts.insert(component, kept);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Counts that a recursion was judged.
+    #[cfg(test)]
+    pub(crate) fn note_judged(&self) {
+        self.inner.write().times_judged += 1;
+    }
+
+    /// How many times a recursion was judged.
+    #[cfg(test)]
+    pub(crate) fn times_judged(&self) -> usize {
+        self.inner.read().times_judged
+    }
+
+    /// Every rule a recursion over layers holding the rule facts `key` names
+    /// was last evaluated without, as it does not end with it.
+    pub(crate) fn unsettled(&self, key: &RuleKey) -> Vec<Quarantine> {
+        self.inner
+            .read()
+            .unsettled
+            .iter()
+            .find(|(at, _)| at == key)
+            .map(|(_, recursions)| recursions.values().flatten().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether any rule was left out so, over any layers.
+    pub(crate) fn unsettled_any(&self) -> bool {
+        !self.inner.read().unsettled.is_empty()
+    }
+
+    /// Note that the recursion through `component` was evaluated without
+    /// `rules`, over layers holding the rule facts `key` names.
+    pub(crate) fn unsettle(&self, key: RuleKey, component: Vec<Entity>, rules: Vec<Quarantine>) {
+        let mut inner = self.inner.write();
+        let at = inner.unsettled.iter().position(|(at, _)| *at == key);
+        if rules.is_empty() {
+            if let Some(at) = at {
+                inner.unsettled[at].1.remove(&component);
+                if inner.unsettled[at].1.is_empty() {
+                    inner.unsettled.remove(at);
+                }
+            }
+            return;
+        }
+        let at = at.unwrap_or_else(|| {
+            if inner.unsettled.len() == SPELLINGS {
+                inner.unsettled.remove(0);
+            }
+            inner.unsettled.push((key, BTreeMap::new()));
+            inner.unsettled.len() - 1
+        });
+        inner.unsettled[at].1.insert(component, rules);
+    }
+
+    /// Every rule set aside over layers holding the rule facts `key`
+    /// names because a read went round a cycle through it that the
+    /// program analysis did not see, in the order they were.
+    pub(crate) fn learned(&self, key: &RuleKey) -> Vec<Quarantine> {
+        self.inner
+            .read()
+            .learned
+            .iter()
+            .find(|(at, _)| at == key)
+            .map(|(_, learned)| learned.iter().map(|(_, rule)| rule.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// [`learned`](Self::learned), as it stood at `epoch`: the rules set
+    /// aside by then. What a run that began at `epoch` assembles its
+    /// rule sets without, so that every rule set of one run is without
+    /// the same rules, whatever another reader sets aside while it runs.
+    pub(crate) fn learned_at(&self, key: &RuleKey, epoch: u64) -> Vec<Quarantine> {
+        self.inner
+            .read()
+            .learned
+            .iter()
+            .find(|(at, _)| at == key)
+            .map(|(_, learned)| {
+                learned
+                    .iter()
+                    .filter(|(since, _)| *since <= epoch)
+                    .map(|(_, rule)| rule.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Hide the rules deriving the relation `node` names from this
+    /// branch's program analysis (see [`hidden`](Self::hidden)).
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn hide(&self, node: Entity) {
+        let mut inner = self.inner.write();
+        inner.hidden.push(node);
+        inner.bundles.clear();
+        inner.quarantined = None;
+    }
+
+    /// The relations whose rules are hidden from this branch's program
+    /// analysis, by their `on:` entities: empty, and no allocation, where
+    /// none is.
+    #[cfg(any(test, feature = "helpers"))]
+    pub(crate) fn hidden(&self) -> Vec<Entity> {
+        self.inner.read().hidden.clone()
+    }
+
+    /// Whether any rule was set aside so, over any layers.
+    pub(crate) fn learned_any(&self) -> bool {
+        !self.inner.read().learned.is_empty()
+    }
+
+    /// The epoch of the rules set aside so: a count that moves whenever
+    /// they change, under any key. A read notes it before it begins, and
+    /// a rule set its assembly before it reads them. While the epoch
+    /// stands at what was noted, every rule set this cache served or
+    /// recorded since was assembled without the same rules, the ones set
+    /// aside now.
+    pub(crate) fn learned_epoch(&self) -> u64 {
+        self.learned_epoch.load(Ordering::Acquire)
+    }
+
+    /// Set `quarantine`'s rule aside over layers holding the rule facts
+    /// `key` names, as a read that began at the epoch `under` went round
+    /// a cycle through it that the program analysis did not see. The rule
+    /// sets assembled under `key` are dropped, to be assembled again
+    /// without the rule, and the epoch moves.
+    ///
+    /// Nothing is set aside where the epoch has moved since `under`: the
+    /// rule was chosen among rule sets that may hold a rule set aside
+    /// since, so the cycle may be broken already, and the read is to run
+    /// again and see.
+    pub(crate) fn learn(&self, key: RuleKey, quarantine: Quarantine, under: u64) -> Learned {
+        let mut inner = self.inner.write();
+        if self.learned_epoch.load(Ordering::Acquire) != under {
+            return Learned::Moved;
+        }
+        let at = inner.learned.iter().position(|(at, _)| *at == key);
+        if let Some(at) = at
+            && inner.learned[at]
+                .1
+                .iter()
+                .any(|(_, known)| known.rule == quarantine.rule)
+        {
+            return Learned::Known;
+        }
+        let mut dropped = vec![key.clone()];
+        let at = match at {
+            Some(at) => at,
+            None => {
+                // The oldest key makes room, and its rule sets go with
+                // what was set aside under it: they were assembled
+                // without those rules, which a read under that key is no
+                // longer told of.
+                if inner.learned.len() == SPELLINGS {
+                    dropped.push(inner.learned.remove(0).0);
+                }
+                inner.learned.push((key, Vec::new()));
+                inner.learned.len() - 1
+            }
+        };
+        inner.learned[at].1.push((under + 1, quarantine));
+        for spellings in inner.bundles.values_mut() {
+            spellings.retain(|bundle| !dropped.contains(&bundle.key));
+        }
+        self.learned_epoch.store(under + 1, Ordering::Release);
+        Learned::Aside
+    }
+
+    /// The rule sets of `concept` assembled under `key`, one per
+    /// spelling, and where there is none, a descriptor `concept` was
+    /// assembled for under another key, if one is kept: a read or a
+    /// commit over other rule facts took its place in the cache, and its
+    /// rule set under `key` is assembled again for that descriptor.
+    pub(crate) fn bundles_of(
+        &self,
+        concept: &Entity,
+        key: &RuleKey,
+    ) -> (Vec<ConceptRules>, Option<ConceptDescriptor>) {
+        let inner = self.inner.read();
+        let Some(spellings) = inner.bundles.get(concept) else {
+            return (Vec::new(), None);
+        };
+        let held: Vec<ConceptRules> = spellings
+            .iter()
+            .filter(|bundle| bundle.key == *key)
+            .map(|bundle| bundle.rules.clone())
+            .collect();
+        let other = match held.is_empty() {
+            true => spellings.first().map(|bundle| bundle.descriptor.clone()),
+            false => None,
+        };
+        (held, other)
     }
 
     /// Every rule set aside over layers holding the rule facts `key`
@@ -812,15 +1483,118 @@ impl RuleCache {
         self.inner.write().quarantined = Some((key, quarantined, RuleDemand::new(reads)));
     }
 
+    /// Whether some rule is filed under the `derives` key `name` over
+    /// layers holding the rule facts `key` names, if that was looked up
+    /// over exactly those.
+    pub(crate) fn derives(&self, key: &RuleKey, name: &str) -> Option<bool> {
+        self.inner
+            .read()
+            .derives
+            .iter()
+            .find(|(at, _)| at == key)
+            .and_then(|(_, answers)| answers.get(name).copied())
+    }
+
+    /// Record whether some rule is filed under the `derives` key `name`
+    /// over layers holding the rule facts `key` names, dropping the
+    /// oldest key's answers past [`SPELLINGS`].
+    pub(crate) fn record_derives(&self, key: RuleKey, name: &str, derived: bool) {
+        #[cfg(test)]
+        self.looked_up.fetch_add(1, Ordering::Relaxed);
+        let mut inner = self.inner.write();
+        let at = match inner.derives.iter().position(|(at, _)| *at == key) {
+            Some(at) => at,
+            None => {
+                if inner.derives.len() == SPELLINGS {
+                    inner.derives.remove(0);
+                }
+                inner.derives.push((key, HashMap::new()));
+                inner.derives.len() - 1
+            }
+        };
+        let answers = &mut inner.derives[at].1;
+        if answers.len() == ANSWERS {
+            answers.clear();
+        }
+        answers.insert(name.to_string(), derived);
+    }
+
+    /// The graph of the rules `at` names, where it is kept.
+    pub(crate) fn graph(&self, at: &RulesAt) -> Option<Arc<RuleGraph>> {
+        let inner = self.inner.read();
+        let kept = inner.graphs.iter().find(|(known, _)| known == at);
+        kept.map(|(_, graph)| graph.clone())
+    }
+
+    /// How many rules the graph kept for the tree of `head` holds, where
+    /// one is kept.
+    #[cfg(test)]
+    pub(crate) fn kept_graph(&self, head: Option<&Revision>) -> Option<usize> {
+        let root = self.rules_root(head.map(|head| *head.tree.hash()));
+        let graph = self.graph(&RulesAt::Line(root))?;
+        Some(graph.held().0.len())
+    }
+
+    /// Keep `graph` as the one of the rules `at` names.
+    pub(crate) fn record_graph(&self, at: RulesAt, graph: Arc<RuleGraph>) {
+        let mut inner = self.inner.write();
+        inner.graphs.retain(|(known, _)| *known != at);
+        let of_line = |at: &RulesAt| matches!(at, RulesAt::Line(_));
+        let alike = |(known, _): &(RulesAt, _)| of_line(known) == of_line(&at);
+        if inner.graphs.iter().filter(|kept| alike(kept)).count() == GRAPHS
+            && let Some(oldest) = inner.graphs.iter().position(alike)
+        {
+            inner.graphs.remove(oldest);
+        }
+        inner.graphs.push_back((at, graph));
+    }
+
+    /// Leave the graph of the rules `at` names to the reader that found it
+    /// here, which records it again once it holds more: until then another
+    /// reader makes one of its own.
+    pub(crate) fn hand_graph(&self, at: &RulesAt) {
+        let mut inner = self.inner.write();
+        inner.graphs.retain(|(known, _)| known != at);
+    }
+
+    /// Note that the commit from the tree at `previous` to the tree at
+    /// `root` did `edits` to the rules it holds, asked to write those of
+    /// `own`: the graph kept
+    /// for `previous`, if any, is carried to `root` with them done. A
+    /// tree is named by what it holds, so a commit that is not published
+    /// in the end leaves nothing a read of another tree finds.
+    pub(crate) fn carry_graph(
+        &self,
+        previous: Root,
+        root: Root,
+        edits: Vec<(Entity, RuleEdit)>,
+        own: &RuleGraph,
+    ) {
+        if let Some(graph) = self.graph(&RulesAt::Line(self.rules_root(previous)))
+            && let Some(next) = graph.after(edits, own)
+        {
+            self.record_graph(RulesAt::Line(root), Arc::new(next));
+        }
+    }
+
     /// The rule set assembled for `descriptor` over layers holding the
     /// rule facts `key` names, if one was recorded for exactly that
-    /// descriptor and those rule facts.
+    /// descriptor and those rule facts, where the epoch of the rules set
+    /// aside over missed cycles stands at `at`: the set is without
+    /// exactly the rules set aside now, which a run that began at
+    /// another epoch is not to be served.
     pub(crate) fn bundle(
         &self,
         descriptor: &ConceptDescriptor,
         key: &RuleKey,
+        at: u64,
     ) -> Option<(ConceptRules, RuleDemand, Skipped)> {
         let inner = self.inner.read();
+        // The epoch moves only under the write lock, so it stands while
+        // this is held.
+        if self.learned_epoch.load(Ordering::Acquire) != at {
+            return None;
+        }
         let bundle = inner
             .bundles
             .get(&descriptor.this())?
@@ -847,20 +1621,45 @@ impl RuleCache {
         self.reused.load(Ordering::Relaxed)
     }
 
+    /// How many rule sets [`record_bundle`](Self::record_bundle)
+    /// recorded.
+    #[cfg(test)]
+    pub(crate) fn assembled(&self) -> usize {
+        self.assembled.load(Ordering::Relaxed)
+    }
+
+    /// How many keys [`record_derives`](Self::record_derives) recorded an
+    /// answer for.
+    #[cfg(test)]
+    pub(crate) fn looked_up(&self) -> usize {
+        self.looked_up.load(Ordering::Relaxed)
+    }
+
     /// Record the rule set assembled for `descriptor` over layers holding
     /// the rule facts `key` names, with the rule-discovery reads
     /// assembling it made and the rules it left out, replacing one
     /// recorded for that spelling before, and the oldest spelling of its
     /// concept past [`SPELLINGS`].
+    ///
+    /// `under` is the epoch noted before it was assembled
+    /// ([`learned_epoch`](Self::learned_epoch)). A set assembled while
+    /// the rules set aside changed is not recorded: it may hold a rule
+    /// set aside since, and the next read would be served it.
     pub(crate) fn record_bundle(
         &self,
         descriptor: ConceptDescriptor,
         key: RuleKey,
         rules: ConceptRules,
         reads: Vec<RuleRead>,
-        skipped: Vec<Entry>,
+        skipped: Skipped,
+        under: u64,
     ) {
         let mut inner = self.inner.write();
+        if self.learned_epoch.load(Ordering::Acquire) != under {
+            return;
+        }
+        #[cfg(test)]
+        self.assembled.fetch_add(1, Ordering::Relaxed);
         let spellings = inner.bundles.entry(descriptor.this()).or_default();
         spellings.retain(|bundle| bundle.descriptor != descriptor);
         if spellings.len() == SPELLINGS {
@@ -871,7 +1670,7 @@ impl RuleCache {
             descriptor,
             rules,
             demand: RuleDemand::new(reads),
-            skipped: (!skipped.is_empty()).then(|| skipped.into()),
+            skipped,
         });
     }
 
@@ -943,6 +1742,21 @@ impl RuleCache {
         judged
     }
 
+    /// What the body `bytes` stored on a branch under `rule` is
+    /// ([`error::stored_as`]): [`judged`](Self::judged), and no rule where
+    /// it concludes a relation only the notation lays.
+    pub(crate) fn stored(
+        &self,
+        rule: &Entity,
+        bytes: &[u8],
+    ) -> Result<error::Hydrated, error::RuleError> {
+        // What a body concludes of the laid relations is not remembered:
+        // telling it compares each concluded relation's domain with the
+        // namespace and allocates nothing unless one is laid
+        // ([`error::laid`]), which costs less than a cache reserves.
+        error::stored(self.judged(rule, bytes))
+    }
+
     /// Whether `rule` stored as `bytes` was judged no rule before, and
     /// remembered.
     #[cfg(test)]
@@ -962,15 +1776,62 @@ impl RuleCache {
     /// The committed trigger footprint if scanned at `head`; `None` if
     /// absent or stale.
     pub(crate) fn footprint(&self, head: &Revision) -> Option<TriggerFootprint> {
-        match &self.inner.read().footprint {
-            Some((scanned_at, footprint)) if scanned_at == head => Some(footprint.clone()),
-            _ => None,
-        }
+        // The latest first, and by tree before the whole revision: a miss
+        // (every commit's new head) is then a hash compare per slot.
+        self.inner
+            .read()
+            .footprints
+            .iter()
+            .rev()
+            .find(|(scanned_at, _)| scanned_at.tree == head.tree && scanned_at == head)
+            .map(|(_, footprint)| footprint.clone())
     }
 
     /// Record the committed trigger footprint at `head`.
     pub(crate) fn record_footprint(&self, head: Revision, footprint: TriggerFootprint) {
-        self.inner.write().footprint = Some((head, footprint));
+        let mut inner = self.inner.write();
+        inner
+            .footprints
+            .retain(|(scanned_at, _)| scanned_at.tree != head.tree || *scanned_at != head);
+        if inner.footprints.len() >= FOOTPRINTS {
+            inner.footprints.pop_front();
+        }
+        inner.footprints.push_back((head, footprint));
+    }
+
+    /// A superset of the identifiers the committed revocations name at
+    /// `head`, if scanned or carried there; `None` if not.
+    pub(crate) fn revocations(&self, head: &Revision) -> Option<Arc<BTreeSet<String>>> {
+        self.inner
+            .read()
+            .revocations
+            .iter()
+            .rev()
+            .find(|(scanned_at, _)| scanned_at.tree == head.tree && scanned_at == head)
+            .map(|(_, revoked)| revoked.clone())
+    }
+
+    /// Record `revoked`, a superset of the identifiers the committed
+    /// revocations name, at `head`. A head recorded twice is found at its
+    /// latest record, and the older falls out of the window in turn.
+    pub(crate) fn record_revocations(&self, head: Revision, revoked: Arc<BTreeSet<String>>) {
+        let mut inner = self.inner.write();
+        if inner.revocations.len() >= FOOTPRINTS {
+            inner.revocations.pop_front();
+        }
+        inner.revocations.push_back((head, revoked));
+    }
+
+    /// Note a scan of a head's revocations from its tree.
+    #[cfg(test)]
+    pub(crate) fn scanned_revocations(&self) {
+        self.revocation_scans.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many times a head's revocations were scanned from its tree.
+    #[cfg(test)]
+    pub(crate) fn revocation_scans(&self) -> usize {
+        self.revocation_scans.load(Ordering::Relaxed)
     }
 
     /// Cached committed inductive-rule entities watching `on` if
@@ -1042,20 +1903,22 @@ pub(crate) fn assemble(
     concept_rules
 }
 
-/// The head of `rule` deriving the relation indexed by `on`, if it has
-/// one: the head concluding that relation's attribute concept, whatever
-/// type or cardinality the reader declares over it.
+/// The heads of `rule` deriving the relation indexed by `on`: each head
+/// concluding that relation's attribute concept, whatever type or
+/// cardinality the reader declares over it. A rule writing one relation
+/// about two entities has two.
 pub(crate) fn head_onto(
     rule: &DeductiveRule,
     on: &Entity,
-) -> Result<Option<DeductiveRule>, EvaluationError> {
+) -> Result<Vec<DeductiveRule>, EvaluationError> {
     let heads = rule
         .heads()
         .map_err(|error| EvaluationError::Store(format!("rule head: {error}")))?;
     Ok(heads
         .into_iter()
-        .find(|head| Reach::of(head.field.the()).on_entity() == Some(on.clone()))
-        .map(|head| head.rule))
+        .filter(|head| Reach::of(head.field.the()).on_entity() == Some(on.clone()))
+        .map(|head| head.rule)
+        .collect())
 }
 
 // Re-export a shared cache handle type alias for the branch to hold.
@@ -1065,7 +1928,7 @@ pub(crate) type SharedRuleCache = Arc<RuleCache>;
 mod tests {
 
     use super::*;
-    use dialog_query::session::ProgramAnalysis;
+    use dialog_query::session::{ProgramAnalysis, QuarantineReason};
 
     /// The ancestor closure only works if the engine notices the
     /// rule's self-reference and routes evaluation through the
@@ -1110,5 +1973,195 @@ mod tests {
             hashes.insert(hasher.hash_one(BodyKey::of(&entity, &bytes)));
         }
         assert_eq!(hashes.len(), 256, "every entity's key hashes apart");
+    }
+
+    /// The rule facts of a line whose rules root is `seed` throughout.
+    fn key(seed: u8) -> RuleKey {
+        RuleKey {
+            lines: vec![Some([seed; 32])],
+            overlays: Vec::new(),
+            staged: Vec::new(),
+            earlier: None,
+        }
+    }
+
+    /// `rule:{name}` set aside for going round a cycle.
+    fn aside(name: &str) -> Quarantine {
+        let rule: Entity = format!("rule:{name}").parse().expect("an entity");
+        Quarantine {
+            held: vec![rule.clone()],
+            rule,
+            concept: "concept:cycle".parse().expect("an entity"),
+            reason: QuarantineReason::Cycle {
+                cycle: Vec::new(),
+                tested: None,
+            },
+        }
+    }
+
+    /// A concept and a rule set of it.
+    fn rule_set() -> (ConceptDescriptor, ConceptRules) {
+        let concept = <schema::RevisionAncestor as Descriptor<ConceptDescriptor>>::descriptor();
+        let rules = assemble(concept, Vec::new(), PlanCache::default());
+        (concept.clone(), rules)
+    }
+
+    /// Two readers met a cycle having both begun at one epoch. The first
+    /// to tell sets its rule aside and moves the epoch. The second chose
+    /// among rule sets that still held that rule: nothing of its choice
+    /// is set aside, and it is told the rules moved rather than that it
+    /// has no rule to set aside. A rule already aside under an epoch
+    /// that stands is not set aside twice.
+    #[test]
+    fn it_sets_aside_only_the_choice_of_a_reader_that_began_at_this_epoch() {
+        let cache = RuleCache::default();
+        let began = cache.learned_epoch();
+        assert_eq!(cache.learn(key(1), aside("newest"), began), Learned::Aside);
+        assert_ne!(cache.learned_epoch(), began, "the epoch moved");
+        assert_eq!(
+            cache.learn(key(1), aside("next-newest"), began),
+            Learned::Moved,
+            "a reader that began before chooses nothing"
+        );
+        assert_eq!(cache.learned(&key(1)), vec![aside("newest")]);
+        let stands = cache.learned_epoch();
+        assert_eq!(cache.learn(key(1), aside("newest"), stands), Learned::Known);
+        assert_eq!(cache.learned_epoch(), stands, "nothing changed");
+        assert_eq!(cache.learned(&key(1)), vec![aside("newest")]);
+    }
+
+    /// A run that began before a rule was set aside reads every rule set
+    /// with the rule still in it: it is told the rules set aside by the
+    /// epoch it began at, and is served no rule set recorded since, which
+    /// is without the rule. A run that reads one concept's rules with the
+    /// rule and another's without sees no cycle and answers as if the
+    /// rule derived nothing.
+    #[test]
+    fn it_tells_a_run_the_rules_set_aside_by_the_epoch_it_began_at() {
+        let cache = RuleCache::default();
+        let (concept, rules) = rule_set();
+        let began = cache.learned_epoch();
+        cache.record_bundle(
+            concept.clone(),
+            key(1),
+            rules.clone(),
+            Vec::new(),
+            None,
+            began,
+        );
+        assert!(cache.bundle(&concept, &key(1), began).is_some());
+        assert_eq!(cache.learn(key(1), aside("newest"), began), Learned::Aside);
+        let moved = cache.learned_epoch();
+        cache.record_bundle(concept.clone(), key(1), rules, Vec::new(), None, moved);
+
+        assert_eq!(cache.learned_at(&key(1), began), Vec::new());
+        assert!(
+            cache.bundle(&concept, &key(1), began).is_none(),
+            "a run that began before is not served the set without the rule"
+        );
+        assert_eq!(cache.learned_at(&key(1), moved), vec![aside("newest")]);
+        assert!(cache.bundle(&concept, &key(1), moved).is_some());
+
+        assert_eq!(
+            cache.learn(key(1), aside("next-newest"), moved),
+            Learned::Aside
+        );
+        assert_eq!(
+            cache.learned_at(&key(1), moved),
+            vec![aside("newest")],
+            "nor told a rule set aside since"
+        );
+        assert_eq!(
+            cache.learned_at(&key(1), cache.learned_epoch()),
+            vec![aside("newest"), aside("next-newest")]
+        );
+    }
+
+    /// A rule set assembled while a reader set a rule aside may hold that
+    /// rule: it is not recorded, so no later read is served it. One
+    /// assembled since is.
+    #[test]
+    fn it_records_no_rule_set_assembled_while_a_rule_was_set_aside() {
+        let cache = RuleCache::default();
+        let (concept, rules) = rule_set();
+        let began = cache.learned_epoch();
+        assert_eq!(cache.learn(key(1), aside("newest"), began), Learned::Aside);
+        cache.record_bundle(
+            concept.clone(),
+            key(1),
+            rules.clone(),
+            Vec::new(),
+            None,
+            began,
+        );
+        assert!(
+            cache
+                .bundle(&concept, &key(1), cache.learned_epoch())
+                .is_none(),
+            "a set assembled across the change is not kept"
+        );
+        cache.record_bundle(
+            concept.clone(),
+            key(1),
+            rules,
+            Vec::new(),
+            None,
+            cache.learned_epoch(),
+        );
+        assert!(
+            cache
+                .bundle(&concept, &key(1), cache.learned_epoch())
+                .is_some()
+        );
+    }
+
+    /// What is set aside is kept for a few sets of rule facts. When the
+    /// oldest is forgotten, the rule sets assembled under it go too: they
+    /// are without a rule no read under those rule facts is told of any
+    /// more, and the next read assembles them again, meets the cycle and
+    /// sets the rule aside again.
+    #[test]
+    fn it_drops_the_rule_sets_of_the_rule_facts_it_forgets() {
+        let cache = RuleCache::default();
+        let (concept, rules) = rule_set();
+        for seed in 0..SPELLINGS as u8 {
+            let epoch = cache.learned_epoch();
+            assert_eq!(
+                cache.learn(key(seed), aside("newest"), epoch),
+                Learned::Aside
+            );
+        }
+        cache.record_bundle(
+            concept.clone(),
+            key(0),
+            rules,
+            Vec::new(),
+            None,
+            cache.learned_epoch(),
+        );
+        assert!(
+            cache
+                .bundle(&concept, &key(0), cache.learned_epoch())
+                .is_some()
+        );
+        assert_eq!(cache.learned(&key(0)), vec![aside("newest")]);
+
+        let epoch = cache.learned_epoch();
+        assert_eq!(
+            cache.learn(key(SPELLINGS as u8), aside("newest"), epoch),
+            Learned::Aside
+        );
+        assert_eq!(
+            cache.learned(&key(0)),
+            Vec::new(),
+            "the oldest is forgotten"
+        );
+        assert!(
+            cache
+                .bundle(&concept, &key(0), cache.learned_epoch())
+                .is_none(),
+            "and its rule sets with it"
+        );
+        assert_eq!(cache.learned(&key(1)), vec![aside("newest")]);
     }
 }

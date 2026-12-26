@@ -513,11 +513,27 @@ fn render_value(value: &Value) -> String {
         Value::Float(number) => format!("{number:?}"),
         Value::Bytes(bytes) => hex(bytes),
         Value::Record(bytes) => format!("record:{}", hex(bytes)),
-        Value::Composite(composite) if composite.is_list() => format!(
+        Value::Composite(composite) if composite.is_tuple() => format!(
             "[{}]",
             composite
                 .items()
                 .map(|item| render_value(&item))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        Value::Composite(composite) if composite.is_list() => format!(
+            "({})",
+            composite
+                .items()
+                .map(|item| render_value(&item))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        Value::Composite(composite) if composite.is_set() => format!(
+            "#{{{}}}",
+            composite
+                .items()
+                .map(|member| render_value(&member))
                 .collect::<Vec<_>>()
                 .join(" ")
         ),

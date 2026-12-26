@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::concept::query::growth::{largest, outgrown, weight};
 use crate::corpus::Type as ValueType;
 use crate::error::EvaluationError;
 use crate::formula::bindings::Bindings;
@@ -11,10 +12,13 @@ use crate::formula::math::{Difference, Floor, Modulo, Product, Quotient, Round, 
 use crate::formula::number::Numeric;
 use crate::formula::string::{Concatenate, Length, Like, Lowercase, Uppercase};
 use crate::selection::{Match, Selection};
-use crate::supplied::{self, NotationReadQuery, READ, READ_CELLS};
+use crate::supplied::{
+    self, EXPAND, EXPAND_CELLS, READ, READ_CELLS, SyntaxExpandQuery, SyntaxReadQuery,
+};
 use crate::term::Term;
+use crate::type_system::Type as Kind;
 use crate::types::Any;
-use crate::{Binding, Environment, Formula, Parameters, Schema, Value, try_stream};
+use crate::{Binding, Environment, Formula, Parameters, Requirement, Schema, Value, try_stream};
 use dialog_common::Holds;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -56,22 +60,34 @@ macro_rules! define_formulas {
                 #[serde(rename = $name)]
                 $variant($q),
             )*
-            /// Formula `notation/read`: declared here, its implementation
+            /// Formula `syntax/read`: declared here, its implementation
             /// supplied by the notation through the environment
             /// ([`crate::supplied`]). No rule may hold it.
-            #[serde(rename = "notation/read")]
-            NotationRead(NotationReadQuery),
+            #[serde(rename = "syntax/read")]
+            SyntaxRead(SyntaxReadQuery),
+            /// Formula `syntax/expand`: declared here, its implementation
+            /// supplied by the notation through the environment
+            /// ([`crate::supplied`]). No rule may hold it.
+            #[serde(rename = "syntax/expand")]
+            SyntaxExpand(SyntaxExpandQuery),
         }
 
         impl FormulaQuery {
             /// Returns the formal notation name (e.g. `"math/sum"`).
             pub fn name(&self) -> &'static str {
-                match self { $( Self::$variant(_) => $name, )* Self::NotationRead(_) => READ }
+                match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND }
+            }
+
+            /// Every formula a rule can hold, by its formal name, with
+            /// its schema: the list this type is generated from.
+            /// `notation/read`, which no rule may hold, is not in it.
+            pub fn registered() -> Vec<(&'static str, Schema)> {
+                vec![ $( ($name, <$ty>::cells().into()), )* ]
             }
 
             /// Returns the static cell definitions for this formula.
             pub(crate) fn cells(&self) -> &'static Cells {
-                match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::NotationRead(_) => &READ_CELLS }
+                match self { $( Self::$variant(_) => <$ty>::cells(), )* Self::SyntaxRead(_) => &READ_CELLS, Self::SyntaxExpand(_) => &EXPAND_CELLS }
             }
 
             /// Runs the formula's resolve logic against the given bindings.
@@ -80,8 +96,8 @@ macro_rules! define_formulas {
                     $( Self::$variant(_) => <$ty>::resolve(bindings), )*
                     // Asked of its implementation, which only the
                     // environment holds: `evaluate` finds it there.
-                    Self::NotationRead(_) => Err(EvaluationError::Unsupplied {
-                        formula: READ.into(),
+                    Self::SyntaxRead(_) | Self::SyntaxExpand(_) => Err(EvaluationError::Unsupplied {
+                        formula: self.name().into(),
                     }),
                 }
             }
@@ -95,20 +111,20 @@ macro_rules! define_formulas {
             ) -> Result<Vec<Match>, EvaluationError> {
                 match self {
                     $( Self::$variant(_) => <$ty>::resolve_with(bindings, cache), )*
-                    Self::NotationRead(_) => Err(EvaluationError::Unsupplied {
-                        formula: READ.into(),
+                    Self::SyntaxRead(_) | Self::SyntaxExpand(_) => Err(EvaluationError::Unsupplied {
+                        formula: self.name().into(),
                     }),
                 }
             }
 
             /// Returns the base cost of evaluating this formula.
             pub fn cost(&self) -> usize {
-                match self { $( Self::$variant(_) => <$ty>::cost(), )* Self::NotationRead(_) => NotationReadQuery::cost() }
+                match self { $( Self::$variant(_) => <$ty>::cost(), )* Self::SyntaxRead(_) => SyntaxReadQuery::cost(), Self::SyntaxExpand(_) => SyntaxExpandQuery::cost() }
             }
 
             /// Returns the parameters for this formula application.
             pub fn parameters(&self) -> Parameters {
-                match self { $( Self::$variant(q) => q.clone().into(), )* Self::NotationRead(q) => q.terms().clone() }
+                match self { $( Self::$variant(q) => q.clone().into(), )* Self::SyntaxRead(q) => q.terms().clone(), Self::SyntaxExpand(q) => q.terms().clone() }
             }
 
             /// This formula applied to `terms` instead of its own: the
@@ -116,8 +132,11 @@ macro_rules! define_formulas {
             pub fn with_parameters(&self, terms: Parameters) -> Result<Self, crate::error::TypeError> {
                 match self {
                     $( Self::$variant(_) => Ok(Self::$variant(<$ty>::apply(terms)?)), )*
-                    Self::NotationRead(_) => {
-                        Ok(Self::NotationRead(NotationReadQuery::new(terms)?))
+                    Self::SyntaxRead(_) => {
+                        Ok(Self::SyntaxRead(SyntaxReadQuery::new(terms)?))
+                    }
+                    Self::SyntaxExpand(_) => {
+                        Ok(Self::SyntaxExpand(SyntaxExpandQuery::new(terms)?))
                     }
                 }
             }
@@ -159,6 +178,10 @@ define_formulas! {
     "signed-integer/parse"    => ParseSignedInteger(ParseSignedInteger, conversions::ParseSignedIntegerQuery),
     "float/parse"             => ParseFloat(ParseFloat, conversions::ParseFloatQuery),
 
+    "entity/derive"           => DeriveEntity(super::entity::Derive, super::entity::DeriveQuery),
+    "entity/from"             => EntityFrom(super::entity::FromRecord, super::entity::FromRecordQuery),
+    "layer/memory"            => MemoryLayer(super::entity::MemoryLayer, super::entity::MemoryLayerQuery),
+
     "dialog/revision"         => Revision(super::revision::Revision, super::revision::RevisionQuery),
     "dialog/revision-parent"  => RevisionParent(super::revision::RevisionParent, super::revision::RevisionParentQuery),
     "dialog/revision-slot"    => RevisionSlot(super::revision::RevisionSlot, super::revision::RevisionSlotQuery),
@@ -185,18 +208,29 @@ impl FormulaQuery {
     ///
     /// For each scheme group, the row's *variable* members determine
     /// the instantiation (the data's type); *constant* numeric
-    /// members — literals — are then converted into it losslessly.
-    /// `None` means some literal has no lossless form in the row's
+    /// members — literals — are then converted into it
+    /// ([`Numeric::adapt`]): exactly into a natural or an integer, to
+    /// the nearest float into a float. `None` means some literal has no
+    /// form in the row's
     /// type: the row is a non-match. Data values are never touched —
     /// only literals adapt, which is the strict-data /
     /// polymorphic-literal split (see notes/formula-schemes.md).
     fn adapt_literals(&self, row: &Match) -> Option<Parameters> {
         let mut parameters = self.parameters();
-        let mut instantiation: HashMap<&str, ValueType> = HashMap::new();
+        let mut instantiation: HashMap<&str, ((bool, u8), ValueType)> = HashMap::new();
 
         // First pass: the row's instantiation per scheme group, from
-        // variable members bound to numeric values.
+        // variable members bound to numeric values: the widest type among
+        // what the formula is computed of. A result the row already holds
+        // may have been read as another type, and is compared by value, so
+        // it says the type only where nothing else does.
         for (slot, cell) in self.cells().iter() {
+            // The signed image of a scheme, a difference's result, is the
+            // instantiation read as a number that may be negative, not
+            // what instantiates it: a natural `3 - 5` is the integer `-2`.
+            if cell.is_signed() {
+                continue;
+            }
             let Some(label) = cell.scheme_label() else {
                 continue;
             };
@@ -207,7 +241,21 @@ impl FormulaQuery {
                 && let Ok(Binding::Present(value)) = row.lookup(term)
                 && Numeric::try_from(value.clone()).is_ok()
             {
-                instantiation.entry(label).or_insert(value.data_type());
+                let of = matches!(cell.requirement(), Requirement::Required(_));
+                let wide = match value.data_type() {
+                    ValueType::UnsignedInt => 0,
+                    ValueType::SignedInt => 1,
+                    _ => 2,
+                };
+                let found = ((of, wide), value.data_type());
+                instantiation
+                    .entry(label)
+                    .and_modify(|held| {
+                        if held.0 < found.0 {
+                            *held = found;
+                        }
+                    })
+                    .or_insert(found);
             }
         }
 
@@ -222,8 +270,15 @@ impl FormulaQuery {
             let Some(label) = cell.scheme_label() else {
                 continue;
             };
-            let Some(target) = instantiation.get(label) else {
+            let Some((_, target)) = instantiation.get(label) else {
                 continue;
+            };
+            // A literal in the signed image of a natural scheme, `-2` of a
+            // difference of naturals, is an integer.
+            let signed = ValueType::SignedInt;
+            let target = match (cell.is_signed(), target) {
+                (true, ValueType::UnsignedInt) => &signed,
+                (_, target) => target,
             };
             let Some(Term::Constant(value)) = parameters.get(slot) else {
                 continue;
@@ -231,7 +286,7 @@ impl FormulaQuery {
             let Ok(literal) = Numeric::try_from(value.clone()) else {
                 continue;
             };
-            let instantiated = literal.instantiate(*target)?;
+            let instantiated = literal.adapt(*target)?;
             adapted.push((slot.to_string(), Term::Constant(Value::from(instantiated))));
         }
         for (slot, term) in adapted {
@@ -280,13 +335,40 @@ impl FormulaQuery {
         matched: Match,
         cache: &FormulaCache,
     ) -> Result<Vec<Match>, EvaluationError> {
+        self.expand_viewed(matched, cache, None)
+    }
+
+    /// [`expand_with`](Self::expand_with), each output named in `viewed`
+    /// read through its type before it is compared with the value the
+    /// row holds ([`Bindings::viewed`]).
+    fn expand_viewed(
+        &self,
+        matched: Match,
+        cache: &FormulaCache,
+        viewed: Option<Arc<Vec<(String, Kind)>>>,
+    ) -> Result<Vec<Match>, EvaluationError> {
         let formula = Arc::new(self.clone());
         let Some(parameters) = self.adapt_literals(&matched) else {
             // A literal has no lossless form in the row's type: the
             // row is a non-match.
             return Ok(vec![]);
         };
-        let mut bindings = Bindings::new(formula, matched, parameters);
+        // One that makes text makes no more than a few times what it reads.
+        let writes = matches!(
+            self,
+            FormulaQuery::Concatenate(_) | FormulaQuery::Uppercase(_) | FormulaQuery::Lowercase(_)
+        );
+        if writes {
+            let names = parameters.leaves().filter_map(|term| term.name());
+            let reads = names.filter_map(|name| matched.value_of(name));
+            if reads.map(weight).sum::<usize>() > largest(matched.is_bounded()) {
+                return match matched.is_bounded() {
+                    true => Err(outgrown()),
+                    false => Ok(vec![]),
+                };
+            }
+        }
+        let mut bindings = Bindings::new(formula, matched, parameters).viewed(viewed);
         match self.resolve_with(&mut bindings, cache) {
             Ok(output) => Ok(output),
             Err(EvaluationError::Conflict { .. })
@@ -306,32 +388,72 @@ impl FormulaQuery {
         selection: M,
         env: &Env,
     ) -> impl Selection {
+        self.evaluate_viewed(selection, env, None)
+    }
+
+    /// [`evaluate`](Self::evaluate), each output named in `viewed` read
+    /// through its type before it is compared with the value the row
+    /// holds ([`crate::planner::Header::viewed`]).
+    pub fn evaluate_viewed<M: Selection, Env: Holds + ?Sized>(
+        self,
+        selection: M,
+        env: &Env,
+        viewed: Option<Arc<Vec<(String, Kind)>>>,
+    ) -> impl Selection {
         let formula = self;
         let cache = FormulaCache::of(env);
-        let reader = supplied::reader(env);
+        // What the environment holds for a supplied formula is looked up
+        // for one alone: a query that asks none looks nothing up.
+        let held = match &formula {
+            FormulaQuery::SyntaxRead(_) => Held::Read(supplied::reader(env)),
+            FormulaQuery::SyntaxExpand(_) => Held::Expand(supplied::expander(env)),
+            _ => Held::Builtin,
+        };
         try_stream! {
             // A declared formula whose implementation another crate
             // supplies is asked of what the environment holds, and a
             // query asking one where none is held fails before it reads a
             // row: it is never a query that answers nothing.
-            if let FormulaQuery::NotationRead(query) = &formula {
-                let reader = reader.ok_or_else(|| EvaluationError::Unsupplied {
-                    formula: READ.into(),
-                })?;
-                for await candidate in selection {
-                    for row in query.expand(candidate?, reader.as_ref())? {
-                        yield row;
+            let unsupplied = || EvaluationError::Unsupplied {
+                formula: formula.name().into(),
+            };
+            match (&formula, held) {
+                (FormulaQuery::SyntaxRead(query), Held::Read(reader)) => {
+                    let reader = reader.ok_or_else(unsupplied)?;
+                    for await candidate in selection {
+                        for row in query.expand(candidate?, reader.as_ref())? {
+                            yield row;
+                        }
                     }
+                    return;
                 }
-                return;
+                (FormulaQuery::SyntaxExpand(query), Held::Expand(expander)) => {
+                    let expander = expander.ok_or_else(unsupplied)?;
+                    for await candidate in selection {
+                        for row in query.expand(candidate?, expander.as_ref())? {
+                            yield row;
+                        }
+                    }
+                    return;
+                }
+                _ => {}
             }
             for await candidate in selection {
-                for extension in formula.expand_with(candidate?, &cache)? {
+                for extension in formula.expand_viewed(candidate?, &cache, viewed.clone())? {
                     yield extension;
                 }
             }
         }
     }
+}
+
+/// What the environment holds for the formula a premise asks: the
+/// implementation of a supplied one, if held, or nothing to look up
+/// for one of the engine's own.
+enum Held {
+    Builtin,
+    Read(Option<Arc<dyn supplied::SyntaxRead>>),
+    Expand(Option<Arc<dyn supplied::SyntaxExpand>>),
 }
 
 impl Display for FormulaQuery {
@@ -353,6 +475,9 @@ mod tests {
     use crate::constraint::Constraint;
     use crate::constraint::coalesce::Coalesce;
     use crate::constraint::equality::Equality;
+    use crate::formula::entity::Derive;
+    use crate::formula::entity::FromRecord;
+    use crate::formula::entity::MemoryLayer;
     use crate::term::Term;
     use crate::types::Any;
     use serde_json::json;
@@ -496,6 +621,25 @@ mod tests {
     }
 
     #[test]
+    fn it_serializes_derive_entity_formula() {
+        let fq = FormulaQuery::DeriveEntity(Query::<Derive> {
+            of: Term::var("of"),
+            with: Term::var("with"),
+            is: Term::var("entity"),
+        });
+        assert_round_trip(fq, "entity/derive", &["of", "with", "is"]);
+    }
+
+    #[test]
+    fn it_serializes_entity_from_formula() {
+        let fq = FormulaQuery::EntityFrom(Query::<FromRecord> {
+            of: Term::var("record"),
+            is: Term::var("entity"),
+        });
+        assert_round_trip(fq, "entity/from", &["of", "is"]);
+    }
+
+    #[test]
     fn it_serializes_parse_unsigned_integer_formula() {
         let fq = FormulaQuery::ParseUnsignedInteger(Query::<ParseUnsignedInteger> {
             text: Term::var("text"),
@@ -511,6 +655,15 @@ mod tests {
             is: Term::var("num"),
         });
         assert_round_trip(fq, "signed-integer/parse", &["text", "is"]);
+    }
+
+    #[test]
+    fn it_serializes_memory_layer_formula() {
+        let fq = FormulaQuery::MemoryLayer(Query::<MemoryLayer> {
+            name: Term::var("name"),
+            is: Term::var("layer"),
+        });
+        assert_round_trip(fq, "layer/memory", &["name", "is"]);
     }
 
     #[test]

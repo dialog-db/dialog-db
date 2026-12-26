@@ -25,7 +25,7 @@
 //! | 0 | 0.1.0 | blake3 of dag-cbor `{domain, name, cardinality, type}`, the type by its legacy name (`Text`) | blake3 of dag-cbor, each attribute's generation 0 URI to `{optional, conforms}` | blake3 of its encoded body |
 //! | none | 0.2.0 | blake3 of dag-cbor `{domain, name, then, type, pick, among}` | as generation 0, over these attribute URIs | blake3 of dag-cbor of its canonical descriptor |
 //! | 1 | 0.3.0, 0.4.0, 0.5.0 | merkle reference under [`ATTRIBUTE`](crate::identity::ATTRIBUTE) of `{the: [relations], pick, as, among}` | merkle reference under [`CONCEPT`](crate::identity::CONCEPT) of each attribute's reference to the field's options | merkle reference under [`RULE`](crate::identity::RULE) of its head, premises and reduce, over generation 1 concepts and attributes |
-//! | 2 | the next release | merkle reference under `ATTRIBUTE` of `{the, cardinality, as, among}` ([`AttributeDescriptor::reference`]) | as generation 1, over these attribute references, a field's `pick` among its options ([`ConceptDescriptor::reference`]) | as generation 1, over these concepts and attributes |
+//! | 2 | the next release | merkle reference under `ATTRIBUTE` of `{the, cardinality, as, among}` ([`AttributeDescriptor::reference`]) | as generation 1, over these attribute references, a field's `pick` among its options ([`ConceptDescriptor::reference`]) | merkle reference under `RULE` of its kind (`deduce`, `induce`) to its set of writes, and its premises, over these concepts and attributes ([`rule_identity_v2`]) |
 //!
 //! The functions for each generation:
 //!
@@ -57,6 +57,16 @@
 //!   reference, which means threading a generation through the code
 //!   that computes a rule's current identity. A rule that holds a
 //!   pattern or reads a chain of relations has no generation 1 identity.
+//!
+//! # The sized floats of generation 1
+//!
+//! 0.3.0 to 0.5.0 read a number through `float:32` or `float:64`, which a
+//! Rust `f32` and `f64` declared, and hashed that name. This release reads
+//! both as `float:`, so a definition it holds does not say which it was.
+//! [`SizedFloats`] says so, for [`attribute_uri_v1_of`] and
+//! [`concept_identity_v1_of`]: the identity 0.5.0 gave a concept with an
+//! `f64` field is found with that field's relation named as
+//! [`SizedFloat::Double`], and not without.
 //!
 //! # Rewriting what holds an identity
 //!
@@ -123,8 +133,8 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::ops::Not;
 
 use base58::ToBase58;
-use dialog_corpus::Entity;
 use dialog_corpus::identity::{ENTITY, SYMBOL};
+use dialog_corpus::{Entity, SizedFloat, ValueDataType};
 use ipld_core::ipld::Ipld;
 use merkle_reference::{Reference, Type as ReferenceType};
 use serde::Serialize;
@@ -222,6 +232,12 @@ pub fn concept_identity_v0(concept: &ConceptDescriptor) -> Entity {
 /// hashes the relation alone and its cardinality where it hashed the
 /// pick (see [`AttributeDescriptor::reference`]).
 pub fn attribute_reference_v1(attribute: &AttributeDescriptor) -> Reference {
+    referenced_v1(attribute, &SizedFloats::default())
+}
+
+/// [`attribute_reference_v1`] of an attribute read through the sized float
+/// `floats` names for its relation, if it names one.
+fn referenced_v1(attribute: &AttributeDescriptor, floats: &SizedFloats) -> Reference {
     let pick: &[u8] = match attribute.cardinality() {
         Cardinality::One => b"last:",
         Cardinality::Many => b"all:",
@@ -236,7 +252,7 @@ pub fn attribute_reference_v1(attribute: &AttributeDescriptor) -> Reference {
     if let Some(content_type) = attribute.content_type() {
         entries.push((
             field::AS,
-            ENTITY.reference_of(content_type.uri().as_bytes()),
+            ENTITY.reference_of(floats.uri(attribute, content_type).as_bytes()),
         ));
     }
     if !attribute.among().is_empty() {
@@ -252,10 +268,99 @@ pub fn attribute_reference_v1(attribute: &AttributeDescriptor) -> Reference {
 /// what 0.3.0, 0.4.0 and 0.5.0 named it. `the:` followed by its
 /// [generation 1 reference](attribute_reference_v1) in base58.
 pub fn attribute_uri_v1(attribute: &AttributeDescriptor) -> String {
+    attribute_uri_v1_of(attribute, &SizedFloats::default())
+}
+
+/// [`attribute_uri_v1`] of an attribute read through the sized float
+/// `floats` names for its relation, if it names one.
+pub fn attribute_uri_v1_of(attribute: &AttributeDescriptor, floats: &SizedFloats) -> String {
     format!(
         "the:{}",
-        attribute_reference_v1(attribute).as_bytes().to_base58()
+        referenced_v1(attribute, floats).as_bytes().to_base58()
     )
+}
+
+/// The relations a definition of 0.3.0 to 0.5.0 read through a sized float,
+/// each with which: what a definition this release holds does not say (see
+/// the [module documentation](self)).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SizedFloats(BTreeMap<String, SizedFloat>);
+
+impl SizedFloats {
+    /// These, and `relation`, such as `product/price`, read through `sized`.
+    pub fn with(mut self, relation: impl Into<String>, sized: SizedFloat) -> Self {
+        self.0.insert(relation.into(), sized);
+        self
+    }
+
+    /// The sized floats the head of a stored rule's body reads through: none
+    /// where the bytes are no dag-cbor map.
+    pub fn of_head(body: &[u8]) -> Self {
+        let mut floats = Self::default();
+        if let Ok(Ipld::Map(body)) = serde_ipld_dagcbor::from_slice(body) {
+            for (key, part) in &body {
+                if !["when", "unless"].contains(&key.as_str()) {
+                    floats.gather(part);
+                }
+            }
+        }
+        floats
+    }
+
+    /// Those of every attribute `node` holds, at any depth.
+    fn gather(&mut self, node: &Ipld) {
+        match node {
+            Ipld::Map(map) => {
+                if let (Some(Ipld::String(kind)), Some(the)) = (map.get("as"), map.get("the"))
+                    && let Some(sized) = SizedFloat::named(kind)
+                {
+                    let the = match the {
+                        Ipld::List(relations) => relations.first(),
+                        the => Some(the),
+                    };
+                    if let Some(Ipld::String(the)) = the {
+                        self.0.insert(the.clone(), sized);
+                    }
+                }
+                map.values().for_each(|part| self.gather(part));
+            }
+            Ipld::List(parts) => parts.iter().for_each(|part| self.gather(part)),
+            _ => {}
+        }
+    }
+
+    /// The entity that named the type `attribute`, of `kind` now, had.
+    fn uri(&self, attribute: &AttributeDescriptor, kind: ValueDataType) -> Cow<'static, str> {
+        match self.0.get(&attribute.the().to_string()) {
+            Some(sized) if kind == ValueDataType::Float => sized.uri().into(),
+            _ => kind.uri(),
+        }
+    }
+}
+
+/// Whether the rule body `body` reads or concludes an attribute under
+/// `float:32`, at any depth. This release reads the numbers of such a rule as
+/// they are stored, where 0.3.0 to 0.5.0 rounded each to the nearest single,
+/// so the rule may answer other rows. `false` where the bytes are no dag-cbor.
+pub fn holds_single_float(body: &[u8]) -> bool {
+    fn single(kind: &Ipld) -> bool {
+        match kind {
+            Ipld::String(kind) => SizedFloat::named(kind) == Some(SizedFloat::Single),
+            Ipld::List(kinds) => kinds.iter().any(single),
+            _ => false,
+        }
+    }
+    fn holds(node: &Ipld) -> bool {
+        match node {
+            Ipld::Map(map) => {
+                map.contains_key("the") && map.get("as").is_some_and(single)
+                    || map.values().any(holds)
+            }
+            Ipld::List(parts) => parts.iter().any(holds),
+            _ => false,
+        }
+    }
+    serde_ipld_dagcbor::from_slice(body).is_ok_and(|body| holds(&body))
 }
 
 /// Generation 1 of `concept`'s reference: what 0.3.0, 0.4.0 and 0.5.0
@@ -269,17 +374,23 @@ pub fn attribute_uri_v1(attribute: &AttributeDescriptor) -> String {
 /// enters as the attribute those releases read under that pick. Field
 /// names and descriptions are not part of it.
 pub fn concept_reference_v1(concept: &ConceptDescriptor) -> Reference {
+    concept_referenced_v1(concept, &SizedFloats::default())
+}
+
+/// [`concept_reference_v1`] of a concept whose fields read the relations
+/// `floats` names through a sized float.
+fn concept_referenced_v1(concept: &ConceptDescriptor, floats: &SizedFloats) -> Reference {
     let entries = concept.with().iter().map(|(_name, field)| {
         let attribute = match field.pick() {
-            Some(aggregate) => picked_attribute_reference_v1(field.descriptor(), aggregate),
-            None => attribute_reference_v1(field.descriptor()),
+            Some(aggregate) => picked_referenced_v1(field.descriptor(), aggregate, floats),
+            None => referenced_v1(field.descriptor(), floats),
         };
         let mut options = Vec::new();
         if field.is_optional() {
             options.push((field::OPTIONAL, field::TRUE));
         }
         if let Some(target) = field.conforms() {
-            options.push((field::CONFORMS, concept_reference_v1(target)));
+            options.push((field::CONFORMS, concept_referenced_v1(target, floats)));
         }
         (attribute, ReferenceType::MAP.map(options))
     });
@@ -303,8 +414,18 @@ pub fn picked_attribute_reference_v1(
     attribute: &AttributeDescriptor,
     aggregate: Selective,
 ) -> Reference {
+    picked_referenced_v1(attribute, aggregate, &SizedFloats::default())
+}
+
+/// [`picked_attribute_reference_v1`] of an attribute read through the sized
+/// float `floats` names for its relation, if it names one.
+fn picked_referenced_v1(
+    attribute: &AttributeDescriptor,
+    aggregate: Selective,
+    floats: &SizedFloats,
+) -> Reference {
     let pick = match aggregate {
-        Selective::Last => return attribute_reference_v1(attribute),
+        Selective::Last => return referenced_v1(attribute, floats),
         Selective::Max => b"max:".as_slice(),
         Selective::Min => b"min:".as_slice(),
         Selective::Top => b"top:".as_slice(),
@@ -319,7 +440,7 @@ pub fn picked_attribute_reference_v1(
     if let Some(content_type) = attribute.content_type() {
         entries.push((
             field::AS,
-            ENTITY.reference_of(content_type.uri().as_bytes()),
+            ENTITY.reference_of(floats.uri(attribute, content_type).as_bytes()),
         ));
     }
     let among: Vec<&Value> = attribute.among().iter().collect();
@@ -349,7 +470,13 @@ pub fn picked_attribute_uri_v1(attribute: &AttributeDescriptor, aggregate: Selec
 /// named it. `concept:` followed by its
 /// [generation 1 reference](concept_reference_v1) in base58.
 pub fn concept_identity_v1(concept: &ConceptDescriptor) -> Entity {
-    identity::entity("concept:", concept_reference_v1(concept))
+    concept_identity_v1_of(concept, &SizedFloats::default())
+}
+
+/// [`concept_identity_v1`] of a concept whose fields read the relations
+/// `floats` names through a sized float.
+pub fn concept_identity_v1_of(concept: &ConceptDescriptor, floats: &SizedFloats) -> Entity {
+    identity::entity("concept:", concept_referenced_v1(concept, floats))
 }
 
 /// The generation of the identities this release computes: the suffix
@@ -427,13 +554,16 @@ impl<'a> From<&'a InductiveRule> for AnyRule<'a> {
 /// names it, and this release. Every rule has one.
 ///
 /// `rule:` followed by the base58 of the merkle reference under
-/// [`RULE`](crate::identity::RULE) of its canonical spelling: its head
-/// (`deduce`, `assert!` or `retract!`) as the concluded concept's
-/// [generation 2 reference](ConceptDescriptor::reference) with each
-/// head field bound to the canonical variable it names, its positive
-/// and its negated premises as sets, each concept application by its
-/// concept's reference and its bindings keyed by the fields they bind,
-/// and its reductions.
+/// [`RULE`](crate::identity::RULE) of its canonical spelling: its kind
+/// (`deduce` or `induce`) to its head, the set of its assertions and,
+/// for a rule that retracts, the set of its retractions, each write by
+/// its attribute's [generation 2 reference](AttributeDescriptor::reference)
+/// with its options and layer, and the canonical terms of its entity,
+/// value and key; its positive and its negated premises as sets, each
+/// concept application by its concept's reference and its bindings keyed
+/// by the fields they bind. Generation 2 is not yet released: until it
+/// is, a change to what a rule hashes re-pins it rather than starting
+/// generation 3.
 ///
 /// It calls the identity this release computes. When
 /// [`IDENTITY_GENERATION`] moves past 2, this becomes a copy of what it
@@ -752,11 +882,12 @@ mod tests {
     }
 
     /// The fixed definitions below hold a pattern where they say so: the
-    /// pinned rule is stored in the format that writes one.
+    /// pinned rule is stored in the format of a set of writes, which
+    /// writes one.
     #[dialog_common::test]
     fn the_pinned_pattern_rule_holds_a_pattern() -> anyhow::Result<()> {
         let stored = patterned()?.encode();
-        assert_eq!(format_of(&stored), Some(5));
+        assert_eq!(format_of(&stored), Some(6));
         Ok(())
     }
 
@@ -797,9 +928,9 @@ mod tests {
                 ],
                 "concept:AfWxzEqSu1uz9W9JsB6m2QXrQP2QeVo62SiyFRZsYVfh".to_string(),
                 [
-                    Some("rule:AQgwySYGS7aLmPTjKiBc1Cm4r6aWH6KpKWSuu1aXtoQR".to_string()),
-                    Some("rule:4NfJKBSbBV3VS98HiZUaKERC1TfBxgjHcwsGx9BBY13d".to_string()),
-                    Some("rule:FcEXWigaQW2Wq7nbDPX2SqbbifXN3sC9gCn2kMSoqojk".to_string()),
+                    Some("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL".to_string()),
+                    Some("rule:FZ6Dsv34ubKH6LUPgWNYsYf5ifgWhF35Q9XiBaMfsb7U".to_string()),
+                    Some("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn".to_string()),
                 ],
             )
         );
@@ -834,9 +965,9 @@ mod tests {
                 rule(rule_identity_v2(&inductive()?)),
             ],
             [
-                Some("rule:AQgwySYGS7aLmPTjKiBc1Cm4r6aWH6KpKWSuu1aXtoQR".to_string()),
-                Some("rule:4NfJKBSbBV3VS98HiZUaKERC1TfBxgjHcwsGx9BBY13d".to_string()),
-                Some("rule:FcEXWigaQW2Wq7nbDPX2SqbbifXN3sC9gCn2kMSoqojk".to_string()),
+                Some("rule:6cS3NRUbv7QJpKXAushotqrWuzXVubcQRWSm439JZ2rL".to_string()),
+                Some("rule:FZ6Dsv34ubKH6LUPgWNYsYf5ifgWhF35Q9XiBaMfsb7U".to_string()),
+                Some("rule:DGPt6dvG8xrnP6J3fykMBWEsqQvbzjCHNiX3G3FC1hpn".to_string()),
             ]
         );
         Ok(())
@@ -943,6 +1074,63 @@ mod tests {
                 "concept:CDJ5veQ44f7VanfyugnyzV4gZtvHXevEvKQgDWU5Gdpx",
             ]
         );
+        Ok(())
+    }
+
+    /// Generation 1 of a concept that read a sized float reproduces what
+    /// 0.5.0 computed, once told which relations it read so: a definition of
+    /// this release says `float` for each. The literals are `this` of each
+    /// concept on `v0.5.0` itself, from a checkout of the tag.
+    #[dialog_common::test]
+    fn it_reproduces_generation_1_of_a_concept_of_sized_floats() -> anyhow::Result<()> {
+        let price = json!({ "the": "product/price", "as": "float:" });
+        let label = json!({ "the": "product/label", "as": "text:" });
+        let tag = json!({ "the": "product/tag", "as": "float:", "optional": true });
+        let alone: ConceptDescriptor =
+            serde_json::from_value(json!({ "with": { "price": price } }))?;
+        let labelled: ConceptDescriptor =
+            serde_json::from_value(json!({ "with": { "price": price, "label": label } }))?;
+        let tagged: ConceptDescriptor =
+            serde_json::from_value(json!({ "with": { "price": price, "tag": tag } }))?;
+        let plain = SizedFloats::default();
+        let single = plain.clone().with("product/price", SizedFloat::Single);
+        let double = plain.clone().with("product/price", SizedFloat::Double);
+        for (floats, expected) in [
+            (
+                plain,
+                [
+                    "concept:qTnzCvCmRQj1EiHBxfc9EtnRFeFj69TYmyY6rh61tm8",
+                    "concept:6fDnSUVPAZ1VmdeevZ5jRQhpS6Um3an7YE6qnSh3bSdG",
+                    "concept:9akqCyk9qoFa7Kz4V2HTUsRGiVgLowYbjsAEv2ccRnLG",
+                ],
+            ),
+            (
+                single,
+                [
+                    "concept:9wfqojbf9cUsNe3mvWuwUZ1kpRpgKVt8Mr96jTujtm6S",
+                    "concept:A3yqcgCQnPb3czTBmTqarpJbM9vU47M4ofAEoPufgbpz",
+                    "concept:HA9U5ASqdgCiKTuamPS6MWcQmURq2uTaYJhTAbEtPEE7",
+                ],
+            ),
+            (
+                double,
+                [
+                    "concept:C2Hvr1HoFZ83Xs7HWnNe1wYfYSeKr4d3F7sVpL4oPffB",
+                    "concept:GKKBaPcn4SoURGGQ3LUCxtFhYGz2rzr8vYdQ8TGHuq33",
+                    "concept:85STzbKnFsimwxyQ54g2v2RUe6yoDCQarWcybNXorojC",
+                ],
+            ),
+        ] {
+            let tags = floats.clone().with("product/tag", SizedFloat::Single);
+            assert_eq!(
+                [
+                    concept_identity_v1_of(&alone, &floats).to_string(),
+                    concept_identity_v1_of(&labelled, &floats).to_string(),
+                    concept_identity_v1_of(&tagged, &tags).to_string(),
+                ],
+                expected
+            );
+        }
         Ok(())
     }
 

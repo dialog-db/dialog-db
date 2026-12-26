@@ -38,13 +38,31 @@
 //! cargo run -p dialog-soak --release -- compare soak/baseline target/soak-current
 //! ```
 //!
+//! ## Testing
+//!
+//! The requests and the round trips are counted for the whole process, so
+//! tests that count them spoil each other's numbers when they run beside one
+//! another. `cargo nextest run`, as CI does, gives each test a process of its
+//! own; under `cargo test`, pass `-- --test-threads 1`.
+//!
 //! [`Fs`]: dialog_remote_fs::Fs
 
 pub mod catchup;
+pub mod commit;
 pub mod compare;
+pub mod documents;
 pub mod join;
+pub mod layers;
+pub mod merge;
+#[cfg(test)]
+mod negated_tests;
+pub mod numbers;
+#[cfg(test)]
+mod optional_layer_tests;
 pub mod report;
 pub mod scenario;
+#[cfg(test)]
+mod stored_pick_tests;
 pub mod sweep;
 pub mod writer;
 
@@ -52,3 +70,18 @@ pub use compare::{Against, Comparison, Row, Verdict, compare_dirs};
 pub use report::{PhaseReport, Report, TallyRows};
 pub use scenario::{DEFAULT_SEED, Kind, SEED_VARIABLE, Scenario, Seeding, run};
 pub use sweep::{SweepConfig, sweep};
+
+#[cfg(test)]
+mod rule_lookup_tests;
+
+#[cfg(test)]
+mod derived_reads_tests;
+#[cfg(test)]
+mod joined_reads_tests;
+#[cfg(test)]
+mod updated_layers_tests;
+
+/// Held by each test that counts requests while it counts: the counters are
+/// the whole process's, and `cargo test` runs the tests of a crate at once.
+#[cfg(test)]
+static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

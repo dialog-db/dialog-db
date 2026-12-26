@@ -11,18 +11,23 @@
 //! { "assert": { "the": <relation term>, "cardinality": "one" | "many",
 //!               "pick": { "aggregate": .., "listed": [..] },
 //!               "optional": true },
-//!   "where": { "of": <term>, "is": <term>, "cause": <term>, "in": <term> } }
+//!   "where": { "of": <term>, "is": <term>, "cause": <term>, "in": <term>,
+//!              "deduced": <term> } }
 //! ```
 //!
 //! `pick` is present for a read that elects one claim of a cell by a
 //! selective aggregator, `optional` for a read that answers a row with no
-//! value, `cause` and `in` when they are not the plain blank. Facts carry no
-//! cause: every claim binds `cause` to 32 zero bytes. It stays in the
-//! spelling so that a rule stored with one reads back as it was stored.
+//! value, `cause` and `deduced` when they are not the plain blank. `in`
+//! is left out for a read that says nothing of its layer, which reads in
+//! the layer its rule is read in; a blank `in`, `{ "?": {} }`, reads
+//! across every layer, whatever layer the rule is read in.
+//! `deduced` says whether a fact was deduced: `true` reads deduced facts
+//! only, `false` written facts only, a variable both, binding which each
+//! row is; left out, both.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 
-use crate::attribute::Relation;
+use crate::attribute::{Relation, layer};
 use crate::optional::OptionalAttributeQuery;
 use crate::selective::Ranking;
 use crate::types::{Any, Typed};
@@ -68,9 +73,31 @@ struct Terms {
     #[serde(
         rename = "in",
         default = "Term::blank",
-        skip_serializing_if = "plain_blank"
+        skip_serializing_if = "layer::unsaid",
+        with = "layer"
     )]
     layer: Term<Entity>,
+    #[serde(
+        default = "Term::blank",
+        skip_serializing_if = "plain_blank",
+        deserialize_with = "boolean"
+    )]
+    deduced: Term<bool>,
+}
+
+/// A `deduced` term as stored: a variable, or a constant that is a
+/// boolean. Any other constant is refused, as an unknown key is: read
+/// as it is, it would answer as neither.
+fn boolean<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Term<bool>, D::Error> {
+    let term = Term::<bool>::deserialize(deserializer)?;
+    match &term {
+        Term::Constant(value) if !matches!(value, crate::Value::Boolean(_)) => {
+            Err(de::Error::custom(format!(
+                "`deduced` is true, false or a variable, not {value:?}"
+            )))
+        }
+        _ => Ok(term),
+    }
 }
 
 /// Whether `term` is the blank a read without that term carries, which
@@ -101,6 +128,7 @@ impl Spelling {
                 is: query.is().clone(),
                 cause: query.cause().clone(),
                 layer: query.layer().clone(),
+                deduced: query.deduced().clone(),
             },
         }
     }
@@ -120,7 +148,8 @@ impl Spelling {
                 terms.cause,
                 Some(cardinality),
             )
-            .with_layer(terms.layer);
+            .with_layer(terms.layer)
+            .with_deduced(terms.deduced);
             Read::Optional(match assert.pick {
                 Some(ranking) => query.ranked(ranking),
                 None => query,
@@ -133,7 +162,8 @@ impl Spelling {
                 terms.cause,
                 Some(cardinality),
             )
-            .with_layer(terms.layer);
+            .with_layer(terms.layer)
+            .with_deduced(terms.deduced);
             Read::Scan(match assert.pick {
                 Some(ranking) => query.ranked(ranking),
                 None => query,
@@ -155,6 +185,7 @@ pub(crate) mod tests {
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+    use crate::attribute::every_layer;
     use crate::optional::OptionalAttributeQuery;
     use crate::proposition::Proposition;
     use crate::selective::{Ranking, Selective};
@@ -165,7 +196,7 @@ pub(crate) mod tests {
     /// reads, small enough to name each case: the relation constant or
     /// a variable, the entity a variable or constant, the value a
     /// variable, blank or constant, the cause blank or a variable, the
-    /// layer blank, a variable or constant, one or many claims, a pick
+    /// layer blank, every one, a variable or constant, one or many claims, a pick
     /// for a read of one, and optional or not.
     pub(crate) fn every_read() -> Vec<(String, Proposition)> {
         let alice: Entity = "id:alice".parse().expect("an entity");
@@ -189,6 +220,7 @@ pub(crate) mod tests {
         ];
         let layers = [
             ("in=blank", Term::<Entity>::blank()),
+            ("in=every", every_layer()),
             ("in=var", Term::<Entity>::var("layer")),
             ("in=const", Term::<Entity>::from(layer.clone())),
         ];
@@ -280,6 +312,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// A read across every layer spells its `in` and one saying nothing
+    /// of its layer spells none, and each is read back as itself, plain
+    /// and optional.
+    #[dialog_common::test]
+    fn it_tells_every_layer_from_no_layer_said() {
+        for (name, proposition) in every_read() {
+            let json = serde_json::to_value(&proposition)
+                .unwrap_or_else(|error| panic!("{name}: spells: {error}"));
+            let spelled = json["where"].get("in").cloned();
+            if name.contains("in=every") {
+                assert_eq!(spelled, Some(serde_json::json!({ "?": {} })), "{name}");
+            } else if name.contains("in=blank") {
+                assert_eq!(spelled, None, "{name}");
+            }
+            let bytes = serde_ipld_dagcbor::to_vec(&proposition).expect("spells");
+            let read: Proposition = serde_ipld_dagcbor::from_slice(&bytes).expect("reads back");
+            let layer = |proposition: &Proposition| match proposition {
+                Proposition::Attribute(query) => query.layer().clone(),
+                Proposition::OptionalAttribute(query) => query.query().layer().clone(),
+                other => panic!("{name}: an attribute read, not {other:?}"),
+            };
+            assert_eq!(layer(&read), layer(&proposition), "{name}");
+        }
+    }
+
     /// The same holds through the notation's JSON.
     #[dialog_common::test]
     fn it_reads_back_every_attribute_read_from_its_json_spelling() {
@@ -341,6 +398,74 @@ pub(crate) mod tests {
                 "{place}: a stored body holding it is undecodable"
             );
         }
+    }
+
+    /// `deduced` is spelled beside `cause` and `in`, left out when blank,
+    /// and read back as it was: a constant either way, or a variable. A
+    /// read that leaves it out spells as it did before the key existed,
+    /// so a body stored before reads as it did and keeps its bytes.
+    #[dialog_common::test]
+    fn it_spells_whether_a_read_asks_for_deduced_facts() {
+        let read = |deduced: Option<serde_json::Value>| {
+            let mut read = serde_json::json!({
+                "assert": { "the": "person/name", "cardinality": "many" },
+                "where": { "of": { "?": { "name": "this" } }, "is": { "?": { "name": "name" } } }
+            });
+            if let Some(deduced) = deduced {
+                read["where"]["deduced"] = deduced;
+            }
+            read
+        };
+        let plain = serde_json::from_value::<Proposition>(read(None)).expect("a read");
+        let Proposition::Attribute(query) = &plain else {
+            panic!("an attribute read");
+        };
+        assert_eq!(query.deduced(), &Term::<bool>::blank());
+        assert!(
+            serde_json::to_value(&plain).expect("spells")["where"]
+                .get("deduced")
+                .is_none(),
+            "a read that does not ask spells no `deduced`"
+        );
+        for (spelled, expected) in [
+            (serde_json::json!(true), Term::<bool>::from(true)),
+            (serde_json::json!(false), Term::<bool>::from(false)),
+            (
+                serde_json::json!({ "?": { "name": "made" } }),
+                Term::<bool>::var("made"),
+            ),
+        ] {
+            let json = read(Some(spelled.clone()));
+            let proposition = serde_json::from_value::<Proposition>(json.clone())
+                .unwrap_or_else(|error| panic!("{spelled}: reads: {error}"));
+            let Proposition::Attribute(query) = &proposition else {
+                panic!("{spelled}: an attribute read");
+            };
+            assert_eq!(query.deduced(), &expected, "{spelled}");
+            let spelled_again = serde_json::to_value(&proposition).expect("spells");
+            let Proposition::Attribute(again) =
+                serde_json::from_value::<Proposition>(spelled_again).expect("reads again")
+            else {
+                panic!("{spelled}: an attribute read again");
+            };
+            assert_eq!(
+                again.deduced(),
+                &expected,
+                "{spelled}: spells as it was read"
+            );
+            let bytes = serde_ipld_dagcbor::to_vec(&proposition).expect("spells");
+            let again: Proposition = serde_ipld_dagcbor::from_slice(&bytes).expect("reads back");
+            assert_eq!(
+                serde_ipld_dagcbor::to_vec(&again).expect("spells again"),
+                bytes,
+                "{spelled}: the stored bytes read back"
+            );
+        }
+        let wrong = read(Some(serde_json::json!("yes")));
+        assert!(
+            serde_json::from_value::<Proposition>(wrong).is_err(),
+            "a `deduced` that is no boolean is refused"
+        );
     }
 
     /// A blank carrying a type is spelled with it and read back with it,

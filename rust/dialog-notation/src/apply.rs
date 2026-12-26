@@ -1,0 +1,1228 @@
+//! Applying a document to a branch: the one way its forms are run.
+//!
+//! [`apply`] takes what [`check`](crate::check) made of a document and
+//! runs it on a branch as one transaction, its forms a sequence:
+//!
+//! - Each write is staged in the order written, and each write with a
+//!   a write's premises read the branch as the forms before it left it, through
+//!   the transaction it is part of: what they asserted and retracted,
+//!   and what the rules they installed derive. A write under
+//!   claim of one value a subject reads as the commit will leave its cell.
+//! - Every match of a write's premises is read before any of them is written, so
+//!   a write does not see itself.
+//! - A command a form issues, and what the inductive rules it fires
+//!   write, land at commit, after every form has run: a later write's premises in
+//!   the same document reads the command itself, through the relations
+//!   of the layer commands are on, but not what rules make of it. What
+//!   a rule writes lands in the commit the forms' writes do, and under
+//!   a claim of one value a subject succeeds the newest claim, one a form of the
+//!   same document wrote too.
+//! - The document commits once. A refusal or an error on the way writes
+//!   nothing. When another writer moves the branch first, the document
+//!   is run again over the head that won, its premises read again.
+//! - Queries, selects and views are answered after the commit, so each
+//!   reads what the whole document left, form by form: each form's
+//!   answer is its own, and one that fails hides no other.
+//!
+//! It comes in layers. [`stage`] stages a document into a transaction
+//! the caller holds, on a branch or through a stack ([`Stage`]), reads
+//! each write's premises through it, and reports what each form did
+//! ([`DocumentReport`]); it never commits. [`answer`] answers the
+//! document's queries, selects and views from a branch once the caller
+//! has committed. [`apply`] is the two on a branch: it opens the
+//! transaction, stages, commits once and answers.
+//!
+//! An embedder that drives [`Step`]s itself takes these on itself: each
+//! [`Write`](crate::Write) has to be read through the transaction the
+//! steps before it are staged in, and the answers read after the
+//! commit.
+
+use dialog_capability::Provider;
+use dialog_effects::archive::Import;
+use dialog_effects::authority::Attest;
+use dialog_effects::blob::Import as BlobImport;
+use dialog_effects::blob::Size as BlobSize;
+use dialog_effects::memory::Publish;
+use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt as _};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
+
+use dialog_corpus::{Entity, Relation, Statement, Value, ValueDataType, memory_layer};
+use dialog_query::attribute::Attribution;
+use dialog_query::concept::descriptor::ConceptStatement;
+use dialog_query::error::EvaluationError;
+use dialog_query::{Cardinality, ConceptConclusion};
+use dialog_repository::{
+    Branch, CommitError, Retraction, Retractions, Revision, SESSION, StackTransaction, Transaction,
+    Transient,
+};
+
+use crate::live::gather;
+use crate::live::{Live, LiveError, Reader};
+use crate::store::{LeftOut, Read, Rows};
+use crate::view::leveled::{CHAINS_AT_ONCE, Leveled};
+use crate::view::shape::Subscription;
+use crate::written::Segment;
+use crate::{Analyzer, Checked, Diagnostic, Error, Step, Syntax};
+
+/// What a document is applied through: what a [`Reader`] reads through,
+/// and what a commit publishes through.
+pub trait Writer:
+    Reader
+    + Provider<BlobSize>
+    + Provider<BlobImport>
+    + Provider<Import>
+    + Provider<Publish>
+    + Provider<Attest>
+{
+}
+
+impl<T> Writer for T where
+    T: Reader
+        + Provider<BlobSize>
+        + Provider<BlobImport>
+        + Provider<Import>
+        + Provider<Publish>
+        + Provider<Attest>
+{
+}
+
+/// What applying a document made.
+#[derive(Debug)]
+pub struct Applied {
+    /// The revision the branch stands at after the document: the one it
+    /// committed, or the one it stood at when the document wrote
+    /// nothing.
+    pub revision: Option<Revision>,
+    /// What each form that asks answers, in the order written: each
+    /// form's own, so one that fails hides no other.
+    pub answers: Answers,
+    /// What there is to say about the document that refuses nothing:
+    /// its warnings.
+    pub diagnostics: Vec<Diagnostic>,
+    /// What each form of the document staged, as [`stage`] says it.
+    pub report: DocumentReport,
+    /// Whether the branch was read again once the document had committed,
+    /// for what other writers left since. An error says it could not be:
+    /// the document is on the branch all the same, and `revision` and
+    /// `answers` are of the branch as its commit left it.
+    pub refreshed: Result<(), CommitError>,
+}
+
+/// Why a document was not applied, or was applied and not answered.
+#[derive(Debug, thiserror::Error)]
+pub enum ApplyError {
+    /// The document was checked by other definitions than are in force
+    /// now: one that defines or retracts something has landed since
+    /// ([`Analyzer::is_current`]), and may be what this one is refused
+    /// with. Nothing of the document was applied. Check it again, which
+    /// refuses it where the two clash and says why, and apply that.
+    #[error(
+        "the document was checked before another that defines or retracts something was applied: \
+         check it again, and apply what that check gives"
+    )]
+    Stale,
+    /// A form of the document is refused: nothing of it was applied. The
+    /// diagnostic says which, and where.
+    #[error("{}", .0.message)]
+    Refused(Box<Diagnostic>),
+    /// What a match of a write's premises made is refused: nothing of the
+    /// document was applied.
+    #[error("{}", crate::syntax::told(&.0.to_string()))]
+    Notation(#[from] Error),
+    /// Dialog-DB failed to read a write's premises: nothing of the
+    /// document was applied.
+    #[error(transparent)]
+    Evaluation(#[from] EvaluationError),
+    /// The commit failed: nothing of the document was applied.
+    #[error(transparent)]
+    Commit(#[from] CommitError),
+    /// A rule's retraction names a rule the notation stored for a fold a
+    /// definition reads in a premise (`crate::phase::fold`): it is not
+    /// the author's to retract, as no definition reading the fold would
+    /// answer without it. Nothing of the document was applied.
+    #[error(
+        "{0} is a rule the notation stores for a fold a definition reads, `(?s :rel (count \
+         ?n))`: it is not retracted by itself; retract the definitions that read the fold"
+    )]
+    Generated(Entity),
+}
+
+mod sealed {
+    /// What only the crate implements [`Stage`](super::Stage) for.
+    pub trait Sealed {}
+    impl Sealed for dialog_repository::Transaction<&dialog_repository::Branch> {}
+    impl Sealed for dialog_repository::StackTransaction<&dialog_repository::Branch> {}
+}
+
+/// What a document is staged into: a transaction the caller builds, on a
+/// branch or through a stack. Implemented for [`Transaction`] and
+/// [`StackTransaction`] on a branch, and for nothing else. What is staged
+/// is read back through [`Read`], which both implement: a stage that
+/// cannot read what is staged in it could not read a write's premises.
+pub trait Stage: sealed::Sealed + Sized {
+    /// `statement` asserted.
+    fn assert<S: Statement>(self, statement: S) -> Self;
+    /// `statement` retracted.
+    fn retract<S: Statement>(self, statement: S) -> Self;
+    /// `statement`, a command, issued: it holds for the commit.
+    fn dispatch<S: Statement>(self, statement: S) -> Self;
+}
+
+impl Stage for Transaction<&Branch> {
+    fn assert<S: Statement>(self, statement: S) -> Self {
+        Transaction::assert(self, statement)
+    }
+    fn retract<S: Statement>(self, statement: S) -> Self {
+        Transaction::retract(self, statement)
+    }
+    fn dispatch<S: Statement>(self, statement: S) -> Self {
+        Transaction::dispatch(self, statement)
+    }
+}
+
+impl Stage for StackTransaction<&Branch> {
+    fn assert<S: Statement>(self, statement: S) -> Self {
+        StackTransaction::assert(self, statement)
+    }
+    fn retract<S: Statement>(self, statement: S) -> Self {
+        StackTransaction::retract(self, statement)
+    }
+    fn dispatch<S: Statement>(self, statement: S) -> Self {
+        StackTransaction::dispatch(self, statement)
+    }
+}
+
+/// What [`stage`] staged of a document, form by form.
+#[derive(Debug, Clone, Default)]
+pub struct DocumentReport {
+    /// A report for each form read, in the order written.
+    pub forms: Vec<FormReport>,
+    /// What is to be said of what the reads left out, a warning at each
+    /// form whose write read less than the store holds.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl DocumentReport {
+    /// Tell the facts retracted that were stored from those that were not,
+    /// [`Did::NotStored`], by `retractions`, what the commit of the document
+    /// found of them ([`Transaction::tell`]). A fact an earlier form
+    /// asserted, retracted, or put another value in the place of, is told
+    /// by that form. A retraction from a session layer also takes what an
+    /// earlier form asserted into the primary or a durable layer; of what one
+    /// took from there, or hid from another session layer, it is told as it
+    /// was before the document.
+    ///
+    /// [`apply`] does this. A caller that stages a document itself has its
+    /// transaction [tell](Transaction::tell), and calls this once it has
+    /// committed.
+    pub fn told(&mut self, retractions: Vec<Retraction>) {
+        let found: HashMap<(Cell, Value), bool> = retractions
+            .into_iter()
+            .map(|told| {
+                let cell = (told.layer, told.fact.the, told.fact.of);
+                ((cell, told.fact.is), told.held)
+            })
+            .collect();
+        let mut written = Written::default();
+        let layer = |fact: &Attribution| fact.layer.clone().unwrap_or_else(memory_layer);
+        for form in &mut self.forms {
+            let mut did = Vec::with_capacity(form.did.len());
+            for done in std::mem::take(&mut form.did) {
+                match done {
+                    Did::Asserted(facts) => {
+                        for fact in &facts.with {
+                            written.assert(&layer(fact), &facts.this, fact);
+                        }
+                        did.push(Did::Asserted(facts));
+                    }
+                    Did::Retracted(facts) => {
+                        let this = facts.this;
+                        let (stored, absent): (Vec<_>, Vec<_>) =
+                            facts.with.into_iter().partition(|fact| {
+                                let layer = layer(fact);
+                                let left = written.retract(&layer, &this, fact);
+                                let cell = (layer, fact.the.clone(), this.clone());
+                                left.or_else(|| found.get(&(cell, fact.is.clone())).copied())
+                                    .unwrap_or(true)
+                            });
+                        let facts = |with| ConceptStatement {
+                            this: this.clone(),
+                            with,
+                        };
+                        if !stored.is_empty() {
+                            did.push(Did::Retracted(facts(stored)));
+                        }
+                        if !absent.is_empty() {
+                            did.push(Did::NotStored(facts(absent)));
+                        }
+                    }
+                    other => did.push(other),
+                }
+            }
+            form.did = did;
+        }
+    }
+}
+
+/// An attribute of an entity in a layer.
+type Cell = (Entity, Relation, Entity);
+
+/// What the forms of a document read so far left of each cell they wrote.
+#[derive(Default)]
+struct Written(HashMap<Cell, Left>);
+
+/// What a document's forms left of a cell.
+#[derive(Default)]
+struct Left {
+    /// Whether each value a form wrote is there.
+    values: HashMap<Value, bool>,
+    /// The strata a form gave one value, so that no other of them is there.
+    replaced: HashSet<ValueDataType>,
+}
+
+impl Left {
+    /// Whether `value` is there, `None` where no form says.
+    fn holds(&self, value: &Value) -> Option<bool> {
+        let replaced = || self.replaced.contains(&value.stratum()).then_some(false);
+        self.values.get(value).copied().or_else(replaced)
+    }
+}
+
+impl Written {
+    /// `fact` of `this` asserted into `layer`.
+    fn assert(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) {
+        let cell = (layer.clone(), fact.the.clone(), this.clone());
+        let left = self.0.entry(cell).or_default();
+        if fact.cardinality == Cardinality::One {
+            // It takes the place of any other of its stratum.
+            let stratum = fact.is.stratum();
+            left.values.retain(|value, _| value.stratum() != stratum);
+            left.replaced.insert(stratum);
+        }
+        left.values.insert(fact.is.clone(), true);
+    }
+
+    /// `fact` of `this` retracted from `layer`: whether it was there, `None`
+    /// where only the commit knows.
+    fn retract(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) -> Option<bool> {
+        let cell = (layer.clone(), fact.the.clone(), this.clone());
+        let left = self.0.entry(cell).or_default();
+        let held = left.holds(&fact.is);
+        left.values.insert(fact.is.clone(), false);
+        let session = |layer: &Entity| layer.as_str().starts_with(SESSION);
+        // One from a session layer hides the fact in the layers beneath.
+        let beneath = || {
+            let there = self.0.iter().any(|((at, the, of), left)| {
+                !session(at) && *the == fact.the && of == this && left.holds(&fact.is) == Some(true)
+            });
+            there.then_some(true)
+        };
+        match held {
+            None if session(layer) => beneath(),
+            held => held,
+        }
+    }
+}
+
+/// What one form of a document did.
+#[derive(Debug, Clone)]
+pub struct FormReport {
+    /// Which form, counted from 0 among the forms read.
+    pub form: usize,
+    /// Its refusal, when it was refused: it staged nothing. A form with
+    /// none was kept. In a document checked whole (`Checked::whole`),
+    /// a form refused with the document holds the document's first
+    /// refusal.
+    pub refused: Option<Diagnostic>,
+    /// What it staged, in order.
+    pub did: Vec<Did>,
+}
+
+/// One thing a form did.
+#[derive(Debug, Clone)]
+pub enum Did {
+    /// Facts asserted.
+    Asserted(ConceptStatement),
+    /// A fact written about a definition of the form, said on it with a
+    /// key of no namespace, `@name :todo/card`.
+    Related(crate::Meta),
+    /// Facts retracted: what [`stage`] says of every retraction, and once
+    /// the commit has told what it found ([`DocumentReport::told`]), as
+    /// [`apply`] has it do, those that were stored in the layer the
+    /// retraction names, or, where that is a session layer, read in the
+    /// primary or a durable layer: it hides them there.
+    Retracted(ConceptStatement),
+    /// Facts retracted that were not stored in the layer the retraction
+    /// names, nor, where that is a session layer, read in the primary or a
+    /// durable layer, each with it: nothing was taken for them, which is no
+    /// error. A fact a rule derives is one, and still reads: retract what it
+    /// is derived from, or the rule. A session layer keeps the retraction of
+    /// one no rule derives, and today goes on hiding the fact when it is
+    /// written beneath later.
+    NotStored(ConceptStatement),
+    /// A command issued.
+    Issued(ConceptStatement),
+    /// What was installed, and the entity it is stored under. Always
+    /// given: every rule that compiles has an identity since main's
+    /// "`this()` and `encode()` are total". The `Option` stays so a match
+    /// on it does not change.
+    Installed(Installation, Option<Entity>),
+    /// A write's premises read. Each match follows as the
+    /// [`Asserted`](Did::Asserted), [`Retracted`](Did::Retracted) or
+    /// [`NotStored`](Did::NotStored) it made, so nothing follows when nothing matched.
+    Read,
+    /// What the write's read left out: the write was applied with the
+    /// rows the read gave, which may be fewer than the store holds.
+    LeftOut(Vec<LeftOut>),
+    /// A query, a select or a view, answered after the commit
+    /// ([`answer`]).
+    Asked,
+    /// A rule, a concept or a query written again: it is the same as the
+    /// one the form named here came to, installed once, at that form.
+    Repeats(usize),
+    /// A stored rule retracted, by its entity: every fact it was stored
+    /// as, as stored.
+    Uninstalled(Entity),
+    /// A rule's retraction that took nothing: no rule is stored under the
+    /// entity it names, one of other facts, or of a rule another replica
+    /// or an earlier form retracted. Nothing is written, which is no
+    /// error.
+    NoRule(Entity),
+    /// A rule whose value is structured, kept as the shape its selects
+    /// and subscriptions are kept by: nothing of it is written.
+    Shaped,
+    /// A revoke, `(retract (effect :todo/toggle! @name :app.todo/flip))`:
+    /// the attribute it fires on, the name, `None` for `@name _`, the
+    /// effects it took, each retracted as [`Uninstalled`](Did::Uninstalled)
+    /// says, and those it took the name of alone. Both are empty where none
+    /// matched, which is no error.
+    Revoked {
+        /// The attribute the effects fire on.
+        trigger: String,
+        /// The name revoked, or `None` for every name.
+        name: Option<String>,
+        /// The effects taken: they had no other name.
+        rules: Vec<Entity>,
+        /// The effects that go by another name still, and stand.
+        kept: Vec<Entity>,
+    },
+    /// What a revoke found under the `dialog.rule/trigger` index that the
+    /// rule's body does not bear out, the rule and what: a peer's, or one a
+    /// release wrote that this one does not read. The revoke tells what an
+    /// effect fires on by its body alone and took no part of this into what
+    /// it matched; the rule stays as it is (`dialog.rule/invalid` reports a
+    /// body set aside). Said so that what is set aside is seen.
+    Strayed(Entity, Stray),
+}
+
+/// What a revoke found beside a rule that its body does not bear out
+/// ([`Did::Strayed`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stray {
+    /// The rule is found under the trigger revoked, and its body fires on
+    /// another, the one given, or on none.
+    Trigger(Option<String>),
+    /// The rule is found under the trigger revoked, and holds no body this
+    /// release decodes as an inductive rule: one set aside, or none.
+    Undecodable,
+}
+
+/// What a form installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Installation {
+    /// A rule that derives: a concept's, a query's, a derived attribute's.
+    Deduction,
+    /// A rule that writes when its premises come to hold.
+    Induction,
+    /// A concept marked as a command's: its facts hold for one round.
+    Transient,
+}
+
+/// Stage `checked`, what [`check`](crate::check) or
+/// [`check_forms`](crate::check_forms) made of a document, into
+/// `transaction`, the caller's: its writes in order, each write with a
+/// premises read through `transaction` as the forms before it left it,
+/// with the rule its premises read through laid over that read alone.
+/// It never commits: the caller commits, tells `analyzer` that the
+/// document landed ([`Analyzer::applied`]), and may then [`answer`] the
+/// document's questions, or drops the transaction to write nothing.
+///
+/// `analyzer` is the one that checked the document. Where a document that
+/// defines or retracts something has landed since that check, this one is
+/// refused, [`ApplyError::Stale`], and nothing is staged: check it again.
+/// Keep the analyzer from other documents until the commit, as nothing
+/// after this asks again.
+///
+/// It refuses no form itself of a document it stages: it stages the steps
+/// `checked` holds and says each form's refusal beside it, so a document
+/// checked form by form keeps the forms that were not refused. A document [`check`]
+/// refused holds no step and stages nothing. An error reading a write's premises
+/// is returned, with nothing more staged.
+///
+/// [`check`]: crate::check
+pub async fn stage<T: Stage + Read<E>, E: Reader>(
+    transaction: T,
+    analyzer: &Analyzer,
+    checked: &Checked,
+    env: &E,
+) -> Result<(T, DocumentReport), ApplyError> {
+    if !analyzer.is_current(checked) {
+        return Err(ApplyError::Stale);
+    }
+    staged(transaction, checked, env).await
+}
+
+/// [`stage`], of a document known to be current.
+async fn staged<T: Stage + Read<E>, E: Reader>(
+    mut transaction: T,
+    checked: &Checked,
+    env: &E,
+) -> Result<(T, DocumentReport), ApplyError> {
+    let mut forms: Vec<FormReport> = (0..read(checked))
+        .map(|form| FormReport {
+            form,
+            refused: None,
+            did: Vec::new(),
+        })
+        .collect();
+    for refused in checked.refusals() {
+        if let Some(Segment::Item(at)) = refused.path.first()
+            && let Some(report) = forms.get_mut(*at)
+            && report.refused.is_none()
+        {
+            report.refused = Some(refused.clone());
+        }
+    }
+    // A document checked whole is refused whole: each form is refused
+    // with it, by its own refusal or the first of the document.
+    if checked.whole
+        && let Some(first) = checked.refusals().next()
+    {
+        for report in forms.iter_mut().filter(|report| report.refused.is_none()) {
+            report.refused = Some(first.clone());
+        }
+    }
+    for (at, earlier) in &checked.repeats {
+        if let Some(report) = forms.get_mut(*at) {
+            report.did.push(Did::Repeats(*earlier));
+        }
+    }
+    let mut left: Vec<Diagnostic> = Vec::new();
+    for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
+        let mut did = Vec::new();
+        transaction = match step {
+            Step::Write(write) => {
+                let read: Rows<ConceptConclusion> = transaction
+                    .read(write.query.select.clone(), &write.query.rules(), env)
+                    .await?;
+                did.push(Did::Read);
+                if !read.left_out.is_empty() {
+                    for left_out in &read.left_out {
+                        let diagnostic = Diagnostic::left_out(
+                            None,
+                            vec![Segment::Item(*at)],
+                            left_out.clone(),
+                            write.query.said(left_out),
+                        );
+                        if !left.contains(&diagnostic) {
+                            left.push(diagnostic);
+                        }
+                    }
+                    did.push(Did::LeftOut(read.left_out.clone()));
+                }
+                for row in &read.rows {
+                    let statement = write.statement(row)?;
+                    transaction = if write.retract {
+                        did.push(Did::Retracted(statement.clone()));
+                        transaction.retract(statement)
+                    } else {
+                        did.push(Did::Asserted(statement.clone()));
+                        transaction.assert(statement)
+                    };
+                }
+                transaction
+            }
+            Step::Assert(statement) => {
+                did.push(Did::Asserted(statement.clone()));
+                transaction.assert(statement.clone())
+            }
+            Step::Relate(meta) => {
+                did.push(Did::Related(meta.clone()));
+                transaction.assert(meta.clone())
+            }
+            Step::Retract(statement) => {
+                did.push(Did::Retracted(statement.clone()));
+                transaction.retract(statement.clone())
+            }
+            Step::Issue(statement) => {
+                did.push(Did::Issued(statement.clone()));
+                transaction.dispatch(statement.clone())
+            }
+            // A rule is kept on the branch, one that holds a struct too.
+            Step::Deduce(rule) => {
+                did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
+                transaction.assert((**rule).clone())
+            }
+            Step::Induce(rule) => {
+                did.push(Did::Installed(Installation::Induction, Some(rule.this())));
+                transaction.assert((**rule).clone())
+            }
+            Step::Transient(concept) => {
+                did.push(Did::Installed(
+                    Installation::Transient,
+                    Some(concept.clone()),
+                ));
+                transaction.assert(Transient(concept.clone()))
+            }
+            Step::Query(_) | Step::Subscribed(_) => {
+                did.push(Did::Asked);
+                transaction
+            }
+            Step::Shaped(_) => {
+                did.push(Did::Shaped);
+                transaction
+            }
+            // Read through the transaction, so a rule installed by a form
+            // before it in the document is found too.
+            Step::Unrule(rule) => 'step: {
+                let stored = transaction.read(rule_facts(rule), &[], env).await?;
+                let facts: Vec<_> = stored
+                    .rows
+                    .into_iter()
+                    .filter(|claim| goes_with_rule(&claim.the().to_string()))
+                    .collect();
+                if !facts.iter().any(|claim| {
+                        *claim.the()
+                            == dialog_query::Relation::from(
+                                dialog_query::rule::statement::source_attr(),
+                            )
+                    }) {
+                        did.push(Did::NoRule(rule.clone()));
+                        break 'step transaction;
+                    }
+                // A rule the notation derives a fold by is named after
+                // the fold's relation, under its own domain. One stored
+                // there that is not that fold answers nothing, and is
+                // anyone's to retract.
+                let folded = format!("on:{}.", crate::phase::fold::FOLDED);
+                if facts.iter().any(|claim| {
+                    *claim.the()
+                        == dialog_query::Relation::from(
+                            dialog_query::rule::statement::derives_attr(),
+                        )
+                        && matches!(&claim.is, dialog_corpus::Value::Entity(on)
+                            if on.to_string().starts_with(&folded))
+                }) && facts.iter().any(|claim| {
+                    matches!(&claim.is, Value::Bytes(body)
+                        if dialog_query::DeductiveRule::decode(body)
+                            .is_ok_and(|rule| dialog_query::notation::fold::names(&rule)))
+                }) {
+                    return Err(ApplyError::Generated(rule.clone()));
+                }
+                for claim in facts {
+                    transaction = withdraw(transaction, &claim);
+                }
+                did.push(Did::Uninstalled(rule.clone()));
+                transaction
+            }
+            // Read through the transaction, so an effect installed by a
+            // form before it in the document is found too.
+            Step::Revoke { trigger, name } => {
+                let (staged, taken) = revoke(transaction, trigger, name.as_deref(), env).await?;
+                did.extend(
+                    taken
+                        .strayed
+                        .into_iter()
+                        .map(|(rule, stray)| Did::Strayed(rule, stray)),
+                );
+                did.push(Did::Revoked {
+                    trigger: trigger.clone(),
+                    name: name.clone(),
+                    rules: taken.revoked,
+                    kept: taken.kept,
+                });
+                staged
+            }
+        };
+        if let Some(report) = forms.get_mut(*at) {
+            report.did.extend(did);
+        }
+    }
+    Ok((
+        transaction,
+        DocumentReport {
+            forms,
+            diagnostics: left,
+        },
+    ))
+}
+
+/// The namespace of the facts a rule is stored as.
+const RULE_FACTS: &str = "dialog.rule/";
+
+/// Whether a fact of `the` about a rule goes when the rule is retracted:
+/// what it is stored as, and what its form said of it under
+/// `dialog.meta/`, which no document can retract on its own.
+fn goes_with_rule(the: &str) -> bool {
+    the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
+}
+
+/// `transaction` with the fact `claim` of a rule withdrawn, as the
+/// engine's own.
+fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
+    let (the, of, is) = (claim.the.clone().into(), claim.of.clone(), claim.is.clone());
+    match claim.the().to_string().starts_with(RULE_FACTS) {
+        true => transaction.retract(dialog_query::rule::statement::RuleFact { the, of, is }),
+        false => transaction.retract(crate::Meta { the, of, is }),
+    }
+}
+
+/// What a revoke came to ([`revoke`]).
+#[derive(Default)]
+struct Taken {
+    /// The effects retracted.
+    revoked: Vec<Entity>,
+    /// Those the name alone was taken of.
+    kept: Vec<Entity>,
+    /// The candidates whose body does not bear out the index ([`Stray`]): a
+    /// body firing on another trigger, or no body that decodes.
+    strayed: Vec<(Entity, Stray)>,
+}
+
+/// `transaction` with `name` taken of each effect stored firing on
+/// `trigger` that goes by it, and what that came to.
+///
+/// An effect that goes by another name stands, by that one: a name is a
+/// reference to it, and it goes with the last (R67). One with none left,
+/// and every effect on the trigger where `name` is `None`, is retracted as
+/// a rule's retraction retracts one: every `dialog.rule/*` fact stored
+/// under it, as stored, and what was said of it.
+///
+/// The candidates are the rules the `dialog.rule/trigger` index holds
+/// under `trigger`; what each fires on is told by its body, decoded, never
+/// by the index, which a peer may have written beside a rule whose body
+/// says otherwise. What it is called is told by the `dialog.meta/name`
+/// facts beside it, whoever wrote them, any one of several; and by the
+/// `dialog.rule/name` an effect was stored with while its name was part of
+/// its body, until an upgrade moves it. A body that does not decode here is a rule
+/// set aside (`dialog.rule/invalid`), taken by no revoke and reported.
+/// Finding none is no error: a revoke takes what is there.
+async fn revoke<T: Stage + Read<E>, E: Reader>(
+    mut transaction: T,
+    trigger: &str,
+    name: Option<&str>,
+    env: &E,
+) -> Result<(T, Taken), ApplyError> {
+    use dialog_corpus::Value;
+    use dialog_query::Term;
+    use dialog_query::rule::statement::{name_attr, source_attr, trigger_attr};
+    let symbol = trigger
+        .parse::<dialog_corpus::Relation>()
+        .map_err(|error| Error::Refused(format!("{trigger} is no attribute: {error}")))?;
+    let index = dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::from(dialog_query::Relation::from(trigger_attr())),
+        Term::var("rule"),
+        Term::Constant(Value::Symbol(symbol)),
+        Term::var("cause"),
+    );
+    let mut candidates: Vec<Entity> = Vec::new();
+    for claim in transaction.read(index, &[], env).await?.rows {
+        if !candidates.contains(&claim.of) {
+            candidates.push(claim.of.clone());
+        }
+    }
+    let source = dialog_query::Relation::from(source_attr());
+    let names = [
+        dialog_corpus::tree::META_NAME.to_string(),
+        name_attr().to_string(),
+    ];
+    let mut taken = Taken::default();
+    for rule in candidates {
+        let stored = transaction.read(rule_facts(&rule), &[], env).await?;
+        let facts: Vec<_> = stored
+            .rows
+            .into_iter()
+            .filter(|claim| goes_with_rule(&claim.the().to_string()))
+            .collect();
+        // The label of the entity's own body: a peer may have stored
+        // another beside it, which says nothing of this effect.
+        let bodies: Vec<_> = facts
+            .iter()
+            .filter_map(|claim| match &claim.is {
+                Value::Bytes(body) if *claim.the() == source => {
+                    dialog_query::InductiveRule::decode(body).ok()
+                }
+                _ => None,
+            })
+            .collect();
+        let own = bodies.iter().find(|body| body.stored_as(&rule));
+        let label = own.or(bodies.first()).map(|body| body.label().clone());
+        let Some(label) = label else {
+            taken.strayed.push((rule, Stray::Undecodable));
+            continue;
+        };
+        if label.trigger.as_deref() != Some(trigger) {
+            taken
+                .strayed
+                .push((rule, Stray::Trigger(label.trigger.clone())));
+            continue;
+        }
+        // What a peer wrote as a name that is none keeps no effect: no
+        // revoke could take it.
+        let called = |claim: &dialog_query::Claim| {
+            names
+                .contains(&claim.the().to_string())
+                .then(|| crate::relate::called(&claim.is))
+                .flatten()
+        };
+        if let Some(name) = name {
+            let of_name = |claim: &dialog_query::Claim| called(claim).as_deref() == Some(name);
+            if !facts.iter().any(of_name) {
+                continue;
+            }
+            if facts
+                .iter()
+                .any(|claim| called(claim).is_some() && !of_name(claim))
+            {
+                for claim in facts.iter().filter(|claim| of_name(claim)) {
+                    transaction = withdraw(transaction, claim);
+                }
+                taken.kept.push(rule);
+                continue;
+            }
+        }
+        for claim in facts {
+            transaction = withdraw(transaction, &claim);
+        }
+        taken.revoked.push(rule);
+    }
+    Ok((transaction, taken))
+}
+
+/// Every fact stored under `rule`, whatever its attribute.
+fn rule_facts(rule: &Entity) -> dialog_query::attribute::query::all::AttributeQueryAll {
+    use dialog_query::Term;
+    dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::var("the"),
+        Term::from(rule.clone()),
+        Term::var("is"),
+        Term::var("cause"),
+    )
+}
+
+/// How many forms `checked` read: every form a step, a refusal, a repeat
+/// or the text's own notes name.
+fn read(checked: &Checked) -> usize {
+    let noted = checked
+        .written
+        .notes
+        .keys()
+        .filter_map(|path| match path.as_slice() {
+            [Segment::Item(at)] => Some(*at),
+            _ => None,
+        });
+    let refused =
+        checked
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| match diagnostic.path.first() {
+                Some(Segment::Item(at)) => Some(*at),
+                _ => None,
+            });
+    let repeated = checked.repeats.iter().map(|(at, _)| *at);
+    noted
+        .chain(refused)
+        .chain(repeated)
+        .chain(checked.step_forms.iter().copied())
+        .max()
+        .map_or(0, |last| last + 1)
+}
+
+/// What a document's queries, selects and views answer, form by form.
+#[derive(Debug, Default)]
+pub struct Answers {
+    /// Each form that asks, in the order written.
+    pub forms: Vec<FormAnswer>,
+    /// What is to be said of what the answers' reads left out, a warning
+    /// at each form that may answer differently for it.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// What one form that asks answers.
+#[derive(Debug)]
+pub struct FormAnswer {
+    /// Which form, counted from 0 among the forms read, as
+    /// [`FormReport::form`] counts it.
+    pub form: usize,
+    /// Its answer, or why it has none: its own, whatever the other
+    /// forms answer.
+    pub answered: Result<Vec<Syntax>, LiveError>,
+    /// What its reads left out, each once: it may answer differently for
+    /// it.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// How many of a document's queries, selects and views are read at once: a
+/// document may hold any number.
+///
+/// It multiplies with how many lists of one page are ([`CHAINS_AT_ONCE`]):
+/// 64 pages of 16 lists would be 1,024 reads at once. Where a document's
+/// views have more than [`LISTS_AT_ONCE`] lists, each reads fewer of its own
+/// together ([`chains_at_once`]).
+const READS_AT_ONCE: usize = 64;
+
+/// How many lists of all the views read at once are read together. Over six
+/// connections more were no faster: 64 pages of 16 lists take as long 2
+/// lists of each at once as 16.
+const LISTS_AT_ONCE: usize = 128;
+
+/// How many lists of each of `views` are read at once: as many as a view
+/// read alone, unless they have too many together.
+fn chains_at_once<'a>(views: impl Iterator<Item = &'a Subscription>) -> usize {
+    let (views, lists) = views.fold((0, 0), |(views, lists), view| {
+        (views + 1, lists + view.shaped.count())
+    });
+    match lists <= LISTS_AT_ONCE {
+        true => CHAINS_AT_ONCE,
+        false => (LISTS_AT_ONCE / READS_AT_ONCE.min(views)).min(CHAINS_AT_ONCE),
+    }
+}
+
+/// What one step that asks answers, and what its reads left out.
+type Answered = Result<(Vec<Syntax>, Vec<LeftOut>), LiveError>;
+
+/// What `asked`, the step at `step`, answers, `chains` lists of a view read
+/// at once.
+async fn ask<S: Read<E>, E: Reader>(
+    store: &S,
+    live: &Live,
+    step: usize,
+    asked: &Step,
+    chains: usize,
+    env: &E,
+) -> (usize, Answered) {
+    let answered = match asked {
+        Step::Query(query) => rows(store, query, env)
+            .await
+            .map(|read| (read.rows, read.left_out)),
+        Step::Subscribed(view) => match view.leveled(live) {
+            Ok(mut leveled) => view.answer_from(&mut leveled, env, chains).await,
+            Err(error) => Err(error),
+        },
+        _ => Ok((Vec::new(), Vec::new())),
+    };
+    (step, answered)
+}
+
+/// What `view`, the step at `step`, answers through `leveled`, its levels,
+/// `chains` lists of it read at once.
+async fn poll<E: Reader>(
+    step: usize,
+    view: &Subscription,
+    leveled: &mut Leveled,
+    chains: usize,
+    env: &E,
+) -> (usize, Answered) {
+    (step, view.answer_from(leveled, env, chains).await)
+}
+
+/// Whether `error` is of the store or the network, and so may not come again:
+/// not of what the step asks.
+fn may_pass(error: &LiveError) -> bool {
+    matches!(
+        error,
+        LiveError::Evaluation(EvaluationError::Store(_) | EvaluationError::UnreadLayer { .. })
+    )
+}
+
+/// What each of `asks`, steps that ask, answers. None reads what another
+/// answers, so they are read together, a bounded number at once.
+async fn ask_together<'a, S, E>(
+    store: &S,
+    live: &Live,
+    asks: impl Iterator<Item = (usize, &'a Step)> + Clone,
+    env: &E,
+) -> BTreeMap<usize, Answered>
+where
+    S: Read<E> + dialog_common::ConditionalSync,
+    E: Reader,
+{
+    let chains = chains_at_once(asks.clone().filter_map(|(_, asked)| match asked {
+        Step::Subscribed(view) => Some(&**view),
+        _ => None,
+    }));
+    // Those that lay a fold on the session overlay wait for the others:
+    // laying one moves the session, which a view reads again for.
+    let mut plain = Vec::new();
+    let mut laying = Vec::new();
+    for (step, asked) in asks {
+        match asked {
+            Step::Subscribed(view) if !view.shaped.laid.is_empty() => laying.push((step, view)),
+            _ => plain.push(Box::pin(ask(store, live, step, asked, chains, env))),
+        }
+    }
+    let mut read: BTreeMap<usize, Answered> =
+        stream::iter(plain).buffered(READS_AT_ONCE).collect().await;
+    for together in laying.chunks(READS_AT_ONCE) {
+        // Every fold is laid before any view is read, and taken off once
+        // all have been.
+        let mut views = Vec::with_capacity(together.len());
+        for (step, view) in together {
+            match view.leveled(live) {
+                Ok(leveled) => views.push((*step, view, leveled)),
+                Err(error) => {
+                    read.insert(*step, Err(error));
+                }
+            }
+        }
+        let mut polls = Vec::with_capacity(views.len());
+        for (step, view, leveled) in &mut views {
+            polls.push(Box::pin(poll(*step, view, leveled, chains, env)));
+        }
+        read.extend(join_all(polls).await);
+    }
+    read
+}
+
+/// The answers to the queries, selects and views of `checked`, form by
+/// form, read from `store` as it stands: after the caller committed
+/// what [`stage`] staged, what the whole document left. A form that
+/// cannot be answered says why in its own entry, and the forms after it
+/// are answered still. They are read together, a bounded number at once,
+/// and those that fail on the store or the network once more.
+///
+/// `store` is a [`Branch`] or a [`Stack`](dialog_repository::Stack) over
+/// one. A document staged through a stack is answered through the same
+/// stack: a form that reads a layer the stack holds reads it there, and
+/// read from the bare branch it would not.
+pub async fn answer<S, E>(store: &S, checked: &Checked, env: &E) -> Answers
+where
+    S: Read<E> + dialog_common::ConditionalSync,
+    for<'a> &'a S: Into<Live>,
+    E: Reader,
+{
+    let live: Live = store.into();
+    let no_names = BTreeMap::new();
+    let asks = || {
+        checked
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| matches!(step, Step::Query(_) | Step::Subscribed(_)))
+    };
+    let mut read = ask_together(store, &live, asks(), env).await;
+    // Steps read together share the request for a block, and so its failure.
+    // Those it failed are read once more, together, so that one request
+    // dropped fails none of them. Once: a link that is down stays down.
+    let failed: BTreeSet<usize> = read
+        .iter()
+        .filter(|(_, answered)| matches!(answered, Err(error) if may_pass(error)))
+        .map(|(step, _)| *step)
+        .collect();
+    if !failed.is_empty() {
+        let again = asks().filter(|(step, _)| failed.contains(step));
+        read.extend(ask_together(store, &live, again, env).await);
+    }
+    let mut answers = Answers::default();
+    for (step, asked) in asks() {
+        let Some(at) = checked.step_forms.get(step) else {
+            continue;
+        };
+        let (answered, left_out) = match read.remove(&step) {
+            Some(Ok((rows, left_out))) => (Ok(rows), left_out),
+            Some(Err(error)) => (Err(error), Vec::new()),
+            None => continue,
+        };
+        let names = match asked {
+            Step::Query(query) => &query.names,
+            _ => &no_names,
+        };
+        for left in &left_out {
+            let diagnostic = Diagnostic::left_out(
+                None,
+                vec![Segment::Item(*at)],
+                left.clone(),
+                crate::compile::said(left, names),
+            );
+            if !answers.diagnostics.contains(&diagnostic) {
+                answers.diagnostics.push(diagnostic);
+            }
+        }
+        // A form of several steps that ask is one entry: its answers
+        // together, or its first error.
+        match answers.forms.last_mut() {
+            Some(last) if last.form == *at => {
+                gather(&mut last.left_out, left_out);
+                last.answered = match (
+                    std::mem::replace(&mut last.answered, Ok(Vec::new())),
+                    answered,
+                ) {
+                    (Ok(mut before), Ok(more)) => {
+                        before.extend(more);
+                        Ok(before)
+                    }
+                    (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+                };
+            }
+            _ => answers.forms.push(FormAnswer {
+                form: *at,
+                answered,
+                left_out,
+            }),
+        }
+    }
+    answers
+}
+
+/// The rows `query` answers on `store`, its own rule, when it has
+/// several premises, laid over the branch for it alone.
+async fn rows<S: Read<E>, E: Reader>(
+    store: &S,
+    query: &crate::Query,
+    env: &E,
+) -> Result<Rows<Syntax>, LiveError> {
+    if let Some(asked) = &query.asked {
+        let found: Rows<dialog_query::query::PremiseRow> =
+            store.read(asked.query.clone(), &[], env).await?;
+        return Ok(Rows {
+            rows: found
+                .rows
+                .iter()
+                .map(|row| query.asked_row(row))
+                .collect::<Result<_, Error>>()?,
+            left_out: found.left_out,
+        });
+    }
+    let found: Rows<ConceptConclusion> = store
+        .read(query.select.clone(), &query.rules(), env)
+        .await?;
+    Ok(Rows {
+        rows: found
+            .rows
+            .iter()
+            .map(|row| query.row(row))
+            .collect::<Result<_, Error>>()?,
+        left_out: found.left_out,
+    })
+}
+
+/// Apply `checked`, what [`check`](crate::check) made of a document, to
+/// `branch`: [`stage`] it in a transaction of the branch, commit once,
+/// built again over the head that won when another writer moves the
+/// branch first, put what it defines in force in `analyzer`, and
+/// [`answer`] it from what the commit left: once it
+/// has committed it errs no more, so an error always means nothing of the
+/// document was applied, and a form that cannot be answered says so in
+/// [`Applied::answers`]. See the [module docs](self).
+///
+/// `analyzer` is the one that checked the document. Where a document that
+/// defines or retracts something has landed since that check, this one is
+/// [`ApplyError::Stale`] and nothing of it is applied: check it again. The
+/// analyzer is held until the document has landed, so none lands between.
+/// To answer several documents that only ask at once, use [`answer`], which
+/// does not take it.
+///
+/// A document with a refusal is [`ApplyError::Refused`], with the first
+/// refusal, and nothing of it is applied: a document is applied whole.
+pub async fn apply<E: Writer>(
+    analyzer: &mut Analyzer,
+    branch: &Branch,
+    checked: &Checked,
+    env: &E,
+) -> Result<Applied, ApplyError> {
+    // Before its refusals, which rest on what was in force then too.
+    if !analyzer.is_current(checked) {
+        return Err(ApplyError::Stale);
+    }
+    if let Some(refused) = checked.refusals().next() {
+        return Err(ApplyError::Refused(Box::new(refused.clone())));
+    }
+    let report: Mutex<DocumentReport> = Mutex::new(DocumentReport::default());
+    // Only a document that retracts a fact has anything to be told.
+    let retracts = checked.steps.iter().any(|step| match step {
+        Step::Retract(_) => true,
+        Step::Write(write) => write.retract,
+        _ => false,
+    });
+    let retractions = Retractions::new();
+    branch
+        .transact(|transaction| {
+            let (report, retractions) = (&report, &retractions);
+            async move {
+                let (transaction, made) = staged(transaction, checked, env).await?;
+                *report.lock().unwrap_or_else(PoisonError::into_inner) = made;
+                Ok::<_, ApplyError>(match retracts {
+                    true => transaction.tell(retractions),
+                    false => transaction,
+                })
+            }
+        })
+        .perform(env)
+        .await?;
+    analyzer.applied(checked);
+    // The document is on the branch from here on: an error now is not of
+    // applying it, and a caller told of one would take it for not landed.
+    let refreshed = branch.refresh(env).await.map_err(CommitError::from);
+    let revision = branch.revision();
+    let answers = answer(branch, checked, env).await;
+    let mut report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if retracts {
+        report.told(retractions.take());
+    }
+    let mut diagnostics = Vec::new();
+    for diagnostic in checked
+        .diagnostics
+        .iter()
+        .chain(&report.diagnostics)
+        .chain(&answers.diagnostics)
+    {
+        if let Some(attribute) = &diagnostic.unread
+            && !unread_on(branch, attribute, env).await
+        {
+            continue;
+        }
+        diagnostics.push(diagnostic.clone());
+    }
+    Ok(Applied {
+        revision,
+        answers,
+        diagnostics,
+        report,
+        refreshed,
+    })
+}
+
+/// Whether no rule `branch` holds reads `attribute`: the warning a check
+/// gives a send no rule the analyzer kept reads
+/// ([`Diagnostic::unread`]) stands only where none of the branch's does
+/// either, one this analyzer never saw (another session's, a peer's)
+/// included. A rule reads an attribute when its trigger index names it
+/// (`dialog.rule/on`, an inductive rule's premises) or its reverse index
+/// does (`dialog.rule/reads`, a deductive rule's body). Where the branch
+/// cannot be read, it is not known, and nothing is said.
+async fn unread_on<E: Reader>(branch: &Branch, attribute: &str, env: &E) -> bool {
+    use dialog_query::rule::statement::{on_attr, on_entity, reads_attr};
+    use dialog_query::stream::TryStreamExt as _;
+    let Ok(relation) = attribute.parse::<dialog_corpus::Relation>() else {
+        return false;
+    };
+    let Some(on) = on_entity(&relation) else {
+        return false;
+    };
+    for index in [on_attr(), reads_attr()] {
+        let selector = dialog_corpus::Selector::new()
+            .the(index)
+            .is(dialog_corpus::Value::Entity(on.clone()));
+        let Ok(rows) = branch.claims().select(selector).perform(env).await else {
+            return false;
+        };
+        let mut rows = std::pin::pin!(rows);
+        match rows.try_next().await {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => return false,
+        }
+    }
+    true
+}

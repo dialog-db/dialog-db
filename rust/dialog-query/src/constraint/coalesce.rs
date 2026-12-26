@@ -23,11 +23,13 @@ use std::fmt::Display;
 
 use crate::EvaluationError;
 
+use crate::selection::Match;
 use crate::type_system::unifier::{Context, Type as UnifierType, UnifyError, lift};
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{
     Binding, Cardinality, Environment, Field, Parameters, Requirement, Schema, Selection, Term,
-    try_stream,
+    Value, try_stream,
 };
 
 /// Cost for evaluating a coalesce constraint (single row lookup +
@@ -61,6 +63,12 @@ const COALESCE_COST: usize = 1;
 ///   the constraint orders after the premise resolving its source.
 /// - If `fallback` itself is an unbound variable, the row is
 ///   filtered out (we can't bind without a concrete value).
+/// - If `is` has a kind, the value is read through it, as an attribute
+///   query reads a value into a typed term ([`Kind::view`]): a natural
+///   given as a float is that float, and a row given a value the kind
+///   does not admit is filtered out. What is judged is what the row
+///   gives, so a `fallback` of another kind takes no row away whose
+///   `source` is `Present`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Coalesce {
     /// The optional input term, typically a variable bound by an
@@ -176,7 +184,17 @@ impl Coalesce {
                 description:
                     "Optional input term: value flows to `is` when Present, else `fallback` does."
                         .into(),
-                content_type: self.source.kind(),
+                // An untyped source admits any value or none: the slot
+                // reads absence, so it must not narrow the variable to
+                // a present value. Were it to, the rule's inference
+                // would strip `Nothing` from the source and the left
+                // join binding it would be demoted to a plain scan,
+                // dropping the very rows the fallback is for.
+                content_type: Some(
+                    self.source
+                        .kind()
+                        .unwrap_or_else(|| Kind::from(Primitive::ALL).optional()),
+                ),
                 requirement: Requirement::required(),
                 cardinality: Cardinality::One,
             },
@@ -259,34 +277,40 @@ impl Coalesce {
                     },
                 };
 
-                if let Some(value) = chosen {
-                    // Reconcile against any existing binding of `is`
-                    // rather than binding unconditionally. An
-                    // unconditional `bind` would error (and the `?`
-                    // would abort the whole stream) when `is` is
-                    // already bound to a different value or to Absent.
-                    // Mirror Equality: a pre-bound `is` acts as a
-                    // filter.
-                    match base.lookup(&is) {
-                        // `is` already carries the same value: yield
-                        // unchanged (bind would be a no-op anyway).
-                        Ok(Binding::Present(existing)) if existing == value => {
-                            yield base;
-                        }
-                        // `is` already carries a different value, or
-                        // Absent: coalesce always yields a Present
-                        // value, which can never equal those: filter.
-                        Ok(Binding::Present(_)) | Ok(Binding::Absent) => {}
-                        // `is` is unbound: bind the chosen value.
-                        Err(_) => {
-                            let mut extension = base.clone();
-                            extension.bind(&is, value)?;
-                            yield extension;
-                        }
-                    }
+                let given = match chosen {
+                    Some(value) => Self::give(&base, &is, value)?,
+                    None => None,
+                };
+                if let Some(given) = given {
+                    yield given;
                 }
             }
         }
+    }
+
+    /// `row` with `value` given to `is`, or `None` where that is no match: a
+    /// value the kind of `is` does not read, or another than `is` is bound to.
+    ///
+    /// A variable takes it as any read binds one ([`Match::bind`]), so a row is
+    /// the same whether `is` is bound before this or after it.
+    fn give(row: &Match, is: &Term<Any>, value: Value) -> Result<Option<Match>, EvaluationError> {
+        let given = match is {
+            Term::Constant(constant) => value.same_number(constant),
+            Term::Variable { name: None, .. } => {
+                is.kind().is_none_or(|kind| kind.view(value).is_some())
+            }
+            Term::Variable { .. } => {
+                let bound = row.lookup(is);
+                let mut extension = row.clone();
+                return match extension.bind(is, value) {
+                    Ok(()) => Ok(Some(extension)),
+                    Err(EvaluationError::KindMismatch { .. }) => Ok(None),
+                    Err(EvaluationError::Assignment { .. }) if bound.is_ok() => Ok(None),
+                    Err(error) => Err(error),
+                };
+            }
+        };
+        Ok(given.then(|| row.clone()))
     }
 }
 
@@ -304,8 +328,7 @@ impl Display for Coalesce {
 mod tests {
     use super::*;
     use crate::EvaluationError;
-    use crate::Value;
-    use crate::selection::Match;
+    use crate::corpus::Type as ValueType;
     use crate::type_system::unifier::{Context, UnifyError};
     use futures_util::TryStreamExt;
     use futures_util::stream::iter as stream_iter;
@@ -330,6 +353,139 @@ mod tests {
             Value::from("hello".to_string()),
             "output should bind to source's value"
         );
+        Ok(())
+    }
+
+    /// A typed output reads what it is given through its kind, as a scan
+    /// does, and a value the kind does not admit is no match: the row is
+    /// filtered, and the read goes on. A fallback of another kind takes no
+    /// row away whose source is there.
+    #[dialog_common::test]
+    async fn it_judges_what_it_gives_by_the_outputs_kind() -> Result<(), EvaluationError> {
+        let text = || Value::from("here".to_string());
+        let natural = || Value::UnsignedInt(3);
+        let string = Term::<Any>::from(Term::<String>::var("out"));
+        let float = Term::<Any>::from(Term::<f64>::var("out"));
+        for (is, source, fallback, given) in [
+            (&string, Some(text()), natural(), Some(text())),
+            (&string, None, natural(), None),
+            (&string, None, text(), Some(text())),
+            (&string, Some(natural()), text(), None),
+            (&float, None, natural(), Some(Value::Float(3.0))),
+            (&float, None, text(), None),
+        ] {
+            let coalesce = Coalesce::new(Term::var("source"), Term::var("fallback"), (*is).clone());
+            let mut row = Match::new();
+            match source {
+                Some(value) => row.bind(&Term::var("source"), value)?,
+                None => row.bind_absent(&Term::var("source"))?,
+            };
+            row.bind(&Term::var("fallback"), fallback)?;
+            let rows: Vec<Match> = coalesce
+                .clone()
+                .evaluate(row.clone().seed())
+                .try_collect()
+                .await?;
+            let found = match rows.first() {
+                Some(row) => Some(row.lookup(&Term::var("out"))?.content()?),
+                None => None,
+            };
+            assert_eq!(found, given, "{coalesce}");
+
+            // The same where the output is bound to that value before.
+            if let Some(value) = given {
+                row.bind(&Term::var("out"), value)?;
+                let rows: Vec<Match> = coalesce.evaluate(row.seed()).try_collect().await?;
+                assert_eq!(rows.len(), 1);
+            }
+        }
+        Ok(())
+    }
+
+    /// A row is the same whether the output is bound before a `coalesce` or
+    /// after it, by a read with a type and by one with none. A constant is
+    /// met by the number it is, and by no other its type would read as it.
+    #[dialog_common::test]
+    async fn it_gives_one_row_whichever_binds_the_output_first() -> Result<(), EvaluationError> {
+        let natural = Value::UnsignedInt;
+        let float = Value::Float;
+        // One past 2^53, which no float is, and the float nearest it.
+        let past = 9_007_199_254_740_993;
+        let nearest = float(9_007_199_254_740_992.0);
+        let of = |kind: ValueType| Term::<Any>::typed_var("out", kind.into());
+        let untyped = Term::<Any>::var("out");
+        for (is, given, read, bound, expected) in [
+            (&untyped, natural(3), &untyped, float(3.0), Some(natural(3))),
+            (&untyped, float(3.0), &untyped, natural(3), Some(natural(3))),
+            (&untyped, natural(3), &untyped, natural(4), None),
+            (
+                &of(ValueType::Float),
+                natural(3),
+                &untyped,
+                natural(3),
+                Some(natural(3)),
+            ),
+            (
+                &of(ValueType::Float),
+                natural(past),
+                &of(ValueType::Float),
+                natural(past),
+                Some(nearest.clone()),
+            ),
+            (
+                &of(ValueType::Float),
+                natural(past),
+                &untyped,
+                nearest.clone(),
+                Some(nearest.clone()),
+            ),
+            // The number stored is not the one read as a `float`.
+            (
+                &of(ValueType::Float),
+                natural(past),
+                &untyped,
+                natural(past),
+                None,
+            ),
+            (
+                &of(ValueType::UnsignedInt),
+                float(4.3),
+                &untyped,
+                float(4.3),
+                None,
+            ),
+        ] {
+            let coalesce = Coalesce::new(Term::var("source"), Term::var("fallback"), is.clone());
+            let mut row = Match::new();
+            row.bind_absent(&Term::var("source"))?;
+            row.bind(&Term::var("fallback"), given)?;
+
+            let mut before = row.clone();
+            before.bind(read, bound.clone())?;
+            let before: Vec<Match> = coalesce
+                .clone()
+                .evaluate(before.seed())
+                .try_collect()
+                .await?;
+            let mut after: Vec<Match> = coalesce.clone().evaluate(row.seed()).try_collect().await?;
+            after.retain_mut(|row| row.bind(read, bound.clone()).is_ok());
+            for rows in [before, after] {
+                let found = match rows.first() {
+                    Some(row) => Some(row.lookup(&untyped)?.content()?),
+                    None => None,
+                };
+                assert_eq!(found, expected, "{coalesce} beside {bound:?}");
+            }
+        }
+        for (given, rows) in [(natural(3), 1), (float(3.0), 1), (float(3.7), 0)] {
+            let is = Term::Constant(natural(3));
+            let coalesce = Coalesce::new(Term::var("source"), Term::var("fallback"), is);
+            let mut row = Match::new();
+            row.bind_absent(&Term::var("source"))?;
+            row.bind(&Term::var("fallback"), given)?;
+            let found: Vec<Match> = coalesce.evaluate(row.seed()).try_collect().await?;
+            assert_eq!(found.len(), rows);
+        }
         Ok(())
     }
 

@@ -25,7 +25,7 @@ use dialog_search_tree::nodes;
 use dialog_storage::provider::storage::VolatileSpace;
 use futures_util::StreamExt as _;
 
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use crate::repository::source::Live;
 use crate::{
     Branch, CommitError, Item, PublishError, RemoteSite, Repository, Select, Snapshot,
@@ -464,7 +464,7 @@ async fn it_persists_what_it_mints() -> Result<()> {
         .perform(&operator)
         .await?;
 
-    let cold = repo.snapshot(minted);
+    let cold = repo.snapshot(minted)?;
     assert_eq!(
         names(&cold, &operator).await?,
         vec!["Alice".to_string(), "Bob".to_string()]
@@ -730,6 +730,66 @@ async fn it_induces_on_commit() -> Result<()> {
     Ok(())
 }
 
+/// What a snapshot commit sets aside is reported where the snapshot's
+/// reads see it: in the snapshot's session overlay, its `session:`, as a
+/// branch alone reports in its own. A rule a peer wrote that feeds itself
+/// past the round bound never fails the snapshot's commit: the commit
+/// lands with what it staged, and the overlay says why under
+/// `dialog.rule/set-aside` of the rule, read right after the commit.
+#[dialog_common::test]
+async fn it_reports_what_it_sets_aside_in_its_overlay() -> Result<()> {
+    use dialog_corpus::Statement as _;
+    use dialog_query::InductiveRule;
+
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let v = serde_json::json!({ "the": "xyz.n/v", "as": "integer:", "cardinality": "one" });
+    let looping: InductiveRule = serde_json::from_value(serde_json::json!({
+        "assert!": { "with": { "v": v } },
+        "when": [
+            {
+                "assert": { "with": { "v": v } },
+                "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "prev" } } }
+            },
+            {
+                "assert": "math/sum",
+                "where": { "of": { "?": { "name": "prev" } }, "with": 1, "is": { "?": { "name": "v" } } }
+            }
+        ]
+    }))?;
+    let rule = looping.this();
+    let mut planted = Changes::new();
+    looping.assert(&mut planted);
+    arrive(&branch, &operator, planted).await?;
+    branch.refresh(&operator).await?;
+    let snapshot = branch.snapshot().expect("snapshot");
+
+    let n: Entity = "n:1".parse()?;
+    snapshot
+        .transaction()
+        .assert(the!("xyz.n/v").of(n.clone()).is(0i64))
+        .commit()
+        .perform(&operator)
+        .await?;
+    assert_eq!(
+        values(&snapshot, &operator, "xyz.n/v", Some(&n)).await?,
+        vec![Value::UnsignedInt(0)],
+        "the staged value lands alone"
+    );
+    let said = snapshot.overlay().scan(
+        &Selector::new()
+            .the("dialog.rule/set-aside".parse()?)
+            .of(rule),
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        matches!(&said[0].is, Value::String(reason) if reason.contains("did not settle")),
+        "{said:?}"
+    );
+    Ok(())
+}
+
 /// A deductive rule staged in the transaction resolves in its query,
 /// uncommitted, as on a branch.
 #[dialog_common::test]
@@ -865,7 +925,7 @@ async fn it_derives_ancestry_through_the_base() -> Result<()> {
 #[dialog_common::test]
 async fn it_commits_through_a_cold_handle() -> Result<()> {
     let (operator, _, repo, _, snapshot) = staged().await?;
-    let cold = repo.snapshot(snapshot.revision());
+    let cold = repo.snapshot(snapshot.revision())?;
     let minted = cold
         .transaction()
         .integrate(
@@ -885,7 +945,7 @@ async fn it_commits_through_a_cold_handle() -> Result<()> {
         names(&cold, &operator).await?,
         vec!["Alice".to_string(), "Bob".to_string()]
     );
-    let again = repo.snapshot(minted);
+    let again = repo.snapshot(minted)?;
     assert_eq!(
         names(&again, &operator).await?,
         vec!["Alice".to_string(), "Bob".to_string()]

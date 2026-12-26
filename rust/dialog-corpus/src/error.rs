@@ -73,6 +73,31 @@ pub enum DialogCorpusError {
     #[error("Assets can only be changed by a transaction's commit, not by {0}")]
     AssetsUnsupported(String),
 
+    /// A write into a branch's session store declares a layer no stack
+    /// can build: a `dialog.layer/type` of a type this release does not
+    /// know, an alias, or a name its type does not take. A commit refuses
+    /// the same declaration; the store refuses it too, so nothing a stack
+    /// would set aside is written by this release. Says the layer and why.
+    #[error("A layer declaration no stack can build: {0}")]
+    UnbuildableLayer(String),
+
+    /// A read takes a durable layer that stands at a tree this replica
+    /// cannot read: the newest claim of the layer's pointer names a tree
+    /// whose blocks are not held here and cannot be fetched now, or do
+    /// not read. The layer stands at that claim and at no older one, so
+    /// a read of it fails, as a read of a branch whose tree is missing a
+    /// block does, rather than read another state of the layer. Says the
+    /// layer, the tree and the block that did not read.
+    #[error("Layer {layer} stands at the tree {tree}, which this replica cannot read: {reason}")]
+    UnreadLayer {
+        /// The durable layer read.
+        layer: crate::Entity,
+        /// The tree the layer stands at.
+        tree: String,
+        /// What did not read, naming the block.
+        reason: String,
+    },
+
     /// Raw bytes could not be interpreted as an entity
     #[error("Could not convert bytes into entity: {0}")]
     InvalidEntity(String),
@@ -98,6 +123,27 @@ pub enum DialogCorpusError {
     /// A revision signature or structural integrity check failed
     #[error("Invalid revision signature: {0}")]
     InvalidSignature(String),
+
+    /// A head is at a format level past what this release reads, so its
+    /// tree is not read (see `Revision::format`)
+    #[error(
+        "This head needs format level {level}, and this release reads up to level {reads_up_to}; upgrade dialog to read it"
+    )]
+    NewerFormat {
+        /// The head's format level.
+        level: u64,
+        /// The highest level this release reads.
+        reads_up_to: u64,
+    },
+
+    /// A head carries a critical format field this release does not know
+    #[error(
+        "This head carries the critical format field {code:#x}, which this release does not know; upgrade dialog to read it"
+    )]
+    UnknownField {
+        /// The field's code.
+        code: u64,
+    },
 
     /// Causal ordering could not be determined because claims for the given
     /// version have not been replicated yet
@@ -151,6 +197,12 @@ impl From<DialogSearchTreeError> for DialogCorpusError {
         }
         if let Some(rejection) = error.rejection() {
             return Self::Rejected(rejection.clone());
+        }
+        // A storage that could not answer stays a storage failure, told
+        // apart from a tree whose content does not read: a reader may set
+        // the second aside, and the first is to be tried again.
+        if error.unavailable() {
+            return Self::Storage(error.to_string());
         }
         Self::Tree(error.to_string())
     }

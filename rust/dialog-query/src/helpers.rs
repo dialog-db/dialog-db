@@ -65,7 +65,7 @@ use dialog_storage::provider::storage::{Storage, VolatileSpace};
 #[cfg(not(target_arch = "wasm32"))]
 use dialog_storage::NativeTempSpace;
 use futures_util::TryStreamExt as _;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::env;
 use std::fs::read_to_string;
 use std::mem::take;
@@ -81,7 +81,10 @@ use tracing_subscriber::registry::LookupSpan;
 use ::dialog_query::concept::query::ConceptRules;
 use ::dialog_query::error::EvaluationError;
 use ::dialog_query::recall::{BodyMemo, Memo};
-use ::dialog_query::source::SelectRules;
+use ::dialog_query::source::{
+    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Settled, Unplaced,
+    Unsettled, Verdict,
+};
 use ::dialog_query::{Concept, ConceptDescriptor, Entity, Output, Query, RuleRegistry, Term};
 
 /// Attribute markers backing the [`Stuff`] concept. Each derives the
@@ -559,6 +562,50 @@ impl<Env: ConditionalSync> Provider<SelectRules> for JoinEnv<'_, Env> {
     }
 }
 
+/// A registry's analysis sees every rule it holds: nothing is set aside
+/// after the fact.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<SetAside> for JoinEnv<'_, Env> {
+    async fn execute(&self, _met: MissedCycle) -> Result<bool, EvaluationError> {
+        Ok(false)
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<Settled> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+        Ok(Verdict::default())
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<Unsettled> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Unsettled) {}
+}
+
+impl<Env: ConditionalSync> Provider<AsideEpoch> for JoinEnv<'_, Env> {
+    fn execute(&self, _: ()) -> ::dialog_capability::Resume<'_, u64> {
+        ::dialog_capability::Resume::now(0)
+    }
+}
+
+/// A join's environment reports nothing.
+impl<Env: ConditionalSync> Provider<LeaveOut> for JoinEnv<'_, Env> {
+    fn execute(&self, _: BTreeSet<Unplaced>) -> ::dialog_capability::Resume<'_, ()> {
+        ::dialog_capability::Resume::now(())
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<DerivesRelation> for JoinEnv<'_, Env> {
+    async fn execute(
+        &self,
+        input: ::dialog_query::rule::statement::Reach,
+    ) -> Result<bool, EvaluationError> {
+        self.rules.derives_relation(&input)
+    }
+}
+
 #[dialog_capability::provider]
 impl<Env> Provider<dialog_corpus::Estimate> for JoinEnv<'_, Env>
 where
@@ -588,12 +635,27 @@ where
     }
 }
 
+// The bench env fetches nothing: all it reads is at hand.
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: Selector<Constrained>) -> bool {
+        true
+    }
+}
+
 // Preload hints have no listener in the bench env: refuse them so the
 // measured read counts stay exactly the demand reads.
 #[dialog_capability::provider]
 impl<Env: ConditionalSync> Provider<dialog_corpus::Preload> for JoinEnv<'_, Env> {
     async fn execute(&self, _input: dialog_corpus::PreloadRequest) -> bool {
         false
+    }
+}
+
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::Lookahead> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: dialog_corpus::Holding) -> dialog_corpus::Outlook {
+        dialog_corpus::Outlook::default()
     }
 }
 

@@ -5,6 +5,7 @@ use std::{marker::PhantomData, ops::RangeBounds};
 
 use dialog_common::{Blake3Hash, ConditionalSend, ConditionalSync, Priority};
 use futures_core::Stream;
+use futures_util::future::try_join;
 use rkyv::{
     Deserialize, Serialize,
     bytecheck::CheckBytes,
@@ -356,8 +357,10 @@ where
     /// is never rounded up to that child (a point range in one leaf counts
     /// as one). At most two blocks per level are read, and they are the
     /// blocks a scan of the range reads first and last anyway; a leaf is
-    /// counted exactly. Returns `None` for an empty tree that was never
-    /// persisted; a stored empty tree is its zero-entry node and counts 0.
+    /// counted exactly. The two of a level are asked for together, so the
+    /// estimate waits a round trip a level. Returns `None` for an empty tree
+    /// that was never persisted; a stored empty tree is its zero-entry node
+    /// and counts 0.
     ///
     /// Interior scales are estimates, so the whole is an upper bound, not
     /// an exact count: it answers "is this range large or small" for a
@@ -379,50 +382,112 @@ where
         // Each pending node is bounded on the sides the range cuts through
         // it: `None` on a side means the range runs past that side, so the
         // node's whole extent on it counts.
-        let mut pending: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper))];
+        // A level holds one node while both edges run through it, and two
+        // from where they part.
+        let mut level: Vec<Cut<'_>> = vec![(root.clone(), Some(lower), Some(upper))];
         let mut total = 0u64;
-        while let Some((hash, lower, upper)) = pending.pop() {
-            let node: PersistentNode<Key, Value> = self.reading.node(storage, &hash).await?;
-            let index = match node.as_index() {
-                Ok(index) => index,
-                Err(_) => {
-                    let segment = node.as_segment()?;
-                    let mut keys = segment.keys::<Key>()?;
-                    while let Some((_, key)) = keys.next_key()? {
-                        if upper.is_some_and(|upper| key >= upper) {
-                            break;
-                        }
-                        if lower.is_none_or(|lower| key >= lower) {
-                            total += 1;
-                        }
-                    }
-                    continue;
+        while let Some((hash, lower, upper)) = level.pop() {
+            let mut next = Vec::new();
+            let other = level.pop();
+            let node = match &other {
+                None => self.reading.node(storage, &hash).await?,
+                Some((beside, from, to)) => {
+                    let (node, beside) = try_join(
+                        self.reading.node(storage, &hash),
+                        self.reading.node(storage, beside),
+                    )
+                    .await?;
+                    let counted = Self::estimate_node(&beside, (*from, *to), &mut next)?;
+                    total = total.saturating_add(counted);
+                    node
                 }
             };
-            let start = index.route(lower.unwrap_or(&[]))?;
-            let end = match upper {
-                Some(upper) => index.children_spanning(lower.unwrap_or(&[]), upper)?.end,
-                None => index.len(),
-            };
-            if end <= start {
-                continue;
-            }
-            // Whole children between the edges count by scale; the edge
-            // children carry the cut on their side down a level. A single
-            // spanning child carries both cuts.
-            for at in start..end {
-                let first = at == start;
-                let last = at + 1 == end;
-                let cut_lower = if first { lower } else { None };
-                let cut_upper = if last { upper } else { None };
-                if cut_lower.is_none() && cut_upper.is_none() {
-                    total = total.saturating_add(index.scale_at(at)?.estimate());
-                } else {
-                    pending.push((index.hash_at(at)?.clone(), cut_lower, cut_upper));
-                }
-            }
+            let counted = Self::estimate_node(&node, (lower, upper), &mut next)?;
+            total = total.saturating_add(counted);
+            level = next;
         }
         Ok(Some(total))
+    }
+
+    /// How many entries of `node` between `lower` and `upper` can be told
+    /// from the node alone: each of a leaf, and of an index node the scales
+    /// of the children the range covers whole. The children an edge cuts
+    /// are added to `next`, a single one with both cuts.
+    fn estimate_node<'k>(
+        node: &PersistentNode<Key, Value>,
+        (lower, upper): (Option<&'k [u8]>, Option<&'k [u8]>),
+        next: &mut Vec<Cut<'k>>,
+    ) -> Result<u64, DialogSearchTreeError> {
+        let mut total = 0u64;
+        let index = match node.as_index() {
+            Ok(index) => index,
+            Err(_) => {
+                let segment = node.as_segment()?;
+                let mut keys = segment.keys::<Key>()?;
+                while let Some((_, key)) = keys.next_key()? {
+                    if upper.is_some_and(|upper| key >= upper) {
+                        break;
+                    }
+                    if lower.is_none_or(|lower| key >= lower) {
+                        total += 1;
+                    }
+                }
+                return Ok(total);
+            }
+        };
+        let start = index.route(lower.unwrap_or(&[]))?;
+        let end = match upper {
+            Some(upper) => index.children_spanning(lower.unwrap_or(&[]), upper)?.end,
+            None => index.len(),
+        };
+        for at in start..end {
+            let cut_lower = if at == start { lower } else { None };
+            let cut_upper = if at + 1 == end { upper } else { None };
+            if cut_lower.is_none() && cut_upper.is_none() {
+                total = total.saturating_add(index.scale_at(at)?.estimate());
+            } else {
+                next.push((index.hash_at(at)?.clone(), cut_lower, cut_upper));
+            }
+        }
+        Ok(total)
+    }
+
+    /// Read the nodes that the route to `one` and the route to `other` have
+    /// in common, from the root to where the two part, or to their leaf where
+    /// they do not.
+    ///
+    /// For a caller about to read both keys at once: each read then finds
+    /// this part of its route in the node cache the environment holds, where
+    /// two reads setting out together would each read it from storage. It
+    /// waits for nothing the reads would not: it goes down one node at a
+    /// time as they do, and they go on, side by side, from where it stops.
+    /// Nothing is read of an empty tree.
+    pub async fn read_shared_route<Env>(
+        &self,
+        one: &[u8],
+        other: &[u8],
+        storage: &Env,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        let mut next = self.stored_root().cloned();
+        while let Some(hash) = next {
+            let node: PersistentNode<Key, Value> = self.reading.node(storage, &hash).await?;
+            next = match node.as_index() {
+                Ok(index) => {
+                    let at = index.route(one)?;
+                    match at == index.route(other)? {
+                        true => Some(index.hash_at(at)?.clone()),
+                        false => None,
+                    }
+                }
+                Err(_) => None,
+            };
+        }
+        Ok(())
     }
 
     /// The first answer `accept` gives to an op still buffered on the route
@@ -514,6 +579,39 @@ where
             }
             at = index.hash_at(child)?.clone();
         }
+    }
+
+    /// The keys that wait in the buffers of the root, in key order, where
+    /// this replica holds the root: nothing is fetched. `None` where it does
+    /// not, or where the root is a leaf.
+    ///
+    /// A write lands in these buffers and leaves them only when a flush
+    /// pushes it down, so of what one tree received since another they hold
+    /// the newest part, and all of it while that is little.
+    pub async fn root_buffered<Env>(
+        &self,
+        env: &Env,
+    ) -> Result<Option<Vec<Vec<u8>>>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>> + ConditionalSync,
+    {
+        let Some(root) = self.stored_root() else {
+            return Ok(None);
+        };
+        let reading = self.reading.clone().locally();
+        let read = reading.read::<PersistentNode<Key, Value>>(root);
+        let Some(node) = read.perform(env).await? else {
+            return Ok(None);
+        };
+        let NodeBody::Index(index) = node.body() else {
+            return Ok(None);
+        };
+        let mut buffered = Vec::new();
+        index.any_novelty_key::<Key>(|key| {
+            buffered.push(key.to_vec());
+            false
+        })?;
+        Ok(Some(buffered))
     }
 
     /// Returns an async stream over entries with keys within the provided
@@ -860,7 +958,7 @@ where
 mod tests {
     #![allow(unexpected_cfgs)]
 
-    use crate::helpers::Blocks;
+    use crate::helpers::{Blocks, Holding, JournaledBlocks};
     use anyhow::Result;
 
     use crate::{Delta, PersistentTree, Scale};
@@ -920,6 +1018,66 @@ mod tests {
             "scale drifted more than an order of magnitude: {estimate} vs {COUNT}"
         );
 
+        Ok(())
+    }
+
+    /// Two keys' shared route is read once and no further: the nodes read
+    /// are those both routes hold, and reading the two keys afterwards, at
+    /// once, reads only the rest, each node once. Asked of a key against
+    /// itself, it reads the route whole; of an empty tree, nothing.
+    #[dialog_common::test]
+    async fn it_reads_what_two_routes_share_once() -> Result<()> {
+        let storage = JournaledBlocks::new();
+        let mut delta = Delta::zero();
+        const COUNT: u32 = 2_000;
+        let mut tree = PersistentTree::<[u8; 4], Vec<u8>>::empty_in(crate::helpers::test_subject());
+        tree.read_shared_route(&[0; 4], &[1; 4], &storage).await?;
+        assert_eq!(storage.read_count(), 0, "an empty tree has no route");
+        let mut edit = tree.edit();
+        for i in 0..COUNT {
+            edit = edit
+                .insert(i.to_be_bytes(), i.to_be_bytes().to_vec(), &storage)
+                .await?;
+        }
+        tree = edit.persist(&mut delta)?;
+        storage.flush(&mut delta);
+
+        let route = async |key: u32| -> Result<Vec<_>> {
+            storage.clear_journal();
+            let key = key.to_be_bytes();
+            tree.read_shared_route(&key, &key, &storage).await?;
+            Ok(storage.get_reads())
+        };
+        let mut parted = 0;
+        for (one, other) in [(0, 1), (0, COUNT - 1), (700, 900), (1000, 1001)] {
+            let (first, second) = (route(one).await?, route(other).await?);
+            let shared: Vec<_> = first
+                .iter()
+                .zip(&second)
+                .take_while(|(one, other)| one == other)
+                .map(|(one, _)| one.clone())
+                .collect();
+            parted += usize::from(shared.len() < first.len());
+
+            let holding = Holding::new(&storage);
+            let (one, other) = (one.to_be_bytes(), other.to_be_bytes());
+            storage.clear_journal();
+            tree.read_shared_route(&one, &other, &holding).await?;
+            assert_eq!(storage.get_reads(), shared);
+
+            let (found, beside) = futures_util::future::try_join(
+                tree.get(&one, &holding),
+                tree.get(&other, &holding),
+            )
+            .await?;
+            assert_eq!(found, Some(one.to_vec()));
+            assert_eq!(beside, Some(other.to_vec()));
+            let read = storage.get_reads();
+            let each: std::collections::BTreeSet<_> = read.iter().collect();
+            assert_eq!(read.len(), each.len(), "no node is read twice");
+            assert_eq!(read.len(), first.len() + second.len() - shared.len());
+        }
+        assert!(parted > 0, "fixture: some two keys lie in two leaves");
         Ok(())
     }
 

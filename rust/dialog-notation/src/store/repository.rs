@@ -1,0 +1,140 @@
+//! [`Read`] for the repository's branch, stack and transactions.
+
+use dialog_capability::Pending;
+use dialog_common::ConditionalSend;
+use dialog_query::DeductiveRule;
+use dialog_query::error::EvaluationError;
+use dialog_query::query::Application;
+use dialog_repository::{Branch, Entry, Report, Stack, StackTransaction, Transaction};
+
+use super::{LeftOut, Read, Rows};
+use crate::live::Reader;
+
+/// A branch as it stands, its session overlay included.
+impl<E: Reader> Read<E> for Branch {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+}
+
+/// A stack as it stands: its primary and every layer it holds.
+impl<E: Reader> Read<E> for Stack {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+}
+
+/// A transaction on a branch, read with what it stages.
+impl<E: Reader> Read<E> for Transaction<&Branch> {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with_rule(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+}
+
+/// A transaction through a stack, read with what it stages.
+impl<E: Reader> Read<E> for StackTransaction<&Branch> {
+    fn read<'a, Q>(
+        &'a self,
+        query: Q,
+        rules: &'a [DeductiveRule],
+        env: &'a E,
+    ) -> Pending<'a, Result<Rows<Q::Conclusion>, EvaluationError>>
+    where
+        Q: Application + ConditionalSend + 'a,
+        Q::Conclusion: ConditionalSend,
+    {
+        Box::pin(async move {
+            let mut layer = self.query();
+            for rule in rules {
+                layer = layer.with_rule(rule.clone());
+            }
+            let (rows, report) = layer.select(query).perform(env).try_report().await?;
+            Ok(rows_of(rows, &report))
+        })
+    }
+}
+
+/// `rows`, with what `report` says the read left out.
+fn rows_of<T>(rows: Vec<T>, report: &Report) -> Rows<T> {
+    Rows {
+        rows,
+        left_out: left_out_of(report.entries()),
+    }
+}
+
+/// What the store says `entries` left out, in the notation's terms.
+pub(crate) fn left_out_of(entries: Vec<Entry>) -> Vec<LeftOut> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::RuleSkipped {
+                rule,
+                concludes,
+                reason,
+            } => LeftOut::Rule {
+                rule,
+                concludes,
+                laid: matches!(
+                    &reason,
+                    dialog_repository::RuleError::Reserved { attribute }
+                        if dialog_query::notation::is_laid_only(attribute)
+                ),
+                reason: reason.to_string(),
+            },
+            Entry::Unplaced(unplaced) => LeftOut::Other(unplaced.to_string()),
+            // The rule itself is said beside it, in its stored names.
+            Entry::NamesUnread { rule, error } => LeftOut::Other(format!(
+                "the names the author of `{rule}` wrote could not be read: {error}"
+            )),
+            other => LeftOut::Other(format!("{other:?}")),
+        })
+        .collect()
+}

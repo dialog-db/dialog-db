@@ -44,10 +44,9 @@ pub trait SchemeBound {
 ///
 /// Arithmetic is *fallible*: `None` means "no value of this type is
 /// the result" — a mixed-type pair (on [`Numeric`]), an integer
-/// overflow, or an integer division/remainder by zero. A formula
-/// computing over a `Number` turns `None` into zero output rows.
-/// Floating point follows IEEE-754 and is total (division by zero
-/// is infinity, not `None`).
+/// overflow, a division by zero, or an integer remainder by zero. A
+/// formula computing over a `Number` turns `None` into zero output rows.
+/// Other floating point follows IEEE-754 and is total.
 pub trait Number:
     SchemeBound
     + Scalar
@@ -80,7 +79,7 @@ pub trait Number:
     fn truncate(self) -> Option<i128>;
     /// Multiplication; `None` on overflow or mixed types.
     fn multiply(self, other: Self) -> Option<Self>;
-    /// Division; `None` on division by zero (integers), overflow, or
+    /// Division; `None` on division by zero, of any type, overflow, or
     /// mixed types.
     fn divide(self, other: Self) -> Option<Self>;
     /// Remainder; `None` on a zero divisor (integers), overflow, or
@@ -177,7 +176,7 @@ impl Number for f64 {
         Some(self * other)
     }
     fn divide(self, other: Self) -> Option<Self> {
-        Some(self / other)
+        (other != 0.0).then(|| self / other)
     }
     fn remainder(self, other: Self) -> Option<Self> {
         Some(self % other)
@@ -255,9 +254,12 @@ impl Numeric {
     /// row's type through this, so a literal never changes value and
     /// data is never coerced.
     ///
-    /// Float literals stay float (the author wrote float syntax);
-    /// integer literals adapt wherever they fit exactly, including
-    /// to float below 2^53.
+    /// A literal is the number it is, however it was written: `1`,
+    /// `1.0` and `+1` are one number in the band, so each adapts
+    /// wherever it fits exactly. An integer literal adapts to a float
+    /// below 2^53; a float literal with no fraction, `1.0`, to a natural
+    /// or an integer that holds it. A float with a fraction, `1.5`,
+    /// stays a float, and a negative number is no natural.
     pub fn instantiate(self, target: ValueType) -> Option<Numeric> {
         match (self, target) {
             (n @ Numeric::UnsignedInt(_), ValueType::UnsignedInt) => Some(n),
@@ -277,7 +279,44 @@ impl Numeric {
                 let f = v as f64;
                 (f.is_finite() && f as i128 == v).then_some(Numeric::Float(f))
             }
+            (Numeric::Float(f), ValueType::UnsignedInt) => {
+                let whole = Numeric::whole(f)?;
+                u128::try_from(whole).ok().map(Numeric::UnsignedInt)
+            }
+            (Numeric::Float(f), ValueType::SignedInt) => Numeric::whole(f).map(Numeric::SignedInt),
             _ => None,
+        }
+    }
+
+    /// The whole number the float `float` is exactly: `None` for one
+    /// with a fraction, one that is not finite, or one past the
+    /// integer's range. `-0.0` is `0`.
+    fn whole(float: f64) -> Option<i128> {
+        if !float.is_finite() || float.fract() != 0.0 {
+            return None;
+        }
+        // `i128::MAX as f64` rounds up to 2^127, past the range: a float
+        // at or past it has no integer, and `as` would saturate.
+        const LIMIT: f64 = 170_141_183_460_469_231_731_687_303_715_884_105_728.0;
+        if !(-LIMIT..LIMIT).contains(&float) {
+            return None;
+        }
+        let whole = float as i128;
+        (whole as f64 == float).then_some(whole)
+    }
+
+    /// A literal in a formula as a value of `target`, what it adapts to
+    /// in a row of that type: as [`Self::instantiate`], but a whole number
+    /// flowing into a float takes the float nearest it (the maintainer,
+    /// 2026-12-15: a literal flowing into a float type takes the nearest
+    /// value of that type, and is refused only past the type's range,
+    /// which no whole number of 128 bits is for a 64-bit float). A
+    /// literal into a natural or an integer is held exactly or not at all.
+    pub fn adapt(self, target: ValueType) -> Option<Numeric> {
+        match (self, target) {
+            (Numeric::UnsignedInt(v), ValueType::Float) => Some(Numeric::Float(v as f64)),
+            (Numeric::SignedInt(v), ValueType::Float) => Some(Numeric::Float(v as f64)),
+            _ => self.instantiate(target),
         }
     }
 
@@ -302,9 +341,9 @@ impl Numeric {
         }
     }
 
-    /// The set of numeric types this value can instantiate to
-    /// losslessly — the kind a polymorphic literal contributes to
-    /// inference (so `1` does not pin a scheme, while `1.5` pins it
+    /// The set of numeric types this value adapts to as a literal of a
+    /// formula ([`Self::adapt`]) — the kind a polymorphic literal contributes to
+    /// inference (so `1` and `1.0` do not pin a scheme, while `1.5` pins it
     /// to Float).
     pub fn admissible(&self) -> Primitive {
         let mut set = Primitive::EMPTY;
@@ -313,7 +352,7 @@ impl Numeric {
             ValueType::SignedInt,
             ValueType::Float,
         ] {
-            if self.instantiate(target).is_some() {
+            if self.adapt(target).is_some() {
                 set = set.union(Primitive::singleton(target));
             }
         }
@@ -437,7 +476,7 @@ impl Number for Numeric {
     }
     fn divide(self, other: Self) -> Option<Self> {
         self.binary(other, u128::checked_div, i128::checked_div, |a, b| {
-            Some(a / b)
+            a.divide(b)
         })
     }
     fn remainder(self, other: Self) -> Option<Self> {
@@ -463,7 +502,8 @@ mod tests {
     }
 
     /// NaN is not a value, so a float operation whose IEEE result is
-    /// NaN has no result, where one producing an infinity has.
+    /// NaN has no result, where one producing an infinity has. A division
+    /// by zero has none, as one of whole numbers has none.
     #[dialog_common::test]
     fn it_yields_no_nan() {
         assert_eq!(Numeric::Float(0.0).divide(Numeric::Float(0.0)), None);
@@ -472,9 +512,18 @@ mod tests {
             None
         );
         assert_eq!(
-            Numeric::Float(1.0).divide(Numeric::Float(0.0)),
+            Numeric::Float(f64::MAX).add(Numeric::Float(f64::MAX)),
             Some(Numeric::Float(f64::INFINITY))
         );
+        for zero in [
+            Numeric::Float(0.0),
+            Numeric::Float(-0.0),
+            Numeric::UnsignedInt(0),
+            Numeric::SignedInt(0),
+        ] {
+            assert_eq!(Numeric::Float(1.0).divide(zero), None);
+            assert_eq!(Numeric::UnsignedInt(1).divide(zero), None);
+        }
     }
 
     /// A whole number and a float compute as floats, whichever side
@@ -518,8 +567,8 @@ mod tests {
             Numeric::SignedInt(i128::MIN).divide(Numeric::SignedInt(-1)),
             None
         );
-        // IEEE float is total.
-        assert_eq!(1f64.divide(0.0), Some(f64::INFINITY));
+        assert_eq!(1f64.divide(0.0), None);
+        assert_eq!(1f64.divide(-0.0), None);
     }
 
     /// The dynamic descriptor reports the NUMERIC set as its kind.
@@ -553,10 +602,81 @@ mod tests {
             Some(Numeric::Float(-1.0))
         );
 
-        // Float literals stay float.
+        // A float with a fraction stays a float.
         let frac = Numeric::Float(1.5);
         assert_eq!(frac.instantiate(ValueType::UnsignedInt), None);
         assert_eq!(frac.instantiate(ValueType::SignedInt), None);
+    }
+
+    /// A float literal with no fraction is the whole number it is, one
+    /// number with the integer written so: it adapts to a natural or an
+    /// integer that holds it exactly. One with a fraction, a negative one
+    /// into a natural, and one that is no finite number, do not.
+    #[dialog_common::test]
+    fn it_instantiates_a_whole_float_literal_as_the_whole_number_it_is() {
+        let one = Numeric::Float(1.0);
+        assert_eq!(
+            one.instantiate(ValueType::UnsignedInt),
+            Some(Numeric::UnsignedInt(1))
+        );
+        assert_eq!(
+            one.instantiate(ValueType::SignedInt),
+            Some(Numeric::SignedInt(1))
+        );
+        assert_eq!(one.admissible(), Primitive::NUMERIC);
+        let negative = Numeric::Float(-3.0);
+        assert_eq!(negative.instantiate(ValueType::UnsignedInt), None);
+        assert_eq!(
+            negative.instantiate(ValueType::SignedInt),
+            Some(Numeric::SignedInt(-3))
+        );
+        assert_eq!(
+            Numeric::Float(-0.0).instantiate(ValueType::UnsignedInt),
+            Some(Numeric::UnsignedInt(0))
+        );
+        // 2^127 is past the integer's range; 2^100 is whole and held.
+        let past = Numeric::Float(2f64.powi(127));
+        assert_eq!(past.instantiate(ValueType::SignedInt), None);
+        assert_eq!(
+            Numeric::Float(2f64.powi(100)).instantiate(ValueType::UnsignedInt),
+            Some(Numeric::UnsignedInt(1u128 << 100))
+        );
+        for float in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 0.5] {
+            assert_eq!(
+                Numeric::Float(float).instantiate(ValueType::SignedInt),
+                None,
+                "{float}"
+            );
+        }
+    }
+
+    /// A literal of a formula adapts to a float as the float nearest it,
+    /// past 2^53 too (the maintainer, 2026-12-15); to a natural or an
+    /// integer only exactly. `instantiate`, what a comparison adapts a
+    /// literal by, stays exact.
+    #[dialog_common::test]
+    fn it_adapts_a_formula_literal_to_the_nearest_float() {
+        let big = Numeric::UnsignedInt((1u128 << 53) + 1);
+        assert_eq!(
+            big.adapt(ValueType::Float),
+            Some(Numeric::Float(9_007_199_254_740_992.0))
+        );
+        assert_eq!(big.instantiate(ValueType::Float), None);
+        assert!(big.admissible().contains(ValueType::Float));
+        assert_eq!(
+            Numeric::UnsignedInt(u128::MAX).adapt(ValueType::Float),
+            Some(Numeric::Float(u128::MAX as f64))
+        );
+        assert_eq!(
+            Numeric::SignedInt(-3).adapt(ValueType::Float),
+            Some(Numeric::Float(-3.0))
+        );
+        assert_eq!(Numeric::Float(1.5).adapt(ValueType::SignedInt), None);
+        assert_eq!(Numeric::SignedInt(-1).adapt(ValueType::UnsignedInt), None);
+        assert_eq!(
+            Numeric::Float(2.0).adapt(ValueType::UnsignedInt),
+            Some(Numeric::UnsignedInt(2))
+        );
     }
 
     /// The admissible set is what a polymorphic literal contributes

@@ -1,4 +1,4 @@
-//! What a query left out, as it runs.
+//! What a query left out, as it runs, and what a commit could not check.
 //!
 //! A rule a branch holds that did not compile here works as if it were
 //! not there: a query whose derivation reaches it answers without it.
@@ -17,22 +17,27 @@
 //!
 //! Only rules a query's derivation reaches are reported: a rule a
 //! branch holds that no concept of the query reads is not.
+//!
+//! A commit reports into a [`Report`] its author hands it
+//! ([`Transaction::reporting`](crate::Transaction::reporting)), and
+//! nothing is kept for one that was handed none.
 
 use std::mem::take;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
 use dialog_corpus::Entity;
 use dialog_query::EvaluationError;
+use dialog_query::source::Unplaced;
 use futures_util::{Stream, TryStreamExt as _};
 use pin_project_lite::pin_project;
 
 use crate::RuleError;
 use crate::rules::RuleRead;
 
-/// One thing a query left out.
+/// One thing a query left out, or a commit could not check.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -44,8 +49,34 @@ pub enum Entry {
         /// The relation it would have concluded, as the `on:` entity the
         /// rule is indexed under.
         concludes: Entity,
-        /// Why it did not compile.
+        /// Why it did not compile. A variable it names is said as the
+        /// rule's author wrote it where a source map says how, and
+        /// otherwise as stored.
         reason: RuleError,
+    },
+    /// Deductions left out of a read asking for their layer, because each
+    /// cites facts of layers with no order between them and so lies in no
+    /// one layer. The rest of what their rule deduces took part.
+    Unplaced(Unplaced),
+    /// The names the author of a rule left out wrote could not be read,
+    /// so the [`RuleSkipped`](Self::RuleSkipped) reported just before
+    /// names its variable as stored. The query's rows are what they would
+    /// have been; a later query reads the names again.
+    NamesUnread {
+        /// The rule's entity.
+        rule: Entity,
+        /// Why the read failed.
+        error: String,
+    },
+    /// The commit landed without the whole check on whether its rules put
+    /// a relation on a cycle typing it twice
+    /// ([`RuleError::TypedRecursion`]): a rule they may recur through is
+    /// not held here and could not be fetched, as when the replica is
+    /// offline. If they do, the reads set a rule of the cycle aside and
+    /// report it once the rules are held.
+    RecursionUnchecked {
+        /// The rules the commit wrote, sorted by identity.
+        rules: Vec<Entity>,
     },
 }
 
@@ -70,6 +101,9 @@ struct Shared {
     finished: AtomicBool,
     waited: AtomicBool,
     reads: Mutex<Vec<RuleRead>>,
+    /// The epoch the environment's run began at, plus one, or zero while
+    /// no run noted one: see [`Report::run`].
+    run: AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -86,6 +120,23 @@ impl Report {
             .reads
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The epoch of the rules set aside over missed cycles that the
+    /// run of the query's environment began at, if a run noted one: the
+    /// environment assembles every rule set of the run without the rules
+    /// set aside by then, whatever another reader sets aside while it
+    /// runs. Kept here as the environment's rule-discovery reads are, so
+    /// its clones share it.
+    pub(crate) fn run(&self) -> Option<u64> {
+        self.shared.run.load(Ordering::Acquire).checked_sub(1)
+    }
+
+    /// Note the epoch a run of the query's environment begins at, or
+    /// that none runs, and answer what was noted before.
+    pub(crate) fn begin(&self, run: Option<u64>) -> Option<u64> {
+        let noted = run.map_or(0, |epoch| epoch + 1);
+        self.shared.run.swap(noted, Ordering::AcqRel).checked_sub(1)
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {

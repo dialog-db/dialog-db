@@ -1,11 +1,11 @@
 use crate::Parameters;
 use crate::attribute::Relation;
 use crate::attribute::query::AttributeQuery;
-use crate::corpus::{CorpusRelation, Entity, Value};
+use crate::corpus::{CorpusRelation, Entity, Value, decode_value};
 use crate::error::{FieldTypeError, TypeError};
 use crate::schema::{Cardinality, estimate_cost};
 use crate::term::Term;
-use crate::type_system::Type as Kind;
+use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::types::Type;
 use dialog_corpus::{NameShape, Symbol};
@@ -88,6 +88,15 @@ impl From<Keyed> for NameShape {
     }
 }
 
+impl From<NameShape> for Keyed {
+    fn from(shape: NameShape) -> Self {
+        match shape {
+            NameShape::Symbol => Keyed::Dictionary,
+            NameShape::Position => Keyed::Sequence,
+        }
+    }
+}
+
 impl The {
     /// A collection of `domain`, keyed as `keyed`.
     pub fn collection(domain: Symbol, keyed: Keyed) -> Self {
@@ -146,6 +155,44 @@ impl The {
                     .expect("a name shape composes with a domain prefix"),
             ),
         }
+    }
+
+    /// `attribute`, a kind of this collection's entries, narrowed to the
+    /// entries whose key is in the interval `key` states. `None` where this
+    /// is no collection, where `key` is no text or states no interval, or
+    /// where no bound of it can be an attribute.
+    ///
+    /// An entry of a collection is a fact whose attribute is the domain, a
+    /// `/`, and the key. So the attributes of one domain order as their keys
+    /// do, and a range of the key is the same range of the attribute, each
+    /// bound with the domain before it. A bound whose attribute cannot be
+    /// one, such as one past the length an attribute can have, gives no
+    /// bound on its side, so the range is never narrower than the key's.
+    pub(crate) fn entries_within(&self, attribute: Kind, key: &Kind) -> Option<Kind> {
+        let The::Collection { domain, .. } = self else {
+            return None;
+        };
+        if key.primitive_part().required() != Primitive::from(Type::String) {
+            return None;
+        }
+        let interval = key.refinement()?.interval.as_ref()?;
+        if interval.value_type != Type::String {
+            return None;
+        }
+        let mut attribute = attribute;
+        let mut bounded = false;
+        for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
+            let Some(bound) = bound else { continue };
+            let Some((Value::String(key), [])) = decode_value(Type::String, &bound.encoded) else {
+                continue;
+            };
+            let Ok(entry) = CorpusRelation::try_from(format!("{}/{key}", domain.as_str())) else {
+                continue;
+            };
+            attribute = attribute.with_interval(&Value::Symbol(entry), bound.inclusive, lower)?;
+            bounded = true;
+        }
+        bounded.then_some(attribute)
     }
 
     /// The body variable a collection field's scan binds the matched
@@ -844,7 +891,7 @@ impl AttributeDescriptor {
         if let Some(content_type) = self.content_type {
             entries.push((
                 field::AS,
-                ENTITY.reference_of(content_type.uri().as_bytes()),
+                ENTITY.reference_of(identity::type_name(content_type).as_bytes()),
             ));
         }
         if !self.among().is_empty() {
@@ -1570,7 +1617,7 @@ mod collection_tests {
         if let Some(content_type) = sequence.content_type() {
             entries.push((
                 field::AS,
-                ENTITY.reference_of(content_type.uri().as_bytes()),
+                ENTITY.reference_of(identity::type_name(content_type).as_bytes()),
             ));
         }
         assert_eq!(sequence.reference(), ATTRIBUTE.map(entries));

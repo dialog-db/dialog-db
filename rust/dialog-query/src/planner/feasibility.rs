@@ -1,5 +1,6 @@
 use crate::error::Infeasible;
 use crate::pattern::Pattern;
+use crate::rule::deductive::within::LAYER;
 use crate::schema::Requirement;
 use crate::types::Any;
 use crate::{Environment, Parameters, Premise, Schema, Term};
@@ -134,9 +135,53 @@ impl Premise {
     /// [`categorize`], because it is the planner's notion of
     /// feasibility rather than general premise behavior.
     pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
-        let is_negation = matches!(self, Premise::Unless(_));
-        let (binds, requires) =
-            categorize(&self.schema(), &self.parameters(), is_negation, environment);
+        Needs::of(self).feasible(environment)
+    }
+}
+
+/// What [`Premise::feasible`] reads of a premise, for one that is asked
+/// again as more is bound: the premise makes its schema and its parameters
+/// anew each time it is asked for them.
+pub(crate) struct Needs {
+    schema: Schema,
+    parameters: Parameters,
+    is_negation: bool,
+}
+
+impl Needs {
+    pub(crate) fn of(premise: &Premise) -> Self {
+        Needs {
+            schema: premise.schema(),
+            parameters: premise.parameters(),
+            is_negation: matches!(premise, Premise::Unless(_)),
+        }
+    }
+
+    /// The variables the premise reads or binds.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.parameters.iter().filter_map(|(_, term)| term.name())
+    }
+
+    /// The variables a premise beside this one can join it on: all but the one
+    /// for the layer it reads. That is the same variable in every premise
+    /// where a rule is asked of one layer ([`LAYER`]), which ties none of them
+    /// to another.
+    pub(crate) fn joins(&self) -> impl Iterator<Item = &str> {
+        self.parameters
+            .iter()
+            .filter(|(name, _)| *name != "in")
+            .filter_map(|(_, term)| term.name())
+            .filter(|name| *name != LAYER)
+    }
+
+    /// The premise's [`feasible`](Premise::feasible).
+    pub(crate) fn feasible(&self, environment: &Environment) -> Result<Environment, Infeasible> {
+        let (binds, requires) = categorize(
+            &self.schema,
+            &self.parameters,
+            self.is_negation,
+            environment,
+        );
         if requires.is_empty() {
             Ok(binds)
         } else {

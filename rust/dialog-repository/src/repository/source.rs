@@ -55,6 +55,8 @@ use std::sync::Arc;
 
 use crate::repository::branch::BranchMetadata;
 use crate::repository::branch::LayerMetadataMemo;
+use crate::repository::branch::dropped::Dropped;
+use crate::repository::branch::induction::Clear;
 use crate::repository::caches::CacheBudget;
 use crate::rules::{RuleCache, RuleContent, SharedRuleCache};
 use crate::schema::Replica;
@@ -192,6 +194,14 @@ impl<'a> Live<'a> {
         }
     }
 
+    /// The merges dropped on this line, and on those it shares caches with.
+    pub(crate) fn dropped(self) -> &'a Dropped {
+        match self {
+            Live::Branch(branch) => branch.dropped(),
+            Live::Snapshot(snapshot) => &snapshot.caches().dropped,
+        }
+    }
+
     /// The live-spine slot commits on this line reuse.
     pub(crate) fn spine(self) -> &'a SpineSlot {
         match self {
@@ -242,6 +252,15 @@ impl<'a> View<'a> {
     /// The branch behind this view, when its line is one.
     pub(crate) fn branch(&self) -> Option<&'a Branch> {
         self.live.branch()
+    }
+
+    /// The branch this view reads at a revision of: the one behind it, or
+    /// the one its snapshot is a staged revision of.
+    pub(crate) fn named(&self) -> Option<&'a Branch> {
+        match self.live {
+            Live::Branch(branch) => Some(branch),
+            Live::Snapshot(snapshot) => snapshot.staged_on(),
+        }
     }
 
     /// The revision this view names: `None` for a branch with no
@@ -300,7 +319,7 @@ impl<'a> View<'a> {
         &self,
         operator: &Capability<Operator>,
     ) -> Option<BranchMetadata> {
-        self.branch()
+        self.named()
             .map(|branch| branch.metadata_at(operator, self.revision()))
     }
 
@@ -327,6 +346,11 @@ impl<'a> View<'a> {
     /// The shared causal-context memo.
     pub(crate) fn contexts(&self) -> ContextCache {
         self.live.contexts()
+    }
+
+    /// The merges dropped on this line.
+    pub(crate) fn dropped(&self) -> &'a Dropped {
+        self.live.dropped()
     }
 
     /// The live-spine slot commits on this line reuse.
@@ -429,10 +453,32 @@ impl<'a> View<'a> {
 }
 
 /// A line held by value, behind a [`Source`].
+///
+/// Each variant is one pointer, so a [`Source`] is the size of a
+/// [`View`] and a read collects its views into sources in place, with no
+/// allocation of its own: a durable layer that stands at a tree this
+/// replica cannot read is held behind one pointer with its reason.
 #[derive(Debug, Clone)]
 enum Held {
     Branch(Arc<Branch>),
     Snapshot(Arc<Snapshot>),
+    Unread(Arc<UnreadLine>),
+}
+
+// A read collects its views into sources in place
+// (`QueryLayer::composite`), which reuses the views' buffer only while a
+// source is no larger than a view and aligned as one.
+const _: () = assert!(
+    size_of::<Source>() <= size_of::<View<'static>>()
+        && align_of::<Source>() == align_of::<View<'static>>()
+);
+
+/// A durable layer's line standing at a tree this replica cannot read,
+/// and why ([`Source::unreadable`]).
+#[derive(Debug)]
+struct UnreadLine {
+    snapshot: Snapshot,
+    unread: Unreadable,
 }
 
 /// A pinned line that owns its branch or snapshot: a [`View`] whose only
@@ -452,12 +498,22 @@ pub(crate) struct Source {
     revision: Option<Revision>,
 }
 
+/// A durable layer that stands at a tree this replica cannot read: the
+/// layer, the tree, and what did not read, naming the block.
+#[derive(Debug)]
+pub(crate) struct Unreadable {
+    pub(crate) layer: Entity,
+    pub(crate) tree: String,
+    pub(crate) reason: String,
+}
+
 impl Source {
     /// The line held, borrowed.
     fn live(&self) -> Live<'_> {
         match &self.held {
             Held::Branch(branch) => Live::Branch(branch),
             Held::Snapshot(snapshot) => Live::Snapshot(snapshot),
+            Held::Unread(line) => Live::Snapshot(&line.snapshot),
         }
     }
 
@@ -476,6 +532,20 @@ impl Source {
     pub(crate) fn overlay(&self) -> &Ephemeral {
         self.live().overlay()
     }
+
+    /// The error a read that takes this line fails with, when the line
+    /// stands at a tree this replica cannot read
+    /// ([`DialogCorpusError::UnreadLayer`]).
+    pub(crate) fn unread(&self) -> Option<DialogCorpusError> {
+        match &self.held {
+            Held::Unread(line) => Some(DialogCorpusError::UnreadLayer {
+                layer: line.unread.layer.clone(),
+                tree: line.unread.tree.clone(),
+                reason: line.unread.reason.clone(),
+            }),
+            Held::Branch(_) | Held::Snapshot(_) => None,
+        }
+    }
 }
 
 impl Source {
@@ -488,14 +558,34 @@ impl Source {
             revision,
         }
     }
+
+    /// `snapshot`, a durable layer's line, standing at a tree this
+    /// replica cannot read: every read that takes it fails, naming the
+    /// layer and the block ([`DialogCorpusError::UnreadLayer`]), and none
+    /// reads it as empty or at another tree.
+    pub(crate) fn unreadable(snapshot: Snapshot, unread: Unreadable) -> Self {
+        Source {
+            held: Held::Unread(Arc::new(UnreadLine { snapshot, unread })),
+            revision: None,
+        }
+    }
 }
 
 impl From<Branch> for Source {
     /// Pin `branch` at the head it stands at now (see [`Live::pin`]).
     fn from(branch: Branch) -> Self {
+        Self::from(Arc::new(branch))
+    }
+}
+
+impl From<Arc<Branch>> for Source {
+    /// Pin `branch` at the head it stands at now, over a handle its owner
+    /// keeps: a standing query reads its branch every poll without
+    /// copying it.
+    fn from(branch: Arc<Branch>) -> Self {
         let revision = branch.revision();
         Source {
-            held: Held::Branch(Arc::new(branch)),
+            held: Held::Branch(branch),
             revision,
         }
     }
@@ -543,6 +633,12 @@ pub(crate) struct Caches {
     /// [`Branch::layer_metadata`](crate::Branch)), so a branch opened again
     /// does not derive and key it again.
     pub(crate) metadata: LayerMetadataMemo,
+    /// Where nothing is owed the durable layers, so a branch opened again
+    /// commits without reading it.
+    pub(crate) owed: Clear,
+    /// The merges the branch dropped, for the next revisions of its line,
+    /// and of its durable layers' lines, to carry the records of.
+    pub(crate) dropped: Dropped,
     /// How large the caches of a set derived from this one (a transaction
     /// batch's) may grow.
     pub(crate) limits: CacheBudget,
@@ -565,6 +661,8 @@ impl Caches {
             rewrites: Cache::with_capacity(entries),
             spine: SpineSlot::new(),
             metadata: LayerMetadataMemo::default(),
+            owed: Clear::default(),
+            dropped: Dropped::default(),
             limits,
         }
     }

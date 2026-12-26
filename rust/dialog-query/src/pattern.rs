@@ -3,7 +3,8 @@
 //! ```text
 //! Pattern = Variable | Constant              the leaves: what a Term is
 //!         | Map   { key: Pattern ... , rest }
-//!         | List  [ Pattern ... , run ]
+//!         | Tuple [ Pattern ... , run ]
+//!         | List  ( Pattern ... , run )
 //! ```
 //!
 //! A pattern stands where a value does. Where the value is bound, the
@@ -19,13 +20,17 @@
 //!   matches no map that holds another. With a rest it matches a map
 //!   that holds its entries and binds the others to the rest, as a map.
 //!   A blank rest takes the others and binds nothing.
-//! - A list pattern with no run is the list of exactly its items. With
-//!   a run it matches a list that starts with its items and binds the
-//!   ones after them to the run, as a list.
+//! - A tuple pattern with no run is the tuple of exactly its items. With
+//!   a run it matches a tuple that starts with its items and binds the
+//!   ones after them to the run, as a tuple.
+//! - A list pattern does the same of a list. A tuple and a list of the
+//!   same items are two values, so neither pattern matches the other's.
 //!
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
+use crate::concept::query::growth::{largest, outgrown, weight};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,14 +45,16 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Composite, CompositeError, CompositeKind, Value};
 use crate::error::EvaluationError;
-use crate::proposition::Proposition;
+use crate::matching::reads_several;
+use crate::proposition::{Proposition, shaped};
 use crate::selection::{Match, Selection};
 use crate::term::{Term, buffer};
 use crate::try_stream;
+use crate::type_system::Type as Kind;
 use crate::types::Any;
 
-/// What a parameter holds: a variable, a constant, or a map or a list
-/// of patterns. See the [module](self).
+/// What a parameter holds: a variable, a constant, or a map, a tuple or
+/// a list of patterns. See the [module](self).
 ///
 /// A pattern is no larger than a [`Term<Any>`], so what holds a
 /// pattern where it held a term (an [`Equality`]'s two sides) is the
@@ -58,11 +65,22 @@ pub enum Pattern {
     Term(Term<Any>),
     /// A map of patterns by key.
     Map(MapPattern),
-    /// A list of patterns.
+    /// A tuple or a list of patterns (see [`ListPattern::is_tuple`]).
     List(ListPattern),
 }
 
 const _: () = assert!(size_of::<Pattern>() == size_of::<Term<Any>>());
+
+/// A leaf of a pattern, and how deep in the pattern's value its own stands.
+/// A rest or a run is a map or a list itself, as deep as the one it is of,
+/// but the one built of it holds more than it does.
+pub(crate) struct LeafDepth<'a> {
+    pub(crate) term: &'a Term<Any>,
+    /// How much deeper the pattern's value is where the leaf builds it.
+    pub(crate) builds: usize,
+    /// How much shallower the leaf is where it is taken out of the value.
+    pub(crate) takes: usize,
+}
 
 /// A map pattern: a pattern for the value under each key it names, and
 /// what the entries it did not name are bound to.
@@ -76,14 +94,17 @@ pub struct MapPattern {
     rest: Option<Box<Term<Any>>>,
 }
 
-/// A list pattern: a pattern for each of its first items, and what the
-/// items after them are bound to.
+/// A tuple's or a list's pattern: a pattern for each of its first items,
+/// and what the items after them are bound to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ListPattern {
+    /// Whether it is a tuple's, and matches tuples alone, or a list's, and
+    /// matches lists alone.
+    tuple: bool,
     /// The first items, in order.
     items: Vec<Pattern>,
-    /// What the items after them are bound to, as a list. `None` when
-    /// the list holds no other item.
+    /// What the items after them are bound to, as a value of the kind
+    /// matched. `None` when it holds no other item.
     run: Option<Box<Term<Any>>>,
 }
 
@@ -171,13 +192,43 @@ impl ListPattern {
     /// The pattern of a list that holds exactly `items`.
     pub fn new(items: impl IntoIterator<Item = Pattern>) -> Self {
         Self {
+            tuple: false,
             items: items.into_iter().collect(),
             run: None,
         }
     }
 
-    /// This pattern with the items after its own bound to `run`, as a
-    /// list. A blank takes them and binds nothing.
+    /// The pattern of a tuple that holds exactly `items`.
+    pub fn tuple(items: impl IntoIterator<Item = Pattern>) -> Self {
+        Self {
+            tuple: true,
+            ..Self::new(items)
+        }
+    }
+
+    /// Whether this is the pattern of a tuple, and not of a list.
+    pub fn is_tuple(&self) -> bool {
+        self.tuple
+    }
+
+    /// The kind of value this pattern matches and builds.
+    pub fn kind(&self) -> CompositeKind {
+        match self.tuple {
+            true => CompositeKind::Tuple,
+            false => CompositeKind::List,
+        }
+    }
+
+    /// The value of this pattern's kind that `items` make.
+    fn holding(&self, items: impl IntoIterator<Item = Value>) -> Result<Composite, CompositeError> {
+        match self.tuple {
+            true => Composite::tuple(items),
+            false => Composite::list(items),
+        }
+    }
+
+    /// This pattern with the items after its own bound to `run`, as a value
+    /// of its kind. A blank takes them and binds nothing.
     pub fn with_run(mut self, run: Term<Any>) -> Self {
         self.run = Some(Box::new(run));
         self
@@ -214,6 +265,12 @@ impl Pattern {
         Pattern::List(ListPattern::new(items.into_iter().map(Into::into)))
     }
 
+    /// The pattern of a tuple that holds exactly `items`. Use
+    /// [`ListPattern::with_run`] to take the ones after them.
+    pub fn tuple<P: Into<Pattern>>(items: impl IntoIterator<Item = P>) -> Self {
+        Pattern::List(ListPattern::tuple(items.into_iter().map(Into::into)))
+    }
+
     /// The leaf this pattern is, when it is one.
     pub fn as_term(&self) -> Option<&Term<Any>> {
         match self {
@@ -248,7 +305,7 @@ impl Pattern {
         Premise::from(Constraint::Equality(Equality::between(self, other)))
     }
 
-    /// Whether this pattern is a map or a list.
+    /// Whether this pattern is a map, a tuple or a list.
     pub fn is_composite(&self) -> bool {
         !matches!(self, Pattern::Term(_))
     }
@@ -259,6 +316,36 @@ impl Pattern {
         let mut terms = Vec::new();
         self.collect(&mut terms);
         terms
+    }
+
+    /// Every leaf of this pattern with how deep in it the leaf stands.
+    pub(crate) fn depths(&self) -> Vec<LeafDepth<'_>> {
+        let mut leaves = Vec::new();
+        self.collect_depths(0, &mut leaves);
+        leaves
+    }
+
+    fn collect_depths<'a>(&'a self, depth: usize, leaves: &mut Vec<LeafDepth<'a>>) {
+        let (rest, inner): (_, Vec<&Pattern>) = match self {
+            Pattern::Term(term) => {
+                leaves.push(LeafDepth {
+                    term,
+                    builds: depth,
+                    takes: depth,
+                });
+                return;
+            }
+            Pattern::Map(map) => (&map.rest, map.entries.iter().map(|(_, it)| it).collect()),
+            Pattern::List(list) => (&list.run, list.items.iter().collect()),
+        };
+        for pattern in inner {
+            pattern.collect_depths(depth + 1, leaves);
+        }
+        leaves.extend(rest.as_deref().map(|term| LeafDepth {
+            term,
+            builds: depth + 1,
+            takes: depth,
+        }));
     }
 
     fn collect<'a>(&'a self, terms: &mut Vec<&'a Term<Any>>) {
@@ -346,20 +433,43 @@ impl Pattern {
                 rest: map.rest.as_deref().map(|rest| Box::new(f(rest))),
             }),
             Pattern::List(list) => Pattern::List(ListPattern {
+                tuple: list.tuple,
                 items: list.items.iter().map(|item| item.map_terms(f)).collect(),
                 run: list.run.as_deref().map(|run| Box::new(f(run))),
             }),
         }
     }
 
-    /// Whether this pattern, a member of a map, is a variable of a kind
-    /// that may be absent: a member the map may not hold.
+    /// Whether this pattern, a member of a map, is a variable or a blank of
+    /// a kind that may be absent: a member the map may not hold. A rule that
+    /// uses the variable once holds a blank in its place.
     fn optional_member(&self) -> Option<&Term<Any>> {
         match self {
-            Pattern::Term(term @ Term::Variable { name: Some(_), .. }) if term.is_optional() => {
-                Some(term)
-            }
+            Pattern::Term(term @ Term::Variable { .. }) if term.is_optional() => Some(term),
             _ => None,
+        }
+    }
+
+    /// Collect into `found` the variable of every optional member of a
+    /// map in this pattern, at any depth.
+    pub(crate) fn optional_members(&self, found: &mut HashSet<String>) {
+        match self {
+            Pattern::Term(_) => {}
+            Pattern::Map(map) => {
+                for (_, part) in &map.entries {
+                    match part.optional_member().and_then(Term::name) {
+                        Some(name) => {
+                            found.insert(name.to_string());
+                        }
+                        None => part.optional_members(found),
+                    }
+                }
+            }
+            Pattern::List(list) => {
+                for part in &list.items {
+                    part.optional_members(found);
+                }
+            }
         }
     }
 
@@ -377,16 +487,47 @@ impl Pattern {
     /// is absent in `row`, and of a kind that may be (an optional
     /// member), is left out of the map; absent anywhere else, a variable
     /// makes no value.
+    ///
+    /// A variable of a refined type that reads some numbers as others
+    /// ([`reads_several`]), a member of a `natural:8`
+    /// field, is built as its value read through the type: the whole
+    /// number below. The record holds
+    /// what the member's type reads, however the variable was bound.
     pub fn build(&self, row: &Match) -> Option<Value> {
-        let leaf = |term: &Term<Any>| match term {
-            Term::Constant(value) => Some(value.clone()),
-            Term::Variable {
-                name: Some(name), ..
-            } => row.value_of(name).cloned(),
-            Term::Variable { name: None, .. } => None,
+        self.build_within(row, &mut largest(false)).ok().flatten()
+    }
+
+    /// [`build`](Self::build), for a row of a rule on a cycle that makes
+    /// values: `Err` where the value is too large or nests too deep, which
+    /// ends the recursion. For any other row it makes no value there either.
+    pub(crate) fn make(&self, row: &Match) -> Result<Option<Value>, EvaluationError> {
+        match self.build_within(row, &mut largest(row.is_bounded())) {
+            Err(error) if row.is_bounded() => Err(error),
+            made => Ok(made.ok().flatten()),
+        }
+    }
+
+    /// [`build`](Self::build), of parts that weigh no more than `room`.
+    /// `Err` where they weigh more, or where the value nests too deep.
+    fn build_within(
+        &self,
+        row: &Match,
+        room: &mut usize,
+    ) -> Result<Option<Value>, EvaluationError> {
+        let made = |made: Result<Composite, CompositeError>| match made {
+            Ok(made) => Ok(Some(Value::Composite(made))),
+            Err(CompositeError::TooDeep | CompositeError::TooLarge) => Err(outgrown()),
+            Err(_) => Ok(None),
         };
-        let composite = match self {
-            Pattern::Term(term) => return leaf(term),
+        let leaf = |term: &Term<Any>, room: &mut usize| {
+            let value = Self::leaf(term, row);
+            if let Some(value) = &value {
+                *room = room.checked_sub(weight(value)).ok_or_else(outgrown)?;
+            }
+            Ok::<_, EvaluationError>(value)
+        };
+        match self {
+            Pattern::Term(term) => leaf(term, room),
             Pattern::Map(map) => {
                 let mut entries = Vec::with_capacity(map.entries.len());
                 for (key, pattern) in &map.entries {
@@ -395,45 +536,59 @@ impl Pattern {
                     if pattern.absent_member(row) {
                         continue;
                     }
-                    entries.push((key.clone(), pattern.build(row)?));
+                    let Some(value) = pattern.build_within(row, room)? else {
+                        return Ok(None);
+                    };
+                    entries.push((key.clone(), value));
                 }
                 if let Some(rest) = map.rest.as_deref() {
-                    let Value::Composite(others) = leaf(rest)? else {
-                        return None;
+                    let Some(Value::Composite(others)) = leaf(rest, room)? else {
+                        return Ok(None);
                     };
-                    if others.kind() != CompositeKind::Map {
-                        return None;
+                    if !others.is_map() || entries.iter().any(|(key, _)| others.has(key)) {
+                        return Ok(None);
                     }
-                    let named: Vec<_> = entries.iter().map(|(key, _)| key.clone()).collect();
-                    let rest: Vec<_> = others.entries().collect();
-                    if rest.iter().any(|(key, _)| named.contains(key)) {
-                        return None;
-                    }
-                    let mut all = entries;
-                    all.extend(rest);
-                    Composite::map(all).ok()?
-                } else {
-                    Composite::map(entries).ok()?
+                    return made(others.with(entries));
                 }
+                made(Composite::map(entries))
             }
             Pattern::List(list) => {
                 let mut items = Vec::with_capacity(list.items.len());
                 for pattern in &list.items {
-                    items.push(pattern.build(row)?);
+                    let Some(value) = pattern.build_within(row, room)? else {
+                        return Ok(None);
+                    };
+                    items.push(value);
                 }
                 if let Some(run) = list.run.as_deref() {
-                    let Value::Composite(others) = leaf(run)? else {
-                        return None;
+                    let Some(Value::Composite(others)) = leaf(run, room)? else {
+                        return Ok(None);
                     };
-                    if others.kind() != CompositeKind::List {
-                        return None;
+                    if others.kind() != list.kind() {
+                        return Ok(None);
                     }
-                    items.extend(others.items());
+                    return made(others.preceded_by(items));
                 }
-                Composite::list(items).ok()?
+                made(list.holding(items))
             }
-        };
-        Some(Value::Composite(composite))
+        }
+    }
+
+    /// The value `term` is under `row`.
+    fn leaf(term: &Term<Any>, row: &Match) -> Option<Value> {
+        match term {
+            Term::Constant(value) => Some(value.clone()),
+            Term::Variable {
+                name: Some(name), ..
+            } => {
+                let value = row.value_of(name).cloned()?;
+                match reading_apart(term) {
+                    Some(kind) => kind.view(value),
+                    None => Some(value),
+                }
+            }
+            Term::Variable { name: None, .. } => None,
+        }
     }
 
     /// The value this pattern is, when it holds no variable.
@@ -471,15 +626,22 @@ impl Pattern {
     /// premises ran first: the one that binds the pattern's variables,
     /// after which the record is built and looked for, or the one that
     /// reads the record, after which it is taken apart.
+    ///
+    /// A leaf of a refined type that reads some numbers as others
+    /// ([`reading_apart`]) matches by the number the type reads, as a scan
+    /// of such a field does: the pattern builds that number of what it
+    /// binds ([`Self::build`]), and a pin (a blank) is never built.
     fn take_apart(&self, value: &Value, row: &mut Match) -> Result<bool, EvaluationError> {
         let composite = match self {
             Pattern::Term(Term::Constant(constant)) => return Ok(value.same_number(constant)),
             Pattern::Term(term) => {
+                let read = reading_apart(term).and_then(|kind| kind.view(value.clone()));
+                let read = read.as_ref().unwrap_or(value);
                 return Ok(unify_leaf(term, value, row)
                     && term
                         .name()
                         .and_then(|name| row.value_of(name))
-                        .is_none_or(|bound| bound.same_number(value)));
+                        .is_none_or(|bound| bound.same_number(read)));
             }
             _ => match value {
                 Value::Composite(composite) => composite.clone(),
@@ -531,20 +693,18 @@ impl Pattern {
                 match pattern.rest.as_deref() {
                     None | Some(Term::Variable { name: None, .. }) => Ok(true),
                     Some(rest) => {
-                        let others = composite.entries().filter(|(key, _)| {
-                            !pattern.entries.iter().any(|(named, _)| named == key)
-                        });
+                        let named = pattern.entries.iter().map(|(key, _)| key);
                         // Entries read out of a map make a map: what is
                         // refused here is a map past the encoder's
                         // limits, which the one read already is not.
-                        let Ok(others) = Composite::map(others) else {
+                        let Some(others) = composite.without(named) else {
                             return Ok(false);
                         };
                         Ok(unify_leaf(rest, &Value::Composite(others), row))
                     }
                 }
             }
-            (Pattern::List(pattern), CompositeKind::List) => {
+            (Pattern::List(pattern), kind) if kind == pattern.kind() => {
                 let named = pattern.items.len();
                 let held = composite.len();
                 if held < named || (pattern.run.is_none() && held != named) {
@@ -564,8 +724,9 @@ impl Pattern {
                 match pattern.run.as_deref() {
                     None | Some(Term::Variable { name: None, .. }) => Ok(true),
                     Some(run) => {
-                        // Items read out of a list make a list, as above.
-                        let Ok(others) = Composite::list(items) else {
+                        // Items read out of a tuple make a tuple, and of a
+                        // list a list, as above.
+                        let Some(others) = composite.after(named) else {
                             return Ok(false);
                         };
                         Ok(unify_leaf(run, &Value::Composite(others), row))
@@ -577,15 +738,35 @@ impl Pattern {
     }
 }
 
+/// The type of `term` where it is refined and reads some numbers as
+/// others ([`reads_several`]), a member of a `natural:8`
+/// field: `None` for every other term, which a pattern builds
+/// and matches as the value it is. Borrowed from the term, so a leaf of
+/// no type, or of a type with no refinement, costs one match and no
+/// call.
+#[inline]
+fn reading_apart(term: &Term<Any>) -> Option<&Kind> {
+    match term {
+        Term::Variable {
+            descriptor: Any(Some(kind @ Kind::Refined(..))),
+            ..
+        } if reads_several(kind) => Some(kind),
+        _ => None,
+    }
+}
+
 /// Match a pattern that is a term against a value: a constant by the
 /// value it reads as, as a scan matches one, and a variable by binding
 /// it, which a variable bound to another value, or typed for another,
-/// refuses. Inside a map or a list a leaf is matched more narrowly
-/// (`Pattern::take_apart`).
+/// refuses. A blank binds nothing, and takes only a value its type, where
+/// it has one, reads, as a variable of that type does. Inside a map or a
+/// list a leaf is matched more narrowly (`Pattern::take_apart`).
 fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
     match term {
         Term::Constant(constant) => value == constant || value.reads_as(constant),
-        Term::Variable { name: None, .. } => true,
+        Term::Variable { name: None, .. } => term
+            .kind()
+            .is_none_or(|kind| kind.admits(value) || kind.view(value.clone()).is_some()),
         variable => row.bind(variable, value.clone()).is_ok(),
     }
 }
@@ -628,8 +809,8 @@ impl From<ListPattern> for Pattern {
 }
 
 /// How a pattern is written: `?name` for a variable, `_` for a blank, a
-/// constant as its value, `{key: pattern, ...rest}` for a map and `[item,
-/// ...run]` for a list. Two patterns
+/// constant as its value, `{key: pattern, ...rest}` for a map, `[item,
+/// ...run]` for a tuple and `(item, ...run)` for a list. Two patterns
 /// written alike are one pattern but for the types their variables
 /// declare.
 impl fmt::Display for Pattern {
@@ -667,7 +848,11 @@ impl fmt::Display for Pattern {
                 write!(f, "}}")
             }
             Pattern::List(list) => {
-                write!(f, "[")?;
+                let (open, close) = match list.tuple {
+                    true => ('[', ']'),
+                    false => ('(', ')'),
+                };
+                write!(f, "{open}")?;
                 for (index, pattern) in list.items.iter().enumerate() {
                     if index > 0 {
                         write!(f, ", ")?;
@@ -675,7 +860,7 @@ impl fmt::Display for Pattern {
                     write!(f, "{pattern}")?;
                 }
                 rest(list.items.is_empty(), list.run.as_deref(), f)?;
-                write!(f, "]")
+                write!(f, "{close}")
             }
         }
     }
@@ -689,7 +874,7 @@ impl fmt::Display for Pattern {
 /// as its value. A map or a list is written under the one key `match`,
 /// as a composite value is written for a human reader (see
 /// [`Composite`]): a map as its entries, each a pair of a key and a
-/// pattern, and a list as its items. What takes the entries or the items
+/// pattern, and a tuple or a list as its items. What takes the entries or the items
 /// a pattern does not name stands beside them under `...`:
 ///
 /// ```text
@@ -702,14 +887,15 @@ impl fmt::Display for Pattern {
 ///
 /// [?first, "math", ...?more]
 ///
-/// { "match": { "list": [
+/// { "match": { "tuple": [
 ///     { "?": { "name": "first" } },
 ///     { "text:": "math" }
 ///   ], "...": { "?": { "name": "more" } } } }
 /// ```
 ///
-/// Inside a pattern a map or a list is `{ "map": .. }` or
-/// `{ "list": .. }` again, with no `match`. A key is any value a map
+/// A list is written as a tuple is, under `list`. Inside a pattern each is
+/// `{ "map": .. }`, `{ "tuple": .. }` or `{ "list": .. }` again, with no
+/// `match`. A key is any value a map
 /// holds as a key, text, a symbol or a number alike, and a constant is
 /// written under the name of its type wherever it stands in a pattern.
 /// Every pattern is written one way: the entries in the order the map
@@ -733,6 +919,8 @@ impl serde::Serialize for Pattern {
 const MATCH: &str = "match";
 /// The key a map pattern's entries are written under, as a map's are.
 const MAP: &str = "map";
+/// The key a tuple pattern's items are written under, as a tuple's are.
+const TUPLE: &str = "tuple";
 /// The key a list pattern's items are written under, as a list's are.
 const LIST: &str = "list";
 /// The key what takes the rest of a map or of a list is written under.
@@ -763,7 +951,13 @@ impl serde::Serialize for Within<'_> {
         let mut written = serializer.serialize_map(Some(1 + usize::from(rest.is_some())))?;
         match self.0 {
             Pattern::Map(map) => written.serialize_entry(MAP, &Entries(map))?,
-            Pattern::List(list) => written.serialize_entry(LIST, &Items(list))?,
+            Pattern::List(list) => {
+                let key = match list.tuple {
+                    true => TUPLE,
+                    false => LIST,
+                };
+                written.serialize_entry(key, &Items(list))?
+            }
             Pattern::Term(_) => {}
         }
         if let Some(rest) = rest {
@@ -860,18 +1054,22 @@ impl Pattern {
         Pattern::term(raw)
     }
 
-    /// What stands under `match`, at any depth: `{ "map": .. }` or
-    /// `{ "list": .. }`, each with what takes the rest beside it, or a
+    /// What stands under `match`, at any depth: `{ "map": .. }`,
+    /// `{ "tuple": .. }` or `{ "list": .. }`, each with what takes the rest beside it, or a
     /// term.
     fn within(raw: serde_json::Value) -> Result<Pattern, String> {
         let serde_json::Value::Object(mut shape) = raw else {
             return Pattern::term(raw).map(Pattern::Term);
         };
-        let kind = match (shape.contains_key(MAP), shape.contains_key(LIST)) {
-            (true, false) => MAP,
-            (false, true) => LIST,
-            (true, true) => return Err(format!("`{MAP}` and `{LIST}` stand together")),
-            (false, false) => {
+        let mut kinds = [MAP, TUPLE, LIST]
+            .into_iter()
+            .filter(|kind| shape.contains_key(*kind));
+        let kind = match (kinds.next(), kinds.next()) {
+            (Some(kind), None) => kind,
+            (Some(one), Some(other)) => {
+                return Err(format!("`{one}` and `{other}` stand together"));
+            }
+            (None, _) => {
                 return Pattern::term(serde_json::Value::Object(shape)).map(Pattern::Term);
             }
         };
@@ -883,13 +1081,15 @@ impl Pattern {
         let serde_json::Value::Array(parts) = parts else {
             return Err(format!("under `{kind}` stands a list, not {parts}"));
         };
-        if kind == LIST {
-            let list = ListPattern::new(
-                parts
-                    .into_iter()
-                    .map(Pattern::within)
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
+        if kind != MAP {
+            let items = parts
+                .into_iter()
+                .map(Pattern::within)
+                .collect::<Result<Vec<_>, _>>()?;
+            let list = match kind == TUPLE {
+                true => ListPattern::tuple(items),
+                false => ListPattern::new(items),
+            };
             return Ok(match rest {
                 Some(run) => list.with_run(run),
                 None => list,
@@ -987,6 +1187,7 @@ pub(crate) fn holds_shape(proposition: &Proposition) -> bool {
         Proposition::Constraint(Constraint::Equality(equality)) => {
             equality.this.is_composite() || equality.is.is_composite()
         }
+        Proposition::Shaped(_) => true,
         _ => false,
     }
 }
@@ -1026,20 +1227,46 @@ pub(crate) fn held<'a>(premises: impl IntoIterator<Item = &'a Premise>) -> Optio
 /// which two premises cannot say, and its concept takes its own
 /// parameters apart when it runs (see
 /// [`ConceptQuery`](crate::ConceptQuery)).
+///
+/// A shaped premise (see [`shaped`](crate::proposition::shaped)) is
+/// lowered alike: an attribute read or a formula reads the whole in its
+/// cell, the equality with the pattern beside it, and a read by key
+/// reads its collection's domain with the key split off it.
 pub(crate) fn lower(premises: Vec<Premise>) -> Vec<Premise> {
+    lower_with(premises, Lowering::Every, &mut 0)
+}
+
+/// Which premises [`lower_with`] lowers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lowering {
+    /// Concept premises holding a pattern, and shaped premises.
+    Every,
+    /// Concept premises holding a pattern alone: a rule keeps its shaped
+    /// premises as written for its identity and its body.
+    Concepts,
+}
+
+/// [`lower`] of the premises `which` names, each whole of a pattern
+/// that holds a blank numbered on from `number`, so two passes over one
+/// body number them apart.
+pub(crate) fn lower_with(
+    premises: Vec<Premise>,
+    which: Lowering,
+    number: &mut u64,
+) -> Vec<Premise> {
     if !premises.iter().any(|premise| {
         matches!(premise, Premise::Assert(Proposition::Concept(query)) if query.terms.has_shapes())
+            || (which == Lowering::Every && shaped::lowers(premise))
     }) {
         return premises;
     }
-    let mut number = 0u64;
     let mut lowered = Vec::with_capacity(premises.len() + 1);
     for premise in premises {
         match premise {
             Premise::Assert(Proposition::Concept(query)) if query.terms.has_shapes() => {
                 let (terms, shapes) = query.terms.lowered_by(|| {
-                    number += 1;
-                    number
+                    *number += 1;
+                    *number
                 });
                 lowered.push(Premise::Assert(Proposition::Concept(ConceptQuery {
                     predicate: query.predicate,
@@ -1051,6 +1278,15 @@ pub(crate) fn lower(premises: Vec<Premise>) -> Vec<Premise> {
                         shape.pattern.as_ref().clone(),
                     ))));
                 }
+            }
+            Premise::Assert(Proposition::Shaped(shaped)) if which == Lowering::Every => {
+                shaped.lower(
+                    &mut || {
+                        *number += 1;
+                        *number
+                    },
+                    &mut lowered,
+                );
             }
             other => lowered.push(other),
         }
@@ -1070,7 +1306,7 @@ pub fn build<'a, M: Selection + 'a>(shapes: Arc<[Shape]>, selection: M) -> impl 
                 if row.contains(&shape.whole) {
                     continue;
                 }
-                if let Some(value) = shape.pattern.build(&row) {
+                if let Some(value) = shape.pattern.make(&row)? {
                     row.bind(&shape.whole, value)?;
                 }
             }

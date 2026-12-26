@@ -303,6 +303,11 @@ let
       name,
       args ? "",
       target ? null,
+      # What to compile before the archive's own command compiles the rest:
+      # arguments for `cargo test --no-run`. They have to select what the
+      # archive selects of the same units (profile, target, features), or
+      # the archive compiles them again.
+      first ? null,
     }:
     let
       isWasm = target == "wasm32-unknown-unknown";
@@ -347,7 +352,11 @@ let
         pname = "tests-${name}";
         cargoArtifacts = dependencies;
 
-        buildPhaseCargoCommand = archive "./tests-${name}.tar.zst";
+        buildPhaseCargoCommand =
+          pkgs.lib.optionalString (first != null) ''
+            cargo test --no-run ${first}
+          ''
+          + archive "./tests-${name}.tar.zst";
 
         installPhaseCommand = ''
           mkdir -p $out
@@ -405,6 +414,22 @@ let
         buildPhaseCargoCommand = ''
           cargo test --locked -p dialog-common --lib
           cargo test --locked -p dialog-common --doc
+        '';
+        doInstallCargoArtifacts = false;
+      }
+    );
+
+    # Every test build of dialog-notation turns its `repository` feature
+    # on (its dev-dependency on itself takes the defaults), so this is the
+    # one place it builds as a renderer crate takes it: the checked
+    # template tree and `view::places` under `markup`, with no repository.
+    notationMarkup = craneLib.mkCargoDerivation (
+      commonAttributes
+      // {
+        pname = "dialog-db-notation-markup-check";
+        cargoArtifacts = nativeArtifacts;
+        buildPhaseCargoCommand = ''
+          cargo rustc --locked -p dialog-notation --lib --no-default-features --features markup -- -D warnings
         '';
         doInstallCargoArtifacts = false;
       }

@@ -1,76 +1,90 @@
-//! A quick way to show bytes are a composite's canonical encoding: one pass
-//! over them, no tree built, nothing written again.
+//! Whether bytes are a composite's canonical encoding, told in one pass over
+//! them: no tree is built and nothing is written again.
 //!
-//! [`canonical`] answers `true` only for bytes that are exactly what the
-//! encoder writes for the content they hold, and `false` for any it cannot
-//! show to be, whether or not they are. [`Composite::from_bytes`] takes
-//! `true` as its answer and runs the full check (read every part into a
-//! tree, write it again, compare) on `false`, so its answers and its errors
-//! are the full check's; this only saves that check's cost on the bytes
-//! the encoder wrote, which are nearly all a reader meets.
+//! The encoder writes the table as every scalar the content holds, once,
+//! sorted by bytes (here: sorted strictly, each used, each the encoding of its
+//! value), then each body with its entries sorted by key, scalars before
+//! nested composites and scalars by their atom's place (here: the order is
+//! checked as it is met), every varint minimal (`read_varint` refuses any
+//! other), every sequence's offsets present exactly when it holds more than
+//! [`SCAN_LIMIT`] items, in the narrowest width, each where its item is, and
+//! its size the bytes it spans. Bytes that pass all of that are the bytes the
+//! encoder writes for them, and bytes that do not are not.
 //!
-//! Why `true` is right: the encoder writes the table as every scalar the
-//! content holds, once, sorted by bytes (here: sorted strictly, each used,
-//! each the encoding of its value), then each body with its entries sorted
-//! by key, scalars before nested composites and scalars by their atom's
-//! place (here: the order is checked as it is met, and a key with two
-//! nested composites, which the encoder orders by their bytes on their own,
-//! is left to the full check), every varint minimal (`read_varint` refuses
-//! any other), every sequence's offsets present exactly when it holds more
-//! than [`SCAN_LIMIT`] items, in the narrowest width, each where its item
-//! is, and its size the bytes it spans. Bytes that pass all of that are the
-//! bytes the encoder writes for them.
-//!
-//! [`Composite::from_bytes`]: super::Composite::from_bytes
+//! One thing is left open: two composites nested beside each other, in a set
+//! or under one key, stand in the order of the bytes each has on its own,
+//! which are not here to compare. [`Shown::Beside`] says there are some, and
+//! [`in_order`](super::encode::in_order) looks at their order.
 
 use std::str::from_utf8;
 
-use super::SCAN_LIMIT;
-use super::encode::{TOKEN_REF, scalar};
-use super::layout::{LAYOUT, LIST, MAP, Seq, TABLE, layout_of, read_varint, seq, slot_end};
+use super::encode::{TOKEN_REF, looked, scalar, step};
+use super::layout::{LAYOUT, MAP, SET, Seq, TABLE, layout_of, read_varint, seq, slot_end};
+use super::{MAX_DEPTH, SCAN_LIMIT};
 use crate::{ValueDataType, decode_value};
 
-/// How deep this pass follows nested composites before leaving the bytes
-/// to the full check, well inside [`MAX_DEPTH`](super::MAX_DEPTH).
-const DEEPEST: usize = 64;
+/// What one pass shows of bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shown {
+    /// They are a composite's canonical encoding.
+    Canonical,
+    /// They are, if the composites nested beside each other in them stand in
+    /// their order.
+    Beside,
+    /// They are not.
+    Not,
+}
 
-/// Whether `bytes` are shown, in one pass, to be a composite's canonical
-/// encoding. `false` says only that they were not shown to be.
-pub(super) fn canonical(bytes: &[u8]) -> bool {
+/// What one pass over `bytes` shows of them.
+pub(super) fn canonical(bytes: &[u8]) -> Shown {
     if layout_of(bytes) != LAYOUT {
-        return false;
+        return Shown::Not;
     }
     let Some(table) = seq(bytes, 0).filter(|table| table.kind == TABLE) else {
-        return false;
+        return Shown::Not;
     };
     let Some(count) = items_canonical(bytes, &table) else {
-        return false;
+        return Shown::Not;
     };
     // The atoms, sorted strictly, each the encoding of its value.
     let mut at = table.items;
     let mut previous: Option<&[u8]> = None;
     for _ in 0..count {
         let Some(end) = slot_end(bytes, at, table.end) else {
-            return false;
+            return Shown::Not;
         };
         let Some(atom) = bytes.get(at..end) else {
-            return false;
+            return Shown::Not;
         };
+        looked(atom.len());
         if previous.is_some_and(|previous| previous >= atom) || !atom_canonical(atom) {
-            return false;
+            return Shown::Not;
         }
         previous = Some(atom);
         at = end;
     }
     if at != table.end {
-        return false;
+        return Shown::Not;
     }
     // Every atom used, as the encoder's table holds only what is used.
-    let mut used = Used::new(count);
-    let Some(end) = body(bytes, table.end, count, &mut used, 0) else {
-        return false;
+    let mut found = Found {
+        used: Used::new(count),
+        beside: false,
     };
-    end == bytes.len() && used.all()
+    match body(bytes, table.end, count, &mut found, 0) {
+        Some(end) if end == bytes.len() && found.used.all() => match found.beside {
+            true => Shown::Beside,
+            false => Shown::Canonical,
+        },
+        _ => Shown::Not,
+    }
+}
+
+/// What the pass over a body finds.
+struct Found {
+    used: Used,
+    /// Whether two composites are nested beside each other.
+    beside: bool,
 }
 
 /// Which atoms a body refers to: a word of bits for up to 64 of them, more
@@ -108,25 +122,29 @@ impl Used {
     }
 }
 
-/// The body at `at`, a map or a list, checked: where it ends, or `None`
-/// when it is not shown canonical.
-fn body(bytes: &[u8], at: usize, atoms: usize, used: &mut Used, depth: usize) -> Option<usize> {
-    if depth >= DEEPEST {
+/// The body at `at`, a map, a tuple, a list or a set, checked: where it ends, or
+/// `None` when it is not canonical. A set's members are ordered as
+/// a key's values are, each once.
+fn body(bytes: &[u8], at: usize, atoms: usize, found: &mut Found, depth: usize) -> Option<usize> {
+    if depth >= MAX_DEPTH {
         return None;
     }
-    let body = seq(bytes, at).filter(|body| body.kind == MAP || body.kind == LIST)?;
+    let body = seq(bytes, at).filter(|body| body.kind != TABLE)?;
     items_canonical(bytes, &body)?;
     let mut cursor = body.items;
     // The last entry's key and what its value was: an atom's place, or a
     // nested composite.
     let mut last: Option<(usize, Option<usize>)> = None;
+    // The last member of a set, as `last` holds a value.
+    let mut member: Option<Option<usize>> = None;
     for _ in 0..body.count {
+        step();
         let (key, slot) = if body.kind == MAP {
             let (key, slot) = read_varint(bytes, cursor)?;
             if key >= atoms {
                 return None;
             }
-            used.mark(key);
+            found.used.mark(key);
             (Some(key), slot)
         } else {
             (None, cursor)
@@ -137,21 +155,28 @@ fn body(bytes: &[u8], at: usize, atoms: usize, used: &mut Used, depth: usize) ->
                 if index >= atoms || end > body.end {
                     return None;
                 }
-                used.mark(index);
+                found.used.mark(index);
                 (Some(index), end)
             }
             kind if kind == ValueDataType::Composite.byte() => {
-                (None, self::body(bytes, slot + 1, atoms, used, depth + 1)?)
+                (None, self::body(bytes, slot + 1, atoms, found, depth + 1)?)
             }
             _ => return None,
         };
         if let Some(key) = key {
             if let Some((last_key, last_value)) = last
-                && !(key > last_key || key == last_key && after(last_value, value))
+                && !(key > last_key || key == last_key && after(last_value, value, found))
             {
                 return None;
             }
             last = Some((key, value));
+        } else if body.kind == SET {
+            if let Some(previous) = member
+                && !after(previous, value, found)
+            {
+                return None;
+            }
+            member = Some(value);
         }
         cursor = end;
     }
@@ -160,13 +185,17 @@ fn body(bytes: &[u8], at: usize, atoms: usize, used: &mut Used, depth: usize) ->
 
 /// Whether a value under one key, `value`, comes strictly after the one
 /// before it, `last`, as the encoder orders them: scalars first, by their
-/// atom's place; a nested composite after them. Two nested composites
-/// under one key are not shown ordered here.
-fn after(last: Option<usize>, value: Option<usize>) -> bool {
+/// atom's place; a nested composite after them. Of two nested composites
+/// this only notes that they are there.
+fn after(last: Option<usize>, value: Option<usize>, found: &mut Found) -> bool {
     match (last, value) {
         (Some(last), Some(value)) => value > last,
         (Some(_), None) => true,
-        (None, _) => false,
+        (None, Some(_)) => false,
+        (None, None) => {
+            found.beside = true;
+            true
+        }
     }
 }
 

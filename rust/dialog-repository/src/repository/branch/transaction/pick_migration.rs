@@ -533,7 +533,7 @@ async fn a_branch_lists_the_rule_bodies_it_does_not_read() -> Result<()> {
         invalid(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `upgrade_rules` rewrites to 4".to_string()
+            "older: the body is in format 3, which `upgrade_rules` rewrites to 6".to_string()
         )]
     );
 
@@ -587,7 +587,7 @@ async fn a_branch_lists_the_rule_bodies_it_does_not_read() -> Result<()> {
     assert_eq!(listed.len(), 3, "{listed:?}");
     assert_eq!(
         reason(&newer),
-        "newer: the body is in format 99, and this release reads up to 5"
+        "newer: the body is in format 99, and this release reads up to 6"
     );
     assert!(reason(&garbage).starts_with("undecodable: "), "{listed:?}");
     assert_eq!(
@@ -661,7 +661,7 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
         errors(&branch, &operator).await?,
         vec![(
             older.clone(),
-            "older: the body is in format 3, which `upgrade_rules` rewrites to 4".to_string()
+            "older: the body is in format 3, which `upgrade_rules` rewrites to 6".to_string()
         )]
     );
 
@@ -725,7 +725,7 @@ async fn a_branch_answers_each_rule_it_does_not_read_as_an_error() -> Result<()>
     assert_eq!(listed.len(), 4, "{listed:?}");
     assert_eq!(
         reason(&newer),
-        "newer: the body is in format 99, and this release reads up to 5"
+        "newer: the body is in format 99, and this release reads up to 6"
     );
     assert!(reason(&garbage).starts_with("undecodable: "), "{listed:?}");
     assert_eq!(

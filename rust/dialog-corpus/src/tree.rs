@@ -33,17 +33,21 @@ use crate::Blake3Hash;
 use crate::reads::*;
 use async_stream::try_stream;
 use async_trait::async_trait;
-use dialog_capability::Provider;
+use dialog_capability::{Provider, Resume};
 use dialog_common::{Blake3Hash as NodeHash, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_search_tree::{
-    Buffer, Manifest, NodeCache, PersistentNode, PersistentTree, Value as TreeValue,
+    Buffer, DialogSearchTreeError, Entry, Manifest, NodeCache, PersistentNode, PersistentTree,
+    Value as TreeValue,
 };
-use futures_util::{Stream, StreamExt};
+use futures_util::stream::Fuse;
+use futures_util::{Stream, StreamExt, TryStreamExt, poll};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::iter::repeat_n;
 use std::ops::RangeInclusive;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
 use crate::history::{Cause, Claim, Record, RecordEntries, Version};
 use crate::key::value_payload as build_value_payload;
@@ -63,6 +67,9 @@ use crate::{NUMBER_BAND, encode_key_value_owned};
 
 pub mod distribution;
 pub mod rekey;
+mod replaced;
+
+pub use replaced::Replaced;
 
 /// The corpus: the body of claims a branch holds, in the search tree, keyed
 /// for the entity-, attribute- and value-ordered scans.
@@ -864,6 +871,23 @@ pub trait CorpusExt {
             + ConditionalSend
             + ConditionalSync
             + Clone;
+
+    /// Read the nodes that a scan of `one` and a scan of `other` both begin
+    /// with, so that the two can then run at once and find them in the node
+    /// cache (see `PersistentTree::read_shared_route`).
+    async fn read_shared_route<S>(
+        self,
+        store: S,
+        one: Selector<Constrained>,
+        other: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        Self: Sized,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone;
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -1097,6 +1121,28 @@ impl CorpusExt for Corpus {
         let mut upper = range.end().as_ref().to_vec();
         upper.push(0);
         Ok(tree.range_estimate(lower, &upper, &storage).await?)
+    }
+
+    async fn read_shared_route<S>(
+        self,
+        store: S,
+        one: Selector<Constrained>,
+        other: Selector<Constrained>,
+    ) -> Result<(), DialogCorpusError>
+    where
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSend
+            + ConditionalSync
+            + Clone,
+    {
+        // The ranges must be built under the manifest the facts were written
+        // with, the same requirement `scan` has.
+        let manifest = self.manifest(&store).await?;
+        let one = selector_range(&one.for_manifest(&manifest), &manifest);
+        let other = selector_range(&other.for_manifest(&manifest), &manifest);
+        let (one, other) = (one.start().as_ref(), other.start().as_ref());
+        Ok(PersistentTree::read_shared_route(&self, one, other, &store).await?)
     }
 
     fn scan<'s, S>(
@@ -1646,6 +1692,158 @@ pub fn selector_range(
     }
 }
 
+/// The attributes a rule is stored as: the body and the indexes its
+/// resolution and dispatch probe (`dialog_query::rule::statement`). The
+/// engine writes them when a rule is installed through its API
+/// ([`Update::record`](crate::Update::record)); no application does
+/// ([`is_reserved`]). The other attributes under `dialog.rule/`
+/// (`dialog.rule/invalid`, `dialog.rule/quarantined`,
+/// `dialog.rule/error`, `dialog.rule/dormant`, `dialog.rule/set-aside`)
+/// are reports the engine
+/// answers or writes of the rules a branch holds. `dialog.rule/name` is
+/// where the name of an effect was kept while it was part of the rule: no
+/// rule is stored with one now ([`META_NAME`]), and it is among these so
+/// that one stored so is withdrawn whole.
+pub const RULE_STORAGE: [&str; 8] = [
+    "dialog.rule/source",
+    "dialog.rule/conclusion",
+    "dialog.rule/derives",
+    "dialog.rule/reads",
+    "dialog.rule/induces",
+    "dialog.rule/on",
+    "dialog.rule/name",
+    "dialog.rule/trigger",
+];
+
+/// Whether `the` is one of the attributes a rule is stored as
+/// ([`RULE_STORAGE`]).
+pub fn is_rule_storage(the: &str) -> bool {
+    RULE_STORAGE.contains(&the)
+}
+
+/// The attribute a source map is stored as: `dialog.source/names`, on
+/// the entity the map describes (a rule's today), each value a map of
+/// the names it holds, as stored and as written. It is no part of the
+/// entity's identity: the engine writes it beside a rule's body through
+/// the rule's statement ([`Update::record`](crate::Update::record)), and
+/// reads it only to say a stored name as its author wrote it. No
+/// application writes one ([`is_reserved`]), and a local commit that
+/// asserts one is refused: what holds one is a query's overlay, where a
+/// rule is laid, or a peer's data.
+pub const SOURCE_STORAGE: [&str; 1] = ["dialog.source/names"];
+
+/// Whether `the` is one of the attributes a source map is stored as
+/// ([`SOURCE_STORAGE`]).
+pub fn is_source_storage(the: &str) -> bool {
+    SOURCE_STORAGE.contains(&the)
+}
+
+/// The names under `dialog.` outside rule storage that the engine writes
+/// as its own through a statement ([`Update::record`](crate::Update::record)):
+/// a command's marker, a rule's set-aside report, a command's lifecycle
+/// rows, a provider's rows and a layer's declaration. A durable layer's
+/// pointer is none of them: the stack writes it through its machinery
+/// stream alone, and no statement marks it.
+const ENGINE_WRITTEN: [&str; 9] = [
+    "dialog.concept/transient",
+    "dialog.rule/set-aside",
+    "dialog.command/invoked",
+    "dialog.command/answered",
+    "dialog.command/failed",
+    "dialog.command/unhandled",
+    "dialog.command/progress",
+    "dialog.provider/command",
+    "dialog.layer/type",
+];
+
+/// The attributes an attribute's declaration is stored as, on the
+/// attribute's entity (`the:<reference>`): its identifier (the relation,
+/// or a collection's domain and key kind), its type, its cardinality,
+/// the values it lists, and its description. The engine writes them as
+/// machinery, past every statement, when an attribute is declared through
+/// its API (`Transaction::declare` in `dialog-repository`): no statement
+/// writes them as the engine's own ([`is_engine_written`]), so an
+/// application's write of one, plain or recorded, is refused
+/// ([`is_reserved`]). An attribute whose claim is revoked holds
+/// `dialog.attribute/revoked` on its entity instead, written the same
+/// way: no part of a declaration, so not among these.
+pub const ATTRIBUTE_STORAGE: [&str; 5] = [
+    "dialog.attribute/identifier",
+    "dialog.attribute/type",
+    "dialog.attribute/cardinality",
+    "dialog.attribute/among",
+    "dialog.attribute/description",
+];
+
+/// Whether `the` is one of the attributes an attribute's declaration is
+/// stored as ([`ATTRIBUTE_STORAGE`]).
+pub fn is_attribute_storage(the: &str) -> bool {
+    ATTRIBUTE_STORAGE.contains(&the)
+}
+
+/// The domain of what is said of a definition, a rule, a concept or an
+/// attribute, by its author: its name, `dialog.meta/name`. The engine
+/// writes each as its own when the definition is installed, so no
+/// transaction or rule names one; a peer's arrives already written, and
+/// a reader trusts none of them for what a rule is.
+pub const META: &str = "dialog.meta/";
+
+/// The attribute of what a definition is called, `@name` written on its
+/// form ([`META`]): a symbol. A definition may hold several, and one name
+/// may be several definitions'.
+pub const META_NAME: &str = "dialog.meta/name";
+
+/// Whether a statement may write `the` as the engine's own
+/// ([`Update::record`](crate::Update::record)): a rule's storage
+/// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]), what is said of
+/// a definition ([`META`]) or one of [`ENGINE_WRITTEN`]. An attribute's
+/// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
+/// writes it, and the engine writes it as machinery alone. A cell of any other
+/// attribute a statement records is the application's, and refused where
+/// its attribute is reserved: a mark does not carry a durable layer's
+/// pointer, or any other name, past the gate.
+pub fn is_engine_written(the: &str) -> bool {
+    is_rule_storage(the)
+        || is_source_storage(the)
+        || the.starts_with(META)
+        || ENGINE_WRITTEN.contains(&the)
+}
+
+/// The names under `dialog.` an application still writes, each a
+/// declaration the engine reads rather than machinery it keeps: a
+/// durable memory layer's declaration (`dialog.layer/type`), what a
+/// command ended as (`dialog.command/status`), and what the parts of a
+/// page's path captured (`dialog.site.param/*`). Each is to move to a
+/// command the engine answers and writes itself (R39, the decision of
+/// 2026-12-19 recorded in `design/notation-handoff/2026-12-19-m1.2-prefixes/`),
+/// at which point it leaves this list.
+const DECLARED: [&str; 2] = ["dialog.layer/type", "dialog.command/status"];
+
+/// The domain of [`DECLARED`]'s page parameters.
+const DECLARED_DOMAIN: &str = "dialog.site.param/";
+
+/// Whether `the` is an attribute an application may not write: any under
+/// `dialog.`, the namespace the engine keeps for what it writes itself
+/// (rule storage and the reports of rules, attribute declarations,
+/// concept markers, layers and
+/// their pointers, command and provider rows, revision and delegation
+/// records). The engine writes them through [`CorpusExt::record`], a
+/// [`WriteScope::Machinery`] stream, or a statement that writes them as
+/// its own ([`Update::record`](crate::Update::record)); an
+/// [`Application`](WriteScope::Application) write of one is refused with
+/// [`DialogCorpusError::ReservedRelation`]. A checker that refuses a
+/// write before it reaches a commit asks this, so the two cannot part,
+/// and a rule's head is refused or set aside for what a commit refuses,
+/// by this same test (R39: nothing an application or a rule writes
+/// names a `dialog.` relation).
+///
+/// Not reserved, until each moves to a command the engine answers: the
+/// declarations in [`DECLARED`] and the page parameters under
+/// `dialog.site.param/`.
+pub fn is_reserved(the: &str) -> bool {
+    the.starts_with("dialog.") && !DECLARED.contains(&the) && !the.starts_with(DECLARED_DOMAIN)
+}
+
 /// Which attribute namespaces an instruction stream may write.
 ///
 /// The `dialog.` namespace is reserved for machinery-written facts (revision
@@ -1751,10 +1949,8 @@ fn fold_record(earlier: &[Version], later: Record) -> Record {
 /// selector range a later read builds must agree on both: a boundary-sized
 /// value that inlines on one side and spills on the other lands at a different
 /// key, so the read misses the fact entirely.
-#[tracing::instrument(skip_all, name = "write_instructions")]
-#[allow(clippy::too_many_lines)]
 pub async fn write_instructions<W, S, I>(
-    mut transient: W,
+    transient: W,
     storage: &S,
     staged: &mut ArchiveDelta,
     stamp: Stamp,
@@ -1763,7 +1959,230 @@ pub async fn write_instructions<W, S, I>(
     scope: WriteScope,
 ) -> Result<(W, bool), DialogCorpusError>
 where
-    W: CorpusWriter + ConditionalSend,
+    W: CorpusWriter + ConditionalSend + ConditionalSync,
+    S: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + Provider<blob::Load>
+        + ConditionalSync
+        + Clone,
+    I: Stream<Item = Instruction> + ConditionalSend,
+{
+    write_instructions_telling(
+        transient,
+        storage,
+        staged,
+        stamp,
+        manifest,
+        instructions,
+        scope,
+        None,
+        &mut Replaced::default(),
+    )
+    .await
+}
+
+/// How many instructions are held so that what they read of the tree can be
+/// read together. It bounds what a commit of any size keeps for this: that
+/// many instructions, with the bounds of what each reads.
+const WRITE_LOOKAHEAD: usize = 256;
+
+/// The instructions of a batch, and the reads of their cells.
+///
+/// A cell is looked up in what the replica holds first, which costs no more
+/// than the look-up. Where that comes up short, the instructions that follow
+/// will likely want for something too: they are taken in hand, up to
+/// [`WRITE_LOOKAHEAD`] of them, and what they all read is read together
+/// before any is written. What each then finds comes from the write target,
+/// which has the writes of the instructions before it.
+struct Lookahead<'a, I: Stream> {
+    /// Fused, since the end is met by filling the window and asked for again
+    /// once it is empty.
+    instructions: Fuse<Pin<&'a mut I>>,
+    scope: WriteScope,
+    /// The instructions in hand, whose cells have been read for.
+    window: VecDeque<Instruction>,
+    manifest: &'a Manifest,
+    versioned: bool,
+}
+
+impl<I> Lookahead<'_, I>
+where
+    I: Stream<Item = Instruction> + ConditionalSend,
+{
+    async fn next(&mut self) -> Option<Instruction> {
+        match self.window.pop_front() {
+            Some(instruction) => Some(instruction),
+            None => self.instructions.next().await,
+        }
+    }
+
+    /// Reads `cell` and the cells of the instructions that are ready after
+    /// it together, unless that is done.
+    async fn open<W, S>(&mut self, target: &W, cell: (Key, Key), storage: &S)
+    where
+        W: CorpusWriter + ConditionalSync,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        if !self.window.is_empty() {
+            return;
+        }
+        while self.window.len() + 1 < WRITE_LOOKAHEAD
+            && let Poll::Ready(Some(instruction)) = poll!(self.instructions.next())
+        {
+            // The batch ends at a fact it refuses: nothing after it is
+            // written, so nothing is read for it.
+            let refused = refused(&instruction, self.scope).is_some();
+            self.window.push_back(instruction);
+            if refused {
+                break;
+            }
+        }
+        // One look-up has nothing to be read beside.
+        if self.window.is_empty() {
+            return;
+        }
+        let mut cells = vec![cell];
+        cells.extend(
+            self.window
+                .iter()
+                .filter(|next| refused(next, self.scope).is_none())
+                .filter_map(|next| cell_read(next, self.manifest, self.versioned)),
+        );
+        target.open_ahead(&cells, storage).await;
+    }
+
+    /// What `target` holds at `key`.
+    async fn look_up<W, S>(
+        &mut self,
+        target: &W,
+        key: &Key,
+        storage: &S,
+    ) -> Result<Option<State<Datum>>, DialogCorpusError>
+    where
+        W: CorpusWriter + ConditionalSync,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        if let Ok(found) = target.read(key, &Held(storage)).await {
+            return Ok(found);
+        }
+        self.open(target, (key.clone(), key.clone()), storage).await;
+        Ok(target.read(key, storage).await?)
+    }
+
+    /// The claims `target` holds of the cell `entity_key` is in.
+    async fn scan<W, S>(
+        &mut self,
+        target: &W,
+        entity_key: &EntityKey<Key>,
+        storage: &S,
+    ) -> Result<Vec<Entry<Key, State<Datum>>>, DialogCorpusError>
+    where
+        W: CorpusWriter + ConditionalSync,
+        S: Provider<nodes::Read<CorpusNode>>
+            + Provider<nodes::Preload<CorpusNode>>
+            + ConditionalSync,
+    {
+        let held = Held(storage);
+        let (start, end) = cell_range(entity_key);
+        if let Ok(found) = target.scan(start..=end, &held).try_collect().await {
+            return Ok(found);
+        }
+        self.open(target, cell_range(entity_key), storage).await;
+        let (start, end) = cell_range(entity_key);
+        Ok(target.scan(start..=end, storage).try_collect().await?)
+    }
+}
+
+/// The nodes `S` holds itself: a read through it never goes to a remote, and
+/// nothing is read ahead.
+struct Held<'a, S>(&'a S);
+
+impl<S> Provider<nodes::Read<CorpusNode>> for Held<'_, S>
+where
+    S: Provider<nodes::Read<CorpusNode>> + ConditionalSync,
+{
+    fn execute<'a>(
+        &'a self,
+        read: nodes::Read<CorpusNode>,
+    ) -> Resume<'a, Result<Option<CorpusNode>, DialogSearchTreeError>> {
+        read.locally().perform(self.0)
+    }
+}
+
+impl<S> Provider<nodes::Preload<CorpusNode>> for Held<'_, S>
+where
+    S: ConditionalSync,
+{
+    fn execute<'a>(&'a self, _preload: nodes::Preload<CorpusNode>) -> Resume<'a, ()> {
+        Resume::now(())
+    }
+}
+
+/// The keys of every claim of the cell `entity_key` is in: its entity and
+/// attribute, with any value. Both ends are in the range.
+fn cell_range(entity_key: &EntityKey<Key>) -> (Key, Key) {
+    let start = <EntityKey<Key> as KeyViewConstruct>::min()
+        .set_entity(entity_key.entity())
+        .set_attribute(entity_key.attribute())
+        .into_key();
+    let end = <EntityKey<Key> as KeyViewConstruct>::max()
+        .set_entity(entity_key.entity())
+        .set_attribute(entity_key.attribute())
+        .into_key();
+    (start, end)
+}
+
+/// The relation `instruction` may not write under `scope`, if it names one.
+/// The `dialog.` namespace is reserved for machinery: see [`is_reserved`] for
+/// what of it an application may write.
+fn refused(instruction: &Instruction, scope: WriteScope) -> Option<&crate::Relation> {
+    let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = instruction;
+    (scope == WriteScope::Application && is_reserved(fact.the.as_str())).then_some(&fact.the)
+}
+
+/// What `instruction` reads of the tree before it writes: the claim of one
+/// value, or every claim of its cell. Nothing for an assertion that is not
+/// `versioned`, which has no standing claim to take in.
+fn cell_read(
+    instruction: &Instruction,
+    manifest: &Manifest,
+    versioned: bool,
+) -> Option<(Key, Key)> {
+    match instruction {
+        Instruction::Assert(_, Cardinality::Many) if !versioned => None,
+        Instruction::Assert(fact, Cardinality::Many) | Instruction::Retract(fact) => {
+            let key = EntityKey::from_fact(fact, manifest).into_key();
+            Some((key.clone(), key))
+        }
+        Instruction::Assert(fact, Cardinality::One) => {
+            Some(cell_range(&EntityKey::from_fact(fact, manifest)))
+        }
+    }
+}
+
+/// [`write_instructions`], putting each fact it is told to retract in
+/// `told`, in the order it retracts them, with whether the fact was there.
+/// It reads the standing fact to take it out, so nothing is read for this.
+/// `replaced` is what the passes before replaced, and gets what this one does.
+#[tracing::instrument(skip_all, name = "write_instructions")]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+pub(crate) async fn write_instructions_telling<W, S, I>(
+    mut transient: W,
+    storage: &S,
+    staged: &mut ArchiveDelta,
+    stamp: Stamp,
+    manifest: &Manifest,
+    instructions: I,
+    scope: WriteScope,
+    mut told: Option<&mut Vec<(Fact, bool)>>,
+    replaced: &mut Replaced,
+) -> Result<(W, bool), DialogCorpusError>
+where
+    W: CorpusWriter + ConditionalSend + ConditionalSync,
     S: Provider<nodes::Read<CorpusNode>>
         + Provider<nodes::Preload<CorpusNode>>
         + Provider<blob::Load>
@@ -1795,43 +2214,16 @@ where
     };
 
     tokio::pin!(instructions);
-    while let Some(instruction) = instructions.next().await {
-        // The `dialog.` namespace is reserved for machinery (revision
-        // records — see `history::RevisionRecord` — and delegation
-        // records), written through [`CorpusExt::record`] or a
-        // [`WriteScope::Machinery`] stream. At the library level such
-        // facts therefore cannot be corrupted through the ordinary
-        // write path. Three prefixes are carved out of the application
-        // gate: `dialog.rule/*` (rule storage), `dialog.concept/*`
-        // (concept markers) and `dialog.layer/*` (the layers a schema
-        // declares), whose integrity is semantic rather than positional — rules are
-        // content-addressed, so a forged rule fact fails the hydration
-        // check upstream and is inert, and a marker or a declaration only
-        // ever selects a behaviour for facts the writer could have written
-        // anyway. So are two attributes, `dialog.branch/revision` and
-        // `dialog.branch/tree`: the pointer a primary holds to the
-        // revision, and its tree, a durable layer of its schema stands
-        // at, which names a tree the writer could have minted anyway.
-        // So are `dialog.command/*`, the rows a stack writes of a
-        // command's life (invoked, answered, failed, unhandled,
-        // progress), and `dialog.provider/*`, the commands a stack's
-        // providers serve: they record what this process did and can
-        // do, and a rule copies them where they should stay, so they
-        // claim nothing the writer could not have claimed anyway.
-        if scope == WriteScope::Application {
-            let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = &instruction;
-            let the = fact.the.as_str();
-            if the.starts_with("dialog.")
-                && !the.starts_with("dialog.rule/")
-                && !the.starts_with("dialog.concept/")
-                && !the.starts_with("dialog.layer/")
-                && !the.starts_with("dialog.command/")
-                && !the.starts_with("dialog.provider/")
-                && the != "dialog.branch/revision"
-                && the != "dialog.branch/tree"
-            {
-                return Err(DialogCorpusError::ReservedRelation(fact.the.to_string()));
-            }
+    let mut ahead = Lookahead {
+        instructions: instructions.fuse(),
+        scope,
+        window: VecDeque::new(),
+        manifest,
+        versioned: version.is_some(),
+    };
+    while let Some(instruction) = ahead.next().await {
+        if let Some(relation) = refused(&instruction, scope) {
+            return Err(DialogCorpusError::ReservedRelation(relation.to_string()));
         }
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => {
@@ -1881,7 +2273,7 @@ where
                 // partial replica").
                 if version.is_some()
                     && let Some(State::Added(standing)) =
-                        transient.read(&entity_key, storage).await?
+                        ahead.look_up(&transient, &entity_key, storage).await?
                 {
                     datum.absorb_versions(standing.versions());
                 }
@@ -1906,26 +2298,16 @@ where
                 // key, its versions and its standing: the deepest version it
                 // carries, which is how a read orders it.
                 let mut priors: Vec<(Key, Vec<Version>, Value, Standing)> = Vec::new();
-                // The prior holding the written value, when the cell holds
-                // it: one more candidate the election may return.
-                let mut held: Option<usize> = None;
+                // The versions of the entry the write lands on, when the
+                // written value stands at its own key already.
+                let mut held_versions: Vec<Version> = Vec::new();
                 // The claims of the cell this replica cannot read yet, with their
                 // versions: they take no part in the election, and the
                 // write evicts them as it replaces the claim it elects.
                 let mut unread: Vec<(Key, Vec<Version>)> = Vec::new();
                 {
-                    let search_start = <EntityKey<Key> as KeyViewConstruct>::min()
-                        .set_entity(entity_key.entity())
-                        .set_attribute(entity_key.attribute())
-                        .into_key();
-                    let search_end = <EntityKey<Key> as KeyViewConstruct>::max()
-                        .set_entity(entity_key.entity())
-                        .set_attribute(entity_key.attribute())
-                        .into_key();
-                    let search_stream = transient.scan(search_start..=search_end, storage);
-                    tokio::pin!(search_stream);
-                    while let Some(candidate) = search_stream.next().await {
-                        let candidate = candidate?;
+                    let cell = ahead.scan(&transient, &entity_key, storage).await?;
+                    for candidate in cell {
                         if let State::Added(current_element) = &candidate.value {
                             let spilled = match fetch_spilled(
                                 storage,
@@ -1977,15 +2359,11 @@ where
                             if current.is.stratum() != fact.is.stratum() {
                                 continue;
                             }
-                            // The cell holds the written value when a
-                            // reader of the value's type observes it: an
-                            // integer 4 asserted over a stored 4.3 is what
-                            // the cell already reads as.
-                            if current.is.reads_as(&fact.is) {
-                                held = Some(priors.len());
-                            }
                             let versions: Vec<Version> =
                                 current_element.versions().copied().collect();
+                            if candidate.key.as_ref() == entity_key.as_ref() {
+                                held_versions.clone_from(&versions);
+                            }
                             let standing = Standing::new(
                                 versions
                                     .iter()
@@ -2010,22 +2388,25 @@ where
                 // A read returns the written value already: nothing to
                 // succeed, and a fresh record would fork the claim's
                 // lineage away from the version the standing datum carries.
-                if held.is_some() && elected == held {
+                // The elected claim alone is asked, and whether it is the same
+                // number, in whatever type: the integer 4 asserted over an
+                // elected 4.0 is held, over an elected 4.3 it is not (#1145).
+                if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
                     continue;
                 }
                 changed = true;
-                // The written value's claim, when the cell holds one the
-                // read does not return: the write folds the commit's
-                // version into it, as an assertion of a value that stands
-                // does, so it stands past the claim it succeeds.
-                let held_versions: Vec<Version> = held
-                    .map(|index| priors[index].1.clone())
-                    .unwrap_or_default();
+                // From here the written value's own claim, when the cell
+                // holds one, is not the elected one: the write folds the
+                // commit's version into it, as an assertion of a value that
+                // stands does, so it stands past the claim it succeeds. Only
+                // the claim at the written key: the versions of another
+                // number that reads as this one stay that number's own.
 
                 // The elected claim is retracted outright, as a retraction
                 // is, and its versions become the new claim's cause, as a
                 // replacement's superseded versions do.
                 let mut superseded_versions: Vec<Version> = Vec::new();
+                let written_key = entity_key.into_key();
                 if let Some(index) = elected {
                     let (key, versions, elected_value, _) = priors.swap_remove(index);
                     // A claim this batch asserted carries the batch's own
@@ -2049,12 +2430,16 @@ where
                             cause: Cause::new(withdrawn),
                         });
                         buffer_record(&mut history_records, record, version);
+                        replaced.withdraw(&key);
                     }
-                    superseded_versions = versions;
                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
+                    if version.is_some_and(|version| !versions.contains(&version)) {
+                        replaced.replace(written_key, key, &versions);
+                    }
+                    superseded_versions = versions;
                 }
                 // The claims this replica cannot read yet are evicted as the elected
                 // one is: erased by key, and superseded by the new claim,
@@ -2065,6 +2450,13 @@ where
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
+                    if version.is_some() {
+                        replaced.replace(
+                            EntityKey::from_fact(&fact, manifest).into_key(),
+                            key,
+                            &versions,
+                        );
+                    }
                     superseded_versions.extend(versions);
                 }
 
@@ -2119,8 +2511,12 @@ where
                 // IS visible here — the write target carries it — so
                 // assert+retract still cancels through the erases below,
                 // and the record fold nets their lineage.)
-                let Some(State::Added(standing)) = transient.read(&entity_key, storage).await?
+                let Some(State::Added(standing)) =
+                    ahead.look_up(&transient, &entity_key, storage).await?
                 else {
+                    if let Some(told) = told.as_deref_mut() {
+                        told.push((fact, false));
+                    }
                     continue;
                 };
                 changed = true;
@@ -2147,6 +2543,9 @@ where
                         cause: Cause::new(withdrawn),
                     });
                     buffer_record(&mut history_records, record, version);
+                    if standing.versions().any(|standing| standing == version) {
+                        replaced.withdraw(&entity_key);
+                    }
                 }
 
                 // Observed-remove semantics: retraction deletes the
@@ -2162,6 +2561,9 @@ where
                 transient = transient.erase(&entity_key, storage).await?;
                 transient = transient.erase(&attribute_key, storage).await?;
                 transient = transient.erase(&value_key, storage).await?;
+                if let Some(told) = told.as_deref_mut() {
+                    told.push((fact, true));
+                }
             }
         }
     }
@@ -2186,6 +2588,7 @@ where
                 },
                 Stamp::Fresh(_) | Stamp::Unversioned => record,
             };
+            let record = fold_record(&replaced.take(&key), record);
             if let Some(coverage) = record.coverage_entry(version) {
                 entries.push(coverage);
             }
@@ -2194,6 +2597,9 @@ where
             // it from the claim.
             let entry = record.into_datum(version);
             entries.push((key, entry));
+        }
+        if !replaced.is_settled() {
+            entries.extend(Box::pin(replaced.retractions(stamp, &transient, storage)).await?);
         }
         transient = transient.write_all(entries, storage).await?;
     }
@@ -2322,11 +2728,11 @@ mod spill_cache_tests {
             ),
             (Value::UnsignedInt(7), nested.clone()),
         ])?);
-        let short = Value::Composite(Composite::list([
+        let short = Value::Composite(Composite::tuple([
             Value::String("a".into()),
             Value::String("a".into()),
         ])?);
-        let long = Value::Composite(Composite::list(
+        let long = Value::Composite(Composite::tuple(
             (0..inline_n).map(|n| Value::String(format!("item {n}"))),
         )?);
         let facts: Vec<Fact> = [
@@ -2924,7 +3330,7 @@ mod selector_range_tests {
     #[dialog_common::test]
     async fn it_reads_the_whole_entity_index_for_a_selector_naming_only_a_layer() {
         let manifest = dialog_search_tree::Manifest::default();
-        let layer = Entity::from_str("control:").expect("valid entity");
+        let layer = Entity::from_str("channel:").expect("valid entity");
         let range = selector_range(&Selector::new().only_in(layer), &manifest);
         let start = <EntityKey<Key> as KeyViewConstruct>::min().into_key();
         let end = <EntityKey<Key> as KeyViewConstruct>::max().into_key();

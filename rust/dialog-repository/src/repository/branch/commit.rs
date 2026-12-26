@@ -3,6 +3,7 @@ use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
+use crate::repository::branch::induction::Inherited;
 use crate::repository::source::{Live, View};
 use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
@@ -16,8 +17,8 @@ use dialog_corpus::history::{
     Context, Edition, Origin, RevisionRecord, TreeHistory, Version, extend_skips,
 };
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::{Stamp, WriteScope};
-use dialog_corpus::{Datum, DialogCorpusError, Entity, Instruction, Key, NUMBER_BAND, State};
+use dialog_corpus::tree::{Replaced, Stamp, WriteScope};
+use dialog_corpus::{Datum, DialogCorpusError, Entity, Fact, Instruction, Key, NUMBER_BAND, State};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify, OperatorExt};
@@ -29,6 +30,7 @@ use dialog_search_tree::nodes;
 #[cfg(feature = "helpers")]
 use futures_util::stream::{Empty, empty};
 use futures_util::{Stream, StreamExt as _, stream};
+use std::mem::take;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -50,7 +52,6 @@ pub struct Commit<'a, Changes> {
     scope: WriteScope,
     entries: Vec<(Key, State<Datum>)>,
     merge: bool,
-    machinery: Vec<Instruction>,
     rebuild: Option<Index>,
 }
 
@@ -64,7 +65,6 @@ impl<'a, Changes> Commit<'a, Changes> {
             scope: WriteScope::Application,
             entries: Vec::new(),
             merge: false,
-            machinery: Vec::new(),
             rebuild: None,
         }
     }
@@ -94,14 +94,6 @@ impl<'a, Changes> Commit<'a, Changes> {
     /// stream is all no-ops.
     pub(crate) fn with_entries(mut self, entries: Vec<(Key, State<Datum>)>) -> Self {
         self.entries = entries;
-        self
-    }
-
-    /// Append facts the commit derives itself, such as an asset's
-    /// `dialog.asset/size`, applied under machinery scope after the change
-    /// stream in the same batch, so they publish in the same revision.
-    pub(crate) fn with_machinery(mut self, machinery: Vec<Instruction>) -> Self {
-        self.machinery = machinery;
         self
     }
 
@@ -324,7 +316,6 @@ where
             scope,
             entries,
             merge,
-            machinery,
             rebuild,
         } = self;
         let instructions: Vec<Instruction> = changes.collect().await;
@@ -338,7 +329,6 @@ where
                 scope,
                 entries: entries.clone(),
                 merge,
-                machinery: machinery.clone(),
                 rebuild: rebuild.clone(),
             };
             match attempt.attempt_on_branch(branch, env).await {
@@ -346,7 +336,7 @@ where
                     if attempts < RETRIES =>
                 {
                     attempts += 1;
-                    branch.revision.resolve().perform(env).await?;
+                    branch.catch_up(env).await?;
                 }
                 done => return done,
             }
@@ -402,7 +392,7 @@ where
                 && Some(&newer) != branch.revision().as_ref()
                 && (newer.issuer == issuer || writer.adopted() == Some(newer.version()))
             {
-                branch.revision.resolve().perform(env).await?;
+                branch.catch_up(env).await?;
             }
         }
 
@@ -412,7 +402,9 @@ where
         // publish fail with `VersionMismatch` rather than silently overwriting
         // it — the caller refreshes and retries. See `Cell::checkpoint`. The
         // revision built on and the version CAS'd against are one read of
-        // the cell, so they name the same head.
+        // the cell, so they name the same head. A head this release
+        // cannot read is not built on, however this handle came to hold it.
+        super::readable(&branch.revision)?;
         let pinned = branch.revision.edition();
         let base_version = pinned.as_ref().map(|edition| edition.version.clone());
         let head = branch.revision.checkpoint_at(base_version.clone());
@@ -424,7 +416,7 @@ where
         // A commit of reserved records alone is an inducing instant with
         // an empty delta, and carries the watermark below; the stream is
         // consumed by the mint, so it is watched as it passes.
-        let inducible = Arc::new(AtomicBool::new(self.machinery.iter().any(induces)));
+        let inducible = Arc::new(AtomicBool::new(false));
         let changes = {
             let inducible = Arc::clone(&inducible);
             self.changes.inspect(move |instruction| {
@@ -438,11 +430,12 @@ where
             view: View::at(Live::Branch(branch), base_revision.as_ref()),
             changes,
             entries: self.entries,
-            machinery: self.machinery,
+            machinery: Vec::new(),
             scope: self.scope,
             allow_empty: self.allow_empty,
             canonicalize: self.canonicalize,
             amend: None,
+            told: None,
             rebuild: self.rebuild,
         }
         .perform(env, |profile, issuer| {
@@ -454,6 +447,7 @@ where
             revision,
             record,
             context,
+            replaced: _,
         } = match minted {
             // A no-op verdict is only true of the head it was judged
             // against, and this early return never reaches the publish CAS
@@ -464,7 +458,7 @@ where
             // `VersionMismatch` any other stale write gets, so the caller
             // refreshes and retries against the fresh snapshot.
             Outcome::Unchanged(base) => {
-                branch.revision.resolve().perform(env).await?;
+                super::resolve_readable(&branch.revision, env).await?;
                 let actual = branch.revision.edition().map(|edition| edition.version);
                 if actual != base_version {
                     return Err(PublishError::VersionMismatch {
@@ -478,6 +472,7 @@ where
             Outcome::Minted(minted) => *minted,
         };
 
+        branch.save_dropped::<_, CommitError>(env).await?;
         if let Err(lost) = head.publish(revision.clone(), env).await {
             return match (lost, merging) {
                 (lost @ PublishError::VersionMismatch { .. }, Some(base)) => {
@@ -510,22 +505,7 @@ where
         // buffered write on a replica that may by then be offline, or
         // without the grant the records retracted.
         if !inducible.load(Ordering::Relaxed) {
-            let watermark = branch.induction_cell();
-            watermark.resolve().perform(env).await?;
-            if let (Some(standing), Some(built_on)) = (watermark.content(), built_on)
-                && standing == built_on
-            {
-                // The head is already published, so this commit stands
-                // whatever happens here. A watermark another writer moved
-                // in the meantime is left where it is: the lag is caught up
-                // by the next inducing instant, as above. Its
-                // `VersionMismatch` must not reach the caller, which takes
-                // it for a lost head and applies the commit again.
-                match watermark.publish(revision.clone()).perform(env).await {
-                    Ok(()) | Err(PublishError::VersionMismatch { .. }) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
+            Box::pin(carry_watermark(branch, built_on, &revision, env)).await?;
         }
 
         Ok(revision)
@@ -577,11 +557,12 @@ where
             view: View::at(Live::Snapshot(snapshot), Some(&base)),
             changes: self.changes,
             entries: self.entries,
-            machinery: self.machinery,
+            machinery: Vec::new(),
             scope: self.scope,
             allow_empty: self.allow_empty,
             canonicalize: self.canonicalize,
             amend: None,
+            told: None,
             rebuild: self.rebuild,
         }
         .perform(env, |_, issuer| {
@@ -593,6 +574,7 @@ where
             revision,
             record,
             context,
+            replaced: _,
         } = match minted {
             Outcome::Unchanged(base) => return Ok(base),
             Outcome::Minted(minted) => *minted,
@@ -617,6 +599,43 @@ where
     }
 }
 
+/// Move the induction watermark of `branch` from `built_on`, where it stands
+/// there, to `revision`, a commit no rule had to run over, and what the
+/// rules owe the durable layers with it: that is owed still.
+async fn carry_watermark<Env>(
+    branch: &Branch,
+    built_on: Option<Revision>,
+    revision: &Revision,
+    env: &Env,
+) -> Result<(), CommitError>
+where
+    Env: Provider<Resolve> + Provider<Publish> + ConditionalSync,
+{
+    let watermark = branch.induction_cell();
+    let mark = branch.owed().beside(watermark, env).await?;
+    let (Some((standing, owed)), Some(built_on)) = (mark, built_on) else {
+        return Ok(());
+    };
+    if standing != built_on {
+        return Ok(());
+    }
+    let inherited = Inherited::before(Some(&standing), None);
+    let inherited = branch.owed().prepare(inherited, &owed, env).await?;
+    branch
+        .owed()
+        .record(Some(standing.edition), revision, owed, inherited, env)
+        .await?;
+    // The head is already published, so this commit stands whatever happens
+    // here. A watermark another writer moved in the meantime is left where
+    // it is: the lag is caught up by the next inducing instant. Its
+    // `VersionMismatch` must not reach the caller, which takes it for a lost
+    // head and applies the commit again.
+    match watermark.publish(revision.clone()).perform(env).await {
+        Ok(()) | Err(PublishError::VersionMismatch { .. }) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// A revision minted by [`Mint`] and persisted, but not yet adopted:
 /// the branch adopts it through its head cell, a snapshot by value.
 pub(crate) struct Minted {
@@ -628,6 +647,8 @@ pub(crate) struct Minted {
     /// at no read. `None` leaves the memo to the first reader that needs
     /// the whole map.
     pub(crate) context: Option<Arc<Context>>,
+    /// What the commit replaced, for one that amends it.
+    pub(crate) replaced: Replaced,
 }
 
 /// How a [`Mint`] came out.
@@ -657,8 +678,10 @@ pub(crate) struct Mint<'a, Changes> {
     /// Pre-built machinery entries riding the same batch. See
     /// [`Commit::with_entries`].
     pub(crate) entries: Vec<(Key, State<Datum>)>,
-    /// Facts the commit derives, applied under machinery scope after the
-    /// change stream. See [`Commit::with_machinery`].
+    /// Facts the commit derives itself, such as an asset's
+    /// `dialog.asset/size`, applied under machinery scope after the
+    /// change stream in the same batch (see
+    /// [`store_assets`](crate::repository::branch::asset::store_assets)).
     pub(crate) machinery: Vec<Instruction>,
     /// Which attributes the stream may write. See [`Commit::machinery`].
     pub(crate) scope: WriteScope,
@@ -671,6 +694,10 @@ pub(crate) struct Mint<'a, Changes> {
     /// is a staged revision nobody has seen, and this is what it recorded.
     /// See [`TransactionCommit::amend`](crate::TransactionCommit::amend).
     pub(crate) amend: Option<Amended>,
+    /// Where to put each fact the stream retracts, with whether the tree
+    /// held it: what a transaction asked with
+    /// [`Transaction::tell`](crate::Transaction::tell) is answered from.
+    pub(crate) told: Option<&'a mut Vec<(Fact, bool)>>,
     /// The tree to build on in place of the base revision's. See
     /// [`Commit::rebuilding`].
     pub(crate) rebuild: Option<Index>,
@@ -685,6 +712,8 @@ pub(crate) struct Amended {
     /// The revision's causal context, when the commit that minted it
     /// had it.
     pub(crate) context: Option<Arc<Context>>,
+    /// What the commits that minted it replaced.
+    pub(crate) replaced: Replaced,
 }
 
 impl<Changes> Mint<'_, Changes>
@@ -697,7 +726,7 @@ where
     /// entity, a snapshot's own lineage.
     #[tracing::instrument(skip_all, name = "commit")]
     pub(crate) async fn perform<Env>(
-        self,
+        mut self,
         env: &Env,
         line: impl FnOnce(&Did, &Did) -> (Entity, Origin),
     ) -> Result<Outcome, CommitError>
@@ -725,7 +754,7 @@ where
             + 'static,
     {
         let source = self.view;
-        let base_revision = source.revision().cloned();
+        let base_revision = source.revision();
         let changes = self.changes;
 
         // If the line tracks a remote upstream, commits must be able
@@ -752,7 +781,7 @@ where
         let (line_entity, origin) = line(&profile, &issuer);
         // An amend writes more under the version it amends; anything else
         // mints the successor of its base.
-        let version = match (&self.amend, base_revision.as_ref()) {
+        let version = match (&self.amend, base_revision) {
             (Some(_), Some(base)) => {
                 let amended = base.version();
                 // Only the actor that minted a staged revision may amend
@@ -785,7 +814,7 @@ where
         // commits and queries already fetched (and blocks the persist below
         // seeds), instead of re-fetching everything into a cache that dies
         // with this commit.
-        let mut tree = match (self.rebuild, base_revision.as_ref()) {
+        let mut tree = match (self.rebuild, base_revision) {
             (Some(rebuilt), _) => rebuilt,
             (None, Some(base)) => {
                 let tree = Index::at(subject.clone(), NodeHash::from(*base.tree.hash()));
@@ -833,19 +862,41 @@ where
         // for callers that want the history-independent form (see
         // `Commit::canonicalize`).
         let mut delta = ArchiveDelta::zero();
-        let batch = match self.amend {
-            Some(_) => {
+        let replaced = match &mut self.amend {
+            Some(amended) => take(&mut amended.replaced),
+            None => Replaced::default(),
+        };
+        let batch = match (self.told, &self.amend) {
+            (Some(told), amend) => {
+                let stamp = match amend {
+                    Some(_) => Stamp::Amend(version),
+                    None => Stamp::Fresh(version),
+                };
+                dialog_corpus::BufferedBatch::apply_telling(
+                    source.spine(),
+                    &tree,
+                    &store,
+                    stamp,
+                    replaced,
+                    changes,
+                    self.scope,
+                    told,
+                )
+                .await?
+            }
+            (None, Some(_)) => {
                 dialog_corpus::BufferedBatch::amend_reusing(
                     source.spine(),
                     &tree,
                     &store,
                     version,
+                    replaced,
                     changes,
                     self.scope,
                 )
                 .await?
             }
-            None => {
+            (None, None) => {
                 dialog_corpus::BufferedBatch::apply_reusing(
                     source.spine(),
                     &tree,
@@ -857,7 +908,7 @@ where
                 .await?
             }
         };
-        let batch = if self.machinery.is_empty() {
+        let mut batch = if self.machinery.is_empty() {
             batch
         } else {
             // Boxed: the second pass over the write path is a large future.
@@ -898,16 +949,21 @@ where
             // The batch wrote nothing, so its spine still persists as the
             // base's root: hand it back for the next commit to append to.
             batch.release();
-            return Ok(Outcome::Unchanged(base));
+            return Ok(Outcome::Unchanged(base.clone()));
         }
+
+        let replaced = batch.take_replaced();
 
         // An amend replaces its base in place: the revision keeps its
         // version, record, and causal context, since none of them depend
         // on the tree, and only the tree it names moves to include the
         // batch. The record is already in the tree; the batch folded its
         // history into what the base recorded.
-        if let Some(Amended { record, context }) = self.amend {
-            let Some(mut revision) = base_revision else {
+        if let Some(Amended {
+            record, context, ..
+        }) = self.amend
+        {
+            let Some(mut revision) = base_revision.cloned() else {
                 return Err(CommitError::Amend(
                     "there is no revision to amend".to_string(),
                 ));
@@ -926,6 +982,7 @@ where
                 revision,
                 record,
                 context,
+                replaced,
             })));
         }
 
@@ -939,8 +996,8 @@ where
         // `common_ancestor` — see `dialog_corpus::history::extend_skips`)
         // is lifted from the parent's recorded table, read out of the base
         // tree through the line's shared node cache.
-        let parent = base_revision.as_ref().map(Revision::version);
-        let skips = match base_revision.as_ref() {
+        let parent = base_revision.map(Revision::version);
+        let skips = match base_revision {
             Some(base) => {
                 let history = TreeHistory::from_root(subject.clone(), base.tree.hash(), store)
                     .with_record_cache(source.records());
@@ -960,18 +1017,18 @@ where
         // learn the two entries a takeover changes (see `successor`).
         let Successor {
             count,
+            carried,
             region,
             context,
         } = successor(
-            base_revision.as_ref(),
+            base_revision,
             version,
+            source.dropped(),
             &source.contexts(),
             &subject,
             &store,
             || {
-                let base = base_revision
-                    .as_ref()
-                    .expect("only a commit with a parent walks its history");
+                let base = base_revision.expect("only a commit with a parent walks its history");
                 TreeHistory::from_root(subject.clone(), base.tree.hash(), store)
                     .with_record_cache(source.records())
             },
@@ -982,7 +1039,7 @@ where
         // record must enter the tree before the root is final); until then
         // it carries the tree the commit started from — the base revision's
         // root, or the derived empty tree for a genesis commit.
-        let starting_tree = match base_revision.as_ref() {
+        let starting_tree = match base_revision {
             Some(base) => base.tree.clone(),
             None => TreeReference::from(
                 *Index::empty_root(batch.manifest())
@@ -991,7 +1048,9 @@ where
             ),
         };
         let mut revision = match base_revision {
-            Some(base) => base.advance(starting_tree, line_entity.clone(), issuer),
+            Some(base) => base
+                .advance(starting_tree, line_entity.clone(), issuer)
+                .map_err(DialogCorpusError::from)?,
             None => Revision::new(starting_tree, line_entity.clone(), issuer),
         };
         debug_assert_eq!(revision.version(), version);
@@ -1023,7 +1082,12 @@ where
         // batch as the revision record, so one seal covers data, record,
         // and entries together.
         let batch = batch.record(&store, self.entries).await?;
-        let batch = batch.record(&store, entries).await?;
+        let mut batch = batch.record(&store, entries).await?;
+        for record in carried {
+            let entries = record.entries(batch.manifest())?;
+            // Boxed, since every commit holds room for it and few carry one.
+            batch = Box::pin(batch.record(&store, entries)).await?;
+        }
 
         // ONE seal covers the data writes and the record entries, into the
         // batch delta (flushing buffers to the leaves first when the caller
@@ -1051,6 +1115,7 @@ where
             revision,
             record,
             context,
+            replaced,
         })))
     }
 }

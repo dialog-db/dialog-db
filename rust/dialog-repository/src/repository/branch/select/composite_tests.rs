@@ -22,7 +22,7 @@ fn entity(uri: &str) -> Value {
 
 /// A list of `items`.
 fn list(items: impl IntoIterator<Item = Value>) -> Value {
-    Value::Composite(Composite::list(items).expect("a list"))
+    Value::Composite(Composite::tuple(items).expect("a list"))
 }
 
 /// A map from text keys.
@@ -209,7 +209,7 @@ fn node(kind: &str, fields: Vec<(&str, Value)>, reverse: bool) -> Value {
 /// as `Syntax::value` writes it, built from plain data: an application
 /// with an unlabelled variable and tuple and three labelled parts, a set
 /// (a map of its members, each to a blank) and a struct (a map with
-/// entries). The notation spells a set `{: "errand" : "home"}`, which
+/// entries). The notation spells a set `#{"errand" "home"}`, which
 /// `Syntax::value` refuses today for its repeated empty key.
 fn syntax_tree(reverse: bool) -> Value {
     let variable = |name: &str| node("variable", vec![("name", text(name))], reverse);

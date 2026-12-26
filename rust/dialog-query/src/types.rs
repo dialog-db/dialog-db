@@ -207,6 +207,12 @@ define_descriptor!(
 );
 
 define_descriptor!(
+    /// Descriptor for composite tuples.
+    TupleType,
+    Type::Tuple
+);
+
+define_descriptor!(
     /// Descriptor for composite lists.
     ListType,
     Type::List
@@ -284,8 +290,8 @@ impl_typed!(i64, SignedInteger, Type::I64);
 impl_typed!(i32, SignedInteger, Type::I32);
 impl_typed!(i16, SignedInteger, Type::I16);
 impl_typed!(i8, SignedInteger, Type::I8);
-impl_typed!(f64, Float, Type::F64);
-impl_typed!(f32, Float, Type::F32);
+impl_typed!(f64, Float);
+impl_typed!(f32, Float);
 impl_typed!(Vec<u8>, Bytes);
 impl_typed!(Entity, EntityType);
 impl_typed!(CorpusRelation, Symbol);

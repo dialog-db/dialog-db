@@ -12,10 +12,9 @@ use std::{
     str::FromStr,
 };
 
+use super::composite::{Body, Read};
 use crate::Blake3Hash;
-use crate::{
-    Composite, CompositeKind, DialogCorpusError, Entity, Relation, TypeError, make_reference,
-};
+use crate::{Composite, DialogCorpusError, Entity, Relation, TypeError, make_reference};
 use base58::{FromBase58, ToBase58};
 use dialog_number::{Number, Rounding};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -223,8 +222,7 @@ impl Value {
 
     /// This number read through the sized number type `view`: read through
     /// its storage type, then filtered to its range (`natural:8` does not see
-    /// 256) or, for `float:32`, rounded to the nearest single-precision float
-    /// and filtered where a finite number is past its range.
+    /// 256).
     fn viewed_through(self, view: ValueDataType) -> Option<Value> {
         if !self.data_type().is_number() {
             return Some(self);
@@ -251,9 +249,6 @@ impl Value {
                 };
                 bits == 128 || (-(1i128 << (bits - 1))..1i128 << (bits - 1)).contains(integer)
             }
-            (Value::Float(float), ValueDataType::F32) => {
-                !float.is_finite() || float.abs() <= f64::from(f32::MAX)
-            }
             _ => true,
         };
         if !fits {
@@ -264,17 +259,12 @@ impl Value {
                 number: Box::new(n.decimal_round(scale, Rounding::Floor).ok()?),
                 places: Some(scale),
             }),
-            // NaN is one value: narrowing it may keep or drop its payload
-            // depending on the target, so it reads as the canonical NaN on
-            // every target.
-            (Value::Float(float), ValueDataType::F32) if float.is_nan() => Value::Float(f64::NAN),
-            (Value::Float(float), ValueDataType::F32) => Value::Float(f64::from(float as f32)),
             (viewed, _) => viewed,
         })
     }
 
     /// The view through which a constant or write observes stored numbers.
-    pub(crate) fn lens(&self) -> ValueDataType {
+    pub fn lens(&self) -> ValueDataType {
         match self {
             Self::Decimal(Decimal {
                 places: Some(n), ..
@@ -283,19 +273,23 @@ impl Value {
         }
     }
 
-    /// Whether a reader of `asserted`'s type observes this stored value as
-    /// `asserted`: a number is read through the lens of the asserted
-    /// number's type (the integer 4 observes a stored 4.3 as 4, and a float
-    /// observes it as 4.3), any other value as it is. A query constant
-    /// matches the rows its type reads as the constant, and a
-    /// cardinality-one assertion of a value its cell already reads as is a
+    /// Whether this stored value is `asserted` as a reader of it observes
+    /// it: a number is the number it is, whatever type holds either (the
+    /// integer 4 is a stored 4.0 and not a stored 4.3, #1145), but read
+    /// through the places of a decimal written with them (a `decimal:2`
+    /// `4.36` observes a stored `4.369` as `4.36`, R69); any other value
+    /// as it is. A query constant matches the rows that are its number,
+    /// and a cardinality-one assertion of the number its cell holds is a
     /// no-op.
     pub fn reads_as(&self, asserted: &Value) -> bool {
         if self.data_type().is_number() && asserted.data_type().is_number() {
-            return self
-                .clone()
-                .viewed_as(asserted.lens())
-                .is_some_and(|viewed| viewed == *asserted);
+            return match asserted.lens() {
+                lens @ ValueDataType::DecimalPlaces(_) => self
+                    .clone()
+                    .viewed_as(lens)
+                    .is_some_and(|viewed| viewed.same_number(asserted)),
+                _ => self.same_number(asserted),
+            };
         }
         self == asserted
     }
@@ -326,10 +320,25 @@ impl Value {
     /// `1e30` is the natural `10^30` while `2^64` as a float is the natural
     /// 18446744073709552000 and not `2^64`. Two values that are not both
     /// numbers are the same number when they are equal.
+    ///
+    /// This is the one equality of numbers every comparison of values
+    /// decides by: an equality, a pattern's value, a pinned scan, a
+    /// formula's output against its constant and a join of a variable,
+    /// so each agrees with every other of a value, the zeros included.
+    /// Two numbers of one type compare without allocating: two whole
+    /// numbers by their value, two floats as IEEE-754 compares them
+    /// (`-0.0` is `0.0`), but for NaN, which is one value, equal to
+    /// itself.
     pub fn same_number(&self, other: &Value) -> bool {
-        match (self.number(), other.number()) {
-            (Some(a), Some(b)) => a == b,
-            _ => self == other,
+        match (self, other) {
+            (Value::UnsignedInt(a), Value::UnsignedInt(b)) => a == b,
+            (Value::SignedInt(a), Value::SignedInt(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+            _ if !self.data_type().is_number() || !other.data_type().is_number() => self == other,
+            _ => match (self.number(), other.number()) {
+                (Some(a), Some(b)) => a == b,
+                _ => self == other,
+            },
         }
     }
 
@@ -361,9 +370,6 @@ impl Value {
             Some(whole.number()?.cmp(&Number::from(float)))
         };
         match (self, other) {
-            (Value::Decimal(_), _) | (_, Value::Decimal(_)) => {
-                Some(self.number()?.cmp(&other.number()?))
-            }
             (Value::UnsignedInt(a), Value::UnsignedInt(b)) => Some(a.cmp(b)),
             (Value::SignedInt(a), Value::SignedInt(b)) => Some(a.cmp(b)),
             (Value::UnsignedInt(a), Value::SignedInt(b)) => Some(match u128::try_from(*b) {
@@ -386,6 +392,9 @@ impl Value {
             (Value::Float(_), Value::UnsignedInt(_) | Value::SignedInt(_)) => {
                 other.cmp_number(self).map(Ordering::reverse)
             }
+            // Last and out of line: a decimal is rare, and keeping its
+            // order out of this match keeps the common numbers' order small.
+            (Value::Decimal(_), _) | (_, Value::Decimal(_)) => decimal_order(self, other),
             _ => None,
         }
     }
@@ -501,6 +510,14 @@ impl Serialize for Value {
 
 impl<'de> Deserialize<'de> for Value {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Read::deserialize(deserializer)?
+            .value()
+            .map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for Read {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(ValueVisitor)
     }
 }
@@ -546,20 +563,23 @@ impl<'de> Deserialize<'de> for Integral {
 /// unless it is negative.
 struct ValueVisitor;
 
+const TWO_TYPES: &str = "a tagged value names one type";
+
 impl<'de> de::Visitor<'de> for ValueVisitor {
-    type Value = Value;
+    type Value = Read;
 
     fn expecting(&self, formatter: &mut Formatter<'_>) -> FmtResult {
         formatter.write_str("a value, tagged by its type entity or bare")
     }
 
-    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+    fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Read, A::Error> {
         let Some(name) = map.next_key::<String>()? else {
             return Err(de::Error::custom("an empty map names no type"));
         };
         let kind = ValueDataType::ALL
             .into_iter()
             .find(|kind| kind.uri() == name)
+            .or_else(|| SizedFloat::named(&name).map(|_| ValueDataType::Float))
             .ok_or_else(|| de::Error::custom(format!("`{name}` names no type")))?;
         let value =
             match kind {
@@ -594,19 +614,23 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
                 ValueDataType::Composite
                 | ValueDataType::Map
                 | ValueDataType::CompositeRecord
+                | ValueDataType::Tuple
                 | ValueDataType::List => {
-                    let composite: Composite = map.next_value()?;
-                    let value = Value::Composite(composite);
-                    if !kind.holds(&value) {
+                    let Body(read) = map.next_value()?;
+                    if !read.holds(kind) {
+                        let value = read.value().map_err(de::Error::custom)?;
                         return Err(de::Error::custom(format!(
                             "{value:?} is not a {}",
                             kind.uri()
                         )));
                     }
-                    value
+                    if map.next_key::<de::IgnoredAny>()?.is_some() {
+                        return Err(de::Error::custom(TWO_TYPES));
+                    }
+                    return Ok(read);
                 }
                 // Any number (`number:`) or one a sized number type holds
-                // (`natural:8` .. `float:64`), read as its bare spelling reads and
+                // (`natural:8` .. `integer:128`), read as its bare spelling reads and
                 // held in the view's storage type.
                 number => {
                     let value: Value = map.next_value()?;
@@ -620,66 +644,66 @@ impl<'de> de::Visitor<'de> for ValueVisitor {
                 }
             };
         if map.next_key::<de::IgnoredAny>()?.is_some() {
-            return Err(de::Error::custom("a tagged value names one type"));
+            return Err(de::Error::custom(TWO_TYPES));
         }
-        Ok(value)
+        Ok(Read::Value(value))
     }
 
-    fn visit_str<E: de::Error>(self, text: &str) -> Result<Value, E> {
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<Read, E> {
         self.visit_string(text.to_owned())
     }
 
-    fn visit_string<E: de::Error>(self, text: String) -> Result<Value, E> {
-        Ok(match Entity::from_str(&text) {
+    fn visit_string<E: de::Error>(self, text: String) -> Result<Read, E> {
+        Ok(Read::Value(match Entity::from_str(&text) {
             Ok(entity) => Value::Entity(entity),
             Err(_) => Value::String(text),
-        })
+        }))
     }
 
-    fn visit_bool<E: de::Error>(self, boolean: bool) -> Result<Value, E> {
-        Ok(Value::Boolean(boolean))
+    fn visit_bool<E: de::Error>(self, boolean: bool) -> Result<Read, E> {
+        Ok(Read::Value(Value::Boolean(boolean)))
     }
 
-    fn visit_u64<E: de::Error>(self, natural: u64) -> Result<Value, E> {
-        Ok(Value::UnsignedInt(natural.into()))
+    fn visit_u64<E: de::Error>(self, natural: u64) -> Result<Read, E> {
+        Ok(Read::Value(Value::UnsignedInt(natural.into())))
     }
 
-    fn visit_u128<E: de::Error>(self, natural: u128) -> Result<Value, E> {
-        Ok(Value::UnsignedInt(natural))
+    fn visit_u128<E: de::Error>(self, natural: u128) -> Result<Read, E> {
+        Ok(Read::Value(Value::UnsignedInt(natural)))
     }
 
-    fn visit_i64<E: de::Error>(self, integer: i64) -> Result<Value, E> {
+    fn visit_i64<E: de::Error>(self, integer: i64) -> Result<Read, E> {
         self.visit_i128(integer.into())
     }
 
-    fn visit_i128<E: de::Error>(self, integer: i128) -> Result<Value, E> {
-        Ok(match u128::try_from(integer) {
+    fn visit_i128<E: de::Error>(self, integer: i128) -> Result<Read, E> {
+        Ok(Read::Value(match u128::try_from(integer) {
             Ok(natural) => Value::UnsignedInt(natural),
             Err(_) => Value::SignedInt(integer),
-        })
+        }))
     }
 
-    fn visit_f64<E: de::Error>(self, float: f64) -> Result<Value, E> {
+    fn visit_f64<E: de::Error>(self, float: f64) -> Result<Read, E> {
         if float.is_nan() {
             return Err(E::custom("NaN is not a value"));
         }
-        Ok(Value::Float(float))
+        Ok(Read::Value(Value::Float(float)))
     }
 
-    fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Value, E> {
-        Ok(Value::Bytes(bytes.to_vec()))
+    fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Read, E> {
+        Ok(Read::Value(Value::Bytes(bytes.to_vec())))
     }
 
-    fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Value, E> {
-        Ok(Value::Bytes(bytes))
+    fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Read, E> {
+        Ok(Read::Value(Value::Bytes(bytes)))
     }
 
-    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Read, A::Error> {
         let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         while let Some(byte) = seq.next_element::<u8>()? {
             bytes.push(byte);
         }
-        Ok(Value::Bytes(bytes))
+        Ok(Read::Value(Value::Bytes(bytes)))
     }
 }
 
@@ -698,10 +722,7 @@ impl Value {
             Value::Decimal(_) => ValueDataType::Decimal,
             Value::Record(_) => ValueDataType::Record,
             Value::Symbol(_) => ValueDataType::Symbol,
-            Value::Composite(composite) => match composite.kind() {
-                CompositeKind::Map => ValueDataType::Map,
-                CompositeKind::List => ValueDataType::List,
-            },
+            Value::Composite(composite) => composite.kind().data_type(),
         }
     }
 
@@ -813,6 +834,13 @@ impl Hash for Value {
     }
 }
 
+/// The order of two numbers, one of them a decimal, by value.
+#[cold]
+#[inline(never)]
+fn decimal_order(a: &Value, b: &Value) -> Option<Ordering> {
+    Some(a.number()?.cmp(&b.number()?))
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -920,9 +948,7 @@ impl TryFrom<(ValueDataType, Vec<u8>)> for Value {
             | ValueDataType::I16
             | ValueDataType::I32
             | ValueDataType::I64
-            | ValueDataType::I128
-            | ValueDataType::F32
-            | ValueDataType::F64) => return Value::try_from((view.storage(), value)),
+            | ValueDataType::I128) => return Value::try_from((view.storage(), value)),
             // No value is stored as `number:` itself: each number keeps the
             // type that holds it.
             ValueDataType::Number => {
@@ -1006,6 +1032,7 @@ impl TryFrom<(ValueDataType, Vec<u8>)> for Value {
             ValueDataType::Composite
             | ValueDataType::Map
             | ValueDataType::CompositeRecord
+            | ValueDataType::Tuple
             | ValueDataType::List => {
                 let value = Value::Composite(Composite::from_bytes(&value)?);
                 if !value_data_type.holds(&value) {
@@ -1671,11 +1698,8 @@ pub enum ValueDataType {
     I64 = 18,
     /// An integer that fits in 128 bits: `integer:128`.
     I128 = 19,
-    /// A number read as the nearest single-precision float: `float:32`.
-    F32 = 20,
-    /// A number read as the nearest double-precision float: `float:64`.
-    F64 = 21,
-    /// Any composite, a map or a list: `composite:` (see [`Composite`]).
+    // 20 and 21 were the sized floats' ([`SizedFloat`]).
+    /// Any composite, a map, a tuple, a list or a set: `composite:` (see [`Composite`]).
     /// The band every composite is keyed under, as every number is keyed
     /// under [`Number`](Self::Number).
     Composite = 22,
@@ -1685,12 +1709,44 @@ pub enum ValueDataType {
     /// A record, the sub-band of the map whose every key is an attribute:
     /// `composite:record`. Types a slot, never a key.
     CompositeRecord = 24,
-    /// A list: `composite:list`. Types a slot, never a key.
+    /// A list: `composite:list`, and a set, its members in their
+    /// order, each once. Types a slot, never a key.
     List = 25,
     /// Any finite decimal, including whole numbers.
     Decimal = 27,
     /// Decimal view with a specified number of fractional places.
     DecimalPlaces(u32) = 28,
+    /// A tuple, `[a b]`: `composite:tuple`. Types a slot, never a key.
+    Tuple = 29,
+}
+
+/// A sized float type 0.3 to 0.5 had: a number read as the nearest float of
+/// 32 or of 64 bits. No type is one now ([`ValueDataType::named`] reads
+/// either as `float:`), and no value was ever stored as one. An identity
+/// those releases gave hashes its name, so what computes one names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SizedFloat {
+    /// `float:32`, what a Rust `f32` declared.
+    Single,
+    /// `float:64`, what a Rust `f64` declared.
+    Double,
+}
+
+impl SizedFloat {
+    /// The entity that named the type.
+    pub fn uri(self) -> &'static str {
+        match self {
+            Self::Single => "float:32",
+            Self::Double => "float:64",
+        }
+    }
+
+    /// The sized float `name` named, if it named one.
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Single, Self::Double]
+            .into_iter()
+            .find(|sized| sized.uri() == name)
+    }
 }
 
 /// No variant takes [`ValueDataType::ATOM_REFERENCE`]'s byte.
@@ -1737,18 +1793,17 @@ impl ValueDataType {
             Self::I32 => 17,
             Self::I64 => 18,
             Self::I128 => 19,
-            Self::F32 => 20,
-            Self::F64 => 21,
             Self::Composite => 22,
             Self::Map => 23,
             Self::CompositeRecord => 24,
             Self::List => 25,
             Self::Decimal | Self::DecimalPlaces(_) => 27,
+            Self::Tuple => 29,
         }
     }
 
     /// Every unparameterized type, in discriminant order.
-    pub const ALL: [ValueDataType; 27] = [
+    pub const ALL: [ValueDataType; 26] = [
         ValueDataType::Bytes,
         ValueDataType::Entity,
         ValueDataType::Boolean,
@@ -1769,13 +1824,12 @@ impl ValueDataType {
         ValueDataType::I32,
         ValueDataType::I64,
         ValueDataType::I128,
-        ValueDataType::F32,
-        ValueDataType::F64,
         ValueDataType::Composite,
         ValueDataType::Map,
         ValueDataType::CompositeRecord,
         ValueDataType::List,
         ValueDataType::Decimal,
+        ValueDataType::Tuple,
     ];
 
     /// The entity that names this type, such as `text:`.
@@ -1803,12 +1857,11 @@ impl ValueDataType {
             ValueDataType::I32 => "integer:32",
             ValueDataType::I64 => "integer:64",
             ValueDataType::I128 => "integer:128",
-            ValueDataType::F32 => "float:32",
-            ValueDataType::F64 => "float:64",
             ValueDataType::Composite => "composite:",
             ValueDataType::Map => "composite:map",
             ValueDataType::CompositeRecord => "composite:record",
             ValueDataType::List => "composite:list",
+            ValueDataType::Tuple => "composite:tuple",
         })
     }
 
@@ -1838,25 +1891,54 @@ impl ValueDataType {
             ValueDataType::I32 => "integer:32",
             ValueDataType::I64 => "integer:64",
             ValueDataType::I128 => "integer:128",
-            ValueDataType::F32 => "float:32",
-            ValueDataType::F64 => "float:64",
             ValueDataType::Composite => "composite:",
             ValueDataType::Map => "composite:map",
             ValueDataType::CompositeRecord => "composite:record",
             ValueDataType::List => "composite:list",
+            ValueDataType::Tuple => "composite:tuple",
         })
     }
 
     /// The type `name` names: its entity (`text:`), or the name the
-    /// release before type entities wrote (`Text`).
+    /// release before type entities wrote (`Text`). A sized float
+    /// ([`SizedFloat`]), which an earlier release wrote, is `float:`.
     pub fn named(name: &str) -> Option<Self> {
         if let Some(text) = name.strip_prefix("decimal:").filter(|s| !s.is_empty()) {
             let scale = text.parse::<u32>().ok()?;
             return (text == scale.to_string()).then_some(Self::DecimalPlaces(scale));
         }
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.uri() == name || kind.legacy_name() == name)
+        // Matched on the text rather than searched for among the names of
+        // every type: each field of a query read from its description
+        // names its type here.
+        Some(match name {
+            "bytes:" | "Bytes" => Self::Bytes,
+            "entity:" | "Entity" => Self::Entity,
+            "boolean:" | "Boolean" => Self::Boolean,
+            "text:" | "Text" => Self::String,
+            "natural:" | "UnsignedInteger" => Self::UnsignedInt,
+            "integer:" | "SignedInteger" => Self::SignedInt,
+            "float:" | "Float" => Self::Float,
+            "record:" | "Record" => Self::Record,
+            "symbol:" | "Symbol" => Self::Symbol,
+            "number:" | "Number" => Self::Number,
+            "natural:8" => Self::U8,
+            "natural:16" => Self::U16,
+            "natural:32" => Self::U32,
+            "natural:64" => Self::U64,
+            "natural:128" => Self::U128,
+            "integer:8" => Self::I8,
+            "integer:16" => Self::I16,
+            "integer:32" => Self::I32,
+            "integer:64" => Self::I64,
+            "integer:128" => Self::I128,
+            "composite:" => Self::Composite,
+            "composite:map" => Self::Map,
+            "composite:record" => Self::CompositeRecord,
+            "composite:list" => Self::List,
+            "composite:tuple" => Self::Tuple,
+            "decimal:" => Self::Decimal,
+            _ => return SizedFloat::named(name).map(|_| Self::Float),
+        })
     }
 }
 
@@ -1885,7 +1967,7 @@ impl<'de> Deserialize<'de> for ValueDataType {
 
 impl ValueDataType {
     /// The type a value of this type is stored as: a sized number type's
-    /// natural, integer or float, and any other type itself.
+    /// natural or integer, and any other type itself.
     pub fn storage(self) -> Self {
         match self {
             ValueDataType::U8
@@ -1898,7 +1980,6 @@ impl ValueDataType {
             | ValueDataType::I32
             | ValueDataType::I64
             | ValueDataType::I128 => ValueDataType::SignedInt,
-            ValueDataType::F32 | ValueDataType::F64 => ValueDataType::Float,
             Self::DecimalPlaces(_) => Self::Decimal,
             // A record is held as the map it is.
             ValueDataType::CompositeRecord => ValueDataType::Map,
@@ -1907,18 +1988,18 @@ impl ValueDataType {
     }
 
     /// Whether every number this sized number type holds, `other` holds
-    /// too: `natural:8` nests in `natural:16`, `integer:16` and `float:32`; `float:32` in `float:64`.
+    /// too: `natural:8` nests in `natural:16` and `integer:16`.
     pub fn nests_in(self, other: ValueDataType) -> bool {
         fn bits(view: ValueDataType) -> u32 {
             match view {
                 ValueDataType::U8 | ValueDataType::I8 => 8,
                 ValueDataType::U16 | ValueDataType::I16 => 16,
-                ValueDataType::U32 | ValueDataType::I32 | ValueDataType::F32 => 32,
-                ValueDataType::U64 | ValueDataType::I64 | ValueDataType::F64 => 64,
+                ValueDataType::U32 | ValueDataType::I32 => 32,
+                ValueDataType::U64 | ValueDataType::I64 => 64,
                 _ => 128,
             }
         }
-        use ValueDataType::{F32, F64, Float, SignedInt, UnsignedInt};
+        use ValueDataType::{SignedInt, UnsignedInt};
         if self == other {
             return true;
         }
@@ -1928,19 +2009,11 @@ impl ValueDataType {
         match (self.storage(), other.storage()) {
             (UnsignedInt, UnsignedInt) | (SignedInt, SignedInt) => bits(self) <= bits(other),
             (UnsignedInt, SignedInt) => bits(self) < bits(other),
-            (Float, Float) => self == F32 && other == F64,
-            // A float holds a whole number exactly while it fits in its
-            // significand: 24 bits for `float:32`, 53 for `float:64`.
-            (UnsignedInt | SignedInt, Float) => match other {
-                F32 => bits(self) <= 16,
-                F64 => bits(self) <= 32,
-                _ => false,
-            },
             _ => false,
         }
     }
 
-    /// Whether this is a sized number type (`natural:8` through `float:64`).
+    /// Whether this is a sized number type (`natural:8` through `integer:128`).
     pub fn is_view(self) -> bool {
         matches!(
             self,
@@ -1955,19 +2028,18 @@ impl ValueDataType {
                 | ValueDataType::I32
                 | ValueDataType::I64
                 | ValueDataType::I128
-                | ValueDataType::F32
-                | ValueDataType::F64
         )
     }
 
     /// Whether this is one of the composite types: `composite:` and the
-    /// map, the record and the list in its band.
+    /// map, the record, the tuple and the list in its band.
     pub fn is_composite(self) -> bool {
         matches!(
             self,
             ValueDataType::Composite
                 | ValueDataType::Map
                 | ValueDataType::CompositeRecord
+                | ValueDataType::Tuple
                 | ValueDataType::List
         )
     }
@@ -2012,7 +2084,8 @@ impl ValueDataType {
         match self {
             ValueDataType::Map => composite.is_map(),
             ValueDataType::CompositeRecord => composite.is_record(),
-            ValueDataType::List => composite.is_list(),
+            ValueDataType::Tuple => composite.is_tuple(),
+            ValueDataType::List => composite.is_list() || composite.is_set(),
             _ => true,
         }
     }
@@ -2046,7 +2119,9 @@ impl ValueDataType {
             }
             // Every composite is keyed in the composite's band (a record's
             // storage is the map's).
-            ValueDataType::Map | ValueDataType::List => ValueDataType::Composite,
+            ValueDataType::Map | ValueDataType::Tuple | ValueDataType::List => {
+                ValueDataType::Composite
+            }
             other => other,
         }
     }
@@ -2098,6 +2173,7 @@ impl Display for ValueDataType {
             ValueDataType::Map => write!(f, "Map"),
             ValueDataType::CompositeRecord => write!(f, "CompositeRecord"),
             ValueDataType::List => write!(f, "List"),
+            ValueDataType::Tuple => write!(f, "Tuple"),
             view => write!(f, "{}", view.uri()),
         }
     }
@@ -2129,6 +2205,7 @@ impl From<&u8> for ValueDataType {
             24 => ValueDataType::CompositeRecord,
             25 => ValueDataType::List,
             27 => ValueDataType::Decimal,
+            29 => ValueDataType::Tuple,
             // A lossy fallback for infallible callers; the key-parse path
             // rejects unknown discriminants before reaching this (see
             // `varkey::value_payload_len`), so no persisted-byte path relies
@@ -2759,7 +2836,7 @@ mod view_tests {
     #[dialog_common::test]
     fn it_reads_numbers_through_rust_numeric_views() {
         use ValueDataType::*;
-        let cases: [(Value, ValueDataType, Option<Value>); 16] = [
+        let cases: [(Value, ValueDataType, Option<Value>); 11] = [
             (Value::SignedInt(255), U8, Some(Value::UnsignedInt(255))),
             (Value::UnsignedInt(256), U8, None),
             (Value::SignedInt(-1), U8, None),
@@ -2774,19 +2851,6 @@ mod view_tests {
                 Some(Value::UnsignedInt(u128::MAX)),
             ),
             (Value::UnsignedInt(1 << 63), I64, None),
-            (
-                Value::Float(0.1),
-                F32,
-                Some(Value::Float(f64::from(0.1f32))),
-            ),
-            (Value::Float(1e40), F32, None),
-            (
-                Value::Float(f64::INFINITY),
-                F32,
-                Some(Value::Float(f64::INFINITY)),
-            ),
-            (Value::UnsignedInt(3), F64, Some(Value::Float(3.0))),
-            (Value::Float(0.1), F64, Some(Value::Float(0.1))),
             (
                 Value::String("3".into()),
                 U8,
@@ -2808,7 +2872,7 @@ mod view_tests {
     /// natively, and both must produce these constants.
     #[dialog_common::test]
     fn it_views_identically_on_every_target() {
-        use ValueDataType::{F32, F64, I8, I64, SignedInt, U8, U64};
+        use ValueDataType::{Float, I8, I64, SignedInt, U8, U64};
         fn bits(value: &Option<Value>) -> String {
             match value {
                 Some(Value::Float(float)) => format!("f{:016x}", float.to_bits()),
@@ -2818,8 +2882,7 @@ mod view_tests {
                 None => "none".into(),
             }
         }
-        let quiet_nan = f64::from_bits(0x7ff8_0000_0000_0001);
-        let cases: [(Value, ValueDataType, &str); 25] = [
+        let cases: [(Value, ValueDataType, &str); 19] = [
             (Value::Float(255.0), U8, "u255"),
             (Value::Float(255.999), U8, "u255"),
             (Value::Float(256.0), U8, "none"),
@@ -2847,15 +2910,9 @@ mod view_tests {
                 SignedInt,
                 "i-9223372036854776000",
             ),
-            (Value::Float(1e-45), F32, "f36a0000000000000"),
-            (Value::Float(f64::from(f32::MAX)), F32, "f47efffffe0000000"),
-            (Value::Float(3.402_823_7e38), F32, "none"),
-            (Value::Float(0.1), F32, "f3fb99999a0000000"),
-            (Value::Float(-0.0), F32, "f8000000000000000"),
-            (Value::Float(quiet_nan), F32, "f7ff8000000000000"),
-            (Value::Float(f64::NEG_INFINITY), F32, "ffff0000000000000"),
-            (Value::UnsignedInt(16_777_217), F32, "f4170000000000000"),
-            (Value::SignedInt(-3), F64, "fc008000000000000"),
+            (Value::Float(-0.0), Float, "f8000000000000000"),
+            (Value::Float(f64::NEG_INFINITY), Float, "ffff0000000000000"),
+            (Value::SignedInt(-3), Float, "fc008000000000000"),
         ];
         for (value, view, expected) in cases {
             assert_eq!(
@@ -2866,19 +2923,50 @@ mod view_tests {
         }
     }
 
+    /// A name is read as a search for it among the names of every type
+    /// reads it: each name every type is written by, and every near miss
+    /// of one (another case, a prefix, a suffix, a character more).
+    #[dialog_common::test]
+    fn it_reads_a_name_as_a_search_of_every_type_does() {
+        let search = |name: &str| {
+            ValueDataType::ALL
+                .into_iter()
+                .find(|kind| kind.uri() == name || kind.legacy_name() == name)
+        };
+        for kind in ValueDataType::ALL {
+            for name in [kind.uri(), kind.legacy_name()] {
+                assert_eq!(ValueDataType::named(&name), Some(kind), "{name}");
+                let mut near = vec![
+                    name.to_lowercase(),
+                    name.to_uppercase(),
+                    format!("{name}:"),
+                    format!("{name} "),
+                    format!(" {name}"),
+                    format!("{name}x"),
+                ];
+                near.extend((0..name.len()).map(|at| name[..at].to_string()));
+                near.extend((1..=name.len()).map(|at| name[at..].to_string()));
+                for near in near {
+                    assert_eq!(ValueDataType::named(&near), search(&near), "{near:?}");
+                }
+            }
+        }
+        let scaled = ValueDataType::DecimalPlaces(2);
+        assert_eq!(ValueDataType::named(&scaled.uri()), Some(scaled));
+        assert_eq!(ValueDataType::named(""), None);
+    }
+
     /// A sized number type is named by its kind and width, under the
     /// entity of the unbounded kind it narrows: `natural:8` narrows
     /// `natural:`. The Rust spellings name no type.
     #[dialog_common::test]
     fn it_names_sized_number_types_by_kind_and_width() {
-        use ValueDataType::{F32, F64, I8, I128, U8, U64};
+        use ValueDataType::{I8, I128, U8, U64};
         for (view, name) in [
             (U8, "natural:8"),
             (U64, "natural:64"),
             (I8, "integer:8"),
             (I128, "integer:128"),
-            (F32, "float:32"),
-            (F64, "float:64"),
         ] {
             assert_eq!(view.uri(), name);
             assert_eq!(ValueDataType::named(name), Some(view));
@@ -2894,6 +2982,24 @@ mod view_tests {
         );
     }
 
+    /// The sized floats an earlier release wrote are read as `float:`, as a
+    /// type and as the type of a value, and written as nothing else.
+    #[dialog_common::test]
+    fn it_reads_a_sized_float_as_a_float() -> Result<(), serde_json::Error> {
+        for sized in [SizedFloat::Single, SizedFloat::Double] {
+            let name = sized.uri();
+            assert_eq!(SizedFloat::named(name), Some(sized));
+            assert_eq!(ValueDataType::named(name), Some(ValueDataType::Float));
+            let kind: ValueDataType = serde_json::from_value(serde_json::json!(name))?;
+            assert_eq!(serde_json::to_value(kind)?, serde_json::json!("float:"));
+            let value: Value = serde_json::from_value(serde_json::json!({ name: 0.1 }))?;
+            assert_eq!(value, Value::Float(0.1));
+        }
+        assert_eq!(SizedFloat::named("float:"), None);
+        assert_eq!(ValueDataType::named("float:16"), None);
+        Ok(())
+    }
+
     #[dialog_common::test]
     fn it_writes_only_what_a_view_holds_exactly() {
         use ValueDataType::*;
@@ -2907,9 +3013,6 @@ mod view_tests {
         assert!(U8.holds(&Value::Float(3.0)), "3.0 is the number 3");
         assert!(I8.holds(&Value::SignedInt(-128)));
         assert!(!I8.holds(&Value::SignedInt(128)));
-        assert!(F32.holds(&Value::Float(f64::from(0.1f32))));
-        assert!(!F32.holds(&Value::Float(0.1)), "0.1 is not an f32");
-        assert!(F64.holds(&Value::Float(0.1)));
         assert!(!U8.holds(&Value::String("3".into())));
     }
 
@@ -2934,23 +3037,14 @@ mod view_tests {
     #[dialog_common::test]
     fn it_nests_views_by_range_and_precision() {
         use ValueDataType::*;
-        for (inner, outer) in [
-            (U8, U16),
-            (U8, I16),
-            (U16, F32),
-            (U32, F64),
-            (I32, I64),
-            (F32, F64),
-            (U64, U128),
-            (U64, I128),
-        ] {
+        for (inner, outer) in [(U8, U16), (U8, I16), (I32, I64), (U64, U128), (U64, I128)] {
             assert!(inner.nests_in(outer), "{inner} in {outer}");
             assert!(
                 inner == outer || !outer.nests_in(inner),
                 "{outer} not in {inner}"
             );
         }
-        for (a, b) in [(U8, I8), (I8, U16), (U32, F32), (U64, F64), (F64, U64)] {
+        for (a, b) in [(U8, I8), (I8, U16), (U32, I32)] {
             assert!(!a.nests_in(b), "{a} not in {b}");
         }
     }

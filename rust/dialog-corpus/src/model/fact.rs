@@ -225,10 +225,23 @@ enum Backing {
     /// the common scanned row doesn't pay the owned form's footprint. A
     /// pending write carries the standing the commit will give it (see
     /// [`FactView::pending`]); any other owned row has none.
+    ///
+    /// An owned row read from a layer other than the primary carries
+    /// that layer (see [`FactView::in_layer`]); a scanned row is the
+    /// primary's, and carries none.
     Owned {
         fact: Box<Fact>,
         standing: Option<(Edition, [u8; 32])>,
+        layer: Option<Entity>,
     },
+}
+
+/// `order` where a standing has the hash of a version: the greater count
+/// is the greater hash.
+pub fn order_bytes(order: u64) -> [u8; 32] {
+    let mut bytes = [0; 32];
+    bytes[..8].copy_from_slice(&order.to_be_bytes());
+    bytes
 }
 
 impl From<Fact> for FactView {
@@ -237,6 +250,7 @@ impl From<Fact> for FactView {
             backing: Backing::Owned {
                 fact: Box::new(fact),
                 standing: None,
+                layer: None,
             },
         }
     }
@@ -298,7 +312,82 @@ impl FactView {
             backing: Backing::Owned {
                 fact: Box::new(fact),
                 standing: Some((edition, [0; 32])),
+                layer: None,
             },
+        }
+    }
+
+    /// [`pending`](Self::pending), standing past the other rows of
+    /// `edition` whose `order` is lower: a row of a session layer, which
+    /// no revision tagged, at the count of the commit that wrote it.
+    pub fn pending_in_order(fact: Fact, edition: Edition, order: u64) -> Self {
+        Self {
+            backing: Backing::Owned {
+                fact: Box::new(fact),
+                standing: Some((edition, order_bytes(order))),
+                layer: None,
+            },
+        }
+    }
+
+    /// This row as read from `layer`: a read naming no layer reads every
+    /// layer as one stream, and a row of a layer other than the primary
+    /// says which it came from, so what is deduced from it can lie in
+    /// that layer too. A row of the primary carries none, and costs
+    /// nothing for it.
+    ///
+    /// A scanned row carries no layer of its own: it is read from a
+    /// line, and a line other than the primary's has its rows owned to
+    /// say so. A row whose bytes do not decode stays as it is, for the
+    /// reader to pass over as it would.
+    pub fn in_layer(self, layer: Entity) -> Self {
+        match self.backing {
+            Backing::Owned { fact, standing, .. } => Self {
+                backing: Backing::Owned {
+                    fact,
+                    standing,
+                    layer: Some(layer),
+                },
+            },
+            Backing::Scanned { .. } => {
+                let standing = self.standing();
+                match self.to_owned() {
+                    Ok(fact) => Self {
+                        backing: Backing::Owned {
+                            fact: Box::new(fact),
+                            standing,
+                            layer: Some(layer),
+                        },
+                    },
+                    Err(_) => self,
+                }
+            }
+        }
+    }
+
+    /// This row with a copy of its key, for a reader that holds it for a
+    /// while: a row of a warm leaf keeps the decoded keys of the whole leaf
+    /// alive otherwise.
+    pub fn detached(self) -> Self {
+        match self.backing {
+            Backing::Scanned {
+                key,
+                layout,
+                datum,
+                spilled,
+            } => Self::new(key.detached(), layout, datum, spilled),
+            Backing::Owned { .. } => self,
+        }
+    }
+
+    /// The layer this row was read from, when it is not the primary and
+    /// the read said so ([`in_layer`](Self::in_layer)). Inlined: a scan
+    /// asks it of every row it reads.
+    #[inline]
+    pub fn layer(&self) -> Option<&Entity> {
+        match &self.backing {
+            Backing::Owned { layer, .. } => layer.as_ref(),
+            Backing::Scanned { .. } => None,
         }
     }
 
@@ -341,6 +430,21 @@ impl FactView {
             .max()
     }
 
+    /// The standing of the shallowest claim this row stands for: since when
+    /// the fact has held. A fact asserted again while it stands keeps it,
+    /// and one retracted and asserted anew does not, since a retraction
+    /// retires the claims it saw. Replicas holding the same claims agree.
+    /// `None` for a row no revision tagged; of an owned row, its
+    /// [`standing`](Self::standing).
+    pub fn first_standing(&self) -> Option<(Edition, [u8; 32])> {
+        if let Backing::Owned { standing, .. } = &self.backing {
+            return *standing;
+        }
+        self.versions()
+            .map(|version| (version.edition, make_reference(version.key_bytes())))
+            .min()
+    }
+
     /// The raw bytes of this row's spilled value block, when the value
     /// spilled (`None` for an inline value or an owned-backed row).
     pub fn spilled(&self) -> Option<&[u8]> {
@@ -380,6 +484,30 @@ impl FactView {
         match &self.backing {
             Backing::Scanned { .. } => Ok(self.parts()?.entity),
             Backing::Owned { fact, .. } => Ok(Cow::Borrowed(fact.of.as_str().as_bytes())),
+        }
+    }
+
+    /// Whether `other` lies in this row's cell: the claims of one attribute
+    /// on one entity. Compares what [`the_bytes`](Self::the_bytes) and
+    /// [`of_bytes`](Self::of_bytes) give, each stored key sliced once for
+    /// both, and materializes nothing.
+    #[inline]
+    pub fn shares_cell(&self, other: &Self) -> Result<bool, DialogCorpusError> {
+        Ok(self.cell()? == other.cell()?)
+    }
+
+    /// The raw attribute and entity bytes of this row.
+    #[inline]
+    fn cell(&self) -> Result<[Cow<'_, [u8]>; 2], DialogCorpusError> {
+        match &self.backing {
+            Backing::Scanned { .. } => {
+                let parts = self.parts()?;
+                Ok([parts.attribute, parts.entity])
+            }
+            Backing::Owned { fact, .. } => Ok([
+                Cow::Borrowed(fact.the.as_str().as_bytes()),
+                Cow::Borrowed(fact.of.as_str().as_bytes()),
+            ]),
         }
     }
 
@@ -1068,6 +1196,34 @@ mod tests {
         winner.expect("elects").to_owned().expect("materializes").is
     }
 
+    /// Two rows share a cell where their attributes and their entities are
+    /// the same, whether a row is a key a scan met, one whose entity the
+    /// key escapes too, or a whole fact.
+    #[dialog_common::test]
+    fn it_tells_whether_two_rows_share_a_cell() -> Result<(), DialogCorpusError> {
+        let alice = view(b"user:alice");
+        let mut renamed = alice.to_owned()?;
+        renamed.the = "other/attribute".parse()?;
+        let rows = [
+            FactView::from(alice.to_owned()?),
+            alice,
+            view(b"user:alicia"),
+            view(b"user:\0al\0ice"),
+            FactView::from(renamed),
+        ];
+        for row in &rows {
+            for other in &rows {
+                let same = row.the_bytes()? == other.the_bytes()?
+                    && row.of_bytes()? == other.of_bytes()?;
+                assert_eq!(row.shares_cell(other)?, same);
+            }
+        }
+        assert!(rows[0].shares_cell(&rows[1])?);
+        assert!(!rows[1].shares_cell(&rows[2])?);
+        assert!(!rows[1].shares_cell(&rows[4])?);
+        Ok(())
+    }
+
     /// Between concurrent revisions the deeper edition wins, in either
     /// fold order.
     #[dialog_common::test]
@@ -1158,6 +1314,31 @@ mod tests {
             Value::String("Alice".into())
         );
         assert_eq!(elected(rival.elect(shared)), Value::String("Alice".into()));
+    }
+
+    /// A row holds since the shallowest claim it stands for, whichever
+    /// order the claims arrived in, and since the next once a retraction
+    /// covered that one.
+    #[dialog_common::test]
+    fn it_holds_since_its_shallowest_claim_left() {
+        let (first, again) = (version(1, 1), version(2, 5));
+        let alone = |held| row(b"user:alice", "Alice", Some(held)).standing();
+        for (one, other) in [(first, again), (again, first)] {
+            let mut held = row(b"user:alice", "Alice", Some(one));
+            match &mut held.backing {
+                Backing::Scanned { datum, .. } => datum.absorb_versions([&other]),
+                Backing::Owned { .. } => unreachable!("scanned row"),
+            }
+            assert_eq!(held.first_standing(), alone(first));
+            assert_eq!(held.standing(), alone(again));
+            match &mut held.backing {
+                Backing::Scanned { datum, .. } => {
+                    *datum = datum.retire_covered(&[first]).expect("one is left");
+                }
+                Backing::Owned { .. } => unreachable!("scanned row"),
+            }
+            assert_eq!(held.first_standing(), alone(again));
+        }
     }
 
     /// In a tied election a corrupt stored row (an entity that fails

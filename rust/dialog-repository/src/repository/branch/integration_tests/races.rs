@@ -474,7 +474,7 @@ where
 /// unheld node, which the test does by reading it from the remote, keeps
 /// it, so a route read after that would find it held.
 ///
-/// The keys derive from the seed of
+/// The keys and the fixture are those of
 /// [`it_writes_a_durable_layer_again_from_its_own_blocks`], under which
 /// the replica does not hold that leaf after its first write; the test
 /// asserts that before relying on it.
@@ -482,11 +482,11 @@ where
 async fn it_holds_the_route_to_a_record_it_read_from_a_buffer_and_not_its_leaf(
     s3: S3Address,
 ) -> Result<()> {
-    let seed = Seed::new(415);
+    let seed = Seed::new(3);
     let _entropy = seed.entropy();
     let storage = test_storage().await;
     let location = Location::profile(seed.name("layered"));
-    let layered = layered(&seed, &s3, &storage, &location).await?;
+    let layered = layered_spread(&seed, &s3, &storage, &location).await?;
 
     layered.write("first").await?;
     let parent = layered

@@ -31,6 +31,7 @@
 //! transaction's own reads, so a read over the transaction sees what
 //! the commit will leave.
 
+use crate::placement::{is_channel, is_session};
 use crate::repository::CellSettlement;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv};
 use crate::repository::staged::squash;
@@ -39,7 +40,8 @@ use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Change, Changes, Entity, Fact, Relation as CorpusRelation, Select, Selector, Value,
+    Change, Changes, DialogCorpusError, Entity, Fact, FactView, Relation as CorpusRelation, Select,
+    Selector, Value,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Relation, The};
@@ -48,8 +50,8 @@ use dialog_query::rule::statement::Reach;
 use dialog_query::source::SelectRules;
 use dialog_query::types::Any;
 use dialog_query::{
-    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, Match,
-    Parameters, Standing, Term,
+    Binding, Cardinality, ConceptDescriptor, ConceptFieldDescriptor, ConceptQuery, EvaluationError,
+    Match, Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
 use std::collections::{HashMap, HashSet};
@@ -383,6 +385,28 @@ async fn claims_in(
         .try_collect::<Vec<_>>()
         .await
         .map_err(|error| failed(&error))?;
+    // A durable layer's copy of a claim comes out in place of the
+    // primary's where it stands higher, and the write lands in the primary:
+    // the claim is one it can succeed where the primary holds it too.
+    let durable = |row: &FactView| {
+        row.layer()
+            .is_some_and(|at| *at != memory_layer() && !is_session(at) && !is_channel(at))
+    };
+    let mut primary = HashSet::new();
+    if layer.is_none() && rows.iter().any(durable) {
+        let selector = Selector::new()
+            .the(the.clone())
+            .of(of.clone())
+            .in_layer(memory_layer());
+        let mut held = Provider::<Select<'_>>::execute(view, selector)
+            .await
+            .map_err(|error| failed(&error))?;
+        while let Some(row) = held.try_next().await.map_err(|error| failed(&error))? {
+            if row.key().is_some() {
+                primary.insert(row.to_owned().map_err(|error| failed(&error))?.is);
+            }
+        }
+    }
     let mut claims = Vec::with_capacity(rows.len());
     for row in rows {
         let fact = row.to_owned().map_err(|error| failed(&error))?;
@@ -397,7 +421,7 @@ async fn claims_in(
             view.primary_writes()
                 .any(|layer| !layer.scan(&selector).is_empty())
         };
-        let claim = row.key().is_some() || written();
+        let claim = row.key().is_some() || durable(&row) && primary.contains(&fact.is) || written();
         claims.push(Candidate {
             standing: Some(Standing::new(row.standing())),
             value: fact.is,
@@ -405,6 +429,25 @@ async fn claims_in(
         });
     }
     Ok(claims)
+}
+
+/// Whether a read of one value of the cell of `fact` in `layer`, as
+/// `view` holds it, returns its value: whether a write of it there under
+/// cardinality one would change nothing.
+pub(crate) async fn reads_as(
+    view: &QueryEnv<'_>,
+    layer: &Entity,
+    fact: &Fact,
+) -> Result<bool, CommitError> {
+    let stratum = fact.is.stratum();
+    let mut claims = claims_in(view, &fact.the, &fact.of, Some(layer)).await?;
+    claims.retain(|claim| claim.value.stratum() == stratum);
+    let newest = Cardinality::One.elect(
+        claims
+            .iter()
+            .map(|claim| (&claim.value, claim.standing.as_ref())),
+    );
+    Ok(newest.is_some_and(|index| claims[index].value.reads_as(&fact.is)))
 }
 
 /// The stored claims a cell holds as `view` reads them, each with its
@@ -488,7 +531,7 @@ impl Derives {
 /// read from the rule index alone, without assembling the relation's
 /// bundle.
 async fn rules_derive(view: &QueryEnv<'_>, the: &CorpusRelation) -> Result<bool, CommitError> {
-    view.rules_derive(the)
+    view.derives_key(the.as_str())
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))
 }
@@ -510,19 +553,48 @@ async fn derived_candidates(
     if rules.installed().is_empty() {
         return Ok(Vec::new());
     }
-    let mut terms = Parameters::new();
-    terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
-    terms.insert(
-        ConceptDescriptor::VALUE.to_string(),
-        Term::<Any>::var(ConceptDescriptor::VALUE),
-    );
-    let rows: Vec<Match> = Box::pin(
+    let query = |predicate| {
+        let mut terms = Parameters::new();
+        terms.insert("this".to_string(), Term::<Any>::constant(of.clone()));
+        terms.insert(
+            ConceptDescriptor::VALUE.to_string(),
+            Term::<Any>::var(ConceptDescriptor::VALUE),
+        );
         ConceptQuery { terms, predicate }
-            .evaluate(Match::new().seed(), view)
-            .try_vec(),
-    )
-    .await
-    .map_err(|error| failed(&error))?;
+    };
+    let mut predicate = Some(predicate);
+    let rows: Vec<Match> = view
+        .setting_aside(|| {
+            // The first run takes the predicate made above; a run again,
+            // once a rule of a cycle the read went round is set aside,
+            // makes it afresh.
+            let predicate = predicate.take().unwrap_or_else(|| relation_predicate(the));
+            Box::pin(
+                query(predicate)
+                    .evaluate(Match::new().seed(), view)
+                    .try_vec(),
+            )
+        })
+        .await
+        .map_err(|error| match error {
+            // The store's failure is the succession's.
+            EvaluationError::Store(_) => failed(&error),
+            // A layer standing at a claim this replica cannot read fails the
+            // read, naming the layer and the block.
+            EvaluationError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            } => CommitError::Fact(DialogCorpusError::UnreadLayer {
+                layer,
+                tree,
+                reason,
+            }),
+            // What the rules deriving the cell raise is what a read of the
+            // relation raises: a commit's rules set the match it settles
+            // aside for it (see `induce`'s `Judge`).
+            error => CommitError::Read(error),
+        })?;
     Ok(rows
         .into_iter()
         .filter_map(|row| match row.get(ConceptDescriptor::VALUE) {
@@ -650,12 +722,11 @@ impl Cell {
                             .map(|candidate| (&candidate.value, candidate.standing.as_ref())),
                     )
                     .map(|index| (pool[index].value.clone(), pool[index].claim));
-                // The read returns a claim the written value already reads
-                // as, through the lens of its type (see `Value::reads_as`):
-                // the write changes nothing, as writing the integer 4 over
-                // a held 4.3 does, since an integer reader observes 4. An
-                // overlay row or a derived candidate of the value is not a
-                // claim, and the write lands beside it.
+                // The read returns a claim of the written value's number,
+                // in whatever type: the write changes nothing, as writing
+                // the integer 4 over a held 4.0 does; over a held 4.3 it
+                // writes (#1145). An overlay row or a derived candidate of
+                // the value is not a claim, and the write lands beside it.
                 if let Some((elected, true)) = &elected
                     && elected.reads_as(value)
                 {
@@ -708,13 +779,13 @@ mod tests {
     /// What a round of induction may succeed among the rows its view
     /// reads of a cell: a stored claim and the commit's own write bound
     /// for the primary, an earlier round's included. A row a layer's
-    /// share holds, or the loopback (`control:`), a transient, is read
+    /// share holds, or the loopback (`channel:`), a transient, is read
     /// and is no claim a write succeeds.
     #[dialog_common::test]
     async fn it_succeeds_the_commits_own_writes_and_no_transient_or_share() -> Result<()> {
         use crate::repository::branch::session::{QueryEnv, shared_metadata};
         use crate::repository::source::Live;
-        use crate::{Staged, control_layer};
+        use crate::{Staged, channel_layer};
         use dialog_corpus::Update as _;
         use dialog_effects::authority::Identify;
         use std::slice::from_ref;
@@ -752,7 +823,7 @@ mod tests {
         let metadata = shared_metadata(from_ref(&view), &identity);
         let round = QueryEnv::new(vec![view.into_source()], metadata, &operator).with_layers(vec![
             Staged::from(written),
-            Staged::from(transient).in_layer(control_layer()),
+            Staged::from(transient).in_layer(channel_layer()),
             Staged::from(shared).in_layer("session:state".parse()?),
         ]);
 
