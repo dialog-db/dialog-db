@@ -62,15 +62,19 @@ use futures_util::future::try_join_all;
 use crate::repository::fetch::alongside;
 use crate::repository::source::Source;
 use crate::rules::error::{RuleError, judge_definition};
-use crate::rules::{
-    FEW_BLOCKS, derives_attr, operator_attr, reads_attr, source_attr, stored_source_selector,
-};
+use crate::rules::{derives_attr, operator_attr, reads_attr, source_attr, stored_source_selector};
 use crate::{Branch, CommitError, Select};
 
 /// What the entity of every definition begins with, whatever its version:
 /// the bodies of the rules about syntax lie together under it. An ordinary
 /// rule stored as bytes is under `rule:`.
 const DEFINITION: &str = "deduce:";
+
+/// How many blocks the bodies of definitions may lie in for a first lookup to
+/// ask for them all. Beyond it a lookup reads only the blocks of the rules it
+/// finds: a rule that is not used is not to be replicated, but by a few blocks
+/// that save every lookup a round trip.
+const BODY_BLOCKS: usize = 4;
 
 /// A place in an index: the attribute and the key.
 type Place = (Relation, Entity);
@@ -533,7 +537,7 @@ impl SyntaxRules {
                 .the(source_attr())
                 .of_starting_with(DEFINITION);
             let bodies = Select::from_view(at.as_view(), bodies);
-            let _ = bodies.read_few(FEW_BLOCKS, env).await;
+            let _ = bodies.read_few(BODY_BLOCKS, env).await;
         }
     }
 

@@ -318,6 +318,8 @@ mod undecodable_tests;
 #[cfg(test)]
 mod unfit_value_tests;
 #[cfg(test)]
+mod unmet_bounds_tests;
+#[cfg(test)]
 mod unparsed_key_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
