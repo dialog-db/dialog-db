@@ -5,26 +5,37 @@
 //! says so where it writes the variable, by the same mark:
 //!
 //! ```clj
-//! (concept (?f :syntax/expansion* `(assert (?p :app/name ?name
+//! (concept (?f :syntax-expansion* `(assert (?p :app/name ?name
 //!                                              :app/nick (option ?nick))))
-//!   (?f :syntax/form `(app/person ?p {:name ?name :nick (option ?nick)})))
+//!   (?f :syntax-form `(app/person ?p {:name ?name :nick (option ?nick)})))
 //! ```
 //!
 //! Of a form with a nick, `:app/nick` holds it. Of a form without one,
 //! `:app/nick` is left out of what is asserted. The mark is read so only of
 //! a variable that may hold nothing, and only as the value of a key in what
-//! is asserted, where leaving the key out has a meaning
+//! is asserted, or of the named parts of another form of an author's,
+//! `(app/log ?item {:note (option ?note)})`, where leaving the key out has a
+//! meaning. A form whose rules need the key does not fit without it, and is
+//! refused where it is used
 //! ([`collected::check`](super::collected::check) refuses it elsewhere).
 //! `(option ?x)` of any other variable is the notation's own, and stands as
 //! it is written.
+
+use dialog_query::definition::syntax::is_dialog_operator;
 
 use crate::phase;
 use crate::select::{empty_set, is_empty_set, is_set};
 use crate::syntax::{Parameters, Syntax};
 
-/// The relations of what a rule about syntax concludes of its form begin
-/// so.
-const NOTATION: &str = "syntax/";
+/// What the name of a relation of syntax begins with, as an author writes it:
+/// with no slash, as a name of Dialog's is.
+pub(crate) const WRITTEN: &str = "syntax-";
+
+/// Whether `relation` is written as a relation of syntax is, `syntax-form`. One
+/// with a slash is the driver's own, `syntax-rule/origin`.
+pub(crate) fn of_syntax(relation: &str) -> bool {
+    relation.starts_with(WRITTEN) && !relation.contains('/')
+}
 
 /// The variable a mark `(option ?name)` names.
 pub(crate) fn marked(node: &Syntax) -> Option<&str> {
@@ -54,34 +65,58 @@ fn pairs(node: &Syntax) -> Option<Vec<(&str, &Syntax)>> {
         .collect()
 }
 
+/// Where a part of a template stands, which says what a mark means there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Among what is asserted: a key left out is a fact not written.
+    Asserted,
+    /// Among the named parts of a form of an author's: a key left out is a
+    /// part not given.
+    Given,
+    /// Anywhere else, a premise among them, where there is nothing to leave
+    /// out.
+    Other,
+}
+
 /// A part of a node: with the key it is the value of, where it is one.
 pub(crate) struct Part<'a> {
     /// The key.
     pub key: Option<&'a str>,
     /// The part.
     pub node: &'a Syntax,
-    /// Whether it is among what is asserted.
-    pub asserted: bool,
+    /// Where it stands.
+    pub place: Place,
 }
 
-/// The parts of `node`, which is itself among what is asserted or not:
-/// what `(assert …)` holds is, and what a rule holds under `:assert`.
-pub(crate) fn parts(node: &Syntax, asserted: bool) -> Vec<Part<'_>> {
-    let part = |key, node| Part {
-        key,
-        node,
-        asserted,
-    };
-    let keyed = |key, node| Part {
+/// Whether `node` applies a word that is an author's to give a meaning,
+/// `(app/log ...)`.
+fn authored(node: &Syntax) -> bool {
+    node.applies().is_some_and(|word| !is_dialog_operator(word))
+}
+
+/// The parts of `node`, which itself stands at `place`: what `(assert …)`
+/// holds is asserted, and what a rule holds under `:assert`; the named parts
+/// of an author's form are given to it.
+pub(crate) fn parts(node: &Syntax, place: Place) -> Vec<Part<'_>> {
+    let part = |key, node| Part { key, node, place };
+    let keyed_at = |key, node, place| Part {
         key: Some(key),
         node,
-        asserted: match key {
-            "assert" => true,
-            "when" | "unless" | "retract" => false,
-            _ => asserted,
+        place: match (key, place) {
+            ("assert", _) => Place::Asserted,
+            (_, Place::Given) => Place::Given,
+            ("when" | "unless" | "retract", _) => Place::Other,
+            _ => place,
         },
     };
+    let keyed = |key, node| keyed_at(key, node, place);
     if let Some(pairs) = pairs(node) {
+        // A fact given to a form is a premise of it for all that is known.
+        let place = match place {
+            Place::Given => Place::Other,
+            place => place,
+        };
+        let part = |key, node| Part { key, node, place };
         let Syntax::Application(operator, _) = node else {
             return Vec::new();
         };
@@ -91,22 +126,30 @@ pub(crate) fn parts(node: &Syntax, asserted: bool) -> Vec<Part<'_>> {
     }
     match node {
         Syntax::Application(operator, operand) => {
-            let within = match node.applies() {
-                Some("assert") => true,
-                Some("retract" | "unless") => false,
-                _ => asserted,
+            let within = match (node.applies(), place) {
+                _ if authored(node) => Place::Given,
+                (Some("assert"), _) => Place::Asserted,
+                (Some("retract" | "unless"), _) | (_, Place::Given) => Place::Other,
+                (_, place) => place,
+            };
+            // Of the parts in order a map alone has keys to leave out: what
+            // else is given stands on its own.
+            let ordered = |item: &Syntax| match (within, item) {
+                (Place::Given, Syntax::Map(_)) if !is_set(item) => Place::Given,
+                (Place::Given, _) => place,
+                _ => within,
             };
             std::iter::once(part(None, &**operator))
                 .chain(operand.items.iter().map(|item| Part {
                     key: None,
                     node: item,
-                    asserted: within,
+                    place: ordered(item),
                 }))
                 .chain(
                     operand
                         .terms
                         .iter()
-                        .map(|(key, term)| keyed(key.as_str(), term)),
+                        .map(|(key, term)| keyed_at(key.as_str(), term, within)),
                 )
                 .collect()
         }
@@ -128,9 +171,8 @@ pub(crate) fn parts(node: &Syntax, asserted: bool) -> Vec<Part<'_>> {
 /// Whether `conclusion` is what a rule concludes of its form by one of the
 /// notation's own relations, whose template may leave a key out.
 pub(crate) fn expands(conclusion: &Syntax) -> bool {
-    pairs(conclusion).is_some_and(
-        |pairs| matches!(pairs.as_slice(), [(relation, _)] if relation.starts_with(NOTATION)),
-    )
+    pairs(conclusion)
+        .is_some_and(|pairs| matches!(pairs.as_slice(), [(relation, _)] if of_syntax(relation)))
 }
 
 /// `template` with its marks read: `there` says of a variable that may
@@ -235,7 +277,7 @@ fn asserts_empty(node: &Syntax) -> bool {
 /// whose `:assert` is the empty set.
 pub(crate) fn asserts_nothing(node: &Syntax) -> bool {
     asserts_empty(node)
-        || parts(node, false).into_iter().any(|part| {
+        || parts(node, Place::Other).into_iter().any(|part| {
             (part.key == Some("assert") && is_empty_set(part.node)) || asserts_nothing(part.node)
         })
 }

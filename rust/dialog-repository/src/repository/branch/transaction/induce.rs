@@ -102,7 +102,7 @@ use dialog_query::source::Unplaced;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
-    Premise, Proposition, Term,
+    Premise, Proposition, Term, Type,
 };
 use futures_util::future::{join, try_join, try_join_all, try_join3};
 use futures_util::{StreamExt as _, TryStreamExt};
@@ -122,7 +122,7 @@ use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    source_selector, transient_attr,
+    sources_of, transient_attr,
 };
 use crate::stack::durable::{Durables, Local, Unread, claims, corrupt, judge, read_failure};
 use crate::stack::effect::invoked;
@@ -459,6 +459,9 @@ where
         upgraded(view, reads, changes, &mut arrivals, env).await?;
         arrivals
     };
+    if let Some((branch, head)) = view.branch().zip(view.revision()) {
+        owing.woke |= branch.owed().goes_on(branch.induction_cell(), head);
+    }
     // The layers whose rules do not run in this commit.
     let asleep = match reads.asleep.is_empty() {
         true => owing.asleep(),
@@ -1118,6 +1121,11 @@ where
                 {
                     continue;
                 }
+                // A rule woken for nothing (`without_command`, below) has
+                // nothing to say of the head. An effect does whatever
+                // becomes of it: it answers its trigger in this commit, and
+                // is not to meet it again beside what a later one brings.
+                owing.woke |= trigger.is_some() || Trigger::of(&rule).is_some();
                 // An effect whose trigger's claim is revoked is dormant: kept,
                 // and firing on nothing (`dialog.rule/dormant` reports it).
                 if dormancy.sleeps(&rule, &dispatch.view, env).await? {
@@ -1193,6 +1201,7 @@ where
                     match view.unmet_boxed(rule.needs()).await {
                         Ok(None) => {}
                         Ok(Some(relation)) => {
+                            owing.woke = true;
                             aside.push((
                                 entity.clone(),
                                 format!(
@@ -1203,6 +1212,7 @@ where
                             continue;
                         }
                         Err(error) => {
+                            owing.woke = true;
                             let reason = evaluation(&rule, "what it needs", error);
                             let reason = or_later!('rounds, reason, entity, postponable);
                             aside.push((entity.clone(), reason));
@@ -1256,10 +1266,12 @@ where
                         .without_command(&rule, &overlay, &view, env, &mut reasons)
                         .await;
                     if or_later!('rounds, without, entity, postponable) {
+                        owing.woke |= !reasons.is_empty();
                         aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
                         continue;
                     }
                 }
+                owing.woke = true;
                 // Each firing derives apart, and each of its matches is judged
                 // apart: a match deriving what a commit would refuse is set
                 // aside whole, and the rule's other matches land.
@@ -1417,6 +1429,8 @@ where
         Some((rule.clone(), format!("rule {rule}: {unplaced}")))
     }));
     owing.installed = installed_rules(changes);
+    // Whoever finds the head that lands finds beside it what waits.
+    owing.woke |= !postponed.is_empty();
     for (rule, postponed) in &postponed {
         // It met none of what this commit would have shown it.
         owing.alone.met.remove(rule);
@@ -1838,10 +1852,10 @@ impl OverlayTriggers {
                 Change::Assert(..) | Change::AssertThrough(..) => {
                     self.transient.insert(entity.clone());
                 }
-                Change::Retract(_) if holder.is_none() => {
+                Change::Retract(_) | Change::RetractThrough(..) if holder.is_none() => {
                     self.unmarked.insert(entity.clone());
                 }
-                Change::Retract(_) => {}
+                Change::Retract(_) | Change::RetractThrough(..) => {}
             }
         }
     }
@@ -2595,8 +2609,9 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
-        let claims = committed(&self.view, source_selector(entity), env).await?;
-        Ok(source_bodies(claims))
+        let bodies = self.view.rule_cache().bodies_of(entity);
+        let claims = committed(&self.view, bodies, env).await?;
+        Ok(source_bodies(sources_of(entity, claims)))
     }
 }
 
@@ -3373,8 +3388,9 @@ fn seed_groups(query: &dialog_query::ConceptQuery, rows: &[Fact]) -> Vec<Vec<usi
 }
 
 /// Binds `rows` into `query`: each row's value where its attribute
-/// matches a field, the key too for a collection field, and its subject
-/// as `this`. `None` when a row matches no field or contradicts a
+/// matches a field, a number read as the field's type, the key too for a
+/// collection field, and its subject as `this`. `None` when a row matches
+/// no field, holds a number its field's type does not read, or contradicts a
 /// binding (a constant it does not read as, or another row's value).
 fn seed<'r>(
     query: &dialog_query::ConceptQuery,
@@ -3543,6 +3559,11 @@ async fn emit_matches<'a>(
                 continue;
             }
         };
+        let cells = name_retracted(view, cells, |layer| match layer {
+            None => transient_head,
+            Some(layer) => *layer == control || view.is_channel(layer),
+        })
+        .await?;
         // A cell landing in a channel, as a command's cell naming no layer
         // lands in the loopback, is that channel's data; every other one
         // is judged as a commit would judge it, were it staged.
@@ -3778,6 +3799,38 @@ async fn emit_matches<'a>(
     Ok(())
 }
 
+/// `cells`, with each that retracts a number through a number type as one of
+/// the fact its type reads as the number in the round view, as a commit names
+/// it. One bound for a channel, which `loops` tells, is a row of that
+/// channel and stays as it is.
+async fn name_retracted(
+    view: &QueryEnv<'_>,
+    cells: Vec<WrittenCell>,
+    loops: impl Fn(Option<&Entity>) -> bool,
+) -> Result<Vec<WrittenCell>, CommitError> {
+    let through = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
+        let lens = lens.filter(|lens| lens.compares(is, *cardinality))?;
+        (*polarity == Polarity::Retract && !loops(layer.as_ref())).then_some(lens)
+    };
+    if !cells.iter().any(|cell| through(cell).is_some()) {
+        return Ok(cells);
+    }
+    let mut named = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let Some(lens) = through(&cell) else {
+            named.push(cell);
+            continue;
+        };
+        let (polarity, of, the, is, cardinality, _, layer) = cell;
+        let from = layer.clone().unwrap_or_else(memory_layer);
+        let mut held = super::succession::held_in(view, &from, &the, &of).await?;
+        let change = Change::RetractThrough(is, lens).named(&mut held);
+        let is = change.value().clone();
+        named.push((polarity, of, the, is, cardinality, None, layer));
+    }
+    Ok(named)
+}
+
 /// The write of `fact` under `cardinality` through `lens`, the type its
 /// attribute declares, as a batch records it.
 fn asserting(
@@ -3924,17 +3977,62 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
             continue;
         }
         let layer = named.filter(|layer| *layer != memory_layer());
+        // A write that declares no type holds what the body reads.
+        let kind = write.attribute.content_type().map(Kind::from);
+        let inferred = (write.value().name()).and_then(|name| rule.analysis().types.get(name));
         cells.push((
             polarity,
             of,
             attribute,
-            value,
+            held_as(kind.as_ref().or(inferred), value),
             write.attribute.cardinality(),
             write.attribute.content_type(),
             layer,
         ));
     }
     Ok(cells)
+}
+
+/// `value` as a write of the type `kind` holds it: a number in the type, or
+/// in the narrowest that holds it where `kind` does not (`300` into
+/// `natural:8`), is no one type of number or nothing says one, and any other
+/// value as it is. Never another number.
+///
+/// A match holds the number in one type or another: which premise ran first
+/// decides, and whether its row is in this commit, in the type it was
+/// written in, or was there before, in the one it is stored in. A fact is
+/// stored the same either way, but a command is handed on as the match holds
+/// it, so `7` and `7.0` would be two.
+fn held_as(kind: Option<&Kind>, value: Value) -> Value {
+    const NARROWEST_FIRST: [Type; 4] = [
+        Type::UnsignedInt,
+        Type::SignedInt,
+        Type::Float,
+        Type::Decimal,
+    ];
+    if !value.data_type().is_number() {
+        return value;
+    }
+    let held = |kind: &Kind| {
+        kind.view(value.clone())
+            .filter(|viewed| viewed.same_number(&value))
+    };
+    // A sized type is one of all numbers, read through its size.
+    let sized = |kind: &Kind| match kind {
+        Kind::Refined(_, refinement) => !refinement.views.is_empty(),
+        Kind::Primitive(_) => false,
+    };
+    let one = kind.filter(|kind| {
+        let numbers = NARROWEST_FIRST
+            .iter()
+            .filter(|number| kind.primitive_part().contains(**number));
+        sized(kind) || numbers.count() == 1
+    });
+    let narrowest = || {
+        let mut numbers = NARROWEST_FIRST.into_iter();
+        numbers.find_map(|number| held(&Kind::from(number)))
+    };
+    one.and_then(held).or_else(narrowest).unwrap_or(value)
 }
 
 /// Whether applying `instruction` would change the view, which holds `held`
@@ -4107,6 +4205,9 @@ mod dormancy;
 pub(crate) mod held;
 mod lag;
 mod trigger;
+
+#[cfg(test)]
+mod seeded_number_tests;
 
 #[cfg(test)]
 mod subject_tests;

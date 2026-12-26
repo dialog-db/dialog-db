@@ -4,6 +4,7 @@
 use dialog_corpus::DialogCorpusError;
 
 use super::behind::{LOG, commit_without, root};
+use super::once::{NEXT, go_on, minted_as};
 use super::*;
 use crate::rules::source_attr;
 use crate::{CommitError, WaitingEffect};
@@ -513,7 +514,111 @@ async fn batched<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
     Ok(())
 }
 
+/// The documents an effect wrote `log/also` of into [`LOG`], taken away as
+/// [`fired`] does.
+async fn logged<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+    branch.refresh(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    let with = json!({ "with": { "also": text("log/also", Some(LOG)) } });
+    let predicate = serde_json::from_value(with)?;
+    let reader = stack.query();
+    let query = reader.select(ConceptQuery { predicate, terms });
+    let rows: Vec<ConceptConclusion> = query.perform(operator).try_vec().await?;
+    let mut taken = Changes::new();
+    for row in &rows {
+        let also = Value::String("a".into());
+        taken.dissociate("log/also".parse()?, row.entity().clone(), also);
+    }
+    if !rows.is_empty() {
+        let mut placed = Changes::new();
+        placed.merge(taken.into_layer(LOG.parse()?));
+        stacked!(branch, operator, placed);
+    }
+    Ok(rows.iter().map(|row| row.entity().to_string()).collect())
+}
+
+/// A process that ends once a save that left an effect waiting moved the head,
+/// and before it moves the watermark: whoever comes next, while the layer is
+/// away or once it is back, finds what waits beside that head. It fires once,
+/// and the effect that did run with the save does not run again.
+async fn ends<S: PeerSpace + 'static>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    minted_as(&repo, &operator, "peer").await?;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let away = [(root(&minted), Fault::Away)];
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let mut into = text("log/also", Some(LOG));
+    into["cardinality"] = json!("many");
+    let reads_what_reads: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "also": into } },
+        "when": [{
+            "assert": { "with": { "done": text("cmd/done", Some(PRIMARY)) } },
+            "where": { "this": var("this"), "done": var("also") }
+        }]
+    }))?;
+    for next in NEXT {
+        for back in [true, false] {
+            let name = format!("{next:?}-{back}");
+            let effects = vec![effect(None, None)?, reads_what_reads.clone()];
+            let branch = holding(&repo, &operator, &name, effects, &minted).await?;
+            let before = branch.revision();
+            HeldCaches::of(&operator).clear();
+            let failing = Failing::new(operator.clone());
+            failing.fault(root(&minted), Fault::Away);
+            let cells = Cells::new(failing);
+            let stopping = repo.branch(&name).open().perform(&cells).await?;
+            let (stop, stopped) = oneshot::channel();
+            cells.before("induction", move |_| {
+                Box::pin(async move {
+                    let _ = stop.send(());
+                    pending::<()>().await
+                })
+            });
+            let stack = stopping.stack().perform(&cells).await?;
+            let commit = Box::pin(stack.assert(done(&["doc:1"])?).perform(&cells));
+            let Either::Right(_) = select(commit, stopped).await else {
+                anyhow::bail!("{name}: the commit was not stopped");
+            };
+
+            HeldCaches::of(&operator).clear();
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            assert_ne!(branch.revision(), before, "{name}: it landed");
+            let waits = waiting(&repo, &operator, &name, &away).await?;
+            let named = waits.iter().filter_map(|waiting| waiting.effect.clone());
+            let named: Vec<Entity> = named.collect();
+            assert_eq!(named, [effect(None, None)?.this()], "{name}: it waits");
+            HeldCaches::of(&operator).clear();
+            if !back {
+                commit_without(&repo, &operator, &name, &away, note("doc:7")?).await?;
+                HeldCaches::of(&operator).clear();
+            }
+            go_on(&repo, &operator, &branch, next).await?;
+            // Either of the two takes away what it reads by a commit through a
+            // stack, which fires what waits.
+            let also = logged(&branch, &operator).await?;
+            assert_eq!(also, ["doc:1"], "{name}: it fired with the save");
+            let fires = fired(&branch, &operator).await?;
+            assert_eq!(fires, [row("doc:1", "a")], "{name}: it fired once back");
+            assert_eq!(
+                after(&branch, &operator).await?,
+                [NONE, NONE],
+                "{name}: once"
+            );
+            let also = logged(&branch, &operator).await?;
+            assert_eq!(also, NONE, "{name}: once");
+            let waits = waiting(&repo, &operator, &name, &[]).await?;
+            assert_eq!(waits, [], "{name}: nothing waits any more");
+        }
+    }
+    Ok(())
+}
+
 on_both_providers! {
+    ends:
+        it_finds_what_waits_after_a_writer_that_ended_on_a_volatile_replica,
+        it_finds_what_waits_after_a_writer_that_ended_on_a_filesystem_replica;
     again:
         it_waits_on_when_it_is_saved_again_on_a_volatile_replica,
         it_waits_on_when_it_is_saved_again_on_a_filesystem_replica;
