@@ -145,6 +145,14 @@ fn it_refuses_several_reads_in_the_same_words() -> Result<()> {
             "(?q :w/b ?y)",
         ],
         &["(?p :w/t ?x)", "(?x = 4)", "(?q :w/b ?x)"],
+        // Two variables told apart by which side of a read is `_`.
+        &[
+            "(_ :w/a ?a)",
+            "(?b :w/a _)",
+            "(?a :w/t ?x)",
+            "(?b :w/t ?x)",
+            "(?p :w/n ?x)",
+        ],
         // Variables tied to two constants.
         &["(?p :w/t ?y)", "(?x = ?y)", "(?y = \"t\")", "(?y = 1.5)"],
     ];

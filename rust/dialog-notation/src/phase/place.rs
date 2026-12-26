@@ -27,8 +27,8 @@ impl Places {
             .enumerate()
             .map(|(at, name)| (*name, at))
             .collect();
-        // A premise is printed once, with its variables blank: a number for
-        // what it says of any, and which variable is at each blank.
+        // A premise is printed once, with no name for its variables: a number for
+        // what it says of any, and which variable is at each place of one.
         let said: Vec<String> = body.iter().map(blanked).collect();
         let said = numbered(&said);
         let premises: Vec<(usize, Vec<usize>)> = said
@@ -46,7 +46,7 @@ impl Places {
                 .collect();
             let placed = numbered(&placed);
             // Where each variable stands: its place so far, and each premise
-            // it stands in, beside which of the blanks there it is.
+            // it stands in, at which of the places there.
             let mut stands: Vec<(usize, Vec<(usize, usize)>)> =
                 places.iter().map(|place| (*place, Vec::new())).collect();
             for ((_, names), premise) in premises.iter().zip(placed) {
@@ -93,11 +93,12 @@ fn occurring(premise: &Syntax) -> Vec<String> {
     found
 }
 
-/// `premise` as text, with every variable blank.
+/// `premise` as text, with every variable `?`, a variable of no name. An author
+/// can write no such one, and a `_` stays one: it is no variable.
 fn blanked(premise: &Syntax) -> String {
     let blanks = occurring(premise)
         .into_iter()
-        .map(|name| (name, Syntax::Blank))
+        .map(|name| (name, Syntax::Variable(String::new())))
         .collect();
     crate::pattern::replaced(premise, &blanks).to_string()
 }
