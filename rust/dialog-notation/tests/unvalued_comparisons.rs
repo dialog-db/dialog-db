@@ -26,7 +26,7 @@ const FORMS: [&str; 6] = [
     "(deduce (?p :out/r* ?t) (?p :a/t ?t) %)",
     "(deduce {:when #{(?p :a/t ?t) %} :assert #{(?p :out/r* ?t)}})",
     "(induce {:when #{(?p :a/t ?t) %} :assert #{(?p :out/r* ?t)}})",
-    "(effect (?p :a/t ?t) % (assert (?p :out/r* ?t)))",
+    "(effect (?p :a/t ?t) @name :xyz.out/told % (assert (?p :out/r* ?t)))",
 ];
 
 /// What `document` is refused with, beside the part each refusal is said of.
@@ -101,7 +101,7 @@ fn it_refuses_every_comparison_nothing_gives_a_value() -> Result<()> {
         &[("(?z1 > 3)", &["z1"]), ("(?z2 < 4)", &["z2"])],
     )?;
     assert_unvalued(
-        &["(?x = ?y)", "(?z < 4)", "(?t != \"a\")"],
+        &["(?x = ?y)", "(?z < 4)", "(?t > \"a\")"],
         &[("(?x = ?y)", &["x", "y"]), ("(?z < 4)", &["z"])],
     )
 }
@@ -162,17 +162,17 @@ async fn it_accepts_a_variable_an_equality_gives_a_value() -> Result<()> {
                     r#"(z:1 :c/r* {:t "1"})"#,
                 ),
                 (
+                    FORMS[2],
+                    "(select (?p :out/r* ?r))".into(),
+                    r#"(z:1 :out/r* "1")"#,
+                ),
+                (
                     FORMS[3],
                     "(select (?p :out/r* ?r))".into(),
                     r#"(z:1 :out/r* "1")"#,
                 ),
                 (
                     FORMS[4],
-                    "(select (?p :out/r* ?r))".into(),
-                    r#"(z:1 :out/r* "1")"#,
-                ),
-                (
-                    FORMS[5],
                     "(select (?p :out/r* ?r))".into(),
                     r#"(z:1 :out/r* "1")"#,
                 ),

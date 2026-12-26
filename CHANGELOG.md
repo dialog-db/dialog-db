@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a comparison of a variable that nothing gives a value is refused
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1820](https://github.com/dialog-db/dialog-db/issues/1820).
+
+`(select (?p :a/t ?t) (?x = ?y))` answered as if the `=` were not written,
+and so did a `concept` and a `deduce` with a head. It is almost always a
+misspelt name. Every form now refuses it, at the comparison.
+
+What this changes for you:
+
+- **Notation:** `(?x = ?y)` and `(?x < 3)` are refused, `Error::Unvalued`,
+  where no premise gives `?x` a value. It names the comparison and each such
+  variable in it. An `=` hands a value on, from a constant or from a variable
+  that has one, in any order, so `(?t = ?x) (?x = ?y)` is accepted where a
+  premise reads `?t`.
+- Of several such comparisons each is said. One was, by the order they are
+  written in.
+
+Why: a name spelt wrong should be told to its author, not left out of the
+question.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
