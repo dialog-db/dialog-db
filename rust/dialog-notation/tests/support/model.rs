@@ -13,26 +13,28 @@
 //!
 //! A set holds an item once, however many ways lead to it: the entity its
 //! row shows, or whose name it shows, decides, not the text. What is on the
-//! way to it tells no rows apart, unless the row shows that too or a spread
-//! inside it goes through it. Two spreads beside each other hold what each
-//! holds alone.
+//! way to it tells no rows apart, unless the row shows that too, and a spread
+//! inside it holds what each of those ways leads to. Two spreads beside each
+//! other hold what each holds alone, where the other's premises are premises
+//! all the same: where both start at something no row shows, or name what
+//! they find by one variable, each asks of that what the other needs.
 //!
 //! A spread may hold only what has the author of the row it stands in, which
 //! no row shows: a loop back to that row. The row stands once all the same,
 //! and with nothing inside too.
 //!
 //! What a spread shows may be led to by a second way, with a list of its
-//! own on it or none. A row asks for each way that no list inside it goes
-//! through, and for all of them where each is gone through. It stands once
-//! either way, and each list holds what all of its own way leads to.
+//! own on it or none. A row asks for both, since no list shows what either
+//! goes through. It stands once, and each list holds what all of its own way
+//! leads to.
 //!
 //! What the model does not say: what a row is where one value a subject is
 //! missing on the way to a repeat, so `:s/one` and `:s/by` are never
-//! retracted. Nor what a set holds that nothing above leads to, where a
-//! spread inside it goes through what stands between.
+//! retracted.
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
 
 /// What the model and the tests beside it read.
 pub const DOC: &str = r#"
@@ -353,63 +355,84 @@ impl Spread {
         }
     }
 
-    /// Its rows under each of `from`, as one list.
-    fn draw(&self, facts: &Facts, from: &[&str]) -> String {
-        let mut found: Vec<(String, String)> = from
+    /// The number of the variables it finds its rows by.
+    fn by(&self) -> usize {
+        self.shares.unwrap_or(self.id)
+    }
+
+    /// What it shows of `found`, where it has one.
+    fn shown<'f>(&self, facts: &'f Facts, found: &'f str) -> Option<&'f str> {
+        match self.hop {
+            true => facts.by.get(found).map(String::as_str),
+            false => Some(found),
+        }
+    }
+
+    /// What the second way from `from` to `shown` goes through.
+    fn seconds<'f>(&self, facts: &'f Facts, from: &str, shown: &str) -> Vec<&'f str> {
+        facts
+            .to
             .iter()
-            .flat_map(|from| self.found(facts, from))
-            .collect();
-        let from = from.first().copied().unwrap_or_default();
-        if self.tied {
-            found.retain(|(_, found)| facts.by.get(found) == facts.by.get(from));
+            .filter(|(of, by)| of == from && facts.by.get(by).is_some_and(|by| by == shown))
+            .map(|(_, by)| by.as_str())
+            .collect()
+    }
+
+    /// Whether `found`, found from `from`, gives a row, whatever is inside.
+    fn gives(&self, facts: &Facts, from: &str, found: &str) -> bool {
+        let Some(shown) = self.shown(facts, found) else {
+            return false;
+        };
+        (!self.tied || facts.by.get(found) == facts.by.get(from))
+            && (!self.shows.name || facts.name.contains_key(shown))
+            && (self.second.is_none() || !self.seconds(facts, from, shown).is_empty())
+    }
+
+    /// Whether all its premises hold of `found`, those of the spreads inside
+    /// among them.
+    fn holds(&self, facts: &Facts, from: &str, found: &str) -> bool {
+        let Some(shown) = self.shown(facts, found) else {
+            return false;
+        };
+        let inner = if self.through { found } else { shown };
+        self.gives(facts, from, found)
+            && all_hold(&self.inside, facts, inner)
+            && match &self.second {
+                Some(Some(list)) => self
+                    .seconds(facts, from, shown)
+                    .iter()
+                    .any(|second| all_hold(slice::from_ref(&**list), facts, second)),
+                _ => true,
+            }
+    }
+
+    /// Its rows under each of `from`, as one list, where it stands with
+    /// `beside`, itself among them.
+    fn draw(&self, facts: &Facts, from: &[&str], beside: &[Spread]) -> String {
+        let shares = |other: &&Spread| other.id != self.id && other.by() == self.by();
+        let sharing: Vec<&Spread> = beside.iter().filter(shares).collect();
+        let mut found: Vec<(String, String, &str)> = Vec::new();
+        for from in from {
+            for (key, is) in self.found(facts, from) {
+                let alike = |other: &&Spread| other.holds(facts, from, &is);
+                if self.gives(facts, from, &is) && sharing.iter().all(alike) {
+                    found.push((key, is, from));
+                }
+            }
         }
         // A member under two keys is one row, at its least key.
         found.sort();
         let mut seen = BTreeSet::new();
-        found.retain(|(_, found)| seen.insert(found.clone()));
-        let all = found.clone();
-        let hangs = |inner: &Spread| inner.link != Link::Loose;
-        let through = self.through && self.inside.iter().any(hangs);
-        if through && !self.shows.between && self.second == Some(None) {
-            // A list is on the first way alone, so the second finds the rows.
-            let by_second = facts.to.iter().filter(|(of, _)| of == from);
-            found = by_second
-                .map(|(_, is)| (String::new(), is.clone()))
-                .collect();
-        }
+        found.retain(|(_, found, _)| seen.insert(found.clone()));
         let tag = self.tag();
+        // What is only on the way to an item does not make it two. An entry's
+        // row is the entry's, whatever it shows of it.
+        let kept = self.link == Link::Keyed || self.shows.between;
         let mut once = BTreeSet::new();
         let mut rows = Vec::new();
-        for (key, found) in found {
-            let shown = match self.hop {
-                true => match facts.by.get(&found) {
-                    Some(by) => by.clone(),
-                    None => continue,
-                },
-                false => found.clone(),
-            };
-            // What is only on the way to an item does not make it two, nor
-            // what a spread inside starts at and does not find its rows by.
-            // An entry's row is the entry's, whatever it shows of it.
-            let kept =
-                self.link == Link::Keyed || self.shows.between || through && self.second.is_none();
-            // What a second way to it goes through.
-            let seconds: Vec<&str> = facts
-                .to
-                .iter()
-                .filter(|(of, second)| of == from && facts.by.get(second) == Some(&shown))
-                .map(|(_, second)| second.as_str())
-                .collect();
-            let asked = match &self.second {
-                None => false,
-                // A list is on it, and none on the first way.
-                Some(Some(_)) => through && !self.shows.between,
-                Some(None) => true,
-            };
-            if asked && seconds.is_empty() {
-                continue;
-            }
-            if !kept && !once.insert(shown.clone()) {
+        for (key, is, from) in &found {
+            let shown = self.shown(facts, is).expect("it gives a row");
+            if !kept && !once.insert(shown) {
                 continue;
             }
             let mut row = format!("<{tag}");
@@ -417,32 +440,33 @@ impl Spread {
                 row += &format!(" of=\"{shown}\"");
             }
             if self.shows.between {
-                row += &format!(" via=\"{found}\"");
+                row += &format!(" via=\"{is}\"");
             }
             if self.shows.key {
                 row += &format!(" at=\"{key}\"");
             }
             row += ">";
             if self.shows.name {
-                match facts.name.get(&shown) {
-                    Some(name) => row += &format!("<b>{name}</b>"),
-                    None => continue,
-                }
+                row += &format!("<b>{}</b>", facts.name[shown]);
             }
-            let along: Vec<&str> = match (self.through, kept) {
-                (false, _) => vec![&shown],
-                (true, true) => vec![&found],
-                (true, false) => all
+            let mut along: Vec<&str> = match (self.through, kept) {
+                (false, _) => vec![shown],
+                (true, true) => vec![is],
+                (true, false) => found
                     .iter()
-                    .filter(|(_, found)| facts.by.get(found) == Some(&shown))
-                    .map(|(_, found)| found.as_str())
+                    .filter(|(_, is, _)| self.shown(facts, is) == Some(shown))
+                    .map(|(_, is, _)| is.as_str())
                     .collect(),
             };
+            if self.through && !kept {
+                along.retain(|along| all_hold(&self.inside, facts, along));
+            }
             for inner in &self.inside {
-                row += &format!("<div>{}</div>", inner.draw(facts, &along));
+                row += &format!("<div>{}</div>", inner.draw(facts, &along, &self.inside));
             }
             if let Some(Some(list)) = &self.second {
-                row += &format!("<div>{}</div>", list.draw(facts, &seconds));
+                let seconds = self.seconds(facts, from, shown);
+                row += &format!("<div>{}</div>", list.draw(facts, &seconds, &[]));
             }
             rows.push(format!("{row}</{tag}>"));
         }
@@ -451,6 +475,18 @@ impl Spread {
         }
         rows.concat()
     }
+}
+
+/// Whether the premises of all of `spreads` hold from `from`: those that
+/// share a variable, of one thing.
+fn all_hold(spreads: &[Spread], facts: &Facts, from: &str) -> bool {
+    spreads.iter().all(|spread| {
+        let mut found = spread.found(facts, from).into_iter();
+        found.any(|(_, found)| {
+            let mut sharing = spreads.iter().filter(|other| other.by() == spread.by());
+            sharing.all(|other| other.holds(facts, from, &found))
+        })
+    })
 }
 
 /// Let two spreads beside each other name what they find by one variable,
@@ -543,7 +579,7 @@ impl View {
         }
         for spread in &self.spreads {
             let from = if spread.of_page { "page:1" } else { one };
-            drawn += &format!("<div>{}</div>", spread.draw(facts, &[from]));
+            drawn += &format!("<div>{}</div>", spread.draw(facts, &[from], &self.spreads));
         }
         drawn + "</main>"
     }

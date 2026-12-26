@@ -1112,9 +1112,20 @@ impl Shaped {
                     true => Why::Required,
                     false => Why::Joined,
                 };
-                conditions.extend(parts[*at].premises.iter().map(|premise| Condition {
-                    premise: premise.clone(),
-                    why: why.clone(),
+                // What a part further in reads again is read there: its own
+                // read holds what the row's asks, and an entry read by its
+                // key and by what it holds would join the collection to
+                // itself.
+                let again = |premise: &&Syntax| {
+                    let mut further = line[depth + 1..].iter();
+                    further.any(|part| parts[*part].premises.contains(premise))
+                };
+                let premises = parts[*at].premises.iter();
+                conditions.extend(premises.filter(|premise| !again(premise)).map(|premise| {
+                    Condition {
+                        premise: premise.clone(),
+                        why: why.clone(),
+                    }
                 }));
                 for name in &parts[*at].identity {
                     if !row.contains(name) {
