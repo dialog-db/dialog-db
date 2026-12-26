@@ -13,6 +13,8 @@ pub mod cell;
 
 /// Input type alias for formula input cells.
 pub mod input;
+/// The names of formulas: the engine's, the full and the short one.
+pub mod name;
 /// Numeric scheme machinery: `Number`, `Numeric`, `SchemeBound`.
 pub mod number;
 /// Formula query for computed values.

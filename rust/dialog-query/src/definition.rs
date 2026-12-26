@@ -6,7 +6,7 @@
 //! have. [`Definition::write`] gives the value back.
 //!
 //! ```text
-//! definition ::= (deduce {:when set :assert set})
+//! definition ::= (deduce {:when set :assert set :names names?})
 //!             |  (induce {:when set :assert set? :retract set? :on attribute?})
 //! member     ::= premise | (unless premise)
 //! premise    ::= fact | gathered | formula | constraint | (type term) | (node term)
@@ -16,13 +16,14 @@
 //! write      ::= (layer pick {:the relation :of term :is shape})
 //!             |  (layer pick {:the relation :of term :is fold})    under :assert
 //! layer      ::= entity | _ | ?0
-//! pick       ::= claim/one | claim/many | claim/max | claim/min
+//! pick       ::= dialog/claim-one | dialog/claim-many | dialog/claim-max | dialog/claim-min
 //! relation   ::= :domain/name
 //!             |  {:domain :domain :name term}
 //!             |  {:domain :domain :name term :by :position}
 //! fold       ::= (count ?0) | (distinct ?0) | (list ?0 by ?1)
-//! formula    ::= (shape name shape)
-//! constraint ::= (shape name shape)          =, <, <=, >, >=, starts-with
+//! formula    ::= (shape name shape)          dialog/math-sum, dialog/coalesce, …
+//! constraint ::= (shape name shape)          dialog/=, dialog/<, dialog/<=,
+//!                                            dialog/>, dialog/>=, dialog/starts-with
 //! shape      ::= term | record | tuple | list | (option shape)
 //! record     ::= {key shape ...} | {key shape ... `...` term}
 //! tuple      ::= [shape ...] | [shape ... `...` term]
@@ -34,6 +35,8 @@
 //! member     ::= item | (`...` item)
 //! term       ::= ?0 | _ | (type ?0) | (type _) | constant | (type number)
 //! type       ::= text, natural8, decimal, decimal2, … | [entity ...]
+//! names      ::= {name #{claim ...} ...}
+//! claim      ::= {:the symbol :many boolean :type value}
 //! node       ::= keyword | application | list | set | map | variable | fact | relation
 //! constant   ::= scalar | (quote value)
 //! ```
@@ -41,7 +44,8 @@
 //! # As a value
 //!
 //! A `( )` is a list, a `[ ]` a tuple, a `{ }` a map keyed by text and a
-//! `#{ }` a set. A word, `deduce`, `claim/one`, `?0`, `_` or `=`, is a symbol,
+//! `#{ }` a set. A word, `deduce`, `dialog/claim-one`, `?0`, `_` or `dialog/=`,
+//! is a symbol,
 //! and `:demo.grocery/done` is the entity `demo.grocery/done:`.
 //!
 //! A list with no quote is always one of the forms above, so a list that is
@@ -83,6 +87,19 @@
 //! backtick, where `(integer 4)` is a list. Whether the type has the number,
 //! as `natural` has no `-4`, is for what lowers it.
 //!
+//! What stands between two shapes, and the pick of a fact, is a name of
+//! Dialog's in full. An author leaves `dialog/` out, `(?a math-sum ?b)`. A
+//! definition does not, and one that does is refused as
+//! [`ReadError::Spelling`]. A name under `dialog/` that this release has no
+//! formula of is read: a newer one may have it, and what lowers it says so.
+//!
+//! `:names` says what the names a rule's templates write mean: for each
+//! keyword of what it concludes that a claim of its author's declares, that
+//! claim, under the name with no star and no `!`. The keyword stays in the
+//! template as its author wrote it, since it may be data. A name that no
+//! conclusion writes is no part of the rule, and [`Definition::canonical`]
+//! leaves it out.
+//!
 //! # What this does not decide
 //!
 //! A definition read is well formed. Whether its variables are bound, its
@@ -108,6 +125,7 @@ mod built;
 mod canonical;
 mod error;
 mod named;
+mod names;
 mod number;
 mod once;
 mod read;
@@ -123,6 +141,7 @@ mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
+pub use names::{Claimed, Names};
 pub use word::{NodeWord, TypeWord};
 
 /// A rule in its primitive form. See the [module](self). Two are equal where
@@ -158,6 +177,9 @@ pub struct Deduce {
     /// `:assert`: what it concludes, at least one. A conclusion is in no
     /// layer, so the layer of each is [`Layer::Unsaid`].
     pub assert: Vec<Write>,
+    /// `:names`: what the names its templates write mean. Left out where there
+    /// is none.
+    pub names: Names,
 }
 
 /// What an inductive rule says.
@@ -310,13 +332,13 @@ pub enum Layer {
 /// stands beside them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
-    /// `claim/one`: the one that is elected.
+    /// `dialog/claim-one`: the one that is elected.
     One,
-    /// `claim/many`: each.
+    /// `dialog/claim-many`: each.
     Many,
-    /// `claim/max`: the greatest. A write has none.
+    /// `dialog/claim-max`: the greatest. A write has none.
     Max,
-    /// `claim/min`: the least. A write has none.
+    /// `dialog/claim-min`: the least. A write has none.
     Min,
 }
 
@@ -342,7 +364,8 @@ pub enum The {
 pub struct Formula {
     /// What it is given.
     pub input: Shape,
-    /// Its name, `math/sum`.
+    /// Its name in full, `dialog/math-sum` (see
+    /// [`name`](crate::formula::name)).
     pub name: String,
     /// What it gives.
     pub output: Shape,
@@ -362,17 +385,17 @@ pub struct Constraint {
 /// The check a [`Constraint`] makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Comparison {
-    /// `=`
+    /// `dialog/=`
     Equal,
-    /// `<`
+    /// `dialog/<`
     Less,
-    /// `<=`
+    /// `dialog/<=`
     LessOrEqual,
-    /// `>`
+    /// `dialog/>`
     Greater,
-    /// `>=`
+    /// `dialog/>=`
     GreaterOrEqual,
-    /// `starts-with`
+    /// `dialog/starts-with`
     StartsWith,
 }
 

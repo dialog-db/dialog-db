@@ -43,7 +43,8 @@ fn fields(count: usize) -> String {
 /// for one under which no form has what it wants, so it never applies.
 fn slow_rule() -> String {
     format!(
-        "(deduce {{:when   #{{(?form :syntax/form `(app/slow {{{} :never (no ?g) ... _}}))}}
+        "(claim (:app/slow boolean) :demo.app/slow)
+         (deduce {{:when   #{{(?form :syntax/form `(app/slow {{{} :never (no ?g) ... _}}))}}
          :assert #{{(?form :syntax/expansion* `(assert (app:x :app/slow true)))}}
          :name   :app/slow}})",
         absent(ABSENT)
