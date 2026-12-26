@@ -6905,6 +6905,37 @@ What this changes for you:
 Why: the order cases are written in says nothing about them, and each
 value of the narrower listing is one the claim takes.
 
+### A rule sends one command for one number, whatever types it was read through
+
+[#1797](https://github.com/dialog-db/dialog-db/pull/1797), for
+[#1374](https://github.com/dialog-db/dialog-db/issues/1374).
+
+An inductive rule can read one number through two fields of different number
+types, or through fields of no type that hold `7` and `7.0`. Which of the two
+a match held followed the premise that ran first and the commit's row that set
+the rule off, so one command could be sent twice, as the integer `7` and as
+the natural `7`. A number read from one untyped field was sent as `7.0` when
+its row came in the commit that set the rule off, and as `7` when it was there
+before. A number a rule writes is now held in the type the written field
+declares, and in the narrowest type that holds it where that type does not:
+`300` written into a `natural:8` is `Value::UnsignedInt(300)`.
+
+What this changes for you:
+
+- Such a rule sends one command for each number.
+- `Batch::induced` holds a number in the type the head declares: an
+  `integer:` head sends `Value::SignedInt(7)` where it could send
+  `Value::UnsignedInt(7)`. A `number:` head sends the narrowest type that
+  holds the number. A head with no type sends it in the type the body reads it
+  as, and in the narrowest where that is no one type of number either: a
+  `7.0` read from an untyped field into another is sent as
+  `Value::UnsignedInt(7)`, where it could be sent as `Value::Float(7.0)`.
+- Stored facts are as before: a number is stored the same whatever type
+  holds it, so nothing is rewritten.
+
+Why: which of a commit's rows sets a rule off, and which premise is read
+first, are the engine's choices, and neither may change what a rule does.
+
 ### Breaking: a body stored beside a rule's own no longer takes the rule's place
 
 [#1547](https://github.com/dialog-db/dialog-db/pull/1547), for [#1525](https://github.com/dialog-db/dialog-db/issues/1525).

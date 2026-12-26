@@ -102,7 +102,7 @@ use dialog_query::source::Unplaced;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
-    Premise, Proposition, Term,
+    Premise, Proposition, Term, Type,
 };
 use futures_util::future::{join, try_join, try_join_all, try_join3};
 use futures_util::{StreamExt as _, TryStreamExt};
@@ -2961,8 +2961,9 @@ fn seed_groups(query: &dialog_query::ConceptQuery, rows: &[Fact]) -> Vec<Vec<usi
 }
 
 /// Binds `rows` into `query`: each row's value where its attribute
-/// matches a field, the key too for a collection field, and its subject
-/// as `this`. `None` when a row matches no field or contradicts a
+/// matches a field, a number read as the field's type, the key too for a
+/// collection field, and its subject as `this`. `None` when a row matches
+/// no field, holds a number its field's type does not read, or contradicts a
 /// binding (a constant it does not read as, or another row's value).
 fn seed<'r>(
     query: &dialog_query::ConceptQuery,
@@ -3549,17 +3550,62 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
             continue;
         }
         let layer = named.filter(|layer| *layer != memory_layer());
+        // A write that declares no type holds what the body reads.
+        let kind = write.attribute.content_type().map(Kind::from);
+        let inferred = (write.value().name()).and_then(|name| rule.analysis().types.get(name));
         cells.push((
             polarity,
             of,
             attribute,
-            value,
+            held_as(kind.as_ref().or(inferred), value),
             write.attribute.cardinality(),
             write.attribute.content_type(),
             layer,
         ));
     }
     Ok(cells)
+}
+
+/// `value` as a write of the type `kind` holds it: a number in the type, or
+/// in the narrowest that holds it where `kind` does not (`300` into
+/// `natural:8`), is no one type of number or nothing says one, and any other
+/// value as it is. Never another number.
+///
+/// A match holds the number in one type or another: which premise ran first
+/// decides, and whether its row is in this commit, in the type it was
+/// written in, or was there before, in the one it is stored in. A fact is
+/// stored the same either way, but a command is handed on as the match holds
+/// it, so `7` and `7.0` would be two.
+fn held_as(kind: Option<&Kind>, value: Value) -> Value {
+    const NARROWEST_FIRST: [Type; 4] = [
+        Type::UnsignedInt,
+        Type::SignedInt,
+        Type::Float,
+        Type::Decimal,
+    ];
+    if !value.data_type().is_number() {
+        return value;
+    }
+    let held = |kind: &Kind| {
+        kind.view(value.clone())
+            .filter(|viewed| viewed.same_number(&value))
+    };
+    // A sized type is one of all numbers, read through its size.
+    let sized = |kind: &Kind| match kind {
+        Kind::Refined(_, refinement) => !refinement.views.is_empty(),
+        Kind::Primitive(_) => false,
+    };
+    let one = kind.filter(|kind| {
+        let numbers = NARROWEST_FIRST
+            .iter()
+            .filter(|number| kind.primitive_part().contains(**number));
+        sized(kind) || numbers.count() == 1
+    });
+    let narrowest = || {
+        let mut numbers = NARROWEST_FIRST.into_iter();
+        numbers.find_map(|number| held(&Kind::from(number)))
+    };
+    one.and_then(held).or_else(narrowest).unwrap_or(value)
 }
 
 /// Whether applying `instruction` would change the view, which holds `held`
@@ -3732,6 +3778,9 @@ mod dormancy;
 pub(crate) mod held;
 mod lag;
 mod trigger;
+
+#[cfg(test)]
+mod seeded_number_tests;
 
 #[cfg(test)]
 mod subject_tests;
