@@ -4115,9 +4115,12 @@ What this changes for you:
   up to 5, counted with 1,000 notes in each. The answers and their order are the
   same.
 - A read that is dropped before its end may have fetched blocks of other layers
-  that it did not need. The first 50 rows cost what they did.
+  that it did not need, and the more layers it reads, the more of them: the
+  first 500 rows of twenty layers fetched 47 blocks for 23. It takes no more
+  round trips for them, and the first 50 rows cost what they did. Where the
+  read passes over most rows of a layer, the layer may be read to its end.
 - While it waits, a read holds up to 16,384 rows, or 8 MiB of them, that it met
-  before their turn.
+  before their turn, over all its layers together.
 
 Why: a layer asked for what it lacked only once the rows before it were read,
 and nothing read them while another layer was waited for.

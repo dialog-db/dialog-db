@@ -185,7 +185,7 @@ fn it_reads_every_layer_a_peer_wrote_into_in_the_trips_of_one() -> Result<()> {
             (4000, 3, usize::MAX, (2, 51)),
             (1000, 3, 50, (1, 3)),
             (1000, 10, 1, (1, 10)),
-            (4000, 3, 500, (2, 24)),
+            (4000, 3, 500, (2, 51)),
         ] {
             let took = Builder::new_current_thread()
                 .enable_all()
