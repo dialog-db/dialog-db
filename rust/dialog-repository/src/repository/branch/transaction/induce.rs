@@ -400,6 +400,9 @@ where
         upgraded(view, reads, changes, &mut arrivals, env).await?;
         arrivals
     };
+    if let Some((branch, head)) = view.branch().zip(view.revision()) {
+        owing.woke |= branch.owed().goes_on(branch.induction_cell(), head);
+    }
     // The layers whose rules do not run in this commit.
     let asleep = match reads.asleep.is_empty() {
         true => owing.asleep(),
@@ -963,6 +966,11 @@ where
                 {
                     continue;
                 }
+                // A rule woken for nothing (`without_command`, below) has
+                // nothing to say of the head. An effect does whatever
+                // becomes of it: it answers its trigger in this commit, and
+                // is not to meet it again beside what a later one brings.
+                owing.woke |= trigger.is_some() || Trigger::of(&rule).is_some();
                 // An effect whose trigger's claim is revoked is dormant: kept,
                 // and firing on nothing (`dialog.rule/dormant` reports it).
                 if dormancy.sleeps(&rule, &dispatch.view, env).await? {
@@ -984,6 +992,7 @@ where
                     match view.unmet_boxed(rule.needs()).await {
                         Ok(None) => {}
                         Ok(Some(relation)) => {
+                            owing.woke = true;
                             aside.push((
                                 entity.clone(),
                                 format!(
@@ -994,6 +1003,7 @@ where
                             continue;
                         }
                         Err(error) => {
+                            owing.woke = true;
                             aside
                                 .push((entity.clone(), evaluation(&rule, "what it needs", error)?));
                             continue;
@@ -1046,9 +1056,11 @@ where
                         .without_command(&rule, &overlay, &view, env, &mut reasons)
                         .await?
                 {
+                    owing.woke |= !reasons.is_empty();
                     aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
                     continue;
                 }
+                owing.woke = true;
                 // Each firing derives apart, and each of its matches is judged
                 // apart: a match deriving what a commit would refuse is set
                 // aside whole, and the rule's other matches land.

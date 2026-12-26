@@ -3142,6 +3142,32 @@ them, and what a commit is accepted with has to be read afterwards.
 - Nothing a replica stores changes its form, and nothing is rewritten. A
   rule can store rows from a batch that it did not store before.
 
+### An effect fires once for a fact, also where two writers of one replica meet
+
+[#1839](https://github.com/dialog-db/dialog-db/pull/1839), for [#1737](https://github.com/dialog-db/dialog-db/issues/1737).
+
+A commit moves the branch's head first, and then the mark that says how far
+the effects have run. A second handle of the replica, a second tab over one
+store, that committed between the two found the old mark, took the first
+one's facts for ones that had arrived, and fired the effects over them again.
+So did the next commit after a process that ended between the two. A commit
+that wakes a rule now says how far the rules ran before its head stands.
+
+What this changes for you:
+
+- An effect that sets a value no longer puts a second one beside what another
+  tab wrote since, and one that counts no longer counts twice.
+- A commit that wakes a rule writes one small cell more on the replica's own
+  store, beside its blocks and waited for with them. Published as the last of
+  a chain of commits, it writes it after them. A commit that wakes no rule
+  reads and writes what it did, but where a writer before it ended between
+  the head and the mark: it then says so of its own head too. A raw commit
+  or a merge that finds the mark behind moves it up first.
+- What a rule dispatches on a channel is there as soon as the head has moved.
+  It was there once the mark had moved too.
+
+Why: whether an effect runs once must not depend on when another tab writes.
+
 ### A quotient by zero is no number, and a quotient leaves what it divides as it is
 
 [#1729](https://github.com/dialog-db/dialog-db/pull/1729), for [#1690](https://github.com/dialog-db/dialog-db/issues/1690) and [#1719](https://github.com/dialog-db/dialog-db/issues/1719).
@@ -17928,6 +17954,13 @@ and names the rule.
   judges the body newer. An embedder runs nothing; code calling
   `try_this`, `try_encode` or `rule_identity_v2`, or matching
   `RuleWithoutIdentity`, changes as above.
+- How far the effects have run
+  ([#1839](https://github.com/dialog-db/dialog-db/pull/1839)): nothing synced
+  changes, nothing is rewritten and nothing has to be run. The mark a replica
+  keeps is where it was, and an older release goes on from it. The cell beside
+  it, which a build of 0.6 may hold, says more now, in the same form. A tab
+  that still runs an older release over the same store fires an effect twice
+  as before.
 - A write through a stack succeeding what a rule in its own layer
   derives: nothing stored is rewritten and no identity moves. A claim a
   build before this one retracted this way stays retracted, and such a

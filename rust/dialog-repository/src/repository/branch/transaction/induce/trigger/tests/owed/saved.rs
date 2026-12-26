@@ -324,8 +324,9 @@ async fn moved<S: PeerSpace>(
 }
 
 /// A writer that saves an effect on the branch alone and stops once its head
-/// landed, before what it says of the effect did: the effect is not lost to
-/// the layers. The mark did not move, so the next commit installs it.
+/// landed, before the mark moved: the effect is not lost to the layers. The
+/// next commit takes the rules to have run up to that head and does not
+/// install it, so what is said of the effect has to stand before the head.
 async fn alone_and_stopped<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     peer: Peer<S>,
@@ -338,7 +339,7 @@ async fn alone_and_stopped<S: PeerSpace + 'static>(
         let before = branch.revision();
         let cells = Cells::new(operator.clone());
         let stopping = repo.branch(&name).open().perform(&cells).await?;
-        cells.before("alone", |_| Box::pin(pending::<()>()));
+        cells.before("induction", |_| Box::pin(pending::<()>()));
         let transaction = stopping.transaction().assert(anywhere()?);
         let commit = Box::pin(transaction.commit().publish().perform(&cells));
         let landed = Box::pin(moved(&repo, &operator, &name, before));
