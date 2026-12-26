@@ -2685,10 +2685,13 @@ What this changes for you:
   change. `scripts/respell-spreads.py PATH...` rewrites it in `.rs`, `.clj`
   and `.md` files, and with `--check` only counts.
 - `... {?value ROW}` was refused as `ShapeError::Unkeyed` where `?value` is no
-  key. It is still where it is an entity, or a value of a row above.
+  key. It is still where it is an entity, a keyword or a case of a listing, a
+  value of a row above, or a name that no premise gives a value.
 - A value that a row holds several of tells rows apart: one stands for each.
   One that a row holds one of only orders them, so writing it moves the row.
 - `(distinct ?x)` without the dots gathers values in a field, as before.
+- `(distinct {:a 1})` is `distinct` of one map. It was `distinct` with a part
+  named `a:`, in quoted data too.
 
 Why: `#{[:li ?tag]}` reads as a set of one element, and does not say that it
 repeats.

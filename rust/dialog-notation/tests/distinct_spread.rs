@@ -228,13 +228,35 @@ async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
     Ok(())
 }
 
-/// An entity and a value of the page order nothing, and `distinct` takes one
-/// row.
+/// A row that may lack the value stands first where it does, and moves when
+/// it gets one.
+#[dialog_common::test]
+async fn it_puts_a_row_that_lacks_its_value_first() -> Result<()> {
+    let mut notebook = notebook().await?;
+    let names = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/a (option ?a))
+        (?v = [:ul ... {?a [:li {:key ?k} ?a]}])";
+    let mut page = Page::open(&notebook, names).await?;
+    let named = r#"<li key="b">three</li><li key="a">two</li>"#;
+    assert_eq!(
+        page.after(&mut notebook, r#"(assert (t:1 :t/log {"c" t:4}))"#)
+            .await?,
+        format!(r#"<ul><li key="c"></li>{named}</ul>"#)
+    );
+    assert_eq!(
+        page.after(&mut notebook, r#"(assert (t:4 :t/a "zero"))"#)
+            .await?,
+        format!(r#"<ul>{named}<li key="c">zero</li></ul>"#)
+    );
+    Ok(())
+}
+
+/// An entity, a value of the page and a name that no premise gives a value
+/// order nothing, and `distinct` takes one row.
 #[dialog_common::test]
 fn it_refuses_a_spread_that_says_no_rows_or_no_order() {
-    for key in ["m", "a"] {
+    for key in ["m", "a", "zz", "y"] {
         let refused = steps(&format!(
-            "(?p :t/a ?a) (?p :t/log {{?k ?m}}) (?v = [:ul ... {{?{key} [:li {{:of ?m}}]}}])"
+            "(?p :t/a ?a) (?p :t/log {{?k ?m}}) (unless (?m :t/a ?y)) (?v = [:ul ... {{?{key} [:li {{:of ?m}}]}}])"
         ));
         assert!(
             matches!(&refused, Err(Error::Shape(ShapeError::Unkeyed(_, given))) if given == key),

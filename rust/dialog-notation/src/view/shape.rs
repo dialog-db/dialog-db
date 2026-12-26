@@ -2643,12 +2643,24 @@ fn assign(
         // orders it alone: a write of that value moves the row. One it
         // does not, `(?t :t/tag* ?at)`, tells rows apart too, so the row
         // stands once for each.
+        // A name that nothing gives a value, one misspelled, orders nothing.
+        let reads = |key: &str| {
+            let binds = |premise: &&Syntax| {
+                !matches!(
+                    premise.applies(),
+                    Some("unless" | "<" | "<=" | ">" | ">=")
+                )
+            };
+            let mut binding = parts[at].premises.iter().filter(binds);
+            binding.any(|premise| names(premise).iter().any(|name| name == key))
+        };
         let order = match key.as_deref() {
             None => Vec::new(),
             Some(key) if matches!(keyed.as_slice(), [only] if only == key) => keyed.clone(),
             Some(key) if bare => vec![key.to_string()],
             Some(key)
                 if !introduces
+                    && reads(key)
                     && own(&key.to_string())
                     && !fixed.contains(key)
                     && !is_entity(&line_reads, key) =>
