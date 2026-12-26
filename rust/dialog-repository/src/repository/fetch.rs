@@ -45,7 +45,6 @@ use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::tree::selector_range;
 use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
 
-use crate::placement::memory_layer;
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::Erased;
 use crate::repository::branch::session::Ahead;
@@ -383,6 +382,7 @@ mod tests {
     use crate::Download;
     use crate::RepositoryExt as _;
     use crate::helpers::{Counting, connect};
+    use crate::placement::memory_layer;
     use dialog_capability::Provider;
     use dialog_capability::{Capability, Subject};
     use dialog_common::{Held, Holdings, Holds};
