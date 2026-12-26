@@ -12,7 +12,7 @@ use serde_json::{Value as Json, json};
 const THINGS: usize = 400;
 
 /// The round trips of a first read of the counts, judging included.
-const JUDGING_TRIPS: usize = 4;
+const JUDGING_TRIPS: usize = 3;
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
