@@ -2456,3 +2456,317 @@ async fn it_leaves_out_an_endless_rule_that_names_its_layer_on_the_filesystem() 
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     layered_scenario(&session, &peer).await
 }
+
+fn in_layer(mut premise: Json, layer: Option<&str>) -> Json {
+    if let Some(layer) = layer {
+        premise["where"]["in"] = json!({ "entity:": layer });
+    }
+    premise
+}
+
+fn asked_in(layer: Option<&str>) -> Result<ConceptQuery> {
+    let mut query = asking("n/count", None)?;
+    let mut field = json!({ "the": "n/count", "cardinality": "many" });
+    match layer {
+        Some("?") => {
+            field["in"] = var("l");
+            query.terms.insert("l".into(), Term::var("l"));
+        }
+        Some(layer) => field["in"] = json!(layer),
+        None => {}
+    }
+    query.predicate = serde_json::from_value(json!({ "with": { "x": field } }))?;
+    Ok(query)
+}
+
+fn into_notes(changes: &mut Changes, the: &str, of: &str, is: u128) -> Result<()> {
+    changes.associate_in(
+        "memory:notes".parse()?,
+        the.parse()?,
+        of.parse()?,
+        Value::UnsignedInt(is),
+        Cardinality::Many,
+    );
+    Ok(())
+}
+
+async fn zz_stack<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    rules: &[DeductiveRule],
+    primary: &[(&str, &str, u128)],
+    notes: &[(&str, &str, u128)],
+) -> Result<(Branch, Stack)> {
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut held = Changes::new();
+    for rule in rules {
+        held.merge(installing(rule));
+    }
+    LayerDeclaration::new("memory:notes".parse()?, LayerType::Branch).assert(&mut held);
+    for (the, of, is) in primary {
+        number(&mut held, the, of, *is)?;
+    }
+    main.transaction()
+        .assert(held)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    main.refresh(session).await?;
+    let stack = main.stack().perform(session).await?;
+    let mut noted = Changes::new();
+    for (the, of, is) in notes {
+        into_notes(&mut noted, the, of, *is)?;
+    }
+    stack.assert(noted).perform(session).await?;
+    Ok((main, stack))
+}
+
+async fn zz_ask<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+    layer: Option<&str>,
+) -> Result<Rows> {
+    let found = stack
+        .query()
+        .select(asked_in(layer)?)
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(rows(&found))
+}
+
+const ASKS: [Option<&str>; 4] = [None, Some("memory:"), Some("memory:notes"), Some("?")];
+
+#[dialog_common::test]
+async fn zz_matrix() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    let mut bad = Vec::new();
+    for (kind, first, second) in [
+        ("every", None, None),
+        ("memory", Some("memory:"), Some("memory:")),
+        ("mixed", None, Some("memory:")),
+        ("mixed other", Some("memory:"), None),
+        ("notes beside", Some("memory:"), Some("memory:notes")),
+    ] {
+        for ends in [true, false] {
+            let when = |layer| match ends {
+                true => vec![
+                    in_layer(read("n/count", "b", "m"), layer),
+                    read("n/next", "b", "a"),
+                    more("m", "n"),
+                ],
+                false => vec![in_layer(read("n/count", "a", "m"), layer), more("m", "n")],
+            };
+            // The second also tests that it reads, so the two are two rules.
+            let mut other = when(second);
+            other.push(read("n/go", "a", "g"));
+            let rules = [counts(when(first))?, counts(other)?];
+            let mut primary = vec![("n/count", "a:1", 1), ("n/count", "a:9", 4)];
+            let names: Vec<String> = (0..40).map(|at| format!("a:{at}")).collect();
+            for pair in names.windows(2) {
+                let _ = pair;
+            }
+            for name in &names {
+                primary.push(("n/go", name, 1));
+            }
+            let notes = [
+                ("n/count", "a:2", 7),
+                ("n/count", "a:1", 2),
+                ("n/count", "a:9", 4),
+            ];
+            let set = async || -> Result<(Branch, Stack)> {
+                let (main, stack) = zz_stack(&session, &peer, &rules, &primary, &notes).await?;
+                let mut links = Changes::new();
+                for pair in names.windows(2) {
+                    links.associate(
+                        "n/next".parse()?,
+                        pair[0].parse()?,
+                        Value::Entity(pair[1].parse()?),
+                        Cardinality::Many,
+                    );
+                }
+                stack.assert(links).perform(&session).await?;
+                Ok((main, stack))
+            };
+            let mut alone = Vec::new();
+            for ask in ASKS {
+                let (_main, stack) = set().await?;
+                let from = Instant::now();
+                let found = zz_ask(&stack, &session, ask).await?;
+                let out = laid(&stack, &session, "dialog.rule/quarantined").await?;
+                println!(
+                    "ZM {kind} ends {ends} asked {ask:?}: {} rows, {} left out, {:?}",
+                    found.len(),
+                    out.len(),
+                    from.elapsed()
+                );
+                alone.push((found, out));
+            }
+            for turn in 0..4 {
+                let (_main, stack) = set().await?;
+                for at in 0..4 {
+                    let at = (at * [1, 3, 1, 3][turn] + turn) % 4;
+                    let found = zz_ask(&stack, &session, ASKS[at]).await?;
+                    if found != alone[at].0 {
+                        bad.push(format!("{kind} ends {ends} turn {turn} ask {:?}", ASKS[at]));
+                    }
+                }
+            }
+            // Live, as anew, through a fact in each layer and one taken back.
+            for (at, ask) in ASKS.into_iter().enumerate() {
+                let (_main, stack) = set().await?;
+                let mut live = stack.subscription(asked_in(ask)?);
+                let mut held: Rows = match live.poll(&session).await? {
+                    Some(first) => rows(&first.asserted),
+                    None => Rows::new(),
+                };
+                if held != alone[at].0 {
+                    bad.push(format!("{kind} ends {ends} live {ask:?} first"));
+                }
+                for step in 0..4 {
+                    let mut write = Changes::new();
+                    let five: Entity = "a:5".parse()?;
+                    match step {
+                        0 => number(&mut write, "n/count", "a:5", 50)?,
+                        1 => into_notes(&mut write, "n/count", "a:5", 60)?,
+                        2 => write.dissociate("n/count".parse()?, five, Value::UnsignedInt(50)),
+                        _ => write.dissociate_in(
+                            "memory:notes".parse()?,
+                            "n/count".parse()?,
+                            five,
+                            Value::UnsignedInt(60),
+                        ),
+                    }
+                    stack.assert(write).perform(&session).await?;
+                    if let Some(next) = live.poll(&session).await? {
+                        for row in rows(&next.retracted) {
+                            held.remove(&row);
+                        }
+                        held.extend(rows(&next.asserted));
+                    }
+                    let anew = zz_ask(&stack, &session, ask).await?;
+                    if held != anew {
+                        bad.push(format!(
+                            "{kind} ends {ends} live {ask:?} step {step}: {} for {}",
+                            held.len(),
+                            anew.len()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    Ok(())
+}
+
+/// `bounded` or `joining` with its reads of the recursion in `layer`.
+fn zz_rule(joins: bool, names: bool, layer: Option<&str>) -> Result<DeductiveRule> {
+    let mut when = vec![in_layer(read("n/count", "a", "m"), layer)];
+    if joins {
+        when.push(in_layer(read("n/count", "a", "k"), layer));
+    }
+    if names {
+        when.push(in_layer(read("n/name", "a", "x"), layer));
+        when.push(in_layer(read("n/name", "a", "z"), layer));
+    }
+    when.push(read("n/bound", "a", "most"));
+    when.push(json!({ "assert": "<", "where": { "of": var("m"), "with": var("most") } }));
+    when.push(more("m", "n"));
+    counts(when)
+}
+
+/// Names stored, and derived too, joined by a rule that counts to three.
+#[dialog_common::test]
+async fn zz_double() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for stored in [false, true] {
+        for ask in [None, Some("memory:")] {
+            let mut said = Vec::new();
+            for weight in [
+                1000, 1900, 2100, 4100, 5000, 10_000, 15_000, 21_000, 30_000, 41_000, 60_000,
+                81_000, 100_000, 170_000, 330_000,
+            ] {
+                let _limits = Limits {
+                    weight,
+                    ..Limits::RELEASED
+                }
+                .set();
+                let names: DeduceDescriptor = serde_json::from_value(json!({
+                    "deduce": [{
+                        "attribute": { "the": "n/name", "cardinality": "many" },
+                        "of": var("a"), "is": var("x")
+                    }],
+                    "when": [
+                        in_layer(read("n/count", "a", "m"), Some("memory:")),
+                        read("n/tag", "a", "x")
+                    ]
+                }))?;
+                let repo = test_repo(&session, &peer).await;
+                let main = repo.branch("main").open().perform(&session).await?;
+                let mut held = installing(&names.compile()?);
+                held.merge(installing(&zz_rule(false, true, Some("memory:"))?));
+                number(&mut held, "n/count", "a:1", 1)?;
+                number(&mut held, "n/bound", "a:1", 3)?;
+                for at in 0..10 {
+                    let text = Value::String(format!("{at:0>100}"));
+                    held.associate(
+                        "n/tag".parse()?,
+                        "a:1".parse()?,
+                        text.clone(),
+                        Cardinality::Many,
+                    );
+                    if stored {
+                        held.associate("n/name".parse()?, "a:1".parse()?, text, Cardinality::Many);
+                    }
+                }
+                main.transaction()
+                    .assert(held)
+                    .commit()
+                    .publish()
+                    .perform(&session)
+                    .await?;
+                main.refresh(&session).await?;
+                let found = answered(&main, &session, asked_in(ask)?).await?;
+                said.push(format!("{weight}:{}", found.len()));
+            }
+            println!("ZD stored {stored} asked {ask:?}: {}", said.join(" "));
+        }
+    }
+    Ok(())
+}
+
+/// Rows of a layer no premise of the rule reads.
+#[dialog_common::test]
+async fn zz_edge() -> Result<()> {
+    let _limits = SMALL.set();
+    let (session, peer) = test_session_with_peer().await;
+    for joins in [true, false] {
+        for layer in [None, Some("memory:")] {
+            for (noted, from) in [(0, 0), (100, 2), (300, 2), (300, 100_000)] {
+                let rule = zz_rule(joins, false, layer)?;
+                let most = if joins { 5 } else { 1040 };
+                let primary = [("n/count", "a:1", 1), ("n/bound", "a:1", most)];
+                let notes: Vec<_> = (0..noted).map(|at| ("n/count", "a:1", from + at)).collect();
+                for asks in [[None, Some("memory:")], [Some("memory:"), None]] {
+                    let rules = std::slice::from_ref(&rule);
+                    let (_main, stack) = zz_stack(&session, &peer, rules, &primary, &notes).await?;
+                    for ask in asks {
+                        let found = zz_ask(&stack, &session, ask).await?;
+                        let of_rule = found.iter().filter(|(_, is)| *is <= most).count();
+                        println!(
+                            "ZE joins {joins} premises {layer:?} noted {noted} from {from} asked {ask:?}: {} rows, {of_rule} to {most}",
+                            found.len()
+                        );
+                    }
+                    let out = laid(&stack, &session, "dialog.rule/quarantined").await?;
+                    println!("ZE   left out {}", out.len());
+                }
+            }
+        }
+    }
+    Ok(())
+}
