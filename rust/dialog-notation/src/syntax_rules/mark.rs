@@ -2,7 +2,7 @@
 //! `(option ?name)` ([`crate::pattern::optional`]), asked of the claims.
 
 use crate::CollectedError;
-use crate::pattern::optional::{marked, parts};
+use crate::pattern::optional::{Place, marked, parts};
 use crate::phase::claim::{Claim, Relations, Type};
 use crate::syntax::Syntax;
 
@@ -66,20 +66,23 @@ impl Mark {
 /// The marks of what `template` asserts, whether or not the form may leave
 /// out what the variable holds: a key marked is one that may be missing.
 pub(crate) fn marks(template: &Syntax) -> Vec<Mark> {
-    fn walk(node: &Syntax, record: Option<&str>, asserted: bool, found: &mut Vec<Mark>) {
-        for part in parts(node, asserted) {
-            match (part.key, marked(part.node).filter(|_| part.asserted)) {
+    fn walk(node: &Syntax, record: Option<&str>, place: Place, found: &mut Vec<Mark>) {
+        for part in parts(node, place) {
+            match (
+                part.key,
+                marked(part.node).filter(|_| part.place == Place::Asserted),
+            ) {
                 (Some(key), Some(name)) => found.push(Mark {
                     record: record.map(str::to_string),
                     key: key.to_string(),
                     name: name.to_string(),
                 }),
                 // Only a map right under a relation is its record.
-                (key, _) => walk(part.node, key, part.asserted, found),
+                (key, _) => walk(part.node, key, part.place, found),
             }
         }
     }
     let mut found = Vec::new();
-    walk(template, None, false, &mut found);
+    walk(template, None, Place::Other, &mut found);
     found
 }

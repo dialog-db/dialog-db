@@ -1485,6 +1485,7 @@ impl ConceptQuery {
         let lens = lens(&back);
         Box::pin(try_stream! {
             let mut groups: Groups = BTreeMap::new();
+            let derived: Arc<str> = Arc::from(ConceptDescriptor::VALUE);
             let mut matched: HashSet<usize> = HashSet::new();
             let asked = back.get(ConceptDescriptor::VALUE).filter(|_| elect.is_some());
             let elects = elect.as_ref().is_some_and(Election::elects);
@@ -1561,15 +1562,7 @@ impl ConceptQuery {
                 // the value, so the caller's variable carries it out with
                 // the row: a read further up that picks the newest of these
                 // candidates has their standings to pick by.
-                let standing = result.derived_standing(ConceptDescriptor::VALUE);
-                if let Some(standing) = &standing
-                    && result.standing_of(ConceptDescriptor::VALUE).as_ref() != Some(standing)
-                {
-                    result.cite_variable_standing(
-                        &Arc::from(ConceptDescriptor::VALUE),
-                        standing.clone(),
-                    );
-                }
+                let standing = result.stand_derived(&derived);
                 groups.entry(key).or_default().push(Entry {
                     standing,
                     value,

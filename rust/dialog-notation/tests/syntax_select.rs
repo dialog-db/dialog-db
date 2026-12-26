@@ -27,20 +27,20 @@ const CLAIMS: &str = r#"
 /// over 4 and under 1; `(app/sized ?t ?n)` by two that read one attribute
 /// through two types; and `(app/titled ?t)` by one.
 const RULES: &str = r#"
-(deduce (?f :syntax/expansion* `(?t :todo/done true)) :name :app/done
-  (?f :syntax/form `(app/over ?t)))
-(deduce (?f :syntax/expansion* `(?t :todo/dropped true)) :name :app/dropped
-  (?f :syntax/form `(app/over ?t)))
-(deduce (?f :syntax/expansion* `(?n > 4)) :name :app/much
-  (?f :syntax/form `(app/large ?n)))
-(deduce (?f :syntax/expansion* `(?n < 1)) :name :app/none
-  (?f :syntax/form `(app/large ?n)))
-(deduce (?f :syntax/expansion* `(?t :todo/size ?n)) :name :app/whole
-  (?f :syntax/form `(app/sized ?t ?n)))
-(deduce (?f :syntax/expansion* `(?t :todo/exact ?n)) :name :app/exact
-  (?f :syntax/form `(app/sized ?t ?n)))
-(deduce (?f :syntax/expansion* `(?t :todo/title _)) :name :app/titled
-  (?f :syntax/form `(app/titled ?t)))
+(deduce (?f :syntax-expansion* `(?t :todo/done true)) :name :app/done
+  (?f :syntax-form `(app/over ?t)))
+(deduce (?f :syntax-expansion* `(?t :todo/dropped true)) :name :app/dropped
+  (?f :syntax-form `(app/over ?t)))
+(deduce (?f :syntax-expansion* `(?n > 4)) :name :app/much
+  (?f :syntax-form `(app/large ?n)))
+(deduce (?f :syntax-expansion* `(?n < 1)) :name :app/none
+  (?f :syntax-form `(app/large ?n)))
+(deduce (?f :syntax-expansion* `(?t :todo/size ?n)) :name :app/whole
+  (?f :syntax-form `(app/sized ?t ?n)))
+(deduce (?f :syntax-expansion* `(?t :todo/exact ?n)) :name :app/exact
+  (?f :syntax-form `(app/sized ?t ?n)))
+(deduce (?f :syntax-expansion* `(?t :todo/title _)) :name :app/titled
+  (?f :syntax-form `(app/titled ?t)))
 "#;
 
 /// t:1 is done, t:2 dropped, t:3 both and t:4 neither.
@@ -404,14 +404,14 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
 /// expansions.
 #[dialog_common::test]
 async fn one_fact_of_several_relations_is_read_whole() -> Result<()> {
-    let rules = "(deduce (?f :syntax/expansion* `(?t :todo/done true :todo/dropped true))
-                   (?f :syntax/form `(app/both ?t)))
-                 (deduce (?f :syntax/expansion* `(?t :todo/title ?x :todo/done true))
-                   (?f :syntax/form `(app/listed ?t ?x)))
-                 (deduce (?f :syntax/expansion* `(?t :todo/done true :todo/dropped true))
-                   (?f :syntax/form `(app/either ?t)))
-                 (deduce (?f :syntax/expansion* `(?t :todo/exact 5))
-                   (?f :syntax/form `(app/either ?t)))";
+    let rules = "(deduce (?f :syntax-expansion* `(?t :todo/done true :todo/dropped true))
+                   (?f :syntax-form `(app/both ?t)))
+                 (deduce (?f :syntax-expansion* `(?t :todo/title ?x :todo/done true))
+                   (?f :syntax-form `(app/listed ?t ?x)))
+                 (deduce (?f :syntax-expansion* `(?t :todo/done true :todo/dropped true))
+                   (?f :syntax-form `(app/either ?t)))
+                 (deduce (?f :syntax-expansion* `(?t :todo/exact 5))
+                   (?f :syntax-form `(app/either ?t)))";
     for (form, fact) in [
         (
             "(select (?t :todo/title ?x) (app/both ?t))",
@@ -454,11 +454,11 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
     let mut analyzer = Analyzer::new()?;
     let earlier = "(claim (:c/base natural) :xyz.c/base)
          (claim (:k/told natural) :xyz.k/told)
-         (deduce {:when #{(?f :syntax/form `(app/mk ?a))}
-                  :assert #{(?f :syntax/expansion* `(claim (:k/made natural) :xyz.k/made))
-                            (?f :syntax/expansion* `(concept (?t ?a ?y) (?t :c/base ?y)))}})
-         (concept (?f :syntax/expansion* `(concept (?t ?a ?y) (?t ?b ?y) (?t :k/told ?y)))
-                  (?f :syntax/form `(app/rd ?a ?b)))";
+         (deduce {:when #{(?f :syntax-form `(app/mk ?a))}
+                  :assert #{(?f :syntax-expansion* `(claim (:k/made natural) :xyz.k/made))
+                            (?f :syntax-expansion* `(concept (?t ?a ?y) (?t :c/base ?y)))}})
+         (concept (?f :syntax-expansion* `(concept (?t ?a ?y) (?t ?b ?y) (?t :k/told ?y)))
+                  (?f :syntax-form `(app/rd ?a ?b)))";
     let earlier = syntax_rules::check(&analyzer, &branch, earlier, &operator).await?;
     assert_eq!(earlier.refusals().next(), None);
     apply(&mut analyzer, &branch, &earlier, &operator).await?;
