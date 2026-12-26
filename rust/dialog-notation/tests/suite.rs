@@ -220,6 +220,8 @@ mod number_grid;
 mod number_meet;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "older_reports.rs"]
+mod older_reports;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
