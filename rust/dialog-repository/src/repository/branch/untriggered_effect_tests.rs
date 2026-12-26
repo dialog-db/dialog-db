@@ -7,8 +7,10 @@
 //! that commit costs is not asserted here.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use dialog_common::Holds as _;
 use dialog_common::helpers::entropy;
 use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Selector, Value};
 use dialog_effects::credential::prelude::*;
@@ -23,6 +25,7 @@ use dialog_storage::resource::Resource as _;
 use futures_util::StreamExt as _;
 use serde_json::json;
 
+use super::transaction::ahead::ALONE;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, Order, connect};
@@ -38,6 +41,8 @@ enum Holds {
     OneTrigger(usize),
     /// This many, each on a trigger of its own.
     OwnTriggers(usize),
+    /// This many, on the relation of the facts the branch holds.
+    OnFacts(usize),
 }
 
 fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
@@ -104,6 +109,7 @@ async fn cold<S: PeerSpace>(
     let (count, trigger): (usize, fn(usize) -> String) = match holds {
         Holds::OneTrigger(count) => (count, |_| "cmd.effect/n0".into()),
         Holds::OwnTriggers(count) => (count, |at| format!("cmd.effect/n{at}")),
+        Holds::OnFacts(count) => (count, |_| "plain/name".into()),
     };
     for at in 0..count {
         held = held.assert(effect(at, &trigger(at))?);
@@ -151,7 +157,7 @@ async fn reads_of_commits<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<Vec<(u64, u64)>> {
     let (branch, env) = cold(holds, peers).await?;
-    let (Holds::OneTrigger(count) | Holds::OwnTriggers(count)) = holds;
+    let (Holds::OneTrigger(count) | Holds::OwnTriggers(count) | Holds::OnFacts(count)) = holds;
     let commit = async |the: &str, of: &str| -> Result<(u64, u64)> {
         env.reset();
         branch
@@ -261,5 +267,33 @@ async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// What the effect a commit saves reads is asked for before the commit knows
+/// whether the branch holds it. Where it does the ask was for nothing, and it
+/// is two blocks, however many facts the relation holds: where they begin, and
+/// where the rules that derive it are filed.
+#[dialog_common::test]
+async fn it_reads_two_blocks_ahead_for_an_effect_saved_again() -> Result<()> {
+    let mut costs = Vec::new();
+    for alone in [true, false] {
+        let peers = test_session_with_peer().await;
+        let (branch, env) = cold(Holds::OnFacts(1), peers).await?;
+        if alone {
+            env.hold(ALONE.into(), Arc::new(()));
+        }
+        env.reset();
+        let commit = branch.transaction().assert(effect(0, "plain/name")?);
+        let commit = commit.commit().publish();
+        let (done, rounds) = env.rounds(Order::Together, commit.perform(&env)).await;
+        done?;
+        costs.push((rounds.len(), rounds.iter().sum::<usize>()));
+    }
+    let [(waits, needed), (ahead, brought)] = costs[..] else {
+        unreachable!("with and without");
+    };
+    assert!(ahead <= waits, "{ahead} round trips, not {waits}");
+    assert!(brought <= needed + 2, "{brought} blocks, not {needed}");
     Ok(())
 }

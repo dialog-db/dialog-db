@@ -842,7 +842,7 @@ where
             });
             // And which of them met no layer yet.
             let alone = async {
-                match dispatch.view.branch().filter(|_| brought) {
+                match dispatch.view.branch() {
                     Some(branch) => branch.owed().alone(env).await,
                     None => Ok(Some(BTreeSet::new())),
                 }
@@ -853,7 +853,13 @@ where
                 let filed = dispatch.files(holder, rule, &overlay, env).await?;
                 Ok::<_, CommitError>(filed.then_some(rule))
             }));
-            let saves = try_join3(try_join_all(saves), alone, whole);
+            // Boxed where there is any, as most commits bring none.
+            let saves = async {
+                match brought {
+                    true => Box::pin(try_join3(try_join_all(saves), alone, whole)).await,
+                    false => Ok(Default::default()),
+                }
+            };
             // A layer the round's own lookups do not read in is left out, so
             // what they failed with is said first.
             let (filed, saves) = join(filed, saves).await;
@@ -2984,6 +2990,20 @@ fn premise_reach(rule: &InductiveRule) -> PremiseReach {
         }
     }
     reach
+}
+
+/// The relations the premises of `rule` read, but for collections.
+pub(super) fn premises(rule: &InductiveRule) -> impl Iterator<Item = Relation> {
+    let PremiseReach {
+        positive,
+        unless,
+        direct,
+    } = premise_reach(rule);
+    let read = positive.into_iter().chain(unless).chain(direct);
+    read.filter_map(|reach| match reach {
+        Reach::Relation(relation) => Some(relation),
+        _ => None,
+    })
 }
 
 /// What a rule's premises read, as [`premise_reach`] splits it.
