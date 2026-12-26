@@ -6,7 +6,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::ConceptConclusion;
 use dialog_query::query::Output as _;

@@ -10,7 +10,8 @@
 use std::slice::from_ref;
 
 use dialog_corpus::Composite;
-use dialog_notation::{Analyzer, Step, Syntax, check, parse};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step, Syntax, parse};
 use dialog_query::attribute::every_layer;
 use dialog_query::constraint::{Coalesce, TypeOf};
 use dialog_query::definition::{BuildError, Definition, Unsayable};
@@ -24,8 +25,8 @@ use dialog_query::types::Any;
 use dialog_query::{
     AttributeDescriptor, AttributeQuery, Cardinality, Concept, ConceptDescriptor,
     ConceptFieldDescriptor, ConceptQuery, Constraint, DeductiveRule, Entity, InductiveRule, Keyed,
-    MapPattern, OptionalAttributeQuery, Parameters, Pattern, Premise, Proposition, Query, Relation,
-    Term, The, Type, Value, When, the,
+    ListPattern, MapPattern, OptionalAttributeQuery, Parameters, Pattern, Premise, Proposition,
+    Query, Relation, SetPart, Term, The, Type, Value, When, the,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -1191,6 +1192,27 @@ fn it_refuses_a_field_the_grammar_does_not_have() {
         refused(scored(ranked, var("score"))),
         Unsayable::ListedOrder
     );
+}
+
+/// The grammar has these patterns under a quasiquote alone, so the refusal
+/// names the one that was written.
+#[dialog_common::test]
+fn it_refuses_a_pattern_the_grammar_does_not_have() {
+    let member = || Pattern::Term(var("member"));
+    let each = Pattern::List(ListPattern::new([]).with_each(Pattern::tuple([member()])));
+    let last = Pattern::List(
+        ListPattern::new([])
+            .with_run(var("before"))
+            .with_after([member()]),
+    );
+    let set = Pattern::set([SetPart::run(member())]).expect("a set pattern");
+    for pattern in [each, last, set] {
+        let written = pattern.to_string();
+        match refused(payload(pattern)) {
+            Unsayable::Pattern(named) => assert_eq!(named, written),
+            other => panic!("a refusal of {written}: {other:?}"),
+        }
+    }
 }
 
 /// `demo.probe/amount` of `?this`, declared of `kind`, is `amount`.

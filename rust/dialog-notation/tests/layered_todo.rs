@@ -3544,14 +3544,14 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
     let len = at.host.len();
     let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
     ensure!(
-        dialog_notation::check(&analyzer, NOTEBOOK)
+        dialog_notation::compiler::check(&analyzer, NOTEBOOK)
             .refusals()
             .next()
             .is_none(),
         "the notebook checks"
     );
     for text in ["(query (?t :todo/title ?x))", "(frobnicate 1)"] {
-        let checked = dialog_notation::check(&analyzer, text);
+        let checked = dialog_notation::compiler::check(&analyzer, text);
         let refusals: Vec<_> = checked
             .refusals()
             .filter_map(|refused| refused.refusal.clone())

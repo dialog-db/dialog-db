@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use dialog_corpus::Value;
 
 use crate::Error;
-use crate::pattern::REST;
+use crate::pattern::rest_of;
 use crate::syntax::{self, Syntax};
 
 /// The types a term may be read under: `(:text ?x)`. A number type may
@@ -333,6 +333,13 @@ pub struct Rule {
 /// quoted form is the form as data, the value `syntax-read` gives as
 /// its tree.
 pub const QUOTE: &str = "quote";
+
+/// What the reader makes of a backtick before a form, `` `form ``:
+/// `(quasiquote form)`. It is syntax that a rule about syntax holds, the
+/// pattern it matches or the expansion it gives (specification 001,
+/// "Patterns and expansions"). No form in it is expanded where it
+/// stands.
+pub const QUASIQUOTE: &str = "quasiquote";
 
 pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     Ok(match node {
@@ -669,10 +676,8 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
     // A trailing `...` says the other fields are left out on purpose. A
     // relation has no list of its fields, so it reads the same with it
     // and without.
-    let dots = |part: &Syntax| matches!(part, Syntax::Reference(name) if name == REST);
     let items = match operand.items.as_slice() {
-        [items @ .., last] if dots(last) => items,
-        [items @ .., last, Syntax::Blank] if dots(last) => items,
+        [items @ .., last] if rest_of(last) == Some(&Syntax::Blank) => items,
         items => items,
     };
     let entity = match items {

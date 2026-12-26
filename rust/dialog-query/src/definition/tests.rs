@@ -10,7 +10,7 @@ mod numbers;
 /// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
 /// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
 /// abbreviate, `:name` is an entity and any other word a symbol.
-fn value(text: &str) -> Value {
+pub(super) fn value(text: &str) -> Value {
     let mut rest = text;
     let value = parse(&mut rest);
     assert!(rest.trim().is_empty(), "{rest:?} is left of {text:?}");
@@ -311,6 +311,7 @@ fn it_holds_every_value_as_a_constant() {
             Shape::Tuple(items(vec![constant(), variable("1")])),
             Shape::Record {
                 entries: vec![(Value::String("a".into()), constant())],
+                each: None,
                 rest: None,
             },
             Shape::Optional(Box::new(constant())),
@@ -397,26 +398,38 @@ fn it_says_where_the_type_of_a_part_goes() {
     }
 }
 
-/// What the grammar is to have is refused as newer, and not as malformed.
+/// What a pattern may be written with and a stored rule cannot say is refused
+/// as that, and not as malformed.
 #[dialog_common::test]
-fn it_says_that_a_part_is_newer() {
+fn it_says_that_a_part_cannot_be_said() {
     for (is, has) in [
         ("[?1 ... ?2 ?3]", "items after the rest"),
         ("[?1 ... _ 3]", "items after the rest"),
-        ("`(?1 ... ?2 ?3)", "items after the rest"),
-        ("`(f [?1 ... ?2 ?3])", "items after the rest"),
         ("[?1 ... [?2 ?3]]", "a pattern after `...`"),
         ("[?1 ... {}]", "a pattern after `...`"),
         ("[?1 ... 2]", "a pattern after `...`"),
-        ("`(f ... (?1 ?2))", "a pattern after `...`"),
-        ("`(f ... (?1 ?2) ?3)", "a pattern after `...`"),
         ("#{... ?1}", "a pattern of a set"),
-        ("`#{:a ... (f ?1)}", "a pattern of a set"),
-        ("`(f #{... _})", "a pattern of a set"),
     ] {
         let refused = Definition::read(&reading(is));
         assert!(
-            matches!(&refused, Err(ReadError::Newer { what, .. }) if *what == has),
+            matches!(&refused, Err(ReadError::Unsaid { what, .. }) if *what == has),
+            "{is}: {refused:?}"
+        );
+    }
+    // What no release is to write is malformed there too.
+    for (is, part) in [
+        ("[... ?1 ...]", Part::Rest),
+        ("`#{:a ... (f ?1)}", Part::Term),
+        ("[?1 ... ... ?2]", Part::Term),
+        ("`(?1 ... ?2 ...)", Part::Rest),
+        ("[?1 ... ?2 ?]", Part::Term),
+        ("[? ... ?1 ?2]", Part::Term),
+        ("[?1 ... [?]]", Part::Term),
+        ("#{... ?}", Part::Term),
+    ] {
+        let refused = Definition::read(&reading(is));
+        assert!(
+            matches!(&refused, Err(ReadError::Expected { expected, .. }) if *expected == part),
             "{is}: {refused:?}"
         );
     }
@@ -528,7 +541,7 @@ fn it_refuses_what_the_grammar_does_not_have() {
     for (is, part) in [
         ("(f 1)", Part::Shape),
         ("()", Part::Shape),
-        ("(count ?1)", Part::Shape),
+        ("(count 1)", Part::Fold),
         ("#{1}", Part::Shape),
         ("(quote)", Part::Shape),
         ("(unquote ?1)", Part::Shape),
@@ -550,7 +563,6 @@ fn it_refuses_what_the_grammar_does_not_have() {
         ("`(1 ... )", Part::Rest),
         ("{... [?1]}", Part::Rest),
         ("{?1 2}", Part::Key),
-        ("`#{1}", Part::Shape),
         ("`(1 ?)", Part::Term),
     ] {
         expected(reading(is), part);
@@ -690,6 +702,7 @@ fn it_writes_nothing_the_grammar_cannot_say() {
         let entry = |name: &str| (Value::String("a".into()), variable(name));
         fact.is = Shape::Record {
             entries: vec![entry("1"), entry("2")],
+            each: None,
             rest: None,
         }
     });
@@ -698,6 +711,7 @@ fn it_writes_nothing_the_grammar_cannot_say() {
         with(&|fact, _| {
             fact.is = Shape::Record {
                 entries: vec![(symbol("..."), variable("1"))],
+                each: None,
                 rest: None,
             }
         }),
@@ -1253,6 +1267,9 @@ fn it_reads_a_record_as_all_there_is() {
     };
     assert_eq!(tied("{:k {1}}"), read("{:k 1}"));
     assert_eq!(tied("{:k {1} ... _}"), read("{:k 1 ... _}"));
+    // After a backtick `(option ?0)` is what a form may leave out, which the
+    // number says nothing of where the form does.
+    assert_ne!(tied("`(a {:k (option {1})})"), read("`(a {:k (option 1)})"));
 }
 
 /// `5.0`, `5` and a signed `5` are one number, which a fact stores in one way.

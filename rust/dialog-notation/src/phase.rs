@@ -6,7 +6,7 @@
 //! | phase | function | takes | gives |
 //! |---|---|---|---|
 //! | read | [`read`] | text | forms, the comment above each as its `:description`; a fact of several relations one fact a relation ([`read::facts`]) |
-//! | expand | [`expand`], [`expand_all`], [`expand_once`], [`steps`] | a written form | a core form, [`Core`]: `deduce` or `induce`, still in short names, by the rules about syntax of the prelude ([`expand::PRELUDE`]) and of the document ([`Rules`]); a form may stand for several, a `view` whose markup repeats a part for two ([`expand_all`]) |
+//! | expand | [`expand`], [`expand_all`], [`expand_once`], [`steps`] | a written form | a core form, [`Core`]: `deduce` or `induce`, still in short names, by Dialog's own words ([`Words`]); a form may stand for several, a `view` whose markup repeats a part for two ([`expand_all`]) |
 //! | resolve | [`resolve`] | a core form and the claims | the primitive form, [`Definition`], and the [`Use`]s |
 //! | compile | [`compile`] | a primitive form | Dialog-DB's rules and facts, [`Compiled`] |
 //!
@@ -58,6 +58,7 @@ pub(crate) mod ask;
 pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
+pub mod optional;
 pub(crate) mod subject;
 pub(crate) mod view;
 pub(crate) mod whole;
@@ -66,9 +67,7 @@ pub use self::claim::{Claim, Relations, Type, invocation};
 pub use self::compile::{Compiled, compile, compile_declared};
 pub use self::core::{Core, Kind, Member};
 pub use self::document::declare;
-pub use self::expand::{
-    Expanded, Expansion, Macro, Rule, Rules, expand, expand_all, expand_once, steps,
-};
+pub use self::expand::{Expanded, Expansion, Macro, Words, expand, expand_all, expand_once, steps};
 pub use self::primitive::{Definition, Fact, Premise, Selector, The};
 pub use self::read::read;
 pub use self::resolve::{Resolved, Use, resolve};
@@ -290,6 +289,23 @@ pub(crate) fn wrapped<'a>(written: &'a Syntax, word: &str) -> Option<&'a Syntax>
 /// What `(option x)` holds.
 pub(crate) fn option(written: &Syntax) -> Option<&Syntax> {
     wrapped(written, "option")
+}
+
+/// What a pattern of a form asks of a key: whether the key may be left
+/// out, `(option PATTERN)`, and the pattern of what it holds.
+///
+/// The mark stands for itself nowhere under a key, so a form that holds
+/// the list `(option x)` there is matched by writing it quoted,
+/// `'(option x)`.
+pub(crate) fn under_key(written: &Syntax) -> (bool, &Syntax) {
+    let (may_be_absent, held) = match option(written) {
+        Some(inner) => (true, inner),
+        None => (false, written),
+    };
+    match wrapped(held, "quote").filter(|quoted| option(quoted).is_some()) {
+        Some(quoted) => (may_be_absent, quoted),
+        None => (may_be_absent, held),
+    }
 }
 
 /// The type word and the term of a typed term, `(text ?x)`, as the engine

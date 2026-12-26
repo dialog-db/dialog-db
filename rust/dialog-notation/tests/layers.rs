@@ -9,7 +9,8 @@
 
 use anyhow::Result;
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Error, apply, check, stage};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, Stack};
 

@@ -5,7 +5,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use dialog_notation::{Analyzer, Checked, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Checked, Error, Step};
 use dialog_query::definition::{BuildError, Definition, Member, Premise, Unsayable};
 
 /// Every formula an author can write a rule with: its name, as it was written

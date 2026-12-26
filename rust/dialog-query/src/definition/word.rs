@@ -59,6 +59,11 @@ pub(super) fn is_mark(value: &Value) -> bool {
     word(value).is_some_and(|word| word.starts_with('?') || word == BLANK || word == REST)
 }
 
+/// The name of the variable `word` is.
+pub(super) fn variable(word: &str) -> Option<&str> {
+    word.strip_prefix('?').filter(|name| !name.is_empty())
+}
+
 /// Whether a symbol that [is a mark](is_mark) stands anywhere in `value`.
 pub(super) fn holds_mark(value: &Value) -> bool {
     match value {
@@ -92,6 +97,36 @@ const TYPES: [(&str, ValueType); 19] = [
     ("integer64", ValueType::I64),
     ("integer128", ValueType::I128),
 ];
+
+/// The kinds of node a part of a form is asked to be, but `text`, which is the
+/// type.
+const NODES: [&str; 8] = [
+    "keyword",
+    "application",
+    "list",
+    "set",
+    "map",
+    "variable",
+    "fact",
+    "relation",
+];
+
+/// A kind of node the grammar has a word for: `keyword`, `list`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NodeWord(&'static str);
+
+impl NodeWord {
+    /// The kind `word` names. `None` where the grammar has none of the name.
+    pub fn new(word: &str) -> Option<Self> {
+        NODES.into_iter().find(|node| *node == word).map(NodeWord)
+    }
+}
+
+impl fmt::Display for NodeWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
 
 const PICKS: [(&str, Pick); 4] = [
     ("dialog/claim-one", Pick::One),

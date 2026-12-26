@@ -27,6 +27,8 @@ pub use input::*;
 pub use number::*;
 pub use query::*;
 
+/// Formulas over a collection held as one value (collection/member)
+pub mod collection;
 /// Type conversion formulas (to_string, parse_number)
 pub mod conversions;
 /// Exact decimal formulas and their precision checks.
@@ -50,6 +52,7 @@ pub mod position;
 pub mod revision;
 
 pub use attribute::AttributeParts as AttributePartsFormula;
+pub use collection::Member as CollectionMember;
 pub use conversions::{ParseFloat, ParseSignedInteger, ParseUnsignedInteger, ToString};
 pub use entity::Derive as DeriveEntity;
 pub use entity::FromRecord as EntityFromFormula;

@@ -1369,7 +1369,8 @@ impl TypeEnv {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
             Pattern::List(list) if list.is_tuple() => ValueType::Tuple,
-            Pattern::List(_) => ValueType::List,
+            // A set is typed as a list is.
+            Pattern::List(_) | Pattern::Set(_) => ValueType::List,
             Pattern::Term(_) => ValueType::Composite,
         };
         let shape = Inferred::Static(Kind::from(shape_kind));
@@ -1444,7 +1445,39 @@ impl TypeEnv {
                 for part in list.items() {
                     Self::infer_leaves(ctx, part, records, optional, missing)?;
                 }
-                Self::infer_remainder(ctx, list.run(), records, leaf)
+                match list.each() {
+                    // Each variable of a pattern every item of the run
+                    // matches holds a tuple, of what it took of each: it
+                    // is checked as a run's variable is.
+                    Some(each) => {
+                        for term in each.terms() {
+                            Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                        }
+                    }
+                    None => Self::infer_remainder(ctx, list.run(), records, leaf)?,
+                }
+                for part in list.after() {
+                    Self::infer_leaves(ctx, part, records, optional, missing)?;
+                }
+                Ok(())
+            }
+            Pattern::Set(set) => {
+                for part in set.parts() {
+                    match part.is_run() {
+                        false => {
+                            Self::infer_leaves(ctx, part.pattern(), records, optional, missing)?
+                        }
+                        // Each variable of a run holds a collection:
+                        // the set of the members a variable takes, or
+                        // the tuple of what it took of each.
+                        true => {
+                            for term in part.pattern().terms() {
+                                Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                            }
+                        }
+                    }
+                }
+                Ok(())
             }
         }
     }

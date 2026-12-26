@@ -39,7 +39,7 @@ use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::induction::{Asleep, Outstanding, OwedCell};
+use crate::repository::branch::induction::{Asleep, Inherited, Outstanding, OwedCell};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -50,6 +50,8 @@ use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
+use crate::rules::source_attr;
+use crate::rules::syntax::refuse_joint;
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -758,7 +760,9 @@ impl BatchPublish {
             let stands = induction.read(|mark| mark.tree.clone());
             if stood == stands || stands.as_ref() != Some(&tip.tree) {
                 let edition = standing.map(|(edition, _)| edition);
-                owed.record(edition, &tip, owing, env).await?;
+                let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+                let inherited = owed.prepare(inherited, &owing, env).await?;
+                owed.record(edition, &tip, owing, inherited, env).await?;
             }
             owed.note(alone, env).await?;
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
@@ -788,6 +792,8 @@ impl BatchPublish {
         // that drops them.
         let dropped = &snapshot.caches().dropped;
         dropped.save::<_, CommitError>(&bases, env).await?;
+        let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+        let inherited = owed.prepare(inherited, &owing, env).await?;
         // An effect that met no layer is noted before the mark moves. Where
         // another writer moved the head and the commit is lost, the note says
         // nothing of a rule nobody holds, and goes once one is installed.
@@ -835,7 +841,7 @@ impl BatchPublish {
         // first: a crash between the two leaves the watermark, which the
         // next inducing instant catches up from.
         let standing = induction.read(|mark| mark.edition);
-        let recorded = owed.record(standing, &tip, owing, env);
+        let recorded = owed.record(standing, &tip, owing, inherited, env);
         try_join(recorded, owed.note(alone, env)).await?;
         advance_watermark(&induction, &tip, base, env).await?;
 
@@ -2008,6 +2014,8 @@ where
     };
     // The rules the link writes, by the names they lead from and to.
     let mut own_rules: Option<RuleGraph> = None;
+    // The rules about syntax it writes that the line holds.
+    let mut standing: Vec<Entity> = Vec::new();
     // Every rule body the link writes is checked before its shares are
     // routed: one written into a layer as well as one into the primary.
     // A deductive rule is refused, too, where with the rules beneath it
@@ -2016,9 +2024,9 @@ where
     // can act. Only a commit writing a deductive rule pays for the look,
     // and its rules are held by the boxed check alone.
     {
-        let typed = {
-            let rules = refuse_invalid_rules(&changes, &view.rule_cache())?;
-            (!rules.is_empty() && !changes.restates()).then(|| {
+        let (typed, syntax) = {
+            let (rules, syntax) = refuse_invalid_rules(&changes, &view.rule_cache())?;
+            let typed = (!rules.is_empty() && !changes.restates()).then(|| {
                 Box::pin(refuse_recursion(
                     &composite,
                     shared_metadata(from_ref(&view), &operator),
@@ -2026,8 +2034,22 @@ where
                     rules,
                     env,
                 ))
-            })
+            });
+            let source = source_attr();
+            let withdrawn = || {
+                let retracted = |(the, of, change): &(CorpusRelation, Entity, Change)| {
+                    let gone = *the == source && matches!(change, Change::Retract(_));
+                    gone.then(|| of.clone())
+                };
+                changes.log().iter().filter_map(retracted).collect()
+            };
+            let syntax = (!syntax.is_empty())
+                .then(|| Box::pin(refuse_joint(view.to_source(), syntax, withdrawn(), env)));
+            (typed, syntax)
         };
+        if let Some(syntax) = syntax {
+            standing = syntax.await?;
+        }
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
             // next is fetched in the same round trips.
@@ -2171,6 +2193,10 @@ where
         env,
     ))
     .await?;
+    // One the line holds keeps the claim it has, and its age with it.
+    for rule in &standing {
+        changes.take_cell(&source_attr(), rule);
+    }
     // A rule the link retracts does not fire in it.
     let retracted = withdraw::retracted_rules(&changes);
     if !retracted.is_empty() {
@@ -2196,6 +2222,7 @@ where
             stacked: stack.is_some(),
             asleep,
             declarations: written.declarations(),
+            restates: written.restates(),
         },
         &mut changes,
         transients,
@@ -2706,14 +2733,15 @@ async fn stands(
     if written(view, the, of, is).await? {
         return Ok(Stands::Written);
     }
+    // No layer holds it, so whatever answers is deduced. The read does not
+    // ask for that: a relation on a cycle of rules cannot say it.
     let read = AttributeQuery::new(
         Term::from(Relation::from(the.clone())),
         Term::from(of.clone()),
         Term::Constant(is.clone()),
         Term::blank(),
         Some(Cardinality::Many),
-    )
-    .with_deduced(Term::from(true));
+    );
     let deduced = Box::pin(Application::perform(read, view).try_vec())
         .await
         .map_err(|error| CommitError::Induction(error.to_string()))?;

@@ -5,10 +5,10 @@
 use super::canonical::blanked;
 use super::once::once;
 use super::tie::untied;
-use super::write::shape;
+use super::write::{member_of_set, shape};
 use super::{
-    Comparison, Constraint, Definition, Fact, Fold, Formula, Items, Layer, Member, Premise, Shape,
-    Term, The, Write, WriteError, Written,
+    Comparison, Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Layer, Member,
+    Premise, Shape, Term, The, Write, WriteError, Written,
 };
 use crate::corpus::Draft;
 use std::collections::BTreeSet;
@@ -24,12 +24,12 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
     };
     untied(when, &mut writes)?;
     for held in when.iter_mut() {
-        terms(premise_of(held), &mut near);
+        terms(premise_of(held), &mut |term, _| near(term));
     }
     let mut written = BTreeSet::new();
     for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
         if let Written::Each(is) = &mut write.is {
-            terms_of(is, &mut near);
+            terms_of(is, false, &mut |term, _| near(term));
             settle(is);
         }
         names_of_write(write, &mut written);
@@ -46,7 +46,7 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
                 ordered(input);
                 ordered(output);
             }
-            Premise::Typed(_) => {}
+            Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
         }
         settle_premise(premise)?;
     }
@@ -73,8 +73,10 @@ pub(super) fn premise_of(member: &mut Member) -> &mut Premise {
     premise
 }
 
-/// `each` of the terms of `premise`.
-pub(super) fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term)) {
+/// `each` of the terms of `premise`, and whether it stands in a set. The
+/// variable a [`Gathered`] gathers into is not among them: it is a variable
+/// however often it is named.
+pub(super) fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term, bool)) {
     match premise {
         Premise::Fact(Fact {
             the,
@@ -84,42 +86,64 @@ pub(super) fn terms(premise: &mut Premise, each: &mut dyn FnMut(&mut Term)) {
             ..
         }) => {
             if let The::Entry { name, .. } = the {
-                each(name);
+                each(name, false);
             }
-            each(of);
-            terms_of(is, each);
-            deduced.iter_mut().for_each(each);
+            each(of, false);
+            terms_of(is, false, each);
+            deduced.iter_mut().for_each(|term| each(term, false));
         }
         Premise::Constraint(Constraint { left, right, .. }) => {
-            terms_of(left, each);
-            terms_of(right, each);
+            terms_of(left, false, each);
+            terms_of(right, false, each);
         }
         Premise::Formula(Formula { input, output, .. }) => {
-            terms_of(input, each);
-            terms_of(output, each);
+            terms_of(input, false, each);
+            terms_of(output, false, each);
         }
-        Premise::Typed(term) => each(term),
+        Premise::Typed(term) | Premise::Node { of: term, .. } => each(term, false),
+        Premise::Gathered(Gathered { the, of, .. }) => {
+            if let The::Entry { name, .. } = the {
+                each(name, false);
+            }
+            each(of, false);
+        }
     }
 }
 
-pub(super) fn terms_of(shape: &mut Shape, each: &mut dyn FnMut(&mut Term)) {
+/// `each` of the terms of `shape`, which stands in a set where `inside`.
+pub(super) fn terms_of(shape: &mut Shape, inside: bool, each: &mut dyn FnMut(&mut Term, bool)) {
     let rest = match shape {
-        Shape::Term(term) => return each(term),
-        Shape::Optional(held) => return terms_of(held, each),
-        Shape::Record { entries, rest } => {
+        Shape::Term(term) => return each(term, inside),
+        Shape::Optional(held) | Shape::Spread(held) => return terms_of(held, inside, each),
+        Shape::Set(members) => {
+            return members
+                .iter_mut()
+                .for_each(|held| terms_of(held, true, each));
+        }
+        Shape::Record {
+            entries,
+            each: any,
+            rest,
+        } => {
             for (_, held) in entries {
-                terms_of(held, each);
+                terms_of(held, inside, each);
             }
-            rest
+            if let Some(any) = any {
+                each(&mut any.0, inside);
+                terms_of(&mut any.1, inside, each);
+            }
+            return rest
+                .iter_mut()
+                .for_each(|rest| terms_of(rest, inside, each));
         }
         Shape::Tuple(Items { first, rest }) | Shape::List(Items { first, rest }) => {
             for held in first {
-                terms_of(held, each);
+                terms_of(held, inside, each);
             }
             rest
         }
     };
-    rest.iter_mut().for_each(each);
+    rest.iter_mut().for_each(|term| each(term, inside));
 }
 
 /// Adds the names of the variables of `write` to `names`.
@@ -137,7 +161,7 @@ fn names_of_write(write: &mut Write, names: &mut BTreeSet<String>) {
     }
     each(&mut write.of);
     match &mut write.is {
-        Written::Each(is) => terms_of(is, &mut each),
+        Written::Each(is) => terms_of(is, false, &mut |term, _| each(term)),
         Written::Fold(Fold::Count(of) | Fold::Distinct(of)) => each(of),
         Written::Fold(Fold::List { of, by }) => {
             each(of);
@@ -146,13 +170,28 @@ fn names_of_write(write: &mut Write, names: &mut BTreeSet<String>) {
     }
 }
 
-/// Puts the entries of each record of `shape` in the order of their keys.
+/// Puts the entries of each record of `shape` in the order of their keys, and
+/// the members of each set in that of their references, so that one said twice
+/// is said in one order.
 fn ordered(shape: &mut Shape) {
     match shape {
         Shape::Term(_) => {}
-        Shape::Optional(held) => ordered(held),
-        Shape::Record { entries, .. } => {
+        Shape::Optional(held) | Shape::Spread(held) => ordered(held),
+        Shape::Set(members) => {
+            members.iter_mut().for_each(ordered);
+            members.sort_by_cached_key(|held| {
+                let held = member_of_set(held).and_then(|held| Ok(held.value()?));
+                held.ok().map(|held| *held.reference().as_bytes())
+            });
+        }
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => {
             entries.iter_mut().for_each(|(_, held)| ordered(held));
+            each.iter_mut().for_each(|each| ordered(&mut each.1));
+            rest.iter_mut().for_each(|rest| ordered(rest));
             // As a value holds them, `1` and `1.0` being one key.
             entries.sort_by_cached_key(|(key, _)| {
                 let key = Draft::Tuple(vec![Draft::Value(key.clone())]).value();
@@ -191,7 +230,7 @@ fn settle_premise(premise: &mut Premise) -> Result<(), WriteError> {
                 }
             }
         }
-        Premise::Typed(_) => {}
+        Premise::Typed(_) | Premise::Gathered(_) | Premise::Node { .. } => {}
     }
     Ok(())
 }
@@ -249,11 +288,20 @@ fn settled_parts(shape: &mut Shape) -> Option<Draft> {
     let (parts, open): (Vec<&mut Shape>, bool) = match shape {
         Shape::Term(Term::Constant(value)) => return Some(Draft::Value(value.clone())),
         Shape::Term(_) => return None,
-        Shape::Optional(held) => (vec![held.as_mut()], true),
-        Shape::Record { entries, rest } => (
-            entries.iter_mut().map(|(_, held)| held).collect(),
-            rest.is_some(),
-        ),
+        Shape::Optional(held) | Shape::Spread(held) => (vec![held.as_mut()], true),
+        Shape::Set(members) => (members.iter_mut().collect(), false),
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => {
+            let open = each.is_some() || rest.is_some();
+            let mut parts: Vec<&mut Shape> = entries.iter_mut().map(|(_, held)| held).collect();
+            parts.extend(each.iter_mut().map(|each| &mut each.1));
+            // `... {?0 ?1}`: what stands in it, as it is no map of its own.
+            parts.extend(rest.iter_mut().map(|rest| rest.as_mut()));
+            (parts, open)
+        }
         Shape::Tuple(items) | Shape::List(items) => {
             (items.first.iter_mut().collect(), items.rest.is_some())
         }
@@ -280,6 +328,7 @@ fn settled_parts(shape: &mut Shape) -> Option<Draft> {
             Some(Draft::Map(keys.zip(drafts).collect()))
         }
         Shape::List(_) => Some(Draft::List(drafts.collect())),
+        Shape::Set(_) => Some(Draft::Set(drafts.collect())),
         _ => Some(Draft::Tuple(drafts.collect())),
     }
 }

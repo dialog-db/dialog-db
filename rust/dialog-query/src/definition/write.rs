@@ -2,8 +2,8 @@
 
 use super::word::{self, keyword, symbol};
 use super::{
-    Constraint, Definition, Fact, Fold, Formula, Items, Kind, Layer, Member, Part, Pick, Premise,
-    Shape, Term, The, Write, WriteError, Written,
+    Constraint, Definition, Fact, Fold, Formula, Gathered, Items, Kind, Layer, Member, Part, Pick,
+    Premise, Shape, Term, The, Write, WriteError, Written,
 };
 use crate::corpus::{Composite, Draft, Value};
 
@@ -129,6 +129,29 @@ fn premise(premise: &Premise) -> Result<Draft, WriteError> {
             qualified(word::comparison_name(*is))?,
             shape(right)?,
         ]),
+        Premise::Gathered(Gathered {
+            layer,
+            pick,
+            the,
+            of,
+            is,
+        }) => {
+            if matches!(is, Fold::List { .. }) {
+                return unwritable(Part::Premise, format!("{is:?}"));
+            }
+            let entries = vec![
+                (text("the"), relation(the)?),
+                (text("of"), term(of)?),
+                (text("is"), fold(is)?),
+            ];
+            fact(layer, *pick, entries)
+        }
+        Premise::Node { kind, of } => match of {
+            Term::Variable { kind: None, .. } | Term::Blank { kind: None } => {
+                list(vec![words(&kind.to_string())?, term(of)?])
+            }
+            _ => unwritable(Part::Premise, format!("{of:?}")),
+        },
         Premise::Typed(held) => match held {
             Term::Variable { kind: Some(_), .. } | Term::Blank { kind: Some(_) } => term(held),
             _ => unwritable(Part::Premise, format!("{held:?}")),
@@ -274,20 +297,76 @@ fn term(term: &Term) -> Result<Draft, WriteError> {
 pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
     match held {
         Shape::Term(held) => term(held),
-        Shape::Record { entries, rest } => record(entries, rest.as_ref(), shape),
+        // Outside a quasiquote every key is named.
+        Shape::Record { each: Some(_), .. } => unwritable(Part::Key, format!("{held:?}")),
+        Shape::Record { entries, rest, .. } => record(entries, None, rest.as_deref(), shape),
         Shape::Tuple(items) => Ok(Draft::Tuple(sequence(items, shape)?)),
-        Shape::List(_) => list(vec![words(word::QUASIQUOTE)?, quoted(held)?]),
+        Shape::List(_) | Shape::Set(_) => list(vec![words(word::QUASIQUOTE)?, quoted(held)?]),
         Shape::Optional(held) => list(vec![words(word::OPTION)?, shape(held)?]),
+        Shape::Spread(_) => unwritable(Part::Shape, format!("{held:?}")),
     }
+}
+
+/// A member of a set as it is written under a quasiquote. A list that holds
+/// `... ?0` and nothing else would be read as the spread, so it has no value
+/// there.
+pub(super) fn member_of_set(held: &Shape) -> Result<Draft, WriteError> {
+    let spread = |held: &Items| {
+        matches!(
+            (held.first.as_slice(), &held.rest),
+            ([], Some(_)) | ([Shape::Spread(_)], None)
+        )
+    };
+    match held {
+        Shape::Spread(held) => list(vec![words(word::REST)?, quoted(held)?]),
+        Shape::List(items) if spread(items) => unwritable(Part::Shape, format!("{held:?}")),
+        held => quoted(held),
+    }
+}
+
+/// The items of a list or a tuple as they are written under a quasiquote.
+fn quoted_sequence(items: &Items) -> Result<Vec<Draft>, WriteError> {
+    let mut written = Vec::with_capacity(items.first.len());
+    for (at, held) in items.first.iter().enumerate() {
+        let Shape::Spread(spread) = held else {
+            written.push(quoted(held)?);
+            continue;
+        };
+        // One before a variable, and last, is the rest, and is held as that.
+        let last = at + 1 == items.first.len() && items.rest.is_none();
+        if last
+            && matches!(
+                **spread,
+                Shape::Term(Term::Variable { .. } | Term::Blank { .. })
+            )
+        {
+            return unwritable(Part::Rest, format!("{held:?}"));
+        }
+        written.extend([words(word::REST)?, quoted(spread)?]);
+    }
+    if let Some(taken) = &items.rest {
+        written.extend([words(word::REST)?, rest(taken, quoted)?]);
+    }
+    Ok(written)
 }
 
 /// `held` as it is written under a quasiquote, where all is data but a
 /// variable, a blank and `...`.
 fn quoted(held: &Shape) -> Result<Draft, WriteError> {
     match held {
-        Shape::Record { entries, rest } => record(entries, rest.as_ref(), quoted),
-        Shape::Tuple(items) => Ok(Draft::Tuple(sequence(items, quoted)?)),
-        Shape::List(items) => list(sequence(items, quoted)?),
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => record(entries, each.as_deref(), rest.as_deref(), quoted),
+        Shape::Tuple(items) => Ok(Draft::Tuple(quoted_sequence(items)?)),
+        Shape::List(items) => list(quoted_sequence(items)?),
+        Shape::Set(members) => Ok(Draft::Set(
+            members
+                .iter()
+                .map(member_of_set)
+                .collect::<Result<_, _>>()?,
+        )),
         Shape::Term(Term::Constant(value)) if !word::holds_mark(value) => {
             Ok(Draft::Value(value.clone()))
         }
@@ -328,21 +407,37 @@ fn sequence(items: &Items, inside: Inside) -> Result<Vec<Draft>, WriteError> {
     Ok(written)
 }
 
+/// `each` stands under a quasiquote alone, and so does a rest that is one.
 fn record(
     entries: &[(Value, Shape)],
-    taken: Option<&Term>,
+    each: Option<&(Term, Shape)>,
+    taken: Option<&Shape>,
     inside: Inside,
 ) -> Result<Draft, WriteError> {
-    let mut written = Vec::with_capacity(entries.len() + 1);
+    let mut written = Vec::with_capacity(entries.len() + 2);
     for (key, held) in entries {
         if !bare(key) {
             return unwritable(Part::Key, super::error::shown(key));
         }
         written.push((key.clone(), inside(held)?));
     }
+    if let Some((key, held)) = each {
+        match key {
+            Term::Variable { kind: None, .. } | Term::Blank { kind: None } => {
+                written.push((term(key)?.value()?, inside(held)?));
+            }
+            _ => return unwritable(Part::Key, format!("{key:?}")),
+        }
+    }
     if let Some(taken) = taken {
         let mark = symbol(word::REST).ok_or_else(|| WriteError::Name(word::REST.to_string()))?;
-        written.push((mark, rest(taken, inside)?));
+        let taken = match taken {
+            Shape::Term(taken) => rest(taken, inside)?,
+            // Outside a quasiquote `shape` refuses it.
+            taken if taken.is_each() => inside(taken)?,
+            taken => return unwritable(Part::Rest, format!("{taken:?}")),
+        };
+        written.push((mark, taken));
     }
     // A map holds a key's values beside each other, so a key said twice is
     // next to itself.
