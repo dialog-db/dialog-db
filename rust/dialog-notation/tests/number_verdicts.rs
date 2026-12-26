@@ -106,7 +106,7 @@ async fn it_answers_a_number_alike_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/i ?x)",
-                "({:of ?x :with 1} math/sum ?y)",
+                "({:of ?x :with 1} math-sum ?y)",
                 "(?y = 4.0)",
             ],
             &["x:1"],
@@ -114,50 +114,50 @@ async fn it_answers_a_number_alike_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/n ?x)",
-                "({:of ?x :by 2} math/quotient ?y)",
+                "({:of ?x :by 2} math-quotient ?y)",
                 "(?y = 1.5)",
             ],
             &["x:1"],
         ),
         // The whole number written with a point is the one a formula makes.
         (
-            &["(?p :a/f ?x)", "(?x math/floor ?y)", "(?y = 2.0)"],
+            &["(?p :a/f ?x)", "(?x math-floor ?y)", "(?y = 2.0)"],
             &["x:2"],
         ),
-        (&["(?p :a/f ?x)", "(?x math/floor 2.0)"], &["x:2"]),
+        (&["(?p :a/f ?x)", "(?x math-floor 2.0)"], &["x:2"]),
         // One past 64 bits is a whole number too.
         (
-            &["(?p :a/f ?x)", "(?x math/floor ?y)", "(?y = 1.0e30)"],
+            &["(?p :a/f ?x)", "(?x math-floor ?y)", "(?y = 1.0e30)"],
             &["x:3"],
         ),
-        (&["(?p :a/f ?x)", "(?x math/floor 1.0e30)"], &["x:3"]),
-        (&["(?p :a/f ?x)", "(?x math/round 1e20)"], &["x:1"]),
+        (&["(?p :a/f ?x)", "(?x math-floor 1.0e30)"], &["x:3"]),
+        (&["(?p :a/f ?x)", "(?x math-round 1e20)"], &["x:1"]),
         (
-            &["(?p :a/f ?x)", "(unless (?x math/floor 1.0e30))"],
+            &["(?p :a/f ?x)", "(unless (?x math-floor 1.0e30))"],
             &["x:1", "x:2"],
         ),
         (
             &[
                 "(?p :a/f ?x)",
-                "(unless (?x math/floor ?y))",
+                "(unless (?x math-floor ?y))",
                 "(?y = 1.0e30)",
             ],
             &["x:1", "x:2"],
         ),
-        (&["(?p :a/t ?x)", "(?x text/length 1.0e30)"], &[]),
+        (&["(?p :a/t ?x)", "(?x text-length 1.0e30)"], &[]),
         (
-            &["(?p :a/t ?x)", "(?x text/length ?y)", "(?y = 2.0)"],
+            &["(?p :a/t ?x)", "(?x text-length ?y)", "(?y = 2.0)"],
             &["x:1"],
         ),
-        (&["(?p :a/t ?x)", "(?x text/length 2.0)"], &["x:1"]),
-        (&["(?p :a/t ?x)", "(unless (?x text/length 2.0))"], &["x:2"]),
+        (&["(?p :a/t ?x)", "(?x text-length 2.0)"], &["x:1"]),
+        (&["(?p :a/t ?x)", "(unless (?x text-length 2.0))"], &["x:2"]),
         (
-            &["(?p :a/t ?x)", "(?x float/parse ?y)", "(?y = 2)"],
+            &["(?p :a/t ?x)", "(?x float-parse ?y)", "(?y = 2)"],
             &["x:2"],
         ),
-        (&["(?p :a/t ?x)", "(?x float/parse 2)"], &["x:2"]),
+        (&["(?p :a/t ?x)", "(?x float-parse 2)"], &["x:2"]),
         (
-            &["(?p :a/t ?x)", "(?x text/upper-case ?y)", "(?y = \"HI\")"],
+            &["(?p :a/t ?x)", "(?x text-upper-case ?y)", "(?y = \"HI\")"],
             &["x:1"],
         ),
     ];
@@ -182,7 +182,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/i ?x)",
-                "({:of ?x :with 1} math/sum ?y)",
+                "({:of ?x :with 1} math-sum ?y)",
                 "(?y = 3.5)",
             ],
             "3.5 is no integer",
@@ -190,7 +190,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/i ?x)",
-                "({:of ?x :with 1} math/sum ?y)",
+                "({:of ?x :with 1} math-sum ?y)",
                 "(?z = ?y)",
                 "(?z = 3.5)",
             ],
@@ -199,38 +199,38 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/n ?x)",
-                "({:of ?x :with 1} math/sum ?y)",
+                "({:of ?x :with 1} math-sum ?y)",
                 "(?y = -3)",
             ],
             "-3 is no natural",
         ),
         (
-            &["(?p :a/f ?x)", "(?x math/floor ?y)", "(?y = 2.5)"],
+            &["(?p :a/f ?x)", "(?x math-floor ?y)", "(?y = 2.5)"],
             "2.5 is no integer",
         ),
         (
-            &["(?p :a/i ?x)", "({:of ?x :with 1} math/sum \"a\")"],
+            &["(?p :a/i ?x)", "({:of ?x :with 1} math-sum \"a\")"],
             "`\"a\"` is none",
         ),
         (
-            &["(?p :a/t ?x)", "(?x text/length ?y)", "(?y = 3.5)"],
+            &["(?p :a/t ?x)", "(?x text-length ?y)", "(?y = 3.5)"],
             "`3.5` is none",
         ),
-        (&["(?p :a/t ?x)", "(?x text/length 3.5)"], "`3.5` is none"),
+        (&["(?p :a/t ?x)", "(?x text-length 3.5)"], "`3.5` is none"),
         (
-            &["(?p :a/t ?x)", "(?x text/length ?y)", "(?y = -1)"],
+            &["(?p :a/t ?x)", "(?x text-length ?y)", "(?y = -1)"],
             "`-1` is none",
         ),
-        (&["(?p :a/t ?x)", "(?x text/upper-case 3)"], "`3` is none"),
+        (&["(?p :a/t ?x)", "(?x text-upper-case 3)"], "`3` is none"),
         (
-            &["(?p :a/t ?x)", "(unless (?x text/length ?y))", "(?y = 3.5)"],
+            &["(?p :a/t ?x)", "(unless (?x text-length ?y))", "(?y = 3.5)"],
             "`3.5` is none",
         ),
         // A value of another kind under `unless`, whatever the formula makes.
         (
             &[
                 "(?p :a/t ?x)",
-                "(unless (?x text/length ?y))",
+                "(unless (?x text-length ?y))",
                 "(?y = \"HI\")",
             ],
             "`\"HI\"` is none",
@@ -238,7 +238,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/t ?x)",
-                "(unless (?x text/length ?z))",
+                "(unless (?x text-length ?z))",
                 "(?y = ?z)",
                 "(\"HI\" = ?y)",
             ],
@@ -247,23 +247,23 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/t ?x)",
-                "(unless (?x text/upper-case ?y))",
+                "(unless (?x text-upper-case ?y))",
                 "(?y = 1)",
             ],
             "`1` is none",
         ),
         (
-            &["(?p :a/n ?x)", "(unless (?x text/from ?y))", "(?y = 1)"],
+            &["(?p :a/n ?x)", "(unless (?x text-from ?y))", "(?y = 1)"],
             "`1` is none",
         ),
         (
-            &["(?p :a/t ?x)", "(unless (true boolean/not ?y))", "(?y = 1)"],
+            &["(?p :a/t ?x)", "(unless (true boolean-not ?y))", "(?y = 1)"],
             "`1` is none",
         ),
         (
             &[
                 "(?p :a/i ?x)",
-                "(unless ({:of ?x :with 1} math/sum ?y))",
+                "(unless ({:of ?x :with 1} math-sum ?y))",
                 "(?y = \"a\")",
             ],
             "`\"a\"` is none",
@@ -271,7 +271,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         (
             &[
                 "(?p :a/i ?x)",
-                "(unless ({:of ?x :with 1} math/sum ?y))",
+                "(unless ({:of ?x :with 1} math-sum ?y))",
                 "(?y = 3.5)",
             ],
             "3.5 is no integer",
@@ -292,7 +292,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         }
     }
     // Said where it is written, under `unless` too.
-    let form = "(deduce (?p :o/v ?x) (?p :a/t ?x) (unless (?x text/length 3.5)))";
+    let form = "(deduce (?p :o/v ?x) (?p :a/t ?x) (unless (?x text-length 3.5)))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(FACTS).await?;
     let said = format!("{:#}", notebook.submit(form).await.expect_err(form));
