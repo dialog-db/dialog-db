@@ -79,7 +79,7 @@ A first version asked for every rule body and not for definitions alone. With
 trips more. That is why the request names `deduce:`. Once ordinary rules are
 stored as definitions too (#1630), the two regions are one. Then a space of 1500
 rules has more than four blocks of them and a check there reads as it does today
-without the request: `BODY_BLOCKS` is the number to look at again.
+without the request: `FEW_BLOCKS` is the number to look at again.
 
 ## A commit that waits once more
 

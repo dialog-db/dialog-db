@@ -79,11 +79,11 @@ use crate::rules::is_rule_attribute;
 use crate::rules::reads_attr;
 use crate::rules::source;
 use crate::rules::{
-    Before, Learned, LeftOut, RuleDemand, RuleKey, RuleRead, Said, SaidOver, Selecting,
-    SharedRuleCache, assemble, builtin, builtin_derived, builtin_deriving, conclusion_attr,
-    derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
-    head_onto, invalid_attr, own_body, quarantined_attr, rule_entities, source_attr, source_bodies,
-    source_selector, sources_of,
+    Before, FEW_BLOCKS, Learned, LeftOut, RULE, RuleDemand, RuleKey, RuleRead, Said, SaidOver,
+    Selecting, SharedRuleCache, assemble, builtin, builtin_derived, builtin_deriving,
+    conclusion_attr, derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr,
+    error_attr, head_onto, invalid_attr, own_body, quarantined_attr, rule_entities, source_attr,
+    source_bodies, source_selector, sources_of,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -3349,6 +3349,17 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
+    /// Reads the blocks what `source` stores of rules lies in, in the index
+    /// by entity, where they are few ([`Select::read_few`](crate::Select)).
+    /// The bodies are read by attribute, and no longer bring them; the facts
+    /// of a small space lie in the same blocks, and a commit of a rule writes
+    /// there. One that fails is left to the read that needs it.
+    async fn bring_rules(&self, source: &Source) {
+        let rules = Selector::new().of_starting_with(RULE);
+        let rules = crate::Select::from_view(source.as_view(), rules);
+        let _ = rules.read_few(FEW_BLOCKS, &self.env).await;
+    }
+
     /// The committed rule entities under `index` at `key` on `source`,
     /// each with the standing of the commit it is indexed since: discovery
     /// alone, no body read. Cached per (key, head); a head move
@@ -3380,8 +3391,9 @@ impl<'a> QueryEnv<'a> {
         // demand-reads; closure depth then finds it local.
         // A verdict on a commit reads what the commit's rules reach and
         // asks for no more: they may be few of the rules a line holds.
+        let mut listened = false;
         if self.verdict.is_none() {
-            let mut listened = true;
+            listened = true;
             for attribute in [conclusion_attr(), derives_attr(), source_attr()] {
                 let listening = Provider::<Preload>::execute(
                     self,
@@ -3400,10 +3412,13 @@ impl<'a> QueryEnv<'a> {
                 cache.asked_for_bodies();
             }
         }
-        let claims = self
-            .select_tree_since(source, index.selector(key))
-            .await
-            .map_err(|e| EvaluationError::Store(format!("rule index lookup: {e:?}")))?;
+        let looking = self.select_tree_since(source, index.selector(key));
+        let claims = match listened {
+            true => alongside(looking, || self.bring_rules(source)).await,
+            false => looking.await,
+        };
+        let claims =
+            claims.map_err(|e| EvaluationError::Store(format!("rule index lookup: {e:?}")))?;
         let entities: Vec<(Entity, Installed)> = claims
             .into_iter()
             .map(|(claim, standing)| (claim.of, Installed::Committed(standing)))

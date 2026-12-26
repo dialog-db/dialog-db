@@ -191,6 +191,15 @@ pub(crate) fn stored_source_selector(rule: &Entity) -> Selector<Constrained> {
         .of_starting_with(rule.to_string())
 }
 
+/// What the entity of an ordinary rule begins with.
+pub(crate) const RULE: &str = "rule:";
+
+/// How many blocks a region of stored rules may lie in for a first lookup to
+/// ask for it whole. Beyond it a lookup reads only the blocks of the rules it
+/// finds: a rule that is not used is not to be replicated, but by a few blocks
+/// that save every lookup a round trip.
+pub(crate) const FEW_BLOCKS: usize = 4;
+
 /// The facts of `rule` among those [`stored_source_selector`] read.
 pub(crate) fn sources_of(rule: &Entity, mut facts: Vec<Fact>) -> Vec<Fact> {
     facts.retain(|fact| fact.of == *rule);
