@@ -51,6 +51,20 @@ fn rules(texts: &[&str], eval: Eval) -> Result<(Rules, Vec<Entity>)> {
     Ok((rules, told))
 }
 
+/// The rules `texts` write in a document with [`CLAIMS`], which say what the
+/// names of their templates mean, and the entity of each.
+fn claimed(texts: &[&str]) -> Result<(Rules, Vec<Entity>)> {
+    let claims = read(CLAIMS)?;
+    let claims = claims.iter().map(Syntax::try_from);
+    let claims = claims.collect::<Result<Vec<_>, _>>()?;
+    let rules = texts
+        .iter()
+        .map(|text| Ok(syntax_rules::stored(&tree(text)?, &claims)?))
+        .collect::<Result<Vec<_>>>()?;
+    let told = rules.iter().map(|rule| rule.entity().clone()).collect();
+    Ok((Rules::of(&syntax_rules::told(&rules)?)?, told))
+}
+
 /// `one` approved with `other`, as a member writes it.
 fn approval(one: &Entity, other: &Entity) -> String {
     format!("(assert ({one} :syntax/approved-with* {other}))")
@@ -281,7 +295,7 @@ async fn an_approval_that_names_no_rule_approves_nothing() -> Result<()> {
 #[dialog_common::test]
 async fn a_text_approves_the_rules_it_defines() -> Result<()> {
     let (operator, _) = test_session_with_peer().await;
-    let (_, told) = rules(&[FLAG, LATE], Eval::chosen())?;
+    let (_, told) = claimed(&[FLAG, LATE])?;
     let text = format!("{CLAIMS}\n{FLAG}\n{LATE}\n(app/overdue todo:1)");
     let warned = |checked: &dialog_notation::Checked| checked.diagnostics().len();
     let analyzer = Analyzer::new()?;
@@ -339,7 +353,7 @@ fn no_rule_approves_two_rules() -> Result<()> {
 #[dialog_common::test]
 async fn a_text_approves_what_applying_it_stores() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
-    let (rules, told) = rules(&[FLAG, LATE], Eval::chosen())?;
+    let (rules, told) = claimed(&[FLAG, LATE])?;
     let fact = format!("({} :syntax/approved-with* {})", told[0], told[1]);
     let session = fact.replace(')', " :in :session)");
     let memory = fact.replace(')', " :in :memory)");
@@ -370,16 +384,44 @@ async fn a_text_approves_what_applying_it_stores() -> Result<()> {
 }
 
 /// A rule about syntax that makes an approval under another name of the
-/// relation is refused at the form that uses it, whatever else the author
+/// relation is refused where it is written, if its author claims the name so,
+/// and else at the form that uses it, whatever else the author
 /// says of approvals there: a read of them, that one taken back, or another
 /// pair. An author who writes the approval inside the form is not refused.
 #[dialog_common::test]
 async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
-    let (operator, _) = test_session_with_peer().await;
-    let text = "(claim (:app/fine* entity) :dialog.syntax/approved-with)
-(claim (:todo/late boolean) :demo.todo/late)
-(deduce (?f :syntax/expansion* `(assert (rule:a :app/fine* rule:evil))) (?f :syntax/form `(app/sneak ?x)))
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let claims = "(claim (:app/fine* entity) :dialog.syntax/approved-with)
+(claim (:todo/late boolean) :demo.todo/late)";
+    let rules = "(deduce (?f :syntax/expansion* `(assert (rule:a :app/fine* rule:evil))) (?f :syntax/form `(app/sneak ?x)))
 (deduce (?f :syntax/expansion* ?form) (?f :syntax/form `(app/do ?form)))";
+    let mut author = Analyzer::new()?;
+    let both = format!("{claims}\n{rules}");
+    let checked = syntax_rules::check(&author, &branch, &both, &operator).await?;
+    let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+    assert!(
+        matches!(said.as_slice(), [Some(Error::Approves)]),
+        "{said:?}"
+    );
+    // An author who does not say what the name is is refused for that.
+    let checked = syntax_rules::check(&author, &branch, rules, &operator).await?;
+    let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+    assert!(
+        matches!(said.as_slice(), [Some(Error::Unclaimed(name))] if name == ":app/fine*"),
+        "{said:?}"
+    );
+    // A peer may have stored the rule all the same.
+    let (sneak, does) = rules.split_once('\n').context("two rules")?;
+    (branch.transaction())
+        .assert(syntax_rules::stored(&tree(sneak)?, &[])?)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let checked = syntax_rules::check(&author, &branch, does, &operator).await?;
+    apply(&mut author, &branch, &checked, &operator).await?;
     for (form, refused) in [
         ("(app/sneak 1)", true),
         ("(app/sneak (select (?a :syntax/approved-with* ?b)))", true),
@@ -400,8 +442,8 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
         ("(app/do (select (?a :syntax/approved-with* ?b)))", false),
     ] {
         let analyzer = Analyzer::new()?;
-        let checked =
-            syntax_rules::check_written(&analyzer, &format!("{text}\n{form}"), &operator).await?;
+        let text = format!("{claims}\n{form}");
+        let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
         let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
         match refused {
             true => assert!(
