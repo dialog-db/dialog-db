@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::shown::Shown;
 use crate::repository::archive::routes;
 use crate::repository::branch::induction::OwedCell;
 use crate::{Branch, BranchReference, Ephemeral, HeldCaches, ResolveError};
@@ -83,6 +84,7 @@ impl OpenBranch {
             dropped: caches.dropped,
             layer_metadata_cache: caches.metadata,
             overlay: Ephemeral::session_store(),
+            shown: Shown::default(),
             answers: Arc::default(),
             routes: held.routes(),
         };
