@@ -4110,7 +4110,9 @@ it goes over one of these limits:
   path through a graph that has no cycle.
 - 25,000 values made about one thing.
 - 1,000,000 pairs of rows to join, for a rule that reads its own recursion more
-  than once.
+  than once. No more rows may one row be joined with of what is stored, at any
+  one step of a rule that makes values.
+- 32 MiB of text and composites in the rows of one such step.
 - 32 MiB of text and composites made in all. A value that holds the one before
   it twice doubles at each step, and thirty steps ended the process. Until
   [#1781](https://github.com/dialog-db/dialog-db/issues/1781) such a value can
@@ -4145,7 +4147,8 @@ What this changes for you:
   rule that has no end, at the limits. One that concludes a concept of several
   fields whole from itself takes longer, 14 to 25 seconds natively, and so may
   one whose value holds the one before several times, or several such rules at
-  once: up to 19 seconds were seen. It pauses
+  once: up to 19 seconds were seen
+  ([#1798](https://github.com/dialog-db/dialog-db/issues/1798)). It pauses
   every 8 milliseconds, so other reads on the thread go on, and dropping the
   read or the poll stops it. What a read found is kept in memory for the other
   queries and subscriptions over the branch, until a rule changes or a fact of
