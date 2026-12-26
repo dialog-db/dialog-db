@@ -66,12 +66,36 @@ async fn label<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Res
     Ok(labels.cloned().collect())
 }
 
+/// The labels `branch` holds, in the order a read elects them: a branch that
+/// pulls it takes away the one it reads, until none is left.
+async fn ranked<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    branch: &Branch,
+    probe: &Branch,
+) -> Result<Vec<String>> {
+    pulls(session, branch, probe).await?;
+    let mut ranked = Vec::new();
+    while let [Value::String(first)] = &label(probe, session).await?[..] {
+        let first = first.to_string();
+        let gone = the!("out/label").of("id:x".parse::<Entity>()?);
+        let write = probe.transaction().retract(gone.is(first.clone()));
+        write.commit().publish().perform(session).await?;
+        probe.refresh(session).await?;
+        ranked.push(first);
+    }
+    Ok(ranked)
+}
+
+/// The rule writes the label a read elects first, second or last, or a new
+/// one. Which replica's label comes first differs from run to run, so the
+/// order is asked. The last is the one that was lost: with the first taken
+/// away, the second stood over it.
 async fn rivals_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let thing: Entity = "id:x".parse()?;
-    for says in ["a", "b", "c", "new"] {
+    for rank in 0..4 {
         let repo = test_repo(session, peer).await;
         let mut replicas = Vec::new();
-        for name in ["one", "two", "three", "last"] {
+        for name in ["one", "two", "three", "last", "probe"] {
             replicas.push(repo.branch(name).open().perform(session).await?);
         }
         let main = &replicas[0];
@@ -86,15 +110,20 @@ async fn rivals_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
         for other in &replicas[1..3] {
             pulls(session, other, main).await?;
         }
-        let name = the!("user/name").of(thing.clone()).is(says.to_string());
+        let ranked = ranked(session, main, &replicas[4]).await?;
+        assert_eq!(ranked.len(), 3, "{ranked:?}");
+        let says = ranked.get(rank).cloned().unwrap_or("new".into());
+        let name = the!("user/name").of(thing.clone()).is(says.clone());
         writes(main, session, name).await?;
         let said = [Value::String(says.into())];
-        assert_eq!(label(main, session).await?, said, "as it fires");
+        let of = format!("rank {rank} of {ranked:?}");
+        assert_eq!(label(main, session).await?, said, "{of}, as it fires");
         let note = the!("plain/note").of(thing.clone()).is("n".to_string());
         writes(main, session, note).await?;
-        assert_eq!(label(main, session).await?, said, "a commit later");
+        assert_eq!(label(main, session).await?, said, "{of}, a commit later");
         pulls(session, main, &replicas[3]).await?;
-        assert_eq!(label(&replicas[3], session).await?, said, "on a peer");
+        let there = label(&replicas[3], session).await?;
+        assert_eq!(there, said, "{of}, on a peer");
     }
     Ok(())
 }
