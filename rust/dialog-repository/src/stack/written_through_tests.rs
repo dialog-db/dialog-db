@@ -2,8 +2,8 @@
 //! that type: an integer 4 over a stored 4.3 changes nothing, since that is
 //! what an integer reads there already, and a 5 replaces it (#1510). In
 //! every layer, whether a commit writes, a concept does, or a rule a command
-//! fires. And a number retracted through the type takes out the facts the
-//! type reads as it: an integer 4 takes the 4.3.
+//! fires. And a number retracted through the type takes out the claim a read
+//! through it returns as that number: an integer 4 takes the 4.3.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -541,12 +541,33 @@ fn retracted() -> Vec<Case> {
         ),
         (vec![float(4.3)], None, natural(4), vec![float(4.3)]),
         (vec![float(4.3)], Some("float:"), float(4.3), vec![]),
-        // Every fact the integer reads as 4 goes, and no other.
+        // Of two an integer reads as 4, the newest goes, which a read
+        // returns, and the other is read next.
         (
-            vec![float(4.3), float(4.7), natural(4), float(5.1)],
+            vec![float(4.3), float(4.7)],
             Some("integer:"),
             integer(4),
-            vec![float(5.1)],
+            vec![float(4.3)],
+        ),
+        (
+            vec![float(4.7), float(4.3)],
+            Some("integer:"),
+            integer(4),
+            vec![float(4.7)],
+        ),
+        // The integer reads the newer 5.1 as 5 here, so no 4 was read.
+        (
+            vec![float(4.3), float(5.1)],
+            Some("integer:"),
+            integer(4),
+            vec![float(4.3), float(5.1)],
+        ),
+        // A natural does not see the newer -4.3, and reads the 4.3.
+        (
+            vec![float(4.3), float(-4.3)],
+            Some("natural:"),
+            natural(4),
+            vec![float(-4.3)],
         ),
     ]
 }
@@ -576,8 +597,8 @@ async fn retracts_through_the_type<S: PeerSpace>(
     Ok(())
 }
 
-/// #1510: a number retracted through a claim's type takes out what the type
-/// reads as that number, and nothing else.
+/// #1510: a number retracted through a claim's type takes out the claim the
+/// type reads as that number, and nothing else.
 #[dialog_common::test]
 async fn it_retracts_what_the_type_reads_as_the_number() -> Result<()> {
     retracts_through_the_type(&test_session_with_peer().await).await

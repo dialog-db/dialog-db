@@ -431,7 +431,7 @@ pub(crate) type Named = (Entity, Fact, bool);
 
 /// Put in place of each retraction through a number type in `written`, the
 /// writes bound for the primary, and in `shares`, those into layers, the
-/// retractions of the facts it takes ([`Change::RetractThrough`]). A commit
+/// retraction of the fact it takes ([`Change::RetractThrough`]). A commit
 /// and a read of a transaction do so before anything else reads the writes.
 ///
 /// The cells are read together, over the lines of `composite`, and nothing
@@ -475,15 +475,14 @@ pub(crate) async fn name_retracted(
     let mut named = Vec::with_capacity(cells.len());
     let mut note =
         |layer: &Entity, the: &CorpusRelation, of: &Entity, change: &Change, held: &[Value]| {
-            if let Change::RetractThrough(number, lens) = change {
+            if let Change::RetractThrough(number, _) = change {
+                let gone = change.clone().named(&mut held.to_vec());
+                let takes = held.contains(gone.value());
                 let fact = Fact {
                     the: the.clone(),
                     of: of.clone(),
                     is: number.clone(),
                 };
-                let takes = held
-                    .iter()
-                    .any(|value| value.reads_through(number, Some(*lens)));
                 named.push((layer.clone(), fact, takes));
             }
         };
@@ -508,8 +507,9 @@ pub(crate) async fn name_retracted(
 }
 
 /// The numbers a retraction from the cell of `the` and `of` in `layer` may
-/// take: the ones the layer holds, and of the primary the ones the session
-/// overlay of its line does, which its commit takes out too. A session layer
+/// take, the one a read returns last: the ones the layer holds, and of the
+/// primary the ones the session overlay of its line does, which its commit
+/// takes out too, and which stand before every stored one. A session layer
 /// that holds none hides the ones beneath it, so there they are every
 /// layer's.
 pub(crate) async fn held_in(
@@ -519,15 +519,17 @@ pub(crate) async fn held_in(
     of: &Entity,
 ) -> Result<Vec<Value>, CommitError> {
     let numbers = |claims: Vec<Candidate>| -> Vec<Value> {
-        claims
+        let numbers = claims
             .into_iter()
-            .map(|claim| claim.value)
-            .filter(|value| value.data_type().is_number())
-            .collect()
+            .filter(|claim| claim.value.data_type().is_number());
+        let standing = numbers.map(|claim| (claim.value, claim.standing));
+        Cardinality::ordered(standing.collect())
     };
     let mut held = numbers(claims_in(view, the, of, Some(layer)).await?);
     if *layer == memory_layer() {
-        held.extend(view.overlay_numbers(the, of));
+        let mut overlaid = view.overlay_numbers(the, of);
+        overlaid.retain(|value| !held.contains(value));
+        held.splice(0..0, overlaid);
     } else if held.is_empty() && is_session(layer) {
         held = numbers(claims_of(view, the, of).await?);
     }
@@ -807,15 +809,17 @@ impl Cell {
                 self.live.retain(|claim| claim.value != *value);
                 vec![change.clone()]
             }
-            // The commit and a read name the facts it takes before they
+            // The commit and a read name the fact it takes before they
             // settle anything (see `name_retracted`): this is what naming
             // leaves of the same cell.
             Change::RetractThrough(..) => {
-                let mut held = self.live.iter().map(|claim| claim.value.clone()).collect();
+                let live = self.live.iter();
+                let numbers = live.filter(|claim| claim.value.data_type().is_number());
+                let standing = numbers.map(|claim| (claim.value.clone(), claim.standing.clone()));
+                let mut held = Cardinality::ordered(standing.collect());
                 let named = change.clone().named(&mut held);
-                self.live
-                    .retain(|claim| !named.iter().any(|gone| *gone.value() == claim.value));
-                named
+                self.live.retain(|claim| claim.value != *named.value());
+                vec![named]
             }
             Change::Assert(value, Cardinality::One) | Change::AssertThrough(value, _) => {
                 // The claim a read returns, the newest, among the live

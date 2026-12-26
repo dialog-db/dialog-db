@@ -325,9 +325,16 @@ pub(super) fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<
                     });
                 }
             }
-            Change::RetractThrough(number, lens) => {
-                let rows = overlay.scan(&cell).into_iter();
-                retracted.extend(rows.filter(|row| row.is.reads_through(number, Some(*lens))));
+            Change::RetractThrough(..) => {
+                let mut held = overlay.numbers(the, of);
+                let named = change.clone().named(&mut held);
+                if held.contains(named.value()) {
+                    retracted.push(Fact {
+                        the: the.clone(),
+                        of: of.clone(),
+                        is: named.value().clone(),
+                    });
+                }
             }
             Change::Assert(..) | Change::AssertThrough(..) => {}
         }
@@ -2101,7 +2108,7 @@ where
             }
         }
     }
-    // A retraction through a type is, from here on, one of each fact the
+    // A retraction through a type is, from here on, one of the fact the
     // type reads as its number.
     let through = Box::pin(succession::name_retracted(
         &composite,

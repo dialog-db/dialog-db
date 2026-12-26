@@ -26,8 +26,10 @@ What this changes for you:
 
 - `(retract (?p :p/score 4))` under `(claim (:p/score integer) …)` takes out a
   stored `4.3`. So do a rule, a typed concept or attribute retracted from
-  Rust, and a retraction from any layer. It takes out every number of the cell
-  the type reads as `4`, where writes made apart left more than one.
+  Rust, and a retraction from any layer.
+- It takes out the one claim the `4` was read from. Where two replicas wrote a
+  `4.3` and a `4.7` apart, the newest is read and goes, and the other is read
+  next, a `4` again: another retraction takes it.
 - An app that reads a relation through `integer` can store a `4` over a `4.3`
   on purpose: retract the `4` it reads and write `4`, in one commit or two.
 - Under a claim of `any`, and with no declared type, a retraction takes out the
@@ -36,7 +38,7 @@ What this changes for you:
 - A stored rule says the type it retracts a number through, `(integer 4)`, as
   it does of a write.
 - `Change` has a new variant, `RetractThrough(…, type)`, which a `match` needs
-  an arm for. A commit names the facts it takes out before it applies them, so
+  an arm for. A commit names the fact it takes out before it applies it, so
   `Instruction` has none. `Update` has `dissociate_through` and
   `dissociate_through_in`, which are `dissociate` and `dissociate_in` where a
   type implementing it does not say otherwise, and `ConceptField` a method

@@ -3371,8 +3371,8 @@ async fn emit_matches<'a>(
 }
 
 /// `cells`, with each that retracts a number through a number type as one of
-/// each fact its type reads as the number in the round view, as a commit
-/// names them. One bound for a channel, which `loops` tells, is a row of that
+/// the fact its type reads as the number in the round view, as a commit names
+/// it. One bound for a channel, which `loops` tells, is a row of that
 /// channel and stays as it is.
 async fn name_retracted(
     view: &QueryEnv<'_>,
@@ -3395,18 +3395,9 @@ async fn name_retracted(
         let (polarity, of, the, is, cardinality, _, layer) = cell;
         let from = layer.clone().unwrap_or_else(memory_layer);
         let mut held = super::succession::held_in(view, &from, &the, &of).await?;
-        for change in Change::RetractThrough(is, lens).named(&mut held) {
-            let is = change.value().clone();
-            named.push((
-                polarity,
-                of.clone(),
-                the.clone(),
-                is,
-                cardinality,
-                None,
-                layer.clone(),
-            ));
-        }
+        let change = Change::RetractThrough(is, lens).named(&mut held);
+        let is = change.value().clone();
+        named.push((polarity, of, the, is, cardinality, None, layer));
     }
     Ok(named)
 }

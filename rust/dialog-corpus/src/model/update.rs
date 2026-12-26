@@ -39,11 +39,11 @@ pub enum Change {
     /// Retract a value from an entity-attribute pair.
     Retract(Value),
     /// Retract a number of a cardinality one attribute, through the number
-    /// type the attribute declares: the facts of the cell the type reads as
-    /// the number go, as a stored `4.3` does for an integer `4`. Which they
-    /// are is known where the cell is read: a commit, and a read of a
-    /// transaction, name them ([`Changes::name_retracted`]) and hold a
-    /// [`Retract`](Self::Retract) of each instead. The value is always a
+    /// type the attribute declares: the claim a read through the type returns
+    /// as the number goes, as a stored `4.3` does for an integer `4`. Which it
+    /// is is known where the cell is read: a commit, and a read of a
+    /// transaction, name it ([`Changes::name_retracted`]) and hold a
+    /// [`Retract`](Self::Retract) of it instead. The value is always a
     /// number.
     RetractThrough(Value, ValueDataType),
 }
@@ -93,30 +93,46 @@ impl Change {
             .is_some_and(|cardinality| cardinality.elects())
     }
 
-    /// The changes this one is, once the facts a retraction through a type
-    /// takes are named: a retraction of each of `held`, the values the cell
-    /// may hold here, that its type reads as its number, or of the number
-    /// itself where none does. Every other change is itself, and what it
-    /// asserts joins `held`, for a retraction after it.
-    pub fn named(self, held: &mut Vec<Value>) -> Vec<Change> {
-        if let Some(value) = self.asserted()
-            && !held.contains(value)
-        {
-            held.push(value.clone());
-        }
-        let Change::RetractThrough(number, lens) = self else {
-            return vec![self];
+    /// The change this one is, once the fact a retraction through a type
+    /// takes is named: a retraction of the claim a read through the type
+    /// returns, where it reads as the number, or of the number itself where
+    /// it does not. Another claim that reads as the number stays, and a read
+    /// returns it next. Every other change is itself.
+    ///
+    /// `held` is the numbers the cell holds, in the order an election puts
+    /// them in, the one a read returns last ([`Cardinality::ordered`]). An
+    /// assertion leaves in it what the write leaves in the cell, for a
+    /// retraction after it. A retraction leaves it be: two of one number, by
+    /// two rules of a round for example, take the one claim both read.
+    pub fn named(self, held: &mut Vec<Value>) -> Change {
+        let read = |held: &[Value], lens: Option<ValueDataType>| {
+            let sees =
+                |value: &&Value| lens.is_none_or(|lens| (*value).clone().viewed_as(lens).is_some());
+            held.iter().rev().find(sees).cloned()
         };
-        let taken: Vec<Change> = held
-            .iter()
-            .filter(|value| value.reads_through(&number, Some(lens)))
-            .cloned()
-            .map(Change::Retract)
-            .collect();
-        if taken.is_empty() {
-            return vec![Change::Retract(number)];
+        let returns = |held: &[Value], number: &Value, lens| {
+            read(held, lens).filter(|value| value.reads_through(number, lens))
+        };
+        match &self {
+            Change::RetractThrough(number, lens) => {
+                let taken = returns(held, number, Some(*lens));
+                return Change::Retract(taken.unwrap_or_else(|| number.clone()));
+            }
+            Change::Assert(value, _) | Change::AssertThrough(value, _)
+                if value.data_type().is_number() =>
+            {
+                if self.elects() {
+                    if returns(held, value, self.lens()).is_some() {
+                        return self;
+                    }
+                    held.pop();
+                }
+                held.retain(|other| other != value);
+                held.push(value.clone());
+            }
+            _ => {}
         }
-        taken
+        self
     }
 }
 
@@ -228,6 +244,20 @@ impl Cardinality {
             Ordering::Less => false,
             Ordering::Equal => value_beats(candidate.0, incumbent.0),
         }
+    }
+
+    /// The values of `claims` in the order an election puts them in, the
+    /// newest, which a read under cardinality one returns, last.
+    pub fn ordered(mut claims: Vec<(Value, Option<Standing>)>) -> Vec<Value> {
+        claims.sort_by(|(one, one_at), (two, two_at)| {
+            let (one, two) = ((one, one_at.as_ref()), (two, two_at.as_ref()));
+            match (Self::newer(one, two), Self::newer(two, one)) {
+                (true, _) => Ordering::Greater,
+                (_, true) => Ordering::Less,
+                _ => Ordering::Equal,
+            }
+        });
+        claims.into_iter().map(|(value, _)| value).collect()
     }
 
     /// The claim a write under this cardinality succeeds among
@@ -429,8 +459,8 @@ pub trait Update {
 
     /// [`dissociate`](Self::dissociate), through `lens`, the type the
     /// attribute declares: of an attribute of [`Cardinality::One`] and a
-    /// number, what the attribute's own reads give as the number goes,
-    /// whatever number is stored ([`Change::RetractThrough`]). A type of
+    /// number, the claim the attribute's own read returns as the number goes,
+    /// whatever number it stores ([`Change::RetractThrough`]). A type of
     /// anything else, and [`Cardinality::Many`], make it a
     /// [`dissociate`](Self::dissociate), as does a target that keeps no
     /// types.
@@ -1358,8 +1388,9 @@ impl Changes {
     }
 
     /// Put in place of each retraction through a type of one cell bound for
-    /// the primary the retractions of the facts it takes, of `held`, the
-    /// values the cell holds, and of what the batch asserts there before it.
+    /// the primary the retraction of the fact it takes, of `held`, the numbers
+    /// the cell holds, the one a read returns last, and of what the batch
+    /// asserts there before it ([`Change::named`]).
     pub fn name_retracted(&mut self, the: &Relation, of: &Entity, mut held: Vec<Value>) {
         let Some(cell) = self
             .facts
@@ -1370,7 +1401,7 @@ impl Changes {
         };
         *cell = take(cell)
             .into_iter()
-            .flat_map(|change| change.named(&mut held))
+            .map(|change| change.named(&mut held))
             .collect();
     }
 
@@ -1511,7 +1542,7 @@ impl Changes {
     /// ([`take_shares`](Self::take_shares)).
     ///
     /// A retraction through a type is one of the number itself, as nothing
-    /// here knows what the cell holds: a caller that does names the facts it
+    /// here knows what the cell holds: a caller that does names the fact it
     /// takes first ([`name_retracted`](Self::name_retracted)).
     pub fn into_instructions(self) -> Vec<Instruction> {
         let mut instructions = Vec::new();
@@ -2270,44 +2301,59 @@ mod tests {
         }
     }
 
-    /// A retraction through a type is one of each fact of its cell that the
-    /// type reads as its number, those the batch asserts before it among
-    /// them, and of the number itself where there is none.
+    /// A retraction through a type is one of the claim a read through the
+    /// type returns as its number, what the batch asserts before it counted,
+    /// and of the number itself where the read returns another.
     #[dialog_common::test]
-    fn a_retraction_through_a_type_names_what_the_type_reads() {
+    fn a_retraction_through_a_type_names_the_claim_the_type_reads() {
         use super::{Cardinality, Change, Changes, Entity, Relation, Update as _, Value};
-        use crate::ValueDataType::{Float, SignedInt};
-        use std::slice::from_ref;
+        use crate::ValueDataType::{Float, SignedInt, UnsignedInt};
         let the: Relation = "p/score".parse().expect("a relation");
         let of: Entity = "p:1".parse().expect("an entity");
         let (four, five) = (Value::UnsignedInt(4), Value::UnsignedInt(5));
         let float = Value::Float;
-        let gone = |values: &[Value]| -> Vec<Change> {
-            values.iter().cloned().map(Change::Retract).collect()
-        };
-        let named = |before: Option<&Value>, lens, held: &[Value]| -> Vec<Change> {
+        let (integer, natural) = (Some(SignedInt), Some(UnsignedInt));
+        for (held, before, lens, gone) in [
+            (vec![float(4.3)], None, integer, float(4.3)),
+            // Of two that read as 4, the newest, and the other stays.
+            (vec![float(4.3), float(4.7)], None, integer, float(4.7)),
+            (vec![float(4.7), float(4.3)], None, integer, float(4.3)),
+            // The type reads a 5, so no 4.3 was read as 4.
+            (vec![float(4.3), five.clone()], None, integer, four.clone()),
+            // A natural does not see the newer, negative number.
+            (vec![float(4.3), float(-4.3)], None, natural, float(4.3)),
+            (vec![], None, integer, four.clone()),
+            (vec![float(4.3)], None, Some(Float), four.clone()),
+            (vec![float(4.3)], None, None, four.clone()),
+            // What the batch wrote before it is what it reads: a 4.9, and no
+            // integer 4 over a 4.3, which writes nothing.
+            (vec![], Some((float(4.9), None)), integer, float(4.9)),
+            (
+                vec![float(4.3)],
+                Some((four.clone(), integer)),
+                integer,
+                float(4.3),
+            ),
+            (
+                vec![float(4.3)],
+                Some((five.clone(), integer)),
+                integer,
+                four.clone(),
+            ),
+        ] {
             let mut changes = Changes::new();
             let one = Cardinality::One;
-            if let Some(is) = before {
-                changes.associate(the.clone(), of.clone(), is.clone(), one);
+            if let Some((is, lens)) = before.clone() {
+                changes.associate_through(the.clone(), of.clone(), is, one, lens);
             }
             changes.dissociate_through(the.clone(), of.clone(), four.clone(), one, lens);
-            changes.name_retracted(&the, &of, held.to_vec());
-            assert_eq!(changes.cells_retracted_through(), []);
-            changes
-                .iter()
-                .map(|(_, _, change)| change.clone())
-                .filter(|change| change.asserted().is_none())
-                .collect()
-        };
-        let integer = Some(SignedInt);
-        let held = [float(4.3), five, float(4.7)];
-        assert_eq!(named(None, integer, &held), gone(&[float(4.3), float(4.7)]));
-        assert_eq!(named(None, integer, &[float(5.1)]), gone(from_ref(&four)));
-        assert_eq!(named(None, integer, &[]), gone(from_ref(&four)));
-        assert_eq!(named(Some(&float(4.9)), integer, &[]), gone(&[float(4.9)]));
-        for lens in [None, Some(Float)] {
-            assert_eq!(named(None, lens, &held), gone(from_ref(&four)));
+            changes.name_retracted(&the, &of, held.clone());
+            let last = changes.iter().last().map(|(_, _, change)| change.clone());
+            assert_eq!(
+                last,
+                Some(Change::Retract(gone)),
+                "4 through {lens:?} over {held:?} after {before:?}"
+            );
         }
     }
 

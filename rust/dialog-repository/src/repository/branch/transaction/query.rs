@@ -240,7 +240,7 @@ impl<'a> TransactionQuery<'a> {
 }
 
 /// `layers`, a transaction's writes, with each retraction through a number
-/// type as the commit makes it: one of each fact its type reads as the number
+/// type as the commit makes it: one of the fact its type reads as the number
 /// (see [`name_retracted`]). A share so named is read as the layer of
 /// `composite` it lands in with the share applied, as any other is. Nothing
 /// is read where no write is such a retraction.

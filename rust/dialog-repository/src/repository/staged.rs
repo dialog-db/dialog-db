@@ -365,9 +365,7 @@ impl Staged {
             let recorded = self.0.by_cell.get(&cell).is_some_and(|(_, engine)| *engine);
             match held.get_mut(&cell) {
                 Some(held) => {
-                    for change in change.clone().named(held) {
-                        named.apply_change(the, of, &change, recorded);
-                    }
+                    named.apply_change(the, of, &change.clone().named(held), recorded);
                 }
                 None => named.apply_change(the, of, change, recorded),
             }
