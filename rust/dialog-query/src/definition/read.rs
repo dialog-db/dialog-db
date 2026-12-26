@@ -3,7 +3,7 @@
 use super::word::{self, word};
 use super::{
     Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items, Kind, Layer,
-    Member, Part, Pick, Premise, ReadError, Shape, Term, The, Write, Written,
+    Member, Names, Part, Pick, Premise, ReadError, Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Entity, Value};
 use dialog_corpus::Relation;
@@ -28,7 +28,7 @@ fn list(value: &Value) -> Option<Vec<Value>> {
 
 /// The struct `value` is, its values under `keys`, in their order. A key it
 /// holds besides them, or one twice, is refused.
-fn fields<const N: usize>(
+pub(super) fn fields<const N: usize>(
     form: &'static str,
     part: Part,
     value: &Value,
@@ -81,13 +81,21 @@ impl Definition {
         };
         match word(opens) {
             Some(DEDUCE) => {
-                let [when, assert] =
-                    fields("a `deduce`", Part::Definition, body, ["when", "assert"])?;
+                let [when, assert, names] = fields(
+                    "a `deduce`",
+                    Part::Definition,
+                    body,
+                    ["when", "assert", "names"],
+                )?;
                 let when = present("a `deduce`", "when", when)?;
                 let assert = present("a `deduce`", "assert", assert)?;
                 Ok(Definition::Deduce(Deduce {
                     when: members(&when)?,
                     assert: writes("a `deduce`", "assert", &assert, false)?,
+                    names: match names {
+                        Some(names) => super::names::read(&names)?,
+                        None => Names::new(),
+                    },
                 }))
             }
             Some(INDUCE) => {
