@@ -409,18 +409,35 @@ fn bytes_of(row: &Option<Result<FactView, DialogCorpusError>>) -> usize {
     named(row.the_bytes()) + named(row.of_bytes()) + value
 }
 
-/// The most rows a merge on this thread held ahead of their turn.
+/// The most large rows a merge on this thread held ahead of their turn.
 #[cfg(test)]
 pub(crate) mod held_ahead {
     use std::cell::Cell;
+
+    use dialog_corpus::Value;
+
+    use super::Answered;
+
+    /// The bytes from which on a text is large.
+    const LARGE: usize = 512 * 1_024;
 
     thread_local! {
         static MOST: Cell<usize> = const { Cell::new(0) };
     }
 
-    /// Notes that a merge holds `rows`.
-    pub(super) fn note(rows: usize) {
-        MOST.set(MOST.get().max(rows));
+    /// Notes what a merge holds of its inputs. Small rows are left out: how
+    /// many of those it holds depends on which input answers first. The text
+    /// is measured here and not by [`bytes_of`](super::bytes_of), which this
+    /// is to check.
+    pub(super) fn note(held: &[Answered]) {
+        let rows = held.iter().flat_map(|input| &input.rows);
+        let large = rows.filter(|row| {
+            let Some(Ok(row)) = row else {
+                return false;
+            };
+            matches!(row.value(), Ok(Value::String(text)) if text.len() >= LARGE)
+        });
+        MOST.set(MOST.get().max(large.count()));
     }
 
     /// The most noted since this was asked last.
@@ -459,7 +476,7 @@ fn read_on(
         }
     }
     #[cfg(test)]
-    held_ahead::note(ahead.iter().map(|held| held.rows.len()).sum());
+    held_ahead::note(ahead);
 }
 
 /// The first row of each of `streams`, with its sort key, `None` for one

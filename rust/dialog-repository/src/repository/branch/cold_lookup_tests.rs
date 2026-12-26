@@ -414,8 +414,8 @@ async fn it_reads_a_relation_of_several_layers_once_for_an_unless() -> Result<()
 
 /// The rows a read holds of layers it reads on while another is waited for
 /// are few where their values are large: 8 MiB in all, a third for each of
-/// three, and one row more a layer. A read that names no layer owns the rows of each layer but the
-/// primary, values and all, so those count too.
+/// three, and one row more a layer. A read that names no layer owns the rows
+/// of each layer but the primary, values and all, so those count too.
 #[dialog_common::test]
 async fn it_holds_few_large_rows_of_the_layers_it_reads_on() -> Result<()> {
     const LARGE: usize = 1_024 * 1_024;
@@ -466,7 +466,11 @@ async fn it_holds_few_large_rows_of_the_layers_it_reads_on() -> Result<()> {
     held_ahead::take();
     let session = stack.query();
     let read = session.select(query).perform(&env);
-    assert_eq!(read.try_collect::<Vec<_>>().await?.len(), FIRST + 2 * NOTES);
+    // Answered in rounds, so that no layer answers first by chance.
+    let (rows, _) = env
+        .rounds(Order::Together, read.try_collect::<Vec<_>>())
+        .await;
+    assert_eq!(rows?.len(), FIRST + 2 * NOTES);
     let held = held_ahead::take();
     assert!((1..=6).contains(&held), "{held} rows of 1 MiB were held");
     Ok(())
