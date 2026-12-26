@@ -472,6 +472,30 @@ impl FactView {
         }
     }
 
+    /// Whether `other` lies in this row's cell: the claims of one attribute
+    /// on one entity. Compares what [`the_bytes`](Self::the_bytes) and
+    /// [`of_bytes`](Self::of_bytes) give, each stored key sliced once for
+    /// both, and materializes nothing.
+    #[inline]
+    pub fn shares_cell(&self, other: &Self) -> Result<bool, DialogCorpusError> {
+        Ok(self.cell()? == other.cell()?)
+    }
+
+    /// The raw attribute and entity bytes of this row.
+    #[inline]
+    fn cell(&self) -> Result<[Cow<'_, [u8]>; 2], DialogCorpusError> {
+        match &self.backing {
+            Backing::Scanned { .. } => {
+                let parts = self.parts()?;
+                Ok([parts.attribute, parts.entity])
+            }
+            Backing::Owned { fact, .. } => Ok([
+                Cow::Borrowed(fact.the.as_str().as_bytes()),
+                Cow::Borrowed(fact.of.as_str().as_bytes()),
+            ]),
+        }
+    }
+
     /// Decodes just this row's [`Value`], from the key's inline payload or
     /// from the spilled block fetched at scan time.
     pub fn value(&self) -> Result<Value, DialogCorpusError> {
@@ -1155,6 +1179,34 @@ mod tests {
 
     fn elected(winner: Result<FactView, DialogCorpusError>) -> Value {
         winner.expect("elects").to_owned().expect("materializes").is
+    }
+
+    /// Two rows share a cell where their attributes and their entities are
+    /// the same, whether a row is a key a scan met, one whose entity the
+    /// key escapes too, or a whole fact.
+    #[dialog_common::test]
+    fn it_tells_whether_two_rows_share_a_cell() -> Result<(), DialogCorpusError> {
+        let alice = view(b"user:alice");
+        let mut renamed = alice.to_owned()?;
+        renamed.the = "other/attribute".parse()?;
+        let rows = [
+            FactView::from(alice.to_owned()?),
+            alice,
+            view(b"user:alicia"),
+            view(b"user:\0al\0ice"),
+            FactView::from(renamed),
+        ];
+        for row in &rows {
+            for other in &rows {
+                let same = row.the_bytes()? == other.the_bytes()?
+                    && row.of_bytes()? == other.of_bytes()?;
+                assert_eq!(row.shares_cell(other)?, same);
+            }
+        }
+        assert!(rows[0].shares_cell(&rows[1])?);
+        assert!(!rows[1].shares_cell(&rows[2])?);
+        assert!(!rows[1].shares_cell(&rows[4])?);
+        Ok(())
     }
 
     /// Between concurrent revisions the deeper edition wins, in either

@@ -43,7 +43,7 @@ use crate::repository::branch::induction::{
     Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Stand,
 };
 use crate::repository::source::{Source, View};
-use crate::rules::{derives_attr, on_attr};
+use crate::rules::{derives_attr, on_attr, source_attr};
 use crate::stack::durable::{
     Local, Nodes, Noting, Pointed, Unread, cell, claims as indexed, first_standing, judge,
     on_entity, read_claim, read_failure, tree_named, unreadable_claim,
@@ -1209,9 +1209,9 @@ async fn difference(
     let mut rows = Vec::new();
     let mut left = Vec::new();
     let mut entered = Vec::new();
-    let (derives, on) = (derives_attr(), on_attr());
-    // The versions of the row that starts a rule in the one tree, until the
-    // other's is met.
+    let (derives, on, source) = (derives_attr(), on_attr(), source_attr());
+    // The versions of a rule's body, or of the row that starts it, in the one
+    // tree, until the other's is met.
     let mut starts: BTreeMap<_, Vec<Version>> = BTreeMap::new();
     let mut stands = BTreeSet::new();
     let mut repointed = BTreeSet::new();
@@ -1268,7 +1268,7 @@ async fn difference(
                 }
             }
         }
-        if fact.the == on {
+        if fact.the == on || fact.the == source {
             let versions: Vec<_> = datum.versions().copied().collect();
             let other = starts.insert(identity(&fact), versions.clone());
             if other.is_some_and(|other| versions.iter().any(|at| other.contains(at))) {
@@ -1281,12 +1281,12 @@ async fn difference(
             Instruction::Retract(fact)
         });
     }
-    // A rule written again while it was held neither entered nor left. One
+    // A row written again while it was held neither entered nor left. One
     // taken back and written anew shares no write with what it was.
     if !stands.is_empty() {
         rows.retain(|row| match row {
             Instruction::Assert(fact, _) | Instruction::Retract(fact) => {
-                fact.the != on || !stands.contains(&identity(fact))
+                (fact.the != on && fact.the != source) || !stands.contains(&identity(fact))
             }
         });
     }
