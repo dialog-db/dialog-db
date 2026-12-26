@@ -14,47 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### Breaking: a rule concludes no case that its target does not list
-
-[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
-
-A claim that lists its cases, `(claim (:out/s* [:done :todo]) …)`, could come
-to hold `:huge`: a rule read a relation listing the same cases, and a second
-claim of that relation, or a second definition of a concept, brought in
-another. The check cannot see what a peer writes later. Now the rule itself
-reads by the cases of what it writes into, as if its author had written
-`([:done :todo] ?v)` on the read.
-
-What this changes for you:
-
-- A rule that writes a variable into a claim listing its cases, by a
-  `deduce`, a `concept` with such a claim or an effect's `assert`, whole, as a
-  member or under a key, concludes those cases alone. It is so whatever
-  arrives, in whatever order, and on every replica.
-- **More is accepted.** A value of a relation claimed `any`, or of a concept
-  no claim is written for, was refused into a listing, `Error::Unlisted`. It
-  is taken and read by the cases, as one written into `text` is read as text:
-
-  ```clj
-  (claim (:todo/state [:open :done]) :xyz.todo/state)
-  (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
-  (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
-  (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))
-  ```
-
-- Where a definition known here gives a case the target does not list, the
-  rule is taken with a warning that names it.
-- A retraction and a view's command are refused as before: write
-  `([:open :done] ?s)` where the value is read. So is a value read through a
-  claim that lists more.
-- Of several values that replicas wrote at once, one is chosen among the
-  listed cases, as one is chosen among the texts for a `text`.
-- A plain read answers what is stored: `(select (?t :todo/state ?s))` still
-  answers a case that another claim stored.
-
-Why: what a listing holds is to be one of its cases. A check reads only the
-definitions its own replica was given, so it cannot promise that alone.
-
 ### Breaking: a relation named in a macro means what the macro's author claims
 
 [#1858](https://github.com/dialog-db/dialog-db/pull/1858). `design/macros/template-names.md` argues it.
@@ -1467,6 +1426,47 @@ Why: how many rows there are is not part of the question.
 - Nothing stored or synced changes, and there is nothing to run. A rule that
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
+
+### Breaking: a rule concludes no case that its target does not list
+
+[#1932](https://github.com/dialog-db/dialog-db/pull/1932), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
+
+A claim that lists its cases, `(claim (:out/s* [:done :todo]) …)`, could come
+to hold `:huge`: a rule read a relation listing the same cases, and a second
+claim of that relation, or a second definition of a concept, brought in
+another. The check cannot see what a peer writes later. Now the rule itself
+reads by the cases of what it writes into, as if its author had written
+`([:done :todo] ?v)` on the read.
+
+What this changes for you:
+
+- A rule that writes a variable into a claim listing its cases, by a
+  `deduce`, a `concept` with such a claim or an effect's `assert`, whole, as a
+  member or under a key, concludes those cases alone. It is so whatever
+  arrives, in whatever order, and on every replica.
+- **More is accepted.** A value of a relation claimed `any`, or of a concept
+  no claim is written for, was refused into a listing, `Error::Unlisted`. It
+  is taken and read by the cases, as one written into `text` is read as text:
+
+  ```clj
+  (claim (:todo/state [:open :done]) :xyz.todo/state)
+  (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
+  (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
+  (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))
+  ```
+
+- Where a definition known here gives a case the target does not list, the
+  rule is taken with a warning that names it.
+- A retraction and a view's command are refused as before: write
+  `([:open :done] ?s)` where the value is read. So is a value read through a
+  claim that lists more.
+- Of several values that replicas wrote at once, one is chosen among the
+  listed cases, as one is chosen among the texts for a `text`.
+- A plain read answers what is stored: `(select (?t :todo/state ?s))` still
+  answers a case that another claim stored.
+
+Why: what a listing holds is to be one of its cases. A check reads only the
+definitions its own replica was given, so it cannot promise that alone.
 
 ### A refusal of tied variables names what you wrote, in one order
 
