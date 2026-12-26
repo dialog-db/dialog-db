@@ -1723,8 +1723,9 @@ fn it_numbers_as_the_format_says() {
 
 /// One of random rules, by `seed`: up to seven premises and three writes over
 /// five variables. Each place of a premise takes any of the ways the grammar
-/// has to fill it, so many are refused.
-fn random_rule(seed: &mut u64) -> String {
+/// has to fill it, so many are refused. With `held` every second shape is one
+/// of those.
+fn random_rule(seed: &mut u64, held: &[&str]) -> String {
     fn one<'a>(seed: &mut u64, of: &[&'a str]) -> &'a str {
         *seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -1783,7 +1784,13 @@ fn random_rule(seed: &mut u64) -> String {
                 "THE",
                 one(seed, &[":a/b", ":a/b", ":a/c", "{:domain :a :name ?}"]),
             )
-            .replace("SHAPE", one(seed, &SHAPES));
+            .replace(
+                "SHAPE",
+                match held.is_empty() || one(seed, &["1", "22"]).len() == 1 {
+                    true => one(seed, &SHAPES),
+                    false => one(seed, held),
+                },
+            );
         filled(seed, &form)
     };
     let mut said = String::from(" ");
@@ -1835,15 +1842,14 @@ fn random_rule(seed: &mut u64) -> String {
     }
 }
 
-/// The names of the format do not move, over many rules: this is one reference
-/// of the references of all their canonical values.
-#[dialog_common::test]
-fn it_gives_random_rules_the_names_it_gave() {
+/// How many of `count` random rules have a canonical value, and one reference
+/// of the references of them all.
+fn names_of_random_rules(count: usize, held: &[&str]) -> (usize, String) {
     let mut seed = 7;
     let mut all = Vec::new();
     let mut taken = 0;
-    for _ in 0..4_000 {
-        let rule = random_rule(&mut seed);
+    for _ in 0..count {
+        let rule = random_rule(&mut seed, held);
         let [one, other] = [0, 3].map(|turn| {
             let mut said = rule.clone();
             for (at, name) in names(5, turn).iter().enumerate() {
@@ -1856,13 +1862,59 @@ fn it_gives_random_rules_the_names_it_gave() {
         taken += usize::from(one.is_some());
         all.extend(one.map_or([0; 32], |reference| *reference.as_bytes()));
     }
+    (taken, Value::Bytes(all).reference().to_string())
+}
+
+/// The names of the format do not move, over many rules, and over many that
+/// hold sets and tuples in quoted lists.
+#[dialog_common::test]
+fn it_gives_random_rules_the_names_it_gave() {
+    let held = [
+        "`(? #{1 2})",
+        "`(? [1 2])",
+        "`(a {:k #{1 2}} ?)",
+        "`(#{} ... ?)",
+        "`(? #{#{:a} [:a]})",
+        "'(a #{1 2})",
+        "'#{1 2}",
+    ];
     assert_eq!(
-        (taken, Value::Bytes(all).reference().to_string().as_str()),
-        (
-            1_666,
-            "572d009bb12458400ef4f60fcb9183bf0ac82242f92050cc22f19275af372415"
-        )
+        [
+            names_of_random_rules(4_000, &[]),
+            names_of_random_rules(2_000, &held),
+        ],
+        [
+            (
+                1_666,
+                "572d009bb12458400ef4f60fcb9183bf0ac82242f92050cc22f19275af372415".into()
+            ),
+            (
+                872,
+                "5b1ecdc2e3026bfbdbf640b1f21b7ae110150179d4371866811e610a7deae797".into()
+            ),
+        ]
     );
+}
+
+/// A set and a tuple of the same members are two values, also where a variable
+/// stands beside them, so the rules that read them have two names, and the
+/// value of each is the canonical one.
+#[dialog_common::test]
+fn it_tells_a_set_from_a_tuple_beside_a_variable() {
+    for (set, tuple) in [
+        ("`(a #{1 2} ?1)", "`(a [1 2] ?1)"),
+        ("`(a #{} ?1)", "`(a [] ?1)"),
+        ("`(a {:k #{1 2}} ?1)", "`(a {:k [1 2]} ?1)"),
+    ] {
+        let [set, tuple] = [set, tuple].map(|is| {
+            let read = format!("(_ claim/one {{:the :a/b :of ?0 :is {is}}}) (?1 < 9)");
+            let definition = Definition::read(&holding(&read)).expect("a definition");
+            let canonical = definition.canonical().expect("a canonical value");
+            Definition::read_canonical(&canonical).expect("its own canonical value");
+            canonical
+        });
+        assert_ne!(set.reference(), tuple.reference());
+    }
 }
 
 /// A write that a definition holds twice is one.
