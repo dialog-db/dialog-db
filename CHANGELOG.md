@@ -14,6 +14,62 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a relation of syntax is written `:syntax-form`
+
+For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
+
+```clj
+(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+  (?form :syntax-form `(app/greet ?who ?text)))
+```
+
+What this changes for you:
+
+- `:syntax/form`, `:syntax/expansion*`, `:syntax/claim*`, `:syntax/induction*`,
+  `:syntax/deduction*`, `:syntax/error*`, `:syntax/warning*`, `:syntax/origin*`
+  and `:syntax/approved-with*` have a `-` for the `/`. A name of before is one of
+  an author's that nobody claims, `Error::Undeclared`. Entries below this one
+  use the names of before.
+- `:syntax-form` is short for `:dialog/syntax-form`, and one rule written both
+  ways is one rule. A keyword that is a value stays as written.
+
+Why: `:syntax/form` read as a name of an author's namespace `syntax`, which is
+now open to authors.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored macro says `:dialog.syntax/form`, as
+  before, and keeps its identity.
+
+### Breaking: a word is Dialog's with no slash or under `dialog/`, and every other is open to macros
+
+For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
+`design/macros/stored-syntax-rules.md`, call 10, argues it.
+
+What this changes for you:
+
+- A macro may be for a word under `claim/`, `collection/`, `math/`, `syntax/`,
+  `text/` or `view/`, which were Dialog's. `view/html` is the one that stays
+  refused, until it is a rule as others are.
+- A claim and a concept named with no namespace, `:title`, or under `dialog/`
+  is refused, `Error::DialogName`. Name it `:app/title`.
+- A word a host's display expands (`Analyzer::with_macro`, `view/tui`) is that
+  host's: a macro for it is refused there, `Error::Builtin`, and one another
+  replica stored takes no part there. Anywhere else it is a word as any.
+- `dialog_query::definition::syntax::OWN_NAMESPACES` is gone. Ask
+  `is_dialog_operator`.
+- `SyntaxRules::except` leaves out the rules for the words it is given.
+
+Why: a library's `view/tui` or `math/matrix` is a third party's as `app/greet`
+is, and a name Dialog adds later takes none of an author's.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An older release sets aside a macro for one of
+  the words that are open now, with a warning.
+- A document that claims a name with no namespace has to be respelled. Facts are
+  kept under the attribute the claim says, so none of them move.
+
 ### `(app/p ... _)` is any use of a word, and a macro hands on what may be missing
 
 For [#1876](https://github.com/dialog-db/dialog-db/issues/1876) and
@@ -1406,6 +1462,50 @@ can be asked.
 
 - Nothing stored or synced changes, and there is nothing to run.
 
+### Breaking: a rule concludes no case that its target does not list
+
+[#1932](https://github.com/dialog-db/dialog-db/pull/1932), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
+
+A claim that lists its cases, `(claim (:out/s* [:done :todo]) …)`, could come
+to hold `:huge`: a rule read a relation listing the same cases, and a second
+claim of that relation, or a second definition of a concept, brought in
+another. The check cannot see what a peer writes later. Now the rule itself
+reads by the cases of what it writes into, as if its author had written
+`([:done :todo] ?v)` on the read.
+
+What this changes for you:
+
+- A rule that writes a variable into a claim listing its cases, by a
+  `deduce`, a `concept` with such a claim or an effect's `assert`, whole, as a
+  member or under a key, concludes those cases alone. It is so whatever
+  arrives, in whatever order, and on every replica.
+- **More is accepted.** A value of a relation claimed `any`, or of a concept
+  no claim is written for, was refused into a listing, `Error::Unlisted`. It
+  is taken and read by the cases, as one written into `text` is read as text:
+
+  ```clj
+  (claim (:todo/state [:open :done]) :xyz.todo/state)
+  (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
+  (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
+  (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))
+  ```
+
+- Where a definition known here gives a case the target does not list, the
+  rule is taken with a warning that names it.
+- A retraction and a view's command are refused as before: write
+  `([:open :done] ?s)` where the value is read. So is a value read as an
+  `entity` or a `keyword`, or through a claim that lists more.
+- **A `coalesce` gives its fallback for an unlisted case**, as for a value
+  that is missing: with `({:source ?s :fallback :todo} coalesce ?v)`, a stored
+  `:huge` is concluded as `:todo`. A text under a `natural` does the same.
+- Of several values that replicas wrote at once, one is chosen among the
+  listed cases, as one is chosen among the texts for a `text`.
+- A plain read answers what is stored: `(select (?t :todo/state ?s))` still
+  answers a case that another claim stored.
+
+Why: what a listing holds is to be one of its cases. A check reads only the
+definitions its own replica was given, so it cannot promise that alone.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
@@ -1471,50 +1571,6 @@ saved, not because anything happened.
 - An older release beside this one still fires an effect again when it
   receives one saved again, so its log may hold what a newer replica's does
   not.
-
-### Breaking: a rule concludes no case that its target does not list
-
-[#1932](https://github.com/dialog-db/dialog-db/pull/1932), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
-
-A claim that lists its cases, `(claim (:out/s* [:done :todo]) …)`, could come
-to hold `:huge`: a rule read a relation listing the same cases, and a second
-claim of that relation, or a second definition of a concept, brought in
-another. The check cannot see what a peer writes later. Now the rule itself
-reads by the cases of what it writes into, as if its author had written
-`([:done :todo] ?v)` on the read.
-
-What this changes for you:
-
-- A rule that writes a variable into a claim listing its cases, by a
-  `deduce`, a `concept` with such a claim or an effect's `assert`, whole, as a
-  member or under a key, concludes those cases alone. It is so whatever
-  arrives, in whatever order, and on every replica.
-- **More is accepted.** A value of a relation claimed `any`, or of a concept
-  no claim is written for, was refused into a listing, `Error::Unlisted`. It
-  is taken and read by the cases, as one written into `text` is read as text:
-
-  ```clj
-  (claim (:todo/state [:open :done]) :xyz.todo/state)
-  (claim (:todo/shown* [:open :done]) :xyz.todo/shown)
-  (concept (?t :todo/item {:state ?s}) (?t :todo/state ?s))
-  (deduce (?t :todo/shown* ?s) (?t :todo/item {:state ?s}))
-  ```
-
-- Where a definition known here gives a case the target does not list, the
-  rule is taken with a warning that names it.
-- A retraction and a view's command are refused as before: write
-  `([:open :done] ?s)` where the value is read. So is a value read as an
-  `entity` or a `keyword`, or through a claim that lists more.
-- **A `coalesce` gives its fallback for an unlisted case**, as for a value
-  that is missing: with `({:source ?s :fallback :todo} coalesce ?v)`, a stored
-  `:huge` is concluded as `:todo`. A text under a `natural` does the same.
-- Of several values that replicas wrote at once, one is chosen among the
-  listed cases, as one is chosen among the texts for a `text`.
-- A plain read answers what is stored: `(select (?t :todo/state ?s))` still
-  answers a case that another claim stored.
-
-Why: what a listing holds is to be one of its cases. A check reads only the
-definitions its own replica was given, so it cannot promise that alone.
 
 ### A live query over a keyed collection answers as a fresh one does
 

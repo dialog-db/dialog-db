@@ -122,6 +122,8 @@ mod gaps;
 mod gathered_keys;
 #[path = "guarded_cases.rs"]
 mod guarded_cases;
+#[path = "guide_macros.rs"]
+mod guide_macros;
 #[path = "h2_review.rs"]
 mod h2_review;
 #[path = "handlers.rs"]

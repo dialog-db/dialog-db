@@ -378,6 +378,7 @@ fn word(error: &Error) -> &str {
         Error::Twofold(..) => "twofold",
         Error::Unsupported(_) => "unsupported",
         Error::Reserved(_) => "reserved",
+        Error::DialogName(_) => "dialog-name",
         Error::Clash(..) => "clash",
         Error::Unsafe(_) => "unsafe",
         Error::Unchecked(_) => "unchecked",

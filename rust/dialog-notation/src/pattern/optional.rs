@@ -5,9 +5,9 @@
 //! says so where it writes the variable, by the same mark:
 //!
 //! ```clj
-//! (concept (?f :syntax/expansion* `(assert (?p :app/name ?name
+//! (concept (?f :syntax-expansion* `(assert (?p :app/name ?name
 //!                                              :app/nick (option ?nick))))
-//!   (?f :syntax/form `(app/person ?p {:name ?name :nick (option ?nick)})))
+//!   (?f :syntax-form `(app/person ?p {:name ?name :nick (option ?nick)})))
 //! ```
 //!
 //! Of a form with a nick, `:app/nick` holds it. Of a form without one,
@@ -26,10 +26,7 @@ use dialog_query::definition::syntax::is_dialog_operator;
 use crate::phase;
 use crate::select::{empty_set, is_empty_set, is_set};
 use crate::syntax::{Parameters, Syntax};
-
-/// The relations of what a rule about syntax concludes of its form begin
-/// so.
-const NOTATION: &str = "syntax/";
+use crate::syntax_rules::lower::of_syntax;
 
 /// The variable a mark `(option ?name)` names.
 pub(crate) fn marked(node: &Syntax) -> Option<&str> {
@@ -165,9 +162,8 @@ pub(crate) fn parts(node: &Syntax, place: Place) -> Vec<Part<'_>> {
 /// Whether `conclusion` is what a rule concludes of its form by one of the
 /// notation's own relations, whose template may leave a key out.
 pub(crate) fn expands(conclusion: &Syntax) -> bool {
-    pairs(conclusion).is_some_and(
-        |pairs| matches!(pairs.as_slice(), [(relation, _)] if relation.starts_with(NOTATION)),
-    )
+    pairs(conclusion)
+        .is_some_and(|pairs| matches!(pairs.as_slice(), [(relation, _)] if of_syntax(relation)))
 }
 
 /// `template` with its marks read: `there` says of a variable that may
