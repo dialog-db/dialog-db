@@ -25,6 +25,7 @@
 //!   [`Transaction::retract`](crate::repository::branch::Transaction::retract)
 //!   suppress facts in the underlying branch view.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
 use std::future::poll_fn;
@@ -35,7 +36,8 @@ use std::task::Poll;
 use dialog_common::ConditionalSend;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    DialogCorpusError, FactStream, FactView, LayerIndex, LayeredStream, Selector, SortKey, sort_key,
+    DialogCorpusError, FactStream, FactView, LayerIndex, LayeredStream, Selector, SortKey,
+    ValueView, sort_key,
 };
 use dialog_search_tree::Manifest;
 use futures_util::{Stream, StreamExt, stream};
@@ -364,14 +366,46 @@ impl Answered {
     }
 }
 
-/// The bytes a scanned row holds: its key, which carries a short value, and
-/// a value stored beside the tree. An owned row counts for nothing: it is a
-/// copy of a write that is held in memory anyway.
+/// The bytes a row holds. A scanned one holds its key, which carries a short
+/// value, and a value stored beside the tree. An owned one, such as every row
+/// of a layer that says which it came from, holds its fact.
 fn bytes_of(row: &Option<Result<FactView, DialogCorpusError>>) -> usize {
     let Some(Ok(row)) = row else {
         return 0;
     };
-    row.key().map_or(0, <[u8]>::len) + row.spilled().map_or(0, <[u8]>::len)
+    if let Some(key) = row.key() {
+        return key.len() + row.spilled().map_or(0, <[u8]>::len);
+    }
+    let named = |bytes: Result<Cow<'_, [u8]>, _>| bytes.map_or(0, |bytes| bytes.len());
+    let value = match row.value_view() {
+        Ok(ValueView::Bytes(bytes) | ValueView::Record(bytes)) => bytes.len(),
+        Ok(ValueView::String(text) | ValueView::Entity(text) | ValueView::Symbol(text)) => {
+            text.len()
+        }
+        Ok(ValueView::Composite(composite)) => composite.to_bytes().len(),
+        _ => 0,
+    };
+    named(row.the_bytes()) + named(row.of_bytes()) + value
+}
+
+/// The most rows a merge on this thread held ahead of their turn.
+#[cfg(test)]
+pub(crate) mod held_ahead {
+    use std::cell::Cell;
+
+    thread_local! {
+        static MOST: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Notes that a merge holds `rows`.
+    pub(super) fn note(rows: usize) {
+        MOST.set(MOST.get().max(rows));
+    }
+
+    /// The most noted since this was asked last.
+    pub(crate) fn take() -> usize {
+        MOST.take()
+    }
 }
 
 /// The next row of the input at `index`, of which `ahead` holds nothing.
@@ -409,6 +443,8 @@ async fn next_beside(
                 }
             }
         }
+        #[cfg(test)]
+        held_ahead::note(ahead.iter().map(|held| held.rows.len()).sum());
         Poll::Pending
     })
     .await

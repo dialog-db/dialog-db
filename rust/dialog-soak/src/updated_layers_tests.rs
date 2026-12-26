@@ -5,6 +5,8 @@
 // scenarios do.
 #![allow(deprecated)]
 
+use std::time::Duration;
+
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
 use dialog_corpus::{Entity, Relation as CorpusRelation, Statement as _, Value};
@@ -14,6 +16,7 @@ use dialog_remote_fs::simulation;
 use dialog_repository::{CommitError, Download, LayerDeclaration, LayerType};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use tokio::runtime::Builder;
+use tokio::time::sleep;
 
 use crate::scenario::{DEFAULT_SEED, Kind, Scenario, Site, measured};
 
@@ -149,10 +152,18 @@ async fn read_again(
         Ok(read.take(rows).try_collect::<Vec<_>>().await?)
     })
     .await?;
+    // The read is dropped, with what it read ahead: nothing goes on for it.
+    measured("after", &mut phases, async {
+        sleep(Duration::from_secs(60)).await;
+        Ok(())
+    })
+    .await?;
     simulation::lockstep(false);
     std::fs::remove_dir_all(&site.run_dir)?;
     // A document may have a note in more than one layer.
     assert!(answered.len() >= rows.min(documents));
+    let after = phases.pop().context("what follows it is measured")?;
+    assert_eq!(after.traffic.requests, 0, "a dropped read asks for nothing");
     let phase = phases.pop().context("the read is measured")?;
     let trips = phase.round_trips.context("the read counts its chain")?;
     Ok((trips, phase.traffic.requests))
@@ -174,6 +185,7 @@ fn it_reads_every_layer_a_peer_wrote_into_in_the_trips_of_one() -> Result<()> {
             (4000, 3, usize::MAX, (2, 51)),
             (1000, 3, 50, (1, 3)),
             (1000, 10, 1, (1, 10)),
+            (4000, 3, 500, (2, 24)),
         ] {
             let took = Builder::new_current_thread()
                 .enable_all()
