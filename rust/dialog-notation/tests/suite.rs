@@ -122,6 +122,8 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guide_definitions.rs"]
+mod guide_definitions;
 #[path = "guide_macros.rs"]
 mod guide_macros;
 #[path = "h2_review.rs"]
