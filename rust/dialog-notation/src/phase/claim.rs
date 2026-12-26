@@ -1130,6 +1130,15 @@ impl Claim {
                 format!("{tree} says no `:the`: the attribute its facts are kept under"),
             )
         })?;
+        // The one claim of a name of Dialog's is what Dialog says of it: the
+        // relations of syntax are kept under their own domain.
+        let is_dialogs = name
+            .trim_end_matches('*')
+            .strip_prefix("syntax-")
+            .is_some_and(|short| the.strip_prefix("dialog.syntax/") == Some(short));
+        if dialogs(name) && !is_dialogs {
+            return Err((name_at, Error::DialogName(format!(":{name}"))));
+        }
         let starred = name.ends_with('*');
         let cardinality = match (cardinality, starred) {
             (Some((Cardinality::One, at)), true) => {
@@ -1269,6 +1278,15 @@ impl Claim {
             read: None,
             ..self.clone()
         }
+    }
+}
+
+/// Whether the relation `name` is one Dialog names: with no namespace, short
+/// for the same name under `dialog/`, or under that one.
+pub(crate) fn dialogs(name: &str) -> bool {
+    match name.split_once('/') {
+        Some((namespace, _)) => namespace == "dialog",
+        None => !name.contains('.'),
     }
 }
 
@@ -1604,8 +1622,8 @@ pub(crate) struct Defined {
 }
 
 /// The relation a member approves two rules about syntax together by, as
-/// a document names it: `(assert (rule:A :syntax/approved-with* rule:B))`.
-pub(crate) const APPROVED: &str = "syntax/approved-with*";
+/// a document names it: `(assert (rule:A :syntax-approved-with* rule:B))`.
+pub(crate) const APPROVED: &str = "syntax-approved-with*";
 
 /// The claim of [`APPROVED`], which every document has without writing it;
 /// none for any other name. The warning that asks for an approval says the

@@ -267,7 +267,7 @@ async fn it_says_that_analyze_evaluates_no_rule_about_syntax() -> Result<()> {
     supply(&operator, &Analyzer::new()?);
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let document = r#"(deduce {:when   #{(?form :syntax/form `(app/greet ?who)) (keyword ?who)}
+    let document = r#"(deduce {:when   #{(?form :syntax-form `(app/greet ?who)) (keyword ?who)}
                                :assert #{(refusal ?who "is a keyword" :app/keyword-greeted)}
                                :name   :app/greet})
                       (app/greet :someone)"#;
