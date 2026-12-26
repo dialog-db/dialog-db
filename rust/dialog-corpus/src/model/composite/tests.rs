@@ -1,9 +1,13 @@
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 
+mod cost;
+
 use super::*;
+use crate::identity::{COMPOSITE, LIST as LIST_TYPE, SET as SET_TYPE};
 use crate::identity::{RECORD, SYMBOL};
 use crate::{Entity, NUMBER_BAND};
+use merkle_reference::{Reference, Type};
 
 fn relation(name: &str) -> Relation {
     name.parse().expect("a relation")
