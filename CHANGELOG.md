@@ -2972,6 +2972,10 @@ What this changes for you:
   `Error::Refused` at the check. Take the equality or the `unless` out.
 - That holds where another premise reads the variable too: `(?p :a/i ?x)
   (unless (?p :a/n ?x)) (?x = -3)` was answered by a select and a `deduce`.
+- So is an `unless` read of what is no entity, `(unless (?k :n/int _)) (?k = 4)`.
+- A type written under `unless` still refuses nothing where the claim holds the
+  constant: `(unless (?n :n/any (text ?k))) (?k = 3)` of an `any` claim asks
+  whether what is stored is text.
 
 Why: each is almost always a slip, and its author heard of it in one form and
 not in the next.
