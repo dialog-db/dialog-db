@@ -1058,10 +1058,8 @@ async fn layers<'a, Env: RuleEnv>(
         })
     });
     let landing = async {
-        if let Some(head) = view.revision()
-            && !reading.is_empty()
-        {
-            landing(changes, &head.tree, archive, store).await;
+        if !reading.is_empty() {
+            landing(view, changes, env).await;
         }
     };
     let received = {
@@ -1210,21 +1208,22 @@ fn beyond<'r>(
 /// How many cells [`landing`] reads ahead.
 const LANDING: usize = 64;
 
-/// Read where the facts `changes` writes into the primary at `head` land,
-/// beside what the layers received: writing a fact reads its cell in the
-/// entity index, and the commit then finds it held once its rules have run.
+/// Read where the facts `changes` writes into the primary at the head of
+/// `view` land, beside what a commit waits for before it writes them: writing
+/// a fact reads its cell in the entity index, and the commit then finds it
+/// held once its rules have run.
 ///
 /// It only reads ahead. The commit makes the same reads, and answers for one
 /// that fails.
-async fn landing(
-    changes: &Changes,
-    head: &TreeReference,
-    archive: &ArchiveScope,
-    store: &dyn TreeEnv,
-) {
+pub(super) async fn landing<Env: RuleEnv>(view: &View<'_>, changes: &Changes, env: &Env) {
+    let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
+        return;
+    };
+    let archive = &ArchiveScope::new(branch.subject());
+    let store = erased(env);
     let cells: BTreeSet<_> = changes.iter().map(|(of, the, _)| (of, the)).collect();
     let cells = cells.into_iter().take(LANDING);
-    join_all(cells.map(|(of, the)| on_entity(archive, head, the, of, store))).await;
+    join_all(cells.map(|(of, the)| on_entity(archive, &head.tree, the, of, store))).await;
 }
 
 fn pass_over(layer: &Entity, why: &Unread) {

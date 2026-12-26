@@ -1227,7 +1227,7 @@ impl<'a> QueryEnv<'a> {
 
     /// The stored rules as they stood before what arrived (see
     /// [`Composite::earlier`]).
-    fn earlier(&self) -> Before {
+    pub(crate) fn earlier(&self) -> Before {
         self.layered.as_deref()?.earlier.clone()
     }
 

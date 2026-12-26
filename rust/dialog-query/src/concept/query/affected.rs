@@ -43,10 +43,13 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::mem;
+use std::pin::pin;
+use std::slice;
 
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use futures_util::TryStreamExt as _;
+use futures_util::future::try_join_all;
 
 use crate::attribute::{Cardinality, Relation};
 use crate::concept::descriptor::ConceptDescriptor;
@@ -336,6 +339,9 @@ impl Heads {
 struct States<'a, Env, Before> {
     before: Before,
     after: &'a Env,
+    /// How many heads one join may find before the set counts as not
+    /// bounded; `None` for any number.
+    most: Option<usize>,
 }
 
 impl<'a, Env, Before> States<'a, Env, Before>
@@ -343,32 +349,83 @@ where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
-    /// The heads `body` has on `side` from the bound match
-    /// ([`sideways_heads`]), or `None` where they cannot be found: also
-    /// where there is no state before the change to read, or reading it
-    /// fails. That state is the caller's to have, not the query's to
-    /// answer from: a rule withdrawn since may be one no read there can be
-    /// joined through, and what is wrong with the store the caller learns
-    /// where it evaluates the query whole.
+    /// The heads `body` has from each of `joins` ([`sideways_heads`]), asked
+    /// for together, or `None` where they cannot be found: also where there
+    /// is no state before the change to read, or reading it fails. That
+    /// state is the caller's to have, not the query's to answer from: a rule
+    /// withdrawn since may be one no read there can be joined through, and
+    /// what is wrong with the store the caller learns where it evaluates the
+    /// query whole.
     async fn joined(
         &self,
-        side: Side,
         body: Body<'_>,
-        plans: &mut Plans,
-        matched: Match,
-        scope: &Environment,
-    ) -> Result<Option<BTreeSet<Entity>>, EvaluationError> {
-        match side {
-            Side::Before => {
-                let Some(env) = (self.before)() else {
-                    return Ok(None);
-                };
-                let found = sideways_heads(body, plans, matched, scope, env).await;
-                Ok(found.unwrap_or(None))
+        joins: Vec<Join>,
+    ) -> Result<Option<Heads>, EvaluationError> {
+        let mut heads = Heads::default();
+        let mut plans = Plans::default();
+        let mut asked = Vec::new();
+        let head = Term::<Any>::var(body.head());
+        for Join {
+            side,
+            matched,
+            scope,
+        } in joins
+        {
+            let env = match side {
+                Side::Before => (self.before)(),
+                Side::After => Some(self.after),
+            };
+            let Some(env) = env else {
+                return Ok(None);
+            };
+            // The head may already be bound by the source premise itself.
+            if let Ok(Binding::Present(Value::Entity(entity))) = matched.lookup(&head) {
+                heads.on(side).insert(entity);
+                continue;
             }
-            Side::After => sideways_heads(body, plans, matched, scope, self.after).await,
+            let Some(plan) = plans.of(body, &scope) else {
+                return Ok(None);
+            };
+            asked.push((side, plan, matched, env));
+        }
+        let mut asked = asked.into_iter();
+        loop {
+            let together: Vec<_> = asked
+                .by_ref()
+                .take(TOGETHER)
+                .map(|(side, plan, matched, env)| {
+                    let head = &head;
+                    async move {
+                        let found = sideways_heads(plan, matched, head, self.most, env).await;
+                        match side {
+                            Side::Before => Ok((side, found.unwrap_or(None))),
+                            Side::After => found.map(|found| (side, found)),
+                        }
+                    }
+                })
+                .collect();
+            if together.is_empty() {
+                return Ok(Some(heads));
+            }
+            for (side, found) in try_join_all(together).await? {
+                match found {
+                    Some(found) => heads.on(side).extend(found),
+                    None => return Ok(None),
+                }
+            }
         }
     }
+}
+
+/// How many joins are asked for at once.
+const TOGETHER: usize = 64;
+
+/// What a change bound into one premise of a body, for the rest to be joined
+/// with on the side its derivation is on.
+struct Join {
+    side: Side,
+    matched: Match,
+    scope: Environment,
 }
 
 /// The head entities of the concept `query` applies, read in the layer
@@ -402,7 +459,11 @@ where
 {
     let root = Target::of(query, None);
     let key = root.key();
-    let states = States { before, after };
+    let states = States {
+        before,
+        after,
+        most: None,
+    };
     let changes = changes_of(asserted, retracted);
     let Some(mut affected) = reached(vec![root], Some(&key), &changes, &states).await? else {
         return Ok(None);
@@ -429,7 +490,11 @@ where
     Env: crate::Scope<'a>,
     Before: Fn() -> Option<&'a Env> + ConditionalSync,
 {
-    let states = States { before, after };
+    let states = States {
+        before,
+        after,
+        most: None,
+    };
     let changes = changes_of(asserted, retracted);
     let derived = derived_reads(body.premises(), None, states.after).await?;
     let targets: Vec<Target> = body
@@ -452,6 +517,144 @@ where
             .await?
             .map(Heads::into_union),
     )
+}
+
+/// What evaluating one premise reads, through every rule it reaches.
+#[derive(Clone, Debug, Default)]
+pub struct PremiseReads {
+    /// The attributes read, as the terms naming them.
+    attributes: Vec<Term<Relation>>,
+    /// Whether some rule reads other entities than the one it is about, so
+    /// that a fact of one entity can move a row of another.
+    joins: bool,
+    /// Whether some rule reached reads itself.
+    recurs: bool,
+    /// Whether a rule the premise reaches through another folds its rows.
+    /// Such a rule answers for one entity by reading them all, unless the
+    /// entity is named to it, which only the premise's own read does.
+    folds_beneath: bool,
+}
+
+impl PremiseReads {
+    /// Whether a fact of one entity can move a row of another.
+    pub fn joins(&self) -> bool {
+        self.joins
+    }
+
+    /// Whether the premise answers for one entity by reading no more than
+    /// that entity's rows are made of: no rule it reaches reads itself, and
+    /// none beneath its own folds its rows.
+    pub fn is_by_entity(&self) -> bool {
+        !self.recurs && !self.folds_beneath
+    }
+
+    /// Whether a fact under `the` is among what is read.
+    pub fn includes(&self, the: &dialog_corpus::Relation) -> bool {
+        let attribute = Value::from(Relation::from(the.clone()));
+        self.attributes
+            .iter()
+            .any(|read| reads_relation(read, &attribute))
+    }
+}
+
+/// What `premise`, a concept's or an attribute's, reads: the attributes of
+/// its own and of every rule reached from it. A caller holding many changed
+/// facts asks only after those that can reach the premise.
+pub async fn reads_of_premise<'a, Env>(
+    premise: &Premise,
+    env: &'a Env,
+) -> Result<PremiseReads, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut reads = PremiseReads::default();
+    let mut queue = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut premises = vec![premise.clone()];
+    let mut own = None;
+    loop {
+        for premise in &premises {
+            if let Some(slots) = attribute_premise(premise) {
+                reads.attributes.push(slots.the.clone());
+            }
+            if let Some((query, _)) = concept_premise(premise) {
+                queue.push(query.predicate.clone());
+            }
+        }
+        queue.extend(derived_concepts(&premises, env).await?);
+        premises.clear();
+        // What the premise itself reads.
+        let own = own.get_or_insert_with(|| -> BTreeSet<Entity> {
+            queue.iter().map(ConceptDescriptor::this).collect()
+        });
+        let Some(descriptor) = queue.pop() else {
+            return Ok(reads);
+        };
+        if !seen.insert(descriptor.this()) {
+            continue;
+        }
+        let beneath = !own.contains(&descriptor.this());
+        let bundle = Provider::<SelectRules>::execute(env, descriptor).await?;
+        reads.recurs |= bundle.recursion().is_some();
+        reads.folds_beneath |= beneath && bundle.reducing().next().is_some();
+        for rule in bundle.rules() {
+            reads.joins |= !reads_only_this(rule);
+            premises.extend(rule.analysis().premises.iter().cloned());
+        }
+    }
+}
+
+/// The entities at which the rows of `premise` alone, a concept's or an
+/// attribute's, can have moved with the changed facts, or `None` when they
+/// cannot be bounded, or one change reaches more than `most` of them through
+/// what other entities hold: as [`affected_entities`] finds them for a concept a
+/// query asks, and for a relation its facts and what rules derive of it.
+pub async fn affected_by_premise<'a, Env, Before>(
+    premise: &Premise,
+    asserted: &[Fact],
+    retracted: &[Fact],
+    most: usize,
+    after: &'a Env,
+    before: Before,
+) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+    Before: Fn() -> Option<&'a Env> + ConditionalSync,
+{
+    let states = States {
+        before,
+        after,
+        most: Some(most),
+    };
+    let changes = changes_of(asserted, retracted);
+    let premises = slice::from_ref(premise);
+    let mut entities = BTreeSet::new();
+    let targets = match concept_premise(premise) {
+        Some((query, _)) => vec![Target::of(query, None)],
+        None if attribute_premise(premise).is_some() => {
+            for change in &changes {
+                if reading_attribute(premises, change.fact).next().is_some() {
+                    entities.insert(change.fact.of.clone());
+                }
+            }
+            let derived = derived_reads(premises, None, after).await?;
+            derived.into_iter().map(|read| read.target).collect()
+        }
+        None => return Ok(None),
+    };
+    let keys: Vec<TargetKey> = targets.iter().map(Target::key).collect();
+    let Some(mut affected) = reached(targets, None, &changes, &states).await? else {
+        return Ok(None);
+    };
+    for key in keys {
+        entities.extend(
+            affected
+                .remove(&key)
+                .map(Heads::into_union)
+                .unwrap_or_default(),
+        );
+    }
+    Ok(Some(entities))
 }
 
 /// The changed facts, each with the side it is readable on.
@@ -780,7 +983,7 @@ where
 {
     let premises = body.premises();
     let mut heads = Heads::default();
-    let mut plans = Plans::default();
+    let mut joins = Vec::new();
 
     for premise in premises {
         // Attribute premises (positive, optional, or negated) are
@@ -823,15 +1026,11 @@ where
                 {
                     continue;
                 }
-                for side in bind.sides(change.exists) {
-                    match states
-                        .joined(side, body, &mut plans, matched.clone(), &scope)
-                        .await?
-                    {
-                        Some(found) => heads.on(side).extend(found),
-                        None => return Ok(None),
-                    }
-                }
+                joins.extend(bind.sides(change.exists).map(|side| Join {
+                    side,
+                    matched: matched.clone(),
+                    scope: scope.clone(),
+                }));
             }
             continue;
         }
@@ -861,13 +1060,11 @@ where
                     ) {
                         continue;
                     }
-                    match states
-                        .joined(side, body, &mut plans, matched, &scope)
-                        .await?
-                    {
-                        Some(found) => heads.on(side).extend(found),
-                        None => return Ok(None),
-                    }
+                    joins.push(Join {
+                        side,
+                        matched,
+                        scope,
+                    });
                 }
             }
         }
@@ -897,20 +1094,21 @@ where
                 if !bind_changed(&mut matched, &mut scope, of, Value::Entity(entity.clone())) {
                     continue;
                 }
-                for side in &sides {
-                    match states
-                        .joined(*side, body, &mut plans, matched.clone(), &scope)
-                        .await?
-                    {
-                        Some(found) => heads.on(*side).extend(found),
-                        None => return Ok(None),
-                    }
-                }
+                joins.extend(sides.iter().map(|side| Join {
+                    side: *side,
+                    matched: matched.clone(),
+                    scope: scope.clone(),
+                }));
             }
         }
     }
 
-    Ok(Some(heads))
+    let found = states.joined(body, joins).await?;
+    Ok(found.map(|found| {
+        heads.before.extend(found.before);
+        heads.after.extend(found.after);
+        heads
+    }))
 }
 
 /// The read of its relation's attribute concept an attribute premise
@@ -1109,6 +1307,7 @@ where
         let states = States {
             before: || None,
             after: env,
+            most: None,
         };
         match reached(touched, None, &changes, &states).await? {
             Some(affected) => affected,
@@ -1286,40 +1485,33 @@ impl Plans {
     }
 }
 
-/// Join the body's premises against the bound match and project the
-/// head (the body's head variable, `?this` for a rule) of every result. The premise the change was bound
-/// into is joined like the rest: what the change bound seeds it, and
-/// reading it again on this side binds whatever else it binds.
-/// `None` when the join cannot be planned from these bindings or a
-/// result leaves the head unbound — the caller falls back.
+/// Join the premises of a body, as `plan` orders them, against the bound
+/// match and project `head` (the body's head variable, `?this` for a rule) of
+/// every result. The premise the change was bound into is joined like the
+/// rest: what the change bound seeds it, and reading it again on this side
+/// binds whatever else it binds. `None` when a result leaves the head
+/// unbound, or once there are more than `most`: the caller falls back.
 async fn sideways_heads<'a, Env>(
-    body: Body<'_>,
-    plans: &mut Plans,
+    plan: Conjunction,
     matched: Match,
-    scope: &Environment,
+    head: &Term<Any>,
+    most: Option<usize>,
     env: &'a Env,
 ) -> Result<Option<BTreeSet<Entity>>, EvaluationError>
 where
     Env: crate::Scope<'a>,
 {
-    let head = Term::<Any>::var(body.head());
-    // The head may already be bound by the source premise itself.
-    if let Ok(Binding::Present(Value::Entity(entity))) = matched.lookup(&head) {
-        return Ok(Some(BTreeSet::from([entity])));
-    }
-
-    let Some(plan) = plans.of(body, scope) else {
-        return Ok(None);
-    };
-
     let mut heads = BTreeSet::new();
-    let results: Vec<Match> = plan.evaluate(matched.seed(), env).try_collect().await?;
-    for result in results {
-        match result.lookup(&head) {
+    let mut results = pin!(plan.evaluate(matched.seed(), env));
+    while let Some(result) = results.try_next().await? {
+        match result.lookup(head) {
             Ok(Binding::Present(Value::Entity(entity))) => {
                 heads.insert(entity);
             }
             _ => return Ok(None),
+        }
+        if most.is_some_and(|most| heads.len() > most) {
+            return Ok(None);
         }
     }
     Ok(Some(heads))
