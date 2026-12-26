@@ -4138,6 +4138,41 @@ Why: a key is who its holder is, and nobody chose to share it.
   same user. A key it left readable by everyone is narrowed the first time its
   owner opens it with this one; there is nothing to run.
 
+### Breaking: `upgrade_rules` moves every rule, one that does not settle among them
+
+[#1898](https://github.com/dialog-db/dialog-db/pull/1898), for [#1734](https://github.com/dialog-db/dialog-db/issues/1734).
+
+A stored rule that feeds itself, or two that feed each other, made
+`Branch::upgrade_rules` fail with "Inductive rules did not settle within 16
+rounds". None of the branch's rules moved, so none answered or fired. The
+upgrade's commit was judged as one whose author installs the rules it moves.
+
+What this changes for you:
+
+- The upgrade moves every rule. Each that still derives in the last of the 16
+  rounds is set aside, as in any commit: nothing it derived in the upgrade
+  lands, and `session:` says why under `dialog.rule/set-aside` of the rule.
+- `RulesUpgraded::unsettled` names each rule set aside so, by its identity
+  now. A rule named need not be at fault: one that only reads what a loop
+  writes is named too, and so is the 16th link of a chain that would settle.
+  It can be a rule the upgrade did not move.
+- Withdrawing the rule at fault does not bring back what the others missed: a
+  second upgrade finds nothing to do, and they fire for new facts only.
+- `RulesUpgraded` is `#[non_exhaustive]`: read its fields, and match it with
+  `..`. A list added to it later breaks no caller.
+- A commit handed a report (`Transaction::reporting`) names there each rule it
+  set aside so, `Entry::Unsettled`.
+- A commit whose author installs a rule that does not settle is still refused
+  with `CommitError::InductionDivergence`, and writes nothing.
+
+Why: a branch may hold a rule a peer wrote, and one rule must not keep every
+other from moving.
+
+#### Compatibility and migration
+
+- Nothing is stored in another form. A store whose upgrade failed so is
+  upgraded by running `Branch::upgrade_rules` again.
+
 ### Breaking: a member written `:in _` reads every layer wherever its definition is read
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139;

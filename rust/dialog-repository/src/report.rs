@@ -78,6 +78,15 @@ pub enum Entry {
         /// The rules the commit wrote, sorted by identity.
         rules: Vec<Entity>,
     },
+    /// The commit landed without what this rule derived in it, as it still
+    /// derived in the last of the rounds a commit runs: it feeds itself, or
+    /// only reads what a rule that does writes, or ends a chain longer than
+    /// the rounds. Why is said of the rule in `session:`, under
+    /// `dialog.rule/set-aside`.
+    Unsettled {
+        /// The rule's entity.
+        rule: Entity,
+    },
 }
 
 /// What a query left out, so far: shared by the query and every reader,

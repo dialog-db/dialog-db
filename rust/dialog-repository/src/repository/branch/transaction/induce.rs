@@ -125,7 +125,7 @@ use crate::rules::{
 };
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
-use crate::{CommitError, RemoteSite, Revision, Staged};
+use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
@@ -178,6 +178,9 @@ pub(crate) struct Reads<'a> {
     /// Whether the commit writes rules the line holds in another form
     /// ([`Staged::restates`]).
     pub(crate) restates: bool,
+    /// Where the commit names the rules it set aside for not settling, if
+    /// its author asked ([`Staged::report`]).
+    pub(crate) report: Option<&'a Report>,
 }
 
 /// Whose rules a pass of the first round runs, and over what.
@@ -550,7 +553,15 @@ where
             // last half of the rounds, the cycle's whatever its period, are
             // set aside first, and the rounds run again. Only rules this
             // commit installs left deriving fail it.
-            let installing = installed_rules(changes);
+            //
+            // An upgrade's commit installs none in that sense: a rule it
+            // moves was the line's before it, whoever wrote it, and is set
+            // aside as one held is. Refusing would leave every other rule
+            // of the line unmoved.
+            let installing = match reads.restates {
+                true => BTreeSet::new(),
+                false => installed_rules(changes),
+            };
             let mut unsettling: BTreeSet<Entity> = take(&mut contributed);
             if unsettling.iter().any(|rule| installing.contains(rule)) {
                 unsettling.extend(take(&mut late));
@@ -1195,6 +1206,11 @@ where
         previous = Some((view, landing));
     }
 
+    if let Some(report) = reads.report {
+        for rule in unsettled {
+            report.record(Entry::Unsettled { rule });
+        }
+    }
     aside.extend(unsettled_reasons);
     // Said of the rule that made them, whichever rules read them.
     aside.extend(unplaced.into_iter().filter_map(|unplaced| {
@@ -6139,6 +6155,7 @@ mod tests {
                 stacked: false,
                 asleep: &[],
                 restates: false,
+                report: None,
                 declarations: &super::Declarations::none(),
             },
             &mut changes,
