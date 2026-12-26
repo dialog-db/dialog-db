@@ -2163,6 +2163,11 @@ fn refused(what: &str, error: impl std::fmt::Display) -> Error {
 /// number with `1` and `0` ([`crate::phase::claim::as_number`]), so
 /// `(?n = -0.0)` of a natural `?n` asks for the stored `0` as the
 /// pattern `(:a/n -0.0)` does.
+///
+/// A stored rule holds no integer past 64 bits. One that is a natural of 64
+/// bits is given as that natural, and any other, `1e30`, as the float it can
+/// only be written as: either is that number exactly, and the field says the
+/// type.
 fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
     let not = |kind: &str| Error::Refused(format!("{text} is not {kind}"));
     // The number written out as a value of the whole-number type `word`,
@@ -2172,26 +2177,36 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             .ok()
             .and_then(|written| crate::phase::claim::as_number(word, &written))
     };
+    let wide = || text.parse::<f64>().ok().map(Json::from);
     // A sized number is parsed as its type, and the engine fits it to
     // the size, or refuses it.
     match kind.map(|kind| (kind, sized(kind).0)) {
         Some((word, "natural")) => text
             .parse::<u64>()
             .ok()
+            .map(Json::from)
             .or_else(|| match whole(word)? {
-                Value::UnsignedInt(natural) => u64::try_from(natural).ok(),
+                Value::UnsignedInt(natural) => match u64::try_from(natural) {
+                    Ok(natural) => Some(Json::from(natural)),
+                    Err(_) => wide(),
+                },
                 _ => None,
             })
-            .map(Json::from)
             .ok_or_else(|| not("natural")),
         Some((word, "integer")) => text
             .parse::<i64>()
             .ok()
+            .map(|number| json!({ "integer:": number }))
             .or_else(|| match whole(word)? {
-                Value::SignedInt(integer) => i64::try_from(integer).ok(),
+                Value::SignedInt(integer) => {
+                    match (i64::try_from(integer), u64::try_from(integer)) {
+                        (Ok(number), _) => Some(json!({ "integer:": number })),
+                        (_, Ok(number)) => Some(Json::from(number)),
+                        _ => wide(),
+                    }
+                }
                 _ => None,
             })
-            .map(|number| json!({ "integer:": number }))
             .ok_or_else(|| not("integer")),
         Some((_, "float")) => text
             .parse::<f64>()

@@ -434,6 +434,10 @@ impl Type {
                     _ => "keyed collection's entry, `{key value}`,",
                 }
             )),
+            (Type::Enum(cases), Syntax::Map(_) | Syntax::Tuple(_)) => {
+                let cases: Vec<String> = cases.iter().map(|case| format!("`:{case}`")).collect();
+                Some(format!("{value} where one of {} stands", cases.join(", ")))
+            }
             (_, Syntax::Map(_) | Syntax::Tuple(_)) => {
                 Some(format!("{value} where {} stands", self.form()))
             }

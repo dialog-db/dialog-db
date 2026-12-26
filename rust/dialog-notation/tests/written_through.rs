@@ -395,6 +395,27 @@ async fn it_concludes_a_number_of_its_claims_type() -> Result<()> {
         ("natural8", ["200", "200.0"], "200"),
         ("float", ["1", "1.0"], "1.0"),
         (
+            "integer",
+            ["9223372036854775808", "9223372036854775808.0"],
+            "9223372036854775808",
+        ),
+        (
+            "integer128",
+            ["1e19", "10000000000000000000"],
+            "10000000000000000000",
+        ),
+        ("integer", ["-1e19", "-10e18"], "-10000000000000000000"),
+        (
+            "integer",
+            ["1e30", "10e29"],
+            "1000000000000000000000000000000",
+        ),
+        (
+            "natural",
+            ["1e30", "10e29"],
+            "1000000000000000000000000000000",
+        ),
+        (
             "float",
             ["9007199254740993", "9007199254740992"],
             "9007199254740992.0",
@@ -484,6 +505,13 @@ fn it_refuses_a_conclusion_its_claim_does_not_have() -> Result<()> {
         ("{:a integer}", "{:a 1.5}", "`1.5` is no integer"),
         ("integer", "[1 2]", "[1 2] where integer stands"),
         ("text", "[1 2]", "[1 2] where text stands"),
+        (
+            "[:a :b]",
+            "[:a :b]",
+            "[:a :b] where one of `:a`, `:b` stands",
+        ),
+        ("natural", "-1e30", "`-1e30` is no natural"),
+        ("natural64", "1e30", "`1e30` is no natural64"),
     ] {
         let claims = claimed(kind);
         let said = format!("(?p :o/is {is}) {why}");
@@ -577,6 +605,47 @@ async fn it_answers_beside_a_rule_stored_with_the_spelled_type() -> Result<()> {
         assert_ne!(older, newer, "{form} under {kind}");
         theirs.submit(&format!("(retract {older})")).await?;
         assert_eq!(theirs.submit(&select).await?.0, one, "the rule left");
+    }
+    Ok(())
+}
+
+/// A whole number past 64 bits that the claim's type has is written by an
+/// assert and by an effect as a rule concludes it.
+#[dialog_common::test]
+async fn it_writes_a_whole_number_past_64_bits() -> Result<()> {
+    for (kind, is) in [
+        ("integer", "9223372036854775808"),
+        ("integer", "-1e19"),
+        ("integer", "1e30"),
+        ("natural", "1e30"),
+    ] {
+        let mut found = Vec::new();
+        for form in [
+            format!("(assert (p:1 :o/is {is}))"),
+            format!("(deduce (?p :o/is {is}) (?p :p/kind ?k))"),
+            format!(
+                "(claim (:p/touch {{:item entity}}) :demo.p/touch)
+                 (effect (_ :p/touch! {{:item ?p}}) (assert (?p :o/is {is})))
+                 (assert (touch:1 :p/touch! {{:item p:1}}))"
+            ),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(&claimed(kind)).await?;
+            notebook.submit("(assert (p:1 :p/kind k:1))").await?;
+            notebook.submit(&form).await?;
+            found.push(notebook.submit("(select (p:1 :o/is ?n))").await?.0);
+            let pinned = format!("(select (?p :o/is {is}))");
+            assert_eq!(
+                notebook.submit(&pinned).await?.0.len(),
+                1,
+                "{form}, by {pinned}"
+            );
+        }
+        assert_eq!(found[0].len(), 1, "{is} under {kind}");
+        assert!(
+            found.iter().all(|one| *one == found[0]),
+            "{is} under {kind}: {found:?}"
+        );
     }
     Ok(())
 }

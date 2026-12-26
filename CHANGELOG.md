@@ -41,6 +41,8 @@ What this changes for you:
 - A stored rule that concludes an integer is shown as `(integer 1)`. A bare `1`
   there is a natural.
 - Under a claim of `any` a number keeps the type it is spelled in.
+- A whole number past 64 bits that the claim's type has, `1e30` under `integer`,
+  is taken in an effect and an assert too, which refused it.
 
 Why: how an author spells a number says nothing about the relation it goes
 into, and the claim does.
@@ -50,10 +52,11 @@ into, and the claim does.
 - A `deduce` that concludes a number has another identity where the claim's type
   is not the one its number was spelled in: `1` under `integer` or `float`,
   `1.0` under `natural`. Submitting its text again stores a second rule beside
-  the one stored before. Both conclude the same number, so no answer changes.
-  Nothing is rewritten, and the new rule is stored in the form `(integer 1)`
-  written there already was. To leave one, retract the older by its entity,
-  `(retract rule:…)`.
+  the one stored before. Both conclude the same number, so no answer read
+  through the claim changes; read through another claim of the relation, of
+  `any`, a `1.0` may read `1`. Nothing is rewritten, and the new rule is stored
+  in the form `(integer 1)` written there already was. To leave one, retract
+  the older by its entity, `(retract rule:…)`.
 
 ### Breaking: a relation named in a macro means what the macro's author claims
 
