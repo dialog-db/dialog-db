@@ -264,6 +264,76 @@ async fn assert_left_out<S: PeerSpace>(
     Ok(())
 }
 
+/// Each count that some rule derived, copied: asked of `n/count`, whose rows
+/// keep no such thing where it is on a cycle.
+fn asking_deduced() -> Result<DeductiveRule> {
+    let mut deduced = read("n/count", "a", "n");
+    deduced["where"]["deduced"] = json!(true);
+    let rule: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "n/derived", "cardinality": "many" },
+            "of": var("a"),
+            "is": var("n")
+        }],
+        "when": [deduced]
+    }))?;
+    Ok(rule.compile()?)
+}
+
+/// A rule that asks of a relation what its cycle does not keep is set aside
+/// beside the endless rule that makes the cycle, whichever arrived first. The
+/// relation answers without either, and once the endless rule is withdrawn the
+/// one that asks answers again.
+async fn asked_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let repo = test_repo(session, peer).await;
+    let (endless, asks) = (endless()?, asking_deduced()?);
+    let mut both = vec![endless.this(), asks.this()];
+    both.sort();
+    for (name, rules) in [
+        ("cycle-first", [&endless, &asks]),
+        ("asking-first", [&asks, &endless]),
+    ] {
+        let branch = repo.branch(name).open().perform(session).await?;
+        let mut held = installing(&starting()?);
+        number(&mut held, "n/start", "a:1", 1)?;
+        number(&mut held, "n/count", "a:2", 7)?;
+        number(&mut held, "n/derived", "a:3", 5)?;
+        arrive(&branch, session, held).await?;
+        for rule in rules {
+            arrive(&branch, session, installing(rule)).await?;
+        }
+        let stored = expected(&[("a:3", 5)]);
+        assert_eq!(
+            counted(&branch, session).await?,
+            expected(&[("a:1", 1), ("a:2", 7)]),
+            "{name}"
+        );
+        assert_eq!(
+            answered(&branch, session, asking("n/derived", None)?).await?,
+            stored,
+            "{name}"
+        );
+        assert_left_out(&branch, session, &both).await?;
+
+        let mut gone = Changes::new();
+        endless.clone().retract(&mut gone);
+        branch
+            .transaction()
+            .assert(gone)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        assert_eq!(
+            answered(&branch, session, asking("n/derived", None)?).await?,
+            expected(&[("a:1", 1), ("a:3", 5)]),
+            "{name}"
+        );
+        assert_left_out(&branch, session, &[]).await?;
+    }
+    Ok(())
+}
+
 /// An endless rule arrives by a pull: the relation answers its stored fact
 /// and what the first rule derives, live and asked anew, a commit lands and
 /// is read, and the peer's rule alone is reported.
@@ -2455,4 +2525,24 @@ async fn it_leaves_out_an_endless_rule_that_names_its_layer_on_the_filesystem() 
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     layered_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_that_asks_of_an_endless_rules_relation() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    asked_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem. The web run of
+/// `it_sets_aside_a_rule_that_asks_of_an_endless_rules_relation` pins the
+/// same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_that_asks_of_an_endless_rules_relation_on_the_filesystem()
+-> Result<()> {
+    let _small = small();
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    asked_scenario(&session, &peer).await
 }
