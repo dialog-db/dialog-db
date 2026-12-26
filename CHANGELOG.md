@@ -128,6 +128,22 @@ What this changes for you:
 
 Why: what a replica sets aside is reported, to a standing read too.
 
+### A live query over a keyed collection answers as a fresh one does
+
+[#1772](https://github.com/dialog-db/dialog-db/pull/1772), for [#1765](https://github.com/dialog-db/dialog-db/issues/1765) and [#1766](https://github.com/dialog-db/dialog-db/issues/1766).
+
+What this changes for you:
+
+- Where a loop of rules derives entries of a collection, a live query over it no
+  longer shows a fact of another relation as an entry. With
+  `(deduce (?p :k/s* {"c" ?t}) (?p :r/from ?t))` beside the loop, asserting
+  `(p:1 :r/from "yes")` gave `p:1` an entry `{"from" "yes"}` beside the right one.
+- A live `PremiseQuery` that reads a collection, under one key or every key,
+  follows each write. It held what it answered at first, with no error.
+- A fresh read was right in both, and is as it was. Nothing stored changes.
+
+Why: a live query is a read that is kept, and must hold what the read answers.
+
 ### An `unless` hides the same rows however many rows it is asked of
 
 [#1594](https://github.com/dialog-db/dialog-db/pull/1594), for [#1437](https://github.com/dialog-db/dialog-db/issues/1437).
@@ -325,6 +341,7 @@ What this changes for you:
 
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
+
 ### A quotient of a sized whole number is the quotient of the number
 
 [#1710](https://github.com/dialog-db/dialog-db/pull/1710), for [#1701](https://github.com/dialog-db/dialog-db/issues/1701).
@@ -433,6 +450,31 @@ and its answers depend on what had arrived.
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
 
+### A document's selects are read side by side
+
+[#1713](https://github.com/dialog-db/dialog-db/pull/1713), for [#1682](https://github.com/dialog-db/dialog-db/issues/1682).
+
+The selects of a document were answered one after another, and so were the
+lists of a page that share nothing. On a replica that holds the head and none of
+the tree, each waited for its own blocks alone.
+
+What this changes for you:
+
+- 16 selects wait for as many round trips as the slowest of them alone: 4 where
+  they waited for 17. 200 wait for 7 where they waited for 48. As many blocks
+  are asked for as before, more of them at the same time.
+- At most 64 selects of a document, and at most 16 lists of a page, are read at
+  once. Where the views of a document have more than 128 lists, each page reads
+  fewer of its own together.
+- Selects read together share the request for a block, so those that fail on the
+  store or the network are read once more, together, before the answers are
+  given: one request a link drops fails none of them. Over a link that is down
+  each is tried twice and says why it failed.
+- The answers and their order are what they were, and so is the refusal of a
+  select for what it says.
+
+Why: none of them depends on another's rows, so nothing was gained by waiting.
+
 ### A composite costs what its bytes do, however deep it nests
 
 [#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
@@ -463,24 +505,36 @@ finish reading.
 
 ### A premise that reads a member of a record holds only where the record has it
 
-[#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+[#1344](https://github.com/dialog-db/dialog-db/pull/1344) and
+[#1364](https://github.com/dialog-db/dialog-db/pull/1364), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
 
 A premise such as `(?t :todo/raw {:y ?y})` read a record without `:y` as well
 where another premise read the same variable as one that may be missing,
 `(?t :todo/flag (option ?y))`, and `:y` was written with no type. The rule
 then answered for a subject whose record does not hold what the premise asks.
 Now only a record a rule builds leaves out a member that is missing; one it
-reads has to hold the member, in whichever order the premises stand.
+reads has to hold the member, in whichever order the premises stand and
+however the record is reached: by a variable, inside another record or a
+list, spread into one (`{:a "k" ... ?r}`), or through a chain of `=`.
 
 What this changes for you:
 
 - **Results differ**: a rule with such a pair of premises no longer answers
   for a subject whose record lacks the member. With `(text ?y)` in the record
   it left the subject out before as well.
-- A record that is built, the head's or one a variable is set equal to, still
-  leaves out a member that is missing. For a rule that means "the record, with
-  or without the member", read the member as one that may be missing:
-  `{:y (option ?y)}`.
+- **A record that is built and then looked up** is read too.
+  `(?t :todo/flag (option ?y)) (?r = {:x ?x :y ?y}) (?t :todo/raw ?r)` found
+  the subject with no flag whose `:todo/raw` is `{:x ?x}`, and no longer does,
+  as `(?t :todo/raw {:x ?x :y ?y})` does not. A record looked up by a
+  concept's field is the same.
+- A record that is only built, the head's or one a variable is set equal to,
+  still leaves out a member that is missing. For a rule that means "the record,
+  with or without the member", read the member as one that may be missing:
+  `{:y (option (text ?y))}` in a record of type `any`, `{:y (option ?y)}` in a
+  concept's.
+- A rule that concludes `?y` itself, or `(max ?y)`, beside such a pair of
+  premises is accepted. It was refused as one whose value only an optional
+  premise binds.
 
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
@@ -607,6 +661,55 @@ What this changes for you:
 Why: what a count answers must not depend on what a peer chose to store
 under its name, and the name can now be checked from the rule's bytes
 alone.
+
+### Breaking: a rule saved again keeps its place in the order of installs
+
+[#1715](https://github.com/dialog-db/dialog-db/pull/1715), for [#1372](https://github.com/dialog-db/dialog-db/issues/1372).
+
+Of the rules of a cycle that cannot be evaluated whole, the one installed last is set
+aside. A rule written again while it was installed counted as installed by
+that write, so saving a whole document moved every rule in it. A rule now
+counts from the commit it has been installed since.
+
+What this changes for you:
+
+- Saving a working document again, unchanged or with a rule added, no
+  longer sets one of its rules aside in favour of a peer's conflicting
+  rule that arrived in between. This holds for a cycle typed twice and
+  for one through an absence test.
+- To have the rule answer that was set aside, retract the one it conflicts
+  with. Writing that one again afterwards closes the cycle over a rule that
+  answers, and the commit is refused.
+- A rule saved again while a peer retracts it, neither having seen the
+  other, stays installed as before. The retraction takes back the
+  earlier write, so the rule then counts from the save, on every replica
+  alike.
+- A rule laid over a query that the branch already holds keeps its place
+  there too. It counted as the newest.
+- A rule or a fact this replica retracts in a layer it cannot read whole
+  fires no effect of the primary or of another layer once the layer reads:
+  the commit that retracted it has run those over that already. An effect
+  held by the unread layer itself has not run, and still fires on it, as
+  before. A build between
+  [#1498](https://github.com/dialog-db/dialog-db/pull/1498) and this change
+  fired the effects a second time, or, for a retracted rule, where the commit
+  fires none.
+- `ConceptRules::install_at` keeps the first install of a rule installed
+  twice, not the last.
+- New: `FactView::first_standing`, since when a fact has held.
+
+Why: a rule nobody changed was not installed last, and turning it off
+switched off what worked before the peer's rule came.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing is rewritten: a fact
+  keeps the version of each write of it already. On upgrade a rule written
+  more than once counts from the first of those writes, so another rule of
+  such a cycle may be the one set aside.
+- An older release reading the same branch still counts from the last
+  write, so until every replica is upgraded two may set aside different
+  rules of one cycle. Nothing stored differs by it.
 
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
@@ -1308,6 +1411,33 @@ them, and what a commit is accepted with has to be read afterwards.
 
 - Nothing a replica stores changes its form, and nothing is rewritten. A
   rule can store rows from a batch that it did not store before.
+
+### A quotient by zero is no number, and a quotient leaves what it divides as it is
+
+[#1729](https://github.com/dialog-db/dialog-db/pull/1729), for [#1690](https://github.com/dialog-db/dialog-db/issues/1690) and [#1719](https://github.com/dialog-db/dialog-db/issues/1719).
+
+A division by zero has one answer: none. A `0` written out had none already,
+and so had a whole zero read from a fact. A zero bound by `=` and a float zero
+read from a fact gave an infinity.
+
+What this changes for you:
+
+- `(?k = 0) ({:of ?x :by ?k} math/quotient ?r)` answers nothing, as
+  `({:of ?x :by 0} math/quotient ?r)` does. It answered `inf`.
+- A `float` field that holds `0.0` or `-0.0` divides nothing. It gave `inf` or
+  `-inf`. `Quotient` built in Rust does the same, and `Number::divide` gives
+  `None` for a float zero.
+- A variable that only a quotient or an `=` types is no longer read as a float
+  in the rest of the rule: a stored `3` that is divided stays `3`.
+- A quotient of a variable that nothing gives a number type is refused at the
+  check, over a relation no claim declares as over one declared `any`. Say the
+  type beside the read, `(natural ?n)`, which counts over a relation declared
+  `any` too.
+- A rule that is stored already keeps its identity, and answers this way from
+  the upgrade on. A replica on an older release answers it as before.
+
+Why: an infinity is in no number type but `number`, so a rule that divides
+should not make one, and one zero should not have two answers.
 
 ### A pull keeps what a replica wrote when the first fact of its branch was retracted elsewhere
 
@@ -2659,6 +2789,36 @@ Why: what a write replaces has to be the claim a read answers with.
   number that was given another's version before keeps it until it is replaced
   or retracted.
 
+### Breaking: two reads of one variable each round a number in their own way
+
+[#1779](https://github.com/dialog-db/dialog-db/pull/1779), for [#1759](https://github.com/dialog-db/dialog-db/issues/1759).
+
+Where a read of a sized number, `natural8` to `natural128`, `integer8` to
+`integer128` or a decimal of so many places, met another number type in one
+variable, both reads were given both types. A stored `1.5` read as a `float`
+was read through the `natural8` beside it, as `1`, and met the `1` that read
+gave. Tied by `=`, the answer followed the order of the premises.
+
+What this changes for you:
+
+- `(?p :a/n8 ?v) (?p :a/f ?v)`, a `natural8` and a `float`, no longer holds of
+  a stored `1.5`. It holds of a `4.0` and of a `4`. The same goes for a sized
+  number beside a `decimal` or a read of `any`, and for a `natural`, an
+  `integer` or a `float` beside a decimal of so many places.
+- It answers alike in every order, tied by `=` or not, read directly, as a
+  field of a concept or as a member of a record.
+- Two types that round a number alike still meet: a `natural8` and an
+  `integer` both read `1.5` as `1`.
+- A `float32` or a `float64` still gives its reading to the reads beside it.
+
+Why: which numbers are equal does not depend on what else a rule reads.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity moves, and there is nothing
+  to run. A stored rule that joins two such reads no longer answers for a
+  number they read differently.
+
 ### Breaking: a read of `any` gives a number as it is stored, whatever else reads its variable
 
 [#1754](https://github.com/dialog-db/dialog-db/pull/1754), for [#1081](https://github.com/dialog-db/dialog-db/issues/1081).
@@ -3495,6 +3655,30 @@ replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
 
+### A read of a ranked field costs less
+
+[#1775](https://github.com/dialog-db/dialog-db/pull/1775), for [#1520](https://github.com/dialog-db/dialog-db/issues/1520).
+
+A read of a field that rules state several cases for, picked by `max`, `min`
+or `top`, hashed each entity again as its table grew, copied it, and moved
+every case it did not pick. Each entity is now hashed once a case, where the
+case holds it, and only what is picked is moved. Two rows a scan compares take
+their attribute and entity out of the stored key in one read of it, not two.
+
+What this changes for you:
+
+- 1,000 entities with four cases each read in about 3% fewer instructions and
+  1,000 fewer allocations. The answers and their order are the same.
+- `FactView::shares_cell` tells whether two rows are claims of one attribute
+  on one entity.
+
+Why: costs too small to fail the Perf gate one at a time had used up nearly
+all of what it allows this read.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### Breaking: what an equality takes out of a record is held to the claim it is written into
 
 [#1654](https://github.com/dialog-db/dialog-db/pull/1654), for [#1641](https://github.com/dialog-db/dialog-db/issues/1641).
@@ -3762,6 +3946,27 @@ would refuse is refused at the check.
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
 
+### A rule on a cycle reads a concept whatever its fields are called
+
+[#1675](https://github.com/dialog-db/dialog-db/pull/1675), for [#1635](https://github.com/dialog-db/dialog-db/issues/1635).
+
+A read of a concept of several fields answers the rows a stored rule concludes
+of it from itself. A rule is stored without its author's field names, so unless
+they happened to agree with the names asked, those rows were left out.
+
+What this changes for you:
+
+- Such a read answers the rows it left out. The relations of its fields, asked
+  one by one, had them.
+
+Why: a concept is its attributes, not what its fields are called.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. Two replicas of
+  different releases may answer such a concept differently until both are
+  upgraded.
+
 ### A rule that compares a `float` read finds a number that rounds to the bound
 
 [#1667](https://github.com/dialog-db/dialog-db/pull/1667), closing #1174.
@@ -3786,6 +3991,35 @@ Why: the comparison was also used to narrow what is read from the store, as if
 each stored number were the float it reads as. The store is now read up to the
 float beyond the bound, and the comparison decides, as it already did for
 `float32` and `float64`.
+
+### A rule that only passes a value along is not set aside for a cycle of others
+
+[#1771](https://github.com/dialog-db/dialog-db/pull/1771), for [#1687](https://github.com/dialog-db/dialog-db/issues/1687).
+
+Where the rules of a cycle cannot be evaluated together, one is set aside. It was
+the last one installed that reads the cycle, also where the fault is between
+two others. It is now the rule that closes the cycle over those installed before
+it.
+
+What this changes for you:
+
+- A rule that passes a value along on a cycle that two others close stays,
+  and answers, whenever it was saved. Before, it was set aside where it was
+  the newest, and then one of the two as well.
+- Where an older rule makes a cycle with each of several newer ones, those are
+  set aside, as before. Where it is installed between them, it alone is.
+- Of rules saved in one document the choice is made as before: the one
+  whose loss leaves the absence test its meaning, then by identity.
+
+Why: a rule that no cycle needs is no fault, and every order of saving
+should lose no more than one has to.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. On upgrade a rule that was set aside in
+  this way answers again.
+- An older release reading the same branch still sets it aside, so until
+  every replica is upgraded two may answer differently.
 
 ### Breaking: what `=` ties bind a variable to is what all of them give it, in any premise order and naming
 
@@ -4422,6 +4656,38 @@ What this changes for you:
 
 Why: a value of any size may arrive from a peer, and no value may stop a
 replica from reading.
+
+### A concept that reads another concept's optional field keeps the rows without it
+
+[#1364](https://github.com/dialog-db/dialog-db/pull/1364), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).
+
+`(concept (?t :c/outer {:x ?x :y ?y}) (?t :c/opt {:x ?x :y (option ?y)}))`
+left out every row where `:y` is missing, and said nothing, while a concept
+reading `(?t :todo/flag (option ?y))` itself kept them. Both now keep them:
+a member read as `(option ?y)` makes `?y` one that may be missing, as an
+optional fact does, and a record built of it is built without the member.
+
+What this changes for you:
+
+- Such a concept, and a `deduce` that builds a record of the variable,
+  answer more rows: those where the field is missing. `(option ?y)` in the
+  head is no longer needed to keep them; it answers as before.
+- So does one whose head leaves `?y` out, `(concept (?t :c/outer {:x ?x}) …)`
+  or `(deduce (?t :todo/up ?x) …)` with the same body: it lost the rows as
+  well.
+- **An effect that reads a field so writes more facts**: for a new fact of
+  its head where the field is missing as well. It writes nothing for the
+  facts there before the upgrade. To keep it from writing so, put one in its
+  place whose body requires the field: `(?t :c/opt {:x ?x :y ?y})` where it
+  read `(?t :c/opt {:x ?x :y (option ?y)})`.
+- A body that requires the field, `(?t :c/opt {:y ?y})` or a second read of
+  `?y`, still leaves the row out. So does a concept that folds it,
+  `(max ?y)`.
+- No rule is newly refused: one that concludes `?y` itself is taken or
+  refused as before.
+
+Why: two definitions that say the same answered differently, and the rows
+were lost without a word.
 
 ### A write takes a listing within the claim's, whatever order its cases are written in
 
@@ -6079,7 +6345,7 @@ What this changes for you:
 - A field of a sized float type, `float32` or `float64`, a member of a record of that type and an entry of a keyed collection of it hold the nearest value of the type of whatever float of a size no type declares a rule concludes or writes into them, however the rule bound it: a number written out in the head, a variable `=` binds to one, directly or through a chain of variables, a quotient (below), and arithmetic of such floats, of numbers written out and of reads of the type itself. So `(deduce (?p :x/f32 ?k) … (?k = 0.1))` concludes `0.10000000149011612`, `({:of ?x :with 0.1} math/sum ?y)` of a `float32` `0.5` concluded into a `float32` field is `0.6000000238418579`, and so is `(deduce (?p :x/rec {:a ?y …}) …)` into a `float32` member and `(deduce (?p :x/keyed {"k" ?y}) …)` into a `float32` entry. What arithmetic makes of a float read from a claim is of the widest float type its operands are read as, `float32` of `float32` reads (before, an unsized `float`, so a refusal naming it now names `float32`). A value read from a `float` or a `float64` claim is of that declared type, and is refused into a `float32` field or member, `Error::Mistyped`, by a rule, a command an inductive rule asserts and a handler's send alike. A rule's head now declares the type of the field it writes into a sized float field (`as float:32`), and Dialog-DB reads the value the rule binds through that type, as a scan reads a stored fact; a record's sized float member is built of its variable read through the member's type. A handler's send is posted as a write of its command, which keeps a number in a `float32` field as its nearest. In an unreleased build the value was kept as it was bound, `0.1` and `0.6`, in a field, a member and an entry alike.
 - A read through a sized float claim answers a number written out as the stored value read as that type compared with the number's nearest value of the type, for a pattern of the number, `(?p :x/f32 0.1)`, and for `=`, `!=`, `<`, `<=`, `>` and `>=`, each in a select, a rule's `:when`, a view, and under `unless` in each, and for a number written in a record's sized float member or a keyed collection's sized float entry, `(?p :x/rec {:a 0.1})` and `(?p :x/keyed {"k" 0.1})`, likewise. That includes a value stored unrounded, by a peer, a wider claim of the attribute or an unreleased build: the 64-bit `0.1` stored under a `float32` claim is found by `(?p :x/f32 0.1)`, `(?v = 0.1)`, a rule with either in its body, and `(unless (?p :x/f32 0.1))`, and `(?v != 0.1)` does not hold of it; a subscription draws it when it arrives. In an unreleased build `!=` and a comparison under a select's `unless` compared the number as written, so the `0.1` written in was both `=` and `!=` `0.1`, and a pattern, `=` and a rule missed a peer's `0.1` while `<=` and `>=` both held of it. A pattern is still an index lookup: Dialog-DB scans the range of stored numbers that read as the value, its bounds the midpoints to the value's neighbours, ties to even, and reads each through the type; a record's member is matched by the number its type reads. A record read under `unless`, `(unless (?p :x/rec {:a 0.1}))`, is now one proposition with its other members blank; before, Dialog-DB refused it ("its premises do not bind what its head concludes").
 - A whole number written out past `2^53` compared with a read of an unsized `float` is compared as its nearest 64-bit float, as one compared with a `float32` read is compared as its nearest `float32`: `(?v < 9007199254740993)` over a stored `2^53` is now false, where it was true, since `9007199254740993` is the float `2^53`. In a formula a whole number beside a float takes the float nearest it, `?f + 9007199254740993` adding `2^53`; before, Dialog-DB refused it. A whole number past 64 bits is still refused as it is read, so `2^128 - 1` cannot be written into a `float`.
-- `/`, `math/quotient` in notation, is a float operation whatever its inputs are (the maintainer, 2026-12-15: "I think it probably should be inferred as float even if it's / 2"): `?x / 2` of a natural `3` is `1.5`, and so is `?x / 2.0` of an `any` holding `3`; before, a quotient of naturals or integers divided as whole numbers (`?x / 2` of `3` was `1`), and `?x / 2.0` of an `any` holding `3` was refused as arithmetic of two kinds. Its result is a float: a quotient concluded or sent into a natural or an integer field is `Error::Mistyped` naming the field's type and `float`, and nothing is written; a quotient into a text field names `float`, where it named "a number". Its size is the widest float type an operand is read as, and of operands of no float type, as of numbers or an `any` read, the size of the float field it flows into: into a `float32` field it is the nearest `float32` of the quotient, `1 / 3` concluding `0.3333333432674408`, while a quotient of a `float` read into a `float32` field is `Error::Mistyped`. An operand read as text, an entity or a layer's name, `(?p :x/n* ?x :in ?l) (?l / 2)`, is `Error::Mistyped`; before, Dialog-DB refused either ("Type inference failed"), and an unreleased build accepted it and divided nothing. Whole-number division is the floor, rounding or truncation of the quotient, `({:of ?q} math/floor ?r)` concluding `-4` of `-7 / 2` into an integer field. `?n / ?i` of a natural and an integer, and `?n / 2.5` of a natural, are now accepted, where they were refused as arithmetic of two kinds. Division by zero is unchanged (#1042): a quotient by a whole zero answers nothing, a zero written out (`0`, `0.0` or `-0.0`) among them and a whole zero read from data whatever it divides, `3.5 / 0` too; a float zero read from data divides as a float, `3.5 / 0.0` an infinity (in an unreleased build it answered nothing). A quotient under `unless` divides as it does outside it, `(unless ({:of ?x :by 2} math/quotient 1))` keeping a natural `3`, since `3 / 2` is `1.5` (in an unreleased build it divided whole numbers there, `1`, and left the row out); one by a divisor a premise binds, of a result that is no number written out, `(unless ({:of ?x :by ?d} math/quotient _))`, is `Error::Unsupported`, as `unless` is one proposition and cannot say that a whole zero divides nothing (the maintainer, 2026-12-16: kept refused; negating several premises as one is for later). Its message suggests only what asks the same: of `_`, that the negation holds exactly where no quotient exists, a whole-zero divisor, a quotient that is no number or a dividend that holds none, which of a dividend and a divisor read as naturals or integers is `(?d = 0)`; of a variable, nothing, the form being unsupported. An unreleased build's message suggested binding the quotient where it must hold and saying what must not hold of it, which leaves out the rows of a whole zero that `unless` keeps. This is a rule of the notation; `math/quotient` called from Rust divides as before.
+- `/`, `math/quotient` in notation, is a float operation whatever its inputs are (the maintainer, 2026-12-15: "I think it probably should be inferred as float even if it's / 2"): `?x / 2` of a natural `3` is `1.5`, and so is `?x / 2.0` of an `any` holding `3`; before, a quotient of naturals or integers divided as whole numbers (`?x / 2` of `3` was `1`), and `?x / 2.0` of an `any` holding `3` was refused as arithmetic of two kinds. Its result is a float: a quotient concluded or sent into a natural or an integer field is `Error::Mistyped` naming the field's type and `float`, and nothing is written; a quotient into a text field names `float`, where it named "a number". Its size is the widest float type an operand is read as, and of operands of no float type, as of numbers or an `any` read, the size of the float field it flows into: into a `float32` field it is the nearest `float32` of the quotient, `1 / 3` concluding `0.3333333432674408`, while a quotient of a `float` read into a `float32` field is `Error::Mistyped`. An operand read as text, an entity or a layer's name, `(?p :x/n* ?x :in ?l) (?l / 2)`, is `Error::Mistyped`; before, Dialog-DB refused either ("Type inference failed"), and an unreleased build accepted it and divided nothing. Whole-number division is the floor, rounding or truncation of the quotient, `({:of ?q} math/floor ?r)` concluding `-4` of `-7 / 2` into an integer field. `?n / ?i` of a natural and an integer, and `?n / 2.5` of a natural, are now accepted, where they were refused as arithmetic of two kinds. Division by zero is unchanged (#1042): a quotient by a whole zero answers nothing, a zero written out (`0`, `0.0` or `-0.0`) among them and a whole zero read from data whatever it divides, `3.5 / 0` too; a float zero read from data answers nothing either ([#1690](https://github.com/dialog-db/dialog-db/issues/1690)). A quotient under `unless` divides as it does outside it, `(unless ({:of ?x :by 2} math/quotient 1))` keeping a natural `3`, since `3 / 2` is `1.5` (in an unreleased build it divided whole numbers there, `1`, and left the row out); one by a divisor a premise binds, of a result that is no number written out, `(unless ({:of ?x :by ?d} math/quotient _))`, is `Error::Unsupported`, as `unless` is one proposition and cannot say that a whole zero divides nothing (the maintainer, 2026-12-16: kept refused; negating several premises as one is for later). Its message suggests only what asks the same: of `_`, that the negation holds exactly where no quotient exists, a whole-zero divisor, a quotient that is no number or a dividend that holds none, which of a dividend and a divisor read as naturals or integers is `(?d = 0)`; of a variable, nothing, the form being unsupported. An unreleased build's message suggested binding the quotient where it must hold and saying what must not hold of it, which leaves out the rows of a whole zero that `unless` keeps. This is a rule of the notation; `math/quotient` called from Rust divides whole numbers as before, and nothing by a float zero ([#1690](https://github.com/dialog-db/dialog-db/issues/1690)).
 - An operand of arithmetic that holds no number is refused at the check, `Error::Mistyped` naming it, `float` of a quotient and `number` of `math/sum`, `math/difference`, `math/product`, `math/modulo`, `math/floor`, `math/round` and `math/truncate`: a fact's subject, a layer's name, a variable read as a type that holds no number, a value written out that is none (text, a boolean, a keyword, a list or a record) and a variable `=` binds to one or to an entity, `(?t = "a") ({:of ?t :by 2} math/quotient ?r)`. Before, a quotient of any of them was accepted and divided nothing; of the others, one written out or read through a claim was refused by Dialog-DB, `Error::Refused` ("Type inference failed", "Expected binding … whose kind meets UnsignedInt|SignedInt|Float"), and one `=` binds was accepted and computed nothing.
 - A variable read by facts of claims of different types holds a value of each, and is checked against a field by every one of them: `(deduce (?p :dst/f32 ?x) (?p :src/any ?x) (?p :src/f ?x))` with `:src/f` a `float` is `Error::Mistyped` naming `float32` and `float`, as is a `float` also read as `float32` written into a `float32` field; a read of `any` beside a read of another type is of that type. Before, such a variable was of no type told and every write of it was accepted; text also read as `any` written into a natural field was refused by Dialog-DB ("Type inference failed") and is now `Error::Mistyped` naming `text`.
 - A number read as `-0.0` is the number zero in every comparison: a `float32` read of a peer's negative value too small for `float32`, which reads as `-0.0`, is `= 0.0` and not `!= 0.0`, as a pattern of `0.0` already found it, and it joins a `0.0` read elsewhere. In an unreleased build it was both `= 0.0` and `!= 0.0`. For an embedder: `Value::same_number` is the one equality of numbers, and `Equality::holds`, `Value::reads_as` (so a join of a variable), a formula's output against its constant and a resolver's constant decide by it; `-0.0` and `0.0` are one number to each, where before two floats compared by their bits.
@@ -15479,6 +15745,12 @@ and names the rule.
 - A form refused late ([#1648](https://github.com/dialog-db/dialog-db/pull/1648)):
   nothing stored changes, and nothing has to be run.
 
+- A stored rule that divides, one stored by 0.5.0 included, keeps its identity,
+  and nothing is rewritten or has to be run. It answers by the rules of this release: `1.5` for a
+  `natural8` 3 by 2, where it answered `1.0`, and nothing for a division by
+  zero, where it answered an infinity. What an `induce` wrote before stays
+  until it is written again. A stored rule that divides a variable of no
+  number type goes on running, though the check refuses a new one.
 - A tuple and a list: a stored `[1 2]` keeps its bytes, its keys and its
   reference, and reads as the tuple it is. A rule a build of 0.6 stored that
   says `list` for a tuple, in a pattern, in the type of a variable (one that
@@ -15526,6 +15798,11 @@ and names the rule.
   reaches every replica on sync. Concurrent writes converge on pull
   whichever replica merges, before and after this change and in a mixed
   fleet. Upgrade every writer; an embedder runs nothing.
+- **Rules reading another concept's optional field** (#1364): nothing is
+  rewritten, and no rule changes its identity. A stored rule answers the
+  rows without the field once its replica runs this release; a replica on an
+  older one still leaves them out. The same way, a stored rule that reads a
+  member another premise may miss stops answering for the records without it.
 - Two numbers of one value equal whatever types read them: nothing
   stored or synced changes, no identity moves and nothing is rewritten.
   A stored rule keeps its identity and now keeps the rows its `==`
