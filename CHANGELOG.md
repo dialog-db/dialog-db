@@ -36,7 +36,9 @@ What this changes for you:
   send it here.
 - An effect a peer saved, which arrives while the layer is away, waits in the
   same way, and stops no save. Saving an effect again that is held unchanged
-  installs nothing, so it lands, and an effect that waits goes on waiting.
+  installs nothing, so it lands, and an effect that waits goes on waiting. An
+  effect that was so far saved on the branch alone has yet to run over the
+  layers: saving it again through the stack is refused like a new install.
 - An effect that what it writes would wake waits with it. Every other effect
   fires as usual.
 - A save is still refused with that error, and writes nothing, where no later
