@@ -125,36 +125,43 @@ async fn it_concludes_and_writes_the_record_in_a_rule() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
     let claims = "(claim (:app/sum any) :demo.app/sum)";
-    for (rule, call, stored) in [
+    for (pattern, template, call, stored) in [
         (
-            "(expand (app/keep ?v))} :assert #{(syntax (assert (:app/sum {:of ?v})))",
+            "(app/keep ?v)",
+            "(assert (:app/sum {:of ?v}))",
             "(app/keep 3)",
             "{:of 3}",
         ),
         (
-            "(expand (app/keep ?r ?v))} :assert #{(syntax (assert (?r {:of ?v})))",
+            "(app/keep ?r ?v)",
+            "(assert (?r {:of ?v}))",
             "(app/keep :app/sum 3)",
             "{:of 3}",
         ),
         (
-            "(expand (app/keep (:app/sum {:of ?v})))} :assert #{(syntax (assert (:app/sum {:by ?v})))",
+            "(app/keep (:app/sum {:of ?v}))",
+            "(assert (:app/sum {:by ?v}))",
             "(app/keep (:app/sum {:of 3}))",
             "{:by 3}",
         ),
         (
-            "(expand (app/keep (?r {:of ?v})))} :assert #{(syntax (assert (?r {:by ?v})))",
+            "(app/keep (?r {:of ?v}))",
+            "(assert (?r {:by ?v}))",
             "(app/keep (:app/sum {:of 3}))",
             "{:by 3}",
         ),
         // Of a word, it is the call with one part, as written.
         (
-            "(expand (app/keep (?w {:of ?v})))} :assert #{(syntax (assert (:app/sum {:by ?v})))",
+            "(app/keep (?w {:of ?v}))",
+            "(assert (:app/sum {:by ?v}))",
             "(app/keep (todo 3))",
             "{:by 3}",
         ),
     ] {
         let mut notebook = declared(claims).await?;
-        let text = format!("(deduce {{:when #{{{rule}}} :name :app/keep}}) {call}");
+        let text = format!(
+            "(deduce (?f :syntax/expansion* `{template}) (?f :syntax/form `{pattern})) {call}"
+        );
         notebook
             .submit(&text)
             .await
