@@ -26,8 +26,8 @@ mod session;
 use session::Notebook;
 
 /// `(app/overdue ?t)` stands for a fact.
-const OVERDUE: &str = "(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) \
-     (?f :syntax/form `(app/overdue ?t)))";
+const OVERDUE: &str = "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) \
+     (?f :syntax-form `(app/overdue ?t)))";
 
 /// A fact that a rule made of a premise is said where the premise was
 /// written: a refusal of it in a later phase points at the form the
@@ -90,7 +90,7 @@ async fn it_derives_through_a_form_inside_a_premise() -> Result<()> {
 (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
 (claim (:todo/done boolean) {:the :app.todo/done :cardinality :one})
 (claim (:todo/open {:title text}) {:the :app.todo/open})
-(deduce {:when #{(?f :syntax/form `(app/done ?t))} :assert #{(?f :syntax/expansion* `(?t :todo/done true))}})
+(deduce {:when #{(?f :syntax-form `(app/done ?t))} :assert #{(?f :syntax-expansion* `(?t :todo/done true))}})
 (concept (?t :todo/open {:title ?title})
   (?t :todo/title ?title)
   (unless (app/done ?t)))

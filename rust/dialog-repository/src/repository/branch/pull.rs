@@ -23,7 +23,7 @@ use dialog_effects::memory::{Publish, Resolve};
 use dialog_search_tree::{
     Change, ConditionalSendFuture, DialogSearchTreeError, Differential, Entry, TransientTree, nodes,
 };
-use futures_util::future::{Either, join_all, ready, try_join_all};
+use futures_util::future::{Either, join_all, ready, try_join, try_join_all};
 use futures_util::{TryStreamExt as _, stream};
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
@@ -2111,8 +2111,15 @@ impl PreparedPull<'_> {
         // meanwhile: a newer local head's context only grows, so "nothing
         // new from this upstream" cannot be invalidated by it.
         if branch.revision().as_ref() != Some(&new_revision) {
-            branch.save_dropped::<_, PullError>(env).await?;
+            let owed = branch.owed();
+            let stood = branch.revision();
+            try_join(branch.save_dropped::<_, PullError>(env), async {
+                let settled = owed.settle(branch.induction_cell(), stood.as_ref(), env);
+                settled.await.map_err(PullError::from)
+            })
+            .await?;
             head.publish(new_revision.clone(), env).await?;
+            owed.pass(&new_revision);
             // Remembered for this writer's commits: a fast-forward adopts
             // a head another writer issued, and a merging commit through
             // another handle must still know it moved by this writer's

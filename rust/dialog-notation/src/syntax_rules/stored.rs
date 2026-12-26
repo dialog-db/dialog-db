@@ -11,13 +11,13 @@
 //!
 //! ```clj
 //! (claim (:app.do/part* any) :app.do.form/part)
-//! (deduce {:when   #{(?f :syntax/form `(app/do ?part))}
+//! (deduce {:when   #{(?f :syntax-form `(app/do ?part))}
 //!          :assert #{(?f :app.do/part* ?part)}})
 //! ; is stored as
 //! (deduce {:version "1"
-//!          :when   #{(_ claim/one {:the :dialog.syntax/form :of ?0
+//!          :when   #{(_ dialog/claim-one {:the :dialog.syntax/form :of ?0
 //!                                  :is `(app/do ?1)})}
-//!          :assert #{(_ claim/many {:the :app.do.form/part :of ?0 :is ?1})}})
+//!          :assert #{(_ dialog/claim-many {:the :app.do.form/part :of ?0 :is ?1})}})
 //! ```
 //!
 //! A pattern and a template are stored as they are written. What a name in a
@@ -25,8 +25,8 @@
 //!
 //! ```clj
 //! (claim (:app/greeting text) :demo.app/greeting)
-//! (deduce {:when   #{(?f :syntax/form `(app/greet ?who ?text))}
-//!          :assert #{(?f :syntax/expansion*
+//! (deduce {:when   #{(?f :syntax-form `(app/greet ?who ?text))}
+//!          :assert #{(?f :syntax-expansion*
 //!                        `(assert (?who :app/greeting ?text)))}})
 //! ; is stored with
 //! :names {app/greeting #{{:the :demo.app/greeting :many false :type text}}}
@@ -37,6 +37,10 @@
 //! is what the form that uses the rule means by it. The parts of a call
 //! written with names, `(app/do name: ?n)`, are the call of a map, which is
 //! how the reader gives `(app/do {:name ?n})` too.
+//!
+//! What stands between two parts, a formula, a comparison or a pick, is stored
+//! by its full name, `dialog/math-sum`, and told by the short one. In a pattern
+//! or a template it is syntax, and stays as it is written.
 //!
 //! What the stored form has no words for is refused by name, before
 //! anything is stored: a claim of a type other than `any`, a variable key
@@ -52,6 +56,7 @@ use std::sync::Arc;
 use dialog_corpus::{Composite, Entity, Relation, Value};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::definition::{Definition, Member, Pick, Premise, The};
+use dialog_query::formula::name::{NAMESPACE, short};
 
 use dialog_repository::SyntaxRules;
 
@@ -65,6 +70,7 @@ use super::{Eval, lower};
 use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
+use crate::pattern::optional::WRITTEN;
 use crate::phase;
 use crate::phase::claim::{Claim, Relations};
 use crate::phase::expand::SHAPES;
@@ -72,10 +78,8 @@ use crate::primitive::{QUASIQUOTE, QUOTE, TYPES};
 use crate::syntax::{Syntax, number};
 use crate::{Error, read};
 
-/// The domain the relations of syntax are kept under, and the one they are
-/// written under.
+/// The domain the relations of syntax are kept under.
 const KEPT: &str = "dialog.syntax/";
-const WRITTEN: &str = "syntax/";
 
 /// The rule `rule` is, as it is stored, the relations it names by what
 /// `claims` say of them.
@@ -690,6 +694,21 @@ pub(super) fn attributes(claims: &[Syntax]) -> Kept {
     kept
 }
 
+/// `premise`, of three parts, with the name between its two shapes in full:
+/// `dialog/math-sum` for `math-sum`, `dialog/=` for `=`. A name of another
+/// namespace is no formula, and stays for the reader to refuse.
+fn named_in_full(premise: &Value) -> Result<Value, Error> {
+    let parts = items(premise);
+    let Some([input, name, output]) = parts.as_deref() else {
+        return Ok(premise.clone());
+    };
+    let name = match word(name).filter(|name| !name.contains('/')) {
+        Some(short) => symbol(&format!("{NAMESPACE}{short}"))?,
+        None => name.clone(),
+    };
+    list(vec![input.clone(), name, output.clone()])
+}
+
 /// A premise or a conclusion as it is stored.
 fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
     let fact = phase::fact_parts(written);
@@ -705,7 +724,7 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
                     Some([Syntax::Variable(_) | Syntax::Blank])
                 )
         };
-        return match sides {
+        return match &sides {
             Some(sides) if sides.iter().any(|side| side.applies() == Some(QUOTE)) => {
                 Err(unsupported(written, "a tree written after `'`"))
             }
@@ -715,6 +734,7 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
             None if !is_type() => Err(unsupported(written, "this premise")),
             _ => match data(&written.form())? {
                 value if quotes_a_value(&value) => Err(unsupported(written, QUOTED_VALUE)),
+                value if sides.is_some() => named_in_full(&value),
                 value => Ok(value),
             },
         };
@@ -745,7 +765,11 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
     if !attribute.starts_with(KEPT) && quotes_a_value(&is) {
         return Err(unsupported(written, QUOTED_VALUE));
     }
-    let pick = if many { "claim/many" } else { "claim/one" };
+    let pick = if many {
+        "dialog/claim-many"
+    } else {
+        "dialog/claim-one"
+    };
     list(vec![
         symbol("_")?,
         symbol(pick)?,
@@ -922,8 +946,8 @@ fn fact(value: &Value) -> Option<String> {
         return text(value);
     };
     let many = match word(pick) {
-        Some("claim/many") => true,
-        Some("claim/one") => false,
+        Some("dialog/claim-many") => true,
+        Some("dialog/claim-one") => false,
         _ => return compared(&parts),
     };
     let Value::Composite(body) = held else {
@@ -946,21 +970,19 @@ fn fact(value: &Value) -> Option<String> {
     Some(format!("({} :{} {})", text(&of)?, called(the, many), is?))
 }
 
-/// The text of a formula or a constraint of three parts. An `=` is stored with
-/// its sides in an order of the grammar's, and the driver reads the variable it
-/// takes apart on the left.
+/// The text of a formula or a constraint of three parts, its name short, as an
+/// author writes it. An `=` is stored with its sides in an order of the
+/// grammar's, and the driver reads the variable it takes apart on the left.
 fn compared(parts: &[Value]) -> Option<String> {
-    let mut written = Vec::new();
-    for part in parts {
-        written.push(operand(part)?);
-    }
-    if let [left, sign, _] = parts
-        && word(sign) == Some("=")
-        && items(left).is_some()
-    {
-        written.swap(0, 2);
-    }
-    Some(format!("({})", written.join(" ")))
+    let [left, name, right] = parts else {
+        return None;
+    };
+    let name = short(word(name)?);
+    let (first, last) = match name == "=" && items(left).is_some() {
+        true => (right, left),
+        false => (left, right),
+    };
+    Some(format!("({} {name} {})", operand(first)?, operand(last)?))
 }
 
 /// What the driver is given a relation kept under `the` as: one of syntax by the
@@ -1209,8 +1231,8 @@ mod tests {
     /// the other rules are read.
     #[dialog_common::test]
     fn it_leaves_out_a_peers_rule_that_the_engine_cannot_say() -> Result<(), Error> {
-        let good = "(deduce {:when   #{(?f :syntax/form `(app/greet ?who))}
-                             :assert #{(?f :syntax/expansion* `(app/met ?who))}})";
+        let good = "(deduce {:when   #{(?f :syntax-form `(app/greet ?who))}
+                             :assert #{(?f :syntax-expansion* `(app/met ?who))}})";
         for (when, assert) in [
             ("(app/two (in {:a (option [?a ?b])}))", "(app/out)"),
             (
@@ -1225,8 +1247,8 @@ mod tests {
             ),
         ] {
             let text = format!(
-                "(deduce {{:when #{{(?f :syntax/form `{when})}}
-                          :assert #{{(?f :syntax/expansion* `{assert})}}}})"
+                "(deduce {{:when #{{(?f :syntax-form `{when})}}
+                          :assert #{{(?f :syntax-expansion* `{assert})}}}})"
             );
             let refused = stored(&one(&text)?, &[]).map(|_| ());
             assert!(

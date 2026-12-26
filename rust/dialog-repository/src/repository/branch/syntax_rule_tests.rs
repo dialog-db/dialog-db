@@ -4,6 +4,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+mod ahead;
 mod sync;
 
 use std::collections::BTreeSet;
@@ -48,12 +49,12 @@ fn map<'a>(entries: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
     Value::Composite(Composite::map(entries).expect("a map"))
 }
 
-/// `(_ claim/many {:the the :of ?f :is is})`
+/// `(_ dialog/claim-many {:the the :of ?f :is is})`
 fn fact(the: &str, is: Value) -> Value {
     let the = Value::Entity(format!("{the}:").parse().expect("a relation"));
     list([
         symbol("_"),
-        symbol("claim/many"),
+        symbol("dialog/claim-many"),
         map([("the", the), ("of", symbol("?f")), ("is", is)]),
     ])
 }
