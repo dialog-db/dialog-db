@@ -813,14 +813,17 @@ fn structural_edges(descriptor: &ConceptDescriptor) -> Vec<(ConceptDescriptor, P
 /// it writes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuleNames {
-    /// What it concludes, then what it waits for, then what it reads, each
-    /// sorted: a name once under each type it is given, and once under none
-    /// where it is given without.
+    /// What it concludes, then what it waits for, then what it reads, then
+    /// what it reads by a test for absence ([`tests`]), each sorted: a name
+    /// once under each type it is given, and once under none where it is
+    /// given without.
     names: Arc<[Named]>,
     /// How many of `names` it concludes.
     concluded: usize,
     /// How many it concludes or waits for.
     needed: usize,
+    /// How many it concludes, waits for or reads.
+    read: usize,
     /// Whether it puts a value in a map or a list.
     builds: bool,
     /// How it may test for absence on a cycle.
@@ -831,8 +834,8 @@ pub struct RuleNames {
 /// test ([`Polarity::tests_absence`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Testing {
-    /// A read of it tests for absence whatever cycle it is on.
-    tests: bool,
+    /// It folds: every read of it tests for absence.
+    folds: bool,
     /// A read of it does where a keyed collection is on the cycle
     /// ([`Polarity::Opaque`]).
     opaque: bool,
@@ -846,41 +849,41 @@ struct Testing {
 impl Testing {
     /// How `rule` may.
     fn of(rule: &DeductiveRule) -> Self {
-        let folds = !rule.reduce().is_empty();
-        let mut found = Self {
-            tests: folds,
-            ..Self::default()
-        };
+        if !rule.reduce().is_empty() {
+            return Self {
+                folds: true,
+                ..Self::default()
+            };
+        }
+        let mut found = Self::default();
         for (index, premise) in rule.analysis().premises().enumerate() {
-            match premise {
-                Premise::Unless(Negation(Proposition::Concept(_) | Proposition::Attribute(_)))
-                | Premise::Assert(Proposition::OptionalAttribute(_)) => found.tests = true,
-                Premise::Assert(Proposition::Concept(query)) => {
-                    found.tests = found.tests
-                        || query.widens()
-                        || selecting_tests(&query.predicate)
-                        || reads_one(&query.predicate) && decides(rule, index, query);
-                }
-                Premise::Assert(Proposition::Attribute(read)) => {
-                    found.opaque |= read.unrewritten_collection_read().is_some();
-                    if !found.tests && read.cardinality() == Cardinality::One {
-                        match read.occurrence() {
-                            Some(query) if passes_along(rule, index, &query) => {
-                                found.passes = true;
-                            }
-                            _ => found.tests = true,
-                        }
-                    }
-                }
-                _ => {}
-            }
-            if found.tests {
-                // The rest is asked only of a cycle no rule tests on.
-                return found;
+            if let Premise::Assert(Proposition::Attribute(read)) = premise {
+                found.opaque |= read.unrewritten_collection_read().is_some();
+                found.passes |=
+                    read.cardinality() == Cardinality::One && !tests(rule, index, premise);
             }
         }
         found.makes = makes_another_of(rule, |_| true);
         found
+    }
+}
+
+/// Whether `premise`, that of `rule` at `index`, tests for absence wherever
+/// what it reads is on a cycle with the rule.
+fn tests(rule: &DeductiveRule, index: usize, premise: &Premise) -> bool {
+    match premise {
+        Premise::Unless(Negation(Proposition::Concept(_) | Proposition::Attribute(_)))
+        | Premise::Assert(Proposition::OptionalAttribute(_)) => true,
+        Premise::Assert(Proposition::Concept(query)) => {
+            query.widens()
+                || selecting_tests(&query.predicate)
+                || reads_one(&query.predicate) && decides(rule, index, query)
+        }
+        Premise::Assert(Proposition::Attribute(read)) => {
+            read.cardinality() == Cardinality::One
+                && !(read.occurrence()).is_some_and(|query| passes_along(rule, index, &query))
+        }
+        _ => false,
     }
 }
 
@@ -915,7 +918,8 @@ impl RuleNames {
 
     /// What its body reads, through the concepts it reads as well.
     pub fn reads(&self) -> impl Iterator<Item = &Arc<str>> {
-        self.names[self.needed..].iter().map(|(name, _)| name)
+        let reads = self.names[self.needed..self.read].iter();
+        reads.map(|(name, _)| name)
     }
 
     /// What it concludes and what it reads.
@@ -933,30 +937,37 @@ impl RuleNames {
     /// Whether a cycle of `rules` may be one through an absence test, over
     /// which the analysis sets a rule aside ([`QuarantineReason::Cycle`]):
     /// `false` only where none of them can make it one. `names` are those on
-    /// it.
+    /// it: a rule of the cycle that tests for something else, such as the
+    /// stored state of what it reads, makes it none.
     pub fn test_absence<'a>(
         rules: impl IntoIterator<Item = &'a RuleNames>,
-        names: impl IntoIterator<Item = &'a str>,
+        names: &HashSet<&str>,
     ) -> bool {
         let halves = [NameShape::Symbol, NameShape::Position].map(half_name);
         let collected = |name: &str| {
             let half = name.split_once('/').map(|(_, half)| half);
             half.is_some_and(|half| halves.contains(&half))
         };
-        let opaque = names.into_iter().any(collected);
+        let opaque = names.iter().copied().any(collected);
         let (mut passes, mut makes) = (false, false);
         rules.into_iter().any(|rule| {
             passes |= rule.testing.passes;
             makes |= rule.testing.makes;
-            rule.testing.tests || opaque && rule.testing.opaque || passes && makes
+            rule.tests(names) || opaque && rule.testing.opaque || passes && makes
         })
+    }
+
+    /// Whether it reads one of `names` by a test for absence.
+    fn tests(&self, names: &HashSet<&str>) -> bool {
+        let mut tested = self.names[self.read..].iter();
+        self.testing.folds || tested.any(|(name, _)| names.contains(&**name))
     }
 
     /// Each type the rule, or a concept it reads, gives a name of these:
     /// at least every one the analysis can find it to give on a cycle
     /// ([`ProgramAnalysis::typed_cycles`]). An attribute premise gives none.
     pub fn types(&self) -> impl Iterator<Item = (&Arc<str>, Type)> {
-        let names = self.names.iter();
+        let names = self.names[..self.read].iter();
         names.filter_map(|(name, kind)| Some((name, (*kind)?)))
     }
 }
@@ -1028,6 +1039,24 @@ impl Naming<'_> {
                 let name = self.name(the);
                 self.list.push((name, kind));
             }
+        }
+    }
+
+    /// Read what `premise` does.
+    fn reads(&mut self, premise: &Premise) {
+        let (Premise::Assert(read) | Premise::Unless(Negation(read))) = premise;
+        match read {
+            Proposition::Concept(query) => self.concept(&query.predicate),
+            Proposition::Attribute(read) => self.premise(read),
+            Proposition::OptionalAttribute(read) => self.premise(read.query()),
+            Proposition::Shaped(shaped) => match &**shaped {
+                Shaped::Read(read) => match &read.the {
+                    Selected::Relation(the) => self.term(the, None),
+                    Selected::Collection(the) => self.attribute(the, None),
+                },
+                Shaped::Formula(_) => {}
+            },
+            Proposition::Formula(_) | Proposition::Constraint(_) | Proposition::Resolver(_) => {}
         }
     }
 
@@ -2935,27 +2964,20 @@ impl ProgramAnalysis {
         }
         let needed = settle(naming.list, concluded);
         for premise in rule.analysis().premises() {
-            let (Premise::Assert(read) | Premise::Unless(Negation(read))) = premise;
-            match read {
-                Proposition::Concept(query) => naming.concept(&query.predicate),
-                Proposition::Attribute(read) => naming.premise(read),
-                Proposition::OptionalAttribute(read) => naming.premise(read.query()),
-                Proposition::Shaped(shaped) => match &**shaped {
-                    Shaped::Read(read) => match &read.the {
-                        Selected::Relation(the) => naming.term(the, None),
-                        Selected::Collection(the) => naming.attribute(the, None),
-                    },
-                    Shaped::Formula(_) => {}
-                },
-                Proposition::Formula(_) | Proposition::Constraint(_) | Proposition::Resolver(_) => {
-                }
+            naming.reads(premise);
+        }
+        let read = settle(naming.list, needed);
+        for (index, premise) in rule.analysis().premises().enumerate() {
+            if tests(rule, index, premise) {
+                naming.reads(premise);
             }
         }
-        settle(list, needed);
+        settle(list, read);
         RuleNames {
             names: list.drain(..).collect(),
             concluded,
             needed,
+            read,
             builds: deepening::builds(rule),
             testing: Testing::of(rule),
         }

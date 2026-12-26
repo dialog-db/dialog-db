@@ -728,7 +728,7 @@ impl<'g> Program<'g> {
         let rules = names
             .iter()
             .flat_map(|name| self.listed(|held| held.from.get(*name)));
-        RuleNames::test_absence(rules, names.iter().copied())
+        RuleNames::test_absence(rules, names)
     }
 
     /// Leave the names `name` leads to in `to`, alone.
