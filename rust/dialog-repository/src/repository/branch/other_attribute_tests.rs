@@ -5,12 +5,13 @@
 
 use anyhow::Result;
 use dialog_corpus::{Changes, Value};
+use dialog_peer::helpers::Seed;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::{ConceptQuery, DeductiveRule, Parameters, Term};
 use futures_util::TryStreamExt as _;
 use serde_json::json;
 
-use super::cold_lookup_tests::{Env, entity, fact, replica_of};
+use super::cold_lookup_tests::{Env, REPLICA, entity, fact, replica_of};
 use crate::Branch;
 use crate::helpers::Order;
 
@@ -45,7 +46,7 @@ fn tied() -> Result<DeductiveRule> {
 /// A replica that holds nothing of 2,000 entities, one of whose `cell/n` is
 /// `stored`, beside [`BESIDE`] facts of `other` that hold a 4, if named.
 async fn replica(stored: &Value, other: Option<&str>) -> Result<(Env, Branch)> {
-    replica_of(async |upstream, operator| {
+    replica_of(&Seed::new(REPLICA), async |upstream, operator| {
         let mut facts = Vec::new();
         for at in 0..2_000 {
             let is = match at {
