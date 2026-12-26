@@ -4,13 +4,14 @@
 
 use dialog_capability::Provider;
 use dialog_corpus::{FetchBudget, Speculation};
+use dialog_peer::helpers::Seed;
 use dialog_query::DeductiveRule;
 use dialog_query::rule::DeductiveRuleDescriptor;
 use serde_json::json;
 
 use super::*;
 use crate::helpers::{Order, levels};
-use crate::repository::branch::cold_lookup_tests::replica_of;
+use crate::repository::branch::cold_lookup_tests::{REPLICA, replica_of};
 
 /// About what a space in use holds of either kind.
 const ORDINARY: usize = 135;
@@ -76,11 +77,12 @@ async fn it_waits_once_for_the_rules_of_a_small_space() -> Result<()> {
         for at in 0..OTHERS {
             facts.extend(facts_of(&expands(&format!("other/w{at}"), "app/say")?));
         }
-        let (env, branch) = replica_of(async |upstream, session| {
+        let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, session| {
             for at in 0..ORDINARY {
                 commit(upstream, session, ordinary(at)?).await?;
             }
-            Ok(commit(upstream, session, Recorded(facts)).await?)
+            commit(upstream, session, Recorded(facts)).await?;
+            Ok(())
         })
         .await?;
         let mut rules = branch.syntax_rules();
@@ -113,11 +115,12 @@ async fn it_waits_once_for_the_rules_of_a_small_space() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_body_from_the_blocks_asked_for_ahead() -> Result<()> {
     for order in Order::ALL {
-        let (env, branch) = replica_of(async |upstream, session| {
+        let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, session| {
             for at in 0..ORDINARY {
                 commit(upstream, session, ordinary(at)?).await?;
             }
-            Ok(commit(upstream, session, Recorded(raw_titles()?)).await?)
+            commit(upstream, session, Recorded(raw_titles()?)).await?;
+            Ok(())
         })
         .await?;
         let queue = Provider::<Speculation>::execute(&env, ()).await;
