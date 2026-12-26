@@ -163,7 +163,7 @@ async fn whatever_the_check_accepts_of_several_relations_answers() -> Result<()>
     let mut answered = 0;
     for select in &selects {
         let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-        let checked = dialog_notation::check(&analyzer, &format!("{CLAIMS} {select}"));
+        let checked = dialog_notation::compiler::check(&analyzer, &format!("{CLAIMS} {select}"));
         // Every shape here is one an author may write: the check accepts
         // it, never refusing it for a reason of the notation's own.
         if let Some(refusal) = checked.refusals().next() {
