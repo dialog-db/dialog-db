@@ -399,11 +399,38 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             fact.is = guarded(&fact.is, kind, &guards, Guard::Listed);
         }
     }
+    // No fact reads what an equality alone takes out of a value, nor what a
+    // `coalesce` gives, so each is guarded where it is given.
+    let unread: std::collections::BTreeMap<_, _> = guards
+        .iter()
+        .filter(|(name, _)| !demanded.bound.contains(*name))
+        .map(|(name, cases)| (name.clone(), cases.clone()))
+        .collect();
+    for premise in &mut primitive.when {
+        let Premise::Constraint { left, name, right } = premise else {
+            continue;
+        };
+        if name == "=" {
+            for side in [left, right] {
+                if matches!(side, Syntax::Map(_) | Syntax::Tuple(_)) {
+                    *side = guarded(side, &Type::Any, &unread, Guard::Open);
+                }
+            }
+        } else if name == "coalesce"
+            && let Some((_, Syntax::Variable(_), _)) =
+                coalesced(&super::apply_parts(left.clone(), name, right.clone()))
+        {
+            *right = guarded(right, &Type::Any, &guards, Guard::Open);
+        }
+    }
     let typed: Vec<(String, Type)> = primitive
         .when
         .iter()
         .filter_map(|premise| match premise {
             Premise::Fact(fact) => Some(listings(&fact.is)),
+            Premise::Constraint { left, name, right } if name == "=" => {
+                Some([listings(left), listings(right)].concat())
+            }
             _ => None,
         })
         .flatten()
@@ -1057,6 +1084,12 @@ fn guarded(
                 })
                 .collect(),
         ),
+        (Syntax::Tuple(items), Type::Any) => Syntax::Tuple(
+            items
+                .iter()
+                .map(|item| guarded(item, kind, guards, of))
+                .collect(),
+        ),
         _ => is.clone(),
     }
 }
@@ -1516,6 +1549,7 @@ fn listings(value: &Syntax) -> Vec<(String, Type)> {
             .iter()
             .flat_map(|(_, member_value)| listings(member_value))
             .collect(),
+        Syntax::Tuple(items) => items.iter().flat_map(listings).collect(),
         _ => Vec::new(),
     }
 }

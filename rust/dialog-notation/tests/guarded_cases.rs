@@ -93,3 +93,61 @@ async fn it_concludes_no_case_a_peer_widens_its_read_by() -> Result<()> {
     assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
 }
+
+/// However the value reaches the head, a case that a second claim of what is
+/// read lists, and the target does not, is not concluded.
+#[dialog_common::test]
+async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
+    let claims = "(claim (:c/on text) :xyz.c/on)
+        (claim (:c/s [:done :todo]) :xyz.c/s) (claim (:c/other [:done :huge]) :xyz.c/s)
+        (claim (:c/r {:m [:done :todo]}) :xyz.c/r) (claim (:c/r2 {:m [:done :huge]}) :xyz.c/r)
+        (claim (:c/k* {text [:done :todo]}) :xyz.c.k) (claim (:c/k2* {text [:done :huge]}) :xyz.c.k)
+        (claim (:c/many* [:done :todo]) :xyz.c/many) (claim (:c/many2* [:huge]) :xyz.c/many)
+        (claim (:c/any any) :xyz.c/any) (claim (:c/list any) :xyz.c/list)
+        (claim (:c/none [:done :todo]) :xyz.c/none)
+        (claim (:out/s* [:done :todo]) :xyz.out/s)";
+    let facts = "(assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\"))
+        (assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))
+        (assert (c:1 :c/many* :done)) (assert (c:2 :c/many2* :huge))
+        (assert (c:1 :c/any {:m :done})) (assert (c:2 :c/any {:m :huge}))
+        (assert (c:1 :c/list [\"x\" :done])) (assert (c:2 :c/list [\"x\" :huge]))
+        (assert (c:1 :c/r {:m :done})) (assert (c:2 :c/r2 {:m :huge}))
+        (assert (c:1 :c/k* {\"a\" :done})) (assert (c:2 :c/k2* {\"a\" :huge}))";
+    let mut wrong = Vec::new();
+    for read in [
+        "(?t :c/s ?v)",
+        "(?t :c/s ?w) (?v = ?w)",
+        "(?t :c/many* (max ?v))",
+        "(?t :c/r {:m ?v})",
+        "(?t :c/r ?r) (?r = {:m ?v})",
+        "(?t :c/r ?r) ({:m ?w} = ?r) (?w = ?v)",
+        "(?t :c/k* {\"a\" ?v})",
+        "(?t :c/k* {?k ?v})",
+        "(?t :c/s ?u) ({:source ?u :fallback :done} coalesce ?v)",
+        "(?t :c/none (option ?u)) (?t :c/s ?f) ({:source ?u :fallback ?f} coalesce ?v)",
+        "(?t :c/none (option ?u)) (?t :c/s ?f) ({:source ?u :fallback ?f} coalesce ?w) (?w = ?v)",
+        "(?t :c/any ?r) (?r = {:m ?v})",
+        "(?t :c/list ?r) (?r = [\"x\" ?v])",
+        "(?t :c/list [\"x\" ?v])",
+    ] {
+        for rule in [
+            "(deduce (?t :out/s* ?v) (?t :c/on ?on) READ)",
+            "(effect (?t :c/on ?on) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
+        ] {
+            let rule = rule.replace("READ", read);
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(claims).await?;
+            let said = notebook.submitted(&rule).await;
+            notebook.submit(facts).await?;
+            let rows = notebook.submitted(READ).await?.0;
+            if rows != ["(c:1 :out/s* :done)"] {
+                let said = said
+                    .map(|(_, said)| said.len())
+                    .map_err(|e| format!("{e:#}"));
+                wrong.push(format!("{rule}: {rows:?} {said:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
