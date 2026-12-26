@@ -888,3 +888,55 @@ What was run:
 
 Not judged: 71 random texts, mostly with a name read only under `unless`, are
 refused as written and accepted once stored.
+
+### The fixes, and the merge of #1731 and #1817, at `82089d40e` (2026-12-26)
+
+**F2 to F4 are fixed. F1 is fixed for a constant that is the whole value, and
+still there for one inside a pattern.**
+
+**F1, serious, what is left.** Silent, as before:
+
+    (deduce (?f :my/n* [?x [4 5]]) (?f :syntax/form `(app/p ?x)))
+    (deduce (?f :syntax/expansion* `(app/is))
+      (?f :syntax/form `(app/p ?x)) (?f :my/n* [_ [?y ?z]]))
+
+This expands as written and never once stored. So do `{:a [4 5] :b ?x}` read by
+`{:a [?q ?r] ... _}`, and, on the reading side, `[[4 5] 6]` read by `[[4 5] ?r]`.
+Read back, the inner constant is `'[4 5]`: `operand` takes off the quote of the
+whole value, and `text`, which writes what is inside, does not. Two things go
+with it:
+
+- `[?x [4 5]]` and `[?x '[4 5]]` are stored under one name, though they answer
+  differently. The refusal of a value after `'` looks at the whole value only, so
+  it has to look inside too once the quote is taken off there.
+- A record inside, `[?x {:a 4}]`, cannot be stored at all: "(quote a: 4) quotes
+  more than one form", of a text the author did not write.
+
+**F5, small. A rule that passes a tree written after `'` is not seen as passing a
+tree until it is stored.** With `(?f :my/n* '(quote 4))` or `'[sym 4]` in one rule,
+`(?f :my/n* 4)` in another is accepted as written and refused in the stored set
+(180 of 4,418 cases). It never matches, so the refusal is right and belongs at
+the check. From the answers, not from the cause.
+
+What the lead suggested trying:
+
+- `(quote (quote 4))` in a rule: stored and read back, it answers the same.
+- A constant that holds only `_`, or `?x`, after `'`: refused when stored, with "deduce:1:…
+  has no written form". That is safe, but it names a rule by its hash to an
+  author who has just written it. `'(app/o _)` as an expansion is refused so too.
+
+What was run:
+
+- 4,418 rules of constants in an own relation, every one of 46 heads against 67
+  reads, `=` and `unless`; 206 of `option` and types; the 965 of before; 94 of blanks
+  and quotes. Written and stored differ silently in 8, all F1.
+- 15,000 random rule texts: no answer changed since `f84e45d97`. Stored and read
+  back, every one that is accepted both ways answers the same; three did not
+  before.
+- 9,008 texts: three newly refused, all for `float32` or `float64`; none newly
+  accepted.
+
+The merge: the tree is that of a clean merge, but for `float32_class.rs`, one line
+of `float_class.rs` and four documents. A macro that writes `float32`, or passes
+one on to a claim, is refused by its new message. A form that holds the word as
+data is still read.
