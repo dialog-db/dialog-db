@@ -370,3 +370,80 @@ async fn it_sends_one_command_where_untyped_fields_meet() -> Result<()> {
     }
     Ok(())
 }
+
+#[dialog_common::test]
+async fn zz_once() -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let (u, f) = (Value::UnsignedInt(7), Value::Float(7.0));
+    let d = Value::Float(16777216.0);
+    let read = |the: &str, of: &str, by: &str, card: &str, kind: Option<&str>| {
+        let mut n = json!({ "the": the, "cardinality": card });
+        if let Some(kind) = kind {
+            n["as"] = json!(kind);
+        }
+        json!({ "assert": { "with": { "n": n } }, "where": { "this": var(of), "n": var(by) } })
+    };
+    for (head_name, head_kind) in [("any", None), ("number", Some("number:")), ("float", Some("float:")), ("integer", Some("integer:"))] {
+        let mut n = json!({ "the": "issue/n", "cardinality": "many" });
+        if let Some(kind) = head_kind {
+            n["as"] = json!(kind);
+        }
+        let head = json!({ "with": { "n": n } });
+        for card in ["one", "many"] {
+            let issue = read("cmd.number/issue", "c", "this", "one", Some("entity:"));
+            let bodies = [
+                ("n then w", vec![read("cmd.number/n", "c", "n", card, None), read("cmd.number/w", "c", "w", "one", Some("text:")), issue.clone()]),
+                ("w then n", vec![read("cmd.number/w", "c", "w", "one", Some("text:")), read("cmd.number/n", "c", "n", card, None), issue.clone()]),
+            ];
+            for (body_name, body) in bodies {
+                let rule: InductiveRule = match serde_json::from_value(json!({ "assert!": head, "when": body })) {
+                    Ok(rule) => rule,
+                    Err(error) => { println!("ZZ {head_name} {body_name}: refused {error}"); continue; }
+                };
+                for value in [&u, &f, &Value::SignedInt(7), &d] {
+                    // which rows go in which commit
+                    for (when, split) in [
+                        ("together", vec![vec!["n", "w", "i"]]),
+                        ("n first", vec![vec!["n", "i"], vec!["w"]]),
+                        ("w first", vec![vec!["w", "i"], vec!["n"]]),
+                        ("i last", vec![vec!["w", "n"], vec!["i"]]),
+                        ("two commands", vec![vec!["n", "w", "i", "n2", "w2", "i2"]]),
+                    ] {
+                        let (operator, profile) = test_session_with_peer().await;
+                        let repository = test_repo(&operator, &profile).await;
+                        let branch = repository.branch("main").open().perform(&operator).await?;
+                        if let Err(error) = branch.transaction().assert(Transient(rule.conclusion().this())).assert(rule.clone()).commit().publish().perform(&operator).await {
+                            println!("ZZ {head_name} refused at commit {error}");
+                            continue;
+                        }
+                        branch.refresh(&operator).await?;
+                        let mut sent = Vec::new();
+                        for part in split {
+                            let mut changes = Changes::new();
+                            for row in part {
+                                let of = entity(if row.ends_with('2') { "cmd:2" } else { "cmd:0" });
+                                let (the, is) = match row {
+                                    "n" => ("cmd.number/n", value.clone()),
+                                    "n2" => ("cmd.number/n", u.clone()),
+                                    "w" | "w2" => ("cmd.number/w", Value::String("w".into())),
+                                    _ => ("cmd.number/issue", Value::Entity(entity("issue:0"))),
+                                };
+                                changes.associate(relation(the), of, is, if row.starts_with('n') && card == "many" { Cardinality::Many } else { Cardinality::One });
+                            }
+                            let batch = branch.transaction().assert(changes).commit().perform(&operator).await?;
+                            for instruction in batch.induced().clone().into_instructions() {
+                                if let Instruction::Assert(fact, _) = instruction {
+                                    sent.push(fact.is);
+                                }
+                            }
+                            batch.publish().perform(&operator).await?;
+                            branch.refresh(&operator).await?;
+                        }
+                        println!("ZZ head {head_name} {card} {body_name} {value:?} {when}: {sent:?}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
