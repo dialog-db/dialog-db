@@ -10,7 +10,6 @@ use crate::error::EvaluationError;
 use crate::formula::query::FormulaQuery;
 use crate::selection::{Binding, Match};
 use crate::term::Term;
-use crate::type_system::Type as Kind;
 use crate::{Parameters, Value};
 
 use std::sync::Arc;
@@ -29,13 +28,6 @@ pub struct Bindings {
 
     /// The formula application these bindings belong to (kept for identity only)
     pub formula: Arc<FormulaQuery>,
-
-    /// Variables the formula's outputs are written into that the rule
-    /// reads through a sized float, each with its type: a value made into
-    /// one is read through the type before it is compared with the value
-    /// the row holds. Set for a formula under `unless` alone
-    /// ([`crate::planner::Header::viewed`]).
-    pub viewed: Option<Arc<Vec<(String, Kind)>>>,
 }
 
 impl Bindings {
@@ -45,15 +37,7 @@ impl Bindings {
             source: source.into(),
             terms,
             formula,
-            viewed: None,
         }
-    }
-
-    /// These bindings, each output written into a variable of `viewed`
-    /// read through its type ([`Self::viewed`](Bindings)).
-    pub(crate) fn viewed(mut self, viewed: Option<Arc<Vec<(String, Kind)>>>) -> Self {
-        self.viewed = viewed;
-        self
     }
 
     /// Read a typed value from the bindings using a parameter name
@@ -127,15 +111,6 @@ impl Bindings {
             return Ok(());
         }
 
-        // A value made into a variable the rule reads through a sized
-        // float is read through it, under `unless` as the same formula
-        // outside it binds it through an equality of the type.
-        let read = self.viewed.as_ref().and_then(|viewed| {
-            let name = param.name()?;
-            let (_, kind) = viewed.iter().find(|(viewed, _)| viewed == name)?;
-            kind.view(value.clone())
-        });
-        let value = read.as_ref().unwrap_or(value);
         // A number the row holds already is compared with the value made
         // as a number written out is, one number by `Value::same_number`:
         // a value a formula makes is no stored value a type reads, so it

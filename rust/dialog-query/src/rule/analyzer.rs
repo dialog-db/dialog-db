@@ -768,11 +768,16 @@ pub(crate) fn analyze_head(
             .iter()
             .any(|operand| !operand.optional && operand.variable == name)
     };
-    let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
-        AnalysisError::Inference {
-            reason: err.to_string(),
-        }
-    })?;
+    let written: BTreeSet<&str> = operands
+        .iter()
+        .map(|operand| operand.variable.as_str())
+        .collect();
+    let mut types =
+        TypeEnv::infer_requiring(&premises, &head, &written, &required).map_err(|err| {
+            AnalysisError::Inference {
+                reason: err.to_string(),
+            }
+        })?;
 
     // Premises can be written in any order. A producer may establish
     // a tighter bound for an intermediate after its consumer was seen.
@@ -910,6 +915,11 @@ pub(crate) fn analyze_head(
         let Some(declared) = operand.declared.clone() else {
             continue;
         };
+        // A number the premises meet in as it is stored is seen through the
+        // field's type once they met.
+        if types.seen().contains_key(field) {
+            continue;
+        }
         let Some(inferred) = types.get(field) else {
             continue;
         };

@@ -16,7 +16,6 @@ use crate::supplied::{
     self, EXPAND, EXPAND_CELLS, READ, READ_CELLS, SyntaxExpandQuery, SyntaxReadQuery,
 };
 use crate::term::Term;
-use crate::type_system::Type as Kind;
 use crate::types::Any;
 use crate::{Binding, Environment, Formula, Parameters, Requirement, Schema, Value, try_stream};
 use dialog_common::Holds;
@@ -215,25 +214,26 @@ impl FormulaQuery {
     /// the instantiation (the data's type); *constant* numeric
     /// members — literals — are then converted into it
     /// ([`Numeric::adapt`]): exactly into a natural or an integer, to
-    /// the nearest float into a float. `None` means some literal has no
-    /// form in the row's
-    /// type: the row is a non-match. Data values are never touched —
+    /// the nearest float into a float. One with no form in the row's type,
+    /// `1.5` beside a natural, stays the number it is. Inference refuses
+    /// that of a formula that must hold, and one under `unless` computes it
+    /// by value. Data values are never touched —
     /// only literals adapt, which is the strict-data /
     /// polymorphic-literal split (see notes/formula-schemes.md).
-    fn adapt_literals(&self, row: &Match) -> Option<Parameters> {
+    fn adapt_literals(&self, row: &Match) -> Parameters {
         let mut parameters = self.parameters();
-        let mut instantiation: HashMap<&str, ((bool, u8), ValueType)> = HashMap::new();
+        let mut instantiation: HashMap<&str, (u8, ValueType)> = HashMap::new();
 
         // First pass: the row's instantiation per scheme group, from
         // variable members bound to numeric values: the widest type among
         // what the formula is computed of. A result the row already holds
         // may have been read as another type, and is compared by value, so
-        // it says the type only where nothing else does.
+        // it says nothing of the type.
         for (slot, cell) in self.cells().iter() {
             // The signed image of a scheme, a difference's result, is the
             // instantiation read as a number that may be negative, not
             // what instantiates it: a natural `3 - 5` is the integer `-2`.
-            if cell.is_signed() {
+            if cell.is_signed() || !matches!(cell.requirement(), Requirement::Required(_)) {
                 continue;
             }
             let Some(label) = cell.scheme_label() else {
@@ -246,13 +246,12 @@ impl FormulaQuery {
                 && let Ok(Binding::Present(value)) = row.lookup(term)
                 && Numeric::try_from(value.clone()).is_ok()
             {
-                let of = matches!(cell.requirement(), Requirement::Required(_));
                 let wide = match value.data_type() {
                     ValueType::UnsignedInt => 0,
                     ValueType::SignedInt => 1,
                     _ => 2,
                 };
-                let found = ((of, wide), value.data_type());
+                let found = (wide, value.data_type());
                 instantiation
                     .entry(label)
                     .and_modify(|held| {
@@ -265,7 +264,7 @@ impl FormulaQuery {
         }
 
         if instantiation.is_empty() {
-            return Some(parameters);
+            return parameters;
         }
 
         // Second pass: adapt constant members into their group's
@@ -291,23 +290,21 @@ impl FormulaQuery {
             let Ok(literal) = Numeric::try_from(value.clone()) else {
                 continue;
             };
-            let instantiated = literal.adapt(*target)?;
+            let Some(instantiated) = literal.adapt(*target) else {
+                continue;
+            };
             adapted.push((slot.to_string(), Term::Constant(Value::from(instantiated))));
         }
         for (slot, term) in adapted {
             parameters.insert(slot, term);
         }
-        Some(parameters)
+        parameters
     }
 
     /// Computes matches using this formula
     pub fn compute(&self, input: Match) -> Result<Vec<Match>, EvaluationError> {
         let formula = Arc::new(self.clone());
-        let Some(parameters) = self.adapt_literals(&input) else {
-            // A literal has no lossless form in the row's type: the
-            // row is a non-match.
-            return Ok(vec![]);
-        };
+        let parameters = self.adapt_literals(&input);
         let mut bindings = Bindings::new(formula, input, parameters);
         self.resolve(&mut bindings)
     }
@@ -340,24 +337,8 @@ impl FormulaQuery {
         matched: Match,
         cache: &FormulaCache,
     ) -> Result<Vec<Match>, EvaluationError> {
-        self.expand_viewed(matched, cache, None)
-    }
-
-    /// [`expand_with`](Self::expand_with), each output named in `viewed`
-    /// read through its type before it is compared with the value the
-    /// row holds ([`Bindings::viewed`]).
-    fn expand_viewed(
-        &self,
-        matched: Match,
-        cache: &FormulaCache,
-        viewed: Option<Arc<Vec<(String, Kind)>>>,
-    ) -> Result<Vec<Match>, EvaluationError> {
         let formula = Arc::new(self.clone());
-        let Some(parameters) = self.adapt_literals(&matched) else {
-            // A literal has no lossless form in the row's type: the
-            // row is a non-match.
-            return Ok(vec![]);
-        };
+        let parameters = self.adapt_literals(&matched);
         // One that makes text makes no more than a few times what it reads.
         let writes = matches!(
             self,
@@ -373,7 +354,7 @@ impl FormulaQuery {
                 };
             }
         }
-        let mut bindings = Bindings::new(formula, matched, parameters).viewed(viewed);
+        let mut bindings = Bindings::new(formula, matched, parameters);
         match self.resolve_with(&mut bindings, cache) {
             Ok(output) => Ok(output),
             Err(EvaluationError::Conflict { .. })
@@ -392,18 +373,6 @@ impl FormulaQuery {
         self,
         selection: M,
         env: &Env,
-    ) -> impl Selection {
-        self.evaluate_viewed(selection, env, None)
-    }
-
-    /// [`evaluate`](Self::evaluate), each output named in `viewed` read
-    /// through its type before it is compared with the value the row
-    /// holds ([`crate::planner::Header::viewed`]).
-    pub fn evaluate_viewed<M: Selection, Env: Holds + ?Sized>(
-        self,
-        selection: M,
-        env: &Env,
-        viewed: Option<Arc<Vec<(String, Kind)>>>,
     ) -> impl Selection {
         let formula = self;
         let cache = FormulaCache::of(env);
@@ -444,7 +413,7 @@ impl FormulaQuery {
                 _ => {}
             }
             for await candidate in selection {
-                for extension in formula.expand_viewed(candidate?, &cache, viewed.clone())? {
+                for extension in formula.expand_with(candidate?, &cache)? {
                     yield extension;
                 }
             }

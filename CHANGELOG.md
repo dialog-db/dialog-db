@@ -1447,8 +1447,8 @@ What this changes for you:
 - `(natural ?n)` times `-1`, or plus `1.5`, is refused in every order,
   `TypeError::TypeInference`, and the reason names the number, its types and
   the type the operand is read as. With the arithmetic written first it was
-  accepted and answered nothing. For `-1`, read `?n` as an integer; a natural
-  and an integer will mix ([#1079](https://github.com/dialog-db/dialog-db/issues/1079)).
+  accepted and answered nothing. The one with `-1` is accepted again since
+  [#1079](https://github.com/dialog-db/dialog-db/issues/1079), and answers.
 - Operands read as a whole number and as a float, `(natural ?n)` plus
   `(float ?f)`, are refused in every order, as release 0.5.0 refuses them.
   They were accepted in some. Read both as floats, or make the float whole
@@ -1457,8 +1457,7 @@ What this changes for you:
 - `(?t text/length ?n) (integer ?n)` is accepted in every order. So is a
   formula whose result is read as another number type than its operands, and
   one of a natural and an integer. Each was accepted in some orders, and
-  answered rightly there. In notation, over declared relations, a mix of
-  number types is refused as before (`Error::Unsupported`).
+  answered rightly there.
 - A difference of naturals read as a natural is accepted by the engine, and
   answers the differences that are naturals. It was refused in every order.
 - Arithmetic of written numbers alone is of their type: `1 + 2` times `1.5`
@@ -2005,6 +2004,39 @@ and its answers depend on what had arrived.
   hold the earlier form of a reader beside the new one: both answer, and
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
+
+### Breaking: the claim a rule writes into does not decide which numbers meet
+
+[#1944](https://github.com/dialog-db/dialog-db/pull/1944), for [#1807](https://github.com/dialog-db/dialog-db/issues/1807).
+
+`:b/any` is claimed `any` and holds `3.5`, and `:b/two` holds `3`. The premises
+`(?b :b/any ?n) (?b :b/two ?n)` answer nothing in a select, since `3.5` is not
+`3`. In a rule written into an `integer` claim they answered `3`: the claim's
+type was put on the read, which then saw `3.5` as `3` before the two were
+compared. A length of 3 beside a stored `3.5` met it in a select too. Now the
+premises are compared first, by the exact numbers, and the claim then sees the
+number they met in through its type.
+
+What this changes for you:
+
+- **Results differ**: a rule that reads one number twice, or beside a length, a
+  count or another number a premise makes, answers the rows its premises answer
+  in a select. `3.5` beside `3` is no row, whatever claim it is written into.
+- `3.5` read twice and written into an `integer` or a `natural` claim is `3`, as
+  before. Into `any` or `float` it is `3.5`.
+- The same holds under `unless`: `(unless (?b :b/two ?n))` with `3` there does
+  not leave out a `3.5`.
+- What a formula makes is compared so too, also under `unless`: `2` less `1` is
+  `1`, so it does not leave out a stored `1.5`, and a `natural` claim then holds
+  `1`. Nothing was written there.
+- It holds for what a rule writes as a member of a record, for an effect, for
+  variables tied by `=`, and for every number type, sized ones among them.
+- What is no number is still not written into a claim of one.
+- A rule that reads its number once, with none of it under `unless`, is as it
+  was, and so is its identity.
+
+Why: which rows a rule has is decided by its premises. A type says how a
+reader sees a number, and the reader here is the claim.
 
 ### A number looked up by its value answers in the layer that holds it
 
@@ -2985,6 +3017,59 @@ What this changes for you:
 Why: what a branch says of itself does not depend on whether its commits are
 published at once or link by link.
 
+### Breaking: a natural and an integer are computed together, as integers
+
+[#1870](https://github.com/dialog-db/dialog-db/pull/1870), for [#1079](https://github.com/dialog-db/dialog-db/issues/1079).
+
+Every natural is an integer, so a sum, a difference, a product or a remainder
+of a natural and an integer is one of integers, whatever order the premises
+are written in. The notation refused it, and the engine refused some of it and
+lost rows of the rest.
+
+What this changes for you:
+
+- `(?p :a/n ?n) (?p :a/i ?i) ({:of ?n :with ?i} math-sum ?r)`, with `:a/n` a
+  natural and `:a/i` an integer, is accepted. So is a negative number written
+  beside a natural, `?n` times `-1`, in the formula or tied to a variable of
+  it. What they make is an integer: into a field of a natural it is refused at
+  the check.
+- A natural and what a formula makes are computed as integers where that may be
+  below zero. `?m` plus `?d`, with `?d` the difference of two naturals,
+  answered only the rows whose difference is a natural.
+- A variable that is only equal to another, `?d` of `(?d = ?i)`, is computed
+  with in the type `?i` is read as. Beside a natural it was read as one, so an
+  effect lost the rows where `?i` is below zero.
+- A quotient of a natural by an integer is accepted. It divides as floats, as
+  every quotient does.
+- What is made of numbers written out is of the type of its value. A natural
+  plus `1 - 3` is an integer, and refused into a field of a natural; a
+  `natural8` plus `1 - 3` is refused, as with `-2` written. Both were accepted
+  and answered nothing.
+- The remainder has the sign of the number divided, as it had: `-7` modulo `3`
+  is `-1`.
+- A result past 128 bits, and one of a natural above 2^127 - 1 and an integer,
+  is no row.
+- A whole number and a float are refused still, and so is a sized type beside
+  another type.
+
+Why: `?balance - ?spent` had to be written with both relations declared alike,
+and a rule that lost rows said nothing of it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no identity changes. A rule of this release
+that computes a natural with a negative number written out is one an older
+release refuses: synced to one, it is set aside there, and answers nothing. A
+stored rule that adds a natural and a difference answers rows it left out.
+
+A stored rule that computes a whole number with a variable equal to a float,
+`?n` plus `?d` with `(?d = ?f)`, answered the rows where the float is whole.
+It is set aside now, as one that reads the float itself is, and answers
+nothing; `math-floor`, `math-round` or `math-truncate` of the float makes it a
+rule again. A stored rule of a `natural8` and a variable equal to another
+number answers rows it left out, and beside a float it computes with the
+fraction: `1` plus `1.5` was `2` and is `2.5`.
+
 ### Breaking: two first starts at once end with one key and one home
 
 [#1726](https://github.com/dialog-db/dialog-db/pull/1726), for [#1681](https://github.com/dialog-db/dialog-db/issues/1681).
@@ -3505,6 +3590,48 @@ What this changes for you:
 
 Why: a view draws an entity under two keys once, so its key does not tell two
 rows apart. Where the key is the value asked for, that dropped it.
+
+### Breaking: what a formula makes is compared by its value, and has no operand's size
+
+[#1883](https://github.com/dialog-db/dialog-db/pull/1883), for [#1785](https://github.com/dialog-db/dialog-db/issues/1785) and [#1845](https://github.com/dialog-db/dialog-db/issues/1845).
+
+What a formula makes is the number it computes. Where another premise binds
+the same variable, the two are compared as numbers. A field of a sized type,
+`natural:8`, that a rule concludes such a number into still holds its type's
+value of it, and none past the range. The type is applied once the premises
+hold, to the row they give, and not within them.
+
+What this changes for you:
+
+- `1.5` less `1.0` is no `0` that another premise reads as a `natural:8`. It
+  held, as the result was read as a `natural:8` first.
+- `unless` of a formula leaves out the rows whose number the formula makes,
+  whatever types the two are held in. `-4 + 8` did not leave out a `4` read
+  from a natural.
+- Arithmetic of a number read as a `natural:8` is of its value: `2` times `2.25` is
+  `4.5`, where it was `4`, and `200` plus `100` is `300`, where the row was
+  lost. Where a field declared `natural:8` takes it,
+  it is as before.
+- What a formula makes is not a stored `0.5` or `1.5` that a read of `any`
+  gives, where it is `0` or `1`. This holds of every formula, `text-length` and
+  `math-floor` among them, also where an `=` ties the two.
+- The type of a sized field takes no part in what the premises compare, with a
+  formula among them or without. A difference of `0.5` that another premise
+  reads as `0.5` too is concluded into an `integer:8` as `0`, where the row was
+  lost. `200` read as a `natural:8` is not concluded into an `integer:8`, where
+  it was. An effect writes what a rule concludes. Fields of `natural:`,
+  `integer:` and `float:` are as before.
+- A number a formula makes before its reader is known finds a stored `0.5`
+  that a `natural:8` reads as `0`.
+
+Why: the same premises answered differently by the order they were written in,
+or by which of them a sized type was written on.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no identity changes. Rules are stored as they
+were; what one concludes can differ from what an older release concludes of
+it, as listed. Facts an effect wrote on an older release stay as written.
 
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
@@ -4102,11 +4229,8 @@ What this changes for you:
   a claim of `natural`, `integer` or `any`; a length by itself, and a count,
   were refused there before. Convert it, or claim the relation so. Such a rule
   that is stored already goes on answering.
-- As before, a length beside a read of `any` reads the stored number as a
-  natural: a stored `3.5` meets a length of 3 there. So
-  does a count beside `any` in a rule written into an `integer` or a `natural`
-  claim. Into an `any` claim, and in a select, a count meets it by its exact
-  value (#1807).
+- A length or a count beside a read of `any` meets the stored number by its
+  exact value, whatever claim the rule writes into (#1807).
 
 Why: whether two numbers are one was decided by how each was written, and the
 reason given for the refusal was not true.
@@ -18031,6 +18155,15 @@ and names the rule.
   changes its identity. A rule tying a count or a length to a number of another
   type, written by this release, is set aside and reported by an older one that
   cannot type it.
+- **Numbers that premises meet in** (#1944): nothing stored is rewritten. A rule
+  or an effect of the notation that reads a number of `any` beside another read
+  of it, or beside a number a premise makes, and writes it into a claim of a
+  number now says the type on what it writes and not on what it reads. Submitted
+  again it is another rule than the one stored before. An effect submitted again
+  under its name replaces the earlier one. A rule with no name stands beside it,
+  and the earlier one goes on answering `3` for `3.5` beside `3` until it is
+  retracted. A rule built in Rust or from JSON, whose reads say `any`, keeps its
+  identity, and answers as this release says from the upgrade on.
 - A stored rule that divides, one stored by 0.5.0 included, keeps its identity,
   and nothing is rewritten or has to be run. It answers by the rules of this release: `1.5` for a
   `natural8` 3 by 2, where it answered `1.0`, and nothing for a division by

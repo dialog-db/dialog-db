@@ -47,6 +47,7 @@ fn variable(name: &str, read: &str) -> Json {
         "decimal:" => json!({"type": {"decimal": {}}}),
         "natural | float" => json!({"type": {"uint": {}, "float": {}}}),
         "integer | float" => json!({"type": {"int": {}, "float": {}}}),
+        "text | natural" => json!({"type": {"text": {}, "uint": {}}}),
         "natural | decimal" => json!({"type": {"uint": {}, "decimal": {}}}),
         sized => json!({"type": every, "views": [sized]}),
     };
@@ -459,5 +460,203 @@ async fn it_gives_a_variable_no_written_number_its_type_does_not_hold() -> Resul
             assert_eq!(given, Vec::from_iter(expected.clone()), "{number:?}");
         }
     }
+    Ok(())
+}
+
+/// The type a variable is concluded into sees what the premises met in, and
+/// has no say in whether they do (#1807): two reads meet where they do in a
+/// rule whose head has no type, and the head then holds what it holds of one
+/// of them read alone.
+#[dialog_common::test]
+async fn it_sees_what_two_reads_meet_in_through_the_type_concluded() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let numbers = [
+        Value::UnsignedInt(3),
+        Value::Float(3.0),
+        Value::Float(3.5),
+        Value::Float(3.75),
+        Value::UnsignedInt(300),
+        Value::Float(300.5),
+        Value::SignedInt(-3),
+        Value::Float(-3.5),
+        Value::String("3".into()),
+        Value::Boolean(true),
+    ];
+    let mut transaction = branch.transaction();
+    for (at, one) in numbers.iter().enumerate() {
+        for (to, other) in numbers.iter().enumerate() {
+            for (the, is) in [("m/c", one), ("m/d", other)] {
+                transaction = transaction.assert(AttributeStatement {
+                    the: Relation::from(the.parse::<CorpusRelation>()?),
+                    of: format!("id:{at}{to}").parse()?,
+                    is: is.clone(),
+                    cardinality: Some(Cardinality::One),
+                });
+            }
+        }
+    }
+    transaction.commit().publish().perform(&operator).await?;
+
+    let ask =
+        async |head: &str, when: Vec<Json>| -> Result<Result<BTreeMap<String, Value>, String>> {
+            let mut field = json!({"the": "m/out"});
+            if head != "any" {
+                field["as"] = json!(head);
+            }
+            let head = json!({"with": {"o": field}});
+            // A read under `unless` is written among the others here.
+            let (unless, when): (Vec<Json>, Vec<Json>) = when
+                .into_iter()
+                .partition(|premise| premise.get("not").is_some());
+            let unless: Vec<_> = unless.iter().map(|premise| &premise["not"]).collect();
+            let rule = serde_json::from_value::<DeductiveRule>(
+                json!({"deduce": head, "when": when, "unless": unless}),
+            );
+            let rule = match rule {
+                Ok(rule) => rule,
+                Err(refused) => return Ok(Err(refused.to_string())),
+            };
+            let mut rules = RuleRegistry::new();
+            rules.register(rule)?;
+            let source = TestEnv::new(&branch, &operator, rules);
+            let mut terms = Parameters::new();
+            for name in ["this", "o"] {
+                terms.insert(name.into(), Term::var(name));
+            }
+            let query = ConceptQuery {
+                terms,
+                predicate: serde_json::from_value(head)?,
+            };
+            let rows: Vec<Match> = query
+                .evaluate(Match::new().seed(), &source)
+                .try_collect()
+                .await?;
+            rows.iter()
+                .map(|row| {
+                    let this = row.value_of("this").context("no subject")?;
+                    let is = row.value_of("o").context("no number")?;
+                    Ok((format!("{this:?}"), is.clone()))
+                })
+                .collect::<Result<_>>()
+                .map(Ok)
+        };
+
+    let reads = [
+        "any",
+        "natural:",
+        "integer:",
+        "float:",
+        "natural:8",
+        "text | natural",
+    ];
+    let heads = &reads[..5];
+    let mut wrong = Vec::new();
+    let (mut asked, mut refused) = (0, 0);
+    for one in reads {
+        let first = ask("any", vec![direct("m/c", "o", one)]).await?;
+        let first = first.map_err(anyhow::Error::msg)?;
+        for other in reads {
+            let second = ask("any", vec![direct("m/d", "o", other)]).await?;
+            let second = second.map_err(anyhow::Error::msg)?;
+            for head in heads {
+                let alone = ask(head, vec![direct("m/c", "o", one)]).await?;
+                let without = |read: Json| json!({"not": read});
+                for (excludes, when) in [
+                    (
+                        true,
+                        vec![direct("m/c", "o", one), without(direct("m/d", "o", other))],
+                    ),
+                    (
+                        true,
+                        vec![field("m/c", "o", one), without(field("m/d", "o", other))],
+                    ),
+                    (
+                        false,
+                        vec![direct("m/c", "o", one), direct("m/d", "o", other)],
+                    ),
+                    (
+                        false,
+                        vec![direct("m/d", "o", other), direct("m/c", "o", one)],
+                    ),
+                    (
+                        false,
+                        vec![field("m/c", "o", one), direct("m/d", "o", other)],
+                    ),
+                    (
+                        false,
+                        vec![field("m/c", "o", one), field("m/d", "o", other)],
+                    ),
+                    (
+                        false,
+                        vec![
+                            direct("m/c", "o", one),
+                            equal("o", "y"),
+                            direct("m/d", "y", other),
+                        ],
+                    ),
+                    (
+                        false,
+                        vec![
+                            direct("m/d", "y", other),
+                            direct("m/c", "o", one),
+                            equal("y", "o"),
+                        ],
+                    ),
+                ] {
+                    let spelled = json!(when);
+                    // A field is declared as one type.
+                    if [one, other].iter().any(|read| read.contains('|'))
+                        && when.iter().any(|read| {
+                            let read = read.get("not").unwrap_or(read);
+                            read["assert"].get("with").is_some()
+                        })
+                    {
+                        continue;
+                    }
+                    let found = ask(head, when).await?;
+                    let (alone, found) = match (&alone, found) {
+                        (Ok(alone), Ok(found)) => (alone, found),
+                        // Reads of types no one value is of, or a head no
+                        // number of theirs is: with nothing to compare.
+                        _ => {
+                            refused += 1;
+                            continue;
+                        }
+                    };
+                    asked += 1;
+                    let expected: BTreeMap<_, _> = alone
+                        .iter()
+                        .filter(|(of, _)| {
+                            let met = first.get(*of).zip(second.get(*of));
+                            met.is_some_and(|(one, other)| one == other || one.same_number(other))
+                                != excludes
+                        })
+                        .collect();
+                    let same = found.len() == expected.len()
+                        && found.iter().all(|(of, is)| {
+                            expected
+                                .get(of)
+                                .is_some_and(|met| is == *met || is.same_number(met))
+                        });
+                    if !same {
+                        wrong.push(format!(
+                            "{head} of {one} and {other}, {spelled}: {} for {}",
+                            found.len(),
+                            expected.len()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    assert_eq!((asked, refused), (1140, 135));
     Ok(())
 }
