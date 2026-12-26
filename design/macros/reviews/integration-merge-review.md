@@ -673,7 +673,7 @@ In each table "inversion" and "engine" are what one form becomes; `-` is
 The same in a list (`[... {:a ?a ... _}]`), with more keys, and for a call with
 named parts inside, `... (app/in ?a {:b ?b ... _})`. Without `... _` both ways
 agree. The check says nothing, which breaks "what is accepted runs"
-(`design-principles.md`); under `unless` or in a warning rule it is not seen at
+(`design-principles.md`); under `unless`, by the same reading, nothing would say so at
 all. Section 15 of `engine-gaps.md` says the engine is right about `...`
 inside a pattern after `...`: that is so of a list, not of a map.
 
@@ -776,7 +776,7 @@ matches. The engine is right about both.
 
 - The faults reported before, O1 to O3 and O6: tried again, fixed. O4: the rule is
   accepted now, but a set of asserts is still no statement, which is older.
-- Optional claims in 34 hand-written texts: read under `unless`, by two
+- Optional claims in 50 hand-written texts: read under `unless`, by two
   premises, through a chain of subjects, in a record, with a constant, in
   `deduce` and `induce`. E6 is all that was wrong.
 - The new order of entries in `pattern/set.rs`: 102,141 members of random sets
