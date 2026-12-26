@@ -1014,9 +1014,6 @@ mod written_through_tests;
 mod one_head_tests;
 
 #[cfg(test)]
-mod one_head_tests;
-
-#[cfg(test)]
 mod whole_landing_tests;
 
 #[cfg(test)]
