@@ -73,6 +73,9 @@ macro_rules! define_formulas {
         }
 
         impl FormulaQuery {
+            /// The formal name of every formula a rule can hold.
+            pub const NAMES: &'static [&'static str] = &[ $( $name ),* ];
+
             /// Returns the formal notation name (e.g. `"math/sum"`).
             pub fn name(&self) -> &'static str {
                 match self { $( Self::$variant(_) => $name, )* Self::SyntaxRead(_) => READ, Self::SyntaxExpand(_) => EXPAND }

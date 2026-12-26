@@ -122,7 +122,7 @@ A form can carry relations about itself, written `@key value` among its parts:
 (effect (_ :grocery/toggle! {:item ?item})
   @name :grocery/flip
   (?item :grocery/item {:done ?done})
-  (?done boolean/not ?flipped)
+  (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 ```
 

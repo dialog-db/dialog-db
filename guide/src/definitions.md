@@ -23,7 +23,7 @@ Here is everything Bob writes for his grocery list:
 ; Toggling an item flips whether it is done.
 (effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
   (?item :grocery/done ?done)
-  (?done boolean/not ?flipped)
+  (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 
 ; An item as a line of the list.
@@ -108,7 +108,7 @@ A comment directly above a form is that form's description. An `@key value` amon
 ```clj
 (effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
   (?item :grocery/done ?done)
-  (?done boolean/not ?flipped)
+  (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 ```
 
@@ -124,7 +124,7 @@ Dialog stores two kinds of rule. A **deductive** rule, `deduce`, concludes facts
 (induce
   {:when   #{(_ :grocery/toggle! {:item ?item})
              (?item :grocery/done ?done)
-             (?done boolean/not ?flipped)}
+             (?done boolean-not ?flipped)}
    :assert #{(?item :grocery/done ?flipped)}
    :on     :grocery/toggle!})
 ```
@@ -151,26 +151,26 @@ The `induce` still says `:grocery/toggle!` and `:grocery/done`, which mean somet
 What comes out is a **primitive fact**, the one shape every read and every write takes once names are gone. It has four parts:
 
 ```clj
-(:memory claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+(:memory claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 ```
 
-First the layer the fact is in. Then how its values are picked: `claim/one` where the claim has no star, `claim/many` where it has one. Then a record of `:the`, the relation; `:of`, the entity; and `:is`, the value. A type stands around the variable it types.
+First the layer the fact is in. Then how its values are picked: `claim-one` where the claim has no star, `claim-many` where it has one. Then a record of `:the`, the relation; `:of`, the entity; and `:is`, the value. A type stands around the variable it types.
 
 **Out:**
 
 ```clj
 (induce
-  {:when   #{(:channel claim/one
+  {:when   #{(:channel claim-one
                {:the :demo.grocery/toggle :of _ :is {:item (entity ?item)}})
-             (:memory claim/one
+             (:memory claim-one
                {:the :demo.grocery/done :of ?item :is (boolean ?done)})
-             (?done boolean/not ?flipped)}
-   :assert #{(:memory claim/one
+             (?done boolean-not ?flipped)}
+   :assert #{(:memory claim-one
                {:the :demo.grocery/done :of ?item :is ?flipped})}
    :on     :demo.grocery/toggle})
 ```
 
-The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. The formula `boolean/not` is not a name to look up, so it stays as written.
+The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
 If a name could mean two claims with different types, the rule is refused, and the error lists them. The author then says which, by writing the type: `(?item :grocery/size (text ?size))`. Once resolved, the choice is part of the rule. A claim that arrives later cannot change it.
 
@@ -178,19 +178,19 @@ Beside the form, resolving keeps a list of **uses**: for each short name, the cl
 
 ## Compiling
 
-Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`. A record that a fact is read through takes one that holds more, and the form says so: `{:item ?i}` is `{:item ?i ... _}` there. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the claim says `integer`. The form says the type beside the number, `(integer 1)`, since a rule holds its relations and not the claims. Under `float` it is the nearest float, and a number its type does not have, `(natural 4.3)`, is refused. A number that `=` ties to a variable is put in the variable's place. What is left is the rule's **canonical form**.
+Two people can write the same rule with different variable names, or with the premises in another order. They should store one rule. Compiling makes that so. It sorts the premises and renames the variables to `?0`, `?1` and so on, in a way that depends on the rule's structure alone. A variable used only once becomes `_`. A record that a fact is read through takes one that holds more, and the form says so: `{:item ?i}` is `{:item ?i ... _}` there. A number written in a rule is seen through its relation's type, so `1` and `1.0` are the same where the claim says `integer`. The form says the type beside the number, `(integer 1)`, since a rule holds its relations and not the claims. Under `float` it is the nearest float, and a number its type does not have, `(natural 4.3)`, is refused. A number that `=` ties to a variable is put in the variable's place. A formula, a check and a pick are written by their full names, `dialog/boolean-not` for `boolean-not` and `dialog/=` for `=`. What is left is the rule's **canonical form**.
 
 **Out:**
 
 ```clj
 ; induce:1:‹hash of this form›
 (induce
-  {:when   #{(:channel claim/one
+  {:when   #{(:channel dialog/claim-one
                {:the :demo.grocery/toggle :of _ :is {:item (entity ?0) ... _}})
-             (:memory claim/one
+             (:memory dialog/claim-one
                {:the :demo.grocery/done :of ?0 :is (boolean ?1)})
-             (?1 boolean/not ?2)}
-   :assert #{(:memory claim/one
+             (?1 dialog/boolean-not ?2)}
+   :assert #{(:memory dialog/claim-one
                {:the :demo.grocery/done :of ?0 :is ?2})}
    :on     :demo.grocery/toggle})
 ```
@@ -236,7 +236,7 @@ The handler is a fact, not a function. When Bob ticks the checkbox, the page han
 
 ## The primitive forms
 
-Every rule ends as one of two forms, built from facts, formulas and constraints:
+Every rule ends as one of two forms, built from facts, formulas and constraints. This is how they are stored, with Dialog's names in full. An author who writes one by hand may leave `dialog/` out:
 
 ```clj
 rule       ::= (deduce {:when set :assert set})
@@ -249,7 +249,8 @@ premise    ::= fact | formula | constraint
 fact       ::= (layer pick {:the attribute :of term :is value
                             :deduced term?})
 layer      ::= entity | _ | ?0             ; :memory, :channel, …
-pick       ::= claim/one | claim/many | claim/max | claim/min
+pick       ::= dialog/claim-one | dialog/claim-many
+            |  dialog/claim-max | dialog/claim-min
 attribute  ::= domain/name                 ; :demo.grocery/done
 
 value      ::= term | record | list | tuple
@@ -262,13 +263,14 @@ type       ::= bytes | entity | boolean | text | symbol
             |  natural | integer | float | …
             |  [ keyword … ]               ; one of these, [:done :todo]
 
-formula    ::= (input name output)         ; (?done boolean/not ?flipped)
-            |  ({:of ?a :with ?b} math/sum ?c)
-constraint ::= (term name term)            ; =, <, <=, >, >=,
-                                           ; starts-with
+formula    ::= (input name output)         ; (?done dialog/boolean-not ?flipped)
+            |  ({:of ?a :with ?b} dialog/math-sum ?c)
+constraint ::= (term name term)            ; dialog/=, dialog/<, dialog/<=,
+                                           ; dialog/>, dialog/>=,
+                                           ; dialog/starts-with
 ```
 
-An `induce` writes its retractions and assertions for one match in one commit, retractions first. Every variable in `:assert` or `:retract` is bound by a premise, and `(unless …)` binds nothing. A formula takes one input bare and several as a record. It has this one spelling: there is no `(?a + ?b)`. A read leaves `:deduced` out to see written and deduced facts alike, or fixes it to see one kind.
+An `induce` writes its retractions and assertions for one match in one commit, retractions first. Every variable in `:assert` or `:retract` is bound by a premise, and `(unless …)` binds nothing. A formula takes one input bare and several as a record. It has this one spelling: there is no `(?a + ?b)`. A formula Dialog does not have is refused where the rule is written, and the error lists those there are. A read leaves `:deduced` out to see written and deduced facts alike, or fixes it to see one kind.
 
 A command adds nothing to these forms. Its declaration is a claim, invoking it is a write to `:channel`, and receiving it is a fact read from there.
 
