@@ -385,8 +385,8 @@ async fn it_looks_for_an_old_effect_in_one_round_trip_once() -> Result<()> {
 }
 
 /// Where the old effects read other relations than the one that arrives, there
-/// is no look for the first. The second has the first beside it, which may be
-/// an old one for all its index row says, so the look is made then.
+/// is no look, neither for the first nor for the second, which has the first
+/// beside it: that one is held, and is in the form of this release.
 #[dialog_common::test]
 async fn it_looks_for_no_old_effect_where_none_reads_the_same_relation() -> Result<()> {
     for case in ways(Case {
@@ -394,7 +394,7 @@ async fn it_looks_for_no_old_effect_where_none_reads_the_same_relation() -> Resu
         apart: true,
         ..CASE
     }) {
-        assert_trips(case, [2, 2, 2], [1, 1, 3]).await?;
+        assert_trips(case, [2, 2, 2], [1, 1, 2]).await?;
     }
     Ok(())
 }

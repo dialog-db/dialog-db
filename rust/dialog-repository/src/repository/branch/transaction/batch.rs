@@ -19,7 +19,7 @@
 //! re-run the transaction against the fresh head, minting fresh
 //! versions; nothing staged is ever rewritten.
 
-use super::induce::{Reads, induce, read_triggers};
+use super::induce::{Reads, induce, read_for_installed};
 use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
@@ -50,8 +50,8 @@ use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
-use crate::rules::source_attr;
 use crate::rules::syntax::refuse_joint;
+use crate::rules::{on_attr, source_attr};
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -2051,7 +2051,12 @@ where
         if let Some(typed) = typed {
             // Where the look waits for a remote, what the commit reads
             // next is fetched in the same round trips.
-            let triggers = || Box::pin(read_triggers(view.clone(), env));
+            let on = on_attr();
+            let effect = changes
+                .log()
+                .iter()
+                .any(|(the, _, change)| *the == on && !matches!(change, Change::Retract(_)));
+            let triggers = || Box::pin(read_for_installed(view.clone(), effect, env));
             own_rules = Some(alongside(typed, triggers).await?);
         }
     }

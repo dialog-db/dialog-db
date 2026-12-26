@@ -698,9 +698,10 @@ async fn moves<Env: RuleEnv>(
     leaves: &Moves,
     env: &Env,
 ) -> Result<Option<Moves>, CommitError> {
-    let told = told_moves(view, at, arrived, leaves, env);
+    let told = Box::pin(told_moves(view, at, arrived, leaves, env));
     // The triggers are read next, and may be with what is asked for here.
-    beside_asked(told, read_triggers(view.clone(), env), env).await
+    let triggers = Box::pin(read_triggers(view.clone(), env));
+    beside_asked(told, triggers, env).await
 }
 
 /// The bodies `tree` holds that an upgrade moves, by the rule each moves to.

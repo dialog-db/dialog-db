@@ -37,10 +37,10 @@ use futures_util::future::{Either, join, join_all, select, try_join, try_join_al
 use super::lag::moves_within;
 use super::{RuleEnv, Watch};
 use crate::repository::archive::erased;
-use crate::repository::branch::upgrade::{Decoded, read_body};
+use crate::repository::branch::upgrade::{Decoded, moved_to, read_body};
 use crate::repository::source::View;
-use crate::rules::{derives_attr, on_attr, reads_attr};
-use crate::stack::durable::{Local, within};
+use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
+use crate::stack::durable::{Local, on_entity, within};
 use crate::{CommitError, Index, TreeEnv, TreeReference};
 
 /// How many rules are few enough to read their bodies.
@@ -114,11 +114,30 @@ impl Rows<'_> {
         self.under(&the, &form.reads).await
     }
 
-    /// Whether a rule but `rule` may be filed as `form` is: not where what is
-    /// held shows none, as where a pull merged it in.
+    /// Whether a rule but `rule` may be an earlier form filed as `form` is: not
+    /// where what is held shows none, as where a pull merged it in, or a few
+    /// that are in the form of this release.
     async fn others(&self, rule: &Entity, form: &Form) -> bool {
-        let beside = self.beside(form).await;
-        beside.map_or(true, |beside| beside.iter().any(|other| other != rule))
+        let Ok(mut beside) = self.beside(form).await else {
+            return true;
+        };
+        beside.remove(rule);
+        if beside.len() > FEW {
+            return true;
+        }
+        let current = beside.iter().map(|other| self.current(other));
+        join_all(current).await.contains(&false)
+    }
+
+    /// Whether what is held shows that `rule` is in the form of this release.
+    async fn current(&self, rule: &Entity) -> bool {
+        let source = source_attr();
+        let held = on_entity(self.archive, self.tree, &source, rule, self.store).await;
+        let own = |is: &Value| match is {
+            Value::Bytes(body) => moved_to(body).as_ref() == Some(rule),
+            _ => false,
+        };
+        held.is_ok_and(|held| !held.is_empty() && held.iter().all(own))
     }
 
     /// Whether an inductive rule here is filed as an earlier release did,

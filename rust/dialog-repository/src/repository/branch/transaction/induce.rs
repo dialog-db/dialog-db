@@ -116,7 +116,6 @@ use crate::placement::{
 use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::induction::{Asleep, Outstanding};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
-use crate::repository::fetch::beside_asked;
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
@@ -1579,6 +1578,18 @@ pub(super) async fn read_triggers<Env: RuleEnv>(view: View<'_>, env: &Env) {
     let _ = Dispatch::resolve(view, env).await;
 }
 
+/// What a commit that installs rules reads first of those held: their
+/// [triggers](read_triggers), and where it installs an `effect`, whether one of
+/// an earlier release is held, which that one may be ([`alike`]).
+pub(super) async fn read_for_installed<Env: RuleEnv>(view: View<'_>, effect: bool, env: &Env) {
+    let earlier = async {
+        if effect {
+            alike::ask_earlier(&view, env).await;
+        }
+    };
+    join(read_triggers(view.clone(), env), earlier).await;
+}
+
 /// An index a rule is found by.
 #[derive(Clone, Copy)]
 enum Watch {
@@ -1650,22 +1661,17 @@ impl<'a> Dispatch<'a> {
         let footprint = match cache.footprint(head) {
             Some(footprint) => footprint,
             None => {
-                let scanned = async {
-                    let mut footprint = TriggerFootprint::default();
-                    for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
-                        if let Value::Entity(key) = claim.is {
-                            footprint.on.insert(key);
-                        }
+                let mut footprint = TriggerFootprint::default();
+                for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
+                    if let Value::Entity(key) = claim.is {
+                        footprint.on.insert(key);
                     }
-                    for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
-                        if let Value::Entity(key) = claim.is {
-                            footprint.reads.insert(key);
-                        }
+                }
+                for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
+                    if let Value::Entity(key) = claim.is {
+                        footprint.reads.insert(key);
                     }
-                    Ok::<_, CommitError>(footprint)
-                };
-                let earlier = alike::ask_earlier(&view, env);
-                let footprint = Box::pin(beside_asked(scanned, earlier, env)).await?;
+                }
                 cache.record_footprint(head.clone(), footprint.clone());
                 footprint
             }
