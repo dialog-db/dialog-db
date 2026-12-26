@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### A relation a concept derives is written as any other
+
+[#1894](https://github.com/dialog-db/dialog-db/pull/1894), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A claim gives a relation a name, a type and a place for facts. A concept of the
+same name is a rule that concludes it. So `assert`, `retract` and an effect
+write `:grocery/item` beside `(concept (?i :grocery/item …) …)`, as they do
+beside the `(deduce {…})` it stands for.
+
+What this changes for you:
+
+- A write of a relation a concept derives is accepted where a claim declares
+  it. It was refused, `Error::Derived`.
+- A starred relation answers what is written and what is derived. One of one
+  value answers the newer, the same on every replica.
+- A retract takes back what was written. What the concept concludes stands for
+  as long as its premises do.
+- A write of a view's page, and of a concept no claim declares, is refused as
+  before.
+
+Why: a concept and the `deduce` it stands for are one stored rule, and a write
+beside one was refused where beside the other it was accepted.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. An older release reads
+  such facts beside the concept as this one does, and refuses to write them.
+
 ### Breaking: a derived value is as new as the newest fact that contributed to it
 
 [#1885](https://github.com/dialog-db/dialog-db/pull/1885), for [#1852](https://github.com/dialog-db/dialog-db/issues/1852).

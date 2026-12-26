@@ -460,7 +460,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                     conclusion_layer(&fact, member, core.kind)?;
                 }
                 // A primitive fact names the attribute it writes in full:
-                // one a concept derives into is refused as a write
+                // one a view derives into is refused as a write
                 // through its claim is. Its retract is let through: it is
                 // how a fact an older release stored under the attribute
                 // is taken away.
@@ -2942,10 +2942,11 @@ fn resolved(
             (None, Role::Conclude) => Syntax::Blank,
         }
     };
-    // A concept is read and never written: a write of the attribute a
-    // concept or a view derives into is refused here, where the author
-    // can act on it, naming the relations it reads, which are what is
-    // written. A write into the channel, `(:item/card! {…})` or `:in
+    // A view, and a concept no claim is declared for, is read and never
+    // written: a write of the attribute it derives into is refused here,
+    // where the author can act on it, naming the relations it reads, which
+    // are what is written. One a claim is declared for is written as any
+    // relation is. A write into the channel, `(:item/card! {…})` or `:in
     // channel:…`, is not refused: a page's host checks a handler's send
     // again each time it fires, so refusing it would break a handler
     // accepted before the concept was defined. A read of the relation in
