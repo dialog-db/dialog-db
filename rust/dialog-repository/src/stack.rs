@@ -991,6 +991,8 @@ mod layer_change_tests;
 
 #[cfg(test)]
 mod typed_write_tests;
+#[cfg(test)]
+mod written_through_tests;
 
 #[cfg(test)]
 mod tests {

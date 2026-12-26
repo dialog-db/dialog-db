@@ -1,0 +1,3 @@
+### T6
+(deduce (?f :syntax/expansion* `(_ :comment/on ?t))
+  (?f :syntax/form `(app/commented ?t)))

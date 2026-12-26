@@ -262,7 +262,16 @@ impl Fact {
 
 /// The names of the constraints: a check of two terms, or one bound
 /// from the other.
-pub const CONSTRAINTS: [&str; 7] = ["=", "<", "<=", ">", ">=", "starts-with", "coalesce"];
+pub const CONSTRAINTS: [&str; 8] = [
+    "=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "starts-with",
+    "coalesce",
+    crate::compile::PARTITION,
+];
 
 /// A premise of a primitive rule.
 #[derive(Clone, Debug, PartialEq)]

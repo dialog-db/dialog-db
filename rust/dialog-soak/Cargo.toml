@@ -39,6 +39,8 @@ tokio = { workspace = true, features = ["rt", "macros", "sync", "time", "test-ut
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = { workspace = true }
+# The document check of `first_load_tests`.
+dialog-notation = { path = "../dialog-notation" }
 
 [lints.rust]
 unsafe_code = "forbid"

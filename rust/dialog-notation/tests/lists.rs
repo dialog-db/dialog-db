@@ -20,13 +20,14 @@ use anyhow::{Result, anyhow, bail, ensure};
 use dialog_corpus::Entity;
 use dialog_html::{Fired, HtmlMount, StringHost};
 use dialog_notation::apply::{Installation, Writer};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::phase::{self, Core};
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{ShapeError, Subscription};
-use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, Syntax, apply, check};
+use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, Syntax, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 

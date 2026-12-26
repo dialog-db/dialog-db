@@ -5,6 +5,7 @@ use dialog_corpus::DialogCorpusError;
 
 use super::behind::{LOG, commit_without, root};
 use super::*;
+use crate::rules::source_attr;
 use crate::{CommitError, WaitingEffect};
 
 const CHANNEL: &str = "channel:";
@@ -336,6 +337,137 @@ async fn again<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resul
     Ok(())
 }
 
+/// An effect an earlier release stored, which an upgrade moves while a layer
+/// it reads is away: here, or on a peer, whose move arrives. It fires for what
+/// came since the earlier release stopped, once, as with the layer there, and
+/// not for what it had met, however long it waits and also where the layer is
+/// away again when it is saved again.
+async fn moves<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let before: Entity = "rule:11111111111111111111111111111111".parse()?;
+    let rule = effect(None, None)?;
+    let body = Value::Bytes(rule.encode());
+    for (case, here, last) in [
+        ("arrives", false, note("doc:7")?),
+        ("arrives-woken", false, done(&["doc:2"])?),
+        ("arrives-again", false, {
+            let mut saved = done(&["doc:2"])?;
+            rule.clone().assert(&mut saved);
+            saved
+        }),
+        ("here", true, note("doc:7")?),
+        ("here-woken", true, done(&["doc:2"])?),
+    ] {
+        let mut fires = Vec::new();
+        for (way, away) in [
+            ("there", vec![]),
+            ("away", vec![(root(&minted), Fault::Away)]),
+        ] {
+            let name = format!("{case}-{way}");
+            // What the branch holds when this release first runs its rules is
+            // what the earlier one ran them over.
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            let mut stored = done(&["doc:1"])?;
+            let source = body.clone();
+            stored.associate(source_attr(), before.clone(), source, Cardinality::One);
+            arrive(&branch, &operator, stored).await?;
+            let branch = holding(&repo, &operator, &name, vec![], &minted).await?;
+
+            let mut since = done(&["doc:3"])?;
+            if !here {
+                rule.clone().assert(&mut since);
+                since.dissociate(source_attr(), before.clone(), body.clone());
+            }
+            arrive(&branch, &operator, since).await?;
+            branch.refresh(&operator).await?;
+            if here {
+                branch.upgrade_rules().perform(&operator).await?;
+            }
+            for changes in [note("doc:8")?, last.clone(), note("doc:9")?] {
+                branch.refresh(&operator).await?;
+                let at = branch.revision();
+                commit_without(&repo, &operator, &name, &away, changes).await?;
+                branch.refresh(&operator).await?;
+                assert_ne!(branch.revision(), at, "{name}: it landed");
+            }
+            HeldCaches::of(&operator).clear();
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            let mut rows = fired(&branch, &operator).await?;
+            if !here && !away.is_empty() {
+                assert_eq!(rows, NONE, "{name}: it waits");
+            }
+            let [then, later] = after(&branch, &operator).await?;
+            assert_eq!(later, NONE, "{name}: once");
+            rows.extend(then);
+            rows.sort();
+            fires.push(rows);
+            let waits = waiting(&repo, &operator, &name, &[]).await?;
+            assert_eq!(waits, [], "{name}: nothing waits any more");
+        }
+        let expected = match case.ends_with("woken") || case.ends_with("again") {
+            true => vec![row("doc:2", "a"), row("doc:3", "a")],
+            false => vec![row("doc:3", "a")],
+        };
+        assert_eq!(fires, [expected.clone(), expected], "{case}");
+    }
+    Ok(())
+}
+
+/// An effect that runs here and waits, whose body a peer still on an earlier
+/// release brings back, and which is then moved again, here or there. That is
+/// no install: it fires once for what came while the layer was away, and never
+/// again for what it fired for before.
+async fn moves_again<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let before: Entity = "rule:11111111111111111111111111111111".parse()?;
+    let rule = effect(None, None)?;
+    let body = Value::Bytes(rule.encode());
+    for here in [true, false] {
+        for (way, away) in [
+            ("there", vec![]),
+            ("away", vec![(root(&minted), Fault::Away)]),
+        ] {
+            let name = format!("{way}-{here}");
+            let effects = vec![rule.clone()];
+            let branch = holding(&repo, &operator, &name, effects, &minted).await?;
+            stacked!(branch, &operator, done(&["doc:3"])?);
+            let mut rows = fired(&branch, &operator).await?;
+            commit_without(&repo, &operator, &name, &away, done(&["doc:1"])?).await?;
+
+            let mut back = Changes::new();
+            let source = body.clone();
+            back.associate(source_attr(), before.clone(), source, Cardinality::One);
+            branch.refresh(&operator).await?;
+            arrive(&branch, &operator, back).await?;
+            commit_without(&repo, &operator, &name, &away, note("doc:7")?).await?;
+            branch.refresh(&operator).await?;
+            if here {
+                branch.upgrade_rules().perform(&operator).await?;
+            } else {
+                let mut moved = Changes::new();
+                rule.clone().assert(&mut moved);
+                moved.dissociate(source_attr(), before.clone(), body.clone());
+                arrive(&branch, &operator, moved).await?;
+            }
+            commit_without(&repo, &operator, &name, &away, done(&["doc:2"])?).await?;
+            HeldCaches::of(&operator).clear();
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            rows.extend(fired(&branch, &operator).await?);
+            for fired in after(&branch, &operator).await? {
+                rows.extend(fired);
+            }
+            rows.sort();
+            let once = [row("doc:1", "a"), row("doc:2", "a"), row("doc:3", "a")];
+            assert_eq!(rows, once, "{name}");
+            let waits = waiting(&repo, &operator, &name, &[]).await?;
+            assert_eq!(waits, [], "{name}: nothing waits any more");
+        }
+    }
+    Ok(())
+}
+
 /// Commits staged as one batch: an effect the first leaves waiting waits in
 /// the later ones too, and fires once on what each wrote. One that a later
 /// commit is the first to wake has nowhere to wait from, as that commit reads
@@ -400,6 +532,12 @@ on_both_providers! {
     in_turn:
         it_fires_what_reads_and_leaves_what_does_not_on_a_volatile_replica,
         it_fires_what_reads_and_leaves_what_does_not_on_a_filesystem_replica;
+    moves:
+        it_fires_a_moved_effect_once_after_a_layer_was_away_on_a_volatile_replica,
+        it_fires_a_moved_effect_once_after_a_layer_was_away_on_a_filesystem_replica;
+    moves_again:
+        it_fires_a_waiting_effect_moved_again_once_on_a_volatile_replica,
+        it_fires_a_waiting_effect_moved_again_once_on_a_filesystem_replica;
     refuses:
         it_refuses_what_no_later_commit_would_find_on_a_volatile_replica,
         it_refuses_what_no_later_commit_would_find_on_a_filesystem_replica;

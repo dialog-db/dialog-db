@@ -818,7 +818,7 @@ pub(crate) fn refuse_layered_declarations(
             let recorded = |value: &Value| stack && *layer == own && is_discovery(of, value);
             match change {
                 Change::Assert(value, _) if recorded(value) => {}
-                Change::Assert(..) => {
+                Change::Assert(..) | Change::AssertThrough(..) => {
                     return Err(CommitError::InvalidPlacement {
                         attribute: format!("dialog.layer/type of {of}"),
                         value: format!(
@@ -1048,7 +1048,7 @@ impl Layers {
             if *the != type_attr {
                 continue;
             }
-            let (Change::Assert(value, _) | Change::Retract(value)) = change;
+            let value = change.value();
             let Some(kind) = scheme(entity, value)? else {
                 if let Some(layer) = LegacyLayer::declared(entity, value)
                     && !self.legacy.contains(&layer)
