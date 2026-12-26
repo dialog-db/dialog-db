@@ -1,7 +1,8 @@
 //! Arithmetic of one number type (the maintainer, 2026-12-16, "Approve
 //! narrowing"): a formula by name or infix is accepted only where every
-//! operand and its result are read as one of natural, integer, float or
-//! float32, or are numbers written out that fit it, and then answers
+//! operand and its result are read as one of natural, integer, float or a
+//! sized natural or integer, or are numbers written out that fit it, and
+//! then answers
 //! exactly, where it must hold and under `unless` alike, row by row.
 //! Every other mix, `any` included, is refused at the check as
 //! `Error::Unsupported`, nothing written. A select's `_` (#1049), a
@@ -25,13 +26,14 @@ const CLAIMS: &str = r#"
 (claim (:a/n natural) :xyz.a/n)
 (claim (:a/i integer) :xyz.a/i)
 (claim (:a/f float) :xyz.a/f)
-(claim (:a/f32 float32) :xyz.a/f32)
+(claim (:a/f2 float) :xyz.a/f2)
 (claim (:a/any any) :xyz.a/any)
-(claim (:b/f32 float32) :xyz.b/f32)
+(claim (:a/n8 natural8) :xyz.a/n8)
+(claim (:b/f2 float) :xyz.b/f2)
 (claim (:r/n natural) :xyz.r/n)
 (claim (:r/i integer) :xyz.r/i)
 (claim (:r/f float) :xyz.r/f)
-(claim (:r/f32 float32) :xyz.r/f32)
+(claim (:r/f2 float) :xyz.r/f2)
 (claim (:r/any any) :xyz.r/any)
 (claim (:dst/any any) :xyz.dst/any)"#;
 
@@ -107,25 +109,25 @@ fn set(subjects: &[&str]) -> BTreeSet<String> {
     subjects.iter().map(|subject| subject.to_string()).collect()
 }
 
-/// A `float32` sum compared with a `float32` read answers each row by its
+/// A `float` sum compared with a `float` read answers each row by its
 /// own operands, where it must hold and under `unless`: `3 + 2` is the
 /// stored `5`, `-3 + 2` is not, though another row's sum is `5`, and
 /// `0.5 + 2` is the stored `2.5`. A scan of a value a formula bound
 /// through a sized float was checked against the first row's value.
 #[dialog_common::test]
-async fn it_compares_a_float32_sum_with_each_rows_own_read() -> Result<()> {
+async fn it_compares_a_float_sum_with_each_rows_own_read() -> Result<()> {
     let mut notebook = notebook(&[
-        ("xyz.a/f32", "x:1", Value::UnsignedInt(3)),
-        ("xyz.r/f32", "x:1", Value::UnsignedInt(5)),
-        ("xyz.a/f32", "x:2", Value::SignedInt(-3)),
-        ("xyz.r/f32", "x:2", Value::UnsignedInt(5)),
-        ("xyz.a/f32", "x:3", Value::UnsignedInt(10)),
-        ("xyz.r/f32", "x:3", Value::UnsignedInt(7)),
-        ("xyz.a/f32", "x:4", Value::Float(0.5)),
-        ("xyz.r/f32", "x:4", Value::Float(2.5)),
+        ("xyz.a/f2", "x:1", Value::UnsignedInt(3)),
+        ("xyz.r/f2", "x:1", Value::UnsignedInt(5)),
+        ("xyz.a/f2", "x:2", Value::SignedInt(-3)),
+        ("xyz.r/f2", "x:2", Value::UnsignedInt(5)),
+        ("xyz.a/f2", "x:3", Value::UnsignedInt(10)),
+        ("xyz.r/f2", "x:3", Value::UnsignedInt(7)),
+        ("xyz.a/f2", "x:4", Value::Float(0.5)),
+        ("xyz.r/f2", "x:4", Value::Float(2.5)),
     ])
     .await?;
-    let premises = "(?p :a/f32 ?x) (?p :r/f32 ?r)";
+    let premises = "(?p :a/f2 ?x) (?p :r/f2 ?r)";
     for formula in [
         "({:of ?x :with 2} math/sum ?r)",
         "({:of ?x :with 2} math/sum ?r)",
@@ -143,22 +145,21 @@ async fn it_compares_a_float32_sum_with_each_rows_own_read() -> Result<()> {
     Ok(())
 }
 
-/// A `float32` sum is the `float32` nearest it, compared with a `float32`
-/// read so whether it must hold or must not: `0.1 + 0.5` read as
-/// `float32` is the `float32` `0.6`, so the sum holds and its `unless`
-/// does not.
+/// A `float` sum is compared with a `float` read alike whether it must
+/// hold or must not: `0.1 + 0.5` is the `float` `0.6`, so the sum holds and
+/// its `unless` does not.
 #[dialog_common::test]
-async fn it_rounds_a_float32_sum_alike_under_unless() -> Result<()> {
+async fn it_compares_a_float_sum_alike_under_unless() -> Result<()> {
     let mut notebook = notebook(&[
-        ("xyz.a/f32", "x:1", Value::Float(0.1)),
-        ("xyz.b/f32", "x:1", Value::Float(0.5)),
-        ("xyz.r/f32", "x:1", Value::Float(0.6)),
-        ("xyz.a/f32", "x:2", Value::Float(0.1)),
-        ("xyz.b/f32", "x:2", Value::Float(0.5)),
-        ("xyz.r/f32", "x:2", Value::Float(0.7)),
+        ("xyz.a/f2", "x:1", Value::Float(0.1)),
+        ("xyz.b/f2", "x:1", Value::Float(0.5)),
+        ("xyz.r/f2", "x:1", Value::Float(0.6)),
+        ("xyz.a/f2", "x:2", Value::Float(0.1)),
+        ("xyz.b/f2", "x:2", Value::Float(0.5)),
+        ("xyz.r/f2", "x:2", Value::Float(0.7)),
     ])
     .await?;
-    let premises = "(?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r)";
+    let premises = "(?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r)";
     for (held, negated) in [
         (
             "({:of ?x :with ?y} math/sum ?r)",
@@ -183,28 +184,28 @@ async fn it_rounds_a_float32_sum_alike_under_unless() -> Result<()> {
 
 /// Every mix of number types in arithmetic, written by name, infix,
 /// nested, under `unless` and in `!=`, is refused at the check as
-/// `Error::Unsupported`: two number types, `any` that no other read
-/// narrows (one a `float32` read narrows is a `float32`, #1071,
-/// `type_hole.rs`), a quotient (a float)
+/// `Error::Unsupported`: two number types, two sizes of one, `any`
+/// (`type_hole.rs` has it beside a read of a type), a quotient (a float)
 /// into a natural, a difference of naturals (an integer) into a natural,
 /// a floor (an integer) into a float, and a number written out that the
-/// type does not hold, `1e39` past `float32`'s range.
+/// type does not hold, `300` past `natural8`'s range.
 #[dialog_common::test]
 async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
     let mut wrong = Vec::new();
     for body in [
-        "(?p :a/n ?x) (?p :r/f32 ?r) ({:of ?x :with 2} math/sum ?r)",
-        "(?p :a/n ?x) (?p :r/f32 ?r) ({:of ?x :with 2} math/sum ?r)",
-        "(?p :a/n ?x) (?p :r/f32 ?r) ({:of ?x :with 0} math/sum ?_n) ({:of ?_n :with 2} math/sum ?r)",
-        "(?p :a/n ?x) (?p :r/f32 ?r) (unless ({:of ?x :with 2} math/sum ?r))",
-        "(?p :a/n ?x) (?p :r/f32 ?r) (unless ({:of ?x :with 2} math/sum ?r))",
-        "(?p :a/f ?x) (?p :a/f32 ?y) ({:of ?x :with ?y} math/sum ?r)",
+        "(?p :a/n ?x) (?p :r/f2 ?r) ({:of ?x :with 2} math/sum ?r)",
+        "(?p :a/n ?x) (?p :r/f2 ?r) ({:of ?x :with 2} math/sum ?r)",
+        "(?p :a/n ?x) (?p :r/f2 ?r) ({:of ?x :with 0} math/sum ?_n) ({:of ?_n :with 2} math/sum ?r)",
+        "(?p :a/n ?x) (?p :r/f2 ?r) (unless ({:of ?x :with 2} math/sum ?r))",
+        "(?p :a/n ?x) (?p :r/f2 ?r) (unless ({:of ?x :with 2} math/sum ?r))",
+        "(?p :a/n ?x) (?p :a/f2 ?y) ({:of ?x :by ?y} math/quotient ?r)",
+        "(?p :a/n ?x) (?p :a/n8 ?y) ({:of ?x :with ?y} math/sum ?r)",
         "(?p :a/any ?x) (?p :r/any ?r) ({:of ?x :times 2} math/product ?r)",
         "(?p :a/n ?x) (?p :r/n ?r) ({:of ?x :by 2} math/quotient ?r)",
         "(?p :a/n ?x) (?p :r/n ?r) ({:of ?x :subtract 1} math/difference ?r)",
         "(?p :a/f ?x) (?p :r/f ?r) ({:of ?x} math/floor ?r)",
-        "(?p :a/f32 ?x) ({:of ?x :with 1e39} math/sum ?r)",
-        "(?p :a/f32 ?x) (?p :r/f ?r) ({:of ?x :with ?x} math/sum ?s) ({:of ?s :with 1} math/sum ?r)",
+        "(?p :a/n8 ?x) ({:of ?x :with 300} math/sum ?r)",
+        "(?p :a/n8 ?x) (?p :r/n ?r) ({:of ?x :with ?x} math/sum ?s) ({:of ?s :with 1} math/sum ?r)",
     ] {
         let document = format!("(deduce (?p :dst/any ?p) {body})");
         let refused = refusals(&document);
@@ -221,12 +222,12 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
     // Nothing is installed by a rule so refused.
     let mut notebook = notebook(&[
         ("xyz.a/n", "x:1", Value::UnsignedInt(3)),
-        ("xyz.r/f32", "x:1", Value::UnsignedInt(5)),
+        ("xyz.r/f2", "x:1", Value::UnsignedInt(5)),
     ])
     .await?;
     let submitted = notebook
         .submit(
-            "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/f32 ?r) ({:of ?x :with 2} math/sum ?r))",
+            "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/f2 ?r) ({:of ?x :with 2} math/sum ?r))",
         )
         .await;
     assert!(
@@ -252,17 +253,17 @@ async fn it_refuses_every_mix_of_number_types_at_the_check() -> Result<()> {
 /// accepted and runs: a natural sum, an integer difference of naturals
 /// compared with a number written out, below zero or not,
 /// a quotient of naturals into a float, a floor of a float into an
-/// integer, a `float32` product, and arithmetic of what arithmetic made.
+/// integer, a `float` product, and arithmetic of what arithmetic made.
 #[dialog_common::test]
 async fn it_runs_arithmetic_of_one_number_type() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/n", "x:1", Value::UnsignedInt(7)),
         ("xyz.a/f", "x:1", Value::Float(7.5)),
-        ("xyz.a/f32", "x:1", Value::Float(1.5)),
+        ("xyz.a/f2", "x:1", Value::Float(1.5)),
         ("xyz.r/n", "x:1", Value::UnsignedInt(9)),
         ("xyz.r/i", "x:1", Value::SignedInt(7)),
         ("xyz.r/f", "x:1", Value::Float(3.5)),
-        ("xyz.r/f32", "x:1", Value::Float(3.0)),
+        ("xyz.r/f2", "x:1", Value::Float(3.0)),
     ])
     .await?;
     for body in [
@@ -273,7 +274,7 @@ async fn it_runs_arithmetic_of_one_number_type() -> Result<()> {
         "(?p :a/n ?x) ({:of 5 :subtract ?x} math/difference ?d) (?d = -2)",
         "(?p :a/n ?x) (?p :r/f ?r) ({:of ?x :by 2} math/quotient ?r)",
         "(?p :a/f ?x) (?p :r/i ?r) ({:of ?x} math/floor ?r)",
-        "(?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :times 2} math/product ?r)",
+        "(?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :times 2} math/product ?r)",
         "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?s) ({:of ?s :with 1} math/sum 9)",
     ] {
         let read = format!("(select {body})");
@@ -287,26 +288,22 @@ async fn it_runs_arithmetic_of_one_number_type() -> Result<()> {
     Ok(())
 }
 
-/// A select of a fact with `_` as its value, `(select (?p :a/f32 _))`,
+/// A select of a fact with `_` as its value, `(select (?p :a/f2 _))`,
 /// answers every subject that has one, and names no relation of the
 /// notation's own (#1049).
 #[dialog_common::test]
 async fn it_selects_a_fact_with_a_blank_value() -> Result<()> {
     let mut notebook = notebook(&[
-        ("xyz.a/f32", "x:1", Value::Float(-1e-50)),
-        ("xyz.a/f32", "x:2", Value::Float(0.5)),
+        ("xyz.a/f2", "x:1", Value::Float(-0.0)),
+        ("xyz.a/f2", "x:2", Value::Float(0.5)),
     ])
     .await?;
     assert_eq!(
-        answered(&mut notebook, "(select (?p :a/f32 _))").await?,
+        answered(&mut notebook, "(select (?p :a/f2 _))").await?,
         set(&["x:1", "x:2"])
     );
     assert_eq!(
-        answered(
-            &mut notebook,
-            "(select (?p :a/f32 _) (unless (?p :a/f32 0)))"
-        )
-        .await?,
+        answered(&mut notebook, "(select (?p :a/f2 _) (unless (?p :a/f2 0)))").await?,
         set(&["x:2"])
     );
     Ok(())
@@ -315,44 +312,39 @@ async fn it_selects_a_fact_with_a_blank_value() -> Result<()> {
 /// A number tied to a concept's field, written in the field or tied to it
 /// by `=`, is compared as it is written, whatever number types the concept's
 /// body reads the field as and in whatever order: what a definition reads
-/// types no reader. `0.1` is no `float32`, so it meets the one kept as
-/// `float32` where the reader says that type, or the concept's claim does.
+/// types no reader. `0.1` meets the `0.1` kept and not the one a single
+/// float holds, whether the reader or the concept's claim says `float` or
+/// neither does.
 #[dialog_common::test]
 async fn it_compares_a_number_tied_to_a_field_as_written() -> Result<()> {
     let facts = [
         ("xyz.a/f", "x:1", Value::Float(0.5)),
-        ("xyz.a/f32", "x:1", Value::Float(0.5)),
+        ("xyz.a/f2", "x:1", Value::Float(0.5)),
         ("xyz.a/any", "x:1", Value::Float(0.5)),
-        ("xyz.a/f", "x:2", Value::Float(f64::from(0.1_f32))),
-        ("xyz.a/f32", "x:2", Value::Float(f64::from(0.1_f32))),
-        ("xyz.a/any", "x:2", Value::Float(f64::from(0.1_f32))),
+        ("xyz.a/f", "x:2", Value::Float(0.1)),
+        ("xyz.a/f2", "x:2", Value::Float(0.1)),
+        ("xyz.a/any", "x:2", Value::Float(0.1)),
+        ("xyz.a/f", "x:3", Value::Float(f64::from(0.1_f32))),
+        ("xyz.a/f2", "x:3", Value::Float(f64::from(0.1_f32))),
+        ("xyz.a/any", "x:3", Value::Float(f64::from(0.1_f32))),
     ];
     for body in [
-        "(?p :a/f ?x) (?p :a/f32 ?x)",
-        "(?p :a/f32 ?x) (?p :a/f ?x)",
-        "(?p :a/any ?x) (?p :a/f32 ?x)",
-        "(?p :a/f32 ?x) (?p :a/any ?x)",
-        "(?p :a/f32 ?x)",
+        "(?p :a/f ?x) (?p :a/f2 ?x)",
+        "(?p :a/f2 ?x) (?p :a/f ?x)",
+        "(?p :a/any ?x) (?p :a/f2 ?x)",
+        "(?p :a/f2 ?x) (?p :a/any ?x)",
+        "(?p :a/f2 ?x)",
     ] {
-        for claim in ["", "(claim (:c/k {:x float32}) :xyz.c/k)"] {
-            // Read as a `float` too, the field is one, and fits no such claim.
-            if !claim.is_empty() && body.contains(":a/f ") {
-                continue;
-            }
+        for claim in ["", "(claim (:c/k {:x float}) :xyz.c/k)"] {
             let mut notebook = notebook(&facts).await?;
             let concept = format!("{claim} (concept (?p :c/k {{:x ?x}}) {body})");
             answered(&mut notebook, &concept).await?;
-            let rounded: &[&str] = match claim {
-                "" => &[],
-                _ => &["x:2"],
-            };
             for (read, subjects) in [
                 ("(select (?p :c/k {:x 0.5}))", &["x:1"][..]),
                 ("(select (?p :c/k {:x ?x}) (?x = 0.5))", &["x:1"]),
-                ("(select (?p :c/k {:x 0.1}))", rounded),
-                ("(select (?p :c/k {:x ?x}) (?x = 0.1))", rounded),
-                ("(select (?p :c/k {:x (float32 0.1)}))", &["x:2"]),
-                ("(select (?p :c/k {:x (float32 ?x)}) (?x = 0.1))", &["x:2"]),
+                ("(select (?p :c/k {:x 0.1}))", &["x:2"]),
+                ("(select (?p :c/k {:x ?x}) (?x = 0.1))", &["x:2"]),
+                ("(select (?p :c/k {:x (float ?x)}) (?x = 0.1))", &["x:2"]),
             ] {
                 assert_eq!(
                     answered(&mut notebook, read).await?,
@@ -495,11 +487,11 @@ async fn it_concludes_and_writes_nothing_past_each_sized_integer_range() -> Resu
 #[dialog_common::test]
 fn it_refuses_arithmetic_of_a_variable_tied_to_another_number_type() {
     for read in [
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?a) ({:of ?x :with 1} math/sum ?a))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :b/f32 ?b) (?p :r/any ?c) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math/sum ?c))",
-        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?c) (?a = ?b) (?c = ?b) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?a) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/n ?b) (?p :r/any ?c) (?a = ?b) (?b = ?c) ({:of ?x :with 1} math/sum ?c))",
+        "(select (?p :a/f ?x) (?p :r/f ?a) (?p :r/i ?c) (?a = ?b) (?c = ?b) ({:of ?x :with 1} math/sum ?a))",
     ] {
         let refused = refusals(read);
         assert!(

@@ -59,9 +59,8 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
     for (kind, value) in [
         ("text", "\"q\""),
         ("natural", "3"),
+        ("integer", "3"),
         ("float", "1.5"),
-        ("float32", "1.5"),
-        ("float64", "1.5"),
         ("natural8", "3"),
         ("natural32", "3"),
         ("integer8", "3"),
