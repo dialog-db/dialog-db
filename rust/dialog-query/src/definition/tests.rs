@@ -967,8 +967,6 @@ fn it_holds_a_type_that_has_a_word() {
     }
     for kind in [
         ValueType::DecimalPlaces(271_292),
-        ValueType::F32,
-        ValueType::F64,
         ValueType::Record,
         ValueType::Number,
         ValueType::List,

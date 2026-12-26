@@ -80,8 +80,9 @@ const PLACES: [(&str, &str); 17] = [
 ];
 
 /// Numbers, each by its exact value: what is said of it in one line of digits,
-/// and the values that spell it. Those next to 2^24 and 2^53 are where a
-/// number read as a `float32` or a float is rounded to its neighbour.
+/// and the values that spell it. Those next to 2^53 are where a number
+/// read as a float is rounded to its neighbour, and those next to 2^24 where the
+/// `float:32` of an earlier release did.
 fn numbers() -> BTreeMap<String, Vec<Value>> {
     let mut numbers: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let whole = [

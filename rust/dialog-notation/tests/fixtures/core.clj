@@ -91,8 +91,7 @@
 
 ; GAP: a concept pinned to an entity, `this: tonk:command/invoked`: the
 ; notation names no entity for a concept (gaps row 6). YAML 3026.
-; GAP: a sized type, `as: float:64`: the notation's types are unsized, so
-; `at` is `float`. YAML 3031.
+; `as: float:64` of YAML 3031 is `float` here: a float has no size.
 
 ; A followed command as it lands, in `channel:` for one tick.
 

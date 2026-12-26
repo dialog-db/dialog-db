@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule registry answers a concept by the names its reader gives
+
+[#1833](https://github.com/dialog-db/dialog-db/pull/1833), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).
+
+Two concepts of the same relations are one identity, whatever their fields are
+named. A `RuleRegistry` kept the rules of a concept by that identity, bound to
+the names of whoever asked first. So after `{x: m/a, y: m/b}`, a read of
+`{x: m/b, y: m/a}` answered with its `x` and `y` changed over, and so did one
+under `unless`.
+
+What this changes for you:
+
+- Each reader of a registry is answered by its own names. Results that had two
+  fields changed over are right now.
+- A registry keeps the rules of the last four spellings of a concept it was
+  asked for.
+- A branch and a stack answered so already. Only a query over a
+  `RuleRegistry` of your own is touched.
+
+Why: a name is the reader's, and says which of its fields a value is for.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
@@ -152,6 +177,53 @@ What this changes for you:
 
 Why: what a replica sets aside is reported, to a standing read too.
 
+### Breaking: an effect saved again unchanged is not installed again
+
+[#1804](https://github.com/dialog-db/dialog-db/pull/1804), for [#1762](https://github.com/dialog-db/dialog-db/issues/1762).
+
+An effect that is installed runs once over all that stands. Saving one that was
+installed already, unchanged, counted as installing it, so it fired again on
+everything it had fired on before. It now goes on from where it was.
+
+What this changes for you:
+
+- Saving a whole document again fires its effects on nothing that was there
+  before. The same holds for an effect a peer saves again in the layer that
+  holds it.
+- A new device that pulls an effect together with the facts it fires on, and
+  then saves the effect, fires nothing on them: the save changes nothing.
+- An effect taken back and saved in one commit was never gone for the replica
+  that commits it, and is not installed there. A replica that receives the two
+  sees it taken back and saved anew, and fires it on all that stands, as it
+  does for one that a peer moves from one layer to another. So does the
+  replica that takes it back in one commit and saves it in a later one.
+- To run an effect over everything again, retract it, commit, and save it.
+- An effect that never ran over what stands does so when it is saved:
+  - one whose index row was here without its body;
+  - one that a handle put into a session layer, once it is saved into the
+    primary or a durable layer. Nothing keeps whether a session's effect ran,
+    so one that did fires again there, as it did before. Say a commit saves
+    `on cmd/done` into `session:` and it logs `doc:1`: saved into the primary
+    later, it logs `doc:1` once more. Nothing is lost by it;
+  - one saved into another layer, while the only layer that held it does not
+    read;
+  - one first saved on the branch alone, once it is saved through a stack.
+    It then fires on what the branch alone did not show it, and on nothing
+    else.
+
+Why: an effect that sends or charges did so twice because a document was
+saved, not because anything happened.
+
+#### Compatibility and migration
+
+- Nothing synced changes, and nothing is rewritten. A replica keeps, for
+  itself, the effects it installed on the branch alone and in no stack since.
+  An effect installed so by an older release is in no such list, and fires
+  nothing when it is saved again through a stack.
+- An older release beside this one still fires an effect again when it
+  receives one saved again, so its log may hold what a newer replica's does
+  not.
+
 ### A live query over a keyed collection answers as a fresh one does
 
 [#1772](https://github.com/dialog-db/dialog-db/pull/1772), for [#1765](https://github.com/dialog-db/dialog-db/issues/1765) and [#1766](https://github.com/dialog-db/dialog-db/issues/1766).
@@ -191,10 +263,6 @@ What this changes for you:
 - `(?x :todo/due (option ?d)) (unless (?x :todo/done-on ?d))` hides no row
   that has no `:todo/due`, also where none has one. Release 0.5.0 hid every
   row that has a `:todo/done-on` there.
-- One case is left: a `float32` with no exact value, such as `0.3`, set
-  against a `float`. An `unless` still hides it below 16 rows and not from 16
-  on. The sized float types are to go
-  ([#1211](https://github.com/dialog-db/dialog-db/issues/1211)).
 
 Why: how many rows there are is not part of the question.
 
@@ -203,6 +271,28 @@ Why: how many rows there are is not part of the question.
 - Nothing stored or synced changes, and there is nothing to run. A rule that
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
+
+### A refusal of tied variables names what you wrote, in one order
+
+[#1805](https://github.com/dialog-db/dialog-db/pull/1805), for [#1251](https://github.com/dialog-db/dialog-db/issues/1251).
+
+[#1752](https://github.com/dialog-db/dialog-db/pull/1752) gave a select whose
+equalities tie its variables one verdict in every order of its premises. The
+words of two refusals still followed the order.
+
+What this changes for you:
+
+- A refusal names a variable the select reports as you wrote it, `?a`, and not
+  `c0`, the name of a column of the report.
+- "is tied to both 1.5 and 5" names every constant the variables are tied to
+  and every one of those variables, in one order: "is tied to 5, 6 and 7" where
+  it named two of the three.
+
+Why: a refusal that names what is not in the document cannot be acted on.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
 
 ### Breaking: a commit reads the cells it writes to together
 
@@ -264,6 +354,25 @@ A concept of such a name that a replica already holds goes on deriving; a
 document that defines it is refused when it is read again. An effect stored
 while the concept was there goes on firing for what the concept answers, and
 storing it again under its name does not replace it.
+
+### A cold join waits no longer where the local store is slow
+
+[#1707](https://github.com/dialog-db/dialog-db/pull/1707), for [#1699](https://github.com/dialog-db/dialog-db/issues/1699).
+
+While a join looks one row up, it asks for the lookups of the rows after it.
+It took only the rows that were there when the lookup began. One that came a
+moment later, because the local store or one of several answers was slow, had
+its own lookup asked for once the first was answered: a round trip more. Rows
+that come while a lookup waits are taken at once now.
+
+What this changes for you:
+
+- On a replica that holds part of a space, a join takes as many round trips
+  over a slow local store as over a fast one. One of two fields took 7 or 8
+  where 6 are needed.
+- Answers do not change.
+
+Why: how fast the disk is should not add a wait for the network.
 
 ### `(max ?v)` and `(min ?v)` rank every stored value where a rule derives more
 
@@ -404,8 +513,7 @@ What this changes for you:
   `(?s :seat/entry {:n (integer ?n)})`. Without it the arithmetic is
   refused. A type written on a value nothing else types counts now.
 - A constant is asked as it is spelled: `{:m "t"}` of a concept of naturals
-  answers nothing, where it was refused, and `{:m 0.1}` of one that reads
-  a `float32` is not found; read it with `(float32 ?v)`. A number asked
+  answers nothing, where it was refused. A number asked
   of a member that its definition reads as two number types was refused,
   `Error::Unsupported`, and is compared as it is spelled too.
 - `(option ?v)` of a concept's member with no type is a value or absent.
@@ -422,8 +530,8 @@ What this changes for you:
   view's handler that sends it. What its definitions bind refuses nothing.
   Where the ones known can never give the type written, the rule is taken
   with a warning that names the type they give. A number of a wider type is
-  read as one of the type written, as from a claim of `any`: a `float` 0.1
-  into a `float32` is stored as the nearest `float32`, with that warning.
+  read as one of the type written, as from a claim of `any`, with that
+  warning.
 - **A concept with no written claim cannot be written into a listing.** A
   write of its value into `[:open :done]` is refused, `Error::Unlisted`,
   even where every definition reads a listing: `any` need not be a case. It
@@ -473,6 +581,26 @@ and its answers depend on what had arrived.
   hold the earlier form of a reader beside the new one: both answer, and
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
+
+### A number looked up by its value answers in the layer that holds it
+
+[#1815](https://github.com/dialog-db/dialog-db/pull/1815), for [#1806](https://github.com/dialog-db/dialog-db/issues/1806).
+
+A read of an attribute that holds one value, `in` a variable, whose number an
+earlier premise binds, elected the number in the right layer and then said the
+row stands in the primary, where the layer is a stored one such as `memory:a`.
+It says the layer that holds the fact now.
+
+What this changes for you:
+
+- Such a read of two layers that both hold the number answers a row in each,
+  where it answered two in the primary.
+- A premise after it that reads the same layer variable finds what that layer
+  holds. It found what the primary holds, so a rule could lose rows or answer
+  with another layer's fact.
+- Compatibility: nothing stored or synced changes.
+
+Why: the cell was elected with a scan of one layer, whose rows do not name it.
 
 ### A document's selects are read side by side
 
@@ -526,6 +654,28 @@ finish reading.
 
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
+
+### A field that may be missing is missing for every read of its type
+
+[#1817](https://github.com/dialog-db/dialog-db/pull/1817) · [#1777](https://github.com/dialog-db/dialog-db/issues/1777)
+
+`(option ?y)` keeps a row without `?y` where the fact is of another type
+than the claim says. A second such read of the same `?y`, beside a concept
+that had read it already, dropped that row: it asked whether there was any
+fact of the relation, and there was one. It now asks for a value it would
+have found itself, as a read of a row that says nothing of `?y` does.
+
+What this changes for you:
+
+- A rule or a select that reads `(option ?y)` twice, once through a concept,
+  answers for an entity whose fact is of another type, as it does with one
+  read. It had no row for it.
+- A second read of any type still finds the fact, so such a row still goes.
+- `OptionalAttributeQuery` on a row whose value is bound absent keeps the
+  row where the only facts are of another type than its `is`.
+
+Why: how often a rule says that a field may be missing decided which
+entities it answered for, and so did the order of its premises.
 
 ### A premise that reads a member of a record holds only where the record has it
 
@@ -1140,6 +1290,32 @@ What this changes for you:
 Why: a row that nothing stored gives any more is a wrong answer, and it
 stayed until the query was opened again.
 
+### A number in a rule built in Rust says the type of its relation
+
+[#1829](https://github.com/dialog-db/dialog-db/pull/1829), for
+[#1665](https://github.com/dialog-db/dialog-db/issues/1665).
+
+`Definition::try_from(&rule)` gives `(integer 4)` for a number a rule reads
+from or writes to a relation declared an integer, where it gave `4`.
+
+What this changes for you:
+
+- `Unsayable::TypedConstant` is gone. A type said of a constant that is of it is
+  left out of the form, as it says nothing.
+- A rule can run and have no form. A constant its relation's type does not have
+  is refused with `Unsayable::NotOfType`, which names both: `-4`, `4.5` or a
+  text for a `natural`, in a read, under `unless` and in a write. The first two
+  had a form until now, and so did the text. The engine still runs such a rule
+  as before: a `natural` field given `4.5` finds the stored `4.5`, given a text
+  finds nothing, and a write of any of them writes it.
+- A type said of a constant that is not of it is refused with `NotOfType` too,
+  and an `unless` of one that is of it with `Unsayable::Always`.
+- No stored rule, identity or answer changes: nothing is stored by this form
+  yet.
+
+Why: a rule holds the relation it reads and not the type its author gave it, so
+the number has to say through which type it is seen.
+
 ### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1007).
@@ -1493,6 +1669,65 @@ Why: a buffered write is an entry of the tree like any other.
   loss reaches the replicas that pull it. A group is safe once every replica
   in it is upgraded.
 
+### Breaking: a float has no size
+
+[#1731](https://github.com/dialog-db/dialog-db/pull/1731), for [#1211](https://github.com/dialog-db/dialog-db/issues/1211) and [#1142](https://github.com/dialog-db/dialog-db/issues/1142).
+
+`float:32` and `float:64` are gone. A number has one form in Dialog, and
+`float:` reads it as the 64-bit float nearest it, which is all `float:64`
+did. `float:32` read many stored numbers as one, so a join, a comparison and
+a rule could each answer something else of the same two numbers. Where an
+entry below names `float32` or `float64`, it speaks of development builds:
+neither is a type of this release.
+
+What this changes for you:
+
+- **Notation:** `float32` and `float64` are refused wherever a type is
+  written, `Error::SizedFloat`, naming the word. Write `float`. Both are
+  still names: a case of an enum, a member of a record.
+- **Rust:** a field of `f32` or `f64` declares `float:`.
+  `ValueDataType::F32` and `ValueDataType::F64` are gone, for
+  `ValueDataType::Float`. An `f32` field still reads as the nearest `f32`,
+  but what a query compares and joins is the number stored: `0.1f32` asked of
+  a stored `0.1` finds nothing, as in 0.5.0. A number past the greatest
+  `f32` reads as infinity, where the row was left out.
+- **JSON:** a descriptor or a rule that says `float:32` or `float:64` is read
+  as one that says `float:`.
+- A number written out tied to a variable that an `any` relation and a float
+  one read, `(?p :a/any ?v) (?p :a/f ?v) (?v = 0.1)`, is taken under `float`,
+  and so is arithmetic of such a variable. Both were taken under `float32`
+  and `float64` alone. Beside a `natural` or an `integer` they are refused,
+  as before.
+- A number written with an exponent and no point, `1e300`, is read as a number
+  where no type stands beside it, `(?v < 1e300)` in a rule, as `1.0e300` is.
+  It was refused there.
+
+Why: a type that rounds what it reads makes two numbers equal in one place
+and not in another.
+
+#### Compatibility and migration
+
+- **Facts** are as they were. No release stored a number as a sized float:
+  one written through `float:32` is stored as the `float:` it was rounded to,
+  and every release reads it.
+- **Claims and descriptors** of 0.5.0 that declare `float:32` or `float:64`
+  open, and read as `float:`. One of `float:64` answers as before. One of
+  `float:32` answers the numbers as they are stored, unrounded.
+- **Rules** of 0.5.0 move with every other rule, by `Branch::upgrade_rules`,
+  and nothing more is to be run. One that joined or compared through
+  `float:32` does so by the number stored.
+  It is moved, and not set aside as a rule this release cannot read is, so
+  one of `float:32` may answer other rows than it did. The upgrade names
+  each in the new `RulesUpgraded::sized_floats`, beside `ordered_layers`, for
+  a person to look at. One that a peer of
+  0.5.0 writes after the upgrade answers nothing, and `dialog.rule/invalid`
+  lists it, until `Branch::upgrade_rules` is run again.
+- An attribute declared `float:64` has the identity of one declared `float:`.
+  To find a concept by the identity 0.5.0 gave it, where a field was sized,
+  use `concept_identity_v1_of` with the sizes, `SizedFloats`.
+- A rule a development build of 0.6 stored under a sized float answers nothing
+  until `Branch::upgrade_rules` is run.
+
 ### A stack keeps the layers of the head its primary stands at
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1088).
@@ -1613,7 +1848,6 @@ What this changes for you:
 - **A constant for an optional field** of a concept on a cycle of rules answers the entities that hold it. It failed the query with `Cannot assign variable`.
 - **A sized whole type joined with a `float`, for now, is another.** `(?x :a/w* ?n) (?x :b/f* ?n)` with `:a/w*` an `integer8` answers a stored `1.5` beside a `1` in a select, and a `1` beside a `1.5` in a `deduce`, as before (#1100). Under `integer` both answer the first.
 - **A record that holds a fraction under a whole type** does not fit the claim, as before: a `{:u 1.5}` is no row of a claim of `{:u integer}`, whatever number is asked of it, though a `1.5` under a plain `integer` claim is read as `1`.
-- **Sized floats, for now, are the exception.** A constant under `float32` or `float64` still finds every stored number that type reads as its nearest, in a relation that no rule concludes: `0.1` under `float32` finds both `0.1` and `0.10000000149011612`. Where a rule concludes the relation too, a constant meets the number concluded: the rows of such a relation asked for `0.10000000149011612` no longer hold a concluded `0.1`, and a cell of cardinality one that holds both numbers may not answer `0.1`, as before. This goes away with those types (#1211).
 - **Rust API:** `dialog_corpus::Value::reads_as` compares two numbers by value, except through the places of a decimal written with them (`decimal:2`). `Selector::is` with a number scans that one number across number types. `dialog_corpus::Value::lens` is public. An environment of your own that evaluates queries also provides `dialog_corpus::Lookahead` and `dialog_corpus::AtHand`.
 - **Unchanged:** a comparison with a bound, `(?v <= 3)`, compares the number the claim's type reads: a stored `3.5` is within it under `integer` and not under `float`, and `3.0` bounds as `3` does (#1174).
 
@@ -2813,6 +3047,48 @@ Why: what a write replaces has to be the claim a read answers with.
   number that was given another's version before keeps it until it is replaced
   or retracted.
 
+### Breaking: a rule that ties a variable to a number its read does not hold is refused
+
+[#1783](https://github.com/dialog-db/dialog-db/pull/1783), for [#1758](https://github.com/dialog-db/dialog-db/issues/1758).
+
+A rule made in Rust, or read from its JSON, that reads `?c` as a `natural:` and
+says `?c = 1.5` answered `1`, for every entity that holds `1` and for every one
+that holds `1.5`: the number written out was rounded as a stored one is. So did
+one that concludes `?c` into a `natural:` field. The notation refused most such
+rules. It took one that reads a relation claimed as `any` and concludes into a
+number type: with `:o/i` an `integer`,
+`(deduce (?p :o/i ?x) (?p :m/any ?x) (?x = 1.5))` concluded `1`, and is refused
+now.
+
+What this changes for you:
+
+- Such a rule or query is refused where it is made, `TypeError::TypeInference`,
+  in every order of its premises and through other variables tied by `=`. The
+  reason names the number and the type. So are `-1` for a `natural:`, `300` for
+  a `natural:8` and `2.25` for a `decimal:1`.
+- The type of the field a variable is concluded into counts as a read of it.
+- A number the type holds is taken however it is written: `1.0` is a natural.
+  A float still takes the float nearest the number, and a type of several
+  number types takes a number one of them holds.
+- Such an `=` under `unless` stays accepted, and leaves out nothing. Beside a
+  read of `?n` as a `natural:`, `unless ?n = 1.5` left out what holds `1`, so a
+  rule that says it answers more.
+- Where no premise reads the variable, as with one a formula gives, the `=`
+  carries the number as it is, or holds of nothing.
+
+Why: a number written out has no type to round it from. Where it and a read
+disagree the rule is a mistake, and its author is told of it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity moves, and there is nothing
+  to run. A stored rule that ties a variable so is set aside on read:
+  `dialog.rule/invalid` and `dialog.rule/error` say why, and every other rule
+  answers as before. `Branch::upgrade_rules` leaves it as it is and lists it
+  in `RulesUpgraded::undecodable`. An older release still reads it and answers
+  with the rounded number. To replace it, retract it and write the number or
+  the type that was meant.
+
 ### Breaking: two reads of one variable each round a number in their own way
 
 [#1779](https://github.com/dialog-db/dialog-db/pull/1779), for [#1759](https://github.com/dialog-db/dialog-db/issues/1759).
@@ -2874,7 +3150,6 @@ What this changes for you:
   `4.0` is a natural, an integer and a `natural8`, as `4` is a `float`. It
   answers the same whichever read bound `?v` first, and in an `induce` as in a
   `deduce`. `(unless (natural ?v))` no longer keeps a `4.0`.
-- A `float32` or a `float64` beside the `any` read still gives it its reading.
 
 Why: adding a read to a rule removes rows, and does not change which numbers
 are equal.
@@ -3679,6 +3954,24 @@ replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
 
+### A subscription follows the first rule for one entry of a keyed collection
+
+[#1479](https://github.com/dialog-db/dialog-db/pull/1479), for
+[#1276](https://github.com/dialog-db/dialog-db/issues/1276).
+
+A rule reads an entry of a collection, `:setting/theme` of `:user/setting*`,
+through the collection's rules while no rule concludes the entry itself. The
+first such rule changes what it reads, and an open subscription now
+re-evaluates when it arrives, committed here or by a peer.
+
+What this changes for you:
+
+- A subscription answers as a new select does after that rule. It kept the old
+  rows, and no later poll repaired them.
+- A select reads what it read. No read makes another round trip.
+
+Why: a subscription and a select of one query agree after every commit.
+
 ### A read of a ranked field costs less
 
 [#1775](https://github.com/dialog-db/dialog-db/pull/1775), for [#1520](https://github.com/dialog-db/dialog-db/issues/1520).
@@ -4329,6 +4622,107 @@ Why: a tie means one thing wherever it is written.
   refuses stays, and answers as before. Notation text an app keeps is
   checked again when it is submitted.
 
+### Breaking: a rule that counts without end is left out and reported, and fails no read
+
+[#1482](https://github.com/dialog-db/dialog-db/pull/1482), for
+[#1375](https://github.com/dialog-db/dialog-db/issues/1375).
+
+A peer's rule that makes values without end, `?n` one more than every count
+there is say, failed every read of the relation it concludes. Now the rule is
+left out, the relation answers its stored facts and what the other rules
+derive, and the rule is reported. A recursion that makes values is stopped once
+it goes over one of these limits:
+
+- 250,000 values made in all. Of the rows it derives that are alike in
+  everything but the values it makes, the first is not counted, and none is
+  that no cycle of the facts leads to. So how far along a chain each thing is
+  counts none, however long the chain, and neither does the length of every
+  path through a graph that has no cycle.
+- 25,000 values made about one thing.
+- 1,000,000 pairs of rows to join, for a rule that reads its own recursion more
+  than once. Nor may a rule that makes values have more rows, or 32 MiB of text
+  and composites, of what is stored for one value. Two reads of many things
+  that the rule then needs few of, or none, are not counted by their pairs.
+- 32 MiB of text and composites made in all. A value that holds the one before
+  it twice doubles at each step, and thirty steps ended the process. Until
+  [#1781](https://github.com/dialog-db/dialog-db/issues/1781) such a value can
+  still take 2 GB of memory natively, and 1 GB in a browser, while it is built.
+- 128 composites nested in one another. A rule on a cycle that went on past it
+  answered the first 128 and reported nothing.
+
+What this changes for you:
+
+- No rule and no query makes a composite, or a text by `text/concatenate`,
+  `text/upper-case` or `text/lower-case`, out of more than 32 MiB, on a cycle or
+  not. What is written or read is not made, and may be larger.
+- If a rule of yours outside any cycle makes such a value, or a query does, the
+  row that would hold it is missing from the answer: there is no error, and
+  `dialog.rule/error` does not name the rule yet
+  ([#1746](https://github.com/dialog-db/dialog-db/issues/1746)). The rule's other
+  rows answer. A photo that a rule puts into a map counts, so store what is that
+  large as a fact and join it where it is read.
+- A long count that used to answer may now be left out: about
+  1,000 things to more than 251 each, or about one thing to more than 999 by a
+  rule that joins every two of its counts. `dialog.rule/error` names the limits.
+- A read of a recursion that does not end answers, where it failed with
+  `EvaluationError::FixpointDivergence`. That error is left for a recursion
+  where a rule that makes values is none the store names.
+- `dialog.rule/quarantined` and `dialog.rule/error` answer the rules left out.
+  Rules are judged in the order they came into force, as for a relation a
+  cycle types twice (by the revision, then the identity the rule is stored
+  under, never the order of arrival), so one that answered is
+  not switched off by one installed after it, and one that ends beside those
+  kept before it answers however many have no end.
+- Finding them takes 1 to 2 seconds natively and 2 to 4 in a browser for each
+  rule that has no end, at the limits. One that concludes a concept of several
+  fields whole from itself takes longer, 14 to 25 seconds natively, and so may
+  one whose value holds the one before several times, or several such rules at
+  once: up to 19 seconds were seen
+  ([#1798](https://github.com/dialog-db/dialog-db/issues/1798)). It pauses
+  every 8 milliseconds, so other reads on the thread go on, and dropping the
+  read or the poll stops it. What a read found is kept in memory for the other
+  queries and subscriptions over the branch, until a rule changes or a fact of
+  a relation the recursion reads. So it is paid once as a branch is opened, and
+  not again for a commit or a pull of something else. A read that the recursion
+  does not concern pays nothing.
+- While such a rule is there, each edit of a value its recursion reads makes
+  the next read of the recursion pay that again, by a subscription too:
+  query `dialog.rule/quarantined` for the rule and retract it to end that. A
+  subscription follows a fact that is only added in milliseconds, and of
+  several edits between two polls it judges the last alone.
+- A rule without end that reads a relation it does not name, or asks a
+  resolver, is judged again after every commit
+  ([#1639](https://github.com/dialog-db/dialog-db/issues/1639)).
+- A count that grows past a limit by one fact is left out whole, with all it
+  derived, and answers again once that fact is taken back.
+- What is stored about a thing is looked up once for all the values a
+  recursion makes of it, so a long count that also reads a stored fact is up to
+  four times faster.
+- A rule answers again once a read finds that the recursion ends with it, after
+  a link of a cycle is retracted say.
+- A count up from 0 about one thing answers for a bound up to 25,000, and up to
+  999 where the rule joins every two counts. Over it the rule is left out. A
+  subscription and a query asked anew agree, whatever order the facts came in.
+  The limits are the same on every replica of a release, and a later release
+  may move them.
+- A recursion whose rule reads it twice about the same thing is faster, as its
+  rows are grouped by the thing before they are joined.
+- While a rule is left out, a retraction that touches its relation makes a
+  subscription evaluate it in full. Facts added do so only where one may stop
+  the rule at fault, or where another rule goes over a limit.
+- New: `RuleError::Unsettled`, `QuarantineReason::Unsettled` and the commands
+  `source::Unsettled` and `source::Settled`, which an environment that
+  evaluates queries must provide. The limits are `MAX_MADE`, `MAX_MADE_OF_ONE`, `MAX_JOINED`,
+  `MAX_WEIGHT` and `MAX_WEIGHT_OF_ONE` of `concept::query::growth`.
+
+Why: a peer writes the rules it likes, and none of them may stop a replica from
+answering what the others derive.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing needs running. An older release
+  that holds such a rule still fails the reads of its relation.
+
 ### A concept whose premise elects a claim of a listed type or a keyword is accepted
 
 [#1121](https://github.com/dialog-db/dialog-db/pull/1121) (milestone 1.2;
@@ -4358,6 +4752,30 @@ What this changes for you:
 
 Why: the check refused a document that runs, and the refusal named a
 type, `entity`, the author never wrote.
+
+### A read of several layers waits for what they lack together
+
+[#1789](https://github.com/dialog-db/dialog-db/pull/1789), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+Where a peer had written into several layers of a stack, the next read waited
+for one layer after another. While it waits for one, it now reads the others on
+to what they lack, so it waits as often as over one layer.
+
+What this changes for you:
+
+- The first read after a sync takes 2 round trips over ten layers where it took
+  up to 5, counted with 1,000 notes in each. The answers and their order are the
+  same.
+- A read that is dropped before its end may have fetched blocks of other layers
+  that it did not need, and the more layers it reads, the more of them: the
+  first 500 rows of twenty layers fetched 47 blocks for 23. It takes no more
+  round trips for them, and the first 50 rows cost what they did. Where the
+  read passes over most rows of a layer, the layer may be read to its end.
+- While it waits, a read holds up to 16,384 rows, or 8 MiB of them, that it met
+  before their turn, over all its layers together.
+
+Why: a layer asked for what it lacked only once the rows before it were read,
+and nothing read them while another layer was waited for.
 
 ### Breaking: an inductive rule may be called by a name and fire on a trigger, both part of what it is
 
@@ -7458,31 +7876,17 @@ A recursion was refused after 1,000 rounds, and it takes a round for each
 link of a chain, so a chain of more than about 1,000 facts failed every read
 of what the rule derives. A recursion that only passes on the values facts
 hold ends by itself, and has no limit now. One that makes values, through a
-formula say, is refused only once more than 1,000 steps of one derivation came
-back to a place it was at: a row alike in everything but the values made. The
-steps are followed from the thousandth round on, so a recursion that ends
-before it pays nothing for the check.
+formula say, is stopped by how many it makes
+([#1375](https://github.com/dialog-db/dialog-db/issues/1375), below).
 
 What this changes for you:
 
 - What a chain leads to, and how far along it each thing is, answers for a
   chain of any length.
-- A recursion that counts without end, or that counts its steps round a cycle
-  of facts, is refused as before with `EvaluationError::FixpointDivergence`.
-  That takes about 2,000 rounds, and round a cycle of N facts up to about
-  N + 2,000, not 1,000.
-- A recursion that counts up from 0 about one thing answers for a bound up to
-  1,999, and is still refused above it where it is read afresh. The exact bound
-  is no promise: a later release may move it. As before, a subscription whose
-  bound only grows, a higher one added beside the lower, may go on answering
-  past the limit where a fresh read is refused.
-  [#1375](https://github.com/dialog-db/dialog-db/issues/1375) is to end that.
 - A subscription to such a count no longer hangs when a commit, or a peer,
   replaces the bound with a far larger one. It counted on to the new bound,
-  however far; it is now refused where a fresh read is, and answers again once
-  the bound is lowered.
-- `concept::query::fixpoint::MAX_ROUNDS` is gone. The limit is
-  `concept::query::growth::MAX_REVISITS`.
+  however far; it now answers what a fresh read does.
+- `concept::query::fixpoint::MAX_ROUNDS` is gone.
 
 Why: a peer writes as many facts as it likes, and a limit that first shows
 when they are read stops a replica that worked.
