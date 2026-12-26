@@ -168,18 +168,22 @@ async fn it_writes_the_relation_the_form_is_given() -> Result<()> {
     Ok(())
 }
 
-/// A name the author claims nowhere is the document's that uses the form, and
-/// that document has to claim it.
+/// A name another macro's form holds may be data, so one the author claims
+/// nowhere is the document's that uses the form, which has to claim it.
 #[dialog_common::test]
 async fn it_takes_a_name_with_no_claim_from_where_the_form_is_used() -> Result<()> {
-    let space = Space::defined(GREET).await?;
-    let (error, _) = space.refused("(app/greet person:ada \"Hello\")").await?;
+    let hail = "(deduce {
+      :when   #{(?f :syntax/form `(app/hail ?who))}
+      :assert #{(?f :syntax/expansion* `(app/greet-as :app/greeting ?who \"hail\"))}})";
+    let space = Space::defined(&format!("{GREET_AS}\n{hail}")).await?;
+    let (error, _) = space.refused("(app/hail person:ada)").await?;
     assert!(matches!(error, Error::Undeclared(..)), "{error:?}");
-    let text = format!("{OTHER}\n(app/greet person:ada \"Hello\")");
-    space.run(&text).await?;
+    space
+        .run(&format!("{OTHER}\n(app/hail person:ada)"))
+        .await?;
     assert_eq!(
         space.held("other.app/salute").await?,
-        ["person:ada String(\"Hello\")"]
+        ["person:ada String(\"hail\")"]
     );
     Ok(())
 }
@@ -497,8 +501,8 @@ async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
     Ok(())
 }
 
-/// A concept is the author's where a claim declares its name. One that no
-/// claim declares is read where the form is used, as any such name is.
+/// A concept is the author's where a claim declares its name, and a template
+/// that reads one no claim declares is refused.
 #[dialog_common::test]
 async fn it_takes_a_concept_for_the_authors_where_it_is_claimed() -> Result<()> {
     let concept = "(claim (:app/due text) :demo.app/due)
@@ -507,17 +511,91 @@ async fn it_takes_a_concept_for_the_authors_where_it_is_claimed() -> Result<()> 
     let rule = "(deduce {
       :when   #{(?f :syntax/form `(app/watch ?t ?d))}
       :assert #{(?f :syntax/expansion* `(effect (?t :app/late ?d) (assert (?t :app/seen ?d))))}})";
-    let user = "(claim (:app/late text) :user.app/late)\n(app/watch ?t ?d)";
-    for (claim, reads_the_users) in [
-        ("(claim (:app/late text) :demo.app/late)", false),
-        ("", true),
+    let claim = "(claim (:app/late text) :demo.app/late)";
+    let space = Space::defined(&format!("{claim}\n{concept}\n{rule}")).await?;
+    let used = space
+        .check("(claim (:app/late text) :user.app/late)\n(app/watch ?t ?d)")
+        .await?;
+    assert_eq!(used.diagnostics(), &[]);
+    let steps = format!("{:?}", used.steps());
+    assert!(steps.contains("demo.app/late") && !steps.contains("user.app/late"));
+
+    let space = Space::defined(concept).await?;
+    let refused = space.check(&format!("{concept}\n{rule}")).await?;
+    assert_eq!(unclaimed(&refused), [":app/late"]);
+    Ok(())
+}
+
+/// The relations a check says a template names with no claim.
+fn unclaimed(checked: &dialog_notation::Checked) -> Vec<String> {
+    let errors = (checked.refusals()).filter_map(|refused| refused.refusal.as_ref());
+    let names = errors.map(|error| match error {
+        Error::Unclaimed(name) => name.clone(),
+        error => panic!("another refusal: {error}"),
+    });
+    names.collect()
+}
+
+/// A rule that expands `(app/it ?p ?v)` to `template`.
+fn expands_to(template: &str) -> String {
+    format!(
+        "(deduce {{
+          :when   #{{(?f :syntax/form `(app/it ?p ?v))}}
+          :assert #{{(?f :syntax/expansion* `{template})}}}})"
+    )
+}
+
+/// A relation a template names is claimed by its author, wherever Dialog's own
+/// words read or write it, and the refusal stores nothing.
+#[dialog_common::test]
+async fn it_refuses_a_template_that_names_a_relation_its_author_does_not_claim() -> Result<()> {
+    let seen = "(claim (:app/seen text) :demo.app/seen)";
+    let space = Space::defined(seen).await?;
+    for template in [
+        "(assert (?p :app/lost ?v))",
+        "(retract (?p :app/lost ?v))",
+        "#{(assert (?p :app/seen ?v)) (assert (?p :app/lost ?v))}",
+        "(?p :app/lost ?v)",
+        "(effect (?p :app/lost ?v) (assert (?p :app/seen ?v)))",
+        "(effect (?p :app/seen ?v) (assert (?p :app/lost ?v)))",
+        "(concept (?p :app/found ?v) (?p :app/seen ?v) (unless (?p :app/lost ?v)))",
+        "(deduce {:when #{(?p :app/lost ?v)} :assert #{(?p :app/seen ?v)}})",
     ] {
-        let space = Space::defined(&format!("{claim}\n{concept}\n{rule}")).await?;
-        let used = space.check(user).await?;
-        assert_eq!(used.diagnostics(), &[]);
-        let steps = format!("{:?}", used.steps());
-        assert_eq!(steps.contains("user.app/late"), reads_the_users, "{claim}");
-        assert_eq!(steps.contains("demo.app/late"), !reads_the_users, "{claim}");
+        let rule = format!("{seen}\n{}", expands_to(template));
+        let refused = space.check(&rule).await?;
+        assert_eq!(unclaimed(&refused), [":app/lost"], "{template}");
+        assert!(refused.steps().is_empty(), "{template}");
+        // With the claim beside it, in either order, it is stored.
+        let claimed = format!("{rule}\n(claim (:app/lost text) :demo.app/lost)");
+        assert_eq!(
+            space.check(&claimed).await?.diagnostics(),
+            &[],
+            "{template}"
+        );
+    }
+    Ok(())
+}
+
+/// A keyword that may be data is none the template is refused for, and neither
+/// is a name the template claims or defines, one written in full, or one
+/// another macro's form beside it may claim.
+#[dialog_common::test]
+async fn it_leaves_a_name_that_may_be_no_relation() -> Result<()> {
+    let state = "(claim (:app/state keyword) :demo.app/state)";
+    let space = Space::defined(state).await?;
+    for template in [
+        "(assert (?p :app/state :app/lost))",
+        "(app/other ?p :app/lost ?v)",
+        "(effect (?p :app/state ?v) (app/other :app/lost ?p))",
+        "#{(claim (:app/lost text) :demo.app/lost) (assert (?p :app/lost ?v))}",
+        "(concept (?p :app/lost ?v) (?p :app/state ?v))",
+        "(assert (?p :demo.app/lost ?v))",
+        "#{(app/declares :app/lost) (assert (?p :app/lost ?v))}",
+    ] {
+        let checked = space
+            .check(&format!("{state}\n{}", expands_to(template)))
+            .await?;
+        assert_eq!(checked.diagnostics(), &[], "{template}");
     }
     Ok(())
 }
@@ -643,5 +721,27 @@ async fn it_sets_aside_a_rule_whose_names_are_no_claims() -> Result<()> {
     let warned = (checked.diagnostics().iter())
         .any(|said| said.refusal.is_none() && said.message.contains(&entity));
     assert!(warned, "{:?}", checked.diagnostics());
+    Ok(())
+}
+
+/// A rule a peer stored that names a relation its author does not claim, as a
+/// release that did not refuse it would, still expands: the relation is the
+/// one the document claims that uses the form.
+#[dialog_common::test]
+async fn it_runs_a_stored_rule_that_names_what_its_author_does_not_claim() -> Result<()> {
+    let space = Space::new().await?;
+    #[allow(deprecated)]
+    (space.branch.transaction().assert(store(GREET, &[])?))
+        .commit()
+        .publish()
+        .perform(&space.env)
+        .await?;
+    space
+        .run(&format!("{OTHER}\n(app/greet person:ada \"Hello\")"))
+        .await?;
+    assert_eq!(
+        space.held("other.app/salute").await?,
+        ["person:ada String(\"Hello\")"]
+    );
     Ok(())
 }

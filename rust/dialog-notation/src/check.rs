@@ -1820,6 +1820,7 @@ mod tests {
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
             Error::Undeclared(_) => "undeclared",
+            Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
             Error::OnlyOptional(..) => "only-optional",
             Error::WritesOptional(..) => "writes-optional",

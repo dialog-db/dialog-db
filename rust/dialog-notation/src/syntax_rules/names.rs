@@ -27,8 +27,10 @@
 //! the names some pattern says are unmarked in the form a round asks about,
 //! and marked again in what the round makes of it ([`Marked`]).
 //!
-//! What a name with no claim of the author's means is what the document that
-//! uses the macro says, and so is a name the form itself gives. A name a
+//! A template that names a relation its author does not claim is refused where
+//! the rule is written ([`unclaimed`]), as far as the template says that the
+//! name is a relation. Any other name with no claim of the author's means what
+//! the document that uses the macro says, and so does a name the form gives. A name a
 //! concept defines is claimed by no one: it is read by its name, in every
 //! document.
 
@@ -40,7 +42,8 @@ use dialog_query::definition::{Claimed, Names};
 
 use super::lower::Read;
 use crate::Error;
-use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type};
+use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_shape};
+use crate::phase::view::HTML;
 use crate::phase::{self, core::Core};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Said, Syntax};
@@ -203,6 +206,118 @@ pub(super) fn of_author(core: &Core, relations: &Relations) -> Vec<Claim> {
         .flat_map(|name| own(relations, name))
         .cloned()
         .collect()
+}
+
+/// The relations the forms a rule expands to are sure to read or write, and
+/// the names they define themselves.
+///
+/// A keyword is a relation where it stands as one in a fact of Dialog's own
+/// words. As a value, in the markup of a page or as a part of another macro's
+/// form it may be data, and is not told here.
+#[derive(Default)]
+struct Named {
+    relations: BTreeSet<String>,
+    defined: BTreeSet<String>,
+    /// Whether another macro's form stands where a claim may, and so may be
+    /// expanded to one.
+    may_claim: bool,
+}
+
+impl Named {
+    fn of(core: &Core) -> Named {
+        let mut named = Named::default();
+        let expansions = (core.assert.iter())
+            .flat_map(|member| facts(&member.form))
+            .filter(|(relation, _)| unstarred(relation).0 == EXPANSION);
+        for (_, value) in expansions {
+            // Without a backtick the value is a variable, or data.
+            if value.applies() == Some(QUASIQUOTE)
+                && let Some(template) = value.operand().and_then(|of| of.items.first())
+            {
+                claims_made(template, &mut named.defined);
+                named.form(template, true);
+            }
+        }
+        named
+    }
+
+    /// Those of `form`, which stands where a document's do if `outermost`.
+    fn form(&mut self, form: &Syntax, outermost: bool) {
+        if let Some(members) = phase::members(form) {
+            members
+                .into_iter()
+                .for_each(|member| self.form(member, outermost));
+            return;
+        }
+        if phase::is_fact(form) {
+            self.relations.extend(relations_of(form));
+            return;
+        }
+        let items = form.operand().map_or(&[][..], |parts| &parts.items);
+        match form.applies() {
+            // The first part names what the form defines.
+            Some("concept" | HTML) => {
+                if let Some((head, body)) = items.split_first() {
+                    self.defined.extend(relations_of(head));
+                    body.iter().for_each(|part| self.form(part, false));
+                }
+            }
+            Some("effect" | "assert" | "retract" | "unless" | "select") => {
+                items.iter().for_each(|part| self.form(part, false));
+            }
+            Some("deduce" | "induce") => {
+                let sides = form
+                    .operand()
+                    .into_iter()
+                    .flat_map(|parts| parts.terms.values());
+                items
+                    .iter()
+                    .chain(sides)
+                    .for_each(|part| self.form(part, false));
+            }
+            Some("claim") | None => {}
+            Some(_) => self.may_claim |= outermost,
+        }
+    }
+}
+
+/// The relation a rule concludes what a form comes to by.
+const EXPANSION: &str = "syntax/expansion";
+
+/// The names of the relations `fact` is of.
+fn relations_of(fact: &Syntax) -> Vec<String> {
+    let names: Vec<&str> = match fact {
+        Syntax::Application(relation, _) if phase::subjectless(fact) => {
+            relation.as_label().into_iter().collect()
+        }
+        _ => facts(fact).map(|(relation, _)| relation).collect(),
+    };
+    (names.into_iter())
+        .filter(|name| name.contains('/'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The first relation the templates of `read` name that its author claims
+/// nowhere, neither in what the rule says of its names nor in `relations`, as
+/// the error that asks for the claim. A relation written in full needs none.
+pub(super) fn unclaimed(read: &Read, relations: &Relations) -> Option<Error> {
+    let named = Named::of(&read.core);
+    if named.may_claim {
+        return None;
+    }
+    let is_claimed = |name: &str| {
+        attribute_shape(name)
+            || name.starts_with("syntax/")
+            || named.defined.contains(name)
+            || read.names.iter().any(|claim| claim.name == name)
+            || relations.claims(name).iter().any(|claim| !claim.concept)
+    };
+    let name = named.relations.iter().find(|name| !is_claimed(name))?;
+    Some(match relations.undeclared(name) {
+        Error::Undeclared(name) => Error::Unclaimed(name),
+        misnamed => misnamed,
+    })
 }
 
 /// The claims `relations` has of `name` that a document wrote.

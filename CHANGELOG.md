@@ -39,16 +39,17 @@ What this changes for you:
 - A document that uses a macro needs no claim of the names the macro writes.
 - To write a relation of the user's, take it as a part of the form,
   `(app/greet-as ?rel ?who ?text)`: a name the form is given means what the
-  document that gives it says. So does a name the macro's author claims
-  nowhere.
+  document that gives it says.
 - `dialog_query::definition::Deduce` has a field, `names`, and there are
   `definition::{Claimed, Names}`. `syntax_rules::stored` fills it from the
   claims it is given, and `syntax_rules::told` says it as `:names`.
 - A form that holds one name as two relations, where a rule about the form says
   that name in its pattern, is refused, `Error::TwoMeanings`. One the document
   and the author claim alike is one relation.
-- A concept named in a template is its author's where a claim declares its name,
-  and the user's where none does.
+- A template that names a relation its author claims nowhere is refused where
+  the macro is written, `Error::Unclaimed`: write the claim beside the macro. The
+  name of a concept needs one too. A keyword that may be data, as a value or as a
+  part of another macro's form, is not refused.
 - Markup a macro writes that posts a command its author claims is refused,
   `Error::Posted`, where the document that uses it does not claim the command
   as the author does: a page posts text, which that document's claims read.

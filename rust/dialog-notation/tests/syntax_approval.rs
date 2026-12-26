@@ -405,8 +405,22 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
         matches!(said.as_slice(), [Some(Error::Approves)]),
         "{said:?}"
     );
-    // By an author who does not say what the name is.
+    // An author who does not say what the name is is refused for that.
     let checked = syntax_rules::check(&author, &branch, rules, &operator).await?;
+    let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+    assert!(
+        matches!(said.as_slice(), [Some(Error::Unclaimed(name))] if name == ":app/fine*"),
+        "{said:?}"
+    );
+    // A peer may have stored the rule all the same.
+    let (sneak, does) = rules.split_once('\n').context("two rules")?;
+    (branch.transaction())
+        .assert(syntax_rules::stored(&tree(sneak)?, &[])?)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    let checked = syntax_rules::check(&author, &branch, does, &operator).await?;
     apply(&mut author, &branch, &checked, &operator).await?;
     for (form, refused) in [
         ("(app/sneak 1)", true),

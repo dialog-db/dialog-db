@@ -109,8 +109,25 @@ that stands as a value, and off all that is shown.
 
 The calls taken, each to confirm:
 
-1. **A name the author claims nowhere is the user's.** Tests relied on it, and
-   it is the only way for a template to write a name another form claims.
+1. **A relation a template names that its author claims nowhere is refused where
+   the macro is written** (`Error::Unclaimed`, which says the claim to write),
+   by "close world on claims". Before, it silently meant what each document that
+   used the macro claimed. A name is refused only where the template says that it
+   is a relation: in a fact within Dialog's own words, `assert`, `retract`,
+   `effect`, `concept`, `view/html`, `unless`, `select`, `deduce` and `induce`,
+   or a fact that is the whole expansion.
+
+   Not refused, and the user's as before where nobody claims it: a keyword that
+   is a value, `(?p :app/state :app/greeting)`; one in another macro's form,
+   `(app/set ?who :app/greeting ?text)`, which may take it for data; one in the
+   markup of a page, a handler's command included; and one in a rule that
+   concludes something other than an expansion. A name the template claims, or
+   defines as the head of a concept or a view, needs no other claim. Where
+   another macro's form stands beside the template's own forms nothing is
+   refused, since that form may expand to the claim.
+
+   A rule already stored without the claim, by a peer or an older build, is not
+   set aside: it runs and means what it did.
 2. **A form that holds one name with two meanings is refused where a pattern
    says the name** (`Error::TwoMeanings`). A pattern that says `:app/greeting`
    fits the name whoever wrote it, since two forms are compared as they are
@@ -135,11 +152,9 @@ What it does not cover:
 - A rule is told apart by the claims its document knows when it is stored. The
   same text run where the author's earlier document, the one with the claim, was
   not run is another rule, until claims are stored (#1484).
-- A concept with no claim of its name is the user's in a template, as any name
-  the author claims nowhere is: `(?t :app/late ?d)` reads the user's `:app/late`
-  even where the author's document has `(concept (?t :app/late ?d) …)`. With a
-  claim beside the concept it is the author's. A concept is to need its claim
-  (#1848), which closes this.
+- A keyword the template does not say is a relation (call 1) means what the
+  user's document claims, where the author claims it nowhere, and nothing is
+  said of it.
 - The type of a claim is a part of what a name means, so an author who changes
   `text` to `any` and submits the macro again has two macros, and a warning at
   each use until the first is retracted. Any edit of a stored macro does this;
@@ -154,7 +169,7 @@ release that stores a rule, so it moves nobody's entity.
 
 ## What it does not do
 
-- A name in a template that no claim of the author declares, such as one a macro
-  makes the claim of, is resolved where it is used, as today.
+- A name a macro makes the claim of is resolved where the macro is used, as
+  today.
 - A rule about syntax still finds other macros by their operator, which is a
   name of the space and not of a document.

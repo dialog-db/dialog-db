@@ -16,7 +16,7 @@ use super::lower;
 use super::names::Meanings;
 use super::origin::Origins;
 use super::spelling::Kept;
-use super::stored::{applied, evaluate, saying_names, stored_by};
+use super::stored::{applied, evaluate, saying_names, stored_by, unclaimed};
 use crate::check::{self as compiler, check_forms_parsed, check_parsed};
 use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
@@ -123,7 +123,8 @@ pub async fn check_written<E: Reader>(
     });
     let theirs = theirs.collect::<Result<Vec<_>, _>>()?;
     let rules = rules_of(&theirs, &from)?;
-    let said = left_out(analyzer, &trees, &about);
+    let mut said = left_out(analyzer, &trees, &about);
+    said.extend((about.iter()).filter_map(|at| Some((*at, unclaimed(&trees[*at], &known)?))));
     if !said.is_empty() {
         let said = said.into_iter().map(|(at, error)| {
             let path = vec![Segment::Item(at)];
@@ -479,6 +480,10 @@ impl Own {
             .filter(|tree| tree.applies() == Some("claim"))
             .collect();
         for at in about {
+            if let Some(error) = unclaimed(&trees[at], &known) {
+                own.refused.push(refusal(at, error));
+                continue;
+            }
             match stored_by(&trees[at], &claims, &known) {
                 Ok(rule) => own.rules.push((at, rule)),
                 Err(error) => own.refused.push(refusal(at, error)),

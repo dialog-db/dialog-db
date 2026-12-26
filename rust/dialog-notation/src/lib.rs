@@ -341,6 +341,7 @@ impl Error {
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
+            Error::Unclaimed(a) => Error::Unclaimed(a),
             // The premise is shown as written.
             Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
@@ -923,6 +924,15 @@ pub enum Error {
     /// that no `claim` declares.
     #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
     Undeclared(String),
+    /// A relation the template of a macro names and its author claims nowhere:
+    /// what it means where the macro is used would be up to each document.
+    #[error(
+        "the template names {0}, a relation no claim of the macro's author declares: declare it \
+         beside the macro, `{claim}`. To use the relation of whoever uses the macro, take it as a \
+         part of the form",
+        claim = declaration(.0)
+    )]
+    Unclaimed(String),
     /// A premise reads into a plain variable a relation whose claim says,
     /// by `(option …)`, that a subject may have no value of it
     /// ([`phase::optional`]).

@@ -142,6 +142,17 @@ pub(super) fn by_author(mut read: lower::Read, relations: &Relations) -> lower::
     read
 }
 
+/// Why `rule` is refused, where its templates name a relation that neither it
+/// nor `relations` claim ([`names::unclaimed`]).
+pub(super) fn unclaimed(rule: &Syntax, relations: &Relations) -> Option<Error> {
+    // One that does not read is refused for that.
+    let mut read = lower::read(rule, &phase::Words::new()).ok()?;
+    if let Some(said) = names::said(&read.core).ok()? {
+        read.names = said;
+    }
+    names::unclaimed(&read, relations)
+}
+
 /// `rule` with what `relations` say of the names its templates write said in it,
 /// where they say anything.
 pub(super) fn saying_names(rule: &Syntax, relations: &Relations) -> Result<Syntax, Error> {
