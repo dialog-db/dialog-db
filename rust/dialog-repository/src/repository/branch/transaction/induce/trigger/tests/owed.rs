@@ -1057,7 +1057,6 @@ async fn upgraded<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
         assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: once");
         ran.extend(fired_also(&branch, &operator).await?);
         assert_eq!(ran, ["doc:1"], "{name}: the rule that ran all along");
-        assert!(!recorded(&repo, &operator, &name).await?, "{name}");
     }
     Ok(())
 }

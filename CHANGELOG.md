@@ -3807,7 +3807,9 @@ rule counted as newly installed here.
 
 What this changes for you:
 
-- Two replicas that each install one rule and then sync do not fire it again.
+- Two replicas that each install one rule on a branch and then sync do not
+  fire it again. One saved again in a durable layer still fires over what
+  holds, as before.
 - A rule that derives, received again, no longer fires the rules that read what
   it derives, unless it changes which rules are set aside.
 - A rule you withdrew and then receive again is new, and fires.
@@ -4765,6 +4767,10 @@ What this changes for you:
   that was edited after the upgrade is another rule, and fires as one.
 - What is written between opening the store on this release and the upgrade
   fires a moved rule at the upgrade, once. The rule does nothing until then.
+  So does what a durable layer received meanwhile: at the next commit through
+  a stack that reads the layer.
+- An old rule that a peer on an earlier release installs again after your
+  upgrade is moved again, and does not fire over everything.
 - A rule that came by a pull in its old form after this replica first ran its
   rules is new here when it is moved, and fires over what holds.
 - A rule an earlier release stored in a durable layer is still not moved, nor
@@ -4775,7 +4781,8 @@ Why: an upgrade moves rules, and nobody asked it to run them.
 
 Compatibility: nothing new is synced. A replica records once for each branch, at
 its first commit, where the rules of an earlier release stopped: one write of a
-local cell, and no round trip. A store that a build before this one has already
+local cell, and no round trip. The same cell keeps what a moved rule has yet to
+run over of a durable layer. A store that a build before this one has already
 committed to has no such record, and there a moved rule goes on from the last
 commit. A peer on an older release that pulls an upgraded branch still fires the
 moved rules. What an earlier upgrade wrote back is not undone.

@@ -668,15 +668,19 @@ where
             let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
             let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
             let arriving = |at: &usize| round == 1 && arrived.contains(at);
-            // The index rows that left a layer as they arrived there: a peer
-            // wrote what was held there too, and the claim is dated anew. An
-            // inductive rule met what was stored when it was installed,
-            // whoever wrote it again. A deductive one derives what it did,
-            // unless its date changes which rules are set aside.
+            // The index rows that left the primary as they arrived there: a
+            // peer wrote what was held there too, and the claim is dated
+            // anew. An inductive rule met what was stored when it was
+            // installed, whoever wrote it again. A deductive one derives what
+            // it did, unless its date changes which rules are set aside. One
+            // saved again in a durable layer is installed there again.
+            let primary = memory_layer();
+            let own = |(layer, _): &(&Entity, &Instruction)| **layer == primary;
             let mut redated: BTreeSet<Entity> = BTreeSet::new();
             let held: BTreeSet<(&Entity, &Relation, &Entity, &Entity)> = match round {
                 1 => stimulus
                     .placed(arrived)
+                    .filter(own)
                     .filter_map(|(layer, row)| match row {
                         Instruction::Retract(Fact {
                             the,
@@ -692,6 +696,7 @@ where
             let bodied: BTreeSet<(&Entity, &Entity, &Vec<u8>)> = match round {
                 1 => stimulus
                     .placed(arrived)
+                    .filter(own)
                     .filter_map(|(layer, row)| match row {
                         Instruction::Assert(
                             Fact {

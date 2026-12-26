@@ -17,9 +17,8 @@ use dialog_corpus::{
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
-use dialog_query::{ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term};
+use dialog_query::{DeductiveRule, InductiveRule};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
@@ -174,26 +173,24 @@ async fn upgrades<S: PeerSpace>(
     Ok(())
 }
 
-/// The label `of` reads as: the one that stands, of those stored.
-async fn labeled<S: PeerSpace>(
+/// Take `the` of each thing in `facts` away, as a peer's withdrawal arrives.
+async fn withdraws<S: PeerSpace>(
     branch: &Branch,
     session: &Peer<S, Session>,
-    of: &str,
-) -> Result<Vec<Value>> {
-    let mut terms = Parameters::new();
-    terms.insert("this".into(), Term::constant(of.parse::<Entity>()?));
-    terms.insert("label".into(), Term::var("label"));
-    let predicate = serde_json::from_value(json!({
-        "with": { "label": { "the": "out/label", "as": "text:" } }
-    }))?;
-    let rows = branch
-        .query()
-        .select(ConceptQuery { predicate, terms })
-        .perform(session)
-        .try_vec()
-        .await?;
-    let labels = rows.iter().filter_map(|row| row.source().value_of("label"));
-    Ok(labels.cloned().collect())
+    the: &str,
+    facts: Vec<(String, Value)>,
+) -> Result<()> {
+    let retracts = facts.into_iter().map(|(of, is)| {
+        Ok(Instruction::Retract(Fact {
+            the: the.parse()?,
+            of: of.parse()?,
+            is,
+        }))
+    });
+    let changes = retracts.collect::<Result<Changes>>()?;
+    arrive(branch, session, changes).await?;
+    branch.refresh(session).await?;
+    Ok(())
 }
 
 fn text(is: &str) -> Value {
@@ -867,14 +864,16 @@ async fn orders_scenario<S: PeerSpace>(
                 2 => stored(branch, session, &rule, &[]).await?,
                 _ => {}
             }
-            // What the next commit fires is told by the label it leaves.
-            let ofs: Vec<String> = names.iter().map(|name| format!("id:{name}")).collect();
-            let mark = text(&format!("not fired by step {step}"));
-            let marks: Vec<_> = ofs
-                .iter()
-                .map(|of| ("out/label", of.as_str(), mark.clone()))
-                .collect();
-            arrived(branch, session, &marks).await?;
+            // No label is left, so one that is there after the next commit was
+            // written by the rule.
+            let mut taken = Vec::new();
+            for name in &names {
+                let of = format!("id:{name}");
+                for is in values(branch, session, "out/label", &of).await? {
+                    taken.push((of.clone(), is));
+                }
+            }
+            withdraws(branch, session, "out/label", taken).await?;
             match does {
                 3 => {
                     branch.upgrade_rules().perform(session).await?;
@@ -883,18 +882,14 @@ async fn orders_scenario<S: PeerSpace>(
                 4 | 5 => commits(branch, session, &format!("step {step}")).await?,
                 _ => continue,
             }
-            for (name, (of, fired)) in names.iter().zip(ofs.iter().zip(&mut fired[at])) {
-                // Replicas marked it side by side, so more than one may be stored.
-                let label = labeled(branch, session, of).await?;
-                if label != [mark.clone()] {
-                    assert_eq!(label, [text(name)], "order {order}, {name} on {at}");
+            for (name, fired) in names.iter().zip(&mut fired[at]) {
+                let labels = values(branch, session, "out/label", &format!("id:{name}")).await?;
+                if !labels.is_empty() {
+                    assert_eq!(labels, [text(name)], "order {order}, {name} on {at}");
                     *fired += 1;
                 }
                 let most = usize::from(name != "n0");
-                if *fired > most {
-                    let stored = values(branch, session, "out/label", of).await?;
-                    panic!("order {order}, {name} on {at}: {stored:?}, {said:?}");
-                }
+                assert!(*fired <= most, "order {order}, {name} on {at}: {said:?}");
             }
         }
         for (at, branch) in replicas.iter().enumerate() {
@@ -1178,7 +1173,12 @@ async fn written_by_the_release_before(
             .step_by(2)
             .map(|at| u8::from_str_radix(&held[at..at + 2], 16))
             .collect::<Result<_, _>>()?;
-        let path = root.join(path);
+        // Its peer recorded the replica in the directory it was written in. By
+        // a name it has no record of, it is looked for here.
+        let path = match path.strip_prefix("replica/") {
+            Some(path) => root.join("moved").join(path),
+            None => root.join(path),
+        };
         fs::create_dir_all(path.parent().expect("a file is in a directory"))?;
         fs::write(path, bytes)?;
     }
@@ -1199,7 +1199,7 @@ async fn written_by_the_release_before(
         .space(peer.state())
         .allow(Subject::any())
         .await?;
-    let repo = peer.space("replica").open().perform(&session).await?;
+    let repo = peer.space("moved").open().perform(&session).await?;
     let branch = repo.branch("main").open().perform(&session).await?;
     Ok((branch, session))
 }
