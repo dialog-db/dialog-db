@@ -1517,10 +1517,11 @@ async fn it_answers_a_rule_that_reads_two_relations_of_many_things() -> Result<(
             names("s/a", "t:1", format!("a:{at}"))?;
             names("s/b", "t:1", format!("b:{at}"))?;
         }
-        // One pair of them names the same thing.
+        // One pair of them names the same thing. These are read after the two
+        // above, by their names, so every pair is held on the way.
         for at in 0..60 {
-            names("s/d", &format!("a:{at}"), format!("c:{at}"))?;
-            names("s/c", &format!("b:{at}"), format!("c:{}", at + 59))?;
+            names("s/z", &format!("a:{at}"), format!("c:{at}"))?;
+            names("s/y", &format!("b:{at}"), format!("c:{}", at + 59))?;
         }
         let mut when = vec![
             read("s/a", "t", "p"),
@@ -1529,8 +1530,8 @@ async fn it_answers_a_rule_that_reads_two_relations_of_many_things() -> Result<(
             more("n", "m"),
         ];
         if matched {
-            when.push(read("s/d", "p", "c"));
-            when.push(read("s/c", "q", "c"));
+            when.push(read("s/z", "p", "c"));
+            when.push(read("s/y", "q", "c"));
         }
         wrapping(var("m"), when)?.assert(&mut facts);
         arrive(&main, session, facts).await?;
