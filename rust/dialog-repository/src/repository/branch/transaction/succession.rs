@@ -58,12 +58,9 @@ use dialog_query::{
 };
 use futures_util::future::{Either, join, select, try_join, try_join_all};
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt, stream};
-#[cfg(test)]
-use std::cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::future::ready;
-use std::mem::take;
 use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::Arc;
@@ -219,7 +216,7 @@ pub(crate) fn look_ahead<'a>(
     env: &'a Erased,
 ) -> Resume<'a, ()> {
     Resume::later(async move {
-        let line = QueryEnv::over(composite, overlay, env);
+        let line = QueryEnv::over(composite, overlay, env).keeping_judged();
         let edition = line.pending_edition();
         let primary = memory_layer();
         let layer = staged.layer().unwrap_or(&primary);
@@ -261,8 +258,7 @@ pub(crate) fn look_ahead<'a>(
                     let claims = claims_in(line, the, of, Some(layer)).await.ok()?;
                     let asks = Cell::over(claims).asks(change, edition);
                     if asks && let Some(derived) = rules.clone().await {
-                        let known = &mut HashMap::new();
-                        let _ = derived_candidates(line, the, of, derived, known).await;
+                        let _ = derived_candidates(line, the, of, derived).await;
                     }
                     Some(())
                 };
@@ -543,6 +539,8 @@ impl ReadSettlement {
         // layer holds is no claim it succeeds.
         let primary = memory_layer();
         let within = layer.layer().filter(|layer| **layer != primary);
+        // The lines and the writes settled so far, until another is.
+        let mut view: Option<QueryEnv<'_>> = None;
         for index in self.upto..log.len() {
             let (the, of, change) = &log[index];
             let key = (the.clone(), of.clone());
@@ -550,6 +548,7 @@ impl ReadSettlement {
             if fresh && (!change.elects() || only.is_some_and(|only| !only.contains(&key))) {
                 // A cell no cardinality one write has written yet: the
                 // write settles to itself.
+                view = None;
                 self.derives.gained(the, change);
                 self.prefix.apply_change(the, of, change);
                 continue;
@@ -572,15 +571,18 @@ impl ReadSettlement {
             let cell = self.cells.get_mut(&key).expect("cell loaded above");
             let mut concluded = Concluded::default();
             if cell.asks(change, self.edition) {
-                let (known, prefix) = (&mut self.derives, &self.prefix);
+                let (known, prefix, view) = (&mut self.derives, &self.prefix, &mut view);
                 let rules = async {
                     let derived = known.at(&line, the).await?;
                     if !(derived.own || derived.entries) {
                         return Ok(Concluded::default());
                     }
-                    let view = QueryEnv::over(composite.clone(), overlay.clone(), env)
-                        .with_layers(vec![prefix.clone()]);
-                    derived_candidates(&view, the, of, derived, &mut known.diverged).await
+                    let view = view.get_or_insert_with(|| {
+                        QueryEnv::over(composite.clone(), overlay.clone(), env)
+                            .with_layers(vec![prefix.clone()])
+                            .keeping_judged()
+                    });
+                    derived_candidates(view, the, of, derived).await
                 };
                 let beside = async {
                     match within {
@@ -598,6 +600,7 @@ impl ReadSettlement {
                 raised.set_aside(&mut self.aside);
             }
             for written in cell.stage(change, &concluded, self.edition) {
+                view = None;
                 self.derives.gained(the, &written);
                 self.prefix.apply_change(the, of, &written);
                 cell.settled.push(written);
@@ -671,9 +674,7 @@ impl ReadSettlement {
 /// `derives` keeps which rules derive the relations written, for as long as
 /// the view stands.
 ///
-/// Rules that do not settle conclude nothing for the writes, and join
-/// `aside` with why; any other error a rule raises is the caller's, as
-/// [`CommitError::Read`].
+/// An error a rule raises is the caller's, as [`CommitError::Read`].
 ///
 /// Answers the facts the writes under one assert. Each is news, though the
 /// view may hold it: in another layer, or as a claim a read does not return.
@@ -682,7 +683,6 @@ pub(crate) async fn resolve_against(
     head: &mut Changes,
     held_claims: &mut Changes,
     derives: &mut Derives,
-    aside: &mut Aside,
 ) -> Result<Vec<Fact>, CommitError> {
     let mut news = Vec::new();
     let cells = head.cells_with_successions();
@@ -699,17 +699,14 @@ pub(crate) async fn resolve_against(
         if list.iter().any(|change| cell.asks(change, edition)) {
             let rules = async {
                 let derived = derives.at(view, &the).await?;
-                derived_candidates(view, &the, &of, derived, &mut derives.diverged).await
+                derived_candidates(view, &the, &of, derived).await
             };
             let (rules, beside) = try_join(rules, claims_of(view, &the, &of)).await?;
             concluded = rules;
             concluded.candidates.extend(cell.beside(beside));
         }
-        for raised in &concluded.raised {
-            match &raised.error {
-                EvaluationError::FixpointDivergence { .. } => raised.set_aside(aside),
-                error => return Err(CommitError::Read(error.clone())),
-            }
+        if let Some(raised) = concluded.raised.first() {
+            return Err(CommitError::Read(raised.error.clone()));
         }
         for change in &list {
             let written = cell.write(change, &concluded, edition);
@@ -932,11 +929,6 @@ pub(crate) struct Derives {
     staged: HashSet<Entity>,
     /// The keys each relation is derived under, by attribute.
     keys: HashMap<CorpusRelation, Keys>,
-    /// The rules that did not settle, by the `derives` key they are filed
-    /// under. Whether rules settle is asked of a relation whole, whichever
-    /// cell is read, and the answer takes every round the engine allows: it
-    /// is asked once, and stands for the writes that follow.
-    diverged: HashMap<Entity, Vec<Raised>>,
 }
 
 /// Which rules derive a relation.
@@ -968,15 +960,6 @@ impl Keys {
 }
 
 impl Derives {
-    /// What is known still once the view has moved on by a round of the
-    /// same commit: the rules that did not settle.
-    pub(crate) fn next_round(&mut self) {
-        *self = Self {
-            diverged: take(&mut self.diverged),
-            ..Self::default()
-        };
-    }
-
     /// Which rules derive `the` at this point of the settlement.
     async fn at(
         &mut self,
@@ -1048,12 +1031,6 @@ async fn rules_under(view: &QueryEnv<'_>, on: &Option<Entity>) -> Result<bool, C
         .map_err(|error| CommitError::Succession(error.to_string()))
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How many reads of what rules conclude raised an error.
-    pub(crate) static RAISED: cell::Cell<usize> = const { cell::Cell::new(0) };
-}
-
 /// What the rules deriving a cell conclude for it.
 ///
 /// Where one raised an error, what a read of the cell answers is not known,
@@ -1082,12 +1059,6 @@ struct Raised {
 }
 
 impl Raised {
-    /// Whether the rules do not settle, which holds of every cell of the
-    /// relation, as any other error need not.
-    fn diverges(&self) -> bool {
-        matches!(self.error, EvaluationError::FixpointDivergence { .. })
-    }
-
     /// Note each rule in `aside` with why, once however many cells it is
     /// read for.
     fn set_aside(&self, aside: &mut Aside) {
@@ -1148,7 +1119,6 @@ async fn derived_candidates(
     the: &CorpusRelation,
     of: &Entity,
     derived: Derived,
-    diverged: &mut HashMap<Entity, Vec<Raised>>,
 ) -> Result<Concluded, CommitError> {
     let mut concluded = Concluded::default();
     for read in derived_reads(the, of, derived) {
@@ -1160,19 +1130,6 @@ async fn derived_candidates(
             continue;
         };
         let concludes = field.the();
-        // The key the rules are filed under takes a hash, for every cell
-        // written: it is asked for only once some rule raised an error.
-        let filed = || Reach::of(concludes).on_entity();
-        if !diverged.is_empty()
-            && let Some(on) = filed()
-            && let Some(known) = diverged.get_mut(&on)
-        {
-            let raised = raised_by(view, &read, &on, concludes, None, known).await?;
-            if !raised.is_empty() {
-                concluded.raised.extend(raised);
-                continue;
-            }
-        }
         let error = match candidates_of(view, &read).await? {
             Ok(candidates) => {
                 concluded.candidates.extend(candidates);
@@ -1180,10 +1137,9 @@ async fn derived_candidates(
             }
             Err(error) => error,
         };
-        match filed() {
+        match Reach::of(concludes).on_entity() {
             Some(on) => {
-                let known = diverged.entry(on.clone()).or_default();
-                let raised = raised_by(view, &read, &on, concludes, Some(error), known).await?;
+                let raised = raised_by(view, &read, &on, concludes, error).await?;
                 concluded.raised.extend(raised);
             }
             None => concluded.raised.push(Raised {
@@ -1197,65 +1153,38 @@ async fn derived_candidates(
 }
 
 /// Which of the rules filed under `on` raise an error where `read` asks them
-/// through `view`, where a read of them all raised `error` or `diverged`
-/// says some do not settle. Those are asked no more, and join `diverged`
-/// where the read finds them; the others are asked for each cell, without
-/// them, so what a write settles to does not depend on which cell of the
-/// relation was written before it.
+/// through `view`, where a read of them all raised `error`: each that does so
+/// without the others, or all of them where none does.
 async fn raised_by(
     view: &QueryEnv<'_>,
     read: &ConceptQuery,
     on: &Entity,
     concludes: &The,
-    mut error: Option<EvaluationError>,
-    diverged: &mut Vec<Raised>,
+    error: EvaluationError,
 ) -> Result<Vec<Raised>, CommitError> {
-    let mut rules = view
+    let rules = view
         .rules_deriving(on)
         .await
         .map_err(|error| CommitError::Succession(error.to_string()))?;
-    // A rule the transaction took out raises nothing.
-    diverged.retain(|raised| raised.rules.iter().all(|rule| rules.contains(rule)));
-    let mut raised = diverged.clone();
-    rules.retain(|rule| !raised.iter().any(|known| known.rules.contains(rule)));
-    while !rules.is_empty() {
-        let error = match error.take() {
-            Some(error) => error,
-            None if raised.is_empty() => break,
-            None => match Box::pin(candidates_of(&view.only(on, &rules), read)).await? {
-                Ok(_) => break,
-                Err(error) => error,
-            },
-        };
-        let mut found = Vec::new();
-        if rules.len() > 1 {
-            for rule in &rules {
-                let alone = view.only(on, from_ref(rule));
-                if let Err(error) = Box::pin(candidates_of(&alone, read)).await? {
-                    found.push(Raised {
-                        rules: vec![rule.clone()],
-                        concludes: concludes.clone(),
-                        error,
-                    });
-                }
+    let mut raised = Vec::new();
+    if rules.len() > 1 {
+        for rule in &rules {
+            let alone = view.only(on, from_ref(rule));
+            if let Err(error) = Box::pin(candidates_of(&alone, read)).await? {
+                raised.push(Raised {
+                    rules: vec![rule.clone()],
+                    concludes: concludes.clone(),
+                    error,
+                });
             }
         }
-        if found.is_empty() {
-            found.push(Raised {
-                rules: rules.clone(),
-                concludes: concludes.clone(),
-                error,
-            });
-        }
-        if !found.iter().any(Raised::diverges) {
-            raised.extend(found);
-            break;
-        }
-        // The rest is asked again without those that do not settle.
-        found.retain(Raised::diverges);
-        rules.retain(|rule| !found.iter().any(|known| known.rules.contains(rule)));
-        diverged.extend(found.iter().cloned());
-        raised.extend(found);
+    }
+    if raised.is_empty() {
+        raised.push(Raised {
+            rules,
+            concludes: concludes.clone(),
+            error,
+        });
     }
     Ok(raised)
 }
@@ -1291,11 +1220,7 @@ async fn candidates_of(
                 reason,
             }));
         }
-        Err(error) => {
-            #[cfg(test)]
-            RAISED.with(|raised| raised.set(raised.get() + 1));
-            return Ok(Err(error));
-        }
+        Err(error) => return Ok(Err(error)),
     };
     Ok(Ok(rows
         .into_iter()

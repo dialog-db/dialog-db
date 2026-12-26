@@ -30,7 +30,7 @@ pub use query::{TransactionQuery, TransactionSelectQuery};
 pub use retractions::{Retraction, Retractions};
 pub(crate) use succession::ReadSettlement;
 #[cfg(test)]
-pub(crate) use succession::{RAISED, settle, stored_claims};
+pub(crate) use succession::{settle, stored_claims};
 pub use transact::Transact;
 
 use crate::Channel;

@@ -115,7 +115,7 @@ async fn rivals_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S
         let says = ranked.get(rank).cloned().unwrap_or("new".into());
         let name = the!("user/name").of(thing.clone()).is(says.clone());
         writes(main, session, name).await?;
-        let said = [Value::String(says.into())];
+        let said = [Value::String(says)];
         let of = format!("rank {rank} of {ranked:?}");
         assert_eq!(label(main, session).await?, said, "{of}, as it fires");
         let note = the!("plain/note").of(thing.clone()).is("n".to_string());

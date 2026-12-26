@@ -511,7 +511,6 @@ where
     // half of the bound: what a cycle that does not settle is made of,
     // whatever its period. Noted only once a run is that long.
     let mut late: BTreeSet<Entity> = BTreeSet::new();
-    let mut derives = Derives::default();
     // What the round before this one read, and how many of its staged
     // layers after the first two are writes that land: the state before
     // this round is it without that round's transients. `None` in the
@@ -569,7 +568,6 @@ where
             aside = Vec::new();
             unplaced.clear();
             asserted = Vec::new();
-            derives = Derives::default();
             round = 0;
             continue;
         }
@@ -609,6 +607,7 @@ where
                     )
                     .collect(),
             )
+            .keeping_judged()
             .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
 
         // Tests measure what a round reads, through a counting cover.
@@ -775,7 +774,7 @@ where
 
             // Which rules derive the relations the round's heads write: the
             // view stands for the whole round.
-            derives.next_round();
+            let mut derives = Derives::default();
 
             // Close the touched set over derivation: a base-fact write
             // reaches inductive rules premised on the derived concepts it
@@ -982,7 +981,6 @@ where
                 let mut derived = Changes::new();
                 let mut held = Changes::new();
                 let mut emitted = Changes::new();
-                let mut without = Vec::new();
                 let mut emits = Emits {
                     rule: &entity,
                     novelty: &mut derived,
@@ -991,7 +989,6 @@ where
                     derives: &mut derives,
                     judge,
                     aside: &mut reasons,
-                    without: &mut without,
                 };
                 match (full, &trigger) {
                     (true, None) if round == 1 && apart.contains(&entity) => {
@@ -1032,7 +1029,6 @@ where
                     }
                 }
                 aside.extend(reasons.into_iter().map(|reason| (entity.clone(), reason)));
-                aside.extend(without);
                 if !derived.is_empty() || !emitted.is_empty() {
                     contributed.insert(entity.clone());
                 }
@@ -2238,8 +2234,6 @@ struct Emits<'e> {
     judge: Judge<'e>,
     /// Why what was set aside was.
     aside: &'e mut Vec<String>,
-    /// The deductive rules a head was settled without, each with why.
-    without: &'e mut Vec<(Entity, String)>,
 }
 
 /// How a firing's matches are judged: against the layers the commit
@@ -2331,7 +2325,6 @@ struct Scratch {
     transients: Changes,
     derives: Derives,
     aside: Vec<String>,
-    without: Vec<(Entity, String)>,
 }
 
 impl Scratch {
@@ -2344,7 +2337,6 @@ impl Scratch {
             derives: &mut self.derives,
             judge: Judge { held: None },
             aside: &mut self.aside,
-            without: &mut self.without,
         }
     }
 }
@@ -2406,6 +2398,7 @@ async fn foresee<Env: RuleEnv>(
     let (written, layered, shares) = staged(composite, changes);
     let view = QueryEnv::over(layered, Ephemeral::default(), env)
         .with_layers(once(written).chain(shares).collect())
+        .keeping_judged()
         .driving(Provider::<dialog_corpus::Speculation>::execute(env, ()).await);
     // A premise is read once the rules concluding it are known, which may take
     // a block of the rule index. What is stored of the entity that woke the
@@ -2640,13 +2633,9 @@ async fn fire_seeded<'a>(
     #[cfg(test)]
     let read = oracle::rows_read();
     #[cfg(test)]
-    let raised = super::RAISED.with(|raised| raised.get());
-    #[cfg(test)]
     oracle::agrees(rule, transient_head, rows, view, before, emits).await?;
     #[cfg(test)]
     oracle::forget_rows(oracle::rows_read() - read);
-    #[cfg(test)]
-    super::RAISED.with(|count| count.set(raised));
     Ok(())
 }
 
@@ -3272,7 +3261,6 @@ async fn emit_heads(
             &mut asserted,
             &mut kept,
             emits.derives,
-            emits.without,
         ))
         .await
         {
@@ -3641,7 +3629,6 @@ mod oracle {
                 derives: &mut Derives::default(),
                 judge: emits.judge,
                 aside: &mut aside,
-                without: &mut Vec::new(),
             };
             emit_matches(rule, transient_head, per_row, view, &mut expected).await?;
         }

@@ -1265,21 +1265,15 @@ fn listed_read() -> Json {
 /// `data` make [`marked`], which reads `read` and concludes the entry `bad`,
 /// raise, saying `why`; no rule concludes the entry `good`. The bad mark is
 /// stored, and a commit pings for a mark of each, one match of one rule for
-/// either. The good mark lands either way. Where `lands`, so does the bad
-/// one, and the deduction is the rule reported; otherwise that match alone
-/// is set aside, and the rule that made it is reported. A write of the bad
-/// mark by the commit itself lands in both cases, and the deduction is
-/// reported.
-///
-/// A rule that never settles is the one whose write lands: such a rule must
-/// not block a write. Any other error sets aside the match it stopped.
+/// either. The good mark lands. The match writing the bad one is set aside
+/// alone, and the rule that made it is reported. A write of the bad mark by
+/// the commit itself lands, and the deduction is reported.
 async fn succession_evaluation_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
     (raising, read): (Vec<DeductiveRule>, Json),
     mut data: Changes,
     why: &str,
-    lands: bool,
 ) -> Result<()> {
     let rule = marking_entries()?;
     let deduction = marked(read)?;
@@ -1337,16 +1331,14 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
         stored(&branch, session, "log/seen").await?,
         vec![seen("cmd:1", "id:d"), seen("cmd:2", "id:e")]
     );
-    let of_match = reasons(&own(&stack), &rule.this());
-    let of_deduction = reasons(&own(&stack), &deduction.this());
-    let (said, silent) = match lands {
-        true => (of_deduction, of_match),
-        false => (of_match, of_deduction),
-    };
-    assert_eq!(silent, Vec::<String>::new());
+    let said = reasons(&own(&stack), &deduction.this());
+    assert_eq!(said, Vec::<String>::new());
+    let said = reasons(&own(&stack), &rule.this());
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains(why), "{said:?}");
-    assert_eq!(said[0].contains("succession"), !lands, "{said:?}");
+    assert!(
+        said[0].contains("succession") && said[0].contains(why),
+        "{said:?}"
+    );
     // The commit writes the mark stored, which asks the rules, and then
     // another, which asks none and takes its place.
     for written in ["cmd:1", "cmd:3"] {
@@ -1689,13 +1681,12 @@ macro_rules! cases {
                     (vec![listing()?], listed_read()),
                     parts()?,
                     "nest at most",
-                    false,
                 )
                 .await
             }
 
             #[dialog_common::test]
-            async fn it_lands_the_match_whose_succession_never_settles()
+            async fn it_sets_aside_the_match_whose_succession_does_not_converge()
             -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
@@ -1705,7 +1696,6 @@ macro_rules! cases {
                     (climbing()?.into(), climbed_read()),
                     climbers(),
                     "did not converge",
-                    true,
                 )
                 .await
             }

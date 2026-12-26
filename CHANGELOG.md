@@ -1245,19 +1245,14 @@ What this changes for you:
 - The value written is what a read answers next, staged and landed.
 - A rule deriving what is written stops no write. Rules are asked only where
   the value written is the newest its layer stores already, since a rule may
-  conclude a newer one over it. Where evaluating one raises an error (a rule
-  that never settles, `n + 1` for every `n`, is one), what a read answers is
-  not known, and the write lands. `dialog.rule/set-aside` of the rule that
+  conclude a newer one over it. A rule that never settles is left out of that
+  as of any read (#1375). Where evaluating one raises an error (it folds a
+  value nested as deep as a value may be into a list, say), what a read answers
+  is not known, and the write lands. `dialog.rule/set-aside` of the rule that
   raised says why in `session:`. Before, a write of an attribute such a rule
-  derives failed with `CommitError::Read`. A read of what the rule derives
-  fails as before, and a block or a layer that cannot be read still fails the
-  commit.
-- Finding that a rule never settles takes as long as a read of all it
-  derives, which can be seconds. A commit that writes such a value again finds
-  it once for each relation or collection, however many values it writes there.
-  A commit that writes any other value does not wait for it.
-- An inductive rule's write lands so too beside a rule that never settles.
-  For any other error the match that makes it is set aside, as before.
+  derives failed with `CommitError::Read`. A block or a layer that cannot be
+  read still fails the commit. Where an inductive rule makes the write, the
+  match that makes it is set aside, as before.
 - A commit looks a rule up only for a write that would change nothing as
   stored, since only there can a rule's answer make it a change, or where a
   rule it fires reads what it wrote. What a write may need is read ahead, at

@@ -2,6 +2,7 @@ use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
+use parking_lot::Mutex;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -949,8 +950,16 @@ pub(crate) struct QueryEnv<'a> {
     /// apart so that an evaluation, which has none, is no larger for it
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
     verdict: Option<Arc<Verdict>>,
+    /// The rules each recursion judged over this environment is evaluated
+    /// without, by its concepts, where it keeps them
+    /// ([`keeping_judged`](Self::keeping_judged)).
+    judged: Option<Judgements>,
     env: &'a Erased,
 }
+
+/// The rules each recursion is evaluated without, by its concepts, shared by
+/// the clones of an environment.
+type Judgements = Arc<Mutex<BTreeMap<Vec<Entity>, Vec<Quarantine>>>>;
 
 /// What a query asks for ahead of reading it.
 #[derive(Debug, Default)]
@@ -1117,6 +1126,7 @@ impl<'a> QueryEnv<'a> {
             ahead: Arc::default(),
             memo: Memo::default(),
             verdict: None,
+            judged: None,
             env,
         }
     }
@@ -1342,6 +1352,20 @@ impl<'a> QueryEnv<'a> {
     /// so reading them costs a range read however many there are.
     pub(crate) fn with_layers(mut self, layers: Vec<Staged>) -> Self {
         self.layers = layers;
+        self.judged = None;
+        self
+    }
+
+    /// This environment keeping which rules a recursion does not end with,
+    /// once it found them, for every read of it. The branch keeps that for a
+    /// read of what it stores, and nothing does beside staged writes: a commit
+    /// that settles many cells would find it for each, a second or more every
+    /// time.
+    ///
+    /// For an environment of one step of a commit: what is found stands for all
+    /// that step reads.
+    pub(crate) fn keeping_judged(mut self) -> Self {
+        self.judged = Some(Judgements::default());
         self
     }
 
@@ -1355,6 +1379,7 @@ impl<'a> QueryEnv<'a> {
         // What this read leaves out is no report of the one beside it.
         only.reporting = false;
         only.shared = Report::default();
+        only.judged = None;
         only
     }
 
@@ -1433,6 +1458,7 @@ impl<'a> QueryEnv<'a> {
             ahead: self.ahead.clone(),
             memo: Memo::default(),
             verdict: None,
+            judged: None,
             env: self.env,
         }
     }
@@ -1936,6 +1962,7 @@ impl Clone for QueryEnv<'_> {
             only: self.only.clone(),
             ahead: self.ahead.clone(),
             memo: Memo::default(),
+            judged: self.judged.clone(),
             env: self.env,
         }
     }
@@ -3491,7 +3518,11 @@ impl Provider<Settled> for QueryEnv<'_> {
             });
         }
         let (Some(facts), Some(source)) = (self.facts_key(), self.sources.first()) else {
-            return Ok(dialog_query::source::Verdict::default());
+            let kept = self.judged.as_ref();
+            return Ok(dialog_query::source::Verdict {
+                over: None,
+                rules: kept.and_then(|kept| kept.lock().get(&input.component).cloned()),
+            });
         };
         let cache = source.as_view().rule_cache();
         let SettledHere {
@@ -3540,6 +3571,13 @@ impl Provider<Unsettled> for QueryEnv<'_> {
             over,
             reads,
         } = input;
+        if let (None, Some(kept)) = (over, &self.judged) {
+            let _known = kept.lock().insert(component.clone(), rules.clone());
+            #[cfg(test)]
+            if let (None, Some(source)) = (_known, self.sources.first()) {
+                source.as_view().rule_cache().note_judged();
+            }
+        }
         if let (Some(over), Some(facts)) = (over, self.facts_key())
             && let Some(source) = self.sources.first()
         {

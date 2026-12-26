@@ -1921,15 +1921,14 @@ async fn set_aside_for<S: PeerSpace>(
 /// A cell can hold values of two types, and a rule that never settles over
 /// the one leaves reads of the other as they were. A write is not lost for
 /// it: the value written is what a read answers next, though the cell stores
-/// it already under a newer conclusion of another rule. A write of the value
-/// stored asks the rules, and the one that raised is reported, not the rule
-/// beside it; a write of any other asks none.
-async fn writes_beside_a_rule_that_raises_over_another_type<S: PeerSpace>(
+/// it already under a newer conclusion of another rule. A read leaves the
+/// rule out, so no write is settled without a rule, and none is set aside.
+async fn writes_beside_a_rule_that_never_settles_over_another_type<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let env = &peers.0;
     for (cell, stacked, by_rule) in programs() {
-        for (is, asked) in [("u", 1), ("w", 0)] {
+        for is in ["u", "w"] {
             let context = format!("{cell:?}, stacked {stacked}, by a rule {by_rule}, {is}");
             let line = line(&peers, cell, stacked).await?;
             let the = cell.relation()?.to_string();
@@ -1940,9 +1939,9 @@ async fn writes_beside_a_rule_that_raises_over_another_type<S: PeerSpace>(
             write("u").await?;
             line.commit(env, one("doc/label", "v")?).await?;
             line.commit(env, count(&the, 1)?).await?;
-            let raising = counting_up(cell)?;
+            let endless = counting_up(cell)?;
             let mut installs = Changes::new();
-            raising.clone().assert(&mut installs);
+            endless.clone().assert(&mut installs);
             line.commit(env, installs).await?;
             assert_eq!(line.read(env, cell).await?, text("v"), "{context}");
 
@@ -1954,10 +1953,9 @@ async fn writes_beside_a_rule_that_raises_over_another_type<S: PeerSpace>(
             assert_eq!(line.read(env, cell).await?, text(is), "{context}");
             let held = [text(is), vec![Value::UnsignedInt(1)]].concat();
             assert_eq!(line.stored(env, cell).await?, held, "{context}");
-            let reasons = set_aside_for(&line, env, raising.this()).await?;
-            assert_eq!(reasons.len(), asked, "{context}: {reasons:?}");
-            let beside = cell.deriving()?.this();
-            assert_eq!(set_aside_for(&line, env, beside).await?, [], "{context}");
+            for rule in [endless.this(), cell.deriving()?.this()] {
+                assert_eq!(set_aside_for(&line, env, rule).await?, [], "{context}");
+            }
 
             // A transaction that writes twice leaves what it wrote last.
             let mut twice = one(&the, "z")?;
@@ -1981,16 +1979,17 @@ async fn writes_beside_a_rule_that_raises_over_another_type<S: PeerSpace>(
 }
 
 #[dialog_common::test]
-async fn it_writes_beside_a_rule_that_raises_over_another_type() -> Result<()> {
-    writes_beside_a_rule_that_raises_over_another_type(test_session_with_peer().await).await
+async fn it_writes_beside_a_rule_that_never_settles_over_another_type() -> Result<()> {
+    writes_beside_a_rule_that_never_settles_over_another_type(test_session_with_peer().await).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_writes_beside_a_rule_that_raises_over_another_type_on_the_filesystem() -> Result<()> {
+async fn it_writes_beside_a_rule_that_never_settles_over_another_type_on_the_filesystem()
+-> Result<()> {
     let root = tempfile::tempdir()?;
     let peers = filesystem_session_with_peer(root.path()).await?;
-    writes_beside_a_rule_that_raises_over_another_type(peers).await
+    writes_beside_a_rule_that_never_settles_over_another_type(peers).await
 }
 
 /// Two rules a command fires, each writing its own value into one cell that
@@ -2327,9 +2326,8 @@ fn counting() -> Result<InductiveRule> {
 
 /// A replica can hold a rule that never finishes, because a peer wrote it
 /// and sync brought it here. Such a rule must not stop anyone from writing:
-/// every write lands, and where the rule was asked, the replica says which
-/// rule it wrote without, and why. Once the rule is withdrawn, a read
-/// answers what was written last.
+/// every write lands, a read answers what was written last, and the rule is
+/// reported as left out, with why.
 async fn writes_beside_a_rule_that_never_settles<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
@@ -2367,24 +2365,15 @@ async fn writes_beside_a_rule_that_never_settles<S: PeerSpace>(
         // So does one another rule makes, when a command asks for it.
         line.dispatch(env, command("w")).await?;
 
-        // Writing the count stored asks what a read answers, which the rule
-        // keeps from being known. The write lands all the same, and the
-        // replica says which rule it wrote without, and why.
+        // Writing the count stored asks what a read answers, which is that
+        // count: the rule is left out, and the write changes nothing.
+        let before = branch.revision();
         line.commit(env, count("doc.tags/a", 3)?).await?;
-        let reasons = answers(
-            &branch,
-            env,
-            (json!("dialog.rule/set-aside"), "Text"),
-            rule.this(),
-        )
-        .await?;
-        assert!(
-            matches!(
-                reasons.as_slice(),
-                [Value::String(reason)] if reason.contains("did not converge")
-                    && reason.contains("doc.tags")
-            ),
-            "{context}: {reasons:?}"
+        assert_eq!(branch.revision(), before, "{context}");
+        assert_eq!(
+            set_aside_for(&line, env, rule.this()).await?,
+            [],
+            "{context}"
         );
 
         // The replica holds what was written, now and once opened again.
@@ -2406,13 +2395,21 @@ async fn writes_beside_a_rule_that_never_settles<S: PeerSpace>(
             let title = answers(branch, env, (json!("doc/title"), "Text"), entity("doc:1")).await?;
             assert_eq!(title, text("Groceries"), "{context}");
 
-            // A read of the tags still fails: it asks for what the rule
-            // concludes, which has no end.
-            let tags = (cell.concludes(), "integer:");
-            let read = answers(branch, env, tags, entity("doc:1")).await;
+            // So does a read of the tags, which leaves the rule out and
+            // reports it.
+            let concluded = (cell.concludes(), "integer:");
+            let mut read = answers(branch, env, concluded, entity("doc:1")).await?;
+            read.sort_by_key(|value| format!("{value:?}"));
+            let held = match cell {
+                Cell::Entry => vec![Value::SignedInt(1), Value::SignedInt(3)],
+                _ => vec![Value::SignedInt(3)],
+            };
+            assert_eq!(read, held, "{context}");
+            let why = (json!("dialog.rule/error"), "Text");
+            let reasons = answers(branch, env, why, rule.this()).await?;
             assert!(
-                matches!(read, Err(EvaluationError::FixpointDivergence { .. })),
-                "{context}: {read:?}"
+                matches!(reasons.as_slice(), [Value::String(reason)] if reason.contains("doc.tags")),
+                "{context}: {reasons:?}"
             );
         }
 
@@ -2440,98 +2437,61 @@ async fn it_writes_beside_a_rule_that_never_settles_on_the_filesystem() -> Resul
     writes_beside_a_rule_that_never_settles(filesystem_session_with_peer(root.path()).await?).await
 }
 
-/// Whether a rule settles is asked of a whole collection, whatever cell is
-/// written, and takes every round the engine allows. A commit asks it once
-/// for a rule, and once more where another rule derives the collection too,
-/// to tell which of them it is: however many entries it writes, itself or
-/// by a rule, over however many the collection holds. It asks at all only
-/// where the value written is the newest stored already.
+/// Whether a recursion ends is judged of a whole collection, whatever cell is
+/// written, and can take seconds. A commit that writes values stored already
+/// judges it once, however many it writes, itself or by a rule, on a branch
+/// and a stack.
 #[dialog_common::test]
-async fn it_asks_once_a_commit_whether_a_rule_settles() -> Result<()> {
-    use crate::repository::branch::transaction::RAISED;
-
+async fn it_judges_a_recursion_once_for_all_a_commit_writes() -> Result<()> {
     let peers = test_session_with_peer().await;
     let env = &peers.0;
-    for (by_rule, beside) in [(false, false), (false, true), (true, false), (true, true)] {
-        for writes in [1, 6] {
-            let context = format!("by a rule {by_rule}, beside {beside}, {writes} writes");
-            let repo = test_repo(&peers.0, &peers.1).await;
-            let branch = repo.branch("main").open().perform(env).await?;
-            let line = Line::Branch(Box::new(branch.clone()));
-            let mut rules = Changes::new();
-            let raising = counting_up(Cell::Entry)?;
-            raising.clone().assert(&mut rules);
-            counting()?.assert(&mut rules);
-            if beside {
-                Cell::Entry.deriving()?.assert(&mut rules);
-            }
-            line.commit(env, count("doc.tags/a", 1)?).await?;
-            let number = |n: usize, is: u128| -> Result<Changes> {
+    for (stacked, by_rule) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut judged = Vec::new();
+        for writes in [1, 4] {
+            let line = line(&peers, Cell::Entry, stacked).await?;
+            let counted = |is: u128| -> Result<Changes> {
                 let mut changes = Changes::new();
-                AttributeStatement {
-                    the: Relation::from("doc.tags/a".parse::<dialog_corpus::Relation>()?),
-                    of: entity(&format!("doc:{n}")),
-                    is: Value::UnsignedInt(is),
-                    cardinality: Some(Cardinality::One),
+                for n in 0..writes {
+                    AttributeStatement {
+                        the: Relation::from("doc.tags/a".parse::<dialog_corpus::Relation>()?),
+                        of: entity(&format!("doc:{n}")),
+                        is: Value::UnsignedInt(is),
+                        cardinality: Some(Cardinality::One),
+                    }
+                    .assert(&mut changes);
                 }
-                .assert(&mut changes);
                 Ok(changes)
             };
-            for n in 0..writes {
-                line.commit(env, number(n, 3)?).await?;
-            }
+            line.commit(env, counted(3)?).await?;
+            let mut rules = Changes::new();
+            counting_up(Cell::Entry)?.assert(&mut rules);
+            counting()?.assert(&mut rules);
             line.commit(env, rules).await?;
-
-            // A value the cell does not store asks no rule.
-            let before = RAISED.with(|raised| raised.get());
-            line.commit(env, number(writes, 4)?).await?;
-            let asked = RAISED.with(|raised| raised.get()) - before;
-            assert_eq!(asked, 0, "{context}");
-
-            let mut written = Changes::new();
-            for n in 0..writes {
-                let (the, of, is) = match by_rule {
-                    true => (
-                        "cmd.write/target",
-                        format!("cmd:{n}"),
-                        Value::Entity(entity(&format!("doc:{n}"))),
-                    ),
-                    false => ("doc.tags/a", format!("doc:{n}"), Value::UnsignedInt(3)),
-                };
-                AttributeStatement {
-                    the: Relation::from(the.parse::<dialog_corpus::Relation>()?),
-                    of: entity(&of),
-                    is,
-                    cardinality: Some(Cardinality::One),
+            let cache = match &line {
+                Line::Branch(branch) => branch.rule_cache().clone(),
+                Line::Stack(stack) => stack.inner.primary.rule_cache().clone(),
+            };
+            let before = cache.times_judged();
+            if by_rule {
+                let mut asked = Changes::new();
+                for n in 0..writes {
+                    AttributeStatement {
+                        the: Relation::from("cmd.write/target".parse::<dialog_corpus::Relation>()?),
+                        of: entity(&format!("cmd:{n}")),
+                        is: Value::Entity(entity(&format!("doc:{n}"))),
+                        cardinality: Some(Cardinality::One),
+                    }
+                    .assert(&mut asked);
                 }
-                .assert(&mut written);
+                line.dispatch(env, asked).await?;
+            } else {
+                line.commit(env, counted(3)?).await?;
             }
-            let before = RAISED.with(|raised| raised.get());
-            match by_rule {
-                true => line.dispatch(env, written).await?,
-                false => line.commit(env, written).await?,
-            }
-            let asked = RAISED.with(|raised| raised.get()) - before;
-            assert_eq!(asked, 1 + usize::from(beside), "{context}");
-
-            for n in 0..writes {
-                let selector = Selector::new()
-                    .the("doc.tags/a".parse()?)
-                    .of(entity(&format!("doc:{n}")));
-                let rows = branch.claims().select(selector).perform(env).await?;
-                let rows: Vec<_> = rows.try_collect().await?;
-                let mut held = Vec::new();
-                for row in rows {
-                    held.push(row.to_owned()?.is);
-                }
-                assert!(held.contains(&Value::UnsignedInt(3)), "{context}: {held:?}");
-            }
-            assert_eq!(
-                set_aside_for(&line, env, raising.this()).await?.len(),
-                1,
-                "{context}"
-            );
+            judged.push(cache.times_judged() - before);
         }
+        let context = format!("stacked {stacked}, by a rule {by_rule}");
+        assert!(judged[0] > 0, "{context}");
+        assert_eq!(judged[0], judged[1], "{context}");
     }
     Ok(())
 }
