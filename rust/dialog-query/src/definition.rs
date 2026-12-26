@@ -26,7 +26,7 @@
 //! tuple      ::= [shape ...] | [shape ... `...` term]
 //! list       ::= (quasiquote (item ...)) | (quasiquote (item ... `...` item))
 //! item       ::= ?0 | _ | scalar | (item ...) | [item ...] | {key item ...}
-//! term       ::= ?0 | _ | (type ?0) | (type _) | constant
+//! term       ::= ?0 | _ | (type ?0) | (type _) | constant | (type number)
 //! type       ::= text, natural8, decimal, decimal2, … | [entity ...]
 //! constant   ::= scalar | (quote value)
 //! ```
@@ -49,12 +49,20 @@
 //!
 //! A definition is written in one way. `'1` says no more than `1`, nor
 //! `` `[?0] `` than `[?0]`, so [`Definition::read`] refuses the longer one:
-//! what it takes is what [`Definition::write`] gives, and a rule cannot stand
-//! under two values by how its parts are quoted.
+//! what it takes is what [`Definition::write`] gives. A composite of constants
+//! is taken both as its parts, `[0]`, and as one constant, `'[0]`. The
+//! canonical value has the second.
 //!
 //! The grammar is to have more: items after a rest, `[?0 ... ?1 ?2]`, a
 //! pattern for each item left, `[... [?0 ?1]]`, and patterns of a set. A value
 //! with one of them is refused as [`ReadError::Newer`].
+//!
+//! A number says the type it is seen through, `(integer 4)`, where one is
+//! known: a rule holds a relation and not the type its author claimed it by,
+//! and with the type the number answers as a variable of that type does. The
+//! author writes `4`. No other constant takes a type, and none stands under a
+//! backtick, where `(integer 4)` is a list. Whether the type has the number,
+//! as `natural` has no `-4`, is for what lowers it.
 //!
 //! # What this does not decide
 //!
@@ -81,10 +89,12 @@ mod built;
 mod canonical;
 mod error;
 mod number;
+mod once;
 mod read;
 mod settle;
 #[cfg(test)]
 mod tests;
+mod tie;
 mod word;
 mod write;
 
@@ -225,6 +235,16 @@ pub enum Fold {
     },
 }
 
+impl Fold {
+    /// The variables it is of.
+    fn terms(&self) -> Vec<&Term> {
+        match self {
+            Fold::Count(of) | Fold::Distinct(of) => vec![of],
+            Fold::List { of, by } => vec![of, by],
+        }
+    }
+}
+
 /// The layer a fact is in.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Layer {
@@ -312,7 +332,8 @@ pub enum Shape {
     /// A variable, a blank or a constant.
     Term(Term),
     /// `{:name ?0 ... ?1}`: a map, taken apart by its keys. With no rest it is
-    /// the map of these entries alone.
+    /// the map of these entries alone, in the read of a fact too. Who makes a
+    /// definition of what an author wrote says `... _` where more may be held.
     Record {
         /// Its entries. A key is a constant that is no composite.
         entries: Vec<(Value, Shape)>,
@@ -364,4 +385,15 @@ pub enum Term {
     },
     /// A value, of any kind.
     Constant(Value),
+    /// `(integer 4)`: a number seen through a type of numbers. A read finds
+    /// what the type reads as this number, so `(integer 4)` finds a stored
+    /// `4.3` and `4` does not. A write writes it through the type. One the
+    /// type does not have, `(natural 4.3)`, has no value: [`Definition::write`]
+    /// refuses it, and a float is the nearest in the canonical form.
+    Number {
+        /// The type it is seen through.
+        kind: TypeWord,
+        /// The number.
+        value: Value,
+    },
 }

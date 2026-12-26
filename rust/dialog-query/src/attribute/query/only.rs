@@ -107,14 +107,6 @@ fn challenged(
     })
 }
 
-/// Whether `other` lies in the cell of `row`: the claims of one attribute
-/// on one entity. Compares the raw key bytes, so nothing materializes
-/// while the window slides within a cell.
-#[inline(always)]
-fn shares_cell(row: &FactView, other: &FactView) -> Result<bool, DialogCorpusError> {
-    Ok(row.the_bytes()? == other.the_bytes()? && row.of_bytes()? == other.of_bytes()?)
-}
-
 /// Slide `window` over `row`: the window holds the standing row of the
 /// current cell, and yields it when a row of another cell closes the
 /// cell. The window's row is the one elected among the cell's rows.
@@ -127,7 +119,7 @@ fn slide(
     is: &Term<Any>,
 ) -> Result<Option<FactView>, DialogCorpusError> {
     if let Some(current) = window
-        && shares_cell(current, &row)?
+        && current.shares_cell(&row)?
     {
         let current = window.take().expect("the window holds the cell's row");
         *window = Some(contend(current, row, ranking, is)?);
@@ -242,32 +234,8 @@ fn admitted(
         None => winner.layer().cloned(),
     };
     let layer = stamp.as_ref();
-    // A scan whose value is pinned under a sized float carries the row's
-    // own value in its kind ([`super::all::resolved_is`]), so what it
-    // places is decided for this row alone: decided once, every later
-    // row would be checked against the first row's value.
-    // Whether it is pinned is the row's own, not the scan's: probed
-    // once per row of the step before it, the scan pins a value a
-    // sized float reads apart from what is stored and not another, so
-    // only the unpinned placement is decided once and kept.
-    if selector.pins_value() {
-        return admitted_pinned(selector, base, winner, layer);
-    }
     let placement = placement.get_or_insert_with(|| selector.placement());
     admitted_placed(selector, placement, base, winner, layer)
-}
-
-/// [`admitted`] of a winner whose value is pinned, by the placement
-/// decided for it alone. Out of line, so that a scan of unpinned rows
-/// holds no second placement.
-#[inline(never)]
-fn admitted_pinned(
-    selector: &AttributeQueryAll,
-    base: &Match,
-    winner: FactView,
-    layer: Option<&Entity>,
-) -> Result<Option<Match>, EvaluationError> {
-    admitted_placed(selector, &selector.placement(), base, winner, layer)
 }
 
 /// [`admitted`] by `placement`.
@@ -359,7 +327,7 @@ where
             let (row, layer) = row?;
             let mut closed = Vec::new();
             if let Some((_, held)) = cell.first()
-                && !shares_cell(held, &row)?
+                && !held.shares_cell(&row)?
             {
                 closed = take(&mut cell);
             }
@@ -490,7 +458,7 @@ where
         loop {
             let next = rows.next().await.transpose()?;
             let closes = match (cell.first(), &next) {
-                (Some((_, held)), Some((row, _))) => !shares_cell(held, row)?,
+                (Some((_, held)), Some((row, _))) => !held.shares_cell(row)?,
                 (_, next) => next.is_none(),
             };
             if closes {
@@ -1005,13 +973,6 @@ impl AttributeQueryOnly {
                         }
                     }
                 } else {
-                    // A value pinned under a sized float is bound already:
-                    // the resolved scan elects and checks each winner, and
-                    // binds no value over it.
-                    // Boxed, and only where it pins, so the stream holds
-                    // no third query inline across its awaits.
-                    let pinned: Option<Box<AttributeQueryAll>> =
-                        resolved.pins_value().then(|| Box::new(resolved.clone()));
                     // A value the scan's type reads several numbers as is
                     // found by the range of them, each read and met as this
                     // scan binds it, and the cell's winner is checked the same.
@@ -1080,10 +1041,7 @@ impl AttributeQueryOnly {
                             }
                             let verified = Box::pin(challenge_range(
                                 env,
-                                match &pinned {
-                                    Some(pinned) => (**pinned).clone(),
-                                    None => selector.clone(),
-                                },
+                                selector.clone(),
                                 ranking.clone(),
                                 base.clone(),
                                 candidate,

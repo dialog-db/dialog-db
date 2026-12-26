@@ -16,6 +16,8 @@
 // a program, so they are here once for each file that does.
 #![allow(clippy::duplicate_mod)]
 
+#[path = "absent_twice.rs"]
+mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
 #[path = "answer_places.rs"]
@@ -92,14 +94,16 @@ mod every_place;
 mod fallback_types;
 #[path = "fired_numbers.rs"]
 mod fired_numbers;
-#[path = "float32_boundaries.rs"]
-mod float32_boundaries;
-#[path = "float32_class.rs"]
-mod float32_class;
-#[path = "float32_members.rs"]
-mod float32_members;
-#[path = "float32_rereview.rs"]
-mod float32_rereview;
+#[path = "float_boundaries.rs"]
+mod float_boundaries;
+#[path = "float_class.rs"]
+mod float_class;
+#[path = "float_joins.rs"]
+mod float_joins;
+#[path = "float_members.rs"]
+mod float_members;
+#[path = "float_rereview.rs"]
+mod float_rereview;
 #[path = "float_ties.rs"]
 mod float_ties;
 #[path = "forms.rs"]
@@ -202,6 +206,8 @@ mod merge_order;
 mod model;
 #[path = "mount.rs"]
 mod mount;
+#[path = "mutual_concepts.rs"]
+mod mutual_concepts;
 #[path = "narrowing.rs"]
 mod narrowing;
 #[path = "natural_and_integer.rs"]
@@ -218,6 +224,8 @@ mod number_grid;
 mod number_meet;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "older_reports.rs"]
+mod older_reports;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
@@ -230,12 +238,16 @@ mod optional_layer;
 mod optional_layer_live;
 #[path = "optional_reads.rs"]
 mod optional_reads;
+#[path = "optional_through_concept.rs"]
+mod optional_through_concept;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
 mod paged_query;
 #[path = "pages.rs"]
 mod pages;
+#[path = "passing_rule.rs"]
+mod passing_rule;
 #[path = "phases.rs"]
 mod phases;
 #[path = "pick_of_one_value.rs"]
@@ -304,6 +316,8 @@ mod rule_identities;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "select_trips.rs"]
+mod select_trips;
 #[path = "send.rs"]
 mod send;
 #[path = "shaped.rs"]
@@ -342,6 +356,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "unless_number_types.rs"]
+mod unless_number_types;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

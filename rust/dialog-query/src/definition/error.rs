@@ -53,8 +53,8 @@ impl fmt::Display for Part {
             Part::WritePick => "`claim/one` or `claim/many`, the two a write has",
             Part::Relation => "a relation, `:domain/name` or `{:domain … :name … :by :position}`",
             Part::Attribute => "the name of a relation, `:domain/name`",
-            Part::Term => "a term: `?0`, `_`, `(type ?0)`, `(type _)` or a constant, a type being a word such as \
-                 `text` or cases such as `[:done :todo]`",
+            Part::Term => "a term: `?0`, `_`, `(type ?0)`, `(type _)`, `(integer 4)` or a constant, a type being a word such as \
+                 `text` or cases such as `[:done :todo]`, and a constant with a type a number",
             Part::Shape => {
                 "a value: a term, `{…}`, `[…]`, `(option …)`, `(quote …)` or `(quasiquote …)`"
             }
@@ -231,7 +231,7 @@ pub enum WriteError {
     /// any other part is data.
     #[error(
         "{0} cannot stand under a backtick: `?0`, `_` and `...` are no data there, and no part is \
-         optional"
+         optional or a number with a type"
     )]
     Quoted(String),
     /// A list with a variable in it holds one with a type, which is data under
@@ -249,6 +249,9 @@ pub enum WriteError {
          concludes"
     )]
     AbsentQuotedType(String),
+    /// A number is said to be of a type that does not have it.
+    #[error("{0} is no number: its type does not have it")]
+    NotHeld(String),
     /// A name is too long to be a symbol or an entity, or holds what neither
     /// does.
     #[error("{0:?} is no name of a variable, a formula or a relation")]
@@ -370,6 +373,12 @@ pub enum CanonicalError {
          that say again what others say"
     )]
     Alike,
+    /// It is not a definition.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// It is a value of a rule, and another one is the canonical one.
+    #[error("it says a rule in another way than the one it is stored in")]
+    Other,
 }
 
 impl From<CompositeError> for CanonicalError {

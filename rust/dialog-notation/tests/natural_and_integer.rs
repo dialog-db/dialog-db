@@ -31,7 +31,10 @@ async fn notebook() -> Result<Notebook> {
     let (_, said) = notebook.submit(CLAIMS).await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     let (_, said) = notebook
-        .submit("(assert (x:1 :a/n 7) (x:1 :a/i -3) (x:1 :a/f 2.5) (x:1 :a/n8 7) (x:1 :r/n 4))")
+        .submit(
+            "(assert (x:1 :a/n 7)) (assert (x:1 :a/i -3)) (assert (x:1 :a/f 2.5)) \
+             (assert (x:1 :a/n8 7)) (assert (x:1 :r/n 4))",
+        )
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     Ok(notebook)
@@ -114,6 +117,33 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
         ),
         (
             vec![
+                r,
+                "({:of ?n :subtract 9} math/difference ?e)",
+                "(?d = ?e)",
+                n,
+                "({:of ?m :with ?d} math/sum ?r)",
+            ],
+            2,
+        ),
+        // Numbers written out alone make a number, of the type of its value.
+        (
+            vec![
+                n,
+                "({:of 1 :subtract 10} math/difference ?m)",
+                "({:of ?n :with ?m} math/sum ?r)",
+            ],
+            -2,
+        ),
+        (
+            vec![
+                n,
+                "({:of 3 :subtract 1} math/difference ?m)",
+                "({:of ?n :with ?m} math/sum ?r)",
+            ],
+            9,
+        ),
+        (
+            vec![
                 n,
                 "(?p :a/f ?f)",
                 "({:of ?f} math/floor ?w)",
@@ -123,12 +153,19 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
         ),
     ] {
         for body in orders(&premises) {
-            let (rows, refusal) =
-                submitted(&mut notebook, &format!("(select {body} (?r = {made}))")).await?;
+            // A select begins with a fact.
+            let first = if !body.starts_with("(?p") { n } else { "" };
+            let read = format!("(select {first} {body} (?r = {made}))");
+            let (rows, refusal) = submitted(&mut notebook, &read).await?;
             if refusal.is_some() || rows.len() != 1 {
                 wrong.push(format!("select {body}: {refusal:?} {rows:?}"));
             }
-            for (field, kind) in [("i", "integer"), ("any", "any")] {
+            // Of naturals alone it is a natural.
+            let whole = match body.contains("{:of 3 :subtract 1}") {
+                true => "natural",
+                false => "integer",
+            };
+            for (field, kind) in [("whole", whole), ("any", "any")] {
                 at += 1;
                 let rule = format!(
                     "(claim (:made/k{at} {kind}) :xyz.made/k{at}) (deduce (?p :made/k{at} ?r) {body})"
@@ -158,7 +195,7 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
 async fn it_refuses_a_whole_number_with_a_float() -> Result<()> {
     let mut notebook = notebook().await?;
     let (n, i, f) = ("(?p :a/n ?n)", "(?p :a/i ?i)", "(?p :a/f ?f)");
-    let floor = "math/floor";
+    let floor = "float";
     let mut wrong = Vec::new();
     for (field, premises, says) in [
         ("any", vec![n, f, "({:of ?n :with ?f} math/sum ?r)"], floor),
@@ -192,7 +229,13 @@ async fn it_refuses_a_whole_number_with_a_float() -> Result<()> {
         for body in orders(&premises) {
             let rule = format!("(deduce (?p :out/{field} ?r) {body})");
             let (_, refusal) = submitted(&mut notebook, &rule).await?;
-            if !matches!(&refusal, Some(Error::Unsupported(said)) if said.contains(says)) {
+            let refused = match &refusal {
+                Some(error @ (Error::Mistyped(_) | Error::Unsupported(_))) => {
+                    error.to_string().contains(says)
+                }
+                _ => false,
+            };
+            if !refused {
                 wrong.push(format!("{rule}: {refusal:?}"));
             }
         }

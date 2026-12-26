@@ -535,8 +535,9 @@ async fn it_computes_a_natural_with_an_integer_as_integers() -> anyhow::Result<(
     const PAST: u128 = i128::MAX as u128 + 1;
     let natural = Value::UnsignedInt;
     let integer = Value::SignedInt;
-    // The operation, its two operands, and what it makes.
-    let cases: Vec<((&str, &str), Value, Value, Option<i128>)> = vec![
+    /// The operation, its two operands, and what it makes.
+    type Case = ((&'static str, &'static str), Value, Value, Option<i128>);
+    let cases: Vec<Case> = vec![
         (SUM, natural(7), integer(-9), Some(-2)),
         (SUM, integer(-9), natural(7), Some(-2)),
         (LESS, natural(7), integer(-3), Some(10)),
@@ -579,6 +580,12 @@ async fn it_computes_a_natural_with_an_integer_as_integers() -> anyhow::Result<(
         let expected: Vec<Value> = made.iter().copied().map(Value::SignedInt).collect();
         // Each operand is read, or written into the formula.
         for (a_is_read, b_is_read) in [(true, true), (true, false), (false, true)] {
+            // JSON holds no number past 64 bits.
+            let written =
+                |value: &Value| serde_json::to_value(Term::<Any>::Constant(value.clone()));
+            if !a_is_read && written(a).is_err() || !b_is_read && written(b).is_err() {
+                continue;
+            }
             let mut premises = vec![];
             let mut operand = |is_read: bool, name: &str, value: &Value| {
                 let kind = match value {
@@ -589,7 +596,7 @@ async fn it_computes_a_natural_with_an_integer_as_integers() -> anyhow::Result<(
                     premises.push(read(name, kind));
                     return Ok(var(name));
                 }
-                serde_json::to_value(Term::<Any>::Constant(value.clone()))
+                written(value)
             };
             let mut cells = json!({ "is": var("r") });
             cells["of"] = operand(a_is_read, "a", a)?;

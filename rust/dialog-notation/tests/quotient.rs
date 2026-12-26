@@ -2,8 +2,8 @@
 //! "it probably should be inferred as float even if it's / 2"): `3 / 2`
 //! is `1.5`, a quotient flowing into a natural or an integer field is
 //! `Error::Mistyped` at the check, integer division is `math/floor` of
-//! the quotient, a quotient concluded into a `float32` field is its
-//! nearest `float32`, and a division by an integer zero still answers
+//! the quotient, a quotient concluded into a `float` field is kept as it
+//! is, and a division by an integer zero still answers
 //! nothing (#1042).
 
 #[cfg(target_arch = "wasm32")]
@@ -28,7 +28,7 @@ const CLAIMS: &str = r#"
 (claim (:dst/n natural) :xyz.dst/n)
 (claim (:dst/i integer) :xyz.dst/i)
 (claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f32 float32) :xyz.dst/f32)
+(claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/any any) :xyz.dst/any)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
@@ -59,8 +59,9 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
 
 /// A quotient of naturals, of integers and of floats is the float
 /// quotient, written as a formula by name, in a `deduce` and an inductive
-/// rule, into a `float` and an `any` field. One of a natural by a float or
-/// by an integer, and of a read of `any`, is a mix of number types,
+/// rule, into a `float` and an `any` field. One of a natural by an integer
+/// is one of integers (#1079). One of a natural by a float, and of a read of
+/// `any`, is a mix of number types,
 /// refused at the check (the maintainer, 2026-12-16, "Approve narrowing").
 #[dialog_common::test]
 async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
@@ -68,8 +69,6 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
         "(?p :src/n ?x) (?p :src/f ?y) ({:of ?x :by ?y} math/quotient ?r)",
         "(?p :src/any ?x) ({:of ?x :by 2} math/quotient ?r)",
         "(?p :src/any ?x) ({:of ?x :by 2.0} math/quotient ?r)",
-        "(?p :src/n ?x) (?p :src/i ?y) ({:of ?x :by ?y} math/quotient ?q) \
-         ({:of ?q :by 2} math/quotient ?r)",
     ] {
         for rule in [
             format!("(deduce (?p :dst/f ?r) {premises})"),
@@ -93,6 +92,11 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
         ("(?p :src/f ?x) ({:of ?x :by 4} math/quotient ?r)", "0.5"),
         ("(?p :src/n ?x) ({:of 3 :by 2} math/quotient ?r)", "1.5"),
         ("(?p :src/n ?x) ({:of ?x :by 2.5} math/quotient ?r)", "1.2"),
+        (
+            "(?p :src/n ?x) (?p :src/i ?y) ({:of ?x :by ?y} math/quotient ?q) \
+             ({:of ?q :by 2} math/quotient ?r)",
+            "-0.5",
+        ),
     ] {
         for (rule, read) in [
             (
@@ -177,52 +181,52 @@ async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
     Ok(())
 }
 
-/// A quotient concluded into a `float32` field is its nearest `float32`:
-/// `1 / 3` is kept as `0.3333333432674408`, as a pattern of `0.33333334`
-/// finds.
+/// A quotient concluded into a `float` field is kept as the engine makes
+/// it, `1 / 3` as `0.3333333333333333`, which a pattern of it finds and one
+/// of the number next to it does not.
 #[dialog_common::test]
-async fn it_keeps_a_quotient_concluded_into_a_float32_field_as_its_nearest() -> Result<()> {
+async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
     let mut notebook = notebook(&[
-        "(claim (:wide/f float) :xyz.dst/f32)",
-        "(deduce (?p :dst/f32 ?r) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?r))",
+        "(claim (:wide/f float) :xyz.dst/f2)",
+        "(deduce (?p :dst/f2 ?r) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?r))",
         "(assert (e:1 :src/n 1))",
     ])
     .await?;
-    for read in ["(select (?p :dst/f32 ?v))", "(select (?p :wide/f ?v))"] {
+    for read in ["(select (?p :dst/f2 ?v))", "(select (?p :wide/f ?v))"] {
         let (rows, _) = notebook.submit(read).await?;
         assert!(
-            matches!(rows.as_slice(), [row] if row.ends_with(" 0.3333333432674408)")),
+            matches!(rows.as_slice(), [row] if row.ends_with(" 0.3333333333333333)")),
             "{read}: {rows:?}"
         );
     }
-    let (rows, _) = notebook.submit("(select (?p :dst/f32 0.33333334))").await?;
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    for (number, found) in [("0.3333333333333333", 1), ("0.33333333333333337", 0)] {
+        let (rows, _) = notebook
+            .submit(&format!("(select (?p :dst/f2 {number}))"))
+            .await?;
+        assert_eq!(rows.len(), found, "{number}: {rows:?}");
+    }
     Ok(())
 }
 
 /// A division by a whole zero answers nothing, as it did when a
 /// quotient of naturals divided naturals (#1042), and a division by a
-/// float zero is the float it was: the other rows answer. A natural by
-/// an integer is a mix of number types, refused at the check (the
-/// maintainer, 2026-12-16, "Approve narrowing"), so the zero is a
-/// natural's.
+/// float zero is the float it was: the other rows answer. The zero is a
+/// natural's, and an integer's.
 #[dialog_common::test]
 async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
-    let mixed = "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :by ?y} math/quotient ?r))";
-    let refused = refusals(mixed);
-    assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(_)]),
-        "{mixed}: {refused:?}"
-    );
-    let mut notebook = notebook(&[
-        "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/e ?d) (?d :src/n ?y) \
-         ({:of ?x :by ?y} math/quotient ?r))",
-        "(assert (e:1 :src/n 3)) (assert (e:1 :src/e d:1)) (assert (d:1 :src/n 0))",
-        "(assert (e:2 :src/n 3)) (assert (e:2 :src/e d:2)) (assert (d:2 :src/n 2))",
-    ])
-    .await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
-    assert_eq!(rows, ["(e:2 :dst/any 1.5)"]);
+    for by in ["n", "i"] {
+        let rule = format!(
+            "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/e ?d) (?d :src/{by} ?y) \
+             ({{:of ?x :by ?y}} math/quotient ?r))"
+        );
+        let zero =
+            format!("(assert (e:1 :src/n 3)) (assert (e:1 :src/e d:1)) (assert (d:1 :src/{by} 0))");
+        let two =
+            format!("(assert (e:2 :src/n 3)) (assert (e:2 :src/e d:2)) (assert (d:2 :src/{by} 2))");
+        let mut notebook = notebook(&[&rule, &zero, &two]).await?;
+        let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+        assert_eq!(rows, ["(e:2 :dst/any 1.5)"], "{by}");
+    }
     Ok(())
 }
 
