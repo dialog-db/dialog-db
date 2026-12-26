@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: `upgrade_rules` moves every rule, one that does not settle among them
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1734](https://github.com/dialog-db/dialog-db/issues/1734).
+[#1898](https://github.com/dialog-db/dialog-db/pull/1898), for [#1734](https://github.com/dialog-db/dialog-db/issues/1734).
 
 A stored rule that feeds itself, or two that feed each other, made
 `Branch::upgrade_rules` fail with "Inductive rules did not settle within 16
