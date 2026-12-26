@@ -3831,11 +3831,8 @@ What this changes for you:
   a claim of `natural`, `integer` or `any`; a length by itself, and a count,
   were refused there before. Convert it, or claim the relation so. Such a rule
   that is stored already goes on answering.
-- As before, a length beside a read of `any` reads the stored number as a
-  natural: a stored `3.5` meets a length of 3 there. So
-  does a count beside `any` in a rule written into an `integer` or a `natural`
-  claim. Into an `any` claim, and in a select, a count meets it by its exact
-  value (#1807).
+- A length or a count beside a read of `any` meets the stored number by its
+  exact value, whatever claim the rule writes into (#1807).
 
 Why: whether two numbers are one was decided by how each was written, and the
 reason given for the refusal was not true.

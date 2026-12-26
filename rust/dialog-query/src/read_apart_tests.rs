@@ -657,6 +657,6 @@ async fn it_sees_what_two_reads_meet_in_through_the_type_concluded() -> Result<(
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!((asked, refused), (0, 0));
+    assert_eq!((asked, refused), (1140, 135));
     Ok(())
 }
