@@ -154,11 +154,11 @@ fn it_plans_partitions_of_syntax_alike_however_written() -> Result<()> {
         let rule = format!(
             "{claims} (deduce {{:when #{{\
                (?{m} :s/forms ?{forms}) \
-               ({{:of ?{forms} :by ['assert _]}} collection/partition \
+               ({{:of ?{forms} :by ['assert _]}} collection-partition \
                  {{:match ?{asserts} :rest ?{rest}}}) \
-               ({{:of ?{rest} :by ['retract [?same ?same]]}} collection/partition \
+               ({{:of ?{rest} :by ['retract [?same ?same]]}} collection-partition \
                  {{:match ?{retracts} :rest ?{others}}}) \
-               ({{:of ?{forms} :by ['retract _]}} collection/partition {{:match _ :rest ?{note}}}) \
+               ({{:of ?{forms} :by ['retract _]}} collection-partition {{:match _ :rest ?{note}}}) \
                (?{m} :s/note* ?{note})}} \
              :assert #{{(?{m} :s/parted [?{asserts} ?{retracts} ?{others}])}}}})"
         );
@@ -273,7 +273,7 @@ async fn rows_joined(names: &[&str; 4], firsts: usize, seconds: usize) -> Result
     }
     book.submit(&facts).await?;
     book.submit(&format!(
-        "(deduce (?x :k/n* ?m) (?x :k/n* ?n) (?n < 3) ({{:of ?n :with 1}} math/sum ?m)
+        "(deduce (?x :k/n* ?m) (?x :k/n* ?n) (?n < 3) ({{:of ?n :with 1}} math-sum ?m)
            (?x :f/{first}* ?p) (?x :f/{second}* ?q) (?p :f/{third}* ?c) (?q :f/{fourth}* ?c))"
     ))
     .await?;
