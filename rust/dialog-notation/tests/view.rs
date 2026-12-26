@@ -3432,6 +3432,39 @@ async fn it_keeps_two_lists_of_what_a_key_leads_to_apart() -> Result<()> {
     Ok(())
 }
 
+/// The page asks something of its author, so a second way to them is the
+/// page's too, straight or through something hidden, though a list goes on
+/// from them and would have it otherwise.
+#[dialog_common::test]
+async fn it_asks_the_page_every_way_to_what_it_asks_something_of() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one r:1))
+        (assert (page:1 :s/by a:1)) (assert (a:1 :s/tag* "t")) (assert (a:1 :s/to* g:1))
+        (assert (a:1 :s/name "ann"))"#;
+    for (way, met) in [
+        (&["(?r :s/by ?a)"][..], "(assert (r:1 :s/by a:1))"),
+        (
+            &["(?r :s/to* ?g)", "(?a :s/to* ?g)"],
+            "(assert (r:1 :s/to* g:1))",
+        ),
+    ] {
+        let read = ["(?p :s/title _)", "(?p :s/one ?r)", "(?p :s/by ?a)"];
+        let body = [&read[..], way, &["(?a :s/tag* ?t)"]].concat();
+        let met = format!("{facts} {met}");
+        for (shows, room) in [("[:b ?r]", "<b>r:1</b>"), ("", "")] {
+            let view = format!("(?view = [:main {shows} [:div ... #{{[:p ?t]}}]])");
+            let empty = format!("<main>{room}<div></div></main>");
+            let drawn = format!("<main>{room}<div><p>t</p></div></main>");
+            finds_in(facts, &[&body[..], &[&view]].concat(), &empty).await?;
+            for asks in ["(?a :s/name _)", "(?a :s/tag* _)"] {
+                let body = [&body[..], &[asks, &view]].concat();
+                finds_in(facts, &body, "").await?;
+                finds_in(&met, &body, &drawn).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A name stands for who has it, and one of many does not: a page whose one
 /// author has no name is not there, whether its list is of the author's tags
 /// or of their messages. A list of what the name is lifts that.

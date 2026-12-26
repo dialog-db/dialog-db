@@ -503,6 +503,8 @@ impl<'a> Ways<'a> {
                 once[at].extend(given[at].tells.iter().cloned());
                 once[at].insert(name);
             }
+            // Those inside begin at that now, and go through less.
+            goes.iter_mut().for_each(BTreeSet::clear);
         }
     }
 
