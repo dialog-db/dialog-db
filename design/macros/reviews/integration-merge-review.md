@@ -940,3 +940,31 @@ The merge: the tree is that of a clean merge, but for `float32_class.rs`, one li
 of `float_class.rs` and four documents. A macro that writes `float32`, or passes
 one on to a claim, is refused by its new message. A form that holds the word as
 data is still read.
+
+### The last fixes, at `d6adbaebc` (2026-12-26)
+
+**F1 is fixed for constants of values, at any depth, and so is F5.** Records
+inside a pattern can be stored.
+
+**F6, small, the last corner of F1.** A constant list or record that holds a
+quoted form is still stored as a tree:
+
+    (?f :my/n* {:a '(a 4) :b 5})    (?f :my/n* ['(a 4) 5])
+
+Each is stored under the name of `'{:a (a 4) :b 5}` and `'[(a 4) 5]`, which answer
+differently. Read by `(?f :my/n* ?z)` into `(app/is ?z)`, the record expands
+nothing as written and `(app/is {:a (a 4) :b 5})` once stored. Read by
+`{:b ?z ... _}` it expands as written and the stored set is refused. The
+repair of the last commit fits: refuse at storing a quoted form inside a value
+with no variable. With a variable, `[?x '(a 4)]`, it is right.
+
+**The group the lead left: `(?f :my/n* (integer ?z))` beside a rule that passes a
+tree.** Cause: a variable named once is `_` once stored, and `value_passed` does not
+refuse `(integer _)`, as written either. It cannot answer wrongly: such a premise
+matches no tree, under `unless` too, and every case gives the same as written with
+`_`. Refusing `(integer _)` as `(integer ?z)` is would make the two agree.
+
+What was run: 1,271 new cases of constants several levels deep, in heads, reads,
+`=` and `unless` (none differs silently); the 4,418 of before (none); 42 of quoted
+forms inside constants (F6). 15,000 random rule texts, as written and as stored,
+and the 9,008 texts: identical to `82089d40e`.
