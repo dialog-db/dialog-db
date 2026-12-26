@@ -2630,8 +2630,12 @@ Why: what a write replaces has to be the claim a read answers with.
 
 A rule made in Rust, or read from its JSON, that reads `?c` as a `natural:` and
 says `?c = 1.5` answered `1`, for every entity that holds `1` and for every one
-that holds `1.5`: the number written out was rounded as a stored one is. The
-notation has refused such a rule all along, as its body holds of nothing.
+that holds `1.5`: the number written out was rounded as a stored one is. So did
+one that concludes `?c` into a `natural:` field. The notation refused most such
+rules. It took one that reads a relation claimed as `any` and concludes into a
+number type: with `:o/i` an `integer`,
+`(deduce (?p :o/i ?x) (?p :m/any ?x) (?x = 1.5))` concluded `1`, and is refused
+now.
 
 What this changes for you:
 
@@ -2639,8 +2643,13 @@ What this changes for you:
   in every order of its premises and through other variables tied by `=`. The
   reason names the number and the type. So are `-1` for a `natural:`, `300` for
   a `natural:8` and `2.25` for a `decimal:1`.
+- The type of the field a variable is concluded into counts as a read of it.
 - A number the type holds is taken however it is written: `1.0` is a natural.
-  A float still takes the float nearest the number.
+  A float still takes the float nearest the number, and a type of several
+  number types takes a number one of them holds.
+- Such an `=` under `unless` stays accepted, and leaves out nothing. Beside a
+  read of `?n` as a `natural:`, `unless ?n = 1.5` left out what holds `1`, so a
+  rule that says it answers more.
 - Where no premise reads the variable, as with one a formula gives, the `=`
   carries the number as it is, or holds of nothing.
 

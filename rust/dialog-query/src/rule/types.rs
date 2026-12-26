@@ -500,12 +500,11 @@ impl TypeEnv {
             });
         }
 
-        let reads = Self::number_reads(premises);
-        Self::check_written(premises, &reads)?;
+        Self::check_written(premises, head)?;
         Ok(Self {
             tied,
             typed_slots: fit::typed(premises, &by_name),
-            apart: Self::read_apart(reads),
+            apart: Self::read_apart(Self::number_reads(premises, &[])),
             by_name,
             narrowings,
             dead_optionality,
@@ -1100,8 +1099,9 @@ impl TypeEnv {
     /// The ways the positive reads of `premises` read a number of each
     /// variable, each way once: a read that may be missing and a member of a
     /// record among the reads, and with the reads of a variable those of
-    /// every one an equality ties to it.
-    fn number_reads(premises: &[Premise]) -> HashMap<String, Vec<Kind>> {
+    /// every one an equality ties to it. The type of a field of `head` is a
+    /// way its variable is read too: what is concluded is read through it.
+    fn number_reads(premises: &[Premise], head: &[(String, Kind)]) -> HashMap<String, Vec<Kind>> {
         let mut read: HashMap<String, Vec<Kind>> = HashMap::new();
         let add = |name: Option<&str>, kind: Option<Kind>, read: &mut HashMap<_, Vec<Kind>>| {
             let way = match kind {
@@ -1116,6 +1116,9 @@ impl TypeEnv {
                 ways.push(way);
             }
         };
+        for (field, kind) in head {
+            add(Some(field), Some(kind.clone()), &mut read);
+        }
         for premise in premises {
             match premise {
                 Premise::Assert(Proposition::Attribute(query)) => {
@@ -1195,39 +1198,37 @@ impl TypeEnv {
 
     /// Refuse a positive equality of a variable with a number written out
     /// that a read of the variable does not hold: `?x = 1.5` where `?x` is
-    /// read as a natural, or `?x = 300` where it is read as a `natural:8`.
-    /// The body holds of nothing, whatever is stored (#1758). A read under
-    /// `unless` does not count: a number it cannot hold makes it exclude
-    /// nothing, and the body still holds.
-    fn check_written(
-        premises: &[Premise],
-        reads: &HashMap<String, Vec<Kind>>,
-    ) -> Result<(), InferenceError> {
-        for premise in premises {
-            let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = premise
-            else {
-                continue;
-            };
-            let (Pattern::Term(this), Pattern::Term(is)) = (&tie.this, &tie.is) else {
-                continue;
-            };
-            let (name, value) = match (this, is) {
-                (Term::Constant(value), side) | (side, Term::Constant(value)) => {
-                    (side.name(), value)
+    /// read as a natural, or concluded into a natural field, or `?x = 300`
+    /// where it is read as a `natural:8`. The body holds of nothing, whatever
+    /// is stored (#1758). A read under `unless` does not count: a number it
+    /// cannot hold makes it exclude nothing, and the body still holds.
+    fn check_written(premises: &[Premise], head: &[(String, Kind)]) -> Result<(), InferenceError> {
+        let written: Vec<(&str, &Value)> = premises
+            .iter()
+            .filter_map(|premise| {
+                let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = premise
+                else {
+                    return None;
+                };
+                match (&tie.this, &tie.is) {
+                    (Pattern::Term(Term::Constant(value)), Pattern::Term(side))
+                    | (Pattern::Term(side), Pattern::Term(Term::Constant(value)))
+                        if value.data_type().is_number() =>
+                    {
+                        side.name().zip(Some(value))
+                    }
+                    _ => None,
                 }
-                _ => continue,
-            };
-            let Some((name, ways)) = name.and_then(|name| Some((name, reads.get(name)?))) else {
-                continue;
-            };
-            if value.data_type().is_number()
-                && let Some(way) = ways.iter().find(|way| way.holds_written(value).is_none())
-            {
-                // As it is written, without the type it is spelled with.
-                let written = value.to_utf8();
-                let written = written
-                    .split_once(':')
-                    .map_or(&*written, |(_, number)| number);
+            })
+            .collect();
+        if written.is_empty() {
+            return Ok(());
+        }
+        let reads = Self::number_reads(premises, head);
+        for (name, value) in written {
+            let ways = reads.get(name).into_iter().flatten();
+            if let Some(way) = ways.clone().find(|way| way.holds_written(value).is_none()) {
+                let written = as_written(value);
                 return Err(InferenceError::Conflict {
                     variable: name.to_string(),
                     reason: format!(
@@ -1733,6 +1734,23 @@ impl TypeEnv {
     /// `true` if no variables were inferred.
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
+    }
+}
+
+/// The number `value` as an author writes it, without the type it is spelled
+/// with. A decimal prints as a power of a hundred, so one that a float is
+/// spelled as is printed as that float.
+fn as_written(value: &Value) -> String {
+    if let Value::Decimal(decimal) = value {
+        let spelled = decimal.to_f64().to_string();
+        if spelled.parse().is_ok_and(|read| *decimal == read) {
+            return spelled;
+        }
+    }
+    let written = value.to_utf8();
+    match written.split_once(':') {
+        Some((_, number)) => number.to_string(),
+        None => written,
     }
 }
 

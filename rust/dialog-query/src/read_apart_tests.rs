@@ -46,6 +46,9 @@ fn variable(name: &str, read: &str) -> Json {
         "integer:" => json!({"type": {"int": {}}}),
         "float:" => json!({"type": {"float": {}}}),
         "decimal:" => json!({"type": {"decimal": {}}}),
+        "natural | float" => json!({"type": {"uint": {}, "float": {}}}),
+        "integer | float" => json!({"type": {"int": {}, "float": {}}}),
+        "natural | decimal" => json!({"type": {"uint": {}, "decimal": {}}}),
         sized => json!({"type": every, "views": [sized]}),
     };
     json!({"?": {"name": name, "type": kind}})
@@ -294,6 +297,141 @@ fn it_refuses_a_written_number_that_a_read_does_not_hold() {
                 "{read} and {number}, {}: {taken:?}",
                 json!(when)
             );
+        }
+    }
+}
+
+/// A read of several number types holds a number that one of them does,
+/// whichever it is spelled as, and answers what holds it.
+#[dialog_common::test]
+async fn it_meets_a_written_number_that_one_type_of_a_read_holds() -> Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    for (at, is) in [1.0, 1.5, 0.1, -1.0].into_iter().enumerate() {
+        transaction = transaction.assert(AttributeStatement {
+            the: Relation::from("m/c".parse::<CorpusRelation>()?),
+            of: format!("id:{at}").parse()?,
+            is: Value::Float(is),
+            cardinality: Some(Cardinality::One),
+        });
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    let head = json!({"with": {"o": {"the": "m/out"}}});
+    for (read, number, answers) in [
+        ("integer | float", "1.5", Some(1)),
+        ("integer | float", "0.1", Some(1)),
+        ("integer | float", "-1", Some(1)),
+        ("natural | float", "1.5", Some(1)),
+        ("natural | float", "0.1", Some(1)),
+        ("natural | float", "-1", Some(1)),
+        ("natural | decimal", "-1", Some(1)),
+        // It lists no float, and reads a stored one as a natural: `1.5` too.
+        ("natural | decimal", "1", Some(2)),
+        ("natural:", "1.5", None),
+    ] {
+        for spelled in [
+            Value::Decimal(number.parse()?),
+            Value::Float(number.parse()?),
+        ] {
+            let number = serde_json::to_value(Term::<Any>::Constant(spelled))?;
+            for when in [
+                vec![direct("m/c", "o", read), written(&number, true)],
+                vec![written(&number, false), direct("m/c", "o", read)],
+                vec![
+                    written(&number, true),
+                    equal("o", "y"),
+                    direct("m/c", "y", read),
+                ],
+                vec![
+                    direct("m/c", "y", read),
+                    equal("y", "o"),
+                    written(&number, false),
+                ],
+            ] {
+                let spelling = json!(when);
+                let rule = json!({"deduce": head, "when": when});
+                let rule = serde_json::from_value::<DeductiveRuleDescriptor>(rule)?.compile();
+                let Some(answers) = answers else {
+                    assert!(
+                        matches!(
+                            &rule,
+                            Err(TypeError::TypeInference { reason })
+                                if reason.contains("which holds no 1.5,")
+                        ),
+                        "{spelling}: {rule:?}"
+                    );
+                    continue;
+                };
+                let mut rules = RuleRegistry::new();
+                rules.register(rule.with_context(|| spelling.to_string())?)?;
+                let source = TestEnv::new(&branch, &operator, rules);
+                let mut terms = Parameters::new();
+                for name in ["this", "o"] {
+                    terms.insert(name.into(), Term::var(name));
+                }
+                let query = ConceptQuery {
+                    terms,
+                    predicate: serde_json::from_value(head.clone())?,
+                };
+                let rows: Vec<Match> = query
+                    .evaluate(Match::new().seed(), &source)
+                    .try_collect()
+                    .await?;
+                assert_eq!(rows.len(), answers, "{spelling}: {rows:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The type of the field a variable is concluded into is a read of it too: a
+/// rule whose head holds no number that its body ties the variable to is
+/// refused, whether a premise reads the variable or none does.
+#[dialog_common::test]
+fn it_refuses_a_written_number_that_the_head_does_not_hold() {
+    for (field, number, holds) in [
+        ("natural:", json!(1.5), false),
+        ("natural:", json!(-1), false),
+        ("integer:", json!(1.5), false),
+        ("natural:8", json!(300), false),
+        ("natural:", json!(1.0), true),
+        ("integer:", json!(-1), true),
+        ("natural:8", json!(255), true),
+        ("float:", json!(1), true),
+        ("float:32", json!(0.1), true),
+    ] {
+        let subject = || direct("m/c", "x", "any");
+        for when in [
+            vec![subject(), written(&number, true)],
+            vec![written(&number, false), subject()],
+            vec![subject(), equal("o", "x"), written(&number, true)],
+            vec![direct("m/c", "o", "any"), written(&number, true)],
+            vec![
+                subject(),
+                equal("y", "o"),
+                json!({"assert": "==", "where": {"this": variable("y", "any"), "is": number}}),
+            ],
+        ] {
+            let spelling = json!(when);
+            let with = json!({"o": {"the": "m/out", "as": field}});
+            let rule = serde_json::from_value::<DeductiveRuleDescriptor>(
+                json!({"deduce": {"with": with}, "when": when}),
+            )
+            .expect("a rule that is well formed")
+            .compile();
+            match holds {
+                true => assert!(rule.is_ok(), "{field}, {spelling}: {rule:?}"),
+                false => assert!(
+                    matches!(
+                        &rule,
+                        Err(TypeError::TypeInference { reason })
+                            if reason.contains(&format!("which holds no {number}"))
+                    ),
+                    "{field}, {spelling}: {rule:?}"
+                ),
+            }
         }
     }
 }
