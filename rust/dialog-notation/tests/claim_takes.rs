@@ -91,7 +91,8 @@ async fn it_refuses_a_value_of_several_parts_where_one_stands() -> Result<()> {
 }
 
 /// So is one in a member of a record, and one that no claim of several takes.
-/// A read that takes one apart, which would match nothing, is refused too.
+/// A read that takes one apart is refused too: only a value the claim does not
+/// take would match it.
 #[dialog_common::test]
 fn it_refuses_one_in_a_member_and_under_several_claims() -> Result<()> {
     for value in PARTS {
