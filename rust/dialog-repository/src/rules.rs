@@ -67,8 +67,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::history::REVISION_ATTRIBUTE;
@@ -930,7 +930,7 @@ const ANSWERS: usize = 4096;
 
 /// A rule set assembled for one descriptor, as of the rule facts of the
 /// layers it was resolved from.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Bundle {
     key: RuleKey,
     rules: ConceptRules,
@@ -941,18 +941,27 @@ struct Bundle {
     /// that reuses it: `None` when it left out none, so reusing a set
     /// that left out nothing copies nothing.
     skipped: Skipped,
+    /// What tells this set from the others of its spelling.
+    id: u64,
+    /// Whether it was read after another set of its spelling, once
+    /// recorded, or is of a state whose set gave way before: a head whose
+    /// rules change, read alone, has no such set.
+    again: AtomicBool,
 }
 
 /// The rule sets kept for one spelling of a concept.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Spelling {
     descriptor: ConceptDescriptor,
-    /// At most [`STATES`], each over other rule facts, the one recorded
-    /// last last.
+    /// At most [`STATES`], each over other rule facts.
     sets: Vec<Bundle>,
     /// The rule facts of the sets that last gave way, at most [`STATES`]:
     /// a set recorded over one of them is of a state read again.
     past: Vec<RuleKey>,
+    /// How many sets were recorded: the [`id`](Bundle::id) of the last.
+    recorded: u64,
+    /// The [`id`](Bundle::id) of the set read last.
+    last: AtomicU64,
 }
 
 impl Spelling {
@@ -961,33 +970,54 @@ impl Spelling {
             descriptor,
             sets: Vec::new(),
             past: Vec::new(),
+            recorded: 0,
+            last: AtomicU64::new(0),
         }
     }
 
-    /// Drop the sets whose rule facts `gone` says, noting which they were.
-    fn drop_sets(&mut self, gone: impl Fn(&RuleKey) -> bool) {
-        for set in self.sets.extract_if(.., |set| gone(&set.key)) {
+    /// The set over the rule facts `key` names, read now.
+    fn read(&self, key: &RuleKey) -> Option<&Bundle> {
+        let set = self.sets.iter().find(|set| set.key == *key)?;
+        if self.last.swap(set.id, Ordering::Relaxed) != set.id {
+            set.again.store(true, Ordering::Relaxed);
+        }
+        Some(set)
+    }
+
+    /// Drop the sets `gone` says, noting their rule facts.
+    fn drop_sets(&mut self, gone: impl Fn(&Bundle) -> bool) {
+        for set in self.sets.extract_if(.., |set| gone(set)) {
             self.past.push(set.key);
         }
         let over = self.past.len().saturating_sub(STATES);
         self.past.drain(..over);
     }
 
-    /// Keep `set`. Over rule facts not met lately it takes the place of
-    /// every other: most often a head's rules changed, and nothing reads
-    /// the rules it had. Over those of a set that gave way it is of a state
-    /// read again, so it is kept beside the one recorded last. Over those
-    /// of a set still held it replaces that one alone.
-    fn keep(&mut self, set: Bundle) {
-        if let Some(held) = self.sets.iter().position(|held| held.key == set.key) {
-            self.sets.remove(held);
-        } else if let Some(again) = self.past.iter().position(|key| *key == set.key) {
-            self.past.remove(again);
-            let last = self.sets.last().map(|last| last.key.clone());
-            self.drop_sets(|key| Some(key) != last.as_ref());
+    /// Keep `set`, which a read just assembled.
+    ///
+    /// Over the rule facts of a set still held it replaces that one alone.
+    /// Over those of a set that gave way it is of a state read again, and
+    /// is kept beside the set read last. Over any other, most often a
+    /// head's rules changed: it takes the place of every set but the one
+    /// read last, and of that too unless it was read in turn with another,
+    /// so a head read alone keeps one set and a snapshot read in turn with
+    /// it keeps its own.
+    fn keep(&mut self, mut set: Bundle) {
+        let last = *self.last.get_mut();
+        if let Some(at) = self.sets.iter().position(|held| held.key == set.key) {
+            set.again = self.sets.remove(at).again;
+        } else if let Some(at) = self.past.iter().position(|key| *key == set.key) {
+            self.past.remove(at);
+            set.again = AtomicBool::new(true);
+            if self.sets.len() == STATES {
+                self.drop_sets(|held| held.id != last);
+            }
         } else {
-            self.drop_sets(|_| true);
+            self.drop_sets(|held| held.id != last || !held.again.load(Ordering::Relaxed));
         }
+        self.recorded += 1;
+        set.id = self.recorded;
+        *self.last.get_mut() = set.id;
         self.sets.push(set);
     }
 }
@@ -1485,7 +1515,7 @@ impl RuleCache {
         inner.learned[at].1.push((under + 1, quarantine));
         for spellings in inner.bundles.values_mut() {
             for spelling in spellings {
-                spelling.drop_sets(|key| dropped.contains(key));
+                spelling.drop_sets(|set| dropped.contains(&set.key));
             }
         }
         self.learned_epoch.store(under + 1, Ordering::Release);
@@ -1662,9 +1692,7 @@ impl RuleCache {
             .get(&descriptor.this())?
             .iter()
             .find(|spelling| spelling.descriptor == *descriptor)?
-            .sets
-            .iter()
-            .find(|bundle| bundle.key == *key)?;
+            .read(key)?;
         #[cfg(test)]
         self.reused.fetch_add(1, Ordering::Relaxed);
         Some((
@@ -1748,6 +1776,8 @@ impl RuleCache {
             rules,
             demand: RuleDemand::new(reads),
             skipped,
+            id: 0,
+            again: AtomicBool::new(false),
         });
         spellings.push(spelling);
     }
@@ -2193,40 +2223,72 @@ mod tests {
         );
     }
 
-    /// The states of one line, by the seed of their rule facts, whose rule
-    /// set is kept after a set of each of `states` was recorded in turn.
-    fn kept_after(states: &[u8]) -> Vec<u8> {
+    /// Read the states of one line in turn, each by the seed of its rule
+    /// facts: which reads assembled a rule set, and the states whose set is
+    /// kept after.
+    fn read_states(states: &[u8]) -> (Vec<bool>, Vec<u8>) {
         let cache = RuleCache::default();
         let (concept, rules) = rule_set();
-        for state in states {
-            let (concept, rules) = (concept.clone(), rules.clone());
-            cache.record_bundle(concept, key(*state), rules, Vec::new(), None, 0);
-        }
+        let assembled = states.iter().map(|state| {
+            let missed = cache.bundle(&concept, &key(*state), 0).is_none();
+            if missed {
+                let (concept, rules) = (concept.clone(), rules.clone());
+                cache.record_bundle(concept, key(*state), rules, Vec::new(), None, 0);
+            }
+            missed
+        });
+        let assembled = assembled.collect();
         assert_eq!(cache.spellings(&concept.this()), 1);
-        (0..5)
-            .filter(|state| cache.bundle(&concept, &key(*state), 0).is_some())
-            .collect()
+        let kept = (0..8).filter(|state| cache.bundle(&concept, &key(*state), 0).is_some());
+        (assembled, kept.collect())
     }
 
     /// A line whose rules change and that is read at its head alone keeps
-    /// one rule set, its newest: also where it held two before, for a
-    /// snapshot nothing reads any more.
+    /// one rule set, its newest. Where it held two, for a snapshot nothing
+    /// reads any more, it is back to one after two changes.
     #[test]
     fn it_keeps_one_rule_set_for_a_head_whose_rules_change() {
-        assert_eq!(kept_after(&[0, 1]), [1]);
-        assert_eq!(kept_after(&[0, 1, 1, 2, 3]), [3]);
-        assert_eq!(kept_after(&[0, 1, 0, 2]), [2]);
-        assert_eq!(kept_after(&[0, 1, 0, 2, 3]), [3]);
+        assert_eq!(read_states(&[0, 0, 1]).1, [1]);
+        assert_eq!(read_states(&[0, 1, 1, 2, 2, 3]).1, [3]);
+        assert_eq!(read_states(&[0, 1, 0, 1, 0, 2]).1, [0, 2]);
+        assert_eq!(read_states(&[0, 1, 0, 1, 0, 2, 2, 3]).1, [3]);
+        assert_eq!(read_states(&[0, 1, 0, 1, 2, 2, 3]).1, [3]);
     }
 
-    /// A state read again after a newer one took its place is kept beside
-    /// it, from then on both are served, and never more than two.
+    /// A state read again after a newer one took its place keeps its rule
+    /// set beside it, and never more than two are kept.
     #[test]
     fn it_keeps_the_rule_set_of_a_state_read_again() {
-        assert_eq!(kept_after(&[0, 1, 0]), [0, 1]);
-        assert_eq!(kept_after(&[0, 1, 0, 0, 1]), [0, 1]);
-        assert_eq!(kept_after(&[0, 1, 0, 2, 0]), [0, 2]);
-        assert_eq!(kept_after(&[0, 1, 0, 2, 1, 0]), [0, 1]);
+        let (assembled, kept) = read_states(&[0, 1, 0, 1, 0, 1]);
+        assert_eq!(assembled, [true, true, true, false, false, false]);
+        assert_eq!(kept, [0, 1]);
+        assert_eq!(read_states(&[0, 1, 2, 0, 1, 2]).1.len(), 2);
+    }
+
+    /// A snapshot, here state 0, read after each change of the head's rules
+    /// assembles its set twice at most: at its first read, and at its first
+    /// after a newer state took its place.
+    #[test]
+    fn it_keeps_the_rule_set_of_a_snapshot_while_the_head_changes() {
+        let (assembled, kept) = read_states(&[1, 0, 2, 0, 3, 0, 4, 0, 5, 0]);
+        let of_snapshot: Vec<bool> = assembled.into_iter().skip(1).step_by(2).collect();
+        assert_eq!(of_snapshot, [true, true, false, false, false]);
+        assert_eq!(kept, [0, 5]);
+    }
+
+    /// A rule set recorded for a state that already has one, as two reads
+    /// assembling it at once do, takes the place of that one alone.
+    #[test]
+    fn it_replaces_only_the_rule_set_of_the_same_state() {
+        let cache = RuleCache::default();
+        let (concept, rules) = rule_set();
+        for state in [0, 1, 0, 0, 1] {
+            let (concept, rules) = (concept.clone(), rules.clone());
+            cache.record_bundle(concept, key(state), rules, Vec::new(), None, 0);
+        }
+        for state in [0, 1] {
+            assert!(cache.bundle(&concept, &key(state), 0).is_some());
+        }
     }
 
     /// A spelling past [`SPELLINGS`] takes the place of the one longest

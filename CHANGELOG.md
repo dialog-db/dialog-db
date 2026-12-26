@@ -28,13 +28,14 @@ What this changes for you:
 
 - Reads that go back and forth between a branch and one snapshot of it cost
   what reads of one of them do, once the first of the two was read a second
-  time. When the branch's rules change, each of the two assembles its set once
-  more. More than two states read in turn assemble the rules at every read, as
+  time. When the branch's rules change, the snapshot read last before keeps its
+  set. More than two states read in turn assemble the rules at every read, as
   before.
 - While two states are read in turn, a branch holds a second assembled rule
   set for each spelling of a concept: about 6 KiB for each rule of the concept,
-  and 1 KiB for each rule left out (6 MiB for 1,000 rules). The next change of
-  its rules drops it. A branch read at its head alone holds one, as before.
+  and 1 KiB for each rule left out (6 MiB for 1,000 rules). It goes
+  at the second change of the branch's rules after the snapshot was last read. A
+  branch read at its head alone holds one, as before.
 
 Why: a read should cost what it has to read.
 
