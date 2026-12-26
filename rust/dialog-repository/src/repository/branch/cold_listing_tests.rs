@@ -27,6 +27,12 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The cards upstream holds, each in one of three states.
 const CARDS: usize = 2_000;
 
+/// The most blocks the cold read of every card fetches.
+const BLOCKS: usize = 6;
+
+/// The most round trips it takes.
+const TRIPS: usize = 4;
+
 /// How many rows a read of every card's state answers, and how many blocks
 /// each of its round trips fetches where the fetches are answered in
 /// `order`, over a replica that adopted a head of [`CARDS`] cards and holds
@@ -148,6 +154,10 @@ async fn it_fetches_for_a_listing_what_a_bare_read_fetches() -> Result<()> {
         let (rows, rounds) = cold_read(None, order).await?;
         assert_eq!(rows, CARDS);
         assert!(rounds.len() > 1, "the read is cold: {rounds:?}");
+        assert!(
+            rounds.len() <= TRIPS && rounds.iter().sum::<usize>() <= BLOCKS,
+            "answered {order:?}: {rounds:?}, at most {BLOCKS} blocks in {TRIPS} round trips"
+        );
         for (states, expected) in [
             (&["todo:"][..], CARDS.div_ceil(3)),
             (&["todo:", "doing:", "done:"][..], CARDS),
