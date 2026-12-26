@@ -4685,6 +4685,30 @@ What this changes for you:
 Why: the check refused a document that runs, and the refusal named a
 type, `entity`, the author never wrote.
 
+### A read of several layers waits for what they lack together
+
+[#1789](https://github.com/dialog-db/dialog-db/pull/1789), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+Where a peer had written into several layers of a stack, the next read waited
+for one layer after another. While it waits for one, it now reads the others on
+to what they lack, so it waits as often as over one layer.
+
+What this changes for you:
+
+- The first read after a sync takes 2 round trips over ten layers where it took
+  up to 5, counted with 1,000 notes in each. The answers and their order are the
+  same.
+- A read that is dropped before its end may have fetched blocks of other layers
+  that it did not need, and the more layers it reads, the more of them: the
+  first 500 rows of twenty layers fetched 47 blocks for 23. It takes no more
+  round trips for them, and the first 50 rows cost what they did. Where the
+  read passes over most rows of a layer, the layer may be read to its end.
+- While it waits, a read holds up to 16,384 rows, or 8 MiB of them, that it met
+  before their turn, over all its layers together.
+
+Why: a layer asked for what it lacked only once the rows before it were read,
+and nothing read them while another layer was waited for.
+
 ### Breaking: an inductive rule may be called by a name and fire on a trigger, both part of what it is
 
 [#1125](https://github.com/dialog-db/dialog-db/pull/1125) (target notation C4, OQ7; the
