@@ -2053,7 +2053,10 @@ async fn it_names_the_retraction_that_took_the_fitting_definition() -> Result<()
         assert_eq!(said.len(), 1, "{both}: {said:?}");
         assert!(said[0].contains(entity), "{both}: {said:?}");
     }
-    for again in [format!("{text} {write}"), format!("{write} {text}")] {
+    for again in [
+        format!("{text} {float} {write}"),
+        format!("{write} {text} {float}"),
+    ] {
         let said = unmet(&check(&analyzer, &again));
         assert_eq!(said.len(), 1, "{again}: {said:?}");
         assert!(!said[0].contains("a rule kept"), "{again}: {said:?}");
