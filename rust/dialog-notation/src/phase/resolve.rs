@@ -487,7 +487,10 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                 (Role::Write, "retract") => Role::Retract,
                 (role, _) => role,
             };
-            let (fact, mut used) = fact(member, relations, role, unmarked)?;
+            let (mut fact, mut used, claim) = resolved(member, relations, role, unmarked)?;
+            if role == Role::Write {
+                fact.is = through(fact.is, &claim.value);
+            }
             placed(&fact, member)?;
             if set == "assert" {
                 conclusion_layer(&fact, member, core.kind)?;
@@ -602,13 +605,17 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
 }
 
 /// What is refused of the attributes of `core`, a rule about syntax: it
-/// fires on nothing, and nothing reads an attribute but its `:name` and a
-/// `:description` that is text ([`unread`]).
+/// fires on nothing, and nothing reads an attribute but its `:name`, what the
+/// names of its templates mean (`:names`) and a `:description` that is text
+/// ([`unread`]).
 #[cfg(feature = "repository")]
 pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
     match core.key("on") {
         Some(on) => Some(Error::Untriggerable(on.to_string())),
-        None => unread(&core.keys, true),
+        None => {
+            let keys = core.keys.iter().filter(|(key, _)| key != "names");
+            unread(&keys.cloned().collect::<Vec<_>>(), true)
+        }
     }
 }
 
@@ -3100,6 +3107,29 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
     }
 }
 
+/// `written`, the value an effect or an assert stores in a field of
+/// `kind`, said to be of the field's type where that is a number type,
+/// sized or not, `(integer ?k)` or `(integer 4)`. The commit compares a
+/// number with the one its cell holds through the type it is written
+/// through, so that an integer 4 leaves a 4.3 as it is (#1510), and a
+/// stored rule keeps no claim to learn the type from.
+fn through(written: Syntax, kind: &Type) -> Syntax {
+    let kind = match kind {
+        Type::Keyed { value, .. } => value,
+        kind => kind,
+    };
+    let Some(word) = kind.word().filter(|word| super::claim::number(word)) else {
+        return written;
+    };
+    match &written {
+        Syntax::Variable(_) => super::apply(word, vec![written]),
+        Syntax::Constant(constant) if constant.data_type().is_number() => {
+            super::apply(word, vec![written])
+        }
+        _ => written,
+    }
+}
+
 /// What a write of `claim` must give: a record names every member not
 /// typed `(option …)`.
 fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(), Error> {
@@ -3861,16 +3891,12 @@ pub(crate) fn read_as_disjoint_types(
         let (read, name, _, at) = reads.into_iter().next()?;
         return Some((premises[at].clone(), Error::Disjoint(read, name, said)));
     }
-    // A value only facts whose value may be missing read, and no `=`
-    // ties, may be missing in every read: missing matches missing, so
-    // reads of it of no common type still answer where all are missing
-    // (#1077). A value some read requires is there, and each read of it
-    // must hold it.
-    let mut required: std::collections::BTreeSet<String> = premises
-        .iter()
-        .filter_map(tied_variables)
-        .flat_map(|(this, is)| [find(&root, this), find(&root, is)])
-        .collect();
+    // A value only facts whose value may be missing read may be missing in
+    // every read, also under several names an `=` ties: missing matches
+    // missing, so reads of it of no common type still answer where all are
+    // missing (#1077, #1094). A value some read requires is there, and each
+    // read of it must hold it.
+    let mut required: std::collections::BTreeSet<String> = Default::default();
     for premise in premises {
         let members = members_of(premise);
         for (name, _, optional) in typed_reads(&members, relations) {

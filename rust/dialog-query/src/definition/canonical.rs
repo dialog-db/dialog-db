@@ -279,7 +279,8 @@ fn changed(
         let mut entries = Vec::new();
         for (key, held) in body.entries() {
             let held = match &held {
-                Value::Composite(set) => Draft::Set(
+                // What is no set of members, `:names`, has no variable.
+                Value::Composite(set) if set.is_set() => Draft::Set(
                     set.items()
                         .map(|member| change(&key, &member))
                         .collect::<Result<_, _>>()?,

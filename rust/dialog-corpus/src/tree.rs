@@ -55,7 +55,7 @@ use crate::{
     ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
     Datum, DeltaOverlay, DialogCorpusError, ENTITY_KEY_TAG, EntityKey, EntityKeyPart, Fact,
     FactView, Instruction, Key, KeyView, KeyViewConstruct, KeyViewMut, Selector, SelectorMatch,
-    Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
+    Settled, Standing, State, VALUE_KEY_TAG, Value, ValueDataType, ValueKey, decode_value_parts,
     encode_bytes, encode_value_owned, escape_bytes,
     key::varkey::{self, KeyLayout, KeyRef, ValuePayload, ValueRef, parse_key_layout},
     key::{EncodedValue, fact_index_keys, fact_index_keys_with, reproject_index_keys},
@@ -2156,7 +2156,7 @@ fn cell_range(entity_key: &EntityKey<Key>) -> (Key, Key) {
 /// The `dialog.` namespace is reserved for machinery: see [`is_reserved`] for
 /// what of it an application may write.
 fn refused(instruction: &Instruction, scope: WriteScope) -> Option<&crate::Relation> {
-    let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = instruction;
+    let fact = instruction.fact();
     (scope == WriteScope::Application && is_reserved(fact.the.as_str())).then_some(&fact.the)
 }
 
@@ -2174,7 +2174,7 @@ fn cell_read(
             let key = EntityKey::from_fact(fact, manifest).into_key();
             Some((key.clone(), key))
         }
-        Instruction::Assert(fact, Cardinality::One) => {
+        Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
             Some(cell_range(&EntityKey::from_fact(fact, manifest)))
         }
     }
@@ -2241,6 +2241,7 @@ where
         if let Some(relation) = refused(&instruction, scope) {
             return Err(DialogCorpusError::ReservedRelation(relation.to_string()));
         }
+        let lens = instruction.lens();
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => {
                 changed = true;
@@ -2305,7 +2306,7 @@ where
                     )
                     .await?;
             }
-            Instruction::Assert(fact, Cardinality::One) => {
+            Instruction::Assert(fact, Cardinality::One) | Instruction::AssertThrough(fact, _) => {
                 let entity_key = EntityKey::from_fact(&fact, manifest);
 
                 // Scan the cell's claims against the in-flight write target,
@@ -2393,23 +2394,22 @@ where
                     }
                 }
 
-                // The elected claim is the one a read
-                // returns over these priors, the written value's own claim
-                // among them when the cell holds it.
-                let elected = Cardinality::One.elect(
-                    priors
-                        .iter()
-                        .map(|(_, _, value, standing)| (value, Some(standing))),
-                );
-                // A read returns the written value already: nothing to
-                // succeed, and a fresh record would fork the claim's
-                // lineage away from the version the standing datum carries.
-                // The elected claim alone is asked, and whether it is the same
-                // number, in whatever type: the integer 4 asserted over an
-                // elected 4.0 is held, over an elected 4.3 it is not (#1145).
-                if elected.is_some_and(|index| priors[index].2.reads_as(&fact.is)) {
+                // A read through the write's type returns the written value
+                // already: nothing to succeed, and a fresh record would fork
+                // the claim's lineage away from the version the standing
+                // datum carries. The claim that read elects alone is asked,
+                // and whether the type reads both as one number: an integer 4
+                // is held over 4.0 and over 4.3 (#1510). Asserted through no
+                // type, it is held over 4.0 and not over 4.3 (#1145).
+                // Any other write succeeds the claim a read returns over these
+                // priors, the written value's own claim among them when the
+                // cell holds it.
+                let claims = priors
+                    .iter()
+                    .map(|(_, _, value, standing)| (value, Some(standing)));
+                let Settled::Succeeds(elected) = Cardinality::settle(claims, &fact.is, lens) else {
                     continue;
-                }
+                };
                 changed = true;
                 // From here the written value's own claim, when the cell
                 // holds one, is not the elected one: the write folds the

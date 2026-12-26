@@ -25,6 +25,7 @@ use super::lower::{
     self, CLAIMS, Conclusion, FRESH, Head, LATER, LATER_CLAIMS, Lowered, ORIGIN, ORIGIN_CONCLUDED,
     ORIGIN_KIND, ORIGIN_RULE, Pattern, READ_CLAIMS, Reads, Survey, Takes, tested,
 };
+use super::names::{Marked, Meanings};
 use super::origin::{self as row, ORIGIN_ATTRIBUTE, Origin};
 use super::spelling::Kept;
 use super::{Eval, fit, record, stored};
@@ -138,6 +139,8 @@ pub struct Rules {
     tests: BTreeMap<String, Vec<(tested::Test, AttributeDescriptor)>>,
     /// The template of each conclusion a rule fills, by its key.
     heads: HashMap<String, Head>,
+    /// What the names their templates write mean.
+    meanings: Meanings,
 }
 
 /// An ordinary rule a rule about syntax is compiled to.
@@ -848,6 +851,21 @@ pub struct Expanded {
     pub either: Vec<Either>,
 }
 
+impl Expanded {
+    /// This as one who is no compiler of it is given it: each name as its
+    /// author wrote it, with no mark of what it means.
+    pub(super) fn shown(mut self, rules: &Rules) -> Expanded {
+        let meanings = rules.meanings();
+        for form in &mut self.forms {
+            *form = meanings.shown(form);
+        }
+        for either in &mut self.either {
+            either.read = meanings.shown(&either.read);
+        }
+        self
+    }
+}
+
 /// One form with premises that mean either of several.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Either {
@@ -957,7 +975,10 @@ impl Rules {
                 }
             }
         }
-        let survey = Survey::of(&read, Kept::of(forms));
+        // The rules as they are evaluated: each name of a template marked with
+        // what it means.
+        let (meanings, marked) = Meanings::mark(&read)?;
+        let survey = Survey::of(&marked, Kept::of(forms));
         let kept = survey.kept();
         // A rule concludes no relation another reads its conclusions by:
         // what is given under one is the driver's to say.
@@ -970,7 +991,7 @@ impl Rules {
                 }
             }
         }
-        let spellings = read
+        let spellings = marked
             .iter()
             .map(|rule| rule.canonical(kept))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1013,7 +1034,7 @@ impl Rules {
             }
         }
         let mut lowered = Vec::new();
-        for (rule, place) in read.iter().zip(&places) {
+        for (rule, place) in marked.iter().zip(&places) {
             *at = Some(*place);
             lowered.push(match eval {
                 Eval::Inverted => lower::lowered(rule, &survey)?,
@@ -1304,7 +1325,13 @@ impl Rules {
             by_name,
             tests,
             heads,
+            meanings,
         })
+    }
+
+    /// What the marked names mean in the forms the rules make.
+    pub(super) fn meanings(&self) -> &Meanings {
+        &self.meanings
     }
 
     /// Each rule as it was lowered.
@@ -2047,7 +2074,33 @@ impl Rules {
         held: &Forms<'_>,
         answers: Answers,
     ) -> Vec<(Outcome, Vec<String>)> {
-        self.concluded_into(forms, held, answers, None, &mut Vec::new())
+        let marks = vec![Marked::default(); forms.len()];
+        let concluded = self.concluded_into(forms, &marks, held, answers, None, &mut Vec::new());
+        self.shown(concluded)
+    }
+
+    /// `outcomes` as one who is no compiler of them is given them: with no
+    /// name marked.
+    fn shown(&self, outcomes: Vec<(Outcome, Vec<String>)>) -> Vec<(Outcome, Vec<String>)> {
+        let shown = |(outcome, warnings)| match outcome {
+            Outcome::Made {
+                expansions,
+                results,
+            } => {
+                let expansions = (expansions.iter())
+                    .map(|(form, rule)| (self.meanings.shown(form), *rule))
+                    .collect();
+                let results = results.iter().map(|form| self.meanings.shown(form));
+                let results = results.collect();
+                let made = Outcome::Made {
+                    expansions,
+                    results,
+                };
+                (made, warnings)
+            }
+            outcome => (outcome, warnings),
+        };
+        outcomes.into_iter().map(shown).collect()
     }
 
     /// [`concluded`](Self::concluded), the rows of each form's origin
@@ -2061,6 +2114,7 @@ impl Rules {
     fn concluded_into(
         &self,
         forms: &[&Syntax],
+        marks: &[Marked],
         held: &Forms<'_>,
         answers: Answers,
         mut gathered: Option<&mut Gathered>,
@@ -2093,6 +2147,13 @@ impl Rules {
                         said: self.said_of(form, (*first, held), *kind, value),
                     })
                     .collect();
+                if !self.meanings.is_empty() {
+                    for row in &mut rows {
+                        if let Ok(Said::Form(made)) = &mut row.said {
+                            *made = marks[at].again(made);
+                        }
+                    }
+                }
                 let (settled, warnings) = self.outcome(form, &rows);
                 if matches!(settled, Settled::Made { .. })
                     && let Some(candidate) = candidate(&rows)
@@ -2169,8 +2230,9 @@ impl Rules {
         let told = self.told();
         let mut rows: BTreeMap<(String, Conclusion, String, String), Origin> = BTreeMap::new();
         for (form, row) in gathered {
+            let form = &self.meanings.shown(form);
             let concluded = match &row.said {
-                Ok(Said::Form(form)) => form.clone(),
+                Ok(Said::Form(form)) => self.meanings.shown(form),
                 Ok(Said::Text(text) | Said::Coded(_, text)) => {
                     Syntax::Constant(Value::String(text.clone()))
                 }
@@ -2207,8 +2269,10 @@ impl Rules {
         forms: &[&Syntax],
         env: &E,
     ) -> Result<Vec<(Outcome, Vec<String>)>, Error> {
-        self.round_into(forms, &Approvals::default(), env, None)
-            .await
+        let outcomes = self
+            .round_into(forms, &Approvals::default(), env, None)
+            .await?;
+        Ok(self.shown(outcomes))
     }
 
     /// [`round`](Self::round), the rows of each form's origin gathered
@@ -2220,6 +2284,21 @@ impl Rules {
         env: &E,
         gathered: Option<&mut Gathered>,
     ) -> Result<Vec<(Outcome, Vec<String>)>, Error> {
+        // The rules read a form with no mark on a name their patterns say.
+        let document = (!self.meanings.is_empty())
+            .then(|| approvals.document())
+            .flatten();
+        let (plain, marks): (Vec<Cow<'_, Syntax>>, Vec<Marked>) = (forms.iter())
+            .map(|form| match !self.meanings.is_empty() {
+                true => {
+                    let (plain, marks) = self.meanings.plain(form, document);
+                    (Cow::Owned(plain), marks)
+                }
+                false => (Cow::Borrowed(*form), Marked::default()),
+            })
+            .unzip();
+        let plain: Vec<&Syntax> = plain.iter().map(AsRef::as_ref).collect();
+        let forms = plain.as_slice();
         let (memory, held) = self.stored(self.held(forms)?)?;
         let mut answers = self.asked(&memory, &held, env).await?;
         if self.later.is_some() {
@@ -2227,7 +2306,14 @@ impl Rules {
                 .await?;
         }
         let mut apart = Vec::new();
-        let mut outcomes = self.concluded_into(forms, &held, answers, gathered, &mut apart);
+        let mut outcomes = self.concluded_into(forms, &marks, &held, answers, gathered, &mut apart);
+        for (at, marks) in marks.iter().enumerate() {
+            if let Some(refusal) = marks.refusal(forms[at])
+                && matches!(outcomes[at].0, Outcome::Made { .. })
+            {
+                outcomes[at].0 = Outcome::Refused(refusal);
+            }
+        }
         if !apart.is_empty() {
             for (at, warnings) in self.told_apart(forms, apart, approvals, env).await? {
                 outcomes[at].1.extend(warnings);
@@ -2261,7 +2347,8 @@ impl Rules {
         let (expanded, gathered) = self
             .expand_gathered(forms, &Approvals::default(), env)
             .await?;
-        Ok((expanded, self.origins(&gathered)))
+        let expanded = expanded.into_iter().map(|form| Ok(form?.shown(self)));
+        Ok((expanded.collect(), self.origins(&gathered)))
     }
 
     /// [`expand_with_origin`](Self::expand_with_origin), each row with its
@@ -2322,7 +2409,9 @@ impl Rules {
         approvals: &Approvals<'_>,
         env: &E,
     ) -> Result<Vec<Result<Expanded, Error>>, Error> {
-        self.expand_into(forms, approvals, env, None).await
+        let expanded = self.expand_into(forms, approvals, env, None).await?;
+        let expanded = expanded.into_iter().map(|form| Ok(form?.shown(self)));
+        Ok(expanded.collect())
     }
 
     /// [`expand`](Self::expand), the rows of the origin of every form

@@ -73,10 +73,11 @@ use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
 
 use super::mark::{Mark, marks};
+use super::names;
 use super::spelling::{self, Kept};
 use crate::pattern::optional::expands;
 use crate::pattern::{REST, collected, rest, rest_of};
-use crate::phase::claim::APPROVED;
+use crate::phase::claim::{APPROVED, Claim};
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
@@ -908,6 +909,9 @@ pub(super) struct Read {
     pub(super) concludes: Vec<String>,
     /// Whether a premise of it gathers values.
     pub(super) folds: bool,
+    /// What the names its templates write mean, by the claims of its author
+    /// ([`super::names`]).
+    pub(super) names: Vec<Claim>,
 }
 
 impl Read {
@@ -1173,11 +1177,13 @@ pub(super) fn read(form: &Syntax, prelude: &phase::Words) -> Result<Read, Error>
     // The name a `concept` is given is the relation it defines,
     // which every rule that concludes the relation would share.
     let name = name.filter(|_| written.applies() != Some(CONCEPT));
+    let names = names::said(&core)?.unwrap_or_default();
     Ok(Read {
         core,
         name,
         concludes,
         folds,
+        names,
     })
 }
 

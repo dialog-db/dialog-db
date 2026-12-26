@@ -181,8 +181,7 @@ impl<'a, Changes> Commit<'a, Changes> {
 /// Whether induction would see this instruction's fact; see
 /// [`induction_ignores`].
 fn induces(instruction: &Instruction) -> bool {
-    let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = instruction;
-    !induction_ignores(&fact.the.to_string())
+    !induction_ignores(&instruction.fact().the.to_string())
 }
 
 impl Branch {
