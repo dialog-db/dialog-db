@@ -2,6 +2,9 @@
 //! keeps the subjects whose value is missing, as one that ties it to a
 //! number does: a missing value is no record (#1908). It was accepted, and
 //! every read of it failed at a subject without the value.
+//!
+//! And a tie and the same tie under an `unless` divide the subjects between
+//! them, a member of the record missing or not (#1933).
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -128,6 +131,158 @@ async fn it_keeps_what_has_no_value_in_every_form_and_order() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The values `?g` and `?h` may have, each of the first beside each of the
+/// second, none among them.
+const HELD: [&str; 9] = [
+    "",
+    "4",
+    "{:m 1}",
+    "{:m 5 :n 2}",
+    "{:n 2}",
+    "{:n {:m 1}}",
+    "{:n {:o 1}}",
+    "[1 2]",
+    "[{:m 1} 2]",
+];
+const BESIDE: [&str; 3] = ["", "1", "5"];
+
+/// What reads `?g`, which `?h`, or a value beside it, is part of.
+const READ: [&str; 11] = [
+    "?h",
+    "{:m ?h ... _}",
+    "{:m ?h :n _ ... _}",
+    "{:m ?h ... ?more}",
+    "{:m (natural ?h) ... _}",
+    "{:m (option ?h) ... _}",
+    "{:n {:m ?h ... _} ... _}",
+    "{:n _ ... _}",
+    "[?h 2]",
+    "[?h ... _]",
+    "[{:m ?h ... _} ... _]",
+];
+
+/// A subject every other premise answers is left by a tie or by the same tie
+/// under an `unless`, and never by both or neither, whatever its record holds
+/// and whichever value is missing: in a select, a `deduce` in both spellings,
+/// a concept and an `induce`, in every order of the premises and of the tie's
+/// two sides. So it is of a record a fact is read as, in a select.
+#[dialog_common::test]
+async fn it_leaves_each_subject_by_the_tie_or_by_its_denial() -> Result<()> {
+    let mut facts = String::from(
+        "(claim (:a/t text) :xyz.a/t) (claim (:k/q any) :xyz.k/q) (claim (:k/r any) :xyz.k/r)\n\
+         (claim (:k/s any) :xyz.k/s)",
+    );
+    let mut every = Vec::new();
+    for (at, held) in HELD.iter().enumerate() {
+        for (beside, other) in BESIDE.iter().enumerate() {
+            let subject = format!("x:{}", 10 * (at + 1) + beside);
+            facts.push_str(&format!("\n(assert ({subject} :a/t \"a\"))"));
+            facts.push_str(&format!(" (assert ({subject} :k/s {{:o 1}}))"));
+            for (relation, value) in [(":k/q", held), (":k/r", other)] {
+                if !value.is_empty() {
+                    facts.push_str(&format!(" (assert ({subject} {relation} {value}))"));
+                }
+            }
+            every.push(subject);
+        }
+    }
+    let mut wrong = Vec::new();
+    for read in READ {
+        let mut notebook = Notebook::open().await?;
+        answered(&mut notebook, &facts).await?;
+        let mut ties = vec![
+            (
+                format!("(?g = {read})"),
+                "(?p :k/q (option ?g))",
+                &every[..],
+            ),
+            (
+                format!("({read} = ?g)"),
+                "(?p :k/q (option ?g))",
+                &every[..],
+            ),
+        ];
+        if read.starts_with(['{', '[']) {
+            ties.push((format!("(?p :k/q {read})"), "", &every[..]));
+        }
+        for (form, (tie, given, every)) in ties.into_iter().enumerate() {
+            let mut premises = vec!["(?p :a/t ?t)".into(), "(?p :k/r (option ?h))".into()];
+            premises.extend((!given.is_empty()).then(|| given.to_string()));
+            premises.extend(
+                read.contains("?more")
+                    .then(|| "(?p :k/s ?more)".to_string()),
+            );
+            premises.push("TIE".into());
+            for (at, order) in orders(&premises).into_iter().enumerate() {
+                // Each place the tie stands in, among the rest as written and
+                // turned round.
+                let rest: Vec<_> = order.iter().filter(|it| *it != "TIE").collect();
+                let turned = rest.windows(2).all(|two| two[0] > two[1]);
+                if !turned && !rest.windows(2).all(|two| two[0] < two[1]) {
+                    continue;
+                }
+                let mut answers: Vec<[Vec<String>; 2]> = Vec::new();
+                for (side, said) in [tie.clone(), format!("(unless {tie})")].iter().enumerate() {
+                    let body = order.join(" ").replace("TIE", said);
+                    let name = format!("a{form}-{at}-{side}");
+                    let mut asked = vec![
+                        format!(
+                            "(claim (:s/{name} any) :xyz.s/{name}) (deduce (?p :s/{name} ?t) {body})"
+                        ),
+                        format!(
+                            "(claim (:w/{name} any) :xyz.w/{name}) \
+                             (deduce {{:when #{{{body}}} :assert #{{(?p :w/{name} ?t)}}}})"
+                        ),
+                        format!("(concept (?p :c/{name} {{:v ?t}}) {body})"),
+                        format!(
+                            "(claim (:i/{name} any) :xyz.i/{name}) \
+                             (induce {{:when #{{{body}}} :assert #{{(?p :i/{name} ?t)}}}})"
+                        ),
+                    ];
+                    let mut reads: Vec<_> = ["s", "w", "c", "i"]
+                        .map(|form| format!("(select (?p :{form}/{name} ?v))"))
+                        .into();
+                    // Only a select takes an `unless` of a record a fact is
+                    // read as, a rule does not yet.
+                    if form == 2 {
+                        asked.clear();
+                        reads.clear();
+                    }
+                    if body.starts_with("(?p :a/t") {
+                        asked.push(String::new());
+                        reads.push(format!("(select {body})"));
+                    }
+                    for (which, (rule, read)) in asked.iter().zip(&reads).enumerate() {
+                        if !rule.is_empty() {
+                            answered(&mut notebook, rule).await?;
+                        }
+                        let rows = answered(&mut notebook, read).await?;
+                        let left = every
+                            .iter()
+                            .filter(|it| rows.iter().any(|row| row.contains(&format!("{it} "))));
+                        if side == 0 {
+                            answers.push(Default::default());
+                        }
+                        answers[which][side] = left.cloned().collect();
+                    }
+                }
+                for (which, [held, denied]) in answers.iter().enumerate() {
+                    let odd: Vec<_> = every
+                        .iter()
+                        .filter(|it| held.contains(it) == denied.contains(it))
+                        .map(|it| (it, held.contains(it)))
+                        .collect();
+                    if !odd.is_empty() || *held != answers[0][0] {
+                        wrong.push(format!("{which}, {tie}, {order:?}: {odd:?}, {held:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
     Ok(())
 }
 

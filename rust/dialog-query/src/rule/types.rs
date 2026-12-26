@@ -28,6 +28,7 @@ use crate::Proposition;
 use crate::Requirement;
 use crate::Term;
 use crate::constraint::Constraint;
+use crate::constraint::equality::Equality;
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
@@ -43,7 +44,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod read;
 
-use read::read_members;
+use read::{read_members, read_members_under};
 
 /// One narrowing step recorded during inference: `premise`
 /// constrained `variable` to `to` (from `from`, or from nothing on
@@ -1747,6 +1748,31 @@ impl TypeEnv {
     /// `float:`, is not the `1` a `natural:8` reads of it (#1081, #1759).
     pub(crate) fn reads_apart(&self, name: &str) -> bool {
         self.apart.contains(name)
+    }
+
+    /// `equality`, under an `unless` beside `premises`, with each member it
+    /// reads out of a record of a type that is never missing. Its variable may
+    /// be missing for the premises, which would leave the member out of the
+    /// record, as out of one that is built; a record that is read has to hold
+    /// it ([`read`]).
+    pub(crate) fn requiring_read(&self, equality: Equality, premises: &[Premise]) -> Equality {
+        let mut members = HashSet::new();
+        for side in [&equality.this, &equality.is] {
+            let missing = |name: &str| self.get(name).is_some_and(Kind::is_optional);
+            side.untyped_members(&mut |name| {
+                if missing(name) {
+                    members.insert(name.to_string());
+                }
+            });
+        }
+        if members.is_empty() {
+            return equality;
+        }
+        members.retain({
+            let read = read_members_under(premises, &equality);
+            move |name| read.contains(name)
+        });
+        equality.requiring(&members, self)
     }
 
     /// The types a value of `name` may be of where a positive equality ties

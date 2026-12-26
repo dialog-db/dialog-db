@@ -725,6 +725,34 @@ impl Pattern {
         }
     }
 
+    /// Says to `found` each variable that is a member of a map in this
+    /// pattern, at any depth, and is written with no type.
+    pub(crate) fn untyped_members(&self, found: &mut dyn FnMut(&str)) {
+        match self {
+            Pattern::Term(_) => {}
+            Pattern::Map(map) => {
+                for (_, part) in &map.entries {
+                    match part {
+                        Pattern::Term(term) if term.kind().is_none() => {
+                            term.name().into_iter().for_each(&mut *found);
+                        }
+                        part => part.untyped_members(found),
+                    }
+                }
+            }
+            Pattern::List(list) => {
+                for part in list.items.iter().chain(list.after()) {
+                    part.untyped_members(found);
+                }
+            }
+            Pattern::Set(set) => {
+                for part in set.ones() {
+                    part.untyped_members(found);
+                }
+            }
+        }
+    }
+
     /// Whether this pattern, a member of a map, is an optional member
     /// that `row` binds absent.
     fn absent_member(&self, row: &Match) -> bool {

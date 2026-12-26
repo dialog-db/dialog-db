@@ -421,6 +421,19 @@ impl Planner {
             Some(proved) => entry_keys(&self.premises, proved, &types),
             None => Vec::new(),
         };
+        for at in 0..self.premises.len() {
+            // What an equality under an `unless` reads is asked of the rule
+            // whole, and typed first: typing keeps a type that is there.
+            if let Premise::Unless(Negation(Proposition::Constraint(Constraint::Equality(it)))) =
+                &self.premises[at]
+                && (it.this.is_composite() || it.is.is_composite())
+            {
+                let read = types.requiring_read(it.clone(), &self.premises);
+                self.premises[at] = Premise::Unless(Negation(Proposition::Constraint(
+                    Constraint::Equality(read),
+                )));
+            }
+        }
         let mut premises = Vec::with_capacity(self.premises.len());
         for premise in self.premises.drain(..) {
             match within_keys(plan::apply_types(premise, &types), &keys) {
