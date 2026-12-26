@@ -401,18 +401,25 @@ async fn cost(
 /// layer, and a window with a page's bounds took what it takes here. So did
 /// one whose bounds have nothing to do with the thousands of pages that name
 /// a list: the window of every list is read, and not once for each page.
+///
+/// Over several layers a read that fetches ahead asks each layer for the first
+/// facts of the relations its rules read, before it knows which layer holds
+/// them. Where a rule joins, that saves up to two trips. Where the subject is
+/// written out, as in `named`, it saves none and costs 7 requests over these
+/// three layers. It grows with the layers and the relations read, and not with
+/// what is held.
 fn most(name: &str, layers: usize) -> (u64, u64) {
     match (name, layers) {
         ("named" | "by-page", 1) => (4, 5),
-        ("named" | "by-page", _) => (4, 11),
+        ("named" | "by-page", _) => (4, 18),
         ("by-name", 1) => (6, 7),
-        ("by-name", _) => (6, 17),
+        ("by-name", _) => (6, 24),
         ("many", 1) => (6, 28),
-        ("many", _) => (7, 42),
+        ("many", _) => (6, 47),
         ("many-held", 1) => (8, 11),
-        ("many-held", _) => (8, 27),
+        ("many-held", _) => (7, 31),
         (_, 1) => (7, 8),
-        _ => (7, 20),
+        _ => (7, 28),
     }
 }
 
