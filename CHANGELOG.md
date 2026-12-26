@@ -162,7 +162,7 @@ Why: a name is the reader's, and says which of its fields a value is for.
 
 ### An `unless` that ties a missing value to a record answers
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1908](https://github.com/dialog-db/dialog-db/issues/1908).
+[#1928](https://github.com/dialog-db/dialog-db/pull/1928), for [#1908](https://github.com/dialog-db/dialog-db/issues/1908).
 
 `(?p :k/q (option ?g)) (unless (?g = {:m 1 ... _}))` was accepted, and every
 read of it failed at the first subject that has no `:k/q`. A missing value is
