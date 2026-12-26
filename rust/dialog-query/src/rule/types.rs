@@ -664,14 +664,11 @@ impl TypeEnv {
             let (mut by_name, mut tied) = bare.clone();
             for (name, shapes) in found {
                 let mut checks = 0_usize;
-                let shapes = shapes
-                    .into_iter()
-                    .take_while(|shape| {
-                        checks = checks.saturating_add(shape.checks());
-                        checks <= most
-                    })
-                    .collect();
-                let among = Arc::new(Among::Shapes(shapes));
+                let within = shapes.into_iter().take_while(|shape| {
+                    checks = checks.saturating_add(shape.checks());
+                    checks <= most
+                });
+                let among = Arc::new(Among::Shapes(within.collect()));
                 let one = groups
                     .get(name.as_str())
                     .cloned()
