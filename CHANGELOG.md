@@ -217,6 +217,34 @@ What this changes for you:
 
 Why: which children take writes is known before any of them is read.
 
+### Breaking: a report on the rules says when a layer could not be read
+
+[#1808](https://github.com/dialog-db/dialog-db/pull/1808), for [#1637](https://github.com/dialog-db/dialog-db/issues/1637).
+
+`dialog.rule/error`, `dialog.rule/invalid`, `dialog.rule/quarantined`,
+`dialog.rule/dormant` and `dialog.source/invalid` are said of the rules every
+layer holds. Over a durable layer this replica does not hold, they answered no
+rows, which reads as "nothing is wrong". They now fail as any other read of
+that layer does.
+
+What this changes for you:
+
+- A query or a subscription to one of the five fails with
+  `EvaluationError::UnreadLayer`, naming the layer, while a layer of the stack
+  does not read. `Stack::set_aside` says why it does not. A read of the
+  primary's own facts answers as before.
+- Once the blocks of the layer are in the local archive, an open stack and a
+  subscription through it read the layer at their next read or poll. Before,
+  only a sync or a stack opened anew did. This holds for every read, not for
+  the reports alone, and asks no remote.
+
+Why: a report that leaves out a layer in silence says that its rules are
+fine, and nobody has looked.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing is rewritten.
+
 ### Breaking: a concept or a view is not named by a `!` name
 
 [#1538](https://github.com/dialog-db/dialog-db/pull/1538), for [#1504](https://github.com/dialog-db/dialog-db/issues/1504).
