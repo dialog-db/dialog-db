@@ -1942,6 +1942,9 @@ What this changes for you:
   before. Into `any` or `float` it is `3.5`.
 - The same holds under `unless`: `(unless (?b :b/two ?n))` with `3` there does
   not leave out a `3.5`.
+- What a formula makes is compared so too, also under `unless`: `2` less `1` is
+  `1`, so it does not leave out a stored `1.5`, and a `natural` claim then holds
+  `1`. Nothing was written there.
 - It holds for what a rule writes as a member of a record, for an effect, for
   variables tied by `=`, and for every number type, sized ones among them.
 - What is no number is still not written into a claim of one.
