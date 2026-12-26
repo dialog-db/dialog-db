@@ -1059,3 +1059,81 @@ fn it_declares_the_type_said_of_a_number_written() {
         assert_eq!(writes.assert[0].attribute.content_type(), kind, "{is}");
     }
 }
+
+/// A blank side of a comparison is refused, but for an `=` that must hold:
+/// there it is a variable that nothing else names.
+#[dialog_common::test]
+async fn it_compares_a_blank_only_where_it_must_equal() -> anyhow::Result<()> {
+    let one = "(_ claim/one {:the :a/n :of ?0 :is ?1})";
+    for held in [
+        "(_ >= ?1)",
+        "(?1 < _)",
+        "((natural _) > 3)",
+        "(unless (_ > ?1))",
+        "(unless (_ = ?1))",
+        "(unless (?1 = (natural _)))",
+    ] {
+        let error = refused(&concluding(&format!("{one} {held}"), "?1"));
+        assert!(
+            matches!(
+                error,
+                LowerError::Misplaced {
+                    place: Place::Compared,
+                    ..
+                }
+            ),
+            "{held}: {error}"
+        );
+    }
+    let facts = [Value::UnsignedInt(4)];
+    for held in ["(_ = ?1)", "(?1 = _)", "((natural _) = ?1)"] {
+        let form = concluding(&format!("{one} {held}"), "?1");
+        assert_eq!(answers(&form, &facts).await?, facts, "{held}");
+    }
+    let nothing = |held: &str| refused(&concluding(&format!("{one} {held}"), "?1"));
+    assert!(matches!(nothing("(_ = _)"), LowerError::Rule(_)));
+    Ok(())
+}
+
+/// A number that a type does not have is refused on either side of an `=`,
+/// in any order of the premises, and of a blank as of a variable.
+#[dialog_common::test]
+fn it_refuses_a_number_of_another_type_however_it_is_said() {
+    let one = "(_ claim/one {:the :a/n :of ?0 :is ?1})";
+    let error = |held: &str| refused(&concluding(&format!("{one} {held}"), "?1"));
+    let found = |error: LowerError| match error {
+        LowerError::NotOfType { kind, number, .. } => (kind, number),
+        other => panic!("{other}"),
+    };
+    let expected = ("integer".to_string(), "4.3".to_string());
+    for held in [
+        "((integer ?2) = 4.3)",
+        "(4.3 = (integer ?2))",
+        "((integer _) = 4.3)",
+        "(4.3 = (integer _))",
+        "((integer 300) = (float 4.3))",
+        "((float 4.3) = (integer 300))",
+        "((integer ?2) = 5) (?2 = 4.3)",
+        "(?2 = 4.3) ((integer ?2) = 5)",
+        "((integer ?2) = ?3) (?3 = 4.3) (?2 = 5)",
+    ] {
+        assert_eq!(found(error(held)), expected, "{held}");
+    }
+}
+
+/// What may be absent in a record under `unless` holds a number with a type as
+/// it does in a fact, and a value that is not there equals no list.
+#[dialog_common::test]
+async fn it_compares_what_may_be_absent_in_an_unless() -> anyhow::Result<()> {
+    let one = "(_ claim/one {:the :a/n :of ?0 :is ?1})";
+    let facts = [value("{:m 5}"), value("{:m 6}"), value("{}")];
+    let form = format!("{one} (unless (?1 = {{:m (option (natural 5))}}))");
+    assert_eq!(answers(&concluding(&form, "?1"), &facts).await?, facts[1..]);
+    // As with a variable tied to the number in its place.
+    let tied = format!("{one} (?2 = 5) (unless (?1 = {{:m (option (natural ?2))}}))");
+    assert_eq!(answers(&concluding(&tied, "?1"), &facts).await?, facts[1..]);
+    let missing = "(_ claim/one {:the :a/b :of ?0 :is (option ?2)}) (unless (?2 = [1.5 ... _]))";
+    let form = concluding(&format!("{one} {missing}"), "?1");
+    assert_eq!(answers(&form, &facts).await?.len(), 3);
+    Ok(())
+}

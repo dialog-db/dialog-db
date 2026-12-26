@@ -382,7 +382,15 @@ impl Equality {
             (None, None) => {
                 // A side whose variables all have values and which
                 // still is no value (a rest that is not a map) equals
-                // nothing.
+                // nothing. Nor does a term that is absent equal a map or
+                // a list.
+                let missing = |side: &Pattern| {
+                    side.as_term()
+                        .is_some_and(|term| matches!(base.lookup(term), Ok(Binding::Absent)))
+                };
+                if missing(this) || missing(is) {
+                    return Ok(None);
+                }
                 let environment = base.environment();
                 if this.is_bound(&environment) || is.is_bound(&environment) {
                     return Ok(None);

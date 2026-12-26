@@ -394,6 +394,7 @@ fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), 
     }
     let all = writes.iter().flat_map(|writes| writes.iter());
     all.for_each(|write| write.name(&mut taken));
+    name_blanks(when, &mut taken);
 
     let mut made = Vec::new();
     let mut refused = None;
@@ -434,12 +435,12 @@ fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), 
         match premise_of(member) {
             Premise::Fact(fact) => terms_of(&mut fact.is, &mut |term| view(term, false)),
             Premise::Constraint(constraint) => {
-                terms_of(&mut constraint.left, &mut |term| view(term, negated));
-                terms_of(&mut constraint.right, &mut |term| view(term, negated));
+                present(&mut constraint.left, negated, &mut view);
+                present(&mut constraint.right, negated, &mut view);
             }
             Premise::Formula(formula) => {
-                terms_of(&mut formula.input, &mut |term| view(term, negated));
-                terms_of(&mut formula.output, &mut |term| view(term, negated));
+                present(&mut formula.input, negated, &mut view);
+                present(&mut formula.output, negated, &mut view);
             }
             Premise::Typed(_) => {}
         }
@@ -453,6 +454,55 @@ fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), 
     }
     when.append(&mut made);
     refused.map_or(Ok(()), Err)
+}
+
+/// `each` of the terms of `shape`, with `alone`, but for what may be absent:
+/// that is of a type, which a number alone does not say.
+fn present(shape: &mut Shape, alone: bool, each: &mut dyn FnMut(&mut Term, bool)) {
+    match shape {
+        Shape::Term(term) => each(term, alone),
+        Shape::Optional(held) => terms_of(held, &mut |term| each(term, false)),
+        Shape::Record { entries, .. } => {
+            for (_, held) in entries {
+                present(held, alone, each);
+            }
+        }
+        Shape::Tuple(items) | Shape::List(items) => {
+            for held in &mut items.first {
+                present(held, alone, each);
+            }
+        }
+    }
+}
+
+/// Names each blank that an `=` among `members` has for a side, so that it is
+/// lowered, or refused, as a variable named nowhere else is.
+fn name_blanks(members: &mut [Member], taken: &mut BTreeSet<String>) {
+    let mut at = 0;
+    for member in members {
+        let Member::Holds(Premise::Constraint(Constraint {
+            left,
+            is: Comparison::Equal,
+            right,
+        })) = member
+        else {
+            continue;
+        };
+        for side in [left, right] {
+            let Shape::Term(Term::Blank { kind }) = side else {
+                continue;
+            };
+            let kind = kind.take();
+            let name = loop {
+                at += 1;
+                let name = format!("[{at}]");
+                if taken.insert(name.clone()) {
+                    break name;
+                }
+            };
+            *side = Shape::Term(Term::Variable { name, kind });
+        }
+    }
 }
 
 /// The relations `members` read that a rule of the notation's own derives, a
@@ -705,6 +755,11 @@ impl Body {
 
     fn constraint(&mut self, constraint: &Constraint) -> Result<Proposition, LowerError> {
         let Constraint { left, is, right } = constraint;
+        for side in [left, right] {
+            if matches!(side, Shape::Term(Term::Blank { .. })) {
+                return misplaced(Place::Compared, side);
+            }
+        }
         if *is == Comparison::Equal {
             let this = self.side(left)?;
             let is = self.side(right)?;
@@ -1352,67 +1407,86 @@ fn fits(members: &[Member]) -> Result<(), LowerError> {
             _ => None,
         })
     };
-    let mut numbers: BTreeMap<&str, &Value> = BTreeMap::new();
-    let mut next: Vec<(&str, &Value)> = equal()
-        .filter_map(|sides| match sides {
+    let mut numbers: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    let mut ties: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for sides in equal() {
+        match sides {
             (Term::Variable { name, .. }, Term::Constant(value))
             | (Term::Constant(value), Term::Variable { name, .. })
                 if value.number().is_some() =>
             {
-                Some((name.as_str(), value))
+                numbers.entry(name).or_default().push(value);
             }
-            _ => None,
-        })
-        .collect();
-    if next.is_empty() {
+            (Term::Variable { name: one, .. }, Term::Variable { name: other, .. }) => {
+                ties.entry(one).or_default().push(other);
+                ties.entry(other).or_default().push(one);
+            }
+            _ => {}
+        }
+    }
+    if numbers.is_empty() {
         return Ok(());
     }
-    let mut ties: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for sides in equal() {
-        if let (Term::Variable { name: one, .. }, Term::Variable { name: other, .. }) = sides {
-            ties.entry(one).or_default().push(other);
-            ties.entry(other).or_default().push(one);
-        }
-    }
-    while let Some((name, number)) = next.pop() {
-        // Two numbers of one variable are no rule's to hold, and either is
-        // enough to look at.
-        if numbers.contains_key(name) {
-            continue;
-        }
-        numbers.insert(name, number);
-        let tied = ties.get(name).into_iter().flatten();
-        next.extend(tied.map(|other| (*other, number)));
-    }
-    let mut refused = None;
+    let mut said: BTreeMap<String, BTreeSet<ValueType>> = BTreeMap::new();
     for premise in premises() {
         premise.terms(&mut |term| {
-            let Term::Variable {
+            if let Term::Variable {
                 name,
                 kind: Some(Said::Type(word)),
             } = term
-            else {
-                return;
-            };
-            let kind = word.value_type();
-            let whole = matches!(
-                kind.storage(),
-                ValueType::UnsignedInt | ValueType::SignedInt
-            );
-            if whole
-                && let Some(number) = numbers.get(name.as_str())
-                && let viewed = (*number).clone().viewed_as(kind)
-                && viewed.and_then(|viewed| viewed.number()) != number.number()
+                && let kind = word.value_type()
+                && matches!(
+                    kind.storage(),
+                    ValueType::UnsignedInt | ValueType::SignedInt
+                )
             {
-                refused.get_or_insert_with(|| LowerError::NotOfType {
-                    name: name.clone(),
-                    kind: word.to_string(),
-                    number: shown(number),
-                });
+                said.entry(name.clone()).or_default().insert(kind);
             }
         });
     }
-    refused.map_or(Ok(()), Err)
+    // Every number of the variables tied together is held to every type said
+    // of one of them, and of those that do not fit the least is named, so that
+    // what is refused, and as what, goes by no order.
+    let mut refused: Option<(String, String, &str)> = None;
+    let mut reached: BTreeSet<&str> = BTreeSet::new();
+    for start in numbers.keys() {
+        let mut together = Vec::new();
+        let mut next = vec![*start];
+        while let Some(name) = next.pop() {
+            if reached.insert(name) {
+                together.push(name);
+                next.extend(ties.get(name).into_iter().flatten());
+            }
+        }
+        let held = || {
+            together
+                .iter()
+                .filter_map(|name| numbers.get(name))
+                .flatten()
+        };
+        for name in &together {
+            for kind in said.get(*name).into_iter().flatten() {
+                for number in held() {
+                    let viewed = (*number).clone().viewed_as(*kind);
+                    if viewed.and_then(|viewed| viewed.number()) == number.number() {
+                        continue;
+                    }
+                    let word = super::TypeWord::new(*kind).map(|word| word.to_string());
+                    let found = (word.unwrap_or_default(), shown(number), *name);
+                    if refused.as_ref().is_none_or(|least| found < *least) {
+                        refused = Some(found);
+                    }
+                }
+            }
+        }
+    }
+    refused.map_or(Ok(()), |(kind, number, name)| {
+        Err(LowerError::NotOfType {
+            name: name.into(),
+            kind,
+            number,
+        })
+    })
 }
 
 /// `value` as the stored form gives it back: a number is held by what it is
