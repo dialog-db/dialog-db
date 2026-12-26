@@ -208,12 +208,12 @@ pub const CORPUS: &[Macro] = &[
         old: r#"(deduce {:when #{(expand (app/toggle ?flag ?command))}
          :assert #{(syntax (effect (_ ?command {:item ?item})
                              (?item ?flag ?was)
-                             (?was boolean/not ?flipped)
+                             (?was boolean-not ?flipped)
                              (assert (?item ?flag ?flipped))))}
          :name :grocery/toggle})"#,
         new: r#"(concept (?f :syntax/expansion* `(effect (_ ?command {:item ?item})
                                    (?item ?flag ?was)
-                                   (?was boolean/not ?flipped)
+                                   (?was boolean-not ?flipped)
                                    (assert (?item ?flag ?flipped))))
   (?f :syntax/form `(app/toggle ?flag ?command)))"#,
         waits: None,
@@ -501,7 +501,7 @@ pub const CORPUS: &[Macro] = &[
             same(
                 "asserts",
                 "(effect (?c :todo/toggle! {:item ?todo}) (?todo :todo/status ?was)
-  (?was boolean/not ?next) (assert (?todo :todo/status ?next)))",
+  (?was boolean-not ?next) (assert (?todo :todo/status ?next)))",
             ),
             same(
                 "asserts and retracts",
@@ -561,7 +561,7 @@ pub const CORPUS: &[Macro] = &[
     },
     Macro {
         name: "concept-bound",
-        source: "src/phase/prelude.clj (`bound`, the formula `syntax/bound`)",
+        source: "src/phase/prelude.clj (`bound`, the formula `syntax-bound`)",
         old: "",
         new: CONCEPT,
         waits: None,
@@ -629,11 +629,11 @@ const CORE_FORM_CASES: &[Case] = &[
         what: "assert-each with keyword pairs",
         form: r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} :name :add :doc "an item, tagged new"
   (_ :item/add! {:name ?n})
-  ({:name ?n} entity/from ?i))"#,
+  ({:name ?n} entity-from ?i))"#,
         respelled: Some(
             r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")} @name :add @description "an item, tagged new"
   (_ :item/add! {:name ?n})
-  ({:name ?n} entity/from ?i))"#,
+  ({:name ?n} entity-from ?i))"#,
         ),
         decided: None,
     },
@@ -641,7 +641,7 @@ const CORE_FORM_CASES: &[Case] = &[
         "assert-each",
         r#"(app/assert-each #{(?i :item/name ?n) (?i :item/tag* "new")}
   (_ :item/add! {:name ?n})
-  ({:name ?n} entity/from ?i))"#,
+  ({:name ?n} entity-from ?i))"#,
     ),
     same(
         "retract-each",
@@ -709,25 +709,25 @@ const CORE_FORM: &str = r#"
 
 (concept (?f :app.do/assert* ?fact)
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... _}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
 (concept (?f :app.do/retract* ?fact)
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... _}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
 (concept (?f :app.do/derive* ?fact)
   (?f :syntax/form `(app/do {:effect #{... ?effects} ... _}))
-  (?effects collection/member ?effect)
+  (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))
 (concept (?f :app.do/assert* ?fact)
   (?f :syntax/form `(app/do {:assert #{... ?facts} ... _}))
-  (?facts collection/member ?fact))
+  (?facts collection-member ?fact))
 (concept (?f :app.do/retract* ?fact)
   (?f :syntax/form `(app/do {:retract #{... ?facts} ... _}))
-  (?facts collection/member ?fact))
+  (?facts collection-member ?fact))
 (concept (?f :app.do/derive* ?fact)
   (?f :syntax/form `(app/do {:deduce #{... ?facts} ... _}))
-  (?facts collection/member ?fact))
+  (?facts collection-member ?fact))
 
 (concept (?f :app.do/writes* true) (?f :app.do/assert* _))
 (concept (?f :app.do/writes* true) (?f :app.do/retract* _))
@@ -765,23 +765,23 @@ const EFFECT: &str = r#"
 
 (concept (?f :syntax.effect/assert* ?fact)
   (?f :syntax/form `(effect _ ... ?body))
-  (?body collection/member ?part)
+  (?body collection-member ?part)
   (?part = `(assert ?fact)))
 (concept (?f :syntax.effect/retract* ?fact)
   (?f :syntax/form `(effect _ ... ?body))
-  (?body collection/member ?part)
+  (?body collection-member ?part)
   (?part = `(retract ?fact)))
 (concept (?f :syntax.effect/premise* ?part)
   (?f :syntax/form `(effect _ ... ?body))
-  (?body collection/member ?part)
+  (?body collection-member ?part)
   (unless (?f :syntax.effect/write* ?part)))
 (concept (?f :syntax.effect/write* ?part)
   (?f :syntax/form `(effect _ ... ?body))
-  (?body collection/member ?part)
+  (?body collection-member ?part)
   (?part = `(assert ?fact)))
 (concept (?f :syntax.effect/write* ?part)
   (?f :syntax/form `(effect _ ... ?body))
-  (?body collection/member ?part)
+  (?body collection-member ?part)
   (?part = `(retract ?fact)))
 (concept (?f :syntax.effect/writes* true) (?f :syntax.effect/assert* _))
 (concept (?f :syntax.effect/writes* true) (?f :syntax.effect/retract* _))

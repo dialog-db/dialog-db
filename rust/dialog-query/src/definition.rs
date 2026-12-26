@@ -16,13 +16,14 @@
 //! write      ::= (layer pick {:the relation :of term :is shape})
 //!             |  (layer pick {:the relation :of term :is fold})    under :assert
 //! layer      ::= entity | _ | ?0
-//! pick       ::= claim/one | claim/many | claim/max | claim/min
+//! pick       ::= dialog/claim-one | dialog/claim-many | dialog/claim-max | dialog/claim-min
 //! relation   ::= :domain/name
 //!             |  {:domain :domain :name term}
 //!             |  {:domain :domain :name term :by :position}
 //! fold       ::= (count ?0) | (distinct ?0) | (list ?0 by ?1)
-//! formula    ::= (shape name shape)
-//! constraint ::= (shape name shape)          =, <, <=, >, >=, starts-with
+//! formula    ::= (shape name shape)          dialog/math-sum, dialog/coalesce, …
+//! constraint ::= (shape name shape)          dialog/=, dialog/<, dialog/<=,
+//!                                            dialog/>, dialog/>=, dialog/starts-with
 //! shape      ::= term | record | tuple | list | (option shape)
 //! record     ::= {key shape ...} | {key shape ... `...` term}
 //! tuple      ::= [shape ...] | [shape ... `...` term]
@@ -43,7 +44,8 @@
 //! # As a value
 //!
 //! A `( )` is a list, a `[ ]` a tuple, a `{ }` a map keyed by text and a
-//! `#{ }` a set. A word, `deduce`, `claim/one`, `?0`, `_` or `=`, is a symbol,
+//! `#{ }` a set. A word, `deduce`, `dialog/claim-one`, `?0`, `_` or `dialog/=`,
+//! is a symbol,
 //! and `:demo.grocery/done` is the entity `demo.grocery/done:`.
 //!
 //! A list with no quote is always one of the forms above, so a list that is
@@ -84,6 +86,12 @@
 //! author writes `4`. No other constant takes a type, and none stands under a
 //! backtick, where `(integer 4)` is a list. Whether the type has the number,
 //! as `natural` has no `-4`, is for what lowers it.
+//!
+//! What stands between two shapes, and the pick of a fact, is a name of
+//! Dialog's in full. An author leaves `dialog/` out, `(?a math-sum ?b)`. A
+//! definition does not, and one that does is refused as
+//! [`ReadError::Spelling`]. A name under `dialog/` that this release has no
+//! formula of is read: a newer one may have it, and what lowers it says so.
 //!
 //! `:names` says what the names a rule's templates write mean: for each
 //! keyword of what it concludes that a claim of its author's declares, that
@@ -324,13 +332,13 @@ pub enum Layer {
 /// stands beside them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
-    /// `claim/one`: the one that is elected.
+    /// `dialog/claim-one`: the one that is elected.
     One,
-    /// `claim/many`: each.
+    /// `dialog/claim-many`: each.
     Many,
-    /// `claim/max`: the greatest. A write has none.
+    /// `dialog/claim-max`: the greatest. A write has none.
     Max,
-    /// `claim/min`: the least. A write has none.
+    /// `dialog/claim-min`: the least. A write has none.
     Min,
 }
 
@@ -356,7 +364,8 @@ pub enum The {
 pub struct Formula {
     /// What it is given.
     pub input: Shape,
-    /// Its name, `math/sum`.
+    /// Its name in full, `dialog/math-sum` (see
+    /// [`name`](crate::formula::name)).
     pub name: String,
     /// What it gives.
     pub output: Shape,
@@ -376,17 +385,17 @@ pub struct Constraint {
 /// The check a [`Constraint`] makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Comparison {
-    /// `=`
+    /// `dialog/=`
     Equal,
-    /// `<`
+    /// `dialog/<`
     Less,
-    /// `<=`
+    /// `dialog/<=`
     LessOrEqual,
-    /// `>`
+    /// `dialog/>`
     Greater,
-    /// `>=`
+    /// `dialog/>=`
     GreaterOrEqual,
-    /// `starts-with`
+    /// `dialog/starts-with`
     StartsWith,
 }
 
