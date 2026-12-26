@@ -10,20 +10,27 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use crate::Download;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
 use crate::repository::branch::Branch;
+use crate::{Download, LayerDeclaration, LayerType, Stack};
 use anyhow::Result;
 use dialog_common::time::{Duration, Instant, sleep};
-use dialog_corpus::{Cardinality, Changes, Composite, Entity, Statement as _, Update as _, Value};
+use dialog_corpus::{
+    Cardinality, Changes, Composite, Entity, Relation as CorpusRelation, Statement as _,
+    Update as _, Value,
+};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::Relation;
+use dialog_query::attribute::statement::AttributeStatement;
 use dialog_query::concept::query::growth::{Limits, SetLimits};
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
-use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule, Parameters, Term};
+use dialog_query::{
+    AttributeQuery, Claim, ConceptConclusion, ConceptQuery, DeductiveRule, Parameters, Term,
+};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 use std::future::poll_fn;
@@ -2291,4 +2298,161 @@ async fn it_joins_every_value_made_with_all_that_is_stored_of_a_thing() -> Resul
     let of_three: Vec<u128> = of_three.map(|(_, count)| *count).collect();
     assert_eq!(of_three, (0..=11).collect::<Vec<_>>());
     Ok(())
+}
+
+/// Each count of the layer `layer`, and one more.
+fn endless_in(layer: &str) -> Result<DeductiveRule> {
+    let mut counts_there = read("n/count", "a", "m");
+    counts_there["where"]["in"] = json!({ "entity:": layer });
+    counts(vec![counts_there, more("m", "n")])
+}
+
+async fn laid<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+    relation: &str,
+) -> Result<BTreeSet<(String, String)>> {
+    let query = AttributeQuery::new(
+        Term::from(Relation::from(relation.parse::<CorpusRelation>()?)),
+        Term::var("of"),
+        Term::var("is"),
+        Term::blank(),
+        Some(Cardinality::Many),
+    );
+    let found: Vec<Claim> = stack
+        .query()
+        .select(query)
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(found
+        .into_iter()
+        .map(|claim| (claim.of.to_string(), format!("{:?}", claim.is)))
+        .collect())
+}
+
+/// What a rule derives lies in `memory:`, so a rule that counts what it reads
+/// in `memory:` by that name has no end, and is left out and reported as one
+/// that names no layer is. One that counts what a named layer holds reads the
+/// stored facts there, none of its own, and answers.
+async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let notes: Entity = "memory:notes".parse()?;
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut held = installing(&endless_in("memory:")?);
+    held.merge(installing(&endless_in("memory:notes")?));
+    LayerDeclaration::new(notes.clone(), LayerType::Branch).assert(&mut held);
+    number(&mut held, "n/count", "a:1", 1)?;
+    main.transaction()
+        .assert(held)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let stack = main.stack().perform(session).await?;
+    let count = |of: &str, is: u128| (of.to_string(), format!("{:?}", Value::UnsignedInt(is)));
+    let write = |of: &str, is: u128| -> Result<Changes> {
+        let mut changes = Changes::new();
+        AttributeStatement {
+            the: Relation::from("n/count".parse::<CorpusRelation>()?),
+            of: of.parse()?,
+            is: Value::UnsignedInt(is),
+            cardinality: Some(Cardinality::Many),
+        }
+        .at(notes.clone())
+        .assert(&mut changes);
+        Ok(changes)
+    };
+    stack.assert(write("a:2", 7)?).perform(session).await?;
+    let mut expected = BTreeSet::from([count("a:1", 1), count("a:2", 7), count("a:2", 8)]);
+    assert_eq!(laid(&stack, session, "n/count").await?, expected);
+
+    let mut live = stack.subscription(asking("n/count", None)?);
+    let first = live.poll(session).await?.expect("an answer");
+    let mut rows_held = rows(&first.asserted);
+    stack.assert(write("a:3", 3)?).perform(session).await?;
+    expected.extend([count("a:3", 3), count("a:3", 4)]);
+    assert_eq!(laid(&stack, session, "n/count").await?, expected);
+    if let Some(next) = live.poll(session).await? {
+        rows_held.extend(rows(&next.asserted));
+        assert!(next.retracted.is_empty());
+    }
+    let live: BTreeSet<_> = rows_held.iter().map(|(of, is)| count(of, *is)).collect();
+    assert_eq!(live, expected, "live as asked anew");
+
+    let left_out: BTreeSet<String> = laid(&stack, session, "dialog.rule/quarantined")
+        .await?
+        .into_iter()
+        .map(|(rule, _)| rule)
+        .collect();
+    assert_eq!(
+        left_out,
+        BTreeSet::from([endless_in("memory:")?.this().to_string()]),
+        "the rule that reads its own counts, alone"
+    );
+    Ok(())
+}
+
+/// An endless rule that reads its counts across every layer meets a row stored
+/// in a named layer beside those it derives of the same thing. It is left out,
+/// and both stored counts answer.
+async fn across_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let notes: Entity = "memory:notes".parse()?;
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut held = installing(&endless()?);
+    LayerDeclaration::new(notes.clone(), LayerType::Branch).assert(&mut held);
+    number(&mut held, "n/count", "a:1", 1)?;
+    main.transaction()
+        .assert(held)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let stack = main.stack().perform(session).await?;
+    let mut noted = Changes::new();
+    AttributeStatement {
+        the: Relation::from("n/count".parse::<CorpusRelation>()?),
+        of: "a:1".parse()?,
+        is: Value::UnsignedInt(5),
+        cardinality: Some(Cardinality::Many),
+    }
+    .at(notes)
+    .assert(&mut noted);
+    stack.assert(noted).perform(session).await?;
+    let count = |is: u128| ("a:1".to_string(), format!("{:?}", Value::UnsignedInt(is)));
+    assert_eq!(
+        laid(&stack, session, "n/count").await?,
+        BTreeSet::from([count(1), count(5)])
+    );
+    let left_out = laid(&stack, session, "dialog.rule/quarantined").await?;
+    let left_out: Vec<String> = left_out.into_iter().map(|(rule, _)| rule).collect();
+    assert_eq!(left_out, [endless()?.this().to_string()]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_leaves_out_an_endless_rule_beside_a_count_stored_in_a_named_layer() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    across_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_leaves_out_an_endless_rule_that_names_the_layer_it_concludes_in() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    layered_scenario(&session, &peer).await
+}
+
+/// Native only: the web has no filesystem. The web run of
+/// `it_leaves_out_an_endless_rule_that_names_the_layer_it_concludes_in` pins
+/// the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_leaves_out_an_endless_rule_that_names_its_layer_on_the_filesystem() -> Result<()> {
+    let _small = small();
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    layered_scenario(&session, &peer).await
 }

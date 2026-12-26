@@ -28,10 +28,7 @@ use dialog_corpus::{
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
-use dialog_query::rule::DeductiveRuleDescriptor;
-use dialog_query::{
-    AttributeQuery, DeductiveRule, InductiveRule, Proposition, Relation, Term, the,
-};
+use dialog_query::{AttributeQuery, DeductiveRule, InductiveRule, Relation, Term, the};
 use futures_util::StreamExt as _;
 use serde_json::{Value as Json, json};
 
@@ -852,78 +849,6 @@ async fn per_match_key_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// `probe/joined` of an entity for its `probe/left` and `probe/right`,
-/// each premise reading in a layer of its own, `?left` and `?right`. A
-/// read of the deduction `:in` a layer evaluates within it only the
-/// premises naming no layer, so this one is not: it lies in the topmost
-/// layer it cites, and in none when it cites two with no order between
-/// them.
-fn joined() -> Result<DeductiveRule> {
-    let field = |the: &str, value: &str, layer: &str| {
-        json!({
-            "assert": { "with": {
-                "value": { "the": the, "as": "text:", "in": { "?": { "name": "in" } } }
-            } },
-            "where": { "this": var("this"), "value": var(value), "in": var(layer) }
-        })
-    };
-    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
-        "deduce": { "with": { "value": { "the": "probe/joined", "as": "text:" } } },
-        "when": [
-            field("probe/left", "value", "left"),
-            field("probe/right", "other", "right")
-        ]
-    }))?;
-    Ok(descriptor.compile()?)
-}
-
-/// The read of `probe/joined` of `?this` as `?value`, binding the layer
-/// the deduction lies in to `?where`.
-fn joined_read() -> Result<Json> {
-    let read = AttributeQuery::new(
-        Term::from(Relation::from(
-            "probe/joined".parse::<dialog_corpus::Relation>()?,
-        )),
-        Term::<Entity>::var("this"),
-        Term::var("value"),
-        Term::blank(),
-        Some(dialog_query::Cardinality::Many),
-    )
-    .with_layer(Term::var("where"));
-    Ok(serde_json::to_value(Proposition::from(read))?)
-}
-
-/// The head writing `log/joined`, the value, and `log/joined-in`, the
-/// layer it was read in: the layer is used, so the read binds it.
-fn joined_head() -> Json {
-    json!({ "with": {
-        "value": { "the": "log/joined", "as": "text:" },
-        "where": { "the": "log/joined-in", "as": "Entity" }
-    } })
-}
-
-/// A rule copying each `probe/joined` into `log/joined`, with the layer
-/// the deduction lies in.
-fn joining() -> Result<InductiveRule> {
-    Ok(serde_json::from_value(json!({
-        "assert!": joined_head(),
-        "when": [joined_read()?]
-    }))?)
-}
-
-/// `the` of `of`, `is`, into `layer`.
-fn text_in(layer: &str, the: &str, of: &str, is: &str) -> Changes {
-    let mut changes = Changes::new();
-    changes.associate_in(
-        entity(layer),
-        the.parse().expect("a relation"),
-        entity(of),
-        Value::String(is.into()),
-        Cardinality::Many,
-    );
-    changes
-}
-
 /// `the` of `of`, `is`, in the primary.
 fn text(the: &str, of: &str, is: &str) -> Changes {
     let mut changes = Changes::new();
@@ -934,16 +859,6 @@ fn text(the: &str, of: &str, is: &str) -> Changes {
         Cardinality::Many,
     );
     changes
-}
-
-/// `id:d` joined across two session layers, which have no order, and
-/// `id:e` joined in the primary.
-fn joinable() -> Changes {
-    let mut data = text_in("session:a", "probe/left", "id:d", "l");
-    data.merge(text_in("session:b", "probe/right", "id:d", "r"));
-    data.merge(text("probe/left", "id:e", "le"));
-    data.merge(text("probe/right", "id:e", "re"));
-    data
 }
 
 /// Two rules a peer wrote. `probe/climb` of an entity is itself plus one,
@@ -1233,109 +1148,6 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A rule copying, for each ping, the `probe/joined` of its target into
-/// `log/pinged`, with the layer the deduction lies in: fired seeded, as
-/// [`climbed_pinged`] is.
-fn joining_pinged() -> Result<InductiveRule> {
-    Ok(serde_json::from_value(json!({
-        "assert!": { "with": {
-            "value": { "the": "log/pinged", "as": "text:" },
-            "where": { "the": "log/pinged-in", "as": "Entity" }
-        } },
-        "when": [
-            {
-                "assert": { "with": { "target": { "the": "cmd.ping/target", "as": "Entity" } } },
-                "where": { "this": var("cmd"), "target": var("this") }
-            },
-            joined_read()?
-        ]
-    }))?)
-}
-
-/// A peer's deduction of `log/mark` of an entity: the layer its
-/// `probe/joined` lies in.
-fn placing() -> Result<DeductiveRule> {
-    Ok(serde_json::from_value(json!({
-        "deduce": { "with": { "where": { "the": "log/mark", "as": "Entity" } } },
-        "when": [joined_read()?]
-    }))?)
-}
-
-/// A deduction citing facts of two session layers, which have no order,
-/// lies in no one layer, so a peer's rule binding its layer reads no row
-/// of it, and every other row it reads (#1139): the commit lands, `id:e`,
-/// joined in the primary, is copied by a rule fired in full and by one
-/// fired seeded, and each target's mark is written though the election of
-/// the claim it succeeds reads the same deduction. What was left out is
-/// reported once, of the rule that deduced it, under
-/// `dialog.rule/set-aside`, naming the two layers; nothing is said of the
-/// rules that read it, which fired.
-async fn unplaced_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let (deduced, full, seeded, mark) = (joined()?, joining()?, joining_pinged()?, marking()?);
-    let mut rules = Changes::new();
-    deduced.clone().assert(&mut rules);
-    placing()?.assert(&mut rules);
-    full.clone().assert(&mut rules);
-    mark.clone().assert(&mut rules);
-    let branch = planted(session, peer, rules).await?;
-    let unrelated = stored(&branch, session, "doc/note").await?;
-    let stack = branch.stack().perform(session).await?;
-    let reported = |stack: &Stack| -> Result<()> {
-        let said = reasons(&own(stack), &deduced.this());
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            said[0].contains("probe/joined")
-                && said[0].contains("session:a and session:b, which have no order"),
-            "{said:?}"
-        );
-        for rule in [&full, &seeded, &mark] {
-            assert_eq!(reasons(&own(stack), &rule.this()), Vec::<String>::new());
-        }
-        Ok(())
-    };
-    stack
-        .transaction()
-        .assert(joinable())
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    let copied = vec![format!("id:e {:?}", Value::String("le".into()))];
-    assert_eq!(stored(&branch, session, "log/joined").await?, copied);
-    reported(&stack)?;
-
-    // Installed with nothing pinged, it copies nothing until a ping seeds
-    // it.
-    stack
-        .transaction()
-        .assert(seeded.clone())
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    stack
-        .transaction()
-        .assert(ping("cmd:1", "id:d"))
-        .assert(ping("cmd:2", "id:e"))
-        .commit()
-        .publish()
-        .perform(session)
-        .await?;
-    assert_eq!(stored(&branch, session, "log/pinged").await?, copied);
-    assert_eq!(
-        stored(&branch, session, "log/mark").await?,
-        vec![seen("id:d", "cmd:1"), seen("id:e", "cmd:2")],
-        "each target's mark lands"
-    );
-    assert_eq!(
-        stored(&branch, session, "log/seen").await?,
-        vec![seen("cmd:1", "id:d"), seen("cmd:2", "id:e")]
-    );
-    reported(&stack)?;
-    assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
-    Ok(())
-}
-
 /// `cmd.step/<from>` of `n:1` plus one into `cmd.step/<to>`.
 fn stepping(from: &str, to: &str) -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
@@ -1544,14 +1356,6 @@ macro_rules! cases {
                 let $root = $make;
                 let (session, peer) = $session;
                 succession_evaluation_scenario(&session, &peer).await
-            }
-
-            #[dialog_common::test]
-            async fn it_leaves_out_and_reports_a_deduction_in_no_one_layer()
-            -> Result<()> {
-                let $root = $make;
-                let (session, peer) = $session;
-                unplaced_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

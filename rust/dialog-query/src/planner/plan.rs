@@ -1,6 +1,5 @@
 use super::fit::Check;
 use crate::attribute::Cardinality;
-use crate::attribute::layer::by_place;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
@@ -323,23 +322,7 @@ impl Plan {
         proposition.slots().iter().filter_map(Check::of).collect()
     }
 
-    /// Whether this step answers what it keeps once for each place it lies
-    /// in ([`by_place`]).
-    pub(crate) fn by_place(&self) -> bool {
-        match self {
-            Plan::Scan(_, query) => by_place(query.layer()),
-            Plan::OptionalScan(_, query) => by_place(query.query().layer()),
-            Plan::Concept(_, query) => query
-                .predicate
-                .with()
-                .iter()
-                .any(|(_, field)| field.descriptor().layer().is_some_and(by_place)),
-            _ => false,
-        }
-    }
-
     /// Whether this step can answer one binding with several rows: once for
-    /// each place it lies in ([`by_place`](Self::by_place)), or once for
     /// each value, entity or key a blank of its meets. Each such step
     /// multiplies the rows of the others.
     pub(crate) fn repeats(&self) -> bool {
@@ -350,18 +333,17 @@ impl Plan {
                 || query.the().is_blank()
                 || (query.cardinality() == Cardinality::Many && query.is().is_blank())
         };
-        self.by_place()
-            || match self {
-                Plan::Scan(_, query) => blank(query),
-                Plan::OptionalScan(_, query) => blank(query.query()),
-                // A rule can conclude several rows of one entity, whatever
-                // the concept's fields say of themselves.
-                Plan::Concept(_, query) => {
-                    let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
-                    blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
-                }
-                _ => false,
+        match self {
+            Plan::Scan(_, query) => blank(query),
+            Plan::OptionalScan(_, query) => blank(query.query()),
+            // A rule can conclude several rows of one entity, whatever
+            // the concept's fields say of themselves.
+            Plan::Concept(_, query) => {
+                let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
+                blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
             }
+            _ => false,
+        }
     }
 
     /// Whether this step reads facts that may reach a rule: a formula, a
@@ -594,11 +576,7 @@ where
         return Ok(None);
     }
     // The layers the candidates read in are given to the read, one seed for
-    // each choice of them the candidates make. Which layer a read is asked
-    // in decides what it answers: asked in none, it answers each row once,
-    // in one of the layers holding it, and a rule whose body names its own
-    // layers in theirs, where the same read asked in a candidate's layer
-    // answers there too.
+    // each choice of them the candidates make.
     let mut layers = premise.layers();
     layers.retain(|name| shared.contains(name));
     let mut bound = Environment::new();

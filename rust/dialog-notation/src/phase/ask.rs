@@ -139,7 +139,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         && types_a_blank(first)
     {
         for member in super::read::split(first, &vec![Segment::Item(0)])? {
-            super::resolve::body(&member, relations, super::resolve::Unmarked::Memory)?;
+            super::resolve::body(&member, relations)?;
         }
     }
     // A select reports its first part, and a report holds a value in each
@@ -451,86 +451,6 @@ fn reports_a_group(items: &[Syntax]) -> bool {
     })
 }
 
-/// The fields of `read`, a read as the engine reads it.
-fn fact_terms(read: &Syntax) -> BTreeMap<String, Syntax> {
-    read.operand()
-        .map(|operand| operand.terms.clone())
-        .unwrap_or_default()
-}
-
-/// Whether a field of `terms` is read where it may be missing.
-fn optional(terms: &BTreeMap<String, Syntax>) -> bool {
-    terms.values().any(|term| {
-        matches!(term, Syntax::Application(operator, _)
-            if operator.as_label() == Some(crate::primitive::OPTIONAL))
-    })
-}
-
-/// `read`, the premises as the engine reads them, with every read of a
-/// subject in one domain read in one with a field of it that may be
-/// missing: Dialog-DB refuses the rule that reports such a field read
-/// beside another read of the subject's (`RequiredHeadFromOptional`,
-/// `rust/dialog-query/src/rule/analyzer.rs:603`), and answers it read in
-/// one.
-fn together(read: Vec<Syntax>) -> Vec<Syntax> {
-    let mut kept: Vec<Syntax> = Vec::new();
-    let mut rest = read;
-    while !rest.is_empty() {
-        let mut first = rest.remove(0);
-        if first
-            .operand()
-            .is_some_and(|operand| optional(&operand.terms))
-        {
-            let mut others = Vec::new();
-            for other in std::mem::take(&mut rest) {
-                match beside(&mut first, &other) {
-                    Some(merged) => merged.extend(fact_terms(&other)),
-                    None => others.push(other),
-                }
-            }
-            rest = others;
-            let mut earlier = Vec::new();
-            for other in std::mem::take(&mut kept) {
-                match beside(&mut first, &other) {
-                    Some(merged) => merged.extend(fact_terms(&other)),
-                    None => earlier.push(other),
-                }
-            }
-            kept = earlier;
-        }
-        kept.push(first);
-    }
-    kept
-}
-
-/// The fields of `other`, where `read` is to be read beside them: both
-/// reads of one subject in one domain, one of them of a field that may
-/// be missing, and neither gathering (`(distinct ?x)` is a read of its
-/// own, grouped by the rest).
-fn beside<'a>(other: &'a mut Syntax, read: &Syntax) -> Option<&'a mut BTreeMap<String, Syntax>> {
-    let gathers = |terms: &BTreeMap<String, Syntax>| {
-        terms
-            .values()
-            .any(|term| super::wrapped(term, "distinct").is_some())
-    };
-    let (Syntax::Application(operator, operand), Syntax::Application(read_operator, read_operand)) =
-        (&mut *other, read)
-    else {
-        return None;
-    };
-    let together = matches!(&**operator, Syntax::Reference(_))
-        && operator == read_operator
-        && operand.items == read_operand.items
-        && operand.items.len() == 1
-        && !gathers(&operand.terms)
-        && !gathers(&read_operand.terms)
-        && read_operand
-            .terms
-            .keys()
-            .all(|key| !operand.terms.contains_key(key));
-    together.then_some(&mut operand.terms)
-}
-
 /// A select's first part, a fact of several relations, as its row
 /// reports it.
 struct Row {
@@ -587,11 +507,7 @@ impl Asking<'_> {
                 read.push(lowered);
             } else if formula_parts(item).is_some() || super::typed(item).is_some() {
                 let member = Member::at(item.clone(), at);
-                let (premise, _) = super::resolve::premise(
-                    &member,
-                    self.relations,
-                    super::resolve::Unmarked::Memory,
-                )?;
+                let (premise, _) = super::resolve::premise(&member, self.relations)?;
                 let lowered = super::compile::engine_premise(&premise)
                     .map_err(|error| (member.written(&[]), error))?;
                 read.push(lowered);
@@ -610,7 +526,7 @@ impl Asking<'_> {
                 return Err((at, Error::Unknown(item.to_string())));
             }
         }
-        Ok(together(read))
+        Ok(read)
     }
 
     /// Where `first`, a select's first part, is a fact of several
@@ -658,11 +574,7 @@ impl Asking<'_> {
             // A keyed entry's map is its key and value, no record. A
             // pattern is taken apart as the claim reads it, a member that
             // may be missing by the type the claim gives it.
-            let resolved = super::resolve::body(
-                &member(value.clone()),
-                self.relations,
-                super::resolve::Unmarked::Memory,
-            )?;
+            let resolved = super::resolve::body(&member(value.clone()), self.relations)?;
             let entry = matches!(resolved.the, super::primitive::The::Entry { .. });
             // A relation written with a pattern is read whole, into a
             // variable of its own, and the pattern taken apart from that
@@ -707,11 +619,7 @@ impl Asking<'_> {
                 (true, other) => other.clone(),
                 (false, value) => take(value, Some(&resolved.is)),
             };
-            let fact = super::resolve::body(
-                &member(value.clone()),
-                self.relations,
-                super::resolve::Unmarked::Memory,
-            )?;
+            let fact = super::resolve::body(&member(value.clone()), self.relations)?;
             let reported = super::compile::engine_reported(&fact)
                 .map_err(|error| (member(value.clone()).written(&[]), error))?;
             let Some(reported) = reported else {
@@ -744,23 +652,23 @@ impl Asking<'_> {
 
     /// A fact of one relation read, as the analyzer reads it.
     fn fact(&self, member: &Member) -> Result<Syntax, Refusal> {
-        let fact = super::resolve::body(member, self.relations, super::resolve::Unmarked::Memory)
-            .map_err(|(at, error)| match error {
-            // A select's head of no subject reports nothing, whatever
-            // it reads: that is what is wrong with it, before what it
-            // elects.
-            Error::ElectsOne(form, ..)
-                if member.at.as_slice() == [Segment::Item(0)]
-                    && matches!(
-                        super::fact_parts(&member.form),
-                        Some((Some(Syntax::Blank), ..))
-                    ) =>
-            {
-                let said = format!("{form} is reported of no entity");
-                (at, Error::Refused(said))
-            }
-            error => (at, error),
-        })?;
+        let fact =
+            super::resolve::body(member, self.relations).map_err(|(at, error)| match error {
+                // A select's head of no subject reports nothing, whatever
+                // it reads: that is what is wrong with it, before what it
+                // elects.
+                Error::ElectsOne(form, ..)
+                    if member.at.as_slice() == [Segment::Item(0)]
+                        && matches!(
+                            super::fact_parts(&member.form),
+                            Some((Some(Syntax::Blank), ..))
+                        ) =>
+                {
+                    let said = format!("{form} is reported of no entity");
+                    (at, Error::Refused(said))
+                }
+                error => (at, error),
+            })?;
         let fact = self.keys.borrow_mut().apart(&fact);
         super::compile::engine_read(&fact).map_err(|error| (member.written(&[]), error))
     }

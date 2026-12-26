@@ -1063,12 +1063,12 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
                 kind: Some(dialog_notation::parse(":text")?.remove(0)),
                 cardinality: Some("one".into()),
                 optional: false,
-                layer: None,
+                layer: Some("memory".into()),
                 key: None,
                 description: None,
                 parameter_name: Some("text".into()),
                 descriptor: Some(serde_json::from_value(
-                    json!({"the": "xyz.todo/text", "as": "text:"}),
+                    json!({"the": "xyz.todo/text", "as": "text:", "in": "memory:"}),
                 )?),
             },
             Line {
@@ -1078,12 +1078,12 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
                 kind: Some(dialog_notation::parse(":entity")?.remove(0)),
                 cardinality: Some("one".into()),
                 optional: false,
-                layer: None,
+                layer: Some("memory".into()),
                 key: None,
                 description: None,
                 parameter_name: None,
                 descriptor: Some(serde_json::from_value(
-                    json!({"the": "xyz.todo/state", "as": "entity:"}),
+                    json!({"the": "xyz.todo/state", "as": "entity:", "in": "memory:"}),
                 )?),
             },
         ],
@@ -1121,7 +1121,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
             kind: Some(dialog_notation::parse(":text")?.remove(0)),
             cardinality: Some("one".into()),
             optional: false,
-            layer: None,
+            layer: Some("memory".into()),
             key: None,
             description: None,
             parameter_name: None,
@@ -1137,7 +1137,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
             ..line(
                 "xyz.t/title",
                 var("x"),
-                json!({"the": "xyz.t/title", "as": "text:"}),
+                json!({"the": "xyz.t/title", "as": "text:", "in": "memory:"}),
             )?
         })
     };
@@ -1148,7 +1148,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
             ..line(
                 "xyz.t/due",
                 var("d"),
-                json!({"the": "xyz.t/due", "as": "text:", "optional": true}),
+                json!({"the": "xyz.t/due", "as": "text:", "optional": true, "in": "memory:"}),
             )?
         };
         // A field a read may find missing.
@@ -1228,7 +1228,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
                 kind: Some(dialog_notation::parse(":entity")?.remove(0)),
                 cardinality: Some("many".into()),
                 optional: false,
-                layer: None,
+                layer: Some("memory".into()),
                 key: Some(Key {
                     term: var("k"),
                     by: "position".into(),
@@ -1239,6 +1239,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
                 descriptor: Some(serde_json::from_value(json!({
                     "the": {"domain": "xyz.n.at", "keyed": "sequence"},
                     "cardinality": "many",
+                    "in": "memory:",
                     "as": "entity:"
                 }))?),
             }],

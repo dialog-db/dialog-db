@@ -130,9 +130,17 @@ fn layer(at: usize) -> Result<Entity> {
 }
 
 /// The rule of the window `at`, its premises as listed or from the last.
+/// Each layer holds a part of a window, so each read is of every layer.
 fn rule(at: usize, reversed: bool) -> String {
     let (name, premises) = WINDOWS[at];
-    let mut premises = premises.to_vec();
+    let reads = [" :l/", " :p/", " :q/", " :m/"];
+    let mut premises: Vec<String> = premises
+        .iter()
+        .map(|premise| match premise.strip_suffix(')') {
+            Some(read) if reads.iter().any(|of| read.contains(of)) => format!("{read} :in _)"),
+            _ => premise.to_string(),
+        })
+        .collect();
     if reversed {
         premises.reverse();
     }

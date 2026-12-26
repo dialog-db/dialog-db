@@ -3,7 +3,6 @@ use crate::attribute::query::DynamicAttributeQuery;
 use crate::concept::query::nesting::Descent;
 use crate::environment::Environment;
 use crate::query::Application;
-use crate::rule::deductive::within::LAYER;
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::type_system::{Primitive, Type as Kind};
@@ -130,15 +129,6 @@ impl OptionalAttributeQuery {
         let mut schema = self.query.schema();
 
         if let Some(field) = schema.get_mut("of") {
-            field.requirement = Requirement::required();
-        }
-        // Read within a layer ([`LAYER`]), the layer is one a positive
-        // member of the rule binds: run before it, the read would bind
-        // the layer it found the entity's value in, or none, rather than
-        // read the layer the rule is evaluated in.
-        if matches!(self.query.layer(), Term::Variable { name: Some(name), .. } if **name == *LAYER)
-            && let Some(field) = schema.get_mut("in")
-        {
             field.requirement = Requirement::required();
         }
         if let Some(field) = schema.get_mut("is") {
@@ -473,24 +463,6 @@ mod tests {
             Binding::Present(Value::Entity(memory))
         );
         Ok(())
-    }
-
-    /// An optional read within a layer ([`LAYER`]) requires the layer
-    /// bound, as it does the entity: a positive member of the rule binds
-    /// it first. Any other optional read leaves its layer optional.
-    #[dialog_common::test]
-    fn it_requires_the_layer_a_rule_is_read_within() {
-        let within = optional_nickname().with_layer(Term::var(LAYER));
-        let schema = within.schema();
-        assert_eq!(
-            schema.get("in").expect("in field").requirement,
-            Requirement::required()
-        );
-        let free = optional_nickname().with_layer(Term::var("where"));
-        assert_eq!(
-            free.schema().get("in").expect("in field").requirement,
-            Requirement::Optional
-        );
     }
 
     /// A pinned Present value with no matching fact is a mismatch,

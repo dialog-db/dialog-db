@@ -129,15 +129,15 @@ async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
 
 /// An `unless` that reads in the layer each row was read in drops a row
 /// only for what that layer answers, and for all it answers: a value two
-/// layers hold drops the rows of both, and what a rule deduces from every
-/// layer drops the rows of each. A row says no layer, so a thing is
-/// answered while either of its rows is kept.
+/// layers hold drops the rows of both. What a rule deduces is in no layer, so
+/// it drops none. A row says no layer, so a thing is answered while either of
+/// its rows is kept.
 #[dialog_common::test]
 async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {
     let stored = "(select (?x :g/a ?v :in ?l) (unless (?x :g/mark _ :in ?l)))";
     answers("", stored, numbered, |at| at % 3 != 1).await?;
     let deduced = "(select (?x :g/a ?v :in ?l) (unless (?x :d/marked* _ :in ?l)))";
-    answers(MARKED, deduced, numbered, |at| at % 3 == 2).await
+    answers(MARKED, deduced, numbered, |_| true).await
 }
 
 /// A value that is absent is matched by nothing, also where it is absent

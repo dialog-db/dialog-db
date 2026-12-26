@@ -759,7 +759,8 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
 /// A live query over a collection whose entries a loop of rules derives
 /// answers what a fresh read of it does after each write. A fact of another
 /// relation that a rule beside the loop reads (`by/from`) is no entry, and
-/// neither is one of a domain whose name begins with the collection's.
+/// neither is one of a domain whose name begins with the collection's. Read
+/// `:in ?l` it answers the entries stored in each layer, and none derived.
 #[dialog_common::test]
 async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() -> Result<()> {
     let claims = r#"
@@ -787,11 +788,17 @@ async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() ->
         r#"(assert (doc:2 :near/from "near"))"#,
         r#"(assert (doc:2 :doc/note* {"b" "own"}))"#,
         r#"(assert (doc:2 :by/from "no"))"#,
+        r#"(assert (doc:2 :doc/note* {"d" "beside"} :in :session))"#,
+        r#"(assert (doc:1 :doc/note* {"a" "above"} :in :session))"#,
     ];
+    let reads = ["{?k ?t})", "{?k ?t} :in ?l)"];
 
-    for inherited in [inherited, every_inherited] {
+    for (inherited, read) in [inherited, every_inherited]
+        .into_iter()
+        .flat_map(|rule| reads.map(|read| (rule, read)))
+    {
         let mut notebook = installed(claims, &[inherited, from, near]).await?;
-        let query = notebook.select("(select (?d :doc/note* {?k ?t}))")?;
+        let query = notebook.select(&format!("(select (?d :doc/note* {read})"))?;
         let mut live = notebook.branch.subscribe(query.select.clone());
         live.poll(&notebook.operator).await?;
         let mut keys = BTreeSet::new();
@@ -806,15 +813,15 @@ async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() ->
                     .map(|row| Ok(query.row(row)?.to_string()))
                     .collect()
             };
-            let (held, read) = (rows(live.results())?, rows(fresh.results())?);
-            assert_eq!(held, read, "after {write}, under {inherited}");
+            let (held, fresh) = (rows(live.results())?, rows(fresh.results())?);
+            assert_eq!(held, fresh, "after {write}, under {inherited}");
             keys.extend(held);
         }
-        assert!(
-            keys.iter().any(|row| row.contains("yes"))
-                && keys.iter().any(|row| row.contains("open")),
-            "the rules derive entries: {keys:?}"
-        );
+        let has = |text: &str| keys.iter().any(|row| row.contains(text));
+        let in_layers = read != reads[0];
+        assert!(has("open") && has("own"), "{read}: {keys:?}");
+        assert_eq!(has("yes"), !in_layers, "a derived entry, {read}: {keys:?}");
+        assert_eq!(has("beside"), in_layers, "the session's, {read}: {keys:?}");
     }
     Ok(())
 }

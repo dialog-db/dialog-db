@@ -7,11 +7,10 @@ use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
 use crate::source::{
-    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Settled, Unplaced,
-    Unsettled, Verdict,
+    AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled, Verdict,
 };
 use dialog_capability::Provider;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -52,8 +51,8 @@ pub struct RuleRegistry {
     collections: Arc<AtomicBool>,
     /// Bundles assembled per queried concept, by the concept's entity and
     /// cleared whenever the rule set changes: one for each spelling of it,
-    /// at most [`SPELLINGS`]. The entity does not tell the names of the
-    /// fields, which a bundle's rules bind.
+    /// at most [`SPELLINGS`]. The entity tells neither the names of the
+    /// fields, which a bundle's rules bind, nor the layers they are read in.
     bundles: Arc<RwLock<HashMap<Entity, Vec<Spelled>>>>,
     /// Lazily computed program-level dependency analysis (recursion
     /// and stratification), shared across clones and invalidated by
@@ -338,9 +337,7 @@ impl RuleRegistry {
             true => self.assemble(predicate, true)?,
             false => self.bundle(predicate)?,
         };
-        let rules = bundle
-            .without(analysis.quarantined())
-            .with_program(analysis.clone());
+        let rules = bundle.without(analysis.quarantined());
         Ok(if recursive {
             rules.with_recursion(analysis)
         } else {
@@ -491,13 +488,6 @@ impl Provider<Unsettled> for RuleRegistry {
 impl Provider<AsideEpoch> for RuleRegistry {
     fn execute(&self, _: ()) -> dialog_capability::Resume<'_, u64> {
         dialog_capability::Resume::now(0)
-    }
-}
-
-/// A registry reports nothing.
-impl Provider<LeaveOut> for RuleRegistry {
-    fn execute(&self, _: BTreeSet<Unplaced>) -> dialog_capability::Resume<'_, ()> {
-        dialog_capability::Resume::now(())
     }
 }
 

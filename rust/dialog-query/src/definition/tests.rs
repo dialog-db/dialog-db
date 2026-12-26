@@ -1292,14 +1292,6 @@ fn it_says_each_part_in_one_way() {
             "(_ claim/one {:the :x/y :of {1} :is (text _)})",
         ),
         (
-            "({3} claim/many {:the :x/y :of {1} :is _})",
-            "(_ claim/many {:the :x/y :of {1} :is _})",
-        ),
-        (
-            "(unless ({3} claim/one {:the :x/y :of {1} :is _}))",
-            "(unless (_ claim/one {:the :x/y :of {1} :is _}))",
-        ),
-        (
             "(_ claim/one {:the :x/y :of {1} :is _ :deduced {3}})",
             "(_ claim/one {:the :x/y :of {1} :is _})",
         ),
@@ -1329,6 +1321,14 @@ fn it_says_each_part_in_one_way() {
         (
             "({3} claim/one {:the :x/y :of {1} :is _})",
             "(_ claim/one {:the :x/y :of {1} :is _})",
+        ),
+        (
+            "({3} claim/many {:the :x/y :of {1} :is _})",
+            "(_ claim/many {:the :x/y :of {1} :is _})",
+        ),
+        (
+            "(unless ({3} claim/one {:the :x/y :of {1} :is _}))",
+            "(unless (_ claim/one {:the :x/y :of {1} :is _}))",
         ),
         (
             "(_ claim/one {:the :x/y :of {1} :is _ :deduced true})",

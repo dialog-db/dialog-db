@@ -101,7 +101,6 @@ use crate::corpus::{Composite, Value};
 use crate::error::{EvaluationError, TypeError};
 use crate::formula::number::Numeric;
 use crate::matching::as_read;
-use crate::selection::Layers;
 use crate::selection::{Binding, Match, Selection};
 use crate::selective::Selective;
 use crate::term::Term;
@@ -566,8 +565,6 @@ struct Input {
     /// The standing of the fact the value was bound from, when one was:
     /// what the fold ranks it by.
     standing: Option<Standing>,
-    /// The layers its row was read from.
-    layers: Layers,
     /// The standing of the newest fact its row cites, where it is newer
     /// than the value's own: what a chosen value stands as.
     newer: Option<Standing>,
@@ -586,7 +583,6 @@ impl Input {
         Self {
             value,
             newer: newer.cloned(),
-            layers: row.layers(),
             standing,
         }
     }
@@ -595,7 +591,6 @@ impl Input {
     /// the row the input came from.
     fn bind(&self, out: &str, row: &mut Match) -> Result<(), EvaluationError> {
         row.bind(&Term::<Any>::var(out), self.value.clone())?;
-        row.read_from_each(&self.layers);
         let standing = match (&self.standing, &self.newer) {
             (Some(own), Some(newer)) => Some(own.beside(newer)),
             (own, newer) => newer.as_ref().or(own.as_ref()).cloned(),
@@ -625,15 +620,12 @@ struct Column {
     absent: Option<Standing>,
 }
 
-/// Raise `held` to the newest fact `row` cites. What it lies in is left
-/// out: a computed value was read from no one layer.
+/// Raise `held` to the newest fact `row` cites.
 fn raise_to(held: &mut Option<Standing>, row: &Match) {
     if let Some(newest) = row.newest()
         && held.as_ref().is_none_or(|held| held < newest)
     {
-        let mut newest = newest.clone();
-        newest.layer = None;
-        *held = Some(newest);
+        *held = Some(newest.clone());
     }
 }
 
@@ -928,17 +920,14 @@ fn choose(
                 let behind = prefers(entry, read, theirs, ours);
                 // Neither is preferred: values that compare equal and
                 // stand equal (`-0.0` and `0.0`). The smaller encoding
-                // is kept, of one fact in two rows the newer row, and of
-                // one value read from other layers the one
-                // [`Layers::preference`] says, so the choice is
-                // independent of row order.
+                // is kept, and of one fact in two rows the newer row, so
+                // the choice is independent of row order.
                 let tied = !ahead && !behind;
                 if ahead
                     || (tied
                         && encode(&incumbent.value)?
                             .cmp(&encode(&candidate.value)?)
                             .then_with(|| candidate.newer.cmp(&incumbent.newer))
-                            .then_with(|| candidate.layers.preference(&incumbent.layers))
                             .is_gt())
                 {
                     candidate

@@ -1,7 +1,6 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
-use crate::attribute::layer::by_place;
 use crate::attribute::query::Pipelined;
 use crate::corpus::{Constrained, CorpusRelation, Selector, decode_value};
 use crate::environment::Environment;
@@ -324,12 +323,6 @@ impl AttributeQueryAll {
         self.bound_layer().is_some()
     }
 
-    /// Whether this scan answers a fact once for each layer that holds it
-    /// ([`each_place`](crate::attribute::layer::each_place)).
-    pub(crate) fn by_place(&self) -> bool {
-        self.held_layer().is_some_and(by_place)
-    }
-
     /// The named layer term a scan that [binds each row's
     /// layer](Self::binds_layer) binds it to: the variable a row's `in`
     /// is read back from.
@@ -474,7 +467,7 @@ impl AttributeQueryAll {
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
         let claim = Claim::from(fact);
-        let standing = Standing::new(version).within(layer);
+        let standing = Standing::new(version);
         self.bind_claim(candidate, &claim, layer)?;
         candidate.cite_owned(&self.source, claim);
         // The fact's standing is cited once, under the variable its
@@ -710,7 +703,7 @@ impl AttributeQueryAll {
         viewed: Option<Value>,
         layer: Option<&Entity>,
     ) -> Result<(), EvaluationError> {
-        let standing = Standing::new(version).within(layer);
+        let standing = Standing::new(version);
         let row = Scanned::new(row, viewed);
         // `in` is bound as `merge` binds it: only by a scan naming it.
         let binds = self
@@ -1016,12 +1009,11 @@ impl AttributeQueryAll {
                 // A scan still binding each row's layer, `in` a variable
                 // the row leaves unbound, reads each row with where it
                 // came from, in a stream of its own (see
-                // `extend_layered`), and so does one answering a fact
-                // once for each layer that holds it. Any other scan reads its rows bare,
+                // `extend_layered`). Any other scan reads its rows bare,
                 // and pays nothing for the layer: with `in` a constant
                 // the selector reads that layer alone, so every row is
                 // its.
-                if resolved.binds_layer() || resolved.by_place() {
+                if resolved.binds_layer() {
                     let mut layered = Box::pin(reading.extend_layered(env, &base, input));
                     while let Some(extension) = selection.during(layered.next()).await {
                         yield extension?;

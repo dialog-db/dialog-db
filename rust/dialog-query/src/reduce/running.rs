@@ -318,13 +318,12 @@ impl Accumulator {
                 let behind = prefers(entry, None, incumbent, candidate);
                 // What a fold of the rows keeps between the two: its
                 // choice over every row is the greatest under one total
-                // order (the value, its standing, its bytes, how new its
-                // row is, then the layers it was read from), so taking rows one at a time
-                // chooses the same.
+                // order (the value, its standing, its bytes, then how new
+                // its row is), so taking rows one at a time chooses the
+                // same.
                 let tied = chosen_bytes
                     .cmp(&bytes)
-                    .then_with(|| input.newer.cmp(&held_input.newer))
-                    .then_with(|| input.layers.preference(&held_input.layers));
+                    .then_with(|| input.newer.cmp(&held_input.newer));
                 let same = !ahead && !behind && tied.is_eq();
                 let wins = ahead || (!behind && tied.is_gt());
                 match step {
@@ -358,7 +357,6 @@ mod tests {
 
     use super::*;
     use crate::reduce::ReduceEntry;
-    use dialog_corpus::{Entity, LayerId};
 
     fn row(group: &str, value: Option<Value>) -> Match {
         let mut row = Match::new();
@@ -443,7 +441,6 @@ mod tests {
             Aggregator::Min,
             Aggregator::Max,
         ];
-        let layers: [Entity; 2] = ["session:".parse()?, "memory:a".parse()?];
         let mut random = Random(0x5eed_0001);
         let mut stepped = 0;
         for aggregator in aggregators {
@@ -454,13 +451,7 @@ mod tests {
                 for step in 0..300 {
                     let add = rows.is_empty() || random.below(3) != 0;
                     let changed = if add {
-                        let mut added = row("a", values[random.below(values.len())].clone());
-                        for layer in &layers[..random.below(3)] {
-                            added.read_from(Some(LayerId::of(layer)));
-                        }
-                        if random.below(2) == 0 {
-                            added.read_from(Some(LayerId::of(&layers[1])));
-                        }
+                        let added = row("a", values[random.below(values.len())].clone());
                         rows.push(added.clone());
                         added
                     } else {
@@ -486,14 +477,6 @@ mod tests {
                     }
                     if let Some(value) = &value {
                         let expected = folded(&reduce, &rows);
-                        let whole = reduce.clone().fold_rows(&rows);
-                        if let (Some(row), Ok(whole)) = (value.finish(&reduce)?, whole) {
-                            assert_eq!(
-                                row.layers().as_slice(),
-                                whole[0].layers().as_slice(),
-                                "{aggregator}, step {step}: the layers of the row chosen"
-                            );
-                        }
                         match running(&reduce, value)? {
                             Some(binding) => assert_eq!(
                                 Ok(Some(binding)),

@@ -1783,8 +1783,8 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     here.write(tally).await?;
     let counted = here.rows(ones).await?;
 
-    // The names of the concept's fold and of the select's, which reads
-    // the primary alone.
+    // The name of the concept's fold, and of the select's, which folds the
+    // same read.
     let mut names: Vec<String> = stored
         .iter()
         .map(concludes)
@@ -1797,8 +1797,8 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
             .take_while(|letter| letter.is_ascii_alphanumeric() || ".-/".contains(*letter))
             .collect(),
     );
-    assert_eq!(names.len(), 2, "{names:?}");
-    assert_ne!(names[0], names[1]);
+    names.dedup();
+    assert_eq!(names.len(), 1, "{names:?}");
 
     let live: dialog_notation::live::Live = (&here.branch).into();
     let mut standing = live.standing(kept(&here.analyzer, select)?)?;
@@ -1808,7 +1808,7 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
         TALLIES
     );
 
-    // Every board counts 99, under each fold's name.
+    // Every board counts 99, under the fold's name.
     let made = "(claim (:p/made integer) :app.p/made) (deduce (?b :p/made 99) (?b :board/name _))";
     let [plain] = rules_of(&here.analyzer, made)?
         .try_into()

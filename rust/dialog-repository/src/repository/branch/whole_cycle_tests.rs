@@ -8,7 +8,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Entity, Value};
+use dialog_corpus::{Changes, Entity, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation;
@@ -567,13 +567,148 @@ async fn pick_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     Ok(())
 }
 
+/// Two rules conclude a concept from itself, one reading it in the primary
+/// and one in the session, and both call its fields otherwise than the read
+/// asked does. Each finds the facts of its own layer; what a rule concludes
+/// is in no layer, so the rule reading the primary passes it on and the one
+/// reading the session does not. The rows are the same standing.
+async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let branch = test_repo(session, peer).await.branch("main");
+    let branch = branch.open().perform(session).await?;
+    let within = |the: &str, layer: &str| json!({ "the": the, "cardinality": "many", "in": layer });
+    let concluded = concept(json!({
+        "left": field("right/value", "many"),
+        "right": field("left/value", "many"),
+    }));
+    for (link, layer) in [("next/value", "memory:"), ("near/value", "session:")] {
+        let link = json!({ "value": { "the": link, "as": "entity:", "cardinality": "many" } });
+        let whole = concept(json!({
+            "left": within("right/value", layer),
+            "right": within("left/value", layer),
+        }));
+        let rule = DeductiveRule::new(
+            concluded.clone(),
+            vec![
+                read(concept(link), &[("this", "this"), ("value", "next")]),
+                read(
+                    whole,
+                    &[("this", "next"), ("left", "left"), ("right", "right")],
+                ),
+            ],
+        )?;
+        let written = branch.transaction().assert(&rule).commit().publish();
+        written.perform(session).await?;
+    }
+    let asked = |fields: ConceptDescriptor| {
+        PremiseQuery::new(
+            vec![read(
+                fields,
+                &[("this", "this"), ("left", "left"), ("right", "right")],
+            )],
+            ["this", "left", "right"],
+        )
+    };
+    let named = concept(json!({
+        "left": field("left/value", "many"),
+        "right": field("right/value", "many"),
+    }));
+    let link = |the, of, to| (None, the, of, Value::Entity(entity(to)));
+    let (primary, beside) = (None, Some(entity("session:")));
+    let steps = [
+        vec![
+            link("next/value", "a:1", "a:2"),
+            link("next/value", "a:0", "a:1"),
+            link("next/value", "b:1", "s:2"),
+            link("near/value", "c:1", "s:2"),
+            link("near/value", "d:1", "a:2"),
+            link("next/value", "e:1", "c:1"),
+            link("near/value", "f:1", "c:1"),
+        ],
+        vec![
+            (primary.clone(), "left/value", "a:2", number(1)),
+            (primary, "right/value", "a:2", number(2)),
+        ],
+        vec![
+            (beside.clone(), "left/value", "s:2", number(3)),
+            (beside, "right/value", "s:2", number(4)),
+        ],
+    ];
+    let passed: [&[(&str, u128, u128)]; 3] = [
+        &[],
+        &[("a:0", 1, 2), ("a:1", 1, 2), ("a:2", 1, 2)],
+        &[
+            ("a:0", 1, 2),
+            ("a:1", 1, 2),
+            ("a:2", 1, 2),
+            ("c:1", 3, 4),
+            ("e:1", 3, 4),
+            ("s:2", 3, 4),
+        ],
+    ];
+    let pair = |row: &PremiseRow| {
+        let values = ["left", "right"].map(|field| row.get(field).cloned());
+        format!("{:?} {values:?}", row.get("this"))
+    };
+    let mut live = branch.subscribe(asked(named.clone())?);
+    let mut kept: Vec<String> = Vec::new();
+    for (writes, passed) in steps.into_iter().zip(passed) {
+        let mut changes = Changes::new();
+        for (layer, the, of, is) in writes {
+            let (the, of) = (the.parse()?, entity(of));
+            match layer {
+                Some(layer) => changes.associate_in(layer, the, of, is, Cardinality::Many),
+                None => changes.associate(the, of, is, Cardinality::Many),
+            }
+        }
+        let written = branch.transaction().assert(changes).commit().publish();
+        written.perform(session).await?;
+        // Under the names the rules conclude, each value under the other's.
+        for (fields, swapped) in [(named.clone(), false), (concluded.clone(), true)] {
+            let mut expected: Vec<String> = (passed.iter())
+                .map(|(of, left, right)| {
+                    let (left, right) = match swapped {
+                        true => (right, left),
+                        false => (left, right),
+                    };
+                    let values = [Some(number(*left)), Some(number(*right))];
+                    let this = Some(Value::Entity(entity(of)));
+                    format!("{this:?} {values:?}")
+                })
+                .collect();
+            expected.sort();
+            let rows: Vec<PremiseRow> = branch
+                .query()
+                .select(asked(fields)?)
+                .perform(session)
+                .try_vec()
+                .await?;
+            let mut rows: Vec<String> = rows.iter().map(pair).collect();
+            rows.sort();
+            assert_eq!(rows, expected, "swapped: {swapped}");
+            if !swapped {
+                if let Some(delta) = live.poll(session).await? {
+                    for row in delta.retracted.iter().map(pair) {
+                        let gone = kept.iter().position(|held| *held == row);
+                        kept.remove(gone.expect("a retracted row was asserted"));
+                    }
+                    kept.extend(delta.asserted.iter().map(pair));
+                    kept.sort();
+                }
+                assert_eq!(kept, expected, "standing");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_answers_the_value_each_field_does_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     standing_scenario(&session, &peer).await?;
     negated_scenario(&session, &peer).await?;
     pull_scenario(&session, &peer).await?;
-    pick_scenario(&session, &peer).await
+    pick_scenario(&session, &peer).await?;
+    layered_scenario(&session, &peer).await
 }
 
 /// Native only: the filesystem provider is the native one. In the browser a
@@ -588,5 +723,6 @@ async fn it_answers_the_value_each_field_does_on_a_filesystem_branch() -> Result
     standing_scenario(&session, &peer).await?;
     negated_scenario(&session, &peer).await?;
     pull_scenario(&session, &peer).await?;
-    pick_scenario(&session, &peer).await
+    pick_scenario(&session, &peer).await?;
+    layered_scenario(&session, &peer).await
 }
