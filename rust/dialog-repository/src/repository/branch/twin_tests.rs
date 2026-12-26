@@ -12,10 +12,17 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
+use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::helpers::entropy;
-use dialog_corpus::{Cardinality, Fact, Instruction, Selector, Value};
+use dialog_corpus::history::{Edition, Origin, Version, Watermark};
+use dialog_corpus::tree::CorpusExt as _;
+use dialog_corpus::{
+    ArchiveDelta, Cardinality, Datum, Fact, Instruction, Selector, State, Value, context_entry,
+    history_key,
+};
+use dialog_effects::authority::Attest;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,9 +38,10 @@ use dialog_varsig::Principal as _;
 use futures_util::{TryStreamExt as _, stream};
 
 use crate::helpers::{Counting, connect};
+use crate::repository::archive::{erased, persist};
 use crate::{
-    Branch, ConnectedBranch, Download, PullError, PushError, RepositoryExt as _, Revision,
-    SiteAddress,
+    Branch, ConnectedBranch, Download, Index, PullError, PushError, RepositoryExt as _, Revision,
+    SiteAddress, TreeReference,
 };
 
 /// A replica of one repository, on storage of its own.
@@ -469,6 +477,118 @@ async fn it_refuses_the_second_twin_at_a_third_replica() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What another writer's head says of a key that is not its own.
+#[derive(Clone, Copy, Debug)]
+struct Lie {
+    /// How many commits of that key it claims to have seen, past the base.
+    claims: u64,
+    /// How many of them it holds a false record of.
+    records: u64,
+}
+
+impl<S: PeerSpace> Replica<S> {
+    /// Tell `lie` of the writer at `origin` in this replica's head, signed
+    /// with this replica's own key, as a peer can.
+    async fn tell(&self, lie: Lie, origin: Origin) -> Result<()> {
+        let mut head = self.branch.revision().context("a head")?;
+        let store = erased(&self.session);
+        let tree = Index::at(self.branch.subject(), NodeHash::from(*head.tree.hash()));
+        let manifest = tree.manifest(&store).await?;
+        let watermark = Watermark {
+            edition: Edition::new(lie.claims),
+            count: lie.claims + 1,
+        };
+        let (key, entry) = context_entry(&origin, &watermark);
+        let mut edited = tree.edit().insert(key, entry, &store).await?;
+        for edition in 1..=lie.records {
+            let version = Version::new(origin, Edition::new(edition));
+            let key = history_key(
+                &version,
+                &"note:never".parse()?,
+                &"note/body".parse()?,
+                &Value::String("never".into()),
+                &manifest,
+            );
+            let mut datum = Datum::default();
+            datum.version = Some(version);
+            edited = edited.insert(key, State::Added(datum), &store).await?;
+        }
+        let mut delta = ArchiveDelta::zero();
+        let edited = edited.persist(delta.nodes())?;
+        persist(&self.branch.subject(), &mut delta, &self.session).await?;
+        head.tree = TreeReference::from(*edited.root().as_bytes());
+        head.signature = Attest::new(head.payload()).perform(&self.session).await?;
+        self.branch
+            .reset(head)
+            .perform_unchecked(&self.session)
+            .await?;
+        Ok(())
+    }
+}
+
+/// A peer's head that claims commits it was never given, of a key that is not
+/// its own, neither stops the pulls of the key's one writer nor makes it drop
+/// a commit.
+async fn believes_no_lie<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(disk: F) -> Result<()> {
+    for (claims, records) in [
+        (1, 0),
+        (2, 0),
+        (50, 0),
+        (1, 1),
+        (2, 1),
+        (2, 2),
+        (50, 2),
+        (50, 9),
+    ] {
+        for written in 1..=3 {
+            let lie = Lie { claims, records };
+            let case = format!("{lie:?} of {written} commits");
+            let world = World::new(1).await?;
+            let writer = world.replica("writer", disk().await?).await?;
+            let liar = world.replica("other", disk().await?).await?;
+            let honest = world.replica("third", disk().await?).await?;
+            writer.write("base").await?;
+            writer.push(0).await?;
+            liar.pull(0).await?;
+            honest.pull(0).await?;
+            let kept = writer.write_all("mine", written).await?;
+            liar.write("theirs").await?;
+            let head = writer.branch.revision().context("a head")?;
+            liar.tell(lie, head.origin()).await?;
+            liar.push(0).await?;
+
+            writer
+                .sync(0)
+                .await
+                .with_context(|| format!("{case}: the pull lands"))?;
+            let mut expected = all(&[&kept, &["theirs".into()]]);
+            assert_eq!(writer.notes().await?, expected, "{case}");
+            writer.write("after").await?;
+            writer.sync(0).await?;
+            honest.sync(0).await?;
+            expected.push("after".into());
+            expected.sort();
+            assert_eq!(honest.notes().await?, expected, "{case}: and goes on");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_is_not_stopped_by_a_peer_that_lies_about_its_key() -> Result<()> {
+    believes_no_lie(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_is_not_stopped_by_a_peer_that_lies_about_its_key` pins
+/// the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_is_not_stopped_by_a_lying_peer_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    believes_no_lie(async || directory(&root).await).await
 }
 
 /// The blocks a pull of `remote` fetches, and the round trips it takes.

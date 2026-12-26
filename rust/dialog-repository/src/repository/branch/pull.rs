@@ -554,6 +554,25 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             .verify()
             .map_err(dialog_corpus::DialogCorpusError::from)?;
 
+        Box::pin(reconcile(branch, upstream, upstream_revision, None, env)).await
+    }
+}
+
+/// Phase one from the upstream's head on: rebase local changes onto
+/// `upstream_revision` and persist the merged tree's blocks.
+///
+/// `believed` is what the head is taken to have seen, where that is not what
+/// it says: it claims commits of a key that did not sign them (see
+/// [`Twins::refuse`]). What this branch holds of that key is then merged as
+/// news to it.
+async fn reconcile<'a, Env: ResolveEnv>(
+    branch: &'a Branch,
+    upstream: Upstream,
+    upstream_revision: Revision,
+    believed: Option<Arc<Context>>,
+    env: &Env,
+) -> Result<PreparedPull<'a>, PullError> {
+    {
         // A rival head: the upstream's head is another revision under our
         // head's own version, minted by a replica writing with our key on
         // the same head we built on (#705). The gates below answer from
@@ -746,7 +765,8 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             // writing with the same key can have minted that too (see
             // `twin`). What tells is read from its tree, of which a head we
             // did take in has been read here.
-            if current.tree != upstream_revision.tree
+            if believed.is_none()
+                && current.tree != upstream_revision.tree
                 && let Some(theirs) =
                     twin::context_of(&upstream_revision, &upstream_tree, store).await?
             {
@@ -822,7 +842,10 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             }
         }
 
-        let upstream_context = upstream_context().await?;
+        let upstream_context = match &believed {
+            Some(believed) => Some(Arc::clone(believed)),
+            None => upstream_context().await?,
+        };
         let local_context = local_context().await?;
 
         // Two writers under one key: commits both heads claim under one
@@ -831,17 +854,17 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         // it moves or remembers anything (see `twin`). A merge asks once it
         // has integrated: what tells is among what it read by then, so the
         // question adds no round trip.
-        let twins =
-            local_revision
-                .as_ref()
-                .zip(upstream_context.as_ref())
-                .map(|(local, theirs)| {
-                    Box::new(Twins {
-                        ours: Side::new(local, local_context.clone(), &local_index),
-                        theirs: Side::new(&upstream_revision, theirs.clone(), &upstream_tree),
-                        base: base.as_ref().map(|_| (base_tree.clone(), base_version)),
-                    })
-                });
+        let twins = local_revision
+            .as_ref()
+            .filter(|_| believed.is_none())
+            .zip(upstream_context.as_ref())
+            .map(|(local, theirs)| {
+                Box::new(Twins {
+                    ours: Side::new(local, local_context.clone(), &local_index),
+                    theirs: Side::new(&upstream_revision, theirs.clone(), &upstream_tree),
+                    base: base.as_ref().map(|_| (base_tree.clone(), base_version)),
+                })
+            });
 
         // The merges below run three ways from the sync base: they take
         // everything the base holds as already in our head, and anything
@@ -889,8 +912,11 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             if let (Some(local), Some(theirs)) = (&local_revision, upstream_context.as_deref())
                 && theirs.observes(&local.version())
             {
-                if let Some(twins) = &twins {
-                    Box::pin(twins.refuse(branch, store, env)).await?;
+                if let Some(twins) = &twins
+                    && let Some(believed) = Box::pin(twins.refuse(branch, store, env)).await?
+                {
+                    let merge = reconcile(branch, upstream, upstream_revision, Some(believed), env);
+                    return Box::pin(merge).await;
                 }
                 return Ok(PreparedPull::Merged(Box::new(Merged {
                     branch,
@@ -919,9 +945,10 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         // shape of a device joining an account it was seeded apart
         // from. Decided from the two watermarks; an upstream that
         // published no watermark is screened as before.
-        let unacquainted = upstream_context
-            .as_deref()
-            .is_some_and(|theirs| merge::unacquainted(&local_context, theirs));
+        let unacquainted = believed.is_none()
+            && upstream_context
+                .as_deref()
+                .is_some_and(|theirs| merge::unacquainted(&local_context, theirs));
 
         // Rival merges: two replicas that pulled each other at the same
         // moment each minted a merge of the same history. The two hold
@@ -946,8 +973,11 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
             )
             .await?
         {
-            if let Some(twins) = &twins {
-                Box::pin(twins.refuse(branch, store, env)).await?;
+            if let Some(twins) = &twins
+                && let Some(believed) = Box::pin(twins.refuse(branch, store, env)).await?
+            {
+                let merge = reconcile(branch, upstream, upstream_revision, Some(believed), env);
+                return Box::pin(merge).await;
             }
             let (new_revision, dropped) = if upstream_revision.version() > local.version() {
                 // Another replica may have taken our merge already. Our
@@ -1172,8 +1202,11 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                 let mut merged = stitched.persist(delta.nodes())?;
                 let merged_tree = TreeReference::from(*merged.root().as_bytes());
 
-                if let Some(twins) = &twins {
-                    Box::pin(twins.refuse(branch, store, env)).await?;
+                if let Some(twins) = &twins
+                    && let Some(believed) = Box::pin(twins.refuse(branch, store, env)).await?
+                {
+                    let merge = reconcile(branch, upstream, upstream_revision, Some(believed), env);
+                    return Box::pin(merge).await;
                 }
                 // Head selection mirrors the other merge paths, so
                 // mutual pulls quiesce.
@@ -1338,8 +1371,11 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
                     .persist(delta.nodes())?;
                 let merged_tree = TreeReference::from(*merged.root().as_bytes());
 
-                if let Some(twins) = &twins {
-                    Box::pin(twins.refuse(branch, store, env)).await?;
+                if let Some(twins) = &twins
+                    && let Some(believed) = Box::pin(twins.refuse(branch, store, env)).await?
+                {
+                    let merge = reconcile(branch, upstream, upstream_revision, Some(believed), env);
+                    return Box::pin(merge).await;
                 }
                 // The replay can degenerate, and the head selection must
                 // mirror the screened path's arms or mutual pulls mint
@@ -1456,8 +1492,11 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         .await?;
         let merged_tree = TreeReference::from(*merged.root().as_bytes());
 
-        if let Some(twins) = &twins {
-            Box::pin(twins.refuse(branch, store, env)).await?;
+        if let Some(twins) = &twins
+            && let Some(believed) = Box::pin(twins.refuse(branch, store, env)).await?
+        {
+            let merge = reconcile(branch, upstream, upstream_revision, Some(believed), env);
+            return Box::pin(merge).await;
         }
         let had_local_head = local_revision.is_some();
         let new_revision = match local_revision {
