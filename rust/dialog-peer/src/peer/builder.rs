@@ -411,9 +411,12 @@ impl<K, St, M> PeerBuilder<K, St, M> {
         self
     }
 
-    /// The directory space names resolve against, until the registry
-    /// resolves them by fact. Defaults to the [`at`](Self::at) location's
-    /// directory, else the current directory.
+    /// The directory this peer keeps its spaces in. Defaults to the
+    /// [`at`](Self::at) location's directory, else the current directory.
+    ///
+    /// A space is created here, and a recorded one is loaded from here when
+    /// the directory holds it, and from where it was recorded otherwise. So
+    /// a directory that was moved or copied is given by the path it has now.
     pub fn base(mut self, directory: Directory) -> Self {
         self.directory = Some(directory);
         self
