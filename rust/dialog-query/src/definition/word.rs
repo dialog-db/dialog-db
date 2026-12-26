@@ -204,6 +204,10 @@ pub(super) fn pick_name(pick: Pick) -> &'static str {
     }
 }
 
+pub(super) fn is_equality(value: &Value) -> bool {
+    matches!(value, Value::Symbol(is) if comparison(is.as_str()) == Some(Comparison::Equal))
+}
+
 pub(super) fn comparison(word: &str) -> Option<Comparison> {
     find(&COMPARISONS, word)
 }
@@ -229,9 +233,12 @@ pub(super) fn is_formula(name: &str) -> bool {
 }
 
 /// Whether `name`, which stands between two shapes, is one of Dialog's
-/// written in another way than a definition has it: short, `math-sum`, or as
-/// the engine spells it, `math/sum`.
+/// written in another way than a definition has it: short, `math-sum`, as the
+/// engine spells it, `math/sum`, or with a `/` before it.
 pub(super) fn is_respelled(name: &str) -> bool {
+    if let Some(name) = name.strip_prefix('/') {
+        return is_formula(name) || comparison(name).is_some() || is_respelled(name);
+    }
     if !name.contains('/') {
         return !name.is_empty() && !name.starts_with('?') && name != BLANK && name != REST;
     }

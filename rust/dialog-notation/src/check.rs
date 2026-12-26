@@ -2090,7 +2090,7 @@ mod tests {
         let [refused] = unsupported.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unsupported.diagnostics);
         };
-        assert!(matches!(&refused.refusal, Some(Error::Unsupported(_))));
+        assert!(matches!(&refused.refusal, Some(Error::UnknownFormula(..))));
         assert_eq!(started(refused), (1, 23));
         assert!(unsupported.steps.is_empty());
         Ok(())
@@ -2134,7 +2134,7 @@ mod tests {
                 .refusals()
                 .next()
                 .and_then(|refused| refused.refusal.as_ref()),
-            Some(Error::Unsupported(_))
+            Some(Error::UnknownFormula(..))
         ));
         assert!(refused.steps.is_empty());
         let after = check(&analyzer, "(select (?i :item/n ?n))");
@@ -2290,7 +2290,7 @@ mod tests {
         let [refusal] = checked.refusals().collect::<Vec<_>>()[..] else {
             panic!("one refusal: {:?}", checked.diagnostics);
         };
-        assert!(matches!(refusal.refusal, Some(Error::Unsupported(_))));
+        assert!(matches!(refusal.refusal, Some(Error::UnknownFormula(..))));
         assert_eq!(refusal.path.first(), Some(&Segment::Item(1)));
         assert_eq!(checked.declaration_forms, vec![0]);
         assert_eq!(checked.step_forms, vec![2]);

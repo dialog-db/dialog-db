@@ -1002,8 +1002,9 @@ pub enum Error {
     /// A premise written as a formula, `(input name output)`, whose name is
     /// that of none: the premise as written, the name, and what to write
     /// instead. A name with no slash is short for the same name under
-    /// `dialog/`, so `math-sum` is `dialog/math-sum`, and `math/sum`, as it
-    /// was written before 0.6, is a name of the author's own.
+    /// `dialog/`, so `math-sum` is `dialog/math-sum`. A name with another
+    /// namespace is the author's own, as is the spelling with a slash that
+    /// releases before 0.6 had.
     #[error("{0} applies `{1}`, which is no formula: {2}")]
     UnknownFormula(String, String, String),
     /// A write of a keyed concept that binds no key: the form, and the

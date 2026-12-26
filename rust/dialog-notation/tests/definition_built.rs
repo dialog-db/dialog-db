@@ -404,7 +404,7 @@ fn it_builds_what_must_not_hold() {
     );
     beside_form(
         vec![!text("out").starts_with("Draft")],
-        "(unless (?out starts-with \"Draft\"))",
+        "(unless (?out dialog/starts-with \"Draft\"))",
     );
 }
 
@@ -431,10 +431,22 @@ fn it_builds_every_constraint() {
                    (_ dialog/claim-one {:the :demo.probe/old :of ?e :is (natural ?old)})";
     use dialog_query::constraint::{AtLeast, AtMost, GreaterThan, LessThan};
     let compared: [(Constraint, &str); 4] = [
-        (LessThan::new(natural("age"), natural("old")).into(), "<"),
-        (AtMost::new(natural("age"), natural("old")).into(), "<="),
-        (GreaterThan::new(natural("age"), natural("old")).into(), ">"),
-        (AtLeast::new(natural("age"), natural("old")).into(), ">="),
+        (
+            LessThan::new(natural("age"), natural("old")).into(),
+            "dialog/<",
+        ),
+        (
+            AtMost::new(natural("age"), natural("old")).into(),
+            "dialog/<=",
+        ),
+        (
+            GreaterThan::new(natural("age"), natural("old")).into(),
+            "dialog/>",
+        ),
+        (
+            AtLeast::new(natural("age"), natural("old")).into(),
+            "dialog/>=",
+        ),
     ];
     for (constraint, name) in compared {
         agrees(
@@ -445,7 +457,7 @@ fn it_builds_every_constraint() {
     // The notation has no spelling of this one in a rule yet.
     beside_form(
         vec![text("out").starts_with("a")],
-        "(?out starts-with \"a\")",
+        "(?out dialog/starts-with \"a\")",
     );
     beside(
         Pattern::from(var("made")).is(text("out")),

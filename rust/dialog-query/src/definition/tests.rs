@@ -4,6 +4,7 @@ use dialog_corpus::helpers::{composite_bytes_encoded, composite_decodes};
 use std::collections::BTreeSet;
 use std::mem::take;
 
+mod names;
 mod numbers;
 
 /// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
@@ -208,7 +209,7 @@ fn it_writes_each_production_as_it_read_it() {
         "(?0 dialog/<= ?1)",
         "(?0 dialog/> ?1)",
         "(?0 dialog/>= ?1)",
-        "(?0 starts-with \"a\")",
+        "(?0 dialog/starts-with \"a\")",
         "(entity ?0)",
         "([:done :todo] ?0)",
     ];
@@ -840,7 +841,7 @@ fn it_refuses_another_way_to_write_a_definition() {
             "{is}: {refused:?}"
         );
     }
-    let name = "/f/f".parse().map(Value::Symbol);
+    let name = "/dialog/f".parse().map(Value::Symbol);
     if let Ok(name) = name {
         let premise = list(vec![value("?0"), name, value("?1")]);
         let head = "#{(_ dialog/claim-one {:the :c/d :of ?0 :is true})}";
@@ -1205,7 +1206,7 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
     assert_ne!(one("[1 _]"), one("[1 '_]"));
     assert_ne!(one("[1 ... _]"), one("[1]"));
     let input = |input: &str| {
-        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({input} f/f {{1}})");
+        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({input} dialog/f {{1}})");
         canonical_of(&said, &names(2, 0))
     };
     assert_ne!(input("{:a 1}"), input("'{:a 1}"));
@@ -1371,7 +1372,10 @@ fn it_says_each_part_in_one_way() {
             "({1} dialog/starts-with {2})",
             "({2} dialog/starts-with {1})",
         ),
-        ("({1} starts-with \"a\")", "(\"a\" dialog/starts-with {1})"),
+        (
+            "({1} dialog/starts-with \"a\")",
+            "(\"a\" dialog/starts-with {1})",
+        ),
         (
             "([{1} {0}] dialog/= [{2} {1}])",
             "([{1} {0}] dialog/= [{1} {2}])",
@@ -1651,7 +1655,7 @@ fn it_keeps_a_tie_where_no_number_can_stand() {
     let holds = |canonical: &Value, held: &str| {
         let mut parts = Vec::new();
         collect(canonical, &mut parts);
-        let equal = symbol("=");
+        let equal = Value::Symbol("dialog/=".parse().expect("a symbol"));
         assert!(parts.contains(&equal), "{held}: {canonical:?}");
     };
     for (premises, is) in [
@@ -1772,8 +1776,8 @@ fn it_numbers_as_the_format_says() {
     assert_eq!(
         [ring, read].map(|value| value.reference().to_string()),
         [
-            "4c289b1b83856cbe44baa43d22a4dc79767aea8bab07c3286ba38366bb5fc074",
-            "fdb9d45d876206750d539d8d1a99b9da6804961ed58389eb77eef291b3e9251f",
+            "70ada5b31237bec384dd9fc517883a28e3ea260a4f7f20905085bb504c9a4033",
+            "0b1b8a548b5ce2fe25acfe177c3509fd7b92fa8475c904b9508918cb64d6421c",
         ]
     );
 }
@@ -1957,50 +1961,4 @@ fn it_refuses_a_rule_that_takes_too_much_to_number() {
     let (premises, count) = apart(40);
     let definition = named_by(&premises, &names(count, 0));
     assert_eq!(definition.canonical(), Err(CanonicalError::Alike));
-}
-
-/// What stands between two shapes and picks a value is named in full: short,
-/// or as the engine spells it, it is refused as another spelling, and a name
-/// under `dialog/` that no release has yet is read and written back (#1871).
-#[dialog_common::test]
-fn it_takes_a_name_of_dialogs_in_full_alone() {
-    let premise = |premise: &str| Definition::read(&holding(premise));
-    for name in [
-        "math-sum",
-        "math/sum",
-        "=",
-        "starts-with",
-        "coalesce",
-        "position",
-        "math-new",
-    ] {
-        let refused = premise(&format!("({{:of ?0 :with 1}} {name} ?1)"));
-        assert!(
-            matches!(&refused, Err(ReadError::Spelling { .. })),
-            "{name}: {refused:?}"
-        );
-    }
-    for pick in ["claim/one", "claim-one", "claim-max"] {
-        let refused = premise(&format!("(_ {pick} {{:the :a/b :of ?0 :is ?1}})"));
-        assert!(
-            matches!(&refused, Err(ReadError::Spelling { .. })),
-            "{pick}: {refused:?}"
-        );
-    }
-    for name in ["app/slug", "dialog/a/b", "?2", "_"] {
-        let refused = premise(&format!("(?0 {name} ?1)"));
-        let expected = matches!(
-            &refused,
-            Err(ReadError::Expected {
-                expected: Part::Premise,
-                ..
-            })
-        );
-        assert!(expected, "{name}: {refused:?}");
-    }
-    for name in ["dialog/math-sum", "dialog/=", "dialog/math-new"] {
-        let form = holding(&format!("(?0 {name} ?1)"));
-        let read = Definition::read(&form).expect("a definition");
-        assert_eq!(read.write(), Ok(form), "{name}");
-    }
 }

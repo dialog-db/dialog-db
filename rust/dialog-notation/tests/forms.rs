@@ -355,7 +355,7 @@ fn it_refuses_the_formulas_it_does_not_know() -> Result<()> {
     let refused =
         refusals("(select (?i :grocery/name ?n) (?i :grocery/name ?n) (?n text/reverse ?r))")?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("the formula text/reverse")),
+        matches!(refused.as_slice(), [Error::UnknownFormula(_, name, _)] if name == "text/reverse"),
         "{refused:?}"
     );
     let refused = refusals(

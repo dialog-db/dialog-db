@@ -120,7 +120,7 @@ fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind()
         );
         // `assert-each`: one `induce` writing both facts when an item
         // is added.
-        assert_eq!(counted(&forms[..1], "(:memory claim/"), 2, "{forms:#?}");
+        assert_eq!(counted(&forms[..1], "(:memory claim-"), 2, "{forms:#?}");
         assert!(
             forms[0].contains("{:the :xyz.item/name :of ?i :is ?n}")
                 && forms[0].contains(r#"{:the :xyz.item/tag :of ?i :is "new"}"#),

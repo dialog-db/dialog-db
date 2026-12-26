@@ -14,6 +14,55 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a name with no slash is short for the same name under `dialog/`
+
+For [#1871](https://github.com/dialog-db/dialog-db/issues/1871).
+
+An author writes a formula by a name with no slash, and a stored definition
+holds the full one:
+
+```clj
+({:of ?a :with ?b} math-sum ?c)          ; an author's
+({:of ?0 :with ?1} dialog/math-sum ?2)   ; stored
+```
+
+So `math/sum` is now `math-sum`, `text/upper-case` `text-upper-case`,
+`entity/from` `entity-from`, `syntax/read` `syntax-read`, and `dialog/position`
+may be written `position`. A pick in a primitive form is `claim-one`,
+`claim-many`, `claim-max` or `claim-min`. `=`, `<`, `starts-with` and
+`coalesce` are written as before, and stored as `dialog/=` and so on.
+`view/html` keeps its name. Entries below this one use the names of before.
+
+What this changes for you:
+
+- Text of the notation that says `math/sum` or `claim/one` is refused,
+  `Error::UnknownFormula`, and the message gives the new name.
+  `scripts/rename-formulas.py PATH` in the repository respells files.
+- Any other formula there is none of is refused as `Error::UnknownFormula` too,
+  with the names there are. It was `Error::Unsupported`. In the answers of
+  `syntax-analyze` its code is `unknown-formula`.
+- `Definition::write` gives the full names and `Definition::read` takes no
+  others: a short name, or one of before, is `ReadError::Spelling`.
+  `definition::Formula::name` is the full name.
+- `dialog_notation::supplied::{READ, EXPAND, ANALYZE}` are the notation's names,
+  `syntax-read` and so on. The engine's are in `dialog_query::supplied`.
+- `dialog_query::formula::name` turns one spelling into another.
+- The JSON form of a premise is as it was: `"assert": "math/sum"`.
+
+Why: one rule says whose a name is. `math/`, `text/` and the others are now
+an author's to use, and no macro of theirs can take over a formula.
+
+#### Compatibility and migration
+
+- No rule stored by a release or on this branch is rewritten, and none changes
+  its identity: rule bodies hold the JSON form, whose names stay. A rule stored
+  from text of before answers as it did, and is shown back with the new names.
+- Text of the notation kept in a space, such as the source of a notebook's cell,
+  is not rewritten. It is refused when it is next checked, and has to be
+  respelled.
+- The canonical value of a rule ([#1613](https://github.com/dialog-db/dialog-db/issues/1613))
+  changes for every rule. Nothing stores or names a rule by it yet.
+
 ### A rule registry answers a concept by the names its reader gives
 
 [#1833](https://github.com/dialog-db/dialog-db/pull/1833), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).

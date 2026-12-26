@@ -261,7 +261,7 @@ fn twins(member: &Value) -> Result<Option<usize>, WriteError> {
         _ => (0, parts(member)),
     };
     Ok(match held.as_slice() {
-        [left, is, right] if word(is) == Some("=") && blanked(left)? == blanked(right)? => {
+        [left, is, right] if word::is_equality(is) && blanked(left)? == blanked(right)? => {
             Some(depth)
         }
         _ => None,

@@ -259,8 +259,9 @@ async fn it_refuses_prefix_and_labelled_formulas_and_unequal() -> Result<()> {
         let case = format!("(select (?t :todo/count ?n) (?n {operator} 1))");
         let refusal = refused(&case, TITLES).await?;
         assert!(
-            matches!(&refusal, Error::Unsupported(why)
-                if why.starts_with(&format!("(?n {operator} 1) applies the formula {operator}: the formulas are"))),
+            matches!(&refusal, Error::UnknownFormula(form, name, instead)
+                if form == &format!("(?n {operator} 1)") && name == operator
+                    && instead.starts_with("the formulas are")),
             "{case}: {refusal:?}"
         );
     }

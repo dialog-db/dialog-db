@@ -31,7 +31,7 @@ use crate::Error;
 use crate::compile::{ENGINE_FORMULAS, engine_name};
 use crate::pattern::REST;
 use crate::syntax::Syntax;
-use dialog_query::formula::name::short_of;
+use dialog_query::formula::name::{respelled, short_of};
 
 use super::primitive::{Fact, Premise, Selector, The};
 use super::{member, option, typed};
@@ -40,7 +40,7 @@ use super::{member, option, typed};
 const ENTITY_FROM: &str = "entity-from";
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
-    Error::Refused(format!("{what}: {error}"))
+    Error::Refused(format!("{what}: {}", respelled(&error.to_string())))
 }
 
 /// The engine's spelling of `proposition`, its cells.

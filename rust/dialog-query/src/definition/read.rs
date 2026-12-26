@@ -170,7 +170,7 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
                 }));
             }
             if !word::is_formula(name) {
-                return match word::is_respelled(name.strip_prefix('/').unwrap_or(name)) {
+                return match word::is_respelled(name) {
                     true => Err(ReadError::spelling(
                         value,
                         "with its name in full, under `dialog/`: `dialog/math-sum`, `dialog/=`, \

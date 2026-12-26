@@ -2318,7 +2318,7 @@ async fn it_says_where_a_warning_and_a_refusal_are() -> Result<()> {
     );
     assert!(matches!(
         refused.downcast::<Error>(),
-        Ok(Error::Unsupported(_))
+        Ok(Error::UnknownFormula(..))
     ));
 
     // A refusal by the analyzer says where the part it is about is.

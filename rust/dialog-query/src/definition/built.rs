@@ -831,7 +831,7 @@ fn value<T: Typed>(term: &EngineTerm<T>) -> Said<Shape> {
             let (kind, absent) = said(term.kind().as_ref())?;
             let held = match name {
                 Some(name) => Term::Variable {
-                    name: full_of(name),
+                    name: name.to_string(),
                     kind,
                 },
                 None => Term::Blank { kind },
@@ -853,7 +853,7 @@ fn bare<T: Typed>(term: &EngineTerm<T>) -> Said<Term> {
         EngineTerm::Variable {
             name: Some(name), ..
         } => Term::Variable {
-            name: full_of(name),
+            name: name.to_string(),
             kind: None,
         },
     })

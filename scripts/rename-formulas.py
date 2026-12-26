@@ -54,7 +54,10 @@ FULL = [
 ]
 
 # Files that say the engine's names, or the old ones, on purpose.
-KEEP = {"rust/dialog-notation/tests/formula_names.rs"}
+KEEP = {
+    "rust/dialog-notation/tests/formula_names.rs",
+    "rust/dialog-query/src/definition/tests/names.rs",
+}
 
 SUFFIXES = {".rs", ".clj", ".json", ".md", ".py"}
 
@@ -66,7 +69,7 @@ OLD = re.compile(
 ENGINE = re.compile(r'"assert\\?"\]?\s*[:,]\s*\\?"$')
 # A string, or what would be taken for the start of one.
 STRING = re.compile(r"""'(?:[^'\\]|\\.)'|""" + r'r(#+)"(?s:.*?)"\1|r"[^"]*"|"(?:[^"\\]|\\(?s:.))*"|//[^\n]*')
-WORD = re.compile(r'(?<=[\w)\]}"_?])(\s+)(' + WORDS + r')(?=\s+[-\w("\[{?:`\'#_])')
+WORD = re.compile(r'(?<=[\w)\]}"_?])(\s+)(' + WORDS + r')(?=\s+[-\\\w("\[{?:`\'#_])')
 
 
 def renamed(text, full):

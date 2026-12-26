@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dialog_corpus::{Entity, Relation, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::error::TypeError;
+use dialog_query::formula::name::{engine, respelled};
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
@@ -2072,6 +2073,7 @@ pub(crate) fn entry(
 }
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
+    let error = respelled(&error.to_string());
     Error::Refused(format!("Dialog-DB refuses {what}: {error}"))
 }
 
@@ -2505,8 +2507,7 @@ fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error
 /// The engine's name of the formula `name`, as the JSON form of a premise
 /// has it.
 pub(crate) fn engine_name(name: &str) -> Result<&'static str, Error> {
-    dialog_query::formula::name::engine(name)
-        .ok_or_else(|| Error::unknown_formula(&format!("({name} …)"), name))
+    engine(name).ok_or_else(|| Error::unknown_formula(&format!("({name} …)"), name))
 }
 
 /// The engine's quotient, which the notation divides floats by
