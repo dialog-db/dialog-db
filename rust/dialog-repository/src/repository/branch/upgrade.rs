@@ -194,7 +194,8 @@ use dialog_effects::blob::{Import as BlobImport, Read as BlobRead, Size as BlobS
 use dialog_effects::memory::{Publish, Resolve};
 use dialog_query::ConceptDescriptor;
 use dialog_query::migration::{
-    Rewritten, Unmapped, concept_identity_v0, concept_identity_v1, rewrite_body,
+    Rewritten, SizedFloats, Unmapped, concept_identity_v0, concept_identity_v1_of,
+    holds_single_float, rewrite_body,
 };
 use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
@@ -293,6 +294,15 @@ pub struct RulesUpgraded {
     /// bound such as `cm:` that names neither; both match differently
     /// now, and both read exactly as a rule written on this release.
     pub ordered_layers: Vec<(Entity, Vec<OrderedLayer>)>,
+    /// Rule entities whose body, as 0.3.0 to 0.5.0 stored it, reads or
+    /// concludes an attribute under `float:32`. Each is moved as any other,
+    /// and reads that attribute under `float:`, so it may match differently:
+    /// those releases gave each number rounded to the nearest single, and
+    /// this one gives the number stored
+    /// ([`dialog_query::migration`]). A rule under `float:64` answers as it
+    /// did, and is not listed. Each is listed by the run that moves it only,
+    /// which withdraws the body that says so.
+    pub sized_floats: Vec<Entity>,
     /// Each `dialog.rule/name` a moved rule was stored with that is no
     /// name now, by the entity the rule was stored under: no symbol, or one
     /// no keyword spells, such as `a/b/c`. No release and no build of this
@@ -616,7 +626,7 @@ impl UpgradeRules<'_> {
         let mut transaction = branch.transaction().restating();
         // What the upgrade withdraws past the gate, as machinery.
         let mut withdrawn: Vec<Instruction> = Vec::new();
-        let mut conclusions: Vec<ConceptDescriptor> = Vec::new();
+        let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
         let mut decoded = Vec::with_capacity(sources.len());
         // The entities that keep a body the upgrade leaves as it is: one
         // it cannot read, or whose rule it would not install.
@@ -724,6 +734,9 @@ impl UpgradeRules<'_> {
             if renamed && !upgraded.renamed.contains(&stored.of) {
                 upgraded.renamed.push(stored.of.clone());
             }
+            if holds_single_float(bytes) && !upgraded.sized_floats.contains(&stored.of) {
+                upgraded.sized_floats.push(stored.of.clone());
+            }
             decoded.push((stored, rule));
         }
         // The entities that hold a body stored under its identity. The
@@ -756,11 +769,12 @@ impl UpgradeRules<'_> {
                 continue;
             };
             let identity = rule.identity();
+            let floats = SizedFloats::of_head(bytes);
             if !conclusions
                 .iter()
-                .any(|known| known.this() == rule.conclusion().this())
+                .any(|(known, read)| *read == floats && known.this() == rule.conclusion().this())
             {
-                conclusions.push(rule.conclusion().clone());
+                conclusions.push((rule.conclusion().clone(), floats));
             }
             if identity == stored.of {
                 // Under its identity: rewritten if its body is in an
@@ -879,10 +893,13 @@ impl UpgradeRules<'_> {
         }
         // A transient marker under a concluded concept's earlier
         // identities, moved to its current one.
-        for concept in conclusions {
+        for (concept, floats) in conclusions {
             let current = concept.this();
-            for earlier in [concept_identity_v0(&concept), concept_identity_v1(&concept)] {
-                if earlier == current {
+            for earlier in [
+                concept_identity_v0(&concept),
+                concept_identity_v1_of(&concept, &floats),
+            ] {
+                if earlier == current || upgraded.remarked.iter().any(|(of, _)| *of == earlier) {
                     continue;
                 }
                 let marked = branch

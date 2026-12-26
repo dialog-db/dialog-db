@@ -515,6 +515,20 @@ its keys in a `CredentialStore` there, and its space `replica`, whose branch
 It holds what no fact on a branch does: the cell in which 0.5.0 kept how far
 its rules had run. `../../upgrade_firing_tests.rs` upgrades it.
 
+# Fixtures of rules over a sized float
+
+`v0.5.0-sized-floats.json` is what 0.5.0 stores for rules that read or
+conclude a `float:32` or a `float:64`, and what it answered from them. For
+each of the two types there are nine cases: a value copied, a join of two
+relations, one concept naming both, a constant, a comparison, a sum, a
+cardinality-many read, an optional field, and a rule over what another
+derives, whose concept is transient. A case holds the facts 0.5.0 wrote in
+`dialog.rule/` and `dialog.concept/` (`installed`), the facts committed after
+(`facts`), the concepts asked for (`ask`, as 0.5.0 spells them) and the rows
+of each (`answers`). It was captured on a checkout of `v0.5.0`, by a test
+that installs each case's rules on a branch, commits its facts and reads
+both back.
+
 # Fixtures of rules typed by the order of their premises
 
 `notation-f678185cd.json` is what `feat/notation-integration` at

@@ -527,6 +527,121 @@ async fn revoked_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
+/// A rule moved here, withdrawn after, by this replica or by a peer, and then
+/// received again or installed again is new, as one never moved is: it fires
+/// over everything that holds, not over what came since the earlier release
+/// stopped.
+async fn withdrawn_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = labels()?;
+    for (by_peer, received) in [(false, false), (false, true), (true, false), (true, true)] {
+        let repo = test_repo(session, peer).await;
+        let branch = repo.branch("main").open().perform(session).await?;
+        let held = [
+            ("user/name", "id:ann", text("Ann")),
+            ("out/label", "id:ann", text("Edited")),
+        ];
+        stored(&branch, session, &rule, &held).await?;
+        commits(&branch, session, "before").await?;
+        upgrades(&branch, session, &rule).await?;
+        writes(&branch, session, "user/name", "id:bob", text("Bob")).await?;
+        writes(&branch, session, "out/label", "id:bob", text("Edited")).await?;
+
+        if by_peer {
+            let mut withdrawn = Changes::new();
+            rule.clone().retract(&mut withdrawn);
+            arrive(&branch, session, withdrawn).await?;
+            branch.refresh(session).await?;
+        } else {
+            let withdrawn = branch.transaction().retract(rule.clone());
+            withdrawn.commit().publish().perform(session).await?;
+            branch.refresh(session).await?;
+        }
+        commits(&branch, session, "without the rule").await?;
+        writes(&branch, session, "user/name", "id:cat", text("Cat")).await?;
+        for (of, label) in [
+            ("id:ann", vec![text("Edited")]),
+            ("id:bob", vec![text("Edited")]),
+            ("id:cat", vec![]),
+        ] {
+            let labels = values(&branch, session, "out/label", of).await?;
+            assert_eq!(labels, label, "{of}: withdrawn, it does not fire");
+        }
+
+        if received {
+            let mut again = Changes::new();
+            rule.clone().assert(&mut again);
+            arrive(&branch, session, again).await?;
+            branch.refresh(session).await?;
+            commits(&branch, session, "received again").await?;
+        } else {
+            let again = branch.transaction().assert(rule.clone());
+            again.commit().publish().perform(session).await?;
+            branch.refresh(session).await?;
+        }
+        for (of, name) in [("id:ann", "Ann"), ("id:bob", "Bob"), ("id:cat", "Cat")] {
+            assert_eq!(
+                values(&branch, session, "out/label", of).await?,
+                [text(name)],
+                "{of}: withdrawn by a peer {by_peer}, received {received}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An application that installs its rules each time it starts installs them
+/// again over an upgraded store: nothing fires, on the branch alone or through
+/// a stack, and a name that comes after fires the rule once.
+async fn started_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    for stacked in [false, true] {
+        for (rule, the, held, fired) in [
+            (labels()?, "out/label", text("Edited"), vec![text("Bob")]),
+            (forgets()?, "user/nick", text("back"), vec![]),
+            (counts()?, "user/visits", natural(1), vec![natural(2)]),
+        ] {
+            let repo = test_repo(session, peer).await;
+            let branch = repo.branch("main").open().perform(session).await?;
+            let facts = [
+                ("user/name", "id:ann", text("Ann")),
+                (the, "id:ann", held.clone()),
+            ];
+            stored(&branch, session, &rule, &facts).await?;
+            commits(&branch, session, "before").await?;
+            upgrades(&branch, session, &rule).await?;
+            for start in ["first", "second"] {
+                if stacked {
+                    let stack = branch.stack().perform(session).await?;
+                    let installs = stack.transaction().assert(rule.clone());
+                    installs.commit().publish().perform(session).await?;
+                } else {
+                    let installs = branch.transaction().assert(rule.clone());
+                    installs.commit().publish().perform(session).await?;
+                }
+                branch.refresh(session).await?;
+                assert_eq!(
+                    values(&branch, session, the, "id:ann").await?,
+                    [held.clone()],
+                    "{the}: the {start} start, stacked {stacked}"
+                );
+            }
+            let late = [
+                ("user/name", "id:bob", text("Bob")),
+                (the, "id:bob", held.clone()),
+            ];
+            arrived(&branch, session, &late).await?;
+            for note in ["after", "later"] {
+                commits(&branch, session, note).await?;
+                let bob = values(&branch, session, the, "id:bob").await?;
+                assert_eq!(bob, fired, "{the}: a name that came {note}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A rule that came here in its old form, by a pull after this replica ran
 /// its rules, was never run here: the upgrade installs it, and it fires over
 /// what holds.
@@ -1144,6 +1259,42 @@ async fn it_fires_no_rule_on_what_a_moved_one_derives_on_a_filesystem_branch() -
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     derived_scenario(&session, &peer).await
+}
+
+#[dialog_common::test]
+async fn it_fires_a_moved_rule_withdrawn_and_back_over_what_holds_on_a_volatile_branch()
+-> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(withdrawn_scenario(&session, &peer)).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_a_moved_rule_withdrawn_and_back_over_what_holds_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_a_moved_rule_withdrawn_and_back_over_what_holds_on_a_filesystem_branch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    Box::pin(withdrawn_scenario(&session, &peer)).await
+}
+
+#[dialog_common::test]
+async fn it_fires_no_rule_an_application_installs_again_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    Box::pin(started_scenario(&session, &peer)).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_no_rule_an_application_installs_again_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_rule_an_application_installs_again_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    Box::pin(started_scenario(&session, &peer)).await
 }
 
 /// The replica 0.5.0 itself wrote (`transaction/fixtures/README.md`), opened

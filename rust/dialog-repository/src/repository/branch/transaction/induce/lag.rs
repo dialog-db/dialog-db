@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_corpus::history::Edition;
+use dialog_corpus::history::{Edition, Version};
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
     Cardinality, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey, Fact,
@@ -781,7 +781,7 @@ pub(super) async fn upgraded<Env: RuleEnv>(
 
     let then = match branch.owed().inherited(env).await? {
         Some(inherited) => inherited.at,
-        None => Some(ran),
+        None => Some(ran.clone()),
     };
     let Some(at) = &then else {
         return Ok(());
@@ -827,8 +827,25 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     };
     let mut rules = BTreeSet::new();
     let mut entities = BTreeSet::new();
-    for rule in entered {
-        if let Some(olds) = held.get(&rule) {
+    // Where the rules last ran with no body of one, it was withdrawn since,
+    // and is new here.
+    let ran = (*at != ran).then_some(&ran);
+    let moved = entered.into_iter().filter_map(|rule| {
+        let olds = held.get(&rule)?;
+        Some((rule, olds))
+    });
+    let moved = moved.map(async |(rule, olds)| {
+        let Some(ran) = ran else {
+            return Ok((rule, olds, true));
+        };
+        let bodies = olds
+            .iter()
+            .map(|old| on_entity(&archive, ran, &source, old, store));
+        let bodies = try_join_all(bodies).await?;
+        Ok::<_, CommitError>((rule, olds, bodies.iter().any(|held| !held.is_empty())))
+    });
+    for (rule, olds, runs) in try_join_all(moved).await? {
+        if runs {
             entities.extend(olds.iter().cloned());
             entities.insert(rule.clone());
             rules.insert(rule);
@@ -1512,7 +1529,11 @@ async fn difference(
     let mut rows = Vec::new();
     let mut left = Vec::new();
     let mut entered = Vec::new();
-    let derives = derives_attr();
+    let (derives, on, source) = (derives_attr(), on_attr(), source_attr());
+    // The versions of a rule's body, or of the row that starts it, in the one
+    // tree, until the other's is met.
+    let mut starts: BTreeMap<_, Vec<Version>> = BTreeMap::new();
+    let mut stands = BTreeSet::new();
     let mut repointed = BTreeSet::new();
     let mut seen = BTreeSet::new();
     while let Some(change) = diff.try_next().await? {
@@ -1567,10 +1588,26 @@ async fn difference(
                 }
             }
         }
+        if fact.the == on || fact.the == source {
+            let versions: Vec<_> = datum.versions().copied().collect();
+            let other = starts.insert(identity(&fact), versions.clone());
+            if other.is_some_and(|other| versions.iter().any(|at| other.contains(at))) {
+                stands.insert(identity(&fact));
+            }
+        }
         rows.push(if arriving {
             Instruction::Assert(fact, Cardinality::Many)
         } else {
             Instruction::Retract(fact)
+        });
+    }
+    // A row written again while it was held neither entered nor left. One
+    // taken back and written anew shares no write with what it was.
+    if !stands.is_empty() {
+        rows.retain(|row| match row {
+            Instruction::Assert(fact, _) | Instruction::Retract(fact) => {
+                (fact.the != on && fact.the != source) || !stands.contains(&identity(fact))
+            }
         });
     }
     Ok(Difference {
