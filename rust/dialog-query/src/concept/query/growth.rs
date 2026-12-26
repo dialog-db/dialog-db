@@ -42,8 +42,9 @@
 //! through on the way is not: that is up to how the rule is joined, which its
 //! author cannot see.
 
-use super::fixpoint::{Row, key_of};
+use super::fixpoint::{Answer, Row, key_of};
 use super::turn::Turn;
+use crate::attribute::layer::LayersRead;
 use crate::constraint::Constraint;
 use crate::parameters::Parameters;
 use crate::pattern::Pattern;
@@ -261,6 +262,7 @@ pub(super) fn is_outgrown(error: &EvaluationError) -> bool {
 #[derive(Clone, Debug)]
 pub(super) struct Weight {
     growing: BTreeMap<Entity, BTreeSet<Arc<str>>>,
+    pub(super) finds: Finds,
     pub(super) bytes: usize,
 }
 
@@ -268,13 +270,14 @@ impl Weight {
     pub(super) fn new(counting: Counting) -> Self {
         Weight {
             growing: counting.growing,
+            finds: counting.finds,
             bytes: 0,
         }
     }
 
     /// Whether the rows are weighed by `counting`.
     pub(super) fn is_by(&self, counting: &Counting) -> bool {
-        self.growing == counting.growing
+        self.growing == counting.growing && self.finds == counting.finds
     }
 
     /// What grows of `row` weighs.
@@ -570,6 +573,33 @@ pub(super) struct Counting {
     pub(super) growing: BTreeMap<Entity, BTreeSet<Arc<str>>>,
     /// The rules that read the recursion more than once.
     pub(super) joins: Vec<Vec<Read>>,
+    pub(super) finds: Finds,
+}
+
+/// Which answers the premises of a recursion find: the layers they read each
+/// concept in whose stored facts are read in several ways. A read that leaves
+/// the recursion may find stored rows that none of them does. The recursion
+/// neither made those nor joins them, so they do not count: were they to, a
+/// rule would be left out or not by how the recursion is asked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Finds(pub(super) BTreeMap<Entity, HashSet<LayersRead>>);
+
+impl Finds {
+    /// How the recursion holds a row of `concept` by `answers`: `None` where
+    /// its premises find none of them, or else whether one they find is there
+    /// without it.
+    pub(super) fn holding<'a>(
+        &self,
+        concept: &Entity,
+        answers: impl IntoIterator<Item = &'a Answer>,
+    ) -> Option<bool> {
+        let found = |answer: &&Answer| match &answer.read {
+            None => true,
+            Some(read) => (self.0.get(concept)).is_some_and(|reads| reads.contains(read)),
+        };
+        let given = answers.into_iter().filter(found).map(|answer| answer.given);
+        given.reduce(|one, other| one || other)
+    }
 }
 
 /// One of several reads of a recursion in a rule's body.
@@ -796,6 +826,15 @@ impl Made {
         }
     }
 
+    /// How the recursion holds a row ([`Finds::holding`]).
+    pub(super) fn holding<'a>(
+        &self,
+        concept: &Entity,
+        answers: impl IntoIterator<Item = &'a Answer>,
+    ) -> Option<bool> {
+        self.counting.finds.holding(concept, answers)
+    }
+
     /// Whether the operand of `concept` grows.
     pub(super) fn grows(&self, concept: &Entity, operand: &str) -> bool {
         let growing = self.counting.growing.get(concept);
@@ -849,20 +888,20 @@ impl Made {
         })
     }
 
-    /// Works out from the links which rows of `rows` count, and counts them.
+    /// Works out from the links which rows of `rows` count, and counts them,
+    /// with `held` rows held, of which these are the ones the recursion reads.
     /// `open` are the reads that leave operands open, with those they bind.
     pub(super) async fn recount(
         &mut self,
         rows: &[(&Entity, &Row, bool)],
+        held: usize,
         open: &[(Entity, BTreeSet<String>)],
         turn: &mut Turn,
     ) {
         let Some(mut links) = self.links.take() else {
             return;
         };
-        let mut held = 0;
         for &(concept, row, _) in rows {
-            held += 1;
             turn.took(1).await;
             for (read, bound) in open.iter().filter(|(read, _)| read == concept) {
                 let from = links.id((concept.clone(), self.place(concept, row)));
@@ -1139,6 +1178,7 @@ mod tests {
         let counting = Counting {
             growing: [(concept.clone(), growing)].into(),
             joins: Vec::new(),
+            finds: Finds::default(),
         };
         (Made::new(counting), concept)
     }
@@ -1223,6 +1263,7 @@ mod tests {
                     (concept.clone(), &first),
                     (concept.clone(), &second),
                 ])],
+                finds: Finds::default(),
             })
         };
         let rows: Vec<Row> = (0..60u128)

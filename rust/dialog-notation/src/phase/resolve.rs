@@ -3868,6 +3868,27 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     let missing = |value: &String| !required.contains(value) && common.get(value) == Some(&None);
+    // The number type a formula makes each value of, or the greatest or the
+    // least of a relation is, the first by its text.
+    let mut numbers: std::collections::BTreeMap<String, Read> = Default::default();
+    let mut formulas: Vec<(String, usize, String, String)> = premises
+        .iter()
+        .enumerate()
+        .filter_map(|(at, premise)| {
+            let (name, word) = super::view::number_made(premise)
+                .map(|(name, word)| (name.to_string(), word))
+                .or_else(|| number_kept(premise, relations))?;
+            Some((premise.to_string(), at, name, word))
+        })
+        .collect();
+    formulas.sort();
+    for (_, at, name, word) in formulas {
+        if let Some(read) = primitives(&word) {
+            let value = find(&root, &name);
+            let made = (name, word, read, at, false);
+            numbers.entry(value).or_insert(made);
+        }
+    }
     for (at, reads) in asked {
         let premise = &premises[at];
         // The premise at a place, where it is not this one.
@@ -3880,6 +3901,7 @@ pub(crate) fn read_as_disjoint_types(
             let Some(read) = primitives(&word) else {
                 continue;
             };
+            let number = numbers.get(&value);
             let (may, reads) = met.entry(value).or_insert_with(|| (read, Vec::new()));
             let Some(both) = meet_values(*may, read) else {
                 // The read it contradicts: one no value of both is, or
@@ -3900,7 +3922,7 @@ pub(crate) fn read_as_disjoint_types(
             // Tied by `=` alike: a rule's closure makes the two one
             // variable, so its reads would meet as above.
             if let Some((first, was, _, there, _)) =
-                reads.iter().find(|(_, _, earlier, _, earlier_optional)| {
+                (reads.iter().chain(number)).find(|(_, _, earlier, _, earlier_optional)| {
                     (optional || *earlier_optional) && crossed(*earlier, read)
                 })
             {
@@ -3913,6 +3935,22 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     None
+}
+
+/// The variable `premise` binds to the greatest or the least of a relation,
+/// `(?c :c/m* (max ?n))`, and the number type its claim keeps it in.
+fn number_kept(premise: &Syntax, relations: &Relations) -> Option<(String, String)> {
+    let (subject, relation, value) = fact_parts(premise)?;
+    let Syntax::Variable(name) =
+        super::wrapped(&value, "max").or_else(|| super::wrapped(&value, "min"))?
+    else {
+        return None;
+    };
+    let claim = relations.fitting(relation.as_label()?, subject?, &value, false);
+    match &claim.ok()?.value {
+        Type::Word(word) if super::claim::number(word) => Some((name.clone(), word.clone())),
+        _ => None,
+    }
 }
 
 /// Whether a fact's value as written may be missing: an `option` at any
