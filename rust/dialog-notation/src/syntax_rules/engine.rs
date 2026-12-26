@@ -32,14 +32,14 @@ use super::{Eval, fit, record, stored};
 use crate::check::check;
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
-use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, optional, row_key};
+use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, optional, rest_of, row_key};
 use crate::phase;
 use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
 use crate::primitive::{FOLDS, LIST, QUASIQUOTE, QUOTE};
 use crate::store::LeftOut;
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
-use crate::{Analyzer, Error, Path, Segment, Step, data};
+use crate::{Analyzer, Error, Path, Segment, Step, data, select};
 
 /// How many characters of what tells a rule from another are said beside
 /// its name.
@@ -155,7 +155,7 @@ struct Compiled {
     /// ([`lower::origin`]): the driver asks these, and no rule is told
     /// from another by one.
     origin: bool,
-    /// Whether it is the copy of a rule that reads `:syntax/origin*`, in
+    /// Whether it is the copy of a rule that reads `:syntax-origin*`, in
     /// a premise of its own or through a relation such a rule concludes:
     /// it answers the later query.
     later: bool,
@@ -203,7 +203,7 @@ impl Laid {
     /// itself: the driver asks the copies alone (a premise that reads
     /// what the rules conclude is refused), and a rule nothing asks is
     /// not checked and compiled. The copy of a rule that reads
-    /// `:syntax/origin*` (`later`) concludes the relation the later
+    /// `:syntax-origin*` (`later`) concludes the relation the later
     /// query asks.
     ///
     /// The error is the driver's own: a lowered rule that concludes
@@ -634,7 +634,7 @@ struct Asked {
     /// `None` where none of them concludes anything about one.
     ask: Option<PremiseQuery>,
     /// The query of what the rules laid here that read
-    /// `:syntax/origin*` conclude about a form; `None` where none does.
+    /// `:syntax-origin*` conclude about a form; `None` where none does.
     later: Option<PremiseQuery>,
     /// The rules laid here, as the layer every query reads them
     /// through: built once, it keeps the store its first query builds
@@ -996,7 +996,7 @@ impl Rules {
             .map(|rule| rule.canonical(kept))
             .collect::<Result<Vec<_>, _>>()?;
         // The rules that read what other rules concluded about a form,
-        // `:syntax/origin*` or a relation of a conclusion, in a premise of
+        // `:syntax-origin*` or a relation of a conclusion, in a premise of
         // their own or through a relation such a rule concludes: they are
         // asked after the others, with what those concluded given. A
         // relation is what it is kept under, whatever it is called.
@@ -1398,7 +1398,7 @@ impl Rules {
     /// `rule` as the driver says it: the name its author gives it and
     /// the first characters of what tells it from another,
     /// `greet/hi#4Xk9aB`, or, for a rule with no name, the relation it
-    /// concludes and those characters, `syntax/expansion*#4Xk9aB`. One
+    /// concludes and those characters, `syntax-expansion*#4Xk9aB`. One
     /// rule written under several names is said by the least of them,
     /// and one that concludes several relations by the least of those.
     ///
@@ -2219,7 +2219,7 @@ impl Rules {
         })
     }
 
-    /// `gathered` as rows of `:syntax/origin*`, each once, in the order
+    /// `gathered` as rows of `:syntax-origin*`, each once, in the order
     /// of the text of their forms: the rule of each by the entity that
     /// tells it from another ([`told`](Self::told)), so one rule written
     /// twice, or in two spellings, gives one row. A conclusion that
@@ -2556,6 +2556,25 @@ impl Rules {
             .collect())
     }
 
+    /// The refusal of `form`, which no rule concludes anything of: it names
+    /// the keys a rule of its word would take it with, where it leaves out
+    /// those and fits otherwise.
+    fn unfit(&self, form: &Syntax) -> Error {
+        let patterns = self.written.read.iter().flat_map(lower::Read::patterns);
+        for pattern in patterns.filter(|pattern| pattern.applies() == form.applies()) {
+            let mut keys = Vec::new();
+            let without = lacking(form, pattern, &mut keys);
+            if keys.is_empty() {
+                continue;
+            }
+            let (fits, _) = bounded(FORM_WORK, || every(form, &without, Order::Written));
+            if fits.is_ok_and(|ways| !ways.is_empty()) {
+                return Error::Lacking(form.to_string(), keys.join(" and "));
+            }
+        }
+        Error::Unknown(form.to_string())
+    }
+
     /// Take what the rules concluded about the whole form `chain` of
     /// `walk` is at: each of its expansions is asked about next, on a
     /// chain of its own, and its results are forms it stands for.
@@ -2578,7 +2597,7 @@ impl Rules {
                          {MAX_DEPTH} deep",
                         chain.form
                     )),
-                    false => Error::Unknown(chain.form.to_string()),
+                    false => self.unfit(&chain.form),
                 });
             }
             Outcome::Refused(error) => return Err(error),
@@ -2669,7 +2688,7 @@ impl Rules {
                     "{node} is written inside {written}, and its rules conclude {}: a claim, \
                      an induction or a deduction is what a form written on its own stands \
                      for. A form inside another is given the one form compiled in its place, \
-                     by `:syntax/expansion*`",
+                     by `:syntax-expansion*`",
                     match results.len() {
                         1 => "a result of it".to_string(),
                         many => format!("{many} results of it"),
@@ -3459,6 +3478,55 @@ fn parts_of(form: &Syntax) -> Box<dyn Iterator<Item = &Syntax> + '_> {
 /// Each of `rules` between backticks, as a refusal lists them.
 fn quoted(rules: Vec<String>) -> Vec<String> {
     rules.into_iter().map(|rule| format!("`{rule}`")).collect()
+}
+
+/// `pattern` without the keys it needs and `form` leaves out, each noted in
+/// `keys`. Parts in order are looked at up to a `...`, where the two no
+/// longer stand side by side.
+fn lacking(form: &Syntax, pattern: &Syntax, keys: &mut Vec<String>) -> Syntax {
+    match (form, pattern) {
+        (Syntax::Application(_, given), Syntax::Application(operator, asked)) => {
+            let mut aligned = true;
+            let mut items = Vec::with_capacity(asked.items.len());
+            for (at, item) in asked.items.iter().enumerate() {
+                aligned &= rest_of(item).is_none();
+                items.push(match given.items.get(at) {
+                    Some(part) if aligned => lacking(part, item, keys),
+                    _ => item.clone(),
+                });
+            }
+            let mut terms = BTreeMap::new();
+            for (label, term) in &asked.terms {
+                let term = match given.terms.get(label) {
+                    Some(part) => lacking(part, term, keys),
+                    None if phase::option(term).is_none() => {
+                        keys.push(format!("`:{label}`"));
+                        continue;
+                    }
+                    None => term.clone(),
+                };
+                terms.insert(label.clone(), term);
+            }
+            Syntax::Application(operator.clone(), Parameters { items, terms })
+        }
+        (Syntax::Map(given), Syntax::Map(asked)) if !select::is_set(pattern) => {
+            let mut entries = Vec::with_capacity(asked.len());
+            for (key, held) in asked {
+                let part = given.iter().find(|(other, _)| other == key);
+                match (part, phase::member(key)) {
+                    (Some((_, part)), _) => {
+                        entries.push((key.clone(), lacking(part, held, keys)));
+                    }
+                    (None, Some(name)) if phase::option(held).is_none() => {
+                        keys.push(format!("`:{name}`"));
+                    }
+                    (None, _) => entries.push((key.clone(), held.clone())),
+                }
+            }
+            Syntax::Map(entries)
+        }
+        _ => pattern.clone(),
+    }
 }
 
 /// The refusal of `form`, whose patterns or whose template ran out of
@@ -4251,7 +4319,7 @@ mod tests {
         );
         let rule = Lowered {
             name: Some("app/odd".into()),
-            relations: vec!["syntax/expansion".into()],
+            relations: vec!["syntax-expansion".into()],
             words: Vec::new(),
             concludes: vec![Conclusion::Expansion],
             rules: vec![form],
@@ -4283,11 +4351,11 @@ mod tests {
     /// of the rule that has none, of that rule alone.
     #[dialog_common::test]
     async fn a_compile_tells_its_rules_apart_only_where_that_is_read() -> anyhow::Result<()> {
-        let text = "(deduce (?f :syntax/expansion* `(assert (?t :app/x 1)))
-               (?f :syntax/form `(app/one ?t)))
-             (deduce (?f :syntax/expansion* `(assert (?t :app/y 1))) :name :app/other
-               (?f :syntax/form `(app/one ?t))
-               (unless (?f :syntax/expansion* _)))";
+        let text = "(deduce (?f :syntax-expansion* `(assert (?t :app/x 1)))
+               (?f :syntax-form `(app/one ?t)))
+             (deduce (?f :syntax-expansion* `(assert (?t :app/y 1))) :name :app/other
+               (?f :syntax-form `(app/one ?t))
+               (unless (?f :syntax-expansion* _)))";
         for eval in [Eval::Inverted, Eval::Engine] {
             let (operator, _profile) = test_session_with_peer().await;
             let rules = Rules::read_by(text, eval)?;
@@ -4304,7 +4372,7 @@ mod tests {
             let through = expanded.iter().flatten().flat_map(|form| &form.through);
             let names = rules.names(&through.copied().collect::<Vec<_>>());
             assert!(
-                matches!(names.as_slice(), [name] if name.starts_with("syntax/expansion*#")),
+                matches!(names.as_slice(), [name] if name.starts_with("syntax-expansion*#")),
                 "{eval:?}: {names:?}"
             );
             assert!(rules.told.get().is_none(), "{eval:?}: told to name one");
@@ -4321,17 +4389,17 @@ mod tests {
     #[dialog_common::test]
     async fn no_rule_reads_the_facts_of_a_form_that_are_committed() -> anyhow::Result<()> {
         let text = "(claim (:app/part* any) :demo.app/part)
-             (deduce (?f :syntax/expansion* `(assert (?t :app/x 1)))
-               (?f :syntax/form `(app/one ?t)))
-             (deduce (?f :syntax/expansion* `(assert (?t :app/y 1)))
-               (?f :syntax/form `(app/one ?t))
-               (unless (?f :syntax/form `(app/one 7))))
-             (deduce (?f :app/part* ?t) (?f :syntax/form `(app/one ?t)))
-             (deduce (?f :syntax/expansion* `(assert (?t :app/z ?n)))
-               (?f :syntax/form `(app/one ?t))
+             (deduce (?f :syntax-expansion* `(assert (?t :app/x 1)))
+               (?f :syntax-form `(app/one ?t)))
+             (deduce (?f :syntax-expansion* `(assert (?t :app/y 1)))
+               (?f :syntax-form `(app/one ?t))
+               (unless (?f :syntax-form `(app/one 7))))
+             (deduce (?f :app/part* ?t) (?f :syntax-form `(app/one ?t)))
+             (deduce (?f :syntax-expansion* `(assert (?t :app/z ?n)))
+               (?f :syntax-form `(app/one ?t))
                (?f :app/part* (count ?n)))
-             (deduce (?f :syntax/warning* \"it is expanded\")
-               (?f :syntax/expansion* _))";
+             (deduce (?f :syntax-warning* \"it is expanded\")
+               (?f :syntax-expansion* _))";
         let none: Vec<Entity> = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {
             let (operator, profile) = test_session_with_peer().await;
@@ -4395,19 +4463,19 @@ mod tests {
                 return;
             };
             let relation = operand.items.first().and_then(Syntax::as_label);
-            if relation.is_some_and(|relation| relation.starts_with("syntax/"))
+            if relation.is_some_and(lower::of_syntax)
                 && phase::applied_layer(form).and_then(Syntax::as_label) != Some(lower::LAYER)
             {
                 found.push(form.to_string());
             }
             operand.items.iter().for_each(|part| unplaced(part, found));
         }
-        let text = "(deduce (?f :syntax/warning* \"it is expanded\")
-               (?f :syntax/expansion* ?made)
-               (?f :syntax/origin* {:concluded ?made :rule ?rule})
-               (unless (?f :syntax/claim* _)))
-             (deduce (?f :syntax/error* \"it is expanded twice\")
-               (?f :syntax/expansion* (count ?n))
+        let text = "(deduce (?f :syntax-warning* \"it is expanded\")
+               (?f :syntax-expansion* ?made)
+               (?f :syntax-origin* {:concluded ?made :rule ?rule})
+               (unless (?f :syntax-claim* _)))
+             (deduce (?f :syntax-error* \"it is expanded twice\")
+               (?f :syntax-expansion* (count ?n))
                (?n > 1))";
         let mut found = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {

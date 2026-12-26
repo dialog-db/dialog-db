@@ -123,7 +123,7 @@ pub(crate) fn reserved(tree: &Syntax) -> Option<(Path, String)> {
 }
 
 /// The relation a rule about syntax reads the form it is about by.
-const FORM: &str = "syntax/form";
+const FORM: &str = "syntax-form";
 
 /// Whether a fact of `tree`, a rule, reads a form as a rule about syntax
 /// does, outside a backtick and a quote.
@@ -710,6 +710,9 @@ fn declare_concept(
         .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
     {
         return Err(crate::Error::Concluded(head.form.to_string()));
+    }
+    if super::claim::dialogs(name) {
+        return Err(crate::Error::DialogName(format!(":{name}")));
     }
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
