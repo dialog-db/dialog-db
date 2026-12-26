@@ -1536,6 +1536,35 @@ fn mixed(
         }
         each
     };
+    // A quotient reads its operands as floats, so nothing it reads gives
+    // them a type. One a premise types by itself, `(natural ?n)`, is of that
+    // type, whether or not its relation is claimed. One that nothing types is
+    // read as `any` (#1719).
+    let mut said: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for premise in premises {
+        if premise.applies() != Some("unless") {
+            typed(premise, &mut |name, word| {
+                let said = said.entry(class_of(&root, name)).or_default();
+                said.insert(word.to_string());
+            });
+        }
+    }
+    let divided = |variable: &str, read: Read| -> Read {
+        let any = Read::Many(vec!["any".into()]);
+        if read != Read::Open && read != any {
+            return read;
+        }
+        let said = said.get(&class_of(&root, variable));
+        let mut words = said.into_iter().flatten();
+        match (words.next(), words.next()) {
+            (Some(word), None) if super::claim::number(word) && read == any => {
+                Read::One(one_word(word))
+            }
+            (Some(word), None) if !super::claim::number(word) => Read::Many(vec![word.clone()]),
+            (Some(_), _) => read,
+            (None, _) => any,
+        }
+    };
     // The type of each variable arithmetic makes and nothing reads, as
     // the arithmetic making it is, learned until nothing more is. A pass
     // over the formulas reads what the passes before it learned, and what
@@ -1546,7 +1575,7 @@ fn mixed(
         let mut found = Vec::new();
         let mut learned: BTreeMap<String, Made> = BTreeMap::new();
         for (formula, written) in formulas {
-            let Some((input, _, is)) = formula_parts(formula) else {
+            let Some((input, name, is)) = formula_parts(formula) else {
                 continue;
             };
             let mut terms: Vec<&Syntax> = operands(input)
@@ -1554,7 +1583,15 @@ fn mixed(
                 .map(|(_, operand)| operand)
                 .collect();
             terms.push(is);
-            for reads in choices(&terms, |variable| read(variable, &inferred)) {
+            for reads in choices(&terms, |variable| {
+                let mut each = read(variable, &inferred);
+                if name == "math/quotient" {
+                    each.iter_mut()
+                        .filter(|read| **read != Read::Open)
+                        .for_each(|read| *read = divided(variable, read.clone()));
+                }
+                each
+            }) {
                 match shape(formula, &reads) {
                     Err(mismatch) => found.push(((*written).clone(), mismatch)),
                     Ok(Some((Syntax::Variable(made), word, sized))) => {
@@ -1602,6 +1639,33 @@ fn mixed(
         if !changed {
             break;
         }
+    }
+    // What makes an operand is known now, so one still open is of what the
+    // premises say or of nothing.
+    let mut found = Vec::new();
+    for (formula, written) in formulas {
+        let Some((input, "math/quotient", _)) = formula_parts(formula) else {
+            continue;
+        };
+        let terms: Vec<&Syntax> = operands(input)
+            .into_iter()
+            .map(|(_, operand)| operand)
+            .collect();
+        for reads in choices(&terms, |variable| {
+            read(variable, &inferred)
+                .into_iter()
+                .map(|read| divided(variable, read))
+                .collect()
+        }) {
+            if let Err(mismatch) = shape(formula, &reads) {
+                found.push(((*written).clone(), mismatch));
+            }
+        }
+    }
+    if let Some((at, mismatch, quoted)) = refused(found, |mismatch| {
+        (mismatch.unnamed.clone(), mismatch.convert.clone())
+    }) {
+        return Some((at, mismatch.refusal(&quoted)));
     }
     // What arithmetic makes, written into a field of a number type, is of
     // that type: a natural sum is no integer, and a `natural8` sum no
@@ -1666,6 +1730,34 @@ fn mixed(
         )
     })?;
     Some((at, write.refusal(quoted.named)))
+}
+
+/// Calls `found` with each variable `tree` writes a type of, wherever in it,
+/// and the type: `{:k (natural ?n)}`.
+fn typed(tree: &Syntax, found: &mut dyn FnMut(&str, &str)) {
+    match tree {
+        Syntax::Application(operator, operand) => {
+            if let (Syntax::Reference(word), [Syntax::Variable(name)]) =
+                (operator.as_ref(), operand.items.as_slice())
+                && super::is_type_word(word)
+            {
+                found(name, word);
+            }
+            let terms = operand.terms.values();
+            for part in operand.items.iter().chain(terms) {
+                typed(part, found);
+            }
+        }
+        Syntax::Map(entries) => {
+            for (key, held) in entries {
+                typed(key, found);
+                typed(held, found);
+            }
+        }
+        Syntax::Tuple(items) => items.iter().for_each(|item| typed(item, found)),
+        Syntax::Said(form, _) => typed(form, found),
+        Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Reference(_) => {}
+    }
 }
 
 /// What arithmetic makes that nothing reads ([`mixed`]).

@@ -322,6 +322,76 @@ fn it_refuses_a_tie_to_what_is_no_number() -> Result<()> {
     Ok(())
 }
 
+/// A length beside a read of `any` is a natural, and is refused where it is
+/// written into a claim of another number type, as it is without that read. A
+/// rule of that shape an earlier release took, stored here or by a peer, goes
+/// on answering and is not set aside.
+#[dialog_common::test]
+async fn it_keeps_a_stored_rule_that_writes_a_length_into_a_float() -> Result<()> {
+    use dialog_corpus::{Changes, Statement as _};
+
+    const CLAIMED: &str = "(claim (:o/float float) :fm.o/float)";
+    // As the release before this one compiled the first form refused below.
+    let var = |name: &str, kind: &str| {
+        let kind = serde_json::json!({ kind: {} });
+        serde_json::json!({ "?": { "name": name, "type": { "type": kind } } })
+    };
+    let read = |the: &str, name: &str, kind: &str| {
+        serde_json::json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "one" },
+            "where": { "of": var("this", "entity"), "is": var(name, kind) }
+        })
+    };
+    let rule: dialog_query::DeductiveRule = serde_json::from_value(serde_json::json!({
+        "deduce": { "with": { "?n": { "the": "fm.o/float" } } },
+        "when": [
+            read("fm.c/z", "?n", "float"),
+            read("fm.c/x", "?w", "text"),
+            {
+                "assert": "text/length",
+                "where": { "of": var("?w", "text"), "is": var("?n", "uint") }
+            }
+        ]
+    }))?;
+
+    let mut notebook = Notebook::open_with(renderers()).await?;
+    notebook.submit(FACTS).await?;
+    notebook.submit(CLAIMED).await?;
+    let mut changes = Changes::new();
+    rule.clone().assert(&mut changes);
+    dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    let (rows, _) = notebook.submit("(select (?c :o/float ?n))").await?;
+    assert_eq!(rows, ["(c:1 :o/float 6.0)"]);
+    notebook
+        .submit(
+            "(claim (:aside/cycle* any) :dialog.rule/quarantined)
+             (claim (:aside/why* any) :dialog.rule/invalid)",
+        )
+        .await?;
+    let (aside, _) = notebook
+        .submit("(select (?r :aside/cycle* ?w)) (select (?r :aside/why* ?w))")
+        .await?;
+    assert!(aside.is_empty(), "{aside:?}");
+
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, &format!("{FACTS} {CLAIMED}"));
+    analyzer.applied(&claims);
+    for beside in ["(?c :c/z ?n)", ""] {
+        let new = format!("(deduce (?c :o/float ?n) {beside} (?c :c/x ?w) (?w text/length ?n))");
+        let refused = check(&analyzer, &new);
+        let refused = refused
+            .refusals()
+            .next()
+            .and_then(|said| said.refusal.clone());
+        assert!(
+            matches!(refused, Some(Error::Mistyped(_))),
+            "{beside}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A select whose own first fact is one of the premises answers as a rule of
 /// them does, in every order that starts with a fact: also where the number
 /// divides, and beside a read that may be missing. There what a formula makes
