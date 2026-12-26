@@ -191,9 +191,8 @@ async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Resu
 }
 
 /// A document may write no rule about syntax for a display macro's word,
-/// a host's or `view/html`: the word is under a namespace of
-/// Dialog's own. It is refused at check, and nothing of the document is
-/// kept.
+/// a host's, which its macro expands, or `view/html`, which every host's
+/// does. It is refused at check, and nothing of the document is kept.
 #[dialog_common::test]
 async fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
     for word in ["view/lines", "view/html"] {
@@ -208,8 +207,13 @@ async fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
         assert!(
-            matches!(&refusal, Some(Error::Refused(why))
-                if why.contains(&format!("the operator `{word}`, which is Dialog-DB's own"))),
+            match &refusal {
+                Some(Error::Builtin(taken, _)) => word == "view/lines" && taken == word,
+                Some(Error::Refused(why)) =>
+                    word == "view/html"
+                        && why.contains("the operator `view/html`, which is Dialog-DB's own"),
+                _ => false,
+            },
             "{word}: {refusal:?}"
         );
         assert_eq!(checked.steps().len(), 0);

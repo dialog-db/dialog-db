@@ -10,6 +10,7 @@ use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::apply::Installation;
+use dialog_notation::phase::{Macro, Refusal};
 use dialog_notation::syntax_rules::{
     Approvals, Rules, StoredRules, check, check_forms, check_trees, expand_stored, stored, told,
 };
@@ -945,6 +946,87 @@ async fn it_lets_no_rule_take_a_view() -> Result<()> {
     let checked = check(&analyzer, branch, &views, writer).await?;
     assert_eq!(checked.steps().len(), alone.steps().len());
     assert_eq!(checked.diagnostics().len(), alone.diagnostics().len());
+    Ok(())
+}
+
+/// Only a name with no namespace and one under `dialog/` are Dialog's: a rule
+/// for a word under any other, those Dialog named its own formulas and picks
+/// under before among them, is stored, synced and used.
+#[dialog_common::test]
+async fn it_takes_a_rule_for_a_word_of_any_namespace() -> Result<()> {
+    let words = [
+        "claim/greet",
+        "collection/member",
+        "math/sum",
+        "syntax/form",
+        "text/like",
+        "view/tui",
+    ];
+    let origin = Origin::new().await?;
+    let defines = words.map(|word| GREET.replace("app/greet ", &format!("{word} ")));
+    let text = format!("{GREETING}\n{}", defines.join("\n"));
+    let (checked, _) = run(&mut Analyzer::new()?, &origin.branch, &text, &origin.writer).await?;
+    let refused: Vec<_> = checked.refusals().collect();
+    assert!(refused.is_empty(), "{refused:?}");
+
+    let (reader, branch) = origin.replica().await?;
+    let uses = words.map(|word| format!("({word} person:1 \"{word}\")"));
+    let text = format!("{NAMES}\n{}", uses.join("\n"));
+    let (checked, _) = run(&mut Analyzer::new()?, &branch, &text, &reader).await?;
+    let said = checked.diagnostics();
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(checked.origin().len(), words.len());
+    Ok(())
+}
+
+/// A display a host registers: its word stands for the greeting it writes.
+#[derive(Debug)]
+struct Display;
+
+impl Macro for Display {
+    fn word(&self) -> &str {
+        "view/tui"
+    }
+
+    fn expand(&self, _: &Syntax) -> Result<Syntax, Refusal> {
+        let written = "(assert (person:1 :app/greeting \"host\"))";
+        Ok(tree(written).expect("a form"))
+    }
+}
+
+/// The word of a display a host registers is the host's: a document there is
+/// refused a rule for it, and one stored by another replica, where the word is
+/// free, changes nothing of what the display makes.
+#[dialog_common::test]
+async fn it_leaves_a_word_of_a_display_to_its_host() -> Result<()> {
+    let origin = Origin::new().await?;
+    let (branch, writer) = (&origin.branch, &origin.writer);
+    let rule = GREET.replace("app/greet ", "view/tui ");
+    let host = Analyzer::new()?.with_macro(Display)?;
+    let checked = check(&host, branch, &format!("{GREETING}\n{rule}"), writer).await?;
+    let refused: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refused.as_slice(), [refused] if refused.path == [Segment::Item(1)]
+            && matches!(&refused.refusal, Some(Error::Builtin(word, _)) if word == "view/tui")),
+        "{refused:?}"
+    );
+
+    let text = format!("{GREETING}\n{rule}");
+    run(&mut Analyzer::new()?, branch, &text, writer).await?;
+    let form = format!("{NAMES}\n(view/tui person:1 \"rule\")");
+    let (checked, _) = run(&mut host.clone(), branch, &form, writer).await?;
+    let said = checked.diagnostics();
+    assert!(said.is_empty(), "{said:?}");
+    let greeted = "demo.app/greeting";
+    assert_eq!(
+        held(branch, greeted, writer).await?,
+        ["person:1 String(\"host\")"]
+    );
+    run(&mut Analyzer::new()?, branch, &form, writer).await?;
+    assert_eq!(
+        held(branch, greeted, writer).await?,
+        ["person:1 String(\"rule\")"]
+    );
     Ok(())
 }
 

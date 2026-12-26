@@ -713,6 +713,9 @@ fn declare_concept(
     {
         return Err(crate::Error::Concluded(head.form.to_string()));
     }
+    if super::claim::dialogs(name) {
+        return Err(crate::Error::DialogName(format!(":{name}")));
+    }
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let infers = declared.is_some() || relations.declared(name).iter().all(|claim| claim.concept);

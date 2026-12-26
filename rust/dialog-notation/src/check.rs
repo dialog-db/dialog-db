@@ -1844,6 +1844,7 @@ mod tests {
             Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
+            Error::DialogName(_) => "dialog-name",
             Error::Clash(..) => "clash",
             Error::Several(..) => "several",
             Error::Together(..) => "together",

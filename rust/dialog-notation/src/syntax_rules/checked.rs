@@ -424,6 +424,10 @@ struct Own {
     written_any: bool,
 }
 
+/// Why no rule of a text is for a word a host's display macro expands.
+const OF_A_HOST: &str = "a display expands this word itself, and would take every form of it \
+                         before the rule: write the rule for a word of your own";
+
 impl Own {
     /// Those of `trees`, read as if the forms `gone` were not written.
     fn of(analyzer: &Analyzer, trees: &[Syntax], gone: &BTreeSet<usize>) -> Own {
@@ -498,7 +502,15 @@ impl Own {
                 continue;
             }
             match stored_by(&trees[at], &claims, &known) {
-                Ok(rule) => own.rules.push((at, rule)),
+                Ok(rule) => {
+                    let taken = (analyzer.words().builtins())
+                        .find(|word| rule.operators().contains(*word))
+                        .map(|word| Error::Builtin(word.to_string(), OF_A_HOST.into()));
+                    match taken {
+                        Some(error) => own.refused.push(refusal(at, error)),
+                        None => own.rules.push((at, rule)),
+                    }
+                }
                 Err(error) => own.refused.push(refusal(at, error)),
             }
         }
@@ -528,7 +540,7 @@ impl Expansion {
         from_branch: StoredRules<'_>,
         env: &E,
     ) -> Result<Expansion, Error> {
-        let mut rules = from_branch.rules();
+        let mut rules = from_branch.rules().except(analyzer.words().builtins());
         rules
             .lay(own.iter().map(|(_, rule)| rule.clone()), env)
             .await

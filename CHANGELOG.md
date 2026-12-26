@@ -14,6 +14,35 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a word is Dialog's with no slash or under `dialog/`, and every other is open to macros
+
+For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
+`design/macros/stored-syntax-rules.md`, call 10, argues it.
+
+What this changes for you:
+
+- A macro may be for a word under `claim/`, `collection/`, `math/`, `syntax/`,
+  `text/` or `view/`, which were Dialog's. `view/html` is the one that stays
+  refused, until it is a rule as others are.
+- A claim and a concept named with no namespace, `:title`, or under `dialog/`
+  is refused, `Error::DialogName`. Name it `:app/title`.
+- A word a host's display expands (`Analyzer::with_macro`, `view/tui`) is that
+  host's: a macro for it is refused there, `Error::Builtin`, and one another
+  replica stored takes no part there. Anywhere else it is a word as any.
+- `dialog_query::definition::syntax::OWN_NAMESPACES` is gone. Ask
+  `is_dialog_operator`.
+- `SyntaxRules::except` leaves out the rules for the words it is given.
+
+Why: a library's `view/tui` or `math/matrix` is a third party's as `app/greet`
+is, and a name Dialog adds later takes none of an author's.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An older release sets aside a macro for one of
+  the words that are open now, with a warning.
+- A document that claims a name with no namespace has to be respelled. Facts are
+  kept under the attribute the claim says, so none of them move.
+
 ### `(app/p ... _)` is any use of a word, and a macro hands on what may be missing
 
 For [#1876](https://github.com/dialog-db/dialog-db/issues/1876) and

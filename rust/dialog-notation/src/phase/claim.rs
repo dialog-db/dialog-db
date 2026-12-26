@@ -970,6 +970,9 @@ impl Claim {
                 ),
             ));
         }
+        if dialogs(name) {
+            return Err((name_at, Error::DialogName(format!(":{name}"))));
+        }
         // `(option text)` says that a subject may have no value, and types
         // the value as `text` does.
         let (value, may_be_absent) = match option(&value) {
@@ -1270,6 +1273,15 @@ impl Claim {
             read: None,
             ..self.clone()
         }
+    }
+}
+
+/// Whether the relation `name` is one Dialog names: with no namespace, short
+/// for the same name under `dialog/`, or under that one.
+pub(crate) fn dialogs(name: &str) -> bool {
+    match name.split_once('/') {
+        Some((namespace, _)) => namespace == "dialog",
+        None => !name.contains('.'),
     }
 }
 

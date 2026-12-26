@@ -432,6 +432,7 @@ impl Error {
             // A reserved name is what the document or the tree wrote,
             // and is shown as it wrote it.
             Error::Reserved(a) => Error::Reserved(a),
+            Error::DialogName(a) => Error::DialogName(a),
             Error::Clash(a, b, c) => Error::Clash(say(&a), say(&b), say(&c)),
             Error::Unsafe(a) => Error::Unsafe(say(&a)),
             Error::Unchecked(a) => Error::Unchecked(a),
@@ -1136,6 +1137,13 @@ pub enum Error {
     /// A document writes a name the build writes itself, the one given.
     #[error("{0} is a name the notation writes itself, and a document cannot")]
     Reserved(String),
+    /// A claim or a concept named as Dialog's own relations are, with no
+    /// namespace or under `dialog/`: the name as written.
+    #[error(
+        "{0} is a name of Dialog's own, one with no `/`, which is short for the same name under \
+         `dialog/`: name yours in a namespace of your own, such as `:app/greeting`"
+    )]
+    DialogName(String),
     /// A write whose value is a variable its claim types with a listing,
     /// which its premises read only as a wider type: a case the listing
     /// does not list would be stored under the listed type. The write,

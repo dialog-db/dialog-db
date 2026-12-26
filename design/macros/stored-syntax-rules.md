@@ -104,12 +104,16 @@ names is known when the rule is stored, and it stands in the value.
    into an expansion.
 10. **A rule for an operator of Dialog's own is refused at the commit, and a
     peer's is set aside.** One with no namespace is such an operator
-    (specification 001). So is one under `claim/`, `collection/`, `dialog/`,
-    `math/`, `syntax/`, `text/` or `view/` **[mine]**: a review stored a rule for
-    `view/html`, and every view of every document of the space was gone with
-    nothing said. No rule is looked up for such an operator either. Not taken:
-    reserving `view/` alone, since reserving another later would set aside rules
-    that worked.
+    (specification 001), and so is one under `dialog/`, which the first is short
+    for **[his, 2026-12-26]**: "reserving un-namespaced and dialog namespaced
+    names for dialog and make user land use others". This replaces seven
+    namespaces that were reserved (`claim/`, `math/`, `view/` and others).
+    `view/html` is a library's name by the same rule ("a library like any other
+    third party library") and stays refused all the same while it is not a rule
+    **[mine]**: a review stored a rule for it, and every view of every document of
+    the space was gone with nothing said. A word a host registers a display for
+    (`view/tui`) is left to that host, and is open everywhere else **[mine]**. No
+    rule is looked up for any of these.
 11. **What cannot be read is set aside, a newer version too.
     [his, 2026-12-25 20:39Z]** Every other rule keeps working, and the operator's rules that this
     release can read still apply. `SyntaxRules::unread` says which rules an
