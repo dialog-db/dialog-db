@@ -1356,8 +1356,7 @@ What this changes for you:
     read;
   - one first saved on the branch alone, once it is saved through a stack.
     It then fires on what the branch alone did not show it, and on nothing
-    else. What the branch alone did not show it includes what it has run on
-    through a stack since: it fires on that once more.
+    else.
 
 Why: an effect that sends or charges did so twice because a document was
 saved, not because anything happened.
