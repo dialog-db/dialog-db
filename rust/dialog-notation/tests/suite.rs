@@ -206,6 +206,8 @@ mod merge_order;
 mod model;
 #[path = "mount.rs"]
 mod mount;
+#[path = "mutual_concepts.rs"]
+mod mutual_concepts;
 #[path = "narrowing.rs"]
 mod narrowing;
 #[path = "not_accepted.rs"]
@@ -240,6 +242,8 @@ mod own_name;
 mod paged_query;
 #[path = "pages.rs"]
 mod pages;
+#[path = "passing_rule.rs"]
+mod passing_rule;
 #[path = "phases.rs"]
 mod phases;
 #[path = "pick_of_one_value.rs"]
@@ -310,6 +314,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "select_trips.rs"]
+mod select_trips;
 #[path = "send.rs"]
 mod send;
 #[path = "set_pattern.rs"]
