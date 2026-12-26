@@ -9,6 +9,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use anyhow::Result;
 use dialog_notation::live::{Live, Standing};
 use dialog_repository::Download;
+use std::iter;
 
 #[path = "support/session.rs"]
 mod session;
@@ -220,7 +221,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
 }
 
 /// Each premise that asks a field of any type for a value or a type.
-const READS: [&str; 16] = [
+const READS: [&str; 20] = [
     "(?t :k/e 1)",
     "(?t :k/e -2)",
     "(?t :k/e 1.5)",
@@ -237,11 +238,24 @@ const READS: [&str; 16] = [
     "(?t :k/e ?v) (?u :k/w ?v)",
     "(?t :k/e _)",
     "(?t :k/e :none)",
+    "(?t :k/e (natural ?v))",
+    "(?t :k/e (text ?v))",
+    "(?t :k/e ?v) (?v < 5)",
+    "(?t :k/e ?v) (?u :k/s ?v)",
+];
+
+/// Rules that conclude into the field, on no cycle, and on one through another
+/// relation and through the field itself.
+const RULES: [&str; 3] = [
+    "(deduce (?x :k/e ?v) (?x :k/x ?v))",
+    "(deduce (?x :k/e ?v) (?x :k/x ?v)) (deduce (?x :k/x ?v) (?x :k/e ?v))",
+    "(deduce (?x :k/e ?v) (?x :k/x ?v))
+     (deduce (?x :k/e ?v) (?x :k/up ?y) (?y :k/e ?v))",
 ];
 
 /// A rule that concludes a field of another entity changes no answer about
 /// an entity whose values are all stored: each read asked in each form where
-/// the rule is, and where it is not (#1530).
+/// the rule is, and where it is not (#1530). So it is of rules on a cycle.
 #[dialog_common::test]
 async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Result<()> {
     let values = ["1", "-2", "1.5", "\"x\"", ":a"];
@@ -253,10 +267,11 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                 continue;
             }
             let mut answers = Vec::new();
-            for rule in ["", "(deduce (?x :k/e ?v) (?x :k/x ?v))"] {
+            for rule in iter::once("").chain(RULES) {
                 let mut text = format!(
                     "(claim (:c/go any) :xyz.c/go) (claim (:k/e any) :xyz.k/e)
-                     (claim (:k/x any) :xyz.k/x) (claim (:k/w any) :xyz.k/w) {rule}"
+                     (claim (:k/x any) :xyz.k/x) (claim (:k/w any) :xyz.k/w)
+                     (claim (:k/s text) :xyz.k/s) (claim (:k/up entity) :xyz.k/up) {rule}"
                 );
                 let mut selects = Vec::new();
                 for (at, read) in READS.iter().enumerate() {
@@ -281,7 +296,7 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                 let mut notebook = Notebook::open().await?;
                 for line in [
                     text.as_str(),
-                    "(assert (t:2 :k/x true)) (assert (t:3 :k/w 1))",
+                    "(assert (t:2 :k/x true)) (assert (t:3 :k/w 1)) (assert (t:3 :k/s \"x\"))",
                     &format!("(assert (t:1 :k/e {first}))"),
                     &format!("(assert (t:1 :k/e {second}))"),
                     "(assert (t:1 :c/go 1))",
@@ -301,12 +316,14 @@ async fn it_answers_for_stored_values_as_it_does_where_no_rule_concludes() -> Re
                 }
                 answers.push(found);
             }
-            for ((select, without), (_, with)) in answers[0].iter().zip(&answers[1]) {
-                held += without.len();
-                if without != with {
-                    wrong.push(format!(
-                        "{first} then {second}, {select}: {without:?}, beside a rule {with:?}"
-                    ));
+            for (rule, beside) in RULES.iter().zip(&answers[1..]) {
+                for ((select, without), (_, with)) in answers[0].iter().zip(beside) {
+                    held += without.len();
+                    if without != with {
+                        wrong.push(format!(
+                            "{first} then {second}, {select}: {without:?}, beside {rule} {with:?}"
+                        ));
+                    }
                 }
             }
         }

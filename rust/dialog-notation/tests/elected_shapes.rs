@@ -281,8 +281,8 @@ async fn it_picks_among_the_values_of_a_shape() -> Result<()> {
 }
 
 /// Under `unless` a variable equal to a shape elects as it does outside: what
-/// it negates is the read that would answer. So `[4 ?x]` of a rule in which `?x` is an integer
-/// passes over a newer `[4 "a"]`.
+/// it negates is the read that would answer. So `[4 ?x]` of a rule in which
+/// `?x` is an integer passes over a newer `[4 "a"]`.
 #[dialog_common::test]
 async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
     let mut wrong = Vec::new();
@@ -298,8 +298,8 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
         ("{:k 5}", "{:k 5 :j 1}", "{:k 5}", true),
     ] {
         for rule in ["", "(deduce (?x :k/e ?v) (?x :k/x ?v))", CYCLE] {
-                let (mut here, mut there) = Notebook::open_two().await?;
-                let declared = here
+            let (mut here, mut there) = Notebook::open_two().await?;
+            let declared = here
                     .submit(&format!(
                         "{CLAIMS} {rule} (claim (:o/r* any) :xyz.o/r) (claim (:o/n* any) :xyz.o/n)
                  (deduce (?t :o/n* true) (?t :c/go ?n) (_ :k/w ?x) (?v = {shape}) (unless (?t :k/e ?v)))
@@ -307,47 +307,47 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
                  (assert (t:1 :c/go 1))"
                     ))
                     .await;
-                if let Err(error) = declared {
-                    wrong.push(format!("{shape}: {error:#}"));
-                    continue;
-                }
-                for (to, from) in [(&there, &here)] {
-                    to.branch
-                        .pull(Download::MinimalRanges)
-                        .from(&from.branch)
-                        .perform(&to.operator)
-                        .await?;
-                    to.branch.refresh(&to.operator).await?;
-                }
-                here.submit(&format!("(assert (t:1 :k/e {first}))")).await?;
-                for count in 0..4 {
-                    there
-                        .submit(&format!(
-                            "(claim (:c/go any) :xyz.c/go) (claim (:k/e any) :xyz.k/e)
-                             (assert (w:2 :c/go {count}))"
-                        ))
-                        .await?;
-                }
-                there
-                    .submit(&format!("(assert (t:1 :k/e {second}))"))
-                    .await?;
-                here.branch
+            if let Err(error) = declared {
+                wrong.push(format!("{shape}: {error:#}"));
+                continue;
+            }
+            for (to, from) in [(&there, &here)] {
+                to.branch
                     .pull(Download::MinimalRanges)
-                    .from(&there.branch)
-                    .perform(&here.operator)
+                    .from(&from.branch)
+                    .perform(&to.operator)
                     .await?;
-                here.branch.refresh(&here.operator).await?;
-                for (select, holds) in [
-                    ("(select (t:1 :o/r* ?v))", holds),
-                    ("(select (t:1 :o/n* ?v))", !holds),
-                ] {
-                    let rows = here.submit(select).await?.0;
-                    if rows.is_empty() == holds {
-                        wrong.push(format!(
+                to.branch.refresh(&to.operator).await?;
+            }
+            here.submit(&format!("(assert (t:1 :k/e {first}))")).await?;
+            for count in 0..4 {
+                there
+                    .submit(&format!(
+                        "(claim (:c/go any) :xyz.c/go) (claim (:k/e any) :xyz.k/e)
+                             (assert (w:2 :c/go {count}))"
+                    ))
+                    .await?;
+            }
+            there
+                .submit(&format!("(assert (t:1 :k/e {second}))"))
+                .await?;
+            here.branch
+                .pull(Download::MinimalRanges)
+                .from(&there.branch)
+                .perform(&here.operator)
+                .await?;
+            here.branch.refresh(&here.operator).await?;
+            for (select, holds) in [
+                ("(select (t:1 :o/r* ?v))", holds),
+                ("(select (t:1 :o/n* ?v))", !holds),
+            ] {
+                let rows = here.submit(select).await?.0;
+                if rows.is_empty() == holds {
+                    wrong.push(format!(
                         "{first} then {second}, {shape}, rule {rule}, {select}: {rows:?}"
                     ));
-                    }
                 }
+            }
         }
     }
     assert!(
