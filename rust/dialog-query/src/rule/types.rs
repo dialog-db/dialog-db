@@ -62,6 +62,17 @@ pub struct Narrowing {
     pub to: Kind,
 }
 
+/// The variables of a rule that its positive equalities tie.
+#[derive(Default)]
+struct Ties {
+    /// Two that are of one type, whichever says it.
+    both: Vec<(VarId, VarId)>,
+    /// A variable, and one that reads its value as a float
+    /// ([`Primitive::FRACTIONAL`]): the first says what the second is of and
+    /// not the other way, so a value is not a float for being divided.
+    read: Vec<(VarId, VarId)>,
+}
+
 /// The cells of one formula that share a scheme label: the numbers it is
 /// computed of, and what it makes of them. The variables are typed by the
 /// premises that read them; the scheme only types one that nothing else
@@ -242,7 +253,7 @@ impl TypeEnv {
         // Variables tied by positive equalities (`?a = ?b`), settled once
         // every premise has contributed so premise order never decides
         // which side narrows the other.
-        let mut equalities: Vec<(VarId, VarId)> = Vec::new();
+        let mut equalities = Ties::default();
         // Variables a positive equality ties to a constant, with the kind
         // the constant is of, settled once every premise has contributed
         // (see [`Self::settle_constants`]).
@@ -361,7 +372,12 @@ impl TypeEnv {
                 {
                     let va = ctx.var_for_name(a);
                     let vb = ctx.var_for_name(b);
-                    equalities.push((va, vb));
+                    match (Self::reads_as_float(this), Self::reads_as_float(is)) {
+                        (false, false) => equalities.both.push((va, vb)),
+                        (true, false) => equalities.read.push((vb, va)),
+                        (false, true) => equalities.read.push((va, vb)),
+                        (true, true) => {}
+                    }
                 }
                 for (side, other) in [
                     (&equality.this, &equality.is),
@@ -379,14 +395,24 @@ impl TypeEnv {
             Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
         }
 
-        Self::settle_schemes(&mut ctx, &schemes, &mut current, &mut narrowings);
-        Self::settle_equalities(
-            &mut ctx,
-            &equalities,
-            &schemes,
-            &mut current,
-            &mut narrowings,
-        )?;
+        let mut settle = |ctx: &mut Context, waiting: &[(VarId, VarId)]| {
+            Self::settle_schemes(ctx, &schemes, waiting, &mut current, &mut narrowings);
+            Self::settle_equalities(
+                ctx,
+                &equalities,
+                &schemes,
+                waiting,
+                &mut current,
+                &mut narrowings,
+            )
+        };
+        // What a formula makes of a variable read as a float has the size of
+        // that variable, which another formula or an `=` may give it, so
+        // these are settled first.
+        if !equalities.read.is_empty() {
+            settle(&mut ctx, &equalities.read)?;
+        }
+        settle(&mut ctx, &[])?;
         Self::check_records(&mut ctx, &records)?;
 
         let named: HashMap<String, VarId> = ctx
@@ -423,7 +449,7 @@ impl TypeEnv {
             };
             let membership = open.primitive_part();
             // A sized head keeps its type's value of whatever number the
-            // body binds, the nearest of a sized float and none past a
+            // body binds, none past a
             // sized integer's range: a number variable the body typed
             // already (read from a wider field, a formula's result) also
             // reads through the head's view, so the rule concludes or
@@ -455,11 +481,12 @@ impl TypeEnv {
             });
             current.insert(field.clone(), narrowed);
         }
-        Self::settle_schemes(&mut ctx, &schemes, &mut current, &mut narrowings);
+        Self::settle_schemes(&mut ctx, &schemes, &[], &mut current, &mut narrowings);
         Self::settle_equalities(
             &mut ctx,
             &equalities,
             &schemes,
+            &[],
             &mut current,
             &mut narrowings,
         )?;
@@ -472,13 +499,14 @@ impl TypeEnv {
                 &mut ctx,
                 &equalities,
                 &schemes,
+                &[],
                 &mut current,
                 &mut narrowings,
             )?;
         }
         Self::check_schemes(&ctx, &schemes)?;
 
-        let tied = Self::tied_to_constants(&ctx, &constants, &equalities);
+        let tied = Self::tied_to_constants(&ctx, &constants, &equalities.both);
         let mut by_name = HashMap::new();
         for (name, var_id) in ctx.named_vars() {
             by_name.insert(name.clone(), Self::resolve(&ctx, *var_id));
@@ -665,9 +693,13 @@ impl TypeEnv {
     /// Each round works out what every scheme says from the same types and
     /// applies all of it at once, so what is found does not follow the
     /// order of the premises.
+    ///
+    /// A scheme with an operand that `waiting` ties to a variable of no
+    /// number type so far, or of one it does not have yet, says nothing yet.
     fn settle_schemes(
         ctx: &mut Context,
         schemes: &[Scheme],
+        waiting: &[(VarId, VarId)],
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
     ) {
@@ -681,7 +713,19 @@ impl TypeEnv {
         names.sort_by(|(a, _), (b, _)| a.cmp(b));
         loop {
             let mut found: HashMap<VarId, (Kind, &str)> = HashMap::new();
+            let open: HashSet<VarId> = waiting
+                .iter()
+                .filter(|(value, read)| {
+                    let (value, read) = (Self::held(ctx, *value), Self::held(ctx, *read));
+                    Self::number(&value).is_none()
+                        || Self::shared(&value, &read).is_some_and(|shared| shared != read)
+                })
+                .map(|(_, read)| *read)
+                .collect();
             for scheme in schemes {
+                if scheme.operands.iter().any(|var| open.contains(var)) {
+                    continue;
+                }
                 for (var, kind) in Self::proposed(ctx, scheme) {
                     let met = match found.get(&var) {
                         // Two that hold nothing in common are refused by
@@ -995,14 +1039,18 @@ impl TypeEnv {
     /// disjoint kinds (such as `natural:` compared with `integer:` or
     /// `float:`, which `Equality::holds` compares by value) is left as it
     /// is.
+    ///
+    /// What is only read as a float takes the type of what it reads where the
+    /// two share one, and gives it none.
     fn settle_equalities(
         ctx: &mut Context,
-        equalities: &[(VarId, VarId)],
+        equalities: &Ties,
         schemes: &[Scheme],
+        waiting: &[(VarId, VarId)],
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
     ) -> Result<(), InferenceError> {
-        if equalities.is_empty() {
+        if equalities.both.is_empty() && equalities.read.is_empty() {
             return Ok(());
         }
         let mut parent: HashMap<VarId, VarId> = HashMap::new();
@@ -1015,7 +1063,7 @@ impl TypeEnv {
             }
             x
         };
-        for &(a, b) in equalities {
+        for &(a, b) in &equalities.both {
             parent.entry(a).or_insert(a);
             parent.entry(b).or_insert(b);
             let ra = find(&mut parent, a);
@@ -1031,8 +1079,28 @@ impl TypeEnv {
             components.entry(root).or_default().push(v);
         }
 
+        let narrow = |ctx: &mut Context, v: VarId, kind: Kind| {
+            ctx.unify(&Inferred::Variable(v), &Inferred::Static(kind))
+                .map(drop)
+                .map_err(|reason| InferenceError::Conflict {
+                    variable: ctx
+                        .named_vars()
+                        .find_map(|(name, id)| (*id == v).then(|| name.clone()))
+                        .unwrap_or_default(),
+                    reason: reason.to_string(),
+                })
+        };
         loop {
             let mut changed = false;
+            for &(value, read) in &equalities.read {
+                let held = Self::resolve(ctx, read);
+                if let Some(kind) = Self::shared(&Self::resolve(ctx, value).required(), &held)
+                    && kind != held
+                {
+                    narrow(ctx, read, kind)?;
+                    changed = true;
+                }
+            }
             for members in components.values() {
                 let mut iter = members.iter().map(|&v| Self::resolve(ctx, v));
                 let Some(first) = iter.next() else {
@@ -1043,17 +1111,7 @@ impl TypeEnv {
                 };
                 for &v in members {
                     if Self::resolve(ctx, v) != meet {
-                        if let Err(reason) =
-                            ctx.unify(&Inferred::Variable(v), &Inferred::Static(meet.clone()))
-                        {
-                            return Err(InferenceError::Conflict {
-                                variable: ctx
-                                    .named_vars()
-                                    .find_map(|(name, id)| (*id == v).then(|| name.clone()))
-                                    .unwrap_or_default(),
-                                reason: reason.to_string(),
-                            });
-                        }
+                        narrow(ctx, v, meet.clone())?;
                         changed = true;
                     }
                 }
@@ -1061,9 +1119,15 @@ impl TypeEnv {
             if !changed {
                 break;
             }
-            Self::settle_schemes(ctx, schemes, current, narrowings);
+            Self::settle_schemes(ctx, schemes, waiting, current, narrowings);
         }
         Ok(())
+    }
+
+    /// Whether `term` is a variable that reads the value it is set equal to
+    /// as a float ([`Primitive::FRACTIONAL`]).
+    fn reads_as_float(term: &Term<Any>) -> bool {
+        term.kind() == Some(Kind::Primitive(Primitive::FRACTIONAL))
     }
 
     /// What two variables set equal are both read as, or `None` where they
@@ -1078,11 +1142,7 @@ impl TypeEnv {
         let whole = Primitive::singleton(ValueType::UnsignedInt)
             .union(Primitive::singleton(ValueType::SignedInt));
         a.intersect(b).filter(|shared| {
-            shared.sized_view().is_none_or(|view| {
-                let held = Primitive::singleton(view.storage());
-                held.intersect(whole).is_none()
-                    || shared.primitive_part().intersect(whole).is_some()
-            })
+            shared.sized_view().is_none() || shared.primitive_part().intersect(whole).is_some()
         })
     }
 
@@ -1190,8 +1250,7 @@ impl TypeEnv {
                 break;
             }
         }
-        // A sized float gives its reading to every read of the variable.
-        read.retain(|_, ways| ways.len() > 1 && ways.iter().all(|way| way.float_view().is_none()));
+        read.retain(|_, ways| ways.len() > 1);
         read.into_keys().collect()
     }
 
@@ -2264,10 +2323,10 @@ mod tests {
             Some(Cardinality::One),
         )
         .into();
-        let f32_w: Premise = AttributeQuery::new(
-            Term::from(the!("eq/f32")),
+        let byte_w: Premise = AttributeQuery::new(
+            Term::from(the!("eq/byte")),
             Term::<Entity>::var("q"),
-            Term::<Any>::var("w").with_kind(Kind::from(ValueType::F32)),
+            Term::<Any>::var("w").with_kind(Kind::from(ValueType::U8)),
             Term::blank(),
             Some(Cardinality::One),
         )
@@ -2279,33 +2338,33 @@ mod tests {
             Equality::new(Term::<Any>::var("w"), Term::<Any>::var("v")),
         )));
 
-        let f32_kind = Kind::from(ValueType::F32);
+        let byte_kind = Kind::from(ValueType::U8);
         for premises in [
-            vec![any_v.clone(), f32_w.clone(), eq_vw.clone()],
-            vec![any_v.clone(), eq_vw.clone(), f32_w.clone()],
-            vec![f32_w.clone(), any_v.clone(), eq_vw.clone()],
-            vec![f32_w.clone(), eq_vw.clone(), any_v.clone()],
-            vec![eq_vw.clone(), any_v.clone(), f32_w.clone()],
-            vec![eq_vw, f32_w.clone(), any_v.clone()],
-            vec![f32_w.clone(), any_v.clone(), eq_wv.clone()],
-            vec![eq_wv, f32_w.clone(), any_v.clone()],
+            vec![any_v.clone(), byte_w.clone(), eq_vw.clone()],
+            vec![any_v.clone(), eq_vw.clone(), byte_w.clone()],
+            vec![byte_w.clone(), any_v.clone(), eq_vw.clone()],
+            vec![byte_w.clone(), eq_vw.clone(), any_v.clone()],
+            vec![eq_vw.clone(), any_v.clone(), byte_w.clone()],
+            vec![eq_vw, byte_w.clone(), any_v.clone()],
+            vec![byte_w.clone(), any_v.clone(), eq_wv.clone()],
+            vec![eq_wv, byte_w.clone(), any_v.clone()],
         ] {
             let env = TypeEnv::infer(&premises)?;
-            assert_eq!(env.get("v"), Some(&f32_kind));
-            assert_eq!(env.get("w"), Some(&f32_kind));
+            assert_eq!(env.get("v"), Some(&byte_kind));
+            assert_eq!(env.get("w"), Some(&byte_kind));
         }
 
-        // Transitive chain: `?v = ?u`, `?u = ?w`, `?w: float:32`.
+        // Transitive chain: `?v = ?u`, `?u = ?w`, `?w: natural:8`.
         let eq_vu = Premise::Assert(Proposition::Constraint(Constraint::Equality(
             Equality::new(Term::<Any>::var("v"), Term::<Any>::var("u")),
         )));
         let eq_uw = Premise::Assert(Proposition::Constraint(Constraint::Equality(
             Equality::new(Term::<Any>::var("u"), Term::<Any>::var("w")),
         )));
-        let env = TypeEnv::infer(&[eq_vu, any_v, eq_uw, f32_w])?;
-        assert_eq!(env.get("v"), Some(&f32_kind));
-        assert_eq!(env.get("u"), Some(&f32_kind));
-        assert_eq!(env.get("w"), Some(&f32_kind));
+        let env = TypeEnv::infer(&[eq_vu, any_v, eq_uw, byte_w])?;
+        assert_eq!(env.get("v"), Some(&byte_kind));
+        assert_eq!(env.get("u"), Some(&byte_kind));
+        assert_eq!(env.get("w"), Some(&byte_kind));
 
         // Disjoint number types stay at their own types (no false
         // conflict): `=` compares them by value (#1078), and a formula's

@@ -25,7 +25,7 @@ const CLAIMS: &str = r#"
     (claim (:c/v* integer) :xyz.c/v)
     (claim (:c/n natural) :xyz.c/n)
     (claim (:c/t text) :xyz.c/t)
-    (claim (:c/f float32) :xyz.c/f)
+    (claim (:c/f float) :xyz.c/f)
     (claim (:out/integer* integer) :xyz.out/integer)
     (claim (:out/text* text) :xyz.out/text)
     (claim (:out/yes boolean) :xyz.out/yes)
@@ -602,12 +602,13 @@ fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
         )?,
         vec![
             "rule:5VbogM5KGGjYaXLKucN64F3evYpfmCJ1QdXgAA87h8dV",
-            "rule:9aDaqUo6ocSWjDXKWxQvpUa2Toqo9oiRh2CW5M3Q1P2t",
             "rule:A55tEcChuBfH7srqYwsM1qpvhs5FPMCjvkLShEyCstAS",
             "rule:AGSzSAYYeSvT86qzpySsebn55VK7p3HWTita6kb5nzhz",
             "rule:BcCGVaModBUNBXvuV9sZXVdr1PjpaNLNmpxoPKj3qQyd",
             "rule:CPcgb6Knuksqs6GLVsJzBgpPRFPL2WGrDJLmTsVC97YP",
             "rule:D5Ja5bCfiK3rJvXRytHhJoMkZdu8e9juim8xBN3sGmvx",
+            // Compares with `0.1`, not with the `0.1` a single float holds.
+            "rule:EQdBBSwkDT4KCtZ4bLJKcdB7P5fxXBTQj5VQtXTKDjgz",
             "rule:F4opEcWivF9WBDdJsssCpdMpugoPvHaJQHpHCRHhf2Ed",
         ],
     );
@@ -1887,7 +1888,7 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
             let checked = check(&analyzer, &document);
             assert_eq!(checked.refusals().count(), 0, "{document}");
             let said = warned(checked.diagnostics());
-            assert_eq!(said.as_deref(), Some("float32"), "{document}");
+            assert_eq!(said.as_deref(), Some("float"), "{document}");
         }
         let again = format!("{retract} {natural} {write}");
         let checked = check(&alone, &again);
@@ -2063,19 +2064,19 @@ async fn it_refuses_a_member_of_a_value_of_any_type_in_a_listing() -> Result<()>
 /// claim says the concept's type, the write is refused, `Error::Mistyped`.
 #[dialog_common::test]
 async fn it_warns_of_a_number_a_narrower_type_may_change() -> Result<()> {
-    let program = "(claim (:c/wider float) :xyz.c/wider) (claim (:out/f float32) :xyz.out/f)
-                   (concept (?x :k/w ?v) (?x :c/wider ?v)) (deduce (?t :out/f ?v) (?t :k/w ?v))";
+    let program = "(claim (:c/wider natural) :xyz.c/wider) (claim (:out/n natural8) :xyz.out/n)
+                   (concept (?x :k/w ?v) (?x :c/wider ?v)) (deduce (?t :out/n ?v) (?t :k/w ?v))";
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(program).await?;
-    assert_eq!(warned(&said).as_deref(), Some("float"), "{said:?}");
+    assert_eq!(warned(&said).as_deref(), Some("natural"), "{said:?}");
     assert!(
         said.iter()
             .any(|said| said.message.contains("which may be another number")),
         "{said:?}"
     );
-    let error = refused(&format!("(claim (:k/w float) :app.k/w) {program}"))?;
+    let error = refused(&format!("(claim (:k/w natural) :app.k/w) {program}"))?;
     assert!(
-        matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "float"),
+        matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "natural"),
         "{error:?}"
     );
     Ok(())

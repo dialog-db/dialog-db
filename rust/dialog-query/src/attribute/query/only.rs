@@ -233,32 +233,8 @@ fn admitted(
         None => winner.layer().cloned(),
     };
     let layer = stamp.as_ref();
-    // A scan whose value is pinned under a sized float carries the row's
-    // own value in its kind ([`super::all::resolved_is`]), so what it
-    // places is decided for this row alone: decided once, every later
-    // row would be checked against the first row's value.
-    // Whether it is pinned is the row's own, not the scan's: probed
-    // once per row of the step before it, the scan pins a value a
-    // sized float reads apart from what is stored and not another, so
-    // only the unpinned placement is decided once and kept.
-    if selector.pins_value() {
-        return admitted_pinned(selector, base, winner, layer);
-    }
     let placement = placement.get_or_insert_with(|| selector.placement());
     admitted_placed(selector, placement, base, winner, layer)
-}
-
-/// [`admitted`] of a winner whose value is pinned, by the placement
-/// decided for it alone. Out of line, so that a scan of unpinned rows
-/// holds no second placement.
-#[inline(never)]
-fn admitted_pinned(
-    selector: &AttributeQueryAll,
-    base: &Match,
-    winner: FactView,
-    layer: Option<&Entity>,
-) -> Result<Option<Match>, EvaluationError> {
-    admitted_placed(selector, &selector.placement(), base, winner, layer)
 }
 
 /// [`admitted`] by `placement`.
@@ -904,13 +880,6 @@ impl AttributeQueryOnly {
                         }
                     }
                 } else {
-                    // A value pinned under a sized float is bound already:
-                    // the resolved scan elects and checks each winner, and
-                    // binds no value over it.
-                    // Boxed, and only where it pins, so the stream holds
-                    // no third query inline across its awaits.
-                    let pinned: Option<Box<AttributeQueryAll>> =
-                        resolved.pins_value().then(|| Box::new(resolved.clone()));
                     // A value the scan's type reads several numbers as is
                     // found by the range of them, each read and met as this
                     // scan binds it, and the cell's winner is checked the same.
@@ -948,10 +917,7 @@ impl AttributeQueryOnly {
                             }
                             let verified = Box::pin(challenge_range(
                                 env,
-                                match &pinned {
-                                    Some(pinned) => (**pinned).clone(),
-                                    None => selector.clone(),
-                                },
+                                selector.clone(),
                                 ranking.clone(),
                                 base.clone(),
                                 candidate,

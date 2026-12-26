@@ -172,13 +172,13 @@ const HELD: [Held; 11] = [
     ("integer", |at| format!("{at}")),
     ("integer", |at| format!("-{at}")),
     ("float", |at| format!("{at}.0")),
-    ("float", |at| format!("{at}.5")),
+    ("float", |at| format!("{at}.3")),
     ("natural8", |at| format!("{at}")),
-    ("float32", |at| format!("{at}.0")),
-    ("float32", |at| format!("{at}.1")),
+    ("natural16", |at| format!("{at}")),
+    ("integer8", |at| format!("-{at}")),
     ("any", |at| format!("{at}")),
     ("any", |at| format!("-{at}")),
-    ("any", |at| format!("{at}.5")),
+    ("any", |at| format!("{at}.3")),
 ];
 
 /// What an `unless` drops of 15 things it drops of the same 15 beside a
