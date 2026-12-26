@@ -51,8 +51,9 @@ into, and the claim does.
   is not the one its number was spelled in: `1` under `integer` or `float`,
   `1.0` under `natural`. Submitting its text again stores a second rule beside
   the one stored before. Both conclude the same number, so no answer changes.
-  Nothing is rewritten, and an older release reads the new rule. To leave one,
-  retract the older by its entity, `(retract rule:…)`.
+  Nothing is rewritten, and the new rule is stored in the form `(integer 1)`
+  written there already was. To leave one, retract the older by its entity,
+  `(retract rule:…)`.
 
 ### Breaking: a relation named in a macro means what the macro's author claims
 

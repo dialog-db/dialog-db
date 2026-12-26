@@ -545,23 +545,38 @@ async fn it_finds_the_claim_of_a_number_a_concept_concludes() -> Result<()> {
 /// is elected, and one in a relation of many.
 #[dialog_common::test]
 async fn it_answers_beside_a_rule_stored_with_the_spelled_type() -> Result<()> {
-    for star in ["", "*"] {
+    for (star, kind, spelled, is, answered) in [
+        ("", "integer", "natural", "1", "1"),
+        ("*", "integer", "natural", "1", "1"),
+        ("", "float", "natural", "1", "1.0"),
+        ("*", "float", "natural", "1", "1.0"),
+        ("", "natural", "float", "1.0", "1"),
+        ("*", "natural", "float", "1.0", "1"),
+    ] {
         let claims = |kind: &str| {
             format!("(claim (:p/kind entity) :demo.p/kind) (claim (:o/is{star} {kind}) :demo.o/is)")
         };
-        let form = format!("(deduce (?p :o/is{star} 1) (?p :p/kind ?k))");
-        // What the text under `integer` was before: a natural concluded.
+        let form = format!("(deduce (?p :o/is{star} {is}) (?p :p/kind ?k))");
+        // What the text was before: a number concluded as it is spelled.
         let (mut ours, mut theirs) = Notebook::open_two().await?;
-        ours.submit(&claims("natural")).await?;
+        ours.submit(&claims(spelled)).await?;
         ours.submit("(assert (p:1 :p/kind k:1))").await?;
         ours.submit(&form).await?;
         pull(&mut theirs, &ours).await?;
-        theirs.submit(&claims("integer")).await?;
+        theirs.submit(&claims(kind)).await?;
         let select = format!("(select (p:1 :o/is{star} ?n))");
-        let one = [format!("(p:1 :o/is{star} 1)")];
+        let one = [format!("(p:1 :o/is{star} {answered})")];
         assert_eq!(theirs.submit(&select).await?.0, one, "the stored rule");
         theirs.submit(&form).await?;
         assert_eq!(theirs.submit(&select).await?.0, one, "both rules");
+        let entity = |kind: &str| -> Result<_> {
+            let rule = rule(&claims(kind), &form)?;
+            Ok(rule.map_err(|refused| anyhow!("{refused:?}"))?.this())
+        };
+        let (older, newer) = (entity(spelled)?, entity(kind)?);
+        assert_ne!(older, newer, "{form} under {kind}");
+        theirs.submit(&format!("(retract {older})")).await?;
+        assert_eq!(theirs.submit(&select).await?.0, one, "the rule left");
     }
     Ok(())
 }
