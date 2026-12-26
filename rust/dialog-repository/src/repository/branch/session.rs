@@ -83,7 +83,7 @@ use crate::rules::{
     SharedRuleCache, assemble, builtin, builtin_derived, builtin_deriving, conclusion_attr,
     derived_relation, derives_attr, derives_keys, derives_selector, dormant_attr, error_attr,
     head_onto, invalid_attr, own_body, quarantined_attr, rule_entities, source_attr, source_bodies,
-    source_selector, sources_of, stored_source_selector,
+    source_selector, sources_of,
 };
 use crate::schema::{
     Branch as BranchConcept, DidExt as _, Replica, Session, SessionBranch, session,
@@ -3107,9 +3107,8 @@ impl<'a> QueryEnv<'a> {
         source: &Source,
         rule: &Entity,
     ) -> Result<Vec<Fact>, DialogCorpusError> {
-        let facts = self
-            .select_tree(source, stored_source_selector(rule))
-            .await?;
+        let bodies = source.as_view().rule_cache().bodies_of(rule);
+        let facts = self.select_tree(source, bodies).await?;
         Ok(sources_of(rule, facts))
     }
 
@@ -3381,6 +3380,7 @@ impl<'a> QueryEnv<'a> {
         // A verdict on a commit reads what the commit's rules reach and
         // asks for no more: they may be few of the rules a line holds.
         if self.verdict.is_none() {
+            let mut listened = true;
             for attribute in [conclusion_attr(), derives_attr(), source_attr()] {
                 let listening = Provider::<Preload>::execute(
                     self,
@@ -3391,8 +3391,12 @@ impl<'a> QueryEnv<'a> {
                 )
                 .await;
                 if !listening {
+                    listened = false;
                     break;
                 }
+            }
+            if listened {
+                cache.asked_for_bodies();
             }
         }
         let claims = self
@@ -5121,6 +5125,16 @@ impl<'a> QueryEnv<'a> {
         Ok(bodies)
     }
 
+    /// The bodies of `rule` alone, as [`held_facts`](Self::held_facts) reads
+    /// them.
+    async fn held_bodies(&self, rule: &Entity) -> Result<Vec<Fact>, EvaluationError> {
+        let selector = match self.sources.first() {
+            Some(source) => source.as_view().rule_cache().bodies_of(rule),
+            None => source_selector(rule),
+        };
+        Ok(sources_of(rule, self.held_facts(selector).await?))
+    }
+
     /// Every fact `selector` reads from the layers this query reads rules
     /// from, as [`rule_bodies_held`](Self::rule_bodies_held) reads bodies:
     /// each line's tree and overlay, the session layers, the staged
@@ -5189,8 +5203,8 @@ impl<'a> QueryEnv<'a> {
         rule: &Entity,
     ) -> Result<Vec<BTreeSet<String>>, EvaluationError> {
         let mut held: Vec<BTreeSet<String>> = Vec::new();
-        let bodies = self.held_facts(stored_source_selector(rule)).await?;
-        for fact in sources_of(rule, bodies) {
+        let bodies = self.held_bodies(rule).await?;
+        for fact in bodies {
             let Value::Bytes(body) = fact.is else {
                 continue;
             };
@@ -5221,8 +5235,7 @@ impl<'a> QueryEnv<'a> {
             return Ok(error);
         };
         // An entity may hold another body beside the one refused so.
-        let bodies = self.held_facts(stored_source_selector(rule)).await?;
-        let bodies = sources_of(rule, bodies);
+        let bodies = self.held_bodies(rule).await?;
         let Some(variables) = bodies.into_iter().find_map(|fact| match fact.is {
             Value::Bytes(body) if self.judged(rule, &body).err().as_ref() == Some(&error) => {
                 body_variables(&body)

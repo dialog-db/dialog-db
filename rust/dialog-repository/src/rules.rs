@@ -75,8 +75,8 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::history::REVISION_ATTRIBUTE;
@@ -553,6 +553,9 @@ pub struct RuleCache {
     /// the write lock, with the change, and read without a lock by a read
     /// about to begin (see [`learned_epoch`](Self::learned_epoch)).
     learned_epoch: AtomicU64,
+    /// Whether a read here asked for every rule's body ahead, in the index
+    /// by attribute (see [`bodies_of`](Self::bodies_of)).
+    bodies_ahead: AtomicBool,
     /// How many assembled rule sets were served, so a test can tell a
     /// reuse from a rebuild.
     #[cfg(test)]
@@ -1076,6 +1079,27 @@ pub(crate) struct Selecting {
 }
 
 impl RuleCache {
+    /// Note that a read asked for every rule's body ahead, and that
+    /// something listened.
+    pub(crate) fn asked_for_bodies(&self) {
+        self.bodies_ahead.store(true, Ordering::Relaxed);
+    }
+
+    /// What finds the bodies of `rule` in a line's tree: in the index by
+    /// attribute once a read asked for that region ahead, where they are
+    /// then held, and by entity otherwise. A commit asks for nothing ahead,
+    /// and looks its own rules up by entity: it fetches blocks that hold
+    /// bodies too, and reading those bodies by attribute would fetch others.
+    ///
+    /// A reader takes the facts [`sources_of`] the rule alone.
+    pub(crate) fn bodies_of(&self, rule: &Entity) -> Selector<Constrained> {
+        if self.bodies_ahead.load(Ordering::Relaxed) {
+            stored_source_selector(rule)
+        } else {
+            source_selector(rule)
+        }
+    }
+
     /// A fresh, empty cache.
     pub fn new() -> Self {
         Self::default()

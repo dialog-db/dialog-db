@@ -20,7 +20,9 @@ then the bodies the index names.
 - A rule's body is read from the index by attribute
   (`stored_source_selector`). The entity is given as a prefix, which is what
   makes a selector read that index, and a reader drops a fact of an entity whose
-  name only begins as the rule's.
+  name only begins as the rule's. This starts once a read on the branch asked for
+  that region and something took the request (`RuleCache::bodies_of`). Before
+  that, and where requests are refused, a body is read by entity as it was.
 - The first lookup of rules about syntax asks for all definitions
   (`dialog.rule/source` of `deduce:…`) beside the index, where they lie in four
   blocks or fewer (`Select::read_few`). Where the index nodes show more, it asks
@@ -28,13 +30,13 @@ then the bodies the index names.
 
 ## Measured
 
-The data and rows of `README.md`, before and after, on this branch's base. 104
+The data and rows of `README.md`, before and after, on this branch's base. 128
 loads: 1000 and 8000 cards, 135 and 1500 ordinary rules, 30 and 300 rules about
 syntax; on demand alone, and with reading ahead at 100 Mbps, 30 ms of latency
-and 50 ms to authorize. (The 24 loads at 20 Mbps ran only with a first version.)
+and 50 ms to authorize. (Loads at 20 Mbps ran only with a first version.)
 
-79 loads take fewer trips, 25 the same and none more. The bytes of all of them
-are 476,255 KiB before and 475,827 after. Trips with reading ahead:
+94 loads take fewer trips, 34 the same and none more. The bytes of all of them
+are 699,022 KiB before and 699,643 after. Trips with reading ahead:
 
 | | Before | After |
 |---|---|---|
@@ -48,6 +50,28 @@ are 476,255 KiB before and 475,827 after. Trips with reading ahead:
 
 A check alone fetches 7 blocks where it fetched 5, 28 to 173 KiB more. After it
 the queries need most of those anyway.
+
+Chains of ordinary rules, which those loads do not have, are in `chains.txt`: a
+chain of five rules read on a fresh replica, and the commit of a rule that reads
+its end. Mean trips where requests are taken, over 16 names of the chain:
+
+| Rules held | 60 | 300 | 2000 |
+|---|---|---|---|
+| The read, before | 2.4 | 4.8 | 7.9 |
+| The read, after | 2.3 | 3.3 | 4.1 |
+| The commit, before | 4.2 | 6.1 | 9.8 |
+| The commit, after | 4.2 | 6.1 | 9.6 |
+
+Runs differ by up to two trips from one another, since the keys of the peers do.
+What it costs: beside 60 rules, the first read after a commit of a rule on a
+fresh replica takes 0.5 trips where it took 0.2 (44 more names). The commit has
+read the bodies by entity, and the read asks for them by attribute. At 300 and
+2000 rules there is no such difference.
+
+A version before this one read every body by attribute, also where nothing had
+asked for that region. A commit of a rule beside 300 others then took 6.9 trips
+in place of 6.1, a read on demand 6.2 in place of 5.6, and
+`it_fetches_only_what_a_written_rule_can_reach` failed.
 
 A first version asked for every rule body and not for definitions alone. With
 1500 ordinary rules it gave up on the count, and 24 of 192 loads took one or two
@@ -78,3 +102,7 @@ So nothing here has to be decided before the migration.
 `cargo test -p dialog-soak --lib cold_probe -- --nocapture` with `ENTITIES`,
 `RULES`, `MACROS` and `NETS` as in `README.md`. `FREE=root` and `FREE=rules`
 give the bounds, `TRACE=1` prints each block fetched with its place in the chain.
+
+`chains.patch` prints a `COST` line per number of rules from
+`it_fetches_only_what_a_written_rule_can_reach` when `SEED` names the chain.
+`AHEAD=1` takes requests, and `MUT=entity` reads bodies as before.

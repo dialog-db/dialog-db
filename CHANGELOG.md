@@ -20,15 +20,17 @@ Part of [#1410](https://github.com/dialog-db/dialog-db/issues/1410). `design/mac
 
 A replica that holds part of a space asked for the bodies of rules ahead, and
 then read them from another index, so it waited for them once more. It now reads
-them from the blocks it asked for. The first lookup of the rules about syntax a
-document uses asks for all of them beside the index, where they lie in four
-blocks or fewer.
+them from the blocks it asked for. Where nothing is asked for ahead, such as in
+the check of a commit, they are read as before. The first lookup of the rules
+about syntax a document uses asks for all of them beside the index, where they
+lie in four blocks or fewer.
 
 What this changes for you:
 
 - A first read that a rule answers takes one round trip less where it fetches
-  ahead, and a check of a document whose macros the branch stores one less, or
-  up to four where macros expand to other macros.
+  ahead, and more of them less where a chain of rules answers it among hundreds
+  of others. A check of a document whose macros the branch stores takes one
+  less, or up to four where macros expand to other macros.
 - A check alone can fetch a few blocks more than the rules it uses.
 - No API changes.
 
