@@ -68,6 +68,18 @@ pub enum Entry {
         /// Why the read failed.
         error: String,
     },
+    /// A layer that does not read here, left out of a report on the rules
+    /// every layer holds (`dialog.rule/error` and those beside it): its rows
+    /// say nothing of the rules of this one. A read that takes the layer
+    /// fails instead.
+    LayerUnread {
+        /// The layer.
+        layer: Entity,
+        /// The tree it stands at.
+        tree: String,
+        /// Why that does not read.
+        reason: String,
+    },
     /// The commit landed without the whole check on whether its rules put
     /// a relation on a cycle typing it twice
     /// ([`RuleError::TypedRecursion`]): a rule they may recur through is
