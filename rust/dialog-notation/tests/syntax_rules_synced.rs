@@ -2042,7 +2042,7 @@ async fn it_sets_aside_a_stored_rule_with_a_formula_it_has_none_of() -> Result<(
     for (name, short) in [
         ("math-new", "math-new"),
         ("dialog/math-new", "math-new"),
-        ("math/sum", "math/sum"),
+        (concat!("math", "/sum"), concat!("math", "/sum")),
     ] {
         let mut analyzer = Analyzer::new()?;
         let text = computing("{:of 1 :with 2}", name);

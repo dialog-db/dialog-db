@@ -59,7 +59,7 @@ KEEP = {
     "rust/dialog-query/src/definition/tests/names.rs",
 }
 
-SUFFIXES = {".rs", ".clj", ".json", ".md", ".py"}
+SUFFIXES = {".rs", ".clj", ".json", ".md", ".py", ".txt"}
 
 NAMES = {name: name.replace("/", "-") for name in FORMULAS + PICKS}
 NAMES["dialog/position"] = "position"

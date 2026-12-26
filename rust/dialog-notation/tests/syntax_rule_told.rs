@@ -216,15 +216,15 @@ fn the_entity_of_a_rule_does_not_change() -> Result<()> {
     let known = [
         (
             SMALLEST,
-            "deduce:1:Asng9YLBy79odBU4DcneuzXbAhnQh92Ei1eTSpX3gzhd",
+            "deduce:1:4ZnBEAkAUQdzyhsgEQ1Zp9b9d6BfkhfMVKgy5YwrRgHg",
         ),
         (
             NARROWED,
-            "deduce:1:GaYLcoWdhBCTU77WF2yL7swPCWeXDACM31t7oVzjipqb",
+            "deduce:1:DTSAP1ZAwaYW1WyyFaqVAjUArekbdzb7PGoZd9QJrwmi",
         ),
         (
             LISTED,
-            "deduce:1:RsXZuYX2FzVtP5GS3hfpxG8CrUryXkuoerypCBuYxe8",
+            "deduce:1:EXACSyE1cHLQxp5ysZkCrSTGWttdT6S3wLuNCN5WLofL",
         ),
         (QUOTED, "rule:FH235FqXuT5P85322mPbviVjuwGUfAR4apuk5UsUL9CL"),
     ];

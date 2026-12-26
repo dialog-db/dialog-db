@@ -46,11 +46,14 @@ What this changes for you:
   `definition::Formula::name` is the full name.
 - `dialog_notation::supplied::{READ, EXPAND, ANALYZE}` are the notation's names,
   `syntax-read` and so on. The engine's are in `dialog_query::supplied`.
+- A macro's premises are stored with the full names too, and one with a formula
+  this replica has none of is set aside with a warning, as a rule of a newer
+  version is. What a pattern or a template says stays as it is written.
 - `dialog_query::formula::name` turns one spelling into another.
 - The JSON form of a premise is as it was: `"assert": "math/sum"`.
 
-Why: one rule says whose a name is. `math/`, `text/` and the others are now
-an author's to use, and no macro of theirs can take over a formula.
+Why: one rule says whose a name is. Dialog's are those with no slash and those
+under `dialog/`, so a formula added later takes no name of an author's.
 
 #### Compatibility and migration
 
@@ -61,7 +64,10 @@ an author's to use, and no macro of theirs can take over a formula.
   is not rewritten. It is refused when it is next checked, and has to be
   respelled.
 - The canonical value of a rule ([#1613](https://github.com/dialog-db/dialog-db/issues/1613))
-  changes for every rule. Nothing stores or names a rule by it yet.
+  changes for every rule. A stored macro is kept and named by it, so one stored
+  from this branch before this change is read no more: it is set aside with a
+  warning, and an approval that names it names nothing. Store it again from its
+  text. No release stored one.
 
 ### A rule registry answers a concept by the names its reader gives
 
