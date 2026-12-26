@@ -348,10 +348,10 @@ async fn it_asks_the_same_in_a_select_as_in_a_rule() -> Result<()> {
                     if divides {
                         premises.push("({:of 6 :by ?n} math/quotient ?q)".to_string());
                     }
-                    let refused = if made == "greatest" && divides && read != "n" {
-                        Some("no one number type")
-                    } else if made != "count" && optional && matches!(read, "i" | "f") {
+                    let refused = if made != "count" && optional && matches!(read, "i" | "f") {
                         Some("may be missing")
+                    } else if made == "greatest" && divides && read != "n" {
+                        Some("no one number type")
                     } else {
                         None
                     };

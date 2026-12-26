@@ -2083,6 +2083,15 @@ What this changes for you:
   type is written into a claim of either, as one read as both is.
 - What is no number, a text, a boolean, an entity, a symbol or bytes, is still
   refused beside a count or a length.
+- A select that starts with a count, `(select (?b :board/score* (count ?n))
+  (?b :board/limit ?n) ({:of 6 :by ?n} math/quotient ?q))`, is taken as a rule
+  of its premises is, where it was refused for the order it was written in.
+- A length, a greatest or a least beside a read that may be missing, `(option
+  ?n)`, of an `integer` or a `float` relation is still refused, and the check
+  now says why. A count beside one answers.
+- As before, a length beside a read of `any`, or a `float32` in a rule, reads
+  the stored number as a natural: a stored `3.5` meets a length of 3 there. A
+  count meets it by its exact value.
 
 Why: whether two numbers are one was decided by how each was written, and the
 reason given for the refusal was not true.

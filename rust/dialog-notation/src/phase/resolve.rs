@@ -4231,8 +4231,8 @@ fn number_kept(premise: &Syntax, relations: &Relations) -> Option<(String, Strin
         return None;
     };
     let claim = relations.fitting(relation.as_label()?, subject?, &value, false);
-    match claim.ok()?.value {
-        Type::Word(word) if super::claim::number(&word) => Some((name.clone(), word)),
+    match &claim.ok()?.value {
+        Type::Word(word) if super::claim::number(word) => Some((name.clone(), word.clone())),
         _ => None,
     }
 }
