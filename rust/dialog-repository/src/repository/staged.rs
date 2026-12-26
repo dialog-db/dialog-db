@@ -42,7 +42,7 @@ use dialog_search_tree::Manifest;
 use super::ephemeral::{EphemeralRevision, Facts, Window};
 use crate::repository::branch::ReadSettlement;
 use crate::repository::branch::attributes::Declarations;
-use crate::rules::{conclusion_attr, is_rule_attribute};
+use crate::rules::{conclusion_attr, is_rule_attribute, on_attr};
 use crate::{Report, Revision};
 
 mod electing;
@@ -551,6 +551,11 @@ impl Staged {
         !self
             .scan(&Selector::new().the(conclusion_attr()))
             .is_empty()
+    }
+
+    /// Whether this store files an effect under a trigger.
+    pub(crate) fn holds_effects(&self) -> bool {
+        !self.scan(&Selector::new().the(on_attr())).is_empty()
     }
 }
 

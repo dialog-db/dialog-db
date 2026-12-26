@@ -1137,7 +1137,7 @@ came back once the value over it was retracted.
 
 ### A single-valued write is stored where a rule derives a collection's entry, or makes the write
 
-[#1300](https://github.com/dialog-db/dialog-db/pull/1300).
+[#1300](https://github.com/dialog-db/dialog-db/pull/1300) (fixes #1819).
 
 A write under cardinality one of a value the store held already, under a
 newer one, could be dropped without an error in three cases:
@@ -1147,8 +1147,9 @@ newer one, could be dropped without an error in three cases:
   relation itself only. It now finds those concluding the collection's
   entries too, and settles the write against what they conclude.
 - An inductive rule makes the write, and the newer value is a derived one,
-  or stands in the durable layer the rule writes into. The engine took a
-  value the store holds for no news. It now asks whether a read returns it.
+  stands in the durable layer the rule writes into, or was written by another
+  replica beside the one the rule writes (#1819). The engine took a value the
+  store holds for no news. It now asks whether a read returns it.
 - The newer value is one the store holds as well and a rule concludes again,
   for a relation or an entry. The commit took the older stored claim for the
   value's standing. It now takes the newest of the two, as a read does.
@@ -1180,6 +1181,10 @@ What this changes for you:
   or not. What is read ahead in vain neither fails a commit nor holds it up.
   So is what an effect reads of the entity that woke it, in the commit after
   a pull.
+- A commit that saves a rule or an effect reads its rows ahead as well. On a
+  replica that holds none of a branch of 300 effects, saving one again
+  unchanged takes 3 round trips where it took 6, and saving a new one 4 where
+  it took 7, for the same blocks.
 - Writing again the value stored already, where a rule concludes another over
   it, is a change once. Written again after that it makes no revision, so
   replicas whose effects write back what they read come to rest.

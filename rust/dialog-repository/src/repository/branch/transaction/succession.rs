@@ -186,9 +186,13 @@ pub(crate) struct Deferred<'a> {
 const AHEAD: usize = 16;
 
 /// Read what a commit of `staged` that leaves its writes to the tree is going
-/// to need: the cell of each write under one, the rules that conclude its
-/// relation, and what they conclude where the write says what is stored
-/// already.
+/// to need: the cell of each write, and of one under cardinality one the rules
+/// that conclude its relation, and what they conclude where the write says what
+/// is stored already.
+///
+/// The rows of a rule or an effect it saves are such cells: whether an effect
+/// was held already, which its own rows say, decides whether it fires over
+/// what stands.
 ///
 /// The rules are read beside the cell, before it is known whether the write
 /// needs them: what they read may be derived in turn, which only their
@@ -229,6 +233,10 @@ pub(crate) fn look_ahead<'a>(
         let mut cells = Vec::new();
         for (the, of, change) in staged.log() {
             if !change.elects() {
+                // The tree looks for the claim itself, and no rule matters.
+                cells.push(Resume::later(async move {
+                    let _ = claims_in(line, the, of, Some(layer)).await;
+                }));
                 continue;
             }
             cells.push(Resume::later(async move {
