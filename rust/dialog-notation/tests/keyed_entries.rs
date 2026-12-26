@@ -9,6 +9,7 @@
 use anyhow::Result;
 use dialog_notation::LeftOut;
 use dialog_query::Entity;
+use std::collections::BTreeSet;
 
 #[path = "support/session.rs"]
 mod session;
@@ -751,6 +752,69 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
             Some(known) => assert_eq!(*known, quarantined, "the same rule from {first}"),
             None => set_aside = Some(quarantined),
         }
+    }
+    Ok(())
+}
+
+/// A live query over a collection whose entries a loop of rules derives
+/// answers what a fresh read of it does after each write. A fact of another
+/// relation that a rule beside the loop reads (`by/from`) is no entry, and
+/// neither is one of a domain whose name begins with the collection's.
+#[dialog_common::test]
+async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() -> Result<()> {
+    let claims = r#"
+(claim (:doc/note* {text text}) :xyz.note)
+(claim (:doc/up entity) :xyz.doc/up)
+(claim (:by/from text) :xyz.by/from)
+(claim (:near/from text) :xyz.note-by/from)
+"#;
+    let inherited = r#"
+(deduce (?d :doc/note* {"a" ?t})
+  (?d :doc/up ?u)
+  (?u :doc/note* {"a" ?t}))
+"#;
+    let every_inherited = r#"
+(deduce (?d :doc/note* {?k ?t})
+  (?d :doc/up ?u)
+  (?u :doc/note* {?k ?t}))
+"#;
+    let from = r#"(deduce (?d :doc/note* {"c" ?t}) (?d :by/from ?t))"#;
+    let near = r#"(deduce (?d :doc/note* {"e" ?t}) (?d :near/from ?t))"#;
+    let writes = [
+        r#"(assert (doc:1 :by/from "yes"))"#,
+        r#"(assert (doc:2 :doc/note* {"a" "open"}))"#,
+        "(assert (doc:1 :doc/up doc:2))",
+        r#"(assert (doc:2 :near/from "near"))"#,
+        r#"(assert (doc:2 :doc/note* {"b" "own"}))"#,
+        r#"(assert (doc:2 :by/from "no"))"#,
+    ];
+
+    for inherited in [inherited, every_inherited] {
+        let mut notebook = installed(claims, &[inherited, from, near]).await?;
+        let query = notebook.select("(select (?d :doc/note* {?k ?t}))")?;
+        let mut live = notebook.branch.subscribe(query.select.clone());
+        live.poll(&notebook.operator).await?;
+        let mut keys = BTreeSet::new();
+        for write in writes {
+            submitted(&mut notebook, write).await?;
+            live.poll(&notebook.operator).await?;
+            let mut fresh = notebook.branch.subscribe(query.select.clone());
+            fresh.poll(&notebook.operator).await?;
+            let rows = |results: &[_]| -> Result<BTreeSet<String>> {
+                results
+                    .iter()
+                    .map(|row| Ok(query.row(row)?.to_string()))
+                    .collect()
+            };
+            let (held, read) = (rows(live.results())?, rows(fresh.results())?);
+            assert_eq!(held, read, "after {write}, under {inherited}");
+            keys.extend(held);
+        }
+        assert!(
+            keys.iter().any(|row| row.contains("yes"))
+                && keys.iter().any(|row| row.contains("open")),
+            "the rules derive entries: {keys:?}"
+        );
     }
     Ok(())
 }

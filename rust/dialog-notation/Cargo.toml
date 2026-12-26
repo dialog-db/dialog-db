@@ -18,6 +18,7 @@ repository = [
     "dep:dialog-capability",
     "dep:dialog-effects",
     "dep:dialog-search-tree",
+    "dep:futures-util",
     "markup",
 ]
 # A renderer's input, with no repository: a view's checked template
@@ -38,6 +39,7 @@ dialog-common = { workspace = true }
 dialog-effects = { workspace = true, optional = true }
 dialog-search-tree = { workspace = true, optional = true }
 dialog-query = { workspace = true }
+futures-util = { workspace = true, optional = true }
 merkle-reference = { workspace = true }
 base58 = { workspace = true }
 serde_json = { workspace = true }
@@ -75,8 +77,8 @@ axum.workspace = true
 # The local S3 server two peers sync through, provisioned natively.
 dialog-remote-s3 = { workspace = true, features = ["helpers"] }
 # The remote a replica that holds nothing reads from, its round trips
-# counted (`tests/key_range_trips.rs`).
-dialog-remote-fs = { workspace = true }
+# counted (`tests/key_range_trips.rs`, `tests/select_trips.rs`).
+dialog-remote-fs = { workspace = true, features = ["helpers"] }
 dialog-capability = { workspace = true }
 dialog-effects = { workspace = true }
 dialog-varsig = { workspace = true }

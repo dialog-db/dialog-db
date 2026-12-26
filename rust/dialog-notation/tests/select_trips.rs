@@ -1,0 +1,412 @@
+//! The round trips a replica that holds none of the database waits for to
+//! answer a document of several selects: they are read together, so as many
+//! as are read at once take the trips of the slowest (#1682).
+//!
+//! Native only: the trips are counted on the paused clock of the simulated
+//! remote, which the browser has none of. What the selects answer is held on
+//! both by the other tests of `answer`.
+#![cfg(not(target_arch = "wasm32"))]
+#![allow(deprecated)]
+
+use std::fmt::Write as _;
+use std::ops::Range;
+
+use anyhow::{Context as _, Result};
+use dialog_common::helpers::entropy;
+use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_notation::{Analyzer, answer, check};
+use dialog_peer::helpers::{Seed, unique_name};
+use dialog_remote_fs::{FsAddress, simulation};
+use dialog_repository::{
+    Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress, contact,
+};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::Principal as _;
+use tokio::sync::Mutex;
+
+/// The simulated remote's clock and counts are one for the process.
+static REMOTE: Mutex<()> = Mutex::const_new(());
+
+/// How many relations the database holds, and how many facts of each.
+const HELD: usize = 400;
+const FACTS: usize = 20;
+
+/// The relation the document's select at `at` reads, no two in one leaf.
+fn relation(at: usize, of: usize) -> usize {
+    at * (HELD / of)
+}
+
+fn claims() -> String {
+    (0..HELD).fold(String::new(), |mut claims, at| {
+        let _ = writeln!(claims, "(claim (:k{at}/v* text) :app.k{at}/v)");
+        claims
+    })
+}
+
+/// The kinds of document measured, each of as many selects as asked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    /// Every fact of a relation.
+    Plain,
+    /// A view that repeats a relation's values twice, side by side.
+    View,
+    /// A page of two lists that share nothing.
+    Page,
+    /// A view that shows a count, whose fold is laid while it is read.
+    Folding,
+}
+
+impl Kind {
+    fn document(self, relations: impl Iterator<Item = usize>) -> String {
+        relations.fold(String::new(), |mut text, at| {
+                let _ = match self {
+                    Kind::Plain => writeln!(text, "(select (?t :k{at}/v* ?x))"),
+                    Kind::View => writeln!(
+                        text,
+                        "(claim (:v{at}/line {{:html any}}) :app.v{at}/line)
+                         (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* ?x)
+                           (?line = [:li ... #{{[:b ?x]}} ... #{{[:i ?x]}}]))
+                         (select (?t :v{at}/line {{:html ?line}}))"
+                    ),
+                    Kind::Page => writeln!(
+                        text,
+                        "(claim (:v{at}/line {{:html any}}) :app.v{at}/line)
+                         (view/html (app:main :v{at}/line ?line)
+                           (?a :k{at}/v* ?x) (?b :k{other}/v* ?y)
+                           (?line = [:li ... #{{[:b {{:id ?a}} ?x]}} ... #{{[:i {{:id ?b}} ?y]}}]))
+                         (select (?t :v{at}/line {{:html ?line}}))",
+                        other = (at + HELD / 2) % HELD,
+                    ),
+                    Kind::Folding => writeln!(
+                        text,
+                        "(claim (:v{at}/line {{:html any}}) :app.v{at}/line)
+                         (view/html (?t :v{at}/line ?line) (?t :k{at}/v* _) (?t :k{at}/v* (count ?n))
+                           (?line = [:li ?n]))
+                         (select (?t :v{at}/line {{:html ?line}}))"
+                    ),
+                };
+                text
+            })
+    }
+}
+
+/// The round trips a document waited for one after another, the requests,
+/// what each form answered, and how many failed, which answer nothing. A
+/// request made ahead that nothing waits for is no trip.
+#[derive(Debug, Clone, PartialEq)]
+struct Cost {
+    trips: u128,
+    requests: u64,
+    answers: Vec<Vec<String>>,
+    failed: usize,
+    /// The GETs the remote answered, with a block or an error.
+    answered: u64,
+}
+
+/// What answering each of `texts` costs a replica of its own, which pulled
+/// the head and holds no block of the tree, over a stack of `layers`
+/// layers.
+async fn costs(texts: &[String], layers: usize) -> Result<Vec<Cost>> {
+    let runs: Vec<(&str, Range<u64>)> = texts.iter().map(|text| (text.as_str(), 0..0)).collect();
+    let costs = costs_failing(&runs, layers).await?;
+    assert_eq!(costs.iter().map(|cost| cost.failed).sum::<usize>(), 0);
+    Ok(costs)
+}
+
+/// [`costs`], the GETs of each text's run failing, counted from 1.
+async fn costs_failing(texts: &[(&str, Range<u64>)], layers: usize) -> Result<Vec<Cost>> {
+    simulation::configure(None);
+    let seed = Seed::new(1682);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("trips"))
+        .create()
+        .with_credential(seed.signer("space").await?)
+        .perform(&operator)
+        .await?;
+    let location = Location::new(Directory::Temp, unique_name("trips"));
+    let site = FileSystem::open(&location).await?;
+    repository
+        .did()
+        .credential()
+        .key("self")
+        .save(dialog_credentials::Credential::Signer(
+            repository.credential().clone(),
+        ))
+        .perform(&site)
+        .await?;
+    let address = SiteAddress::Fs(FsAddress::new(location));
+    let origin = contact(seed.signer("origin").await?.did());
+    origin
+        .clone()
+        .add_address(address.clone())
+        .name("origin")
+        .perform(&operator)
+        .await?;
+    let remote = origin
+        .clone()
+        .connect()
+        .repository(repository.did())
+        .open()
+        .perform(&operator)
+        .await?;
+    let upstream = repository.branch("main").open().perform(&operator).await?;
+    let served = remote.branch("main").open().perform(&operator).await?;
+    upstream.set_upstream(served).perform(&operator).await?;
+    let mut facts = Changes::new();
+    for at in 0..HELD {
+        for of in 0..FACTS {
+            facts.record(
+                format!("app.k{at}/v").parse()?,
+                format!("id:{at}-{of}").parse()?,
+                Value::String(format!("{at:0>200}")),
+                Cardinality::Many,
+            );
+        }
+    }
+    upstream
+        .transaction()
+        .integrate(facts)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    upstream.refresh(&operator).await?;
+    for layer in 1..layers {
+        let layer: dialog_corpus::Entity = format!("memory:l{layer}").parse()?;
+        upstream
+            .transaction()
+            .assert(LayerDeclaration::new(layer.clone(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        upstream.refresh(&operator).await?;
+        let stack = upstream.stack().perform(&operator).await?;
+        let mut transaction = stack.transaction();
+        for at in 0..HELD {
+            let the: dialog_query::Relation = format!("app.k{at}/v").parse()?;
+            transaction = transaction.assert(
+                the.of(format!("own:{at}").parse::<dialog_corpus::Entity>()?)
+                    .is(format!("{at:0>400}"))
+                    .at(layer.clone()),
+            );
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        upstream.refresh(&operator).await?;
+    }
+    upstream.push().perform(&operator).await?.context("push")?;
+
+    let mut costs = Vec::with_capacity(texts.len());
+    for (text, failing) in texts {
+        let (session, peer) = Seed::new(1683).session_with_peer().await;
+        peer.access()
+            .save(
+                repository
+                    .access()
+                    .claim(&repository)
+                    .delegate(peer.did())
+                    .perform(&operator)
+                    .await?,
+            )
+            .perform(&session)
+            .await?;
+        let replica = peer.space("replica").open().perform(&session).await?;
+        origin
+            .clone()
+            .add_address(address.clone())
+            .name("origin")
+            .perform(&session)
+            .await?;
+        let remote = origin
+            .clone()
+            .connect()
+            .repository(repository.did())
+            .open()
+            .perform(&session)
+            .await?;
+        let branch = replica.branch("main").open().perform(&session).await?;
+        let tracked = remote.branch("main").open().perform(&session).await?;
+        branch.set_upstream(tracked).perform(&session).await?;
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&session)
+            .await?
+            .context("the replica adopts the head")?;
+
+        let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        let told = check(&analyzer, &claims());
+        analyzer.applied(&told);
+        let checked = check(&analyzer, text);
+        assert_eq!(checked.refusals().next(), None);
+        simulation::lockstep(true);
+        simulation::reset_tally();
+        let started = tokio::time::Instant::now();
+        let tally = simulation::tally();
+        let answers = match layers {
+            1 => {
+                simulation::fail_gets(failing.clone());
+                answer(&branch, &checked, &session).await
+            }
+            _ => {
+                let stack = branch.stack().perform(&session).await?;
+                simulation::fail_gets(failing.clone());
+                answer(&stack, &checked, &session).await
+            }
+        };
+        let trips = started.elapsed().as_millis();
+        let answered = simulation::get_ledger().requests();
+        let requests = simulation::tally().since(&tally).total().0;
+        simulation::fail_gets(0..0);
+        simulation::lockstep(false);
+        let failed = answers.forms.iter().filter(|form| form.answered.is_err());
+        let failed = failed.count();
+        let answers = answers
+            .forms
+            .into_iter()
+            .map(|form| form.answered.unwrap_or_default())
+            .map(|rows| rows.iter().map(ToString::to_string).collect())
+            .collect();
+        costs.push(Cost {
+            // In lockstep a round of requests is one millisecond.
+            trips,
+            requests,
+            answers,
+            failed,
+            answered,
+        });
+    }
+    Ok(costs)
+}
+
+/// Selects side by side wait for the trips of the slowest of them alone,
+/// and answer what each does, in the order written; more than are read at
+/// once wait in as many rounds as it takes.
+#[tokio::test(start_paused = true)]
+async fn it_answers_many_selects_in_the_trips_of_the_slowest() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    let mut dearer = Vec::new();
+    for layers in [1, 3] {
+        for kind in [Kind::Plain, Kind::View, Kind::Page, Kind::Folding] {
+            let mut texts: Vec<String> = (0..16)
+                .map(|at| kind.document(std::iter::once(relation(at, 16))))
+                .collect();
+            for selects in [16, 200] {
+                texts.push(kind.document((0..selects).map(|at| relation(at, selects))));
+            }
+            let mut alone = costs(&texts, layers).await?;
+            let many = alone.pop().context("200 selects")?;
+            let together = alone.pop().context("16 selects")?;
+            let trips: Vec<u128> = alone.iter().map(|cost| cost.trips).collect();
+            let slowest = trips.iter().copied().max().context("some alone")?;
+            // Seen with `--nocapture`.
+            println!(
+                "{kind:?}, {layers} layers: alone {trips:?}, 16 {}/{}, 200 {}/{}",
+                together.trips, together.requests, many.trips, many.requests,
+            );
+            let each: Vec<Vec<String>> =
+                alone.iter().flat_map(|cost| cost.answers.clone()).collect();
+            assert_eq!(together.answers, each, "{kind:?}, {layers} layers");
+            // 64 are read at once.
+            if together.trips > slowest || many.trips > 4 * slowest {
+                dearer.push((kind, layers, together.trips, many.trips, slowest));
+            }
+        }
+    }
+    assert_eq!(dearer, []);
+    Ok(())
+}
+
+/// A page of lists that share nothing waits for the trips of the slowest
+/// of them, each on a page of its own.
+#[tokio::test(start_paused = true)]
+async fn it_answers_a_page_of_many_lists_in_the_trips_of_the_slowest() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    let page = |lists: std::ops::Range<usize>| {
+        let mut premises = String::new();
+        let mut shown = String::new();
+        for at in lists {
+            let held = relation(at, 16);
+            let _ = write!(premises, " (?t{at} :k{held}/v* ?x{at})");
+            let _ = write!(shown, " ... #{{[:b {{:id ?t{at}}} ?x{at}]}}");
+        }
+        format!(
+            "(claim (:page/line {{:html any}}) :app.page/line)
+             (view/html (app:main :page/line ?line){premises} (?line = [:li{shown}]))
+             (select (?t :page/line {{:html ?line}}))"
+        )
+    };
+    for layers in [1, 3] {
+        let mut texts: Vec<String> = (0..16).map(|at| page(at..at + 1)).collect();
+        texts.push(page(0..16));
+        let mut alone = costs(&texts, layers).await?;
+        let together = alone.pop().context("a page of 16")?;
+        let slowest = alone.iter().map(|cost| cost.trips).max().context("some")?;
+        println!(
+            "A page of 16 lists, {layers} layers: {}/{}, the slowest alone {slowest}",
+            together.trips, together.requests,
+        );
+        assert!(
+            together.trips <= slowest,
+            "{layers} layers: {} trips, {slowest} alone",
+            together.trips
+        );
+    }
+    Ok(())
+}
+
+/// Whichever GET a link drops, once, no select fails of it: those that wait
+/// for its block are read again, and only that block is asked for twice.
+/// `requests` can count one more: a read that fails drops the GET it has in
+/// flight beside, which is issued and brings nothing.
+#[tokio::test(start_paused = true)]
+async fn it_answers_every_select_where_one_request_is_dropped() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    for layers in [1, 3] {
+        for (kind, selects) in [(Kind::Plain, 200), (Kind::Folding, 16)] {
+            let text = kind.document((0..selects).map(|at| relation(at, selects)));
+            let mut runs = vec![(text.as_str(), 0..0)];
+            runs.extend((1..=21).map(|nth| (text.as_str(), nth..nth + 1)));
+            let mut costs = costs_failing(&runs, layers).await?;
+            let whole = costs.remove(0);
+            for (nth, cost) in (1..).zip(costs) {
+                let said = format!("{kind:?}, {layers} layers, GET {nth}");
+                assert_eq!(cost.failed, 0, "{said}");
+                assert_eq!(cost.answers, whole.answers, "{said}");
+                assert!(
+                    cost.answered <= whole.answered + 1,
+                    "{} GETs answered, not {}: {said}",
+                    cost.answered,
+                    whole.answered + 1
+                );
+                assert!(
+                    cost.requests <= whole.requests + 2,
+                    "{} requests, not {}: {said}",
+                    cost.requests,
+                    whole.requests + 2
+                );
+            }
+            assert_eq!(whole.failed, 0, "{kind:?}, {layers} layers");
+        }
+    }
+    Ok(())
+}
+
+/// Over a link that is down every select fails, and is read again once: the
+/// block they all wait for is asked for twice, not again and again.
+#[tokio::test(start_paused = true)]
+async fn it_asks_a_link_that_is_down_twice() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    const SELECTS: usize = 16;
+    for kind in [Kind::Plain, Kind::Folding] {
+        let text = kind.document((0..SELECTS).map(|at| relation(at, SELECTS)));
+        let costs = costs_failing(&[(text.as_str(), 1..u64::MAX)], 1).await?;
+        let down = costs.first().context("the link down")?;
+        assert_eq!((down.failed, down.requests), (SELECTS, 2), "{kind:?}");
+    }
+    Ok(())
+}

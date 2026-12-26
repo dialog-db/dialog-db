@@ -3818,12 +3818,17 @@ impl Election {
 /// their numbers as stored, `declared` is the type that reads them to be
 /// ranked.
 fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) -> Vec<Candidate> {
-    let mut picked: Vec<Candidate> = Vec::new();
-    let mut at: HashMap<Vec<u8>, usize> = HashMap::new();
-    for candidate in candidates {
-        match at.get(&candidate.entity) {
-            Some(&index) => {
-                let incumbent = &picked[index];
+    // Where each entity's candidate lies among `candidates`, in the order
+    // the entities were first seen. An entity is hashed once a candidate,
+    // read where the candidate holds it, and the table has room for every
+    // one from the start: growing it would hash each of them again.
+    let mut picked: Vec<usize> = Vec::new();
+    let mut at: HashMap<&[u8], usize> = HashMap::with_capacity(candidates.len());
+    for (index, candidate) in candidates.iter().enumerate() {
+        match at.entry(&candidate.entity) {
+            hash_map::Entry::Occupied(slot) => {
+                let held = &mut picked[*slot.get()];
+                let incumbent = &candidates[*held];
                 if ranking.aggregate.prefers_as(
                     &ranking.listed,
                     declared,
@@ -3831,20 +3836,28 @@ fn pick(candidates: Vec<Candidate>, ranking: &Ranking, declared: Option<&Kind>) 
                     (&incumbent.value, incumbent.standing.as_ref()),
                 ) || (candidate.value == incumbent.value
                     && derives_over(
-                        (&candidate, candidate.standing.as_ref()),
+                        (candidate, candidate.standing.as_ref()),
                         (incumbent, incumbent.standing.as_ref()),
                     ))
                 {
-                    picked[index] = candidate;
+                    *held = index;
                 }
             }
-            None => {
-                at.insert(candidate.entity.clone(), picked.len());
-                picked.push(candidate);
+            hash_map::Entry::Vacant(slot) => {
+                slot.insert(picked.len());
+                picked.push(index);
             }
         }
     }
-    picked
+    drop(at);
+    let mut candidates: Vec<Option<Candidate>> = candidates.into_iter().map(Some).collect();
+    let mut chosen = Vec::with_capacity(picked.len());
+    chosen.extend(
+        picked
+            .into_iter()
+            .filter_map(|index| candidates[index].take()),
+    );
+    chosen
 }
 
 /// What `elected` keeps of `candidates`, once for each place it lies in: a
@@ -4122,6 +4135,54 @@ fn entry_key() -> &'static str {
 mod tests {
     use crate::premise::reading;
     use crate::query::Application as _;
+    mod picking {
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+        use super::super::{Candidate, Source, pick};
+        use crate::selective::{Ranking, Selective};
+        use crate::{Match, Value};
+
+        fn candidate((entity, value): (&str, u128)) -> Candidate {
+            Candidate {
+                entity: entity.as_bytes().to_vec(),
+                this: Value::String(entity.into()),
+                value: Value::UnsignedInt(value),
+                key: None,
+                standing: None,
+                layer: None,
+                deduced: false,
+                met: false,
+                unbound: false,
+                source: Source::Owned(Match::new()),
+            }
+        }
+
+        /// One candidate for each entity, in the order the entities were
+        /// first seen, whichever of its candidates is picked and wherever
+        /// the others stand among them.
+        #[dialog_common::test]
+        fn it_picks_one_of_each_entity_in_the_order_first_seen() {
+            let candidates = [("a", 1), ("b", 5), ("a", 3), ("c", 2), ("b", 4), ("a", 2)];
+            for (aggregate, expected) in [
+                (Selective::Max, [("a", 3), ("b", 5), ("c", 2)]),
+                (Selective::Min, [("a", 1), ("b", 4), ("c", 2)]),
+            ] {
+                let picked = pick(
+                    candidates.map(candidate).to_vec(),
+                    &Ranking::new(aggregate, Vec::new()),
+                    None,
+                );
+                let picked: Vec<_> = picked
+                    .into_iter()
+                    .map(|candidate| (candidate.entity, candidate.value))
+                    .collect();
+                let expected = expected
+                    .map(|(entity, value)| (entity.as_bytes().to_vec(), Value::UnsignedInt(value)));
+                assert_eq!(picked, expected, "{aggregate:?}");
+            }
+        }
+    }
     mod entry_form {
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);

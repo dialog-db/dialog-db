@@ -11,8 +11,8 @@ use feasibility::Needs;
 pub(crate) use feasibility::categorize;
 pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
+pub(crate) use plan::field_kind;
 pub use plan::*;
-pub(crate) use plan::{as_stored, field_kind, holds_every_number};
 
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;

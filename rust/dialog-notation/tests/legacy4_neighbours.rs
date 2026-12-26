@@ -223,14 +223,14 @@ async fn it_refuses_a_quotient_under_unless_it_cannot_ask_as_outside() -> Result
 /// divisor, `(?y = 0)` of naturals or integers, where no quotient exists;
 /// of a variable, none, the form said to be unsupported. Neither
 /// suggests binding the quotient where it must hold, which leaves out
-/// the rows of a whole zero that `unless` keeps.
+/// the rows of a zero that `unless` keeps.
 #[dialog_common::test]
 async fn it_suggests_only_an_equivalent_rewrite_of_a_quotient_under_unless() -> Result<()> {
     let mut wrong = Vec::new();
     for (document, said, unsaid) in [
         (
             "(select (?p :src/n ?x) (?p :src/d ?y) (unless ({:of ?x :by ?y} math/quotient _)))",
-            &["no quotient exists", "whole zero", "`(?y = 0)`"][..],
+            &["no quotient exists", "is a zero", "`(?y = 0)`"][..],
             &["bind the quotient", "unsupported"][..],
         ),
         (
@@ -317,7 +317,7 @@ async fn it_sums_a_float32_read_under_unless_as_outside_it() -> Result<()> {
 /// types, refused at the check (the maintainer, 2026-12-16, "Approve
 /// narrowing"). Of naturals, a whole zero divides nothing (#1042).
 #[dialog_common::test]
-async fn it_divides_by_a_float_zero_and_not_by_a_whole_one() -> Result<()> {
+async fn it_divides_by_no_zero() -> Result<()> {
     for rule in [
         "(deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/d ?y) ({:of ?x :by ?y} math/quotient ?r))",
         "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :by ?y} math/quotient ?r))",
@@ -338,16 +338,14 @@ async fn it_divides_by_a_float_zero_and_not_by_a_whole_one() -> Result<()> {
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert_eq!(subjects(&rows), ["x:2"], "{rows:?}");
     assert!(rows[0].contains("1.5"), "{rows:?}");
-    // Of floats, a float zero read from data divides as a float does,
-    // into an infinity (#1058 asks whether it should).
+    // A float zero read from data divides nothing either (#1690).
     let mut floats = self::notebook(&[
         "(deduce (?p :dst/any ?r) (?p :src/f ?y) ({:of 3.5 :by ?y} math/quotient ?r))",
         "(assert (x:1 :src/f 0.0))",
     ])
     .await?;
     let (rows, _) = floats.submit("(select (?p :dst/any ?v))").await?;
-    assert_eq!(subjects(&rows), ["x:1"], "{rows:?}");
-    assert!(rows[0].contains("inf"), "{rows:?}");
+    assert_eq!(rows, Vec::<String>::new());
     Ok(())
 }
 
