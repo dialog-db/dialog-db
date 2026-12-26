@@ -463,31 +463,33 @@ async fn it_reads_a_retracted_concepts_relation_through_a_branch() -> Result<()>
     Ok(())
 }
 
-/// A concept's rule retracted and the concept defined anew in one
+/// The rule of a concept no claim is declared for retracted and the concept
+/// defined anew in one
 /// document leaves the relation a concept's: a write of it in a later
 /// document is refused, `Error::Derived`, and nothing of that document
 /// is kept. The retract frees the attribute only where nothing defines
 /// it any more (`it_reads_a_retracted_concepts_relation_through_a_branch`).
 #[dialog_common::test]
 async fn it_refuses_a_write_of_a_concept_retracted_and_defined_anew() -> Result<()> {
+    const TWIN: &str = "(concept (?p :x/twin {:a ?a}) (?p :app/title ?a))";
     let mut notebook = notebook(&[]).await?;
-    notebook.submit(PAIR).await?;
-    let rules = identities(PAIR);
+    notebook.submit(TWIN).await?;
+    let rules = identities(TWIN);
     notebook
         .submit(&format!(
-            "(retract {})\n(concept (?p :x/pair {{:a ?t :b ?t}}) (?p :app/title ?t))",
+            "(retract {})\n(concept (?p :x/twin {{:a ?t :b ?t}}) (?p :app/title ?t))",
             rules[0]
         ))
         .await?;
     let refused = notebook
-        .submit("(assert (e:9 :app/title \"kept?\"))\n(assert (p:2 :x/pair {:a 5 :b 5}))")
+        .submit("(assert (e:9 :app/title \"kept?\"))\n(assert (p:2 :x/twin {:a 5 :b 5}))")
         .await;
     assert!(
         matches!(
             refused
                 .as_ref()
                 .map_err(|error| error.downcast_ref::<Error>()),
-            Err(Some(Error::Derived(derived))) if derived.relation == ":x/pair"
+            Err(Some(Error::Derived(derived))) if derived.relation == ":x/twin"
         ),
         "{refused:?}"
     );

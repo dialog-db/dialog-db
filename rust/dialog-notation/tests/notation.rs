@@ -5102,13 +5102,12 @@ const HOME: &str = r#"(claim (:todo/name text) :xyz.todo/name)
 (assert (todo:1 :todo/name "Tea"))
 (assert (todo:1 :todo/where "home"))"#;
 
-/// A document that writes a concept's relation is refused at the check,
-/// `Error::Derived`, naming the concept by its relation and the relations
+/// A document that writes the relation of a concept no claim is declared
+/// for is refused at the check, `Error::Derived`, naming the concept by its relation and the relations
 /// its body reads, which are what a document writes instead: a fact
-/// asserted or retracted, and a rule that asserts or retracts it. A
-/// concept is read and never written (the coordinator's call on #1097's
-/// question 2, to confirm: as an IDB relation in Datalog, or a SQL view
-/// that is not updatable). Nothing of a refused document is kept, and
+/// asserted or retracted, and a rule that asserts or retracts it. It has no
+/// place of its own for facts. One with a claim is written: `one_name.rs`.
+/// Nothing of a refused document is kept, and
 /// the concept answers its deduction alone, as before. Before, each was
 /// accepted, and the concept answered the asserted fact beside what it
 /// derives.
@@ -5168,52 +5167,27 @@ async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
     Ok(())
 }
 
-/// The same refusal, `Error::Derived`, whichever way a document names
-/// the attribute a concept or a view derives into:
-/// - a concept or a `view/html` deriving into a claim the document
-///   declares, the usual way a view is written;
-/// - a primitive fact naming the attribute in full;
-/// - a second claim declared over the concept's attribute;
-/// - a retract by pattern, `(retract (i:1 :item/card _))`;
-/// - a write placed in the document before the concept's definition.
-///
-/// Of two claims of one name, only the one the concept derives into is
-/// refused. A deduction concluding into the relation is accepted, and so
-/// is a send of it into the channel, `!`, which the concept never reads.
-///
-/// Nothing of a refused document is kept. A primitive retract of the
-/// attribute is let through, to take away a fact an older release
-/// stored (to confirm).
+/// The same refusal, `Error::Derived`, whichever way a document names the
+/// attribute a view derives into: its claim, a primitive fact naming the
+/// attribute in full, a second claim declared over it, a retract by
+/// pattern; and where the write stands before the definition, here a
+/// concept's no claim is declared for. Nothing of a refused document is
+/// kept. A concept a claim is declared for is written as any relation is:
+/// `one_name.rs`.
 #[dialog_common::test]
 async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()> {
     const DECLARED: &str = r#"(claim (:item/name text) :xyz.item/name)
-(claim (:item/card {:name text}) :xyz.item/card)
 (claim (:item/page {:html any}) :xyz.item/page)
-(concept (?i :item/card {:name ?n}) (?i :item/name ?n))
 (view/html (?i :item/page [:b ?n]) (?i :item/name ?n))
 (assert (i:1 :item/name "one"))"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(DECLARED).await?;
-    let card = vec![r#"(i:1 :item/card {:name "one"})"#];
-    assert_eq!(
-        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
-        card
-    );
-    for (write, relation) in [
-        (r#"(assert (i:2 :item/card {:name "two"}))"#, ":item/card"),
-        (
-            r#"(assert (i:2 :item/page {:html [:b "two"]}))"#,
-            ":item/page",
-        ),
-        (
-            r#"(induce {:assert #{(:memory claim/one {:the :xyz.item/card :of i:2 :is {:name "two"}})}})"#,
-            ":item/card",
-        ),
-        (
-            r#"(claim (:item/alias {:name text}) :xyz.item/card)
-               (assert (i:2 :item/alias {:name "two"}))"#,
-            ":item/card",
-        ),
+    for write in [
+        r#"(assert (i:2 :item/page {:html [:b "two"]}))"#,
+        r#"(induce {:assert #{(:memory claim/one {:the :xyz.item/page :of i:2 :is {:html [:b "two"]}})}})"#,
+        r#"(claim (:item/alias {:html any}) :xyz.item/page)
+           (assert (i:2 :item/alias {:html [:b "two"]}))"#,
+        "(retract (i:1 :item/page _))",
     ] {
         let refused = notebook
             .submit(&format!("(assert (i:3 :item/name \"kept?\"))\n{write}"))
@@ -5223,7 +5197,7 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
                 refused
                     .as_ref()
                     .map_err(|error| error.downcast_ref::<Error>()),
-                Err(Some(Error::Derived(derived))) if derived.relation == relation
+                Err(Some(Error::Derived(derived))) if derived.relation == ":item/page"
                     && derived.reads == [":item/name"]
             ),
             "{write}: {refused:?}"
@@ -5233,102 +5207,7 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
             vec![r#"(i:1 :item/name "one")"#],
             "{write}: nothing of the document is kept"
         );
-        assert_eq!(
-            report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
-            card,
-            "{write}"
-        );
     }
-    // A send of the concept's relation into the channel, `!`, holds for
-    // one round where the concept never reads: it is accepted, so a
-    // handler that sent it before the concept was defined still runs,
-    // and the concept answers as before.
-    notebook.submit(r#"(:item/card! {:name "two"})"#).await?;
-    assert_eq!(
-        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
-        card,
-        "a send leaves the derivation as it was"
-    );
-    // A retract by pattern of the attribute is a write of it.
-    let refused = notebook.submit("(retract (i:1 :item/card _))").await;
-    assert!(
-        matches!(
-            refused
-                .as_ref()
-                .map_err(|error| error.downcast_ref::<Error>()),
-            Err(Some(Error::Derived(derived))) if derived.relation == ":item/card"
-        ),
-        "{refused:?}"
-    );
-    // A deduction concluding into the concept's relation is no write: it
-    // is accepted, a second derivation of the relation.
-    let deduced = notebook
-        .submit("(deduce (?i :item/card {:name ?n}) (?i :item/name ?n))")
-        .await;
-    assert!(deduced.is_ok(), "{deduced:?}");
-    // A primitive retract naming the attribute in full is let through:
-    // it is how a fact an older release stored there is taken away.
-    notebook
-        .submit(
-            r#"(induce {:retract #{(:memory claim/one {:the :xyz.item/card :of i:1 :is {:name "stale"}})}})"#,
-        )
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
-        card,
-        "the derivation answers as before"
-    );
-    // Two claims of one name, the concept deriving into the second: the
-    // first stays a plain claim, written as before, and the second is
-    // refused.
-    let mut two = Notebook::open().await?;
-    two.submit(
-        r#"(claim (:item/name text) :xyz.item/name)
-           (claim (:pair/card {:name text}) :xyz.pair/card)
-           (claim (:pair/card {:title text}) :xyz.pair/other)
-           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
-    )
-    .await?;
-    two.submit(r#"(assert (i:5 :pair/card {:name "plain"}))"#)
-        .await?;
-    // Two definitions of one name in one document, one into each claim:
-    // both claims are derived.
-    let mut both = Notebook::open().await?;
-    both.submit(
-        r#"(claim (:item/name text) :xyz.item/name)
-           (claim (:pair/card {:name text}) :xyz.pair/card)
-           (claim (:pair/card {:title text}) :xyz.pair/other)
-           (concept (?i :pair/card {:name ?t}) (?i :item/name ?t))
-           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
-    )
-    .await?;
-    for write in [
-        r#"(assert (i:5 :pair/card {:name "x"}))"#,
-        r#"(assert (i:5 :pair/card {:title "x"}))"#,
-    ] {
-        let refused = both.submit(write).await;
-        assert!(
-            matches!(
-                refused
-                    .as_ref()
-                    .map_err(|error| error.downcast_ref::<Error>()),
-                Err(Some(Error::Derived(_)))
-            ),
-            "{write}: {refused:?}"
-        );
-    }
-    let refused = two
-        .submit(r#"(assert (i:5 :pair/card {:title "derived"}))"#)
-        .await;
-    assert!(
-        matches!(
-            refused
-                .as_ref()
-                .map_err(|error| error.downcast_ref::<Error>()),
-            Err(Some(Error::Derived(derived))) if derived.relation == ":pair/card"
-        ),
-        "{refused:?}"
-    );
     // Written before the concept in one document: refused alike.
     let mut fresh = Notebook::open().await?;
     let refused = fresh

@@ -1460,9 +1460,9 @@ pub struct Relations {
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
     folded: BTreeMap<String, (String, String)>,
-    /// Each attribute a concept or a view derives into, with the relation
-    /// it is named by and the relations its definitions read, each once:
-    /// a write of it is refused ([`crate::Error::Derived`]), whichever
+    /// Each attribute a view, or a concept no claim is declared for, derives
+    /// into, with the relation it is named by and the relations its
+    /// definitions read, each once: a write of it is refused ([`crate::Error::Derived`]), whichever
     /// claim, or primitive fact, names it.
     derived: Uncompared<DerivedMap>,
     /// What [`derived`](Self::derived) held before the document being
