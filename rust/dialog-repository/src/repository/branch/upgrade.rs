@@ -184,7 +184,7 @@ use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
 use crate::rules::transient_attr;
-use crate::{Branch, CommitError, RemoteSite, Revision, Transient};
+use crate::{Branch, CommitError, Entry, RemoteSite, Report, Revision, Transient};
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
@@ -219,6 +219,7 @@ use crate::CHANNEL;
 const LEGACY_LOOPBACK: &str = "control:";
 
 /// What [`Branch::upgrade_rules`] did.
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RulesUpgraded {
     /// Each rule re-installed: the entity it was stored under, and its
@@ -317,6 +318,15 @@ pub struct RulesUpgraded {
     /// Each transient marker moved: the concept identity the earlier
     /// release keyed it by, and the concept's identity now.
     pub remarked: Vec<(Entity, Entity)>,
+    /// The rules whose firings the upgrade set aside, by their identity now,
+    /// because they did not settle within the rounds a commit runs: a rule
+    /// that feeds itself, or one of several that feed each other. The rule
+    /// is moved as any other, and nothing it derived in the upgrade landed;
+    /// what the others derived did. It may be a rule the upgrade did not
+    /// move, which one it moved feeds. The branch says why under
+    /// `dialog.rule/set-aside` of the rule, and a later commit the rule
+    /// fires in without settling sets it aside again.
+    pub unsettled: Vec<Entity>,
     /// The revision the upgrade committed, or `None` when there was
     /// nothing to re-install.
     pub revision: Option<Revision>,
@@ -631,8 +641,10 @@ impl UpgradeRules<'_> {
         // twice were on the branch before the upgrade, which causes
         // nothing by moving them: they stop neither the upgrade nor any
         // other rule's, and a rule of the cycle is set aside and reported
-        // (`dialog.rule/quarantined`, `dialog.rule/error`).
-        let mut transaction = branch.transaction().restating();
+        // (`dialog.rule/quarantined`, `dialog.rule/error`). Nor does one
+        // whose firings do not settle, which `report` names.
+        let report = Report::default();
+        let mut transaction = branch.transaction().restating().reporting(&report);
         // What the upgrade withdraws past the gate, as machinery.
         let mut withdrawn: Vec<Instruction> = Vec::new();
         let mut conclusions: Vec<(ConceptDescriptor, SizedFloats)> = Vec::new();
@@ -936,6 +948,14 @@ impl UpgradeRules<'_> {
         // Built from what this upgrade read: a lost race fails, for the
         // caller to upgrade again over the new head.
         upgraded.revision = Some(transaction.commit().publish().once(env).await?);
+        upgraded.unsettled = report
+            .entries()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Unsettled { rule } => Some(rule),
+                _ => None,
+            })
+            .collect();
         if !withdrawn.is_empty() {
             upgraded.revision = Some(
                 Box::pin(
