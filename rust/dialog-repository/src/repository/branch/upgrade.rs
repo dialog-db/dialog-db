@@ -482,6 +482,14 @@ pub(crate) fn moved_to(body: &[u8]) -> Option<Entity> {
     }
 }
 
+/// The rule `body` holds, or `None` where it holds none this release reads.
+pub(crate) fn read_body(body: &[u8]) -> Option<Decoded> {
+    match Decoded::read(body) {
+        Read::Rule(rule) => Some(rule),
+        Read::Unmapped(_) | Read::Undecodable => None,
+    }
+}
+
 /// Rename, in place, `term`, where it names a layer as `naming` says,
 /// from `control:` or `control:<name>` (or a prefix beginning with
 /// either) to its channel. Whether it did. A bound an ordering

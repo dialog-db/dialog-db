@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::mem::take;
 
 use dialog_corpus::Entity;
@@ -467,12 +467,7 @@ struct Held {
 /// Every handle of a branch one environment opens shares it, so the first
 /// commit of a handle opened again does not read the cell either.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Clear(Arc<RwLock<Option<TreeReference>>>, Arc<RwLock<Moves>>);
-
-/// The rules the bodies of an earlier release in one tree move to, each with
-/// the entities that hold them there. The tree does not change, so it is read
-/// once.
-type Moves = Option<(TreeReference, Arc<BTreeMap<Entity, BTreeSet<Entity>>>)>;
+pub(crate) struct Clear(Arc<RwLock<Option<TreeReference>>>);
 
 impl Clear {
     /// Whether nothing is known to be owed at the mark of tree `mark`.
@@ -482,24 +477,6 @@ impl Clear {
 
     fn set(&self, mark: Option<TreeReference>) {
         *self.0.write() = mark;
-    }
-
-    /// What the bodies of `tree` move to, where it was read.
-    pub(crate) fn moves(
-        &self,
-        tree: &TreeReference,
-    ) -> Option<Arc<BTreeMap<Entity, BTreeSet<Entity>>>> {
-        let moves = self.1.read();
-        let (at, moves) = moves.as_ref()?;
-        (at == tree).then(|| moves.clone())
-    }
-
-    pub(crate) fn set_moves(
-        &self,
-        tree: TreeReference,
-        moves: Arc<BTreeMap<Entity, BTreeSet<Entity>>>,
-    ) {
-        *self.1.write() = Some((tree, moves));
     }
 }
 

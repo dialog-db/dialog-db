@@ -18,7 +18,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dialog_capability::Subject;
@@ -26,8 +25,8 @@ use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::history::{Edition, Version};
 use dialog_corpus::tree::fetch_spilled;
 use dialog_corpus::{
-    Cardinality, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey, Fact,
-    Instruction, Key, KeyViewConstruct, State, Value,
+    Cardinality, Change, Changes, Datum, DialogCorpusError, ENTITY_KEY_TAG, Entity, EntityKey,
+    Fact, Instruction, Key, KeyViewConstruct, State, Value,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::selection::Standing;
@@ -675,6 +674,67 @@ async fn turn<Env: RuleEnv>(
     })
 }
 
+/// The rules old bodies move to, each with the entities that hold them.
+type Moves = BTreeMap<Entity, BTreeSet<Entity>>;
+
+/// The bodies the tree `at` holds that an upgrade moves to one of `arrived`,
+/// by that rule ([`moved_to`]). `None` where they do not read.
+///
+/// One the replica still held as its rules last ran, which is the only kind
+/// asked for, leaves in what arrives, so is among `leaves`, or is filed at the
+/// head under the relations the rule reads. No other body is read, however
+/// many rules there are.
+async fn moves<Env: RuleEnv>(
+    view: &View<'_>,
+    at: &TreeReference,
+    arrived: &BTreeMap<Entity, Vec<u8>>,
+    leaves: &Moves,
+    env: &Env,
+) -> Result<Option<Moves>, CommitError> {
+    let (archive, source, store) = (view.archive(), source_attr(), erased(env));
+    let mut filed = Dispatch::filed_alike(view.clone(), arrived, env).await?;
+    let mut asked: Vec<(&Entity, Entity)> = Vec::new();
+    for rule in arrived.keys() {
+        let mut olds = filed.remove(rule).unwrap_or_default();
+        olds.extend(leaves.get(rule).into_iter().flatten().cloned());
+        olds.remove(rule);
+        asked.extend(olds.into_iter().map(|old| (rule, old)));
+    }
+    let (archive, source) = (&archive, &source);
+    let read = async |store| {
+        let bodies = asked.iter().map(async |(rule, old)| {
+            let held = on_entity(archive, at, source, old, store).await?;
+            let moves = |is: &Value| match is {
+                Value::Bytes(body) => moved_to(body).is_some_and(|to| to == **rule),
+                _ => false,
+            };
+            Ok::<_, CommitError>(held.iter().any(moves).then(|| (*rule, old)))
+        });
+        try_join_all(bodies).await
+    };
+    let local = Local(store);
+    let found = match read(store).await {
+        Ok(found) => Ok(found),
+        Err(error) => judge(error, read(&local)).await?,
+    };
+    match found {
+        Ok(found) => {
+            let mut held = Moves::new();
+            for (rule, old) in found.into_iter().flatten() {
+                held.entry(rule.clone()).or_default().insert(old.clone());
+            }
+            Ok(Some(held))
+        }
+        Err(why) => {
+            tracing::warn!(
+                reason = %why.reason,
+                "the rules an earlier release left do not read, and one that moved is told by what it leaves"
+            );
+            Ok(None)
+        }
+    }
+}
+
 /// Give the rules an upgrade moved a turn of their own, over what came since
 /// the release that stored them last ran them here.
 ///
@@ -702,8 +762,17 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     let (primary, on, index) = (memory_layer(), on_attr(), reads_attr());
     let source = source_attr();
     let indexes = |fact: &Fact| fact.the == on || fact.the == index;
+    // A body stands under its own entity, but for one a peer wrote.
+    fn body<'f>(fact: &'f Fact, bodies: &mut BTreeMap<&'f Entity, &'f Vec<u8>>) {
+        if let Value::Bytes(body) = &fact.is
+            && moved_to(body).as_ref() == Some(&fact.of)
+        {
+            bodies.insert(&fact.of, body);
+        }
+    }
     let mut left: Vec<&Fact> = Vec::new();
     let mut entered: BTreeSet<&Entity> = BTreeSet::new();
+    let mut bodies: BTreeMap<&Entity, &Vec<u8>> = BTreeMap::new();
     // Those whose index rows left as they arrived: held at the mark.
     let mut again: BTreeSet<&Entity> = BTreeSet::new();
     let arrived = arrivals.rows.iter().filter(|(layer, _)| *layer == primary);
@@ -716,19 +785,26 @@ pub(super) async fn upgraded<Env: RuleEnv>(
             Instruction::Assert(fact, _) if indexes(fact) => {
                 entered.insert(&fact.of);
             }
+            Instruction::Assert(fact, _) if fact.the == source => body(fact, &mut bodies),
             _ => {}
         }
     }
     entered.retain(|rule| !again.contains(rule));
-    let staged = reads.restates.then(|| changes.clone().into_instructions());
+    // Those this commit writes: an upgrade's, which moved them, or an
+    // application's, which may install what an earlier release held here.
+    let writes = changes.iter().any(|(_, the, change)| {
+        (*the == on || *the == index) && !matches!(change, Change::Retract(_))
+    });
+    let staged = (reads.restates || writes).then(|| changes.clone().into_instructions());
     let staged: Vec<Instruction> = staged.into_iter().flatten().collect();
     let mut restated: BTreeSet<&Entity> = BTreeSet::new();
     for row in &staged {
         match row {
-            Instruction::Retract(fact) if fact.the == source => left.push(fact),
+            Instruction::Retract(fact) if fact.the == source && reads.restates => left.push(fact),
             Instruction::Assert(fact, _) if indexes(fact) => {
                 restated.insert(&fact.of);
             }
+            Instruction::Assert(fact, _) if fact.the == source => body(fact, &mut bodies),
             _ => {}
         }
     }
@@ -773,6 +849,11 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         }
     }
     settled.extend(runs);
+    let arrived = entered.iter().filter_map(|rule| {
+        let body = bodies.get(rule)?;
+        Some(((*rule).clone(), (*body).clone()))
+    });
+    let arrived: BTreeMap<Entity, Vec<u8>> = arrived.collect();
     let entered: BTreeSet<Entity> = entered.into_iter().cloned().collect();
     arrivals.settled = settled;
     if entered.is_empty() {
@@ -786,45 +867,11 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     let Some(at) = &then else {
         return Ok(());
     };
-    let known = branch.owed().clear().moves(at);
-    let mut told = true;
-    let held = match known {
-        Some(known) => known,
-        None => {
-            let read = match indexed(&archive, at, &source, None, store).await {
-                Ok(read) => Ok(read),
-                Err(error) => {
-                    let locally = async { Ok(indexed(&archive, at, &source, None, &local).await?) };
-                    judge(error.into(), locally).await?
-                }
-            };
-            match read {
-                Ok(bodies) => {
-                    let mut held: BTreeMap<Entity, BTreeSet<Entity>> = BTreeMap::new();
-                    for (of, is, _) in bodies {
-                        if let Value::Bytes(body) = &is
-                            && let Some(to) = moved_to(body).filter(|to| *to != of)
-                        {
-                            held.entry(to).or_default().insert(of);
-                        }
-                    }
-                    let held = Arc::new(held);
-                    branch.owed().clear().set_moves(at.clone(), held.clone());
-                    held
-                }
-                // What was held there is not to be told: a rule whose old
-                // body leaves as it arrives was moved.
-                Err(why) => {
-                    tracing::warn!(
-                        reason = %why.reason,
-                        "the rules an earlier release left do not read, and one an upgrade moved is told by what it leaves"
-                    );
-                    told = false;
-                    Arc::new(leaves)
-                }
-            }
-        }
-    };
+    // Where what was held there is not to be told, a rule whose old body
+    // leaves as it arrives was moved.
+    let held = moves(view, at, &arrived, &leaves, env).await?;
+    let told = held.is_some();
+    let held = held.unwrap_or(leaves);
     let mut rules = BTreeSet::new();
     let mut entities = BTreeSet::new();
     // Where the rules last ran with no body of one, it was withdrawn since,
