@@ -704,13 +704,17 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
 }
 
 /// What is refused of the attributes of `core`, a rule about syntax: it
-/// fires on nothing, and nothing reads an attribute but its `:name` and a
-/// `:description` that is text ([`unread`]).
+/// fires on nothing, and nothing reads an attribute but its `:name`, what the
+/// names of its templates mean (`:names`) and a `:description` that is text
+/// ([`unread`]).
 #[cfg(feature = "repository")]
 pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
     match core.key("on") {
         Some(on) => Some(Error::Untriggerable(on.to_string())),
-        None => unread(&core.keys, true),
+        None => {
+            let keys = core.keys.iter().filter(|(key, _)| key != "names");
+            unread(&keys.cloned().collect::<Vec<_>>(), true)
+        }
     }
 }
 
