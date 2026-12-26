@@ -357,7 +357,6 @@ fn word(error: &Error) -> &str {
         Error::Unfitting(..) => "unfitting",
         Error::Forged(_) => "forged",
         Error::Concluded(_) => "concluded",
-        Error::Placed(..) => "placed",
         Error::Subjectless(_) => "subjectless",
         Error::SizedFloat(_) => "sized-float",
         Error::Refused(_) => "refused",

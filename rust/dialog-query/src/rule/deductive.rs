@@ -309,11 +309,15 @@ impl DeductiveRule {
                         at: Option<usize>|
          -> Option<Proposition> {
             // A read of written facts alone is the scan it is. A read
-            // asking for a fact's cause or whether it was deduced
+            // asking for a fact's cause, its layer or whether it was deduced
             // stays an attribute read, which reads the deduced facts
             // beside the written ones as it is evaluated and binds what
             // it asks of each (see `AttributeQuery::evaluate`).
-            if query.written_only() || !query.cause().is_blank() || !query.deduced().is_blank() {
+            if query.written_only()
+                || !query.cause().is_blank()
+                || !query.deduced().is_blank()
+                || query.layer().name().is_some()
+            {
                 return None;
             }
             // A read of a relation some rule derives reads its attribute
@@ -437,7 +441,7 @@ impl DeductiveRule {
             return None;
         }
         let reduced = |name: &str| self.analysis.reduce.iter().any(|entry| entry.field == name);
-        let groups = iter::once("this".to_string())
+        let mut groups: Vec<String> = iter::once("this".to_string())
             .chain(
                 self.conclusion()
                     .with()
@@ -446,6 +450,14 @@ impl DeductiveRule {
                     .map(String::from),
             )
             .collect();
+        // What it folds is in the layer its body binds, so it folds each
+        // layer by itself.
+        if let Some(layer) = self.write_layer().and_then(Term::name)
+            && !reduced(layer)
+            && !groups.iter().any(|group| group == layer)
+        {
+            groups.push(layer.to_string());
+        }
         Some(Reduce::new(groups, self.analysis.reduce.clone()))
     }
 
@@ -802,6 +814,24 @@ impl DeductiveRule {
                 .first()
                 .and_then(|field| field.descriptor().layer()),
         }
+    }
+
+    /// The layer the head names where it can be none: a blank, or a variable
+    /// the body binds to values none of which is an entity. A rule whose head
+    /// names one would conclude nothing.
+    pub fn misplaced(&self) -> Option<&Term<Entity>> {
+        let layers = self.concluded().into_iter();
+        let mut layers = layers.filter_map(|field| field.descriptor().layer());
+        layers.find(|layer| match layer {
+            Term::Constant(value) => !matches!(value, Value::Entity(_)),
+            Term::Variable { name: None, .. } => true,
+            Term::Variable {
+                name: Some(name), ..
+            } => {
+                let bound = self.analysis.types.get(name);
+                bound.is_some_and(|bound| !bound.primitive_part().contains(crate::Type::Entity))
+            }
+        })
     }
 
     /// This rule marked as a head split from `origin`.
@@ -1452,18 +1482,22 @@ impl DeductiveRule {
         if !self.reduce().is_empty() || !self.is_shaped() {
             return Ok(None);
         }
+        // A head in the layer its body binds concludes nothing where that is
+        // a channel, which the body's rows do not say of themselves.
+        let bound = |field: &ConceptFieldDescriptor| {
+            let layer = field.descriptor().layer();
+            layer.is_some_and(|layer| layer.name().is_some())
+        };
+        if self.conclusion().with().iter().any(|(_, field)| bound(field)) {
+            return Ok(None);
+        }
         // A field read in a variable layer (`in: ?where`) asks each row's
         // layer, which the cover cannot give: as its head the field would
         // write into the layer its body binds `?where` to, and the body
         // binds it nowhere, so such a rule is refused (see
         // `TypeError::RequiredBindings`). The read takes the rules' own
         // evaluation, which gives a deduced row the layer it lies in.
-        if concept.with().iter().any(|(_, field)| {
-            field
-                .descriptor()
-                .layer()
-                .is_some_and(|layer| layer.name().is_some())
-        }) {
+        if concept.with().iter().any(|(_, field)| bound(field)) {
             return Ok(None);
         }
         let premises: Vec<Premise> = self.analysis().premises().cloned().collect();

@@ -77,9 +77,9 @@ fn var(name: &str) -> serde_json::Value {
     serde_json::json!({ "?": { "name": name } })
 }
 
-/// `mail/body` deduced from `doc/title`, its head in the layer `doc/layer`
-/// binds, written with `layer` for that variable and `text` for the
-/// title.
+/// `mail/body` deduced from `doc/title`, its head in what `doc/layer`
+/// binds, a text and so no layer, written with `layer` for that variable
+/// and `text` for the title.
 fn placed(layer: &str, text: &str) -> Result<DeductiveRule> {
     placed_from("doc/title", layer, text)
 }
@@ -92,7 +92,7 @@ fn placed_from(the: &str, layer: &str, text: &str) -> Result<DeductiveRule> {
             "assert": { "with": { "title": { "the": the, "as": "text:" } } },
             "where": { "this": var("this"), "title": var(text) }
         }, {
-            "assert": { "with": { "layer": { "the": "doc/layer", "as": "entity:" } } },
+            "assert": { "with": { "layer": { "the": "doc/layer", "as": "text:" } } },
             "where": { "this": var("this"), "layer": var(layer) }
         }]
     }))?)
@@ -437,7 +437,7 @@ async fn two_spellings_scenario<S: PeerSpace>(
             vec![(
                 entity.clone(),
                 format!(
-                    "placed: the rule concludes a fact in {said}, and a deduced fact is in no layer"
+                    "placed: the rule concludes a fact in {said}, which is no layer"
                 )
             )],
             "{written:?}"

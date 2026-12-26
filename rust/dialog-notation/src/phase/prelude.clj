@@ -186,6 +186,27 @@
                                     ... {?key ?attribute}}))}
          :name   :concept})
 
+; A concept concludes in the layer its head names, as a `deduce` does:
+; `:in :session`, or `:in ?layer`, the one its premises were read in.
+(deduce {:when   #{(expand (concept (?subject ?relation ?value :in ?layer)
+                             ... {?key ?attribute} ... ?premise))
+                   (:relation ?relation)}
+         :assert #{(syntax (claim (?relation ?value)
+                             {:the ?relation :cardinality :one}))
+                   (syntax (deduce {:when   #{... ?premise}
+                                    :assert #{(?subject ?relation ?value :in ?layer)}
+                                    :name   ?relation
+                                    ... {?key ?attribute}}))}
+         :name   :concept})
+(deduce {:when   #{(expand (concept (?subject ?relation ?value :in ?layer)
+                             ... {?key ?attribute} ... ?premise))
+                   (:keyword ?relation) (unless (:relation ?relation))}
+         :assert #{(syntax (deduce {:when   #{... ?premise}
+                                    :assert #{(?subject ?relation ?value :in ?layer)}
+                                    :name   ?relation
+                                    ... {?key ?attribute}}))}
+         :name   :concept})
+
 ; Any other fact as its head is refused: a concept derives one relation
 ; of one subject.
 (deduce {:when   #{(expand (concept ?head ... _)) (:fact ?head)}

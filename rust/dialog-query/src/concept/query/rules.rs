@@ -15,7 +15,8 @@ use super::fixpoint::Continuation;
 use super::plan_cache::PlanCache;
 use crate::DeductiveRule;
 use crate::Entity;
-use crate::attribute::The;
+use crate::attribute::layer::HeadLayer;
+use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::CorpusRelation;
 use crate::environment::Environment;
@@ -283,11 +284,10 @@ impl ConceptRules {
     /// This bundle without the installed rules the program analysis
     /// quarantined: each closed a cycle through an absence test or an
     /// election, and evaluation leaves it out.
-    pub fn without(mut self, quarantined: &[Quarantine]) -> Self {
+    pub fn without(self, quarantined: &[Quarantine]) -> Self {
         if quarantined.is_empty() {
             return self;
         }
-        let before = self.installed.len();
         let kept: Vec<bool> = self
             .installed
             .iter()
@@ -296,21 +296,10 @@ impl ConceptRules {
                     .is_none_or(|this| !quarantined.iter().any(|set_aside| set_aside.rule == this))
             })
             .collect();
-        let mut keep = kept.iter();
-        self.installed
-            .retain(|_| *keep.next().expect("one verdict per rule"));
-        let mut keep = kept.iter();
-        self.installs
-            .retain(|_| *keep.next().expect("one verdict per rule"));
-        if let Some(held) = &mut self.held {
-            let mut keep = kept.iter();
-            Arc::make_mut(held).retain(|_| *keep.next().expect("one verdict per rule"));
+        match kept.contains(&false) {
+            true => self.keeping(&kept),
+            false => self,
         }
-        if self.installed.len() != before {
-            self.plans = Arc::new(RwLock::new(HashMap::new()));
-            self.exact = None;
-        }
-        self
     }
 
     /// The concept's own rule, which reads its fields from stored facts and
@@ -390,15 +379,44 @@ impl ConceptRules {
             .filter(|rule| !rule.reduce().is_empty())
     }
 
-    /// This bundle for a read that finds facts stored in the layers it
-    /// names and nothing deduced ([`LayersRead::find_deduced`]): the
-    /// concept's own rule alone.
+    /// This bundle for a read in `layers`, without the rules that conclude
+    /// in none of them: the concept's own rule alone where none does.
+    pub(crate) fn concluding_in(self, layers: &LayersRead) -> Self {
+        let found = |rule: &DeductiveRule| layers.may_find(&HeadLayer::of(rule));
+        if self.installed.iter().all(found) {
+            return self;
+        }
+        let kept: Vec<bool> = self.installed.iter().map(found).collect();
+        match kept.contains(&true) {
+            true => self.keeping(&kept),
+            false => self.stored_alone(),
+        }
+    }
+
+    /// The concept's own rule alone, for a read of stored facts.
     pub(crate) fn stored_alone(&self) -> Self {
         Self::with_implicit(
             self.implicit.clone(),
             self.selecting,
             self.plan_cache.clone(),
         )
+    }
+
+    /// This bundle with the installed rules `kept` says, one verdict each,
+    /// and no covering rule, which may be one that is left out.
+    fn keeping(mut self, kept: &[bool]) -> Self {
+        fn retain<T>(list: &mut Vec<T>, kept: &[bool]) {
+            let mut kept = kept.iter();
+            list.retain(|_| *kept.next().expect("one verdict per rule"));
+        }
+        retain(&mut self.installed, kept);
+        retain(&mut self.installs, kept);
+        if let Some(held) = &mut self.held {
+            retain(Arc::make_mut(held), kept);
+        }
+        self.plans = Arc::new(RwLock::new(HashMap::new()));
+        self.exact = None;
+        self
     }
 
     /// Install every rule from `other` into this `ConceptRules`.

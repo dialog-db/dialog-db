@@ -58,10 +58,15 @@ impl LayerId {
         layers[self.0.get() as usize - 1].clone()
     }
 
+    /// The id of the primary, [`MEMORY`].
+    pub fn primary() -> Self {
+        static PRIMARY: LazyLock<LayerId> = LazyLock::new(|| LayerId::of(&MEMORY_LAYER));
+        *PRIMARY
+    }
+
     /// Whether this is the id of the primary, [`MEMORY`].
     pub fn is_primary(self) -> bool {
-        static PRIMARY: LazyLock<LayerId> = LazyLock::new(|| LayerId::of(&MEMORY_LAYER));
-        self == *PRIMARY
+        self == Self::primary()
     }
 
     /// The id as a number, never zero: a key to tell layers apart by
@@ -77,6 +82,12 @@ pub const MEMORY: &str = "memory:";
 // Parsed once: a read binding each row's layer asks for it per row.
 static MEMORY_LAYER: LazyLock<Entity> =
     LazyLock::new(|| MEMORY.parse().expect("a bare scheme is an entity"));
+
+/// Whether `layer` is a channel, `channel:` or one of its own name,
+/// `channel:mail`: what it holds lasts one invocation.
+pub fn is_channel(layer: &Entity) -> bool {
+    layer.as_str().starts_with("channel:")
+}
 
 /// The entity of the primary, [`MEMORY`].
 pub fn memory_layer() -> Entity {

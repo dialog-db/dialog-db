@@ -131,8 +131,9 @@ impl PartialEq for Definition {
 pub struct Deduce {
     /// `:when`: what holds, and what does not.
     pub when: Vec<Member>,
-    /// `:assert`: what it concludes, at least one. A conclusion is in no
-    /// layer, so the layer of each is [`Layer::Unsaid`].
+    /// `:assert`: what it concludes, at least one, each in the layer it says.
+    /// One in the primary is said by [`Layer::Unsaid`] alone, and one in a
+    /// channel is no conclusion.
     pub assert: Vec<Write>,
 }
 
@@ -254,6 +255,20 @@ pub enum Layer {
     Unsaid,
     /// The layer a variable is bound to.
     Variable(String),
+}
+
+impl Layer {
+    /// Whether a write says its layer so: of an `induce` (`layered`), any
+    /// said, and of a `deduce` any but a channel, the primary by `_`.
+    fn is_written(&self, layered: bool) -> bool {
+        match self {
+            Layer::Unsaid => !layered,
+            Layer::Variable(_) => true,
+            Layer::Named(layer) => {
+                layered || !(*layer == dialog_corpus::memory_layer() || dialog_corpus::is_channel(layer))
+            }
+        }
+    }
 }
 
 /// Which of the values of an entity's relation a read takes, and how a write

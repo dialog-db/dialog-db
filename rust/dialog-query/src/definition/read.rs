@@ -191,8 +191,8 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
     }
 }
 
-/// The writes under `key`. Those of an `induce` are each in a layer, those of
-/// a `deduce` in none.
+/// The writes under `key`, each in a layer as a write of an `induce`
+/// (`layered`) or of a `deduce` says it ([`Layer::is_written`]).
 fn writes(
     form: &'static str,
     key: &'static str,
@@ -224,7 +224,7 @@ fn write(value: &Value, layered: bool) -> Result<Write, ReadError> {
         _ => return expected(Part::WritePick, pick),
     };
     let held = self::layer(layer)?;
-    if (held != Layer::Unsaid) != layered {
+    if !held.is_written(layered) {
         return expected(Part::Layer, layer);
     }
     let [the, of, is] = fields(FACT, Part::Write, body, ["the", "of", "is"])?;

@@ -92,12 +92,12 @@ pub enum RuleError {
         /// The channel named by the head.
         layer: Entity,
     },
-    /// A deduction names a layer other than a channel as the destination
-    /// of a conclusion, a constant one (`session:x`, `memory:`) or one a
-    /// variable binds: a deduced fact is in no layer, so the rule says
-    /// nothing a reader could hold it to.
+    /// A deduction names as the destination of a conclusion what is no layer:
+    /// a blank, or a variable its body binds to no entity, so the rule would
+    /// conclude nothing
+    /// ([`DeductiveRule::misplaced`](dialog_query::DeductiveRule::misplaced)).
     Placed {
-        /// The layer the head names: the entity, or, for a variable,
+        /// What the head names: a blank, or, for a variable,
         /// the variable as its author wrote it, `?layer`. A stored body
         /// is a rule's canonical spelling, which keeps no name its author
         /// wrote (`?~1`), so the written name is read from the source map
@@ -474,7 +474,7 @@ impl Display for RuleError {
             }
             RuleError::Placed { layer } => write!(
                 f,
-                "the rule concludes a fact in {layer}, and a deduced fact is in no layer"
+                "the rule concludes a fact in {layer}, which is no layer"
             ),
             RuleError::NeedsUnread { relation } => write!(
                 f,
@@ -619,11 +619,8 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
             {
                 return Err(RuleError::ChannelConclusion { layer });
             }
-            if let Some(layer) = rule
-                .concluded()
-                .into_iter()
-                .find_map(|field| field.descriptor().layer().map(said_layer))
-            {
+            if let Some(layer) = rule.misplaced() {
+                let layer = said_layer(layer);
                 return Err(RuleError::Placed { layer });
             }
             return Ok(Hydrated::Deductive(rule));

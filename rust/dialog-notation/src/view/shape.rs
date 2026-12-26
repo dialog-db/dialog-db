@@ -313,7 +313,7 @@ pub enum ShapeError {
     /// Any other layer is refused as the read is resolved,
     /// [`Error::InNoLayer`].
     #[error(
-        "{relation} holds only what a view concludes, which is in no layer, so no read of it \
+        "{relation} holds only what a view concludes, which is in :memory, so no read of it \
          `:in {layer}` finds any: write `:in {layer}` on the premises of its definition"
     )]
     InNoLayer {

@@ -318,9 +318,9 @@ pub enum Unsayable {
     /// A layer that is no entity.
     #[error("{0} is no layer")]
     Layer(String),
-    /// A layer of what a deductive rule concludes.
-    #[error("a conclusion is in no layer, and it names one")]
-    LayeredConclusion,
+    /// A channel, for what a deductive rule concludes.
+    #[error("it concludes a fact in a channel, which lasts one invocation")]
+    ChannelConclusion,
     /// A relation that is a variable.
     #[error("its relation is a variable")]
     VariableRelation,

@@ -298,43 +298,19 @@ async fn it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch() -> Re
 }
 
 /// `a`'s source is written in the primary and `b`'s in the session layer;
-/// the rule reads both. What it deduces is in no layer: a read naming none
-/// or the primary finds both rows, through an attribute premise and a
-/// concept premise alike, and one naming the session layer, or binding the
-/// layer of each fact, finds what is written under the relation alone, `c`
-/// in the session. The branch, which holds no session layer, reads `a`'s
-/// alone. A rule whose write names the session layer is no rule (a deduced
-/// fact is in no layer, the maintainer's decision of 2026-12-14): its
-/// commit is refused, `RuleError::Placed`, and nothing is written.
+/// the rule reads both. What it deduces is in the layer its head says, the
+/// primary where it says none: a read naming no layer finds both rows,
+/// through an attribute premise and a concept premise alike, one naming a
+/// layer finds what is written or deduced there, and one binding the layer
+/// of each fact finds each with its own. `c` is written in the session.
+/// The branch, which holds no session layer, reads `a`'s alone.
 async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let session_layer_name = session_layer().to_string();
-    {
+    let own = session_layer().to_string();
+    for head in [None, Some(own.as_str())] {
+        let into = head.unwrap_or("memory:");
         let repository = test_repo(session, peer).await;
         let branch = repository.branch("main").open().perform(session).await?;
-        let before = branch.revision();
-        let refused = branch
-            .transaction()
-            .assert(&deduction("many", Some(session_layer_name.as_str()))?)
-            .commit()
-            .publish()
-            .perform(session)
-            .await;
-        assert!(
-            matches!(
-                &refused,
-                Err(crate::CommitError::InvalidRule {
-                    reason: crate::RuleError::Placed { layer },
-                    ..
-                }) if *layer == session_layer_name
-            ),
-            "a deduction into the session layer is refused: {refused:?}"
-        );
-        assert_eq!(branch.revision(), before, "nothing is written");
-    }
-    {
-        let repository = test_repo(session, peer).await;
-        let branch = repository.branch("main").open().perform(session).await?;
-        install(&branch, session, &deduction("many", None)?).await?;
+        install(&branch, session, &deduction("many", head)?).await?;
         commit(
             &branch,
             session,
@@ -354,7 +330,11 @@ async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
             .await?;
 
         let select = ["this", "value", "where"];
-        let bound = vec![format!("id:c written {session_layer_name}")];
+        let bound = vec![
+            format!("id:a from memory {into}"),
+            format!("id:b from session {into}"),
+            format!("id:c written {own}"),
+        ];
         for read in [
             attribute_read(Cardinality::Many, Term::var("where"), Term::blank()),
             concept_read("many", Some(variable("where")))?,
@@ -362,7 +342,7 @@ async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
             assert_eq!(
                 stack_rows(&stack, session, read, &select).await?,
                 bound,
-                "the layer bound: the written fact, with its own"
+                "the layer bound: each fact with its own"
             );
         }
 
@@ -371,8 +351,15 @@ async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         let memory: Entity = "memory:".parse()?;
         for (layer, rows) in [
             (None, vec![a, b, c]),
-            (Some(memory), vec![a, b]),
-            (Some(session_layer()), vec![c]),
+            (Some(memory), if head.is_none() { vec![a, b] } else { vec![] }),
+            (
+                Some(session_layer()),
+                if head.is_none() {
+                    vec![c]
+                } else {
+                    vec![a, b, c]
+                },
+            ),
         ] {
             let term = layer.clone().map_or_else(Term::blank, Term::from);
             let named = layer.as_ref().map(|layer| json!(layer.to_string()));
@@ -403,7 +390,7 @@ async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
 }
 
 #[dialog_common::test]
-async fn it_reads_a_deduced_row_in_no_layer_on_a_volatile_branch() -> Result<()> {
+async fn it_reads_a_deduced_row_in_the_layer_its_rule_says_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     layer_scenario(&session, &peer).await
 }
@@ -411,7 +398,7 @@ async fn it_reads_a_deduced_row_in_no_layer_on_a_volatile_branch() -> Result<()>
 /// Native only, as `it_reads_written_and_deduced_facts_alike_on_a_filesystem_branch`.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_reads_a_deduced_row_in_no_layer_on_a_filesystem_branch() -> Result<()> {
+async fn it_reads_a_deduced_row_in_the_layer_its_rule_says_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     layer_scenario(&session, &peer).await

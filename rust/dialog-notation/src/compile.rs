@@ -3996,7 +3996,14 @@ fn deductive(
     let mut descriptor: DeductiveRuleDescriptor =
         serde_json::from_value(written).map_err(|error| refused("the rule", error))?;
     descriptor.when.extend(patterns);
-    descriptor.compile().map_err(refusal)
+    let rule = descriptor.compile().map_err(refusal)?;
+    if let Some(layer) = rule.misplaced() {
+        let layer = layer.name().map_or("_".into(), |name| format!("?{name}"));
+        return Err(Error::Refused(format!(
+            "the rule concludes a fact in {layer}, which its premises never bind to a layer"
+        )));
+    }
+    Ok(rule)
 }
 
 /// Dialog-DB's refusal of a rule, said in the author's terms: a binding

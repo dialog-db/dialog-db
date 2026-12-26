@@ -59,6 +59,7 @@ use super::nesting::Descent;
 use super::rules::Installed;
 use super::turn::Turn;
 use super::{ConceptQuery, Election};
+use crate::attribute::layer::{HeadLayer, layer_slot};
 use crate::attribute::{LayersRead, Relation, The};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Fact;
@@ -82,6 +83,7 @@ use crate::{Entity, Environment, Value};
 use core::fmt;
 use core::{iter, mem};
 use dialog_capability::Provider;
+use dialog_corpus::LayerId;
 use futures_util::TryStreamExt;
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
@@ -152,11 +154,9 @@ pub struct Answer {
     pub row: Row,
     /// The newest standing among the row's derivations.
     pub standing: Option<Standing>,
-    /// The one read of its concept's stored facts that finds the row, where
-    /// the cycle reads them in several ways: a fact is in a layer, and one
-    /// read finds it where another does not. `None` for a row every read of
-    /// the concept finds, as one a rule concludes, which is in no layer.
-    pub read: Option<LayersRead>,
+    /// Which reads of its concept find the row, where not all of those that
+    /// find what is in the primary layer do.
+    pub(crate) found: Option<Arc<Found>>,
     /// The newest standing of each operand's own fact among the row's
     /// derivations, in the order of `row`, for a row of a concept of several
     /// fields: a field stands as its own fact does, not as a newer one
@@ -178,13 +178,33 @@ pub struct Answer {
     pub repeats: bool,
 }
 
+/// Which reads of its concept find a row a cycle holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// One read of the concept's stored facts, where the cycle reads them in
+    /// several ways: a fact is in a layer, and one read finds it where
+    /// another does not. With the layer the fact is in, for a read that binds
+    /// it.
+    Read(LayersRead, Option<LayerId>),
+    /// Those that find what is deduced in this layer, another than the
+    /// primary.
+    In(LayerId),
+}
+
+impl Found {
+    /// The reads that find what is deduced in `layer`.
+    fn deduced(layer: LayerId) -> Option<Arc<Self>> {
+        (!layer.is_primary()).then(|| Arc::new(Found::In(layer)))
+    }
+}
+
 impl Answer {
     /// A row standing as `standing`, displacing nothing.
     pub fn new(row: Row, standing: Option<Standing>) -> Self {
         Answer {
             row,
             standing,
-            read: None,
+            found: None,
             fields: Vec::new(),
             displaced: BTreeSet::new(),
             held: None,
@@ -194,9 +214,24 @@ impl Answer {
 
     /// Whether a read of its concept in `layers` finds this row.
     fn is_found(&self, layers: &LayersRead) -> bool {
-        match &self.read {
-            Some(read) => read == layers,
-            None => layers.find_deduced(),
+        match self.found.as_deref() {
+            Some(Found::Read(read, _)) => read == layers,
+            Some(Found::In(layer)) => layers.find(*layer),
+            None => layers.find_primary(),
+        }
+    }
+
+    /// This row deduced in `layer`.
+    pub(crate) fn in_layer(mut self, layer: LayerId) -> Self {
+        self.found = Found::deduced(layer);
+        self
+    }
+
+    /// The layer the row is in, as a read binding it finds it.
+    pub(crate) fn layer(&self) -> LayerId {
+        match self.found.as_deref() {
+            Some(Found::Read(_, Some(layer)) | Found::In(layer)) => *layer,
+            Some(Found::Read(_, None)) | None => LayerId::primary(),
         }
     }
 
@@ -291,7 +326,7 @@ pub trait AnswerTable {
 /// maps for deterministic iteration.
 ///
 /// A row is held once for the reads of its concept that find all of them
-/// ([`Answer::read`]), and once for each read of the stored facts alone that
+/// ([`Answer::found`]), and once for each read of the stored facts alone that
 /// finds it, where the cycle reads them in several ways: nearly always one.
 ///
 /// Keeping the newest derivation of each loses nothing. A derived row stands
@@ -355,7 +390,7 @@ impl LeftOut {
 type Rows = BTreeMap<Entity, BTreeMap<Vec<u8>, Held>>;
 
 /// A row, once for each read that finds it apart from the others
-/// ([`Answer::read`]): nearly always one, held in place.
+/// ([`Answer::found`]): nearly always one, held in place.
 #[derive(Debug, Clone)]
 struct Held {
     first: Answer,
@@ -382,7 +417,7 @@ impl Held {
     fn beside(&mut self, answer: &Answer) -> Option<&mut Answer> {
         iter::once(&mut self.first)
             .chain(&mut self.others)
-            .find(|held| held.read == answer.read)
+            .find(|held| held.found == answer.found)
     }
 }
 
@@ -484,11 +519,23 @@ impl InMemoryAnswerTable {
         found(self.delta_rows(concept), layers)
     }
 
-    /// The rows a read of `concept` leaving the component finds.
+    /// The rows a read of `concept` leaving the component finds, once in each
+    /// layer where the read binds it.
     fn found(&self, concept: &ConceptDescriptor) -> Vec<Answer> {
         let layers = LayersRead::of(concept, None);
         let rows = self.total.get(&ProgramAnalysis::node(concept));
-        standing(rows, |answer| answer.is_found(&layers))
+        if layer_slot(concept).is_none() {
+            return standing(rows, |answer| answer.is_found(&layers));
+        }
+        let mut answers = Vec::new();
+        for held in rows.into_iter().flat_map(BTreeMap::values) {
+            let mut each: BTreeMap<u32, Vec<&Answer>> = BTreeMap::new();
+            for answer in held.iter().filter(|answer| answer.is_found(&layers)) {
+                each.entry(answer.layer().get()).or_default().push(answer);
+            }
+            answers.extend(each.into_values().filter_map(stands_by));
+        }
+        answers
     }
 
     /// Keeps the rows of `concept` by the thing they are about from here on,
@@ -702,7 +749,7 @@ impl InMemoryAnswerTable {
             if alike.is_empty() && !known {
                 weighs += weight.of(concept, &answer.row);
             }
-            match alike.iter().find(|at| kept[**at].read == answer.read) {
+            match alike.iter().find(|at| kept[**at].found == answer.found) {
                 Some(at) => kept[*at].take(answer),
                 None => {
                     alike.push(kept.len());
@@ -1051,9 +1098,24 @@ pub fn join(
     terms: &Parameters,
     row: &Row,
 ) -> Result<Option<Match>, EvaluationError> {
+    join_in(input, terms, row, None)
+}
+
+/// The parameter a read binds the layer of each row under, with the layer
+/// the row is in.
+type Slot<'s> = (&'s str, Value);
+
+/// [`join`], with the layer the row is in under its own parameter.
+fn join_in(
+    input: &Match,
+    terms: &Parameters,
+    row: &Row,
+    slot: Option<&Slot<'_>>,
+) -> Result<Option<Match>, EvaluationError> {
     let mut merged = input.clone();
     for (param, term) in terms.iter() {
-        match (row.get(param), term) {
+        let layer = slot.filter(|(slot, _)| slot == param);
+        match (layer.map(|(_, layer)| layer).or_else(|| row.get(param)), term) {
             (Some(value), Term::Variable { name: Some(_), .. }) => {
                 if merged.bind(term, value.clone()).is_err() {
                     return Ok(None);
@@ -1212,14 +1274,17 @@ pub(crate) fn mark_repeats(rows: &mut [Answer]) {
 }
 
 /// `input` joined with `answer`'s row, standing as it stands; `None` where
-/// they do not meet ([`meet`]).
+/// they do not meet ([`meet`]). `slot` is the parameter the read binds the
+/// layer of the row under, if it does.
 pub(crate) fn met(
     answer: &Answer,
     input: &Match,
     terms: &Parameters,
     written: &[(String, Value)],
+    slot: Option<&str>,
 ) -> Result<Option<Match>, EvaluationError> {
-    let Some(mut merged) = meet(answer, input, terms, written)? else {
+    let slot = slot.map(|slot| (slot, Value::Entity(answer.layer().entity())));
+    let Some(mut merged) = meet(answer, input, terms, written, slot.as_ref())? else {
         return Ok(None);
     };
     cite(&mut merged, terms, answer);
@@ -1236,6 +1301,7 @@ fn meet(
     input: &Match,
     terms: &Parameters,
     written: &[(String, Value)],
+    slot: Option<&Slot<'_>>,
 ) -> Result<Option<Match>, EvaluationError> {
     let row = if written.is_empty() {
         if answer.repeats {
@@ -1258,7 +1324,7 @@ fn meet(
         }
         Cow::Owned(row)
     };
-    join(input, terms, &row)
+    join_in(input, terms, &row, slot)
 }
 
 /// `input` joined with each row of `folded` it meets ([`meet`]), two rows
@@ -1274,7 +1340,7 @@ pub(crate) fn meeting(
         (!written.is_empty() && folded.iter().any(|answer| answer.repeats)).then(HashSet::new);
     let mut merged = Vec::new();
     for answer in folded {
-        if let Some(row) = meet(answer, input, terms, &written)?
+        if let Some(row) = meet(answer, input, terms, &written, None)?
             && answered
                 .as_mut()
                 .is_none_or(|answered| answered.insert(row_key(&answer.row)))
@@ -1320,6 +1386,9 @@ struct SplitRule {
     /// For each occurrence, the layers it reads its concept in: which rows
     /// of the table it finds.
     layers: Vec<LayersRead>,
+    /// For each occurrence, the parameter it binds the layer of each row
+    /// under, if it does.
+    slots: Vec<Option<String>>,
     /// For each occurrence, whether it reads the relation the rule
     /// derives: a cell it binds is one the conclusion may displace
     /// ([`displaced_by`]).
@@ -1331,10 +1400,14 @@ struct SplitRule {
     /// Whether it is the concept's own rule, which copies its stored facts:
     /// its rows hold each number as it is stored.
     stored: bool,
-    /// The one read of the concept that finds what this rule concludes
-    /// ([`Answer::read`]): for the concept's own rule, where the cycle reads
-    /// the concept's stored facts in several ways.
+    /// The layers the concept's own rule reads its stored facts in, where the
+    /// cycle reads them in several ways.
     read: Option<LayersRead>,
+    /// The layer an installed rule concludes in.
+    head: HeadLayer,
+    /// Which reads find what the rule concludes ([`Answer::found`]), where
+    /// that is the same for all of it.
+    found: Option<Arc<Found>>,
 }
 
 impl SplitRule {
@@ -1353,6 +1426,7 @@ impl SplitRule {
         let entity = ProgramAnalysis::node(descriptor);
         let mut occurrences = Vec::new();
         let mut layers = Vec::new();
+        let mut slots = Vec::new();
         let mut own = Vec::new();
         let mut base = Vec::new();
         for premise in rule.analysis().premises() {
@@ -1384,6 +1458,7 @@ impl SplitRule {
                             && descriptor.attribute_field().is_some(),
                     );
                     layers.push(LayersRead::of(&query.predicate, None));
+                    slots.push(layer_slot(&query.predicate).map(str::to_string));
                     occurrences.push(query);
                 }
                 None if stored => base.push(holding_stored(premise)),
@@ -1391,6 +1466,7 @@ impl SplitRule {
             }
         }
         let typed = rule.analysis().types.typed_slots();
+        let head = HeadLayer::of(rule);
         Ok(SplitRule {
             unsure: occurrences
                 .iter()
@@ -1401,18 +1477,46 @@ impl SplitRule {
             held: Vec::new(),
             occurrences,
             layers,
+            slots,
             own,
             base,
             stored,
             read: None,
+            found: match &head {
+                HeadLayer::In(layer) if !stored => Found::deduced(*layer),
+                _ => None,
+            },
+            head,
         })
+    }
+
+    /// Which reads find what `row`, a row of the body, concludes
+    /// ([`Answer::found`]); `None` where it concludes nothing, being bound to
+    /// a layer no conclusion can be in.
+    fn found(&self, concept: &ConceptDescriptor, row: &Match) -> Option<Option<Arc<Found>>> {
+        if self.stored {
+            // The fact it copies is in the layer the read binds, if it does.
+            let Some((read, slot)) = self.read.as_ref().zip(layer_slot(concept)) else {
+                return Some(self.found.clone());
+            };
+            let Some(Value::Entity(layer)) = row.value_of(slot) else {
+                return None;
+            };
+            let found = Found::Read(read.clone(), Some(LayerId::of(layer)));
+            return Some(Some(Arc::new(found)));
+        }
+        match &self.head {
+            HeadLayer::In(_) => Some(self.found.clone()),
+            HeadLayer::Bound(_) => Some(Found::deduced(self.head.at(row)?)),
+        }
     }
 
     /// Bind the occurrence at `index` from a table row, as
     /// [`bind_occurrence`] does. `false` too where the row holds a value
     /// that a premise of the body reads by and cannot take.
     fn bind(&self, matched: &mut Match, index: usize, answer: &Answer) -> bool {
-        bind_occurrence(matched, &self.occurrences[index], answer)
+        let slot = self.slots[index].as_deref();
+        bind_occurrence(matched, &self.occurrences[index], slot, answer)
             && self.unsure[index].iter().all(|check| check.admits(matched))
     }
 
@@ -1446,9 +1550,8 @@ struct Member {
 /// concept does ([`AttributeQuery::relation_read`]), and is an
 /// occurrence of that concept when the concept is in the cycle. One that
 /// asks for a fact's cause, pick or whether it was deduced has no row of the
-/// table to read them from, and is refused. One that names another layer
-/// than the primary, or binds it, reads stored facts alone and is no
-/// occurrence.
+/// table to read them from, and is refused. A read in layers no rule of the
+/// concept concludes in finds stored facts alone and is no occurrence.
 ///
 /// [`AttributeQuery::relation_read`]: crate::AttributeQuery::relation_read
 fn in_component(
@@ -1496,7 +1599,7 @@ fn in_component(
         _ => return Ok(None),
     };
     let target = ProgramAnalysis::node(&query.predicate);
-    if !analysis.in_same_cycle(root, &target) {
+    if !analysis.in_same_cycle(root, &target) || !analysis.reaches(&query.predicate) {
         return Ok(None);
     }
     if absence {
@@ -1521,8 +1624,14 @@ fn in_component(
 /// stands as it does here. Returns `false` when the row conflicts
 /// with the bindings accumulated so far (the combination is a
 /// non-match).
-fn bind_occurrence(matched: &mut Match, occurrence: &ConceptQuery, answer: &Answer) -> bool {
-    match join(matched, &occurrence.terms, &answer.row) {
+fn bind_occurrence(
+    matched: &mut Match,
+    occurrence: &ConceptQuery,
+    slot: Option<&str>,
+    answer: &Answer,
+) -> bool {
+    let slot = slot.map(|slot| (slot, Value::Entity(answer.layer().entity())));
+    match join_in(matched, &occurrence.terms, &answer.row, slot.as_ref()) {
         Ok(Some(merged)) => {
             *matched = merged;
             cite(matched, &occurrence.terms, answer);
@@ -1715,7 +1824,10 @@ where
                 &root_entity,
                 &mut named,
             )?;
-            split.read = stored.then(|| layers.clone());
+            if stored {
+                split.read = Some(layers.clone());
+                split.found = Some(Arc::new(Found::Read(layers.clone(), None)));
+            }
             split.installed = since;
             split.held = identity.map_or_else(Vec::new, |rule| bundle.held_as(&rule));
             queue.extend(split.occurrences.iter().map(|read| read.predicate.clone()));
@@ -1744,9 +1856,11 @@ where
     // A concept the cycle reads in one way has no fact that one read of it
     // finds and another does not.
     for member in members.values_mut() {
-        if matches!(member.reads.as_slice(), [read] if read.find_deduced()) {
-            for split in &mut member.rules {
+        let one = matches!(member.reads.as_slice(), [read] if read.find_primary());
+        if one && layer_slot(&member.descriptor).is_none() {
+            for split in member.rules.iter_mut().filter(|split| split.stored) {
                 split.read = None;
+                split.found = None;
             }
         }
     }
@@ -2337,11 +2451,12 @@ pub(crate) fn project_complete(
 /// [`project_complete`] with the standing the projected row holds and
 /// the values of its cell it displaces, for a row `split` derived.
 fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Option<Answer> {
-    project_complete(&member.descriptor, &member.operands, matched).map(|row| Answer {
+    let row = project_complete(&member.descriptor, &member.operands, matched)?;
+    Some(Answer {
         fields: fields_of(&member.descriptor, &row, matched),
         row,
         standing: standing_of(&member.descriptor, matched),
-        read: split.read.clone(),
+        found: split.found(&member.descriptor, matched)?,
         displaced: displaced_by(member, split, matched),
         held: None,
         repeats: false,
@@ -2817,9 +2932,12 @@ where
                 let Some(row) = project(&member.descriptor, &member.operands, &matched) else {
                     continue;
                 };
+                let Some(found) = split.found(&member.descriptor, &matched) else {
+                    continue;
+                };
                 let fields = fields_of(&member.descriptor, &row, &matched);
                 let mut answer = Answer::new(row, standing_of(&member.descriptor, &matched));
-                answer.read = split.read.clone();
+                answer.found = found;
                 answer.fields = fields;
                 table.give(&ProgramAnalysis::node(&member.descriptor), answer);
             }
@@ -3150,7 +3268,7 @@ fn elect_fields(
         if !election.elects() || !analysis.in_same_cycle(&node, &relation) {
             continue;
         }
-        let candidates = read_out(table.total(&relation), &attribute);
+        let candidates = read_out(table.found(&attribute), &attribute);
         let mut elected = election.elect_component(candidates, ConceptDescriptor::VALUE)?;
         hold(&mut elected);
         let cell = |row: &Row, value: &str, key: &str| {

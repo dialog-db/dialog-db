@@ -713,6 +713,7 @@ fn keep_derived(
         attribute,
         name,
         reads,
+        view,
     };
     relations.derive_fresh(at, derivation);
 }

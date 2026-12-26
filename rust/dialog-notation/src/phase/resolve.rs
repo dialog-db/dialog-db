@@ -380,7 +380,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
         ("retract", &core.retract, &mut primitive.retract),
     ] {
         for (at, member) in members.iter().enumerate() {
-            if let Some(fact) = primitive_fact(member)? {
+            if let Some(mut fact) = primitive_fact(member)? {
                 if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
                     return Err((
                         member.written(&[Segment::Operator]),
@@ -389,7 +389,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                 }
                 placed(&fact, member)?;
                 if set == "assert" {
-                    conclusion_layer(&fact, member, core.kind)?;
+                    conclusion_layer(&mut fact, member, core.kind)?;
                 }
                 // A primitive fact names the attribute it writes in full:
                 // one a view derives into is refused as a write
@@ -419,10 +419,10 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                 (Role::Write, "retract") => Role::Retract,
                 (role, _) => role,
             };
-            let (fact, mut used) = fact(member, relations, role)?;
+            let (mut fact, mut used) = fact(member, relations, role)?;
             placed(&fact, member)?;
             if set == "assert" {
-                conclusion_layer(&fact, member, core.kind)?;
+                conclusion_layer(&mut fact, member, core.kind)?;
             }
             used.produced = (set.into(), at);
             uses.push(used);
@@ -552,24 +552,25 @@ pub(crate) fn unread_by_syntax(form: &Syntax) -> Option<Refusal> {
     unread(&core.keys, true).map(|error| (Vec::new(), error))
 }
 
-/// A deduced fact is in no layer (the maintainer: "inductive rules may;
-/// a UI handler may not; a concept may not, since a deduced fact is in no
-/// layer"): a deduction that says where its conclusion goes, by `:in` or
-/// by the layer of the claim it concludes, is refused. Into a channel it
-/// is [`Error::Concluded`], since a channel fact lasts one invocation and
-/// a deduction holds while its premises hold; into any other layer, named
-/// or a variable, [`Error::Placed`].
-fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refusal> {
-    if kind != Kind::Deduce || fact.layer == Syntax::Blank {
+/// The layer a deduction concludes `fact` in (#1848): the one its `:in`
+/// names, and the primary where it says none, so one naming `:memory` is
+/// the rule that says none. Into a channel it is refused,
+/// [`Error::Concluded`], since a channel fact lasts one invocation and a
+/// deduction holds while its premises hold.
+fn conclusion_layer(fact: &mut Fact, member: &Member, kind: Kind) -> Result<(), Refusal> {
+    if kind != Kind::Deduce {
         return Ok(());
     }
-    let channel = matches!(&fact.layer, Syntax::Constant(Value::Entity(layer)) if layer.as_str().starts_with("channel:"))
-        || fact.layer.as_label() == Some(crate::primitive::CHANNEL);
-    let error = match channel {
-        true => Error::Concluded(member.form.to_string()),
-        false => Error::Placed(member.form.to_string(), fact.layer.to_string()),
-    };
-    Err((member.written(&[]), error))
+    if is_channel(&fact.layer) {
+        return Err((
+            member.written(&[]),
+            Error::Concluded(member.form.to_string()),
+        ));
+    }
+    if fact.layer.as_label() == Some(crate::primitive::MEMORY) {
+        fact.layer = Syntax::Blank;
+    }
+    Ok(())
 }
 
 /// The first write of `asserted` (or retracted) whose value, or a
@@ -2869,14 +2870,14 @@ fn resolved(
                 )),
             ));
         }
-        // What a concept or a view concludes is in no layer, so a read of
-        // it in one would find nothing: the layer is named on the premises
-        // that read stored facts.
+        // What a view concludes is in the primary, and nothing else is held
+        // under its relation, so a read of it in another layer would find
+        // nothing: the layer is named on the premises that read there.
         let everywhere = *at == Syntax::Blank || at.as_label() == Some(crate::primitive::MEMORY);
         if role == Role::Read
             && !everywhere
             && !is_channel(at)
-            && let Some(relation) = relations.concluded(&claim.the)
+            && let Some(relation) = relations.viewed(&claim.the)
         {
             return Err((at_layer(), Error::InNoLayer(relation, at.to_string())));
         }
