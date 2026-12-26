@@ -2,7 +2,7 @@ use crate::Blake3Hash;
 use crate::history::Edition;
 use crate::key::value_tail_bytes;
 use crate::tree::{is_engine_written, is_reserved};
-use crate::{Asset, Entity, Fact, Instruction, Relation, Value};
+use crate::{Asset, Entity, Fact, Instruction, Relation, Value, ValueDataType};
 use dialog_search_tree::Manifest;
 use futures_util::Stream;
 use hashbrown::{HashMap as FastMap, HashSet as FastSet};
@@ -28,6 +28,13 @@ pub enum Change {
     /// claims in the tree write itself; a transactor settles it first
     /// against the candidates the tree cannot see.
     Assert(Value, Cardinality),
+    /// Assert a number under cardinality one, through the number type its
+    /// attribute declares. The cell is read through the type first, and
+    /// where it reads as the value already nothing is written: an integer
+    /// `4` leaves a stored `4.3` as it is, and `5` succeeds it. Otherwise it
+    /// is an [`Assert`](Self::Assert) under [`Cardinality::One`]. Committed
+    /// as [`Instruction::AssertThrough`]. The value is always a number.
+    AssertThrough(Value, ValueDataType),
     /// Retract a value from an entity-attribute pair.
     Retract(Value),
 }
@@ -36,14 +43,44 @@ impl Change {
     /// The value the change writes or retracts.
     pub fn value(&self) -> &Value {
         match self {
-            Change::Assert(value, _) | Change::Retract(value) => value,
+            Change::Assert(value, _) | Change::AssertThrough(value, _) | Change::Retract(value) => {
+                value
+            }
+        }
+    }
+
+    /// The value the change asserts, under either cardinality, through a
+    /// number type or not. `None` of a retraction.
+    pub fn asserted(&self) -> Option<&Value> {
+        match self {
+            Change::Assert(value, _) | Change::AssertThrough(value, _) => Some(value),
+            Change::Retract(_) => None,
+        }
+    }
+
+    /// The cardinality the change asserts its value under. `None` of a
+    /// retraction.
+    pub fn cardinality(&self) -> Option<Cardinality> {
+        match self {
+            Change::Assert(_, cardinality) => Some(*cardinality),
+            Change::AssertThrough(..) => Some(Cardinality::One),
+            Change::Retract(_) => None,
+        }
+    }
+
+    /// The number type the change is asserted through, if any.
+    pub fn lens(&self) -> Option<ValueDataType> {
+        match self {
+            Change::AssertThrough(_, lens) => Some(*lens),
+            Change::Assert(..) | Change::Retract(_) => None,
         }
     }
 
     /// Whether the change is an assertion under cardinality one: one
     /// the transactor or the tree has to settle.
     pub fn elects(&self) -> bool {
-        matches!(self, Change::Assert(_, cardinality) if cardinality.elects())
+        self.cardinality()
+            .is_some_and(|cardinality| cardinality.elects())
     }
 }
 
@@ -172,6 +209,55 @@ impl Cardinality {
         }
         best.map(|(index, _)| index)
     }
+
+    /// What a write of `asserted` under cardinality one, through the number
+    /// type `lens` if any, does to a cell holding `claims`.
+    ///
+    /// The write changes nothing where a read through its type returns
+    /// `asserted` already: that read elects among the claims the type sees,
+    /// so a `300`, which `natural:8` does not see, does not stand in the way.
+    /// Any other write succeeds the newest claim, seen or not. Without a type
+    /// every claim is seen, as the number it is ([`Value::reads_as`]).
+    pub fn settle<'a, I>(claims: I, asserted: &Value, lens: Option<ValueDataType>) -> Settled
+    where
+        I: IntoIterator<Item = Contender<'a>> + Clone,
+    {
+        let sees = |value: &Value| lens.is_none_or(|lens| value.clone().viewed_as(lens).is_some());
+        let Some(newest) = Self::One.elect(claims.clone()) else {
+            return Settled::Succeeds(None);
+        };
+        let mut unseen = false;
+        if let Some((value, _)) = claims.clone().into_iter().nth(newest) {
+            if value.reads_through(asserted, lens) {
+                return Settled::Held(newest);
+            }
+            unseen = !sees(value);
+        }
+        if unseen {
+            let seen: Vec<(usize, Contender<'a>)> = claims
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (value, _))| sees(value))
+                .collect();
+            if let Some(at) = Self::One.elect(seen.iter().map(|(_, claim)| *claim)) {
+                let (index, (value, _)) = seen[at];
+                if value.reads_through(asserted, lens) {
+                    return Settled::Held(index);
+                }
+            }
+        }
+        Settled::Succeeds(Some(newest))
+    }
+}
+
+/// What a write under cardinality one does to its cell, told by
+/// [`Cardinality::settle`]. Claims are told by index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    /// Nothing: this claim already reads as the value written.
+    Held(usize),
+    /// It succeeds this claim, the newest, or none in an empty cell.
+    Succeeds(Option<usize>),
 }
 
 /// The standing of a candidate: the deepest revision version the claim
@@ -254,6 +340,24 @@ pub trait Update {
     /// succeeds the earlier and takes its place.
     fn associate(&mut self, the: Relation, of: Entity, is: Value, cardinality: Cardinality);
 
+    /// [`associate`](Self::associate), through `lens`, the type the
+    /// attribute declares. Under [`Cardinality::One`] a number is written
+    /// only where the cell, read through a number type, does not read as it
+    /// already ([`Change::AssertThrough`]). A type of anything else, and
+    /// [`Cardinality::Many`], make it an [`associate`](Self::associate), as
+    /// does a target that keeps no types.
+    fn associate_through(
+        &mut self,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+        lens: Option<ValueDataType>,
+    ) {
+        let _ = lens;
+        self.associate(the, of, is, cardinality);
+    }
+
     /// Retract that the `attribute` of `entity` is `value`.
     fn dissociate(&mut self, the: Relation, of: Entity, is: Value);
 
@@ -269,6 +373,20 @@ pub trait Update {
         is: Value,
         cardinality: Cardinality,
     );
+
+    /// [`associate_through`](Self::associate_through), into `layer`.
+    fn associate_through_in(
+        &mut self,
+        layer: Entity,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+        lens: Option<ValueDataType>,
+    ) {
+        let _ = lens;
+        self.associate_in(layer, the, of, is, cardinality);
+    }
 
     /// [`dissociate`](Self::dissociate), from `layer`.
     fn dissociate_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value);
@@ -506,6 +624,17 @@ impl<U: Update> Update for Overlaid<'_, U> {
         self.0.associate(the, of, is, cardinality);
     }
 
+    fn associate_through(
+        &mut self,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+        lens: Option<ValueDataType>,
+    ) {
+        self.0.associate_through(the, of, is, cardinality, lens);
+    }
+
     fn dissociate(&mut self, the: Relation, of: Entity, is: Value) {
         self.0.dissociate(the, of, is);
     }
@@ -519,6 +648,19 @@ impl<U: Update> Update for Overlaid<'_, U> {
         cardinality: Cardinality,
     ) {
         self.0.associate_in(layer, the, of, is, cardinality);
+    }
+
+    fn associate_through_in(
+        &mut self,
+        layer: Entity,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+        lens: Option<ValueDataType>,
+    ) {
+        self.0
+            .associate_through_in(layer, the, of, is, cardinality, lens);
     }
 
     fn dissociate_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value) {
@@ -840,6 +982,18 @@ impl Changes {
         })
     }
 
+    /// The writes of the cell of `the` and `of`, in the order they were made:
+    /// in `layer`, or, where none is named, bound for the primary.
+    pub fn cell(&self, layer: Option<&Entity>, the: &Relation, of: &Entity) -> &[Change] {
+        let facts = match layer {
+            Some(layer) => self.layers.get(layer),
+            None => Some(&self.facts),
+        };
+        facts
+            .and_then(|facts| facts.get(of)?.get(the))
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Whether the batch changes any asset.
     ///
     /// Only a transaction's commit stores assets. A target that holds facts
@@ -1150,16 +1304,14 @@ impl Changes {
                         continue;
                     };
                     let withdrawn = |is: &Value| {
-                        asserted
-                            .iter()
-                            .any(|claim| matches!(claim, Change::Assert(value, _) if value == is))
+                        asserted.iter().any(|claim| claim.asserted() == Some(is))
                             && !asserted
                                 .iter()
                                 .any(|claim| matches!(claim, Change::Retract(value) if value == is))
                     };
                     cell.retain(|change| match change {
                         Change::Retract(is) => !withdrawn(is),
-                        Change::Assert(..) => true,
+                        Change::Assert(..) | Change::AssertThrough(..) => true,
                     });
                     if cell.is_empty() {
                         held.remove(the);
@@ -1215,6 +1367,14 @@ impl Changes {
                             },
                             cardinality,
                         ),
+                        Change::AssertThrough(value, lens) => Instruction::AssertThrough(
+                            Fact {
+                                the: attribute.clone(),
+                                of: entity.clone(),
+                                is: value,
+                            },
+                            lens,
+                        ),
                         Change::Retract(value) => Instruction::Retract(Fact {
                             the: attribute.clone(),
                             of: entity.clone(),
@@ -1226,7 +1386,7 @@ impl Changes {
             }
         }
         let cell = |instruction: &Instruction| {
-            let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = instruction;
+            let fact = instruction.fact();
             (fact.of.clone(), fact.the.clone())
         };
         instructions.sort_by_cached_key(cell);
@@ -1279,6 +1439,7 @@ fn merge_cells(into: &mut Facts, other: Facts, layer: Option<&Entity>, noted: &m
             for change in changes {
                 match change {
                     Change::Assert(value, cardinality) => associate_cell(cell, value, cardinality),
+                    Change::AssertThrough(value, lens) => associate_cell_through(cell, value, lens),
                     Change::Retract(value) => cell.push(Change::Retract(value)),
                 }
             }
@@ -1299,18 +1460,53 @@ fn associate_cell(cell: &mut Vec<Change>, is: Value, cardinality: Cardinality) {
     // stays, in order, and is replayed as written. Only claims of the
     // written value's stratum count: an assertion of another stratum is
     // of another relation, which the write succeeds none of.
-    let stratum = is.stratum();
-    if cardinality == Cardinality::One
-        && let Some((Change::Assert(earlier, Cardinality::One), before)) = cell.split_last()
-        && earlier.stratum() == stratum
-        && before.iter().all(|change| match change {
-            Change::Retract(_) => true,
-            Change::Assert(value, _) => value.stratum() != stratum,
-        })
-    {
+    if cardinality == Cardinality::One && succeeds_last(cell, &is) {
         cell.pop();
     }
     cell.push(Change::Assert(is, cardinality));
+}
+
+/// Whether the latest change of `cell` is a write under cardinality one that
+/// a write of `is` under it succeeds, whatever the line holds: it is the
+/// cell's one assertion of the stratum of `is` (see [`associate_cell`]).
+fn succeeds_last(cell: &[Change], is: &Value) -> bool {
+    let stratum = is.stratum();
+    cell.split_last().is_some_and(|(last, before)| {
+        last.elects()
+            && last.value().stratum() == stratum
+            && before.iter().all(|change| {
+                change
+                    .asserted()
+                    .is_none_or(|value| value.stratum() != stratum)
+            })
+    })
+}
+
+/// Record an assertion of `is` under cardinality one through `lens` in
+/// `cell`, to leave what the writes leave replayed in order.
+fn associate_cell_through(cell: &mut Vec<Change>, is: Value, lens: ValueDataType) {
+    // After an earlier write of the batch that this one succeeds, the cell
+    // holds that write's number, or one the write's own type reads as it.
+    // Under no type, or this one, that says what the cell reads as through
+    // `lens` whatever the line holds: as `is`, and this write changes
+    // nothing, or as another number, and it takes the earlier's place and
+    // writes. It is not compared through the type again: over a stored 4.3
+    // an integer 5 and then 4 leave 4, as they do in two batches. Under
+    // another type it depends on the line, so both stay, in order. So it
+    // does where `lens` does not see the earlier number, as `natural:8` does
+    // not see a 300: an older claim of the line may be what it reads.
+    if succeeds_last(cell, &is)
+        && let Some(earlier) = cell.last()
+        && earlier.lens().is_none_or(|earlier| earlier == lens)
+        && earlier.value().clone().viewed_as(lens).is_some()
+    {
+        if !earlier.value().reads_through(&is, Some(lens)) {
+            cell.pop();
+            cell.push(Change::Assert(is, Cardinality::One));
+        }
+        return;
+    }
+    cell.push(Change::AssertThrough(is, lens));
 }
 
 impl Update for Changes {
@@ -1318,6 +1514,22 @@ impl Update for Changes {
         self.application_write(None, &the, &of);
         let cell = self.facts.entry(of).or_default().entry(the).or_default();
         associate_cell(cell, is, cardinality);
+    }
+
+    fn associate_through(
+        &mut self,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+        lens: Option<ValueDataType>,
+    ) {
+        let Some(lens) = lens.filter(|lens| lens.compares(&is, cardinality)) else {
+            return self.associate(the, of, is, cardinality);
+        };
+        self.application_write(None, &the, &of);
+        let cell = self.facts.entry(of).or_default().entry(the).or_default();
+        associate_cell_through(cell, is, lens);
     }
 
     fn dissociate(&mut self, the: Relation, of: Entity, is: Value) {
@@ -1348,6 +1560,30 @@ impl Update for Changes {
             .entry(the)
             .or_default();
         associate_cell(cell, is, cardinality);
+    }
+
+    fn associate_through_in(
+        &mut self,
+        layer: Entity,
+        the: Relation,
+        of: Entity,
+        is: Value,
+        cardinality: Cardinality,
+        lens: Option<ValueDataType>,
+    ) {
+        let Some(lens) = lens.filter(|lens| lens.compares(&is, cardinality)) else {
+            return self.associate_in(layer, the, of, is, cardinality);
+        };
+        self.application_write(Some(&layer), &the, &of);
+        let cell = self
+            .layers
+            .entry(layer)
+            .or_default()
+            .entry(of)
+            .or_default()
+            .entry(the)
+            .or_default();
+        associate_cell_through(cell, is, lens);
     }
 
     fn dissociate_in(&mut self, layer: Entity, the: Relation, of: Entity, is: Value) {
@@ -1442,6 +1678,9 @@ impl FromIterator<Instruction> for Changes {
             match instruction {
                 Instruction::Assert(a, cardinality) => {
                     changes.associate(a.the, a.of, a.is, cardinality)
+                }
+                Instruction::AssertThrough(a, lens) => {
+                    changes.associate_through(a.the, a.of, a.is, Cardinality::One, Some(lens))
                 }
                 Instruction::Retract(a) => changes.dissociate(a.the, a.of, a.is),
             }
@@ -1584,6 +1823,19 @@ impl Statement for Changes {
                         (Change::Assert(value, cardinality), true) => {
                             update.record(attribute.clone(), entity.clone(), value, cardinality)
                         }
+                        (Change::AssertThrough(value, lens), false) => update.associate_through(
+                            attribute.clone(),
+                            entity.clone(),
+                            value,
+                            Cardinality::One,
+                            Some(lens),
+                        ),
+                        (Change::AssertThrough(value, _), true) => update.record(
+                            attribute.clone(),
+                            entity.clone(),
+                            value,
+                            Cardinality::One,
+                        ),
                         (Change::Retract(value), false) => {
                             update.dissociate(attribute.clone(), entity.clone(), value)
                         }
@@ -1606,6 +1858,18 @@ impl Statement for Changes {
                             }
                             (Change::Assert(is, cardinality), true) => {
                                 update.record_in(layer, the, of, is, cardinality)
+                            }
+                            (Change::AssertThrough(is, lens), false) => update
+                                .associate_through_in(
+                                    layer,
+                                    the,
+                                    of,
+                                    is,
+                                    Cardinality::One,
+                                    Some(lens),
+                                ),
+                            (Change::AssertThrough(is, _), true) => {
+                                update.record_in(layer, the, of, is, Cardinality::One)
                             }
                             (Change::Retract(is), false) => {
                                 update.dissociate_in(layer, the, of, is)
@@ -1639,10 +1903,10 @@ impl Statement for Changes {
             {
                 let layer = layer.clone();
                 match (instruction, recorded) {
-                    (Instruction::Assert(a, _), false) => {
+                    (Instruction::Assert(a, _) | Instruction::AssertThrough(a, _), false) => {
                         update.dissociate_in(layer, a.the, a.of, a.is)
                     }
-                    (Instruction::Assert(a, _), true) => {
+                    (Instruction::Assert(a, _) | Instruction::AssertThrough(a, _), true) => {
                         update.unrecord_in(layer, a.the, a.of, a.is)
                     }
                     (Instruction::Retract(a), false) => {
@@ -1662,8 +1926,12 @@ impl Statement for Changes {
             .chain(engine.into_instructions().into_iter().map(|i| (i, true)))
         {
             match (instruction, recorded) {
-                (Instruction::Assert(a, _), false) => update.dissociate(a.the, a.of, a.is),
-                (Instruction::Assert(a, _), true) => update.unrecord(a.the, a.of, a.is),
+                (Instruction::Assert(a, _) | Instruction::AssertThrough(a, _), false) => {
+                    update.dissociate(a.the, a.of, a.is)
+                }
+                (Instruction::Assert(a, _) | Instruction::AssertThrough(a, _), true) => {
+                    update.unrecord(a.the, a.of, a.is)
+                }
                 (Instruction::Retract(a), false) => {
                     update.associate(a.the, a.of, a.is, Cardinality::Many)
                 }
@@ -1677,6 +1945,147 @@ impl Statement for Changes {
 
 #[cfg(test)]
 mod tests {
+    /// What a cell holding `held`, the oldest first, holds after `cell` is
+    /// written, change by change, each settled as a transactor settles it.
+    fn written(held: &[super::Value], cell: &[super::Change]) -> Vec<super::Value> {
+        use super::{Cardinality, Edition, Settled, Standing};
+        let at = |version: u64| Standing::new(Some((Edition::new(version), [0; 32])));
+        let mut claims: Vec<_> = (1..)
+            .zip(held)
+            .map(|(version, is)| (is.clone(), at(version)))
+            .collect();
+        for (version, change) in (10..).zip(cell) {
+            let Some(value) = change.asserted() else {
+                claims.retain(|(is, _)| is != change.value());
+                continue;
+            };
+            if change.cardinality() == Some(Cardinality::One) {
+                let contenders = claims.iter().map(|(is, at)| (is, Some(at)));
+                match Cardinality::settle(contenders, value, change.lens()) {
+                    Settled::Held(_) => continue,
+                    Settled::Succeeds(Some(newest)) => {
+                        claims.remove(newest);
+                    }
+                    Settled::Succeeds(None) => {}
+                }
+            }
+            claims.retain(|(is, _)| is != value);
+            claims.push((value.clone(), at(version)));
+        }
+        claims.into_iter().map(|(is, _)| is).collect()
+    }
+
+    /// Writes of one cell in one batch leave what they leave in a batch
+    /// each, whatever types they are written through and whatever the cell
+    /// held, two numbers as a merge leaves it included, though a batch keeps
+    /// only the last of some.
+    #[dialog_common::test]
+    fn writes_through_types_in_one_batch_leave_what_they_leave_in_order() {
+        use super::{Cardinality, Changes, Entity, Relation, Update as _, Value};
+        use crate::ValueDataType;
+        let numbers = [
+            Value::UnsignedInt(4),
+            Value::UnsignedInt(5),
+            Value::Float(4.3),
+            Value::Float(4.7),
+            Value::SignedInt(-5),
+            Value::Float(-4.3),
+            Value::UnsignedInt(300),
+        ];
+        let lenses = [
+            None,
+            Some(ValueDataType::SignedInt),
+            Some(ValueDataType::UnsignedInt),
+            Some(ValueDataType::Float),
+            Some(ValueDataType::U8),
+        ];
+        let the: Relation = "p/score".parse().expect("a relation");
+        let of: Entity = "p:1".parse().expect("an entity");
+        let writes: Vec<_> = numbers
+            .iter()
+            .flat_map(|is| lenses.map(|lens| (is, lens)))
+            .collect();
+        let batch = |writes: &[(&Value, Option<ValueDataType>)]| {
+            let mut changes = Changes::new();
+            for (is, lens) in writes {
+                changes.associate_through(
+                    the.clone(),
+                    of.clone(),
+                    (*is).clone(),
+                    Cardinality::One,
+                    *lens,
+                );
+            }
+            changes
+                .iter()
+                .map(|(_, _, change)| change.clone())
+                .collect::<Vec<_>>()
+        };
+        let agree = |held: &[Value], writes: &[(&Value, Option<ValueDataType>)]| {
+            let each: Vec<_> = writes.iter().flat_map(|write| batch(&[*write])).collect();
+            let (batch, each) = (written(held, &batch(writes)), written(held, &each));
+            // The newest stands last, and is what a read returns. Over two
+            // claims a batch may leave the older, which no read returns.
+            assert_eq!(batch.last(), each.last(), "{writes:?} over {held:?}");
+            if held.len() < 2 {
+                assert_eq!(batch, each, "{writes:?} over {held:?}");
+            }
+        };
+        for one in &writes {
+            for two in &writes {
+                agree(&[], &[*one, *two]);
+                for older in &numbers {
+                    for newer in numbers.iter().filter(|newer| *newer != older) {
+                        agree(&[older.clone(), newer.clone()], &[*one, *two]);
+                    }
+                }
+                for three in &writes {
+                    agree(&[Value::Float(4.3)], &[*one, *two, *three]);
+                    agree(&[Value::Float(-4.3)], &[*one, *two, *three]);
+                }
+            }
+        }
+    }
+
+    /// A write through a type is held where the newest claim the type sees
+    /// reads as its value, and succeeds the newest of all otherwise.
+    #[dialog_common::test]
+    fn a_write_is_settled_among_the_claims_its_type_sees() {
+        use super::{Cardinality, Edition, Settled, Standing, Value};
+        use crate::ValueDataType::{SignedInt, UnsignedInt};
+        let at = |version: u64| Standing::new(Some((Edition::new(version), [0; 32])));
+        let (older, newer) = (at(1), at(2));
+        let claims = [
+            (&Value::Float(4.3), Some(&older)),
+            (&Value::Float(-4.3), Some(&newer)),
+        ];
+        let settle = |is: Value, lens| Cardinality::settle(claims, &is, lens);
+        let four = Value::UnsignedInt(4);
+        // A natural does not see the newer, negative number.
+        assert_eq!(settle(four.clone(), Some(UnsignedInt)), Settled::Held(0));
+        assert_eq!(
+            settle(Value::UnsignedInt(5), Some(UnsignedInt)),
+            Settled::Succeeds(Some(1))
+        );
+        // An integer does, and reads it as -5.
+        assert_eq!(
+            settle(four.clone(), Some(SignedInt)),
+            Settled::Succeeds(Some(1))
+        );
+        assert_eq!(
+            settle(Value::SignedInt(-5), Some(SignedInt)),
+            Settled::Held(1)
+        );
+        assert_eq!(
+            settle(Value::SignedInt(-5), None),
+            Settled::Succeeds(Some(1))
+        );
+        assert_eq!(
+            Cardinality::settle([], &four, Some(SignedInt)),
+            Settled::Succeeds(None)
+        );
+    }
+
     /// A successor stands strictly after the claim it succeeds and
     /// before any claim of a newer version, however the values compare:
     /// the order a `last` election runs on.
@@ -1796,7 +2205,7 @@ mod tests {
                 .into_instructions()
                 .into_iter()
                 .map(|instruction| {
-                    let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = instruction;
+                    let fact = instruction.fact().clone();
                     let Value::String(is) = fact.is else {
                         panic!("a text value")
                     };
@@ -2052,10 +2461,7 @@ mod tests {
         let decoded: Changes = serde_json::from_value(earlier).expect("decode changes");
         let cardinalities: Vec<Cardinality> = decoded
             .iter()
-            .filter_map(|(_, _, change)| match change {
-                Change::Assert(_, cardinality) => Some(*cardinality),
-                Change::Retract(_) => None,
-            })
+            .filter_map(|(_, _, change)| change.cardinality())
             .collect();
         assert_eq!(
             cardinalities,

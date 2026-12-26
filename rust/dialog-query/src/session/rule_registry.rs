@@ -269,6 +269,7 @@ impl RuleRegistry {
         let index = self.heads.read().map_err(poisoned)?;
         let mut source: Option<DeductiveRule> = None;
         let mut attributes = Vec::new();
+        let mut installed = Vec::new();
         for (_, field) in predicate.with().iter() {
             let key = relation_key(field);
             let read = field.content_type();
@@ -286,6 +287,7 @@ impl RuleRegistry {
                 let Some(origin) = head.origin() else {
                     return Ok(None);
                 };
+                installed.push(head.clone());
                 match &source {
                     None => source = Some(origin.rule.clone()),
                     Some(known) if known.same(&origin.rule) => {}
@@ -298,11 +300,21 @@ impl RuleRegistry {
         // The covering rule is the source's body as the bundle reads it:
         // a derived relation it names through an attribute premise is
         // read through the attribute concept here too.
-        let rule = reading_derived(&rule, &self.derived()?)?;
-        let covering = rule
-            .covering(predicate)
-            .map_err(|error| EvaluationError::Store(error.to_string()))?;
-        Ok(covering.map(|rule| Exact { rule, attributes }))
+        let derived = self.derived()?;
+        let Some(rule) = reading_derived(&rule, &derived)?.covering(predicate) else {
+            return Ok(None);
+        };
+        // Installed as they read a derived relation, which is what the
+        // analysis names them by.
+        let mut source = Vec::with_capacity(installed.len());
+        for head in &installed {
+            source.extend(reading_derived(head, &derived)?.compiled_identity());
+        }
+        Ok(Some(Exact {
+            rule,
+            attributes,
+            source,
+        }))
     }
 
     /// Acquire rules for the given concept. Always returns a
@@ -789,5 +801,64 @@ mod tests {
         a.extend(&b).unwrap();
         let merged = a.acquire(&descriptor).unwrap();
         assert_eq!(merged.installed().len(), 2);
+    }
+
+    /// A rule that tests, under `unless`, for what it concludes is the only
+    /// source of the relation, and covers no read of it: the analysis sets
+    /// it aside, and the shortcut around it goes with it. So where the
+    /// `unless` reads the relation among others, and where it reads one of
+    /// two the rule concludes, whose head tests for what it concludes. The
+    /// same rules testing for another relation cover the reads.
+    #[dialog_common::test]
+    fn it_covers_no_read_by_a_rule_set_aside() -> anyhow::Result<()> {
+        use crate::rule::DeductiveRuleDescriptor;
+        use serde_json::{Map, Value, json};
+
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let concept = |fields: &[(&str, &str)]| {
+            let fields = fields.iter();
+            let with: Map<String, Value> = fields
+                .map(|(name, the)| (name.to_string(), json!({ "the": the, "as": "text:" })))
+                .collect();
+            json!({ "with": with })
+        };
+        let premise = |fields: &[(&str, &str)]| {
+            let mut terms: Map<String, Value> = fields
+                .iter()
+                .map(|(name, _)| (name.to_string(), var(name)))
+                .collect();
+            terms.insert("this".into(), var("this"));
+            json!({ "assert": concept(fields), "where": terms })
+        };
+        let one = [("a", "d/a")];
+        let two = [("a", "d/a"), ("b", "d/b")];
+        for (concludes, tests, covers) in [
+            (&one[..], &[("a", "d/a"), ("b", "s/b")][..], false),
+            (&one[..], &[("a", "d/c"), ("b", "s/b")][..], true),
+            (&two[..], &one[..], false),
+            (&two[..], &[("a", "d/c")][..], true),
+        ] {
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": concept(concludes),
+                "when": [premise(&[("a", "s/a"), ("b", "s/b")])],
+                "unless": [premise(tests)],
+            }))?;
+            let mut registry = RuleRegistry::new();
+            registry.register(descriptor.compile()?)?;
+            for read in [
+                &one[..],
+                &[("a", "d/a"), ("b", "s/b")],
+                &two[..concludes.len()],
+            ] {
+                let predicate: ConceptDescriptor = serde_json::from_value(concept(read))?;
+                let rules = registry.acquire(&predicate)?;
+                assert_eq!(
+                    rules.exact().is_some(),
+                    covers,
+                    "{read:?} of {concludes:?} unless {tests:?}"
+                );
+            }
+        }
+        Ok(())
     }
 }
