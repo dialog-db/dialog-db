@@ -34,8 +34,8 @@ const BLANK: [&str; 9] = [
     "(_ = _)",
     "(natural _)",
     "({:source _ :fallback 1} coalesce _)",
-    "({:of _ :with 1} math/sum _)",
-    "({:of _ :by [1 _]} collection/partition {:match _ :rest _})",
+    "({:of _ :with 1} math-sum _)",
+    "({:of _ :by [1 _]} collection-partition {:match _ :rest _})",
 ];
 
 fn refusals(text: &str) -> Result<Vec<Error>> {
