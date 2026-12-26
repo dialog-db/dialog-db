@@ -14,6 +14,39 @@ says how to cut a release.
 
 ## Unreleased
 
+### `(app/p ... _)` is any use of a word, and a macro hands on what may be missing
+
+For [#1876](https://github.com/dialog-db/dialog-db/issues/1876) and
+[#1877](https://github.com/dialog-db/dialog-db/issues/1877).
+`design/macros/engine-gaps.md` argues it.
+
+```clj
+(deduce (?f :syntax/expansion* `(app/log ?p {:name ?name :note (option ?note)}))
+  (?f :syntax/form `(app/person ?p {:name ?name :note (option ?note)})))
+```
+
+`(app/person person:bob {:name "Bob"})` comes to
+`(app/log person:bob {:name "Bob"})`.
+
+What this changes for you:
+
+- A pattern `(app/p ... _)` fits `(app/p {:a 1})`. It fitted parts in order
+  alone, and said nothing of the uses it left out. `(app/p ... ?rest)` does not
+  fit it, as before: `?rest` is a list of parts.
+- `(option ?note)` may stand as the value of a key in the named parts of a form
+  whose word is an author's. It was refused there
+  (`CollectedError::NothingLeftOut`). Where the other macro needs the key, the
+  use is refused.
+- A use that leaves out a key a macro of its word needs, and fits otherwise, is
+  refused by `Error::Lacking`, which names the key. It was `Error::Unknown`.
+
+Why: a pattern that reads as open left uses out, and a macro built on another
+could not pass along what it had not been given.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. No release has stored a rule about syntax.
+
 ### Breaking: a name with no slash is short for the same name under `dialog/`
 
 [#1893](https://github.com/dialog-db/dialog-db/pull/1893), for [#1871](https://github.com/dialog-db/dialog-db/issues/1871).
@@ -1245,7 +1278,6 @@ What this changes for you:
   steps inside a form are among `Rules::steps`, each with the way to the
   place it applied at.
 
-||||||| base
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).

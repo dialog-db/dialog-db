@@ -1813,9 +1813,22 @@ impl Lowering {
             operand.items.iter().collect(),
             &Syntax::Tuple(operand.items.clone()),
         )?;
-        // The named parts are exactly the ones written: a record read
-        // in a premise is open, so what it does not name is bound and
-        // said to be nothing.
+        // `... _` is anything else the call has, its named parts too.
+        if operand
+            .items
+            .iter()
+            .any(|part| rest_of(part) == Some(&Syntax::Blank))
+        {
+            let mut named = Vec::new();
+            for (label, term) in &operand.terms {
+                named.push((label.as_str(), self.under(label, term)?));
+            }
+            let terms = record(named, Some(Syntax::Blank));
+            return Ok(kept("parameters", vec![("items", items), ("terms", terms)]));
+        }
+        // Otherwise the named parts are exactly the ones written: a record
+        // read in a premise is open, so what it does not name is bound and
+        // said to be nothing. `... ?rest` is the parts in order alone.
         // Inside a pattern each part matches the variable takes a list,
         // of what the named parts of each part are: each nothing.
         let others = self.fresh("terms");
