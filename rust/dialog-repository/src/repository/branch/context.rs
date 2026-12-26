@@ -94,7 +94,7 @@ where
     }
     let known = match head.inline_context() {
         Some(context) => Known {
-            context: Arc::new(context.clone()),
+            context: Arc::new(context.clone().believed_of(head.edition)),
             sound: true,
         },
         None if !head.region => return Ok(None),
@@ -189,7 +189,7 @@ where
                 "{malformed}, and its records do not say what it has seen"
             )));
         }
-        context.merge(&entries);
+        context.merge(&entries.believed_of(head.edition));
         if !context.observes(&head.version()) {
             context.record(head.version());
         }
@@ -269,7 +269,9 @@ where
         return Ok(Some(context.observes(version)));
     }
     if let Some(context) = head.inline_context() {
-        return Ok(Some(context.observes(version)));
+        return Ok(Some(
+            version.edition <= head.edition && context.observes(version),
+        ));
     }
     if !head.region {
         return Ok(None);
@@ -285,11 +287,9 @@ where
     }
     let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
     match region_entry(&tree, &version.origin, store).await {
-        Ok(watermark) => {
-            Ok(Some(watermark.is_some_and(|watermark| {
-                watermark.edition >= version.edition
-            })))
-        }
+        Ok(watermark) => Ok(Some(watermark.is_some_and(|seen| {
+            seen.believed_of(head.edition).edition >= version.edition
+        }))),
         Err(DialogCorpusError::MalformedContext(_)) => Ok(None),
         Err(error) => Err(error),
     }
@@ -444,7 +444,7 @@ where
                     .get(&version.origin)
                     .copied()
             }
-            held => held?,
+            held => held?.map(|held| held.believed_of(parent.edition)),
         };
         let carried = dropped.since(held.as_ref().map(|held| held.edition), &version);
         let ours = Watermark {

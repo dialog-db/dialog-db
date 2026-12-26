@@ -30,8 +30,10 @@
 //! [`check`](check()) reads a document and says everything wrong with
 //! it, each [`Diagnostic`] with where it is; a document with a refusal
 //! in it is refused whole ([`check_forms`] refuses form by form).
-//! With the `repository` feature, [`apply`](apply()) runs what `check`
-//! gave on a branch:
+//! It takes the branch the document is for, since what a form means may be
+//! said by a rule about syntax that the branch stores; a caller with no
+//! branch says so ([`StoredRules::None`]). [`apply`](apply()) runs what
+//! `check` gave on the branch. All of them take the `repository` feature:
 //!
 //! ```
 //! # use dialog_notation::{Analyzer, apply, check};
@@ -44,6 +46,7 @@
 //! let mut analyzer = Analyzer::new()?;
 //! let checked = check(
 //!     &analyzer,
+//!     &branch,
 //!     r#"(claim (:todo/title text) :xyz.todo/title)
 //!        (claim (:todo/done boolean) :xyz.todo/done)
 //!        (concept (?t :todo/item {:title ?x :done ?d})
@@ -52,7 +55,9 @@
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
 //!        (assert (todo:2 :todo/title "Call mom" :todo/done true))
 //!        (select (?t :todo/item {:title ?x :done false}))"#,
-//! );
+//!     &operator,
+//! )
+//! .await?;
 //! assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! // From here on, documents may use what this one defines.
 //! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
@@ -175,7 +180,7 @@
 //!   (select (?l :list/titles ?v))
 //!   (select (?l :list/size ?v))"#;
 //! # let mut analyzer = Analyzer::new()?;
-//! # let checked = check(&analyzer, document);
+//! # let checked = check(&analyzer, &branch, document, &operator).await?;
 //! # assert!(checked.refusals().next().is_none(), "{:?}", checked.diagnostics());
 //! let applied = apply(&mut analyzer, &branch, &checked, &operator).await?;
 //! let mut answers = Vec::new();
@@ -203,6 +208,8 @@
 mod analyze;
 #[cfg(feature = "repository")]
 pub mod apply;
+// Without the repository nothing in the crate checks a document.
+#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 mod check;
 mod compile;
 mod data;
@@ -212,6 +219,8 @@ mod form;
 #[cfg(feature = "repository")]
 pub mod live;
 mod parse;
+// Rules about syntax match and fill, and they are read with a repository.
+#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 mod pattern;
 pub mod phase;
 mod primitive;
@@ -222,6 +231,9 @@ mod select;
 pub mod store;
 pub mod supplied;
 mod syntax;
+#[doc(hidden)]
+#[cfg(feature = "repository")]
+pub mod syntax_rules;
 pub mod view;
 mod written;
 
@@ -231,15 +243,18 @@ pub use apply::{
     Answers, Applied, ApplyError, Did, DocumentReport, FormAnswer, FormReport, Stage, answer,
     apply, stage,
 };
-pub use check::{Checked, check, check_forms, check_trees};
+pub use check::Checked;
 pub use compile::{Premised, Query, Step, Write, compile};
 pub use declare::{Concept, Declaration, DeclarationSource, DeclaredClaim, Key, Line};
 pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
 pub use form::{Form, Part, read};
 pub use parse::{Parsed, parse, parse_document, parse_written};
+pub use pattern::collected::CollectedError;
 pub use print::print;
 pub use relate::Meta;
 pub use syntax::{Parameters, Said, Syntax};
+#[cfg(feature = "repository")]
+pub use syntax_rules::{StoredRules, check, check_forms, check_trees};
 pub use view::plan::Layered;
 /// A view's plan, its parts: for the tests.
 #[cfg(feature = "inspect")]
@@ -259,6 +274,15 @@ pub use written::{Comment, Note, Path, Point, Segment, Slot, Span, Written};
 #[cfg(feature = "inspect")]
 pub fn name_sites_with(length: usize) {
     compile::SITE_LENGTH.with(|held| held.set(length));
+}
+
+/// For tests only: the compiler under [`check`](check()), with no branch and
+/// nothing to wait for. It is what is left of a document once the rules about
+/// syntax are done with it, and it still reads those a text defines by the
+/// expander they replace. Only with the `inspect` feature.
+#[cfg(feature = "inspect")]
+pub mod compiler {
+    pub use crate::check::{check, check_forms, check_trees};
 }
 
 /// For tests only: laying a rule on the overlay on this thread fails at
@@ -317,6 +341,11 @@ impl Error {
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
+            Error::Unclaimed(a) => Error::Unclaimed(a),
+            // The premise is shown as written.
+            Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
+            Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
+            Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
@@ -327,6 +356,9 @@ impl Error {
             // The word is shown as written.
             Error::SizedFloat(a) => Error::SizedFloat(a),
             Error::Refused(a) => Error::Refused(say(&a)),
+            Error::SetPattern(a, why) => Error::SetPattern(say(&a), why),
+            // The parts are shown as written.
+            Error::Collected(why) => Error::Collected(why),
             // The code is the author's, as written.
             Error::Coded(code, a) => Error::Coded(code, say(&a)),
             Error::Unplaced(a) => Error::Unplaced(say(&a)),
@@ -354,6 +386,7 @@ impl Error {
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
+            Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
             Error::Bare(form) => Error::Bare(say(&form)),
@@ -364,6 +397,7 @@ impl Error {
             // The key, the read and the handler are shown as written.
             Error::EventKey(key, instead) => Error::EventKey(key, instead),
             Error::EventRead(read, instead) => Error::EventRead(read, instead),
+            Error::Posted(name, claim) => Error::Posted(say(&name), say(&claim)),
             Error::Handler(handler, why) => Error::Handler(handler, why),
             Error::Unbuilt(form, what) => Error::Unbuilt(say(&form), what),
             Error::TypesNoRead(form, instead) => Error::TypesNoRead(say(&form), say(&instead)),
@@ -378,6 +412,8 @@ impl Error {
                 heads.iter().map(|head| say(head)).collect(),
                 say(&c),
             ),
+            Error::Together(places, rules, why) => Error::Together(places, rules, say(&why)),
+            Error::Unsettled(rule, why) => Error::Unsettled(rule, say(&why)),
             Error::Cycle(a, through) => {
                 Error::Cycle(say(&a), through.iter().map(|part| say(part)).collect())
             }
@@ -408,6 +444,7 @@ impl Error {
             Error::ByName(a, b) => Error::ByName(a, b),
             // The attribute and Dialog-DB's reason are shown as written.
             Error::DialogOwned(a) => Error::DialogOwned(a),
+            Error::Approves => Error::Approves,
             Error::Derived(derived) => Error::Derived(Box::new(Derived {
                 write: say(&derived.write),
                 ..*derived
@@ -888,6 +925,41 @@ pub enum Error {
     /// that no `claim` declares.
     #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
     Undeclared(String),
+    /// A relation the template of a macro names and its author claims nowhere:
+    /// what it means where the macro is used would be up to each document.
+    #[error(
+        "the template names {0}, a relation no claim of the macro's author declares: declare it \
+         beside the macro, `{claim}`. To use the relation of whoever uses the macro, take it as a \
+         part of the form",
+        claim = match .0.strip_suffix('!') {
+            // A command is claimed without its `!`, by its fields.
+            Some(command) => format!("(claim ({command} {{:field text}}) :domain.name/name)"),
+            None => declaration(.0),
+        }
+    )]
+    Unclaimed(String),
+    /// A premise reads into a plain variable a relation whose claim says,
+    /// by `(option …)`, that a subject may have no value of it
+    /// ([`phase::optional`]).
+    #[error("{0}")]
+    ReadUnmarked(Box<phase::optional::Unmarked>),
+    /// A premise, the first, reads what may be missing of a variable, the
+    /// second, that no other premise says anything of: it would hold of
+    /// every subject there is.
+    #[error(
+        "{0} holds of every entity there is, with a value or with none, and nothing else says \
+         which {1} is: write a variable there and a premise that holds of those meant, as in \
+         `(?p :app/name _) (?p :app/nick (option ?nick))`"
+    )]
+    OnlyOptional(String, String),
+    /// What a rule or an assertion writes, the first, may be missing, and
+    /// the claim of the relation or the member types it, the second,
+    /// without `(option …)`. The third is what is written, unmarked.
+    #[error(
+        "`{0}` writes what may be missing where the claim, `{1}`, says that there is always a \
+         value: claim it `(option {1})`, or write `{2}` where it is known to have one"
+    )]
+    WritesOptional(String, String, String),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.
@@ -939,6 +1011,20 @@ pub enum Error {
     /// A form is understood and not allowed.
     #[error("{0}")]
     Refused(String),
+    /// A set pattern, as written, whose parts do not say which of them
+    /// holds a member: two that can hold one member with neither the
+    /// more specific, a part written alone beside a run of the same, or
+    /// two the check cannot tell apart. It is refused where the rule
+    /// that holds it is written, by the engine's own check
+    /// ([`dialog_query::SetPatternError`]).
+    #[error("{0}: {1}")]
+    SetPattern(String, dialog_query::SetPatternError),
+    /// A rule uses a variable of `... PATTERN`, which holds what it took
+    /// of each member, for something other than writing it back under
+    /// `...` in what the rule concludes ([`CollectedError`]). It is
+    /// refused where the rule is written.
+    #[error("{0}")]
+    Collected(CollectedError),
     /// A rule about syntax refused a form with the code its author chose,
     /// `(refusal ?part "why" :svg/unknown-element)`: the code, without its
     /// colon, `svg/unknown-element`, and what was said. A caller matches
@@ -1032,6 +1118,15 @@ pub enum Error {
     /// taken.
     #[error("{}", dialog_owned(.0))]
     DialogOwned(String),
+    /// A rule that names the approval of two rules about syntax,
+    /// `:syntax/approved-with*`, where it would give it: in what it
+    /// concludes or writes, or, for a rule about syntax, anywhere. A
+    /// member approves two rules, with an `assert` written out.
+    #[error(
+        "`:syntax/approved-with*` says that a member approved two rules together, and no rule \
+         says it: write it yourself, `(assert (rule:… :syntax/approved-with* rule:…))`"
+    )]
+    Approves,
     /// A write of a relation a concept derives, `(assert (todo:1
     /// :todo/home {:name "Away"}))`: a concept is read, never written,
     /// as a relation a Datalog rule derives or a SQL view that is not
@@ -1067,6 +1162,24 @@ pub enum Error {
     /// per row, is not built (the maintainer, 2026-12-02: open).
     #[error("{0} fits more than one definition, {heads}: {2}", heads = .1.join(" and "))]
     Several(String, Vec<String>, String),
+    /// Rules about syntax that are each fine cannot be evaluated together:
+    /// the places of those rules among the forms they were read from, what
+    /// each is called, and why. Without any one of them the others can be.
+    #[error(
+        "the rules {rules} cannot be evaluated together: {2}",
+        rules = .0
+            .iter()
+            .zip(.1)
+            .map(|(place, rule)| format!("`{rule}` (form {})", place + 1))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    )]
+    Together(Vec<usize>, Vec<String>, String),
+    /// A rule about syntax with which a recursion about the forms of the
+    /// document makes values without end, by the entity it is known by, and
+    /// what the engine says of it.
+    #[error("the rule {0} about syntax does not end: {1}")]
+    Unsettled(dialog_query::Entity, String),
     /// A form expands to itself again, through the definitions named,
     /// each by its pattern: its expansion would never end.
     #[error("{form} expands to itself again, through {through}", form = .0, through = .1.join(", then "))]
@@ -1274,17 +1387,15 @@ pub enum Error {
     Inert(String),
     /// A word a built-in macro expands, or would, taken by something
     /// else that expands it: the word, and why. A host's macro for a word
-    /// a rule about syntax already expands, or a built-in macro already
+    /// of Dialog's own, or a built-in macro already
     /// registered expands (`Analyzer::with_macro`); a document's rule
-    /// about syntax for a built-in macro's word, or named by it, or for a
-    /// namespaced word of the prelude, which every replica holds. The
-    /// macro is tried first, so the other would never apply, or a step
-    /// it took would be read as the macro's.
+    /// about syntax for a built-in macro's word. The macro is tried first,
+    /// so the other would never apply.
     #[error("{1}")]
     Builtin(String, String),
     /// A macro word without a namespace defined outside the dialog core,
-    /// `(expand (toggle …))`: the word, and why. A word without a
-    /// namespace is the core's, the prelude's written forms among them,
+    /// `(?f :syntax/form `(toggle …))`: the word, and why. A word without a
+    /// namespace is the core's, the written forms of the notation among them,
     /// and a document's macro carries a namespace, `app/toggle`.
     #[error("{1}")]
     Unnamespaced(String, String),
@@ -1394,6 +1505,25 @@ pub enum Error {
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
+    /// A command a page posts, in markup a macro wrote, that the document does
+    /// not claim as the author of the macro does, or claims otherwise too, and
+    /// the author's claim.
+    #[error(
+        "the page posts `{0}`, which this document has to claim as the author of the macro does, \
+         and in no other way: what a page posts is read later by the claims of the document. Write \
+         the author's here too, `{1}`. Where this document claims `{0}` as another command, call \
+         that one by another name, or have the macro take the command as a part of its form"
+    )]
+    Posted(String, String),
+    /// A form a macro made, as the rules about it read it, and a short name
+    /// it holds twice: as the macro's author claims it, and as it was given
+    /// or as another author claims it. A rule that reads the name takes
+    /// either, so nothing says which it means in what the rule makes.
+    #[error(
+        "{0} holds `:{1}` as two relations, one that the author of a macro claims and another by \
+         the same name, and a rule about it reads the name: claim one of them by another name"
+    )]
+    TwoMeanings(String, String),
     /// A top-level `assert` or `retract` written with premises, the form
     /// as written: retired once `effect` landed (R58). A top-level write
     /// writes once, and what is written whenever a fact comes to hold is

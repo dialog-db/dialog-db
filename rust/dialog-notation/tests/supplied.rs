@@ -12,12 +12,11 @@
 
 use anyhow::Result;
 use dialog_corpus::{Composite, Value};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::phase::Rules;
+use dialog_notation::phase::Words;
 use dialog_notation::supplied::supply;
-use dialog_notation::{
-    Analyzer, Applied, ApplyError, Error, Query, Segment, Step, apply, check, parse,
-};
+use dialog_notation::{Analyzer, Applied, ApplyError, Error, Query, Segment, Step, apply, parse};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::error::{EvaluationError, TypeError};
@@ -259,16 +258,16 @@ async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
     Ok(())
 }
 
-/// A macro's refusal with a code is said with that code, the one its
-/// author chose, where the analyzer gives a document's refusals as rows:
-/// a query over them tells one refusal of a macro from another.
+/// `syntax/analyze` reads no branch, so it evaluates no rule about syntax:
+/// it says that of the rule, and a form of its word is one nothing
+/// defines.
 #[dialog_common::test]
-async fn it_says_a_macros_refusal_by_the_code_its_author_chose() -> Result<()> {
+async fn it_says_that_analyze_evaluates_no_rule_about_syntax() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     supply(&operator, &Analyzer::new()?);
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let document = r#"(deduce {:when   #{(expand (app/greet ?who)) (:keyword ?who)}
+    let document = r#"(deduce {:when   #{(?form :syntax/form `(app/greet ?who)) (keyword ?who)}
                                :assert #{(refusal ?who "is a keyword" :app/keyword-greeted)}
                                :name   :app/greet})
                       (app/greet :someone)"#;
@@ -298,13 +297,13 @@ async fn it_says_a_macros_refusal_by_the_code_its_author_chose() -> Result<()> {
         .iter()
         .map(|row| (natural(row, "at"), row.get("severity"), row.get("code")))
         .collect();
+    let error = Value::String("error".into());
     assert_eq!(
         said,
-        vec![(
-            1,
-            Some(&Value::String("error".into())),
-            Some(&Value::String("app/keyword-greeted".into()))
-        )],
+        vec![
+            (0, Some(&error), Some(&Value::String("unsupported".into()))),
+            (1, Some(&error), Some(&Value::String("unknown".into())))
+        ],
         "{rows:?}"
     );
     Ok(())
@@ -517,11 +516,11 @@ fn items(row: &PremiseRow, cell: &str) -> Vec<Value> {
     }
 }
 
-/// What `form` expands to by the prelude, as `syntax/expand` gives it:
+/// What `form` expands to by Dialog's own words, as `syntax/expand` gives it:
 /// the claim it declares, then its core form, each as data.
-fn expanded_by_the_prelude(form: &str) -> Result<Vec<Value>> {
+fn expanded_by_dialogs_words(form: &str) -> Result<Vec<Value>> {
     let tree = &parse(form)?[0];
-    let (core, claim) = Rules::prelude()
+    let (core, claim) = Words::new()
         .expanded(tree)
         .map_err(|(_, error)| error)?
         .expect("a form of the agreed spelling");
@@ -552,10 +551,10 @@ async fn asked(premises: Vec<Premise>, selected: &[&str]) -> Result<Vec<PremiseR
 }
 
 /// `syntax/read` and `syntax/expand` asked in one query: a text in, the
-/// forms it reads, and each form's expansion by the prelude out, a row a
+/// forms it reads, and each form's expansion out, a row a
 /// form. A fact on its own and a `concept` written in full expand to
 /// what the expand phase gives them, the concept to the claim it
-/// declares and its `deduce`; a `select`, which no rule of the prelude
+/// declares and its `deduce`; a `select`, which no word
 /// expands, to nothing, with nothing said.
 #[dialog_common::test]
 async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
@@ -570,10 +569,13 @@ async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
     .await?;
     rows.sort_by_key(|row| natural(row, "at"));
     assert_eq!(rows.len(), 3, "{rows:?}");
-    assert_eq!(items(&rows[0], "expanded"), expanded_by_the_prelude(fact)?);
+    assert_eq!(
+        items(&rows[0], "expanded"),
+        expanded_by_dialogs_words(fact)?
+    );
     assert_eq!(
         items(&rows[1], "expanded"),
-        expanded_by_the_prelude(concept)?
+        expanded_by_dialogs_words(concept)?
     );
     assert_eq!(
         items(&rows[1], "expanded").len(),
@@ -587,13 +589,13 @@ async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
     Ok(())
 }
 
-/// A form the prelude refuses is a row, not a failure of the query: its
+/// A form a word refuses is a row, not a failure of the query: its
 /// `expanded` is empty, and `said` holds the refusal, its `code` the kind
 /// of refusal the expand phase gives and its `path` the way into the
 /// form to the part refused. A form beside it in the same text expands
 /// as it would alone. A value that is no form is said to be one.
 #[dialog_common::test]
-async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
+async fn it_says_a_refusal_of_a_word_as_a_row() -> Result<()> {
     let refused = "(deduce* (?i :grocery/done true) (?i :grocery/name ?n))";
     let phase = dialog_notation::phase::expand(&parse(refused)?[0]);
     assert!(
@@ -624,7 +626,10 @@ async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
         field("path"),
         Some(Value::Composite(Composite::tuple([Value::UnsignedInt(0)])?))
     );
-    assert_eq!(items(&rows[1], "expanded"), expanded_by_the_prelude(fact)?);
+    assert_eq!(
+        items(&rows[1], "expanded"),
+        expanded_by_dialogs_words(fact)?
+    );
     assert!(items(&rows[1], "said").is_empty());
 
     let rows = asked(

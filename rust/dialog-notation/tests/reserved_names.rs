@@ -87,7 +87,7 @@ async fn it_refuses_every_write_of_a_name_the_engine_keeps() -> Result<()> {
     for attribute in KEPT {
         for (what, write) in writes() {
             let document = format!("{} {write}", claims(attribute));
-            let checked = dialog_notation::check(
+            let checked = dialog_notation::compiler::check(
                 &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
                 &document,
             );
@@ -121,7 +121,7 @@ async fn it_refuses_every_write_of_a_name_the_engine_keeps() -> Result<()> {
 #[dialog_common::test]
 fn it_reads_a_name_the_engine_keeps() -> Result<()> {
     for attribute in KEPT {
-        let read = dialog_notation::check(
+        let read = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!("(claim (:kept/v text) :{attribute}) (select (?r :kept/v ?v))"),
         );

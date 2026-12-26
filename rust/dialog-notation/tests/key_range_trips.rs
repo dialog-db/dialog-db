@@ -15,6 +15,7 @@ use dialog_corpus::{
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
+use dialog_notation::syntax_rules::StoredRules;
 use dialog_notation::{Analyzer, answer, apply, check};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
@@ -231,7 +232,7 @@ async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
                       :p/from \"n1003000\" :p/to \"n1003050\"))\n"
         ));
     }
-    let checked = check(&author, &document);
+    let checked = check(&author, &upstream, &document, &operator).await?;
     assert_eq!(checked.refusals().next(), None);
     apply(&mut author, &upstream, &checked, &operator).await?;
     let mut own = Changes::new();
@@ -341,16 +342,22 @@ async fn cost(
     ensure!(stack.layers().len() >= layers, "{:?}", stack.layers());
 
     let mut analyzer = Analyzer::new()?;
-    let told = check(&analyzer, &(CLAIMS.to_string() + &rules()));
+    // The document writes no rule about syntax, and a look for one would read
+    // blocks the select is to be counted for.
+    let document = CLAIMS.to_string() + &rules();
+    let told = check(&analyzer, StoredRules::None, &document, &session).await?;
     analyzer.applied(&told);
     let (name, _) = WINDOWS[at];
     let checked = check(
         &analyzer,
+        StoredRules::None,
         &format!(
             "(select (?m :q/{name}{}* ?v :in _))",
             if reversed { "-reversed" } else { "" }
         ),
-    );
+        &session,
+    )
+    .await?;
     assert_eq!(checked.refusals().next(), None);
     let mut costs = Vec::new();
     for _ in 0..2 {

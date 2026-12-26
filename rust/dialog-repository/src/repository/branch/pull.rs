@@ -35,7 +35,7 @@ use super::fetch::examine_one;
 use super::migrate::aligned;
 use super::repair::repaired;
 use super::resolve::resolve;
-use super::twin::{self, Doubts, Side, Twins};
+use super::twin::{self, Doubted, Doubts, Side, Twins};
 use super::upstream::{HeadSetAside, Target};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
@@ -614,10 +614,29 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
     }
 }
 
+/// [`reconcile`] of two heads that `doubted` is not to be believed of. What
+/// that is of the upstream's is kept with the sync base the head becomes: its
+/// tree says the same for as long as it is the base.
+async fn doubting<'a, Env: ResolveEnv>(
+    branch: &'a Branch,
+    upstream: Upstream,
+    upstream_revision: Revision,
+    doubted: Doubted,
+    env: &Env,
+) -> Result<PreparedPull<'a>, PullError> {
+    let doubts = doubted.theirs.clone();
+    let pull = reconcile(branch, upstream, upstream_revision, Some(doubted), env);
+    let mut pull = Box::pin(pull).await?;
+    if let PreparedPull::Merged(merged) = &mut pull {
+        merged.doubts = doubts;
+    }
+    Ok(pull)
+}
+
 /// Phase one from the upstream's head on: rebase local changes onto
 /// `upstream_revision` and persist the merged tree's blocks.
 ///
-/// `doubts` is what the head is not believed on: it claims commits of a key
+/// `doubts` is what the heads are not believed on: one claims commits of a key
 /// that did not sign them (see [`Twins::refuse`]). What this branch holds of
 /// that key is then kept, as news to that head, and what the head holds of
 /// those commits is left out.
@@ -625,7 +644,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
     branch: &'a Branch,
     upstream: Upstream,
     upstream_revision: Revision,
-    doubts: Option<Doubts>,
+    doubts: Option<Doubted>,
     env: &Env,
 ) -> Result<PreparedPull<'a>, PullError> {
     {
@@ -666,6 +685,11 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 _ => None,
             }
         };
+        // What the pull of the base did not believe of it (see `twin`).
+        let base_doubts = base.as_ref().and_then(|base| {
+            let bases = branch.based();
+            bases.doubts(&upstream.target(), base).cloned()
+        });
 
         // The upstream has not moved since the sync base, so there is
         // nothing to pull, as long as our head still holds what the base
@@ -746,11 +770,17 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // once. Resolved only once a gate needs it: the two gates below
         // decide a follower's pull from the heads alone.
         let contexts = branch.contexts();
+        let ours_doubted = doubts.as_ref().and_then(|doubts| doubts.ours.clone());
         let local_context = || async {
             match &local_revision {
                 Some(revision) => {
                     let history = branch.history(env);
-                    full_context(revision, &contexts, &subject, &store, &history).await
+                    let mut known =
+                        full_context(revision, &contexts, &subject, &store, &history).await?;
+                    if let Some(doubts) = &ours_doubted {
+                        known.context = Arc::new(doubts.believed(&known.context));
+                    }
+                    Ok::<_, DialogCorpusError>(known)
                 }
                 None => Ok(Known {
                     context: Arc::new(Context::new()),
@@ -772,7 +802,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
             && (upstream_revision.region || upstream_revision.context.is_some())
         {
             if let Some(context) = upstream_revision.inline_context() {
-                contexts.insert(upstream_revision.version(), Arc::new(context.clone()));
+                let context = context.clone().believed_of(upstream_revision.edition);
+                contexts.insert(upstream_revision.version(), Arc::new(context));
             }
             return Ok(PreparedPull::Merged(Box::new(Merged {
                 branch,
@@ -783,6 +814,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
                 dropped: None,
+                doubts: None,
             })));
         }
 
@@ -815,6 +847,12 @@ async fn reconcile<'a, Env: ResolveEnv>(
             )
             .await?
             {
+                // What our head says of a line is not believed, so that it has
+                // seen the head is asked of what is.
+                _ if ours_doubted.is_some() => local_context()
+                    .await?
+                    .context
+                    .observes(&upstream_revision.version()),
                 Some(seen) => seen,
                 None => local_context()
                     .await?
@@ -832,6 +870,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             // So this can take round trips, once for such a head, that a pull
             // answered by the version does not. Both roots are asked for
             // together.
+            let mut doubted = None;
             if doubts.is_none()
                 && current.tree != upstream_revision.tree
                 && let (Some(theirs), _) = try_join(
@@ -843,9 +882,15 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 let twins = Twins {
                     ours: Side::new(current, local_context().await?.context, &local_index),
                     theirs: Side::new(&upstream_revision, Arc::new(theirs), &upstream_tree),
-                    base: base.as_ref().map(|_| (base_tree.clone(), base_version)),
+                    base: (base.as_ref())
+                        .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
                 };
-                Box::pin(twins.refuse(branch, store, env)).await?;
+                doubted = Box::pin(twins.refuse(branch, store, env)).await?;
+                // Our head does not hold it after all.
+                if let Some(doubts) = doubted.take_if(|doubted| doubted.ours.is_some()) {
+                    let merge = doubting(branch, upstream, upstream_revision, doubts, env);
+                    return Box::pin(merge).await;
+                }
             }
             return Ok(PreparedPull::Merged(Box::new(Merged {
                 branch,
@@ -856,6 +901,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
                 dropped: None,
+                doubts: doubted.and_then(|doubted| doubted.theirs),
             })));
         }
 
@@ -910,6 +956,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
                     dropped: None,
+                    doubts: None,
                 })));
             }
         }
@@ -954,7 +1001,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             _ => upstream_tree,
         };
         let upstream_context = upstream_known.map(|known| known.context);
-        let upstream_context = match &doubts {
+        let upstream_context = match doubts.as_ref().and_then(|doubts| doubts.theirs.as_ref()) {
             Some(doubts) => upstream_context.map(|claimed| Arc::new(doubts.believed(&claimed))),
             None => upstream_context,
         };
@@ -973,7 +1020,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 Box::new(Twins {
                     ours: Side::new(local, local_context.clone(), &local_index),
                     theirs: Side::new(&upstream_revision, theirs.clone(), &upstream_tree),
-                    base: base.as_ref().map(|_| (base_tree.clone(), base_version)),
+                    base: (base.as_ref())
+                        .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
                 })
             });
 
@@ -1032,7 +1080,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 && upstream_sound
             {
                 if let Some(doubts) = asked.await? {
-                    let merge = reconcile(branch, upstream, upstream_revision, Some(doubts), env);
+                    let merge = doubting(branch, upstream, upstream_revision, doubts, env);
                     return Box::pin(merge).await;
                 }
                 return Ok(PreparedPull::Merged(Box::new(Merged {
@@ -1044,6 +1092,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
                     dropped: None,
+                    doubts: None,
                 })));
             }
         }
@@ -1092,7 +1141,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             .await?
         {
             if let Some(doubts) = asked.await? {
-                let merge = reconcile(branch, upstream, upstream_revision, Some(doubts), env);
+                let merge = doubting(branch, upstream, upstream_revision, doubts, env);
                 return Box::pin(merge).await;
             }
             let (new_revision, dropped) = if upstream_revision.version() > local.version() {
@@ -1113,6 +1162,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
                 dropped,
+                doubts: None,
             })));
         }
 
@@ -1323,7 +1373,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 let merged_tree = TreeReference::from(*merged.root().as_bytes());
 
                 if let Some(doubts) = asked.await? {
-                    let merge = reconcile(branch, upstream, upstream_revision, Some(doubts), env);
+                    let merge = doubting(branch, upstream, upstream_revision, doubts, env);
                     return Box::pin(merge).await;
                 }
                 // Head selection mirrors the other merge paths, so
@@ -1339,6 +1389,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
                         dropped: None,
+                        doubts: None,
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1351,6 +1402,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
                         dropped: None,
+                        doubts: None,
                     })));
                 }
 
@@ -1403,6 +1455,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
                     dropped: None,
+                    doubts: None,
                 })));
             }
             // Reverse replay, for first contact when we are the smaller
@@ -1487,7 +1540,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 let integrated = Box::pin(merged.edit().integrate(screened, &tree_store));
                 let (integrated, doubts) = join(integrated, asked).await;
                 if let Some(doubts) = doubts? {
-                    let merge = reconcile(branch, upstream, upstream_revision, Some(doubts), env);
+                    let merge = doubting(branch, upstream, upstream_revision, doubts, env);
                     return Box::pin(merge).await;
                 }
                 merged = integrated?.persist(delta.nodes())?;
@@ -1512,6 +1565,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
                         dropped: None,
+                        doubts: None,
                     })));
                 }
                 if merged_tree == local.tree {
@@ -1524,6 +1578,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         sync: upstream.with_tree(upstream_revision.tree.clone()),
                         base,
                         dropped: None,
+                        doubts: None,
                     })));
                 }
 
@@ -1577,6 +1632,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                     sync: upstream.with_tree(upstream_revision.tree.clone()),
                     base,
                     dropped: None,
+                    doubts: None,
                 })));
             }
         }
@@ -1593,18 +1649,22 @@ async fn reconcile<'a, Env: ResolveEnv>(
             upstream_tree.root() != &NodeHash::from(*upstream_revision.tree.hash());
         // The local context as it stood: the merged tree started as ours, so
         // its context region is what this held.
-        let local_full = Arc::clone(&local_context);
+        // What was not believed of it, the head minted here states anew.
+        let local_full = match &ours_doubted {
+            Some(doubts) => Arc::new(doubts.stated(&local_context)),
+            None => Arc::clone(&local_context),
+        };
         let integrated = Box::pin(integrate::<PullError>(
             (&base_tree, &upstream_tree, local_index),
             local_context,
             unacquainted,
-            doubts,
+            doubts.and_then(|doubts| doubts.theirs),
             branch.archive(),
             store,
         ));
         let (integrated, doubts) = join(integrated, asked).await;
         if let Some(doubts) = doubts? {
-            let merge = reconcile(branch, upstream, upstream_revision, Some(doubts), env);
+            let merge = doubting(branch, upstream, upstream_revision, doubts, env);
             return Box::pin(merge).await;
         }
         let Integrated {
@@ -1725,6 +1785,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             sync: upstream.with_tree(upstream_revision.tree),
             base,
             dropped: None,
+            doubts: None,
         })))
     }
 }
@@ -2173,6 +2234,9 @@ pub struct Merged<'a> {
     /// Our merge, where the new head is a rival of it and takes its place:
     /// the new head does not observe it, and holds all it held.
     dropped: Option<Version>,
+    /// What was not believed of the upstream head, and is not to be of the
+    /// sync base it becomes.
+    doubts: Option<Doubts>,
 }
 
 impl Merged<'_> {
@@ -2351,6 +2415,7 @@ impl PreparedPull<'_> {
             sync,
             base,
             dropped,
+            doubts,
         } = match self {
             PreparedPull::NoOp => return Ok(None),
             PreparedPull::Aside(note) => {
@@ -2380,6 +2445,14 @@ impl PreparedPull<'_> {
         // The verdict stays valid even if a commit advances the head
         // meanwhile: a newer local head's context only grows, so "nothing
         // new from this upstream" cannot be invalidated by it.
+        //
+        // What is not to be believed of the head merged is on record before
+        // anything says that it was.
+        if let (Some(doubts), Some(tree)) = (&doubts, sync.tree()) {
+            let target = sync.target();
+            let doubting = branch.doubt_base::<_, PullError>(&target, tree, doubts, env);
+            Box::pin(doubting).await?;
+        }
         if branch.revision().as_ref() != Some(&new_revision) {
             branch.save_dropped::<_, PullError>(env).await?;
             head.publish(new_revision.clone(), env).await?;
@@ -2436,7 +2509,7 @@ impl PreparedPull<'_> {
                 .record_base::<_, PullError>(
                     target,
                     tree,
-                    merges.version(),
+                    (merges.version(), doubts),
                     new_revision.version(),
                     dropped.as_ref(),
                     env,

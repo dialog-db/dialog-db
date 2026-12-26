@@ -19,8 +19,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow, bail, ensure};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::phase::{self, Core, Definition, Kind, Relations, engine};
-use dialog_notation::{Analyzer, Error, Step, apply, check, check_forms, stage};
+use dialog_notation::{Analyzer, Error, Step, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_repository::{Branch, Stack};

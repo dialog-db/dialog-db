@@ -22,6 +22,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use base58::ToBase58 as _;
+use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{
     Cardinality, Changes, DialogCorpusError, Entity, Selector, Statement as _, Update as _, Value,
 };
@@ -178,11 +179,17 @@ fn seen(cmd: &str, target: &str) -> String {
 /// `session:` says why under `dialog.rule/set-aside`, and the unrelated
 /// read answers as before. The same rule into a durable layer, through a
 /// stack, is set aside alike, and so is the same rule into `session:`:
-/// no layer takes a reserved attribute from a rule (R39).
-async fn reserved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
-    let primary = copying("assert!", "dialog.asset/size", None)?;
-    let durable = copying("assert!", "dialog.asset/size", Some(json!("memory:notes")))?;
-    let own_layer = copying("assert!", "dialog.asset/size", Some(json!("session:")))?;
+/// no layer takes a reserved attribute from a rule (R39). The approval of
+/// two rules about syntax, which a member may write, is alike: a peer's
+/// rule does not approve itself.
+async fn reserved_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+    the: &str,
+) -> Result<()> {
+    let primary = copying("assert!", the, None)?;
+    let durable = copying("assert!", the, Some(json!("memory:notes")))?;
+    let own_layer = copying("assert!", the, Some(json!("session:")))?;
     let mut rules = Changes::new();
     primary.clone().assert(&mut rules);
     durable.clone().assert(&mut rules);
@@ -205,27 +212,24 @@ async fn reserved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
         stored(&branch, session, "log/seen").await?,
         vec![seen("cmd:1", "doc:a")]
     );
-    assert_eq!(
-        stored(&branch, session, "dialog.asset/size").await?,
-        Vec::<String>::new()
-    );
+    assert_eq!(stored(&branch, session, the).await?, Vec::<String>::new());
     let said = reasons(branch.overlay(), &primary.this());
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].contains("dialog.asset/size") && said[0].contains("Reserved"),
+        said[0].contains(the) && said[0].contains("Reserved"),
         "{said:?}"
     );
     // On a branch alone the durable layer is not held: its head is set
     // aside for that.
     assert_eq!(reasons(branch.overlay(), &durable.this()).len(), 1);
     assert_eq!(
-        held(branch.overlay(), "dialog.asset/size"),
+        held(branch.overlay(), the),
         Vec::<String>::new(),
         "into session: the reserved attribute is set aside"
     );
     let said = reasons(branch.overlay(), &own_layer.this());
     assert!(
-        matches!(said.as_slice(), [reason] if reason.contains("dialog.asset/size")),
+        matches!(said.as_slice(), [reason] if reason.contains(the)),
         "{said:?}"
     );
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
@@ -244,17 +248,14 @@ async fn reserved_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer
     let said = reasons(&own(&stack), &durable.this());
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
-        said[0].contains("dialog.asset/size") && said[0].contains("memory:notes"),
+        said[0].contains(the) && said[0].contains("memory:notes"),
         "{said:?}"
     );
     let notes = stack
         .layer(&entity("memory:notes"))
         .expect("the durable layer");
     assert!(notes.durable().is_some(), "memory:notes is built");
-    assert_eq!(
-        stored(&branch, session, "dialog.asset/size").await?,
-        Vec::<String>::new()
-    );
+    assert_eq!(stored(&branch, session, the).await?, Vec::<String>::new());
     assert_eq!(stored(&branch, session, "doc/note").await?, unrelated);
     Ok(())
 }
@@ -281,6 +282,9 @@ async fn refuses_reserved_install_scenario<S: PeerSpace>(
         copying("assert!", "dialog.rule/note", None)?,
         copying("assert!", "dialog.asset/size", Some(json!("session:")))?,
         copying("assert!", "dialog.concept/note", None)?,
+        copying("assert!", APPROVED_WITH, None)?,
+        copying("retract!", APPROVED_WITH, None)?,
+        copying("assert!", APPROVED_WITH, Some(json!("session:")))?,
     ] {
         let installed = rule.this();
         let committed = branch
@@ -1477,7 +1481,8 @@ macro_rules! cases {
             async fn it_sets_aside_a_reserved_attribute_a_rule_derives() -> Result<()> {
                 let $root = $make;
                 let (session, peer) = $session;
-                reserved_scenario(&session, &peer).await
+                reserved_scenario(&session, &peer, "dialog.asset/size").await?;
+                reserved_scenario(&session, &peer, APPROVED_WITH).await
             }
 
             #[dialog_common::test]

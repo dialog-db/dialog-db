@@ -26,11 +26,14 @@ use anyhow::Result;
 use dialog_corpus::{Entity, Statement as _, Update as _, Value};
 use dialog_notation::apply::Writer;
 use dialog_notation::apply::{Installation, Stray};
-use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::canonical::Label;
 use dialog_repository::Branch;
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -1359,22 +1362,7 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
             "(assert ",
         ),
         (
-            "(deduce {:when   #{(expand (app/mark))}
-                      :assert #{(syntax (assert (?todo :todo/seen true)
-                                          (?c :todo/toggle! {:item ?todo})))}
-                      :name   :app/mark})
-             (app/mark)",
-            "(assert ",
-        ),
-        (
             "(assert (?todo :todo/seen true) layer: x (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
-        ),
-        (
-            "(deduce {:when   #{(expand (app/mark ?p))}
-                      :assert #{(syntax (assert (?todo :todo/seen true) ?p))}
-                      :name   :app/mark})
-             (app/mark (?c :todo/toggle! {:item ?todo}))",
             "(assert ",
         ),
     ] {
@@ -1413,6 +1401,32 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
             .await?
             .is_empty()
     );
+    Ok(())
+}
+
+/// So is one a rule about syntax writes, in its template or by a premise
+/// a form of its word is given.
+#[dialog_common::test]
+async fn it_refuses_a_write_with_premises_a_rule_about_syntax_gives() -> Result<()> {
+    let mut analyzer = analyzer()?;
+    analyzer.applied(&check(&analyzer, CLAIMS));
+    for text in [
+        "(deduce {:when   #{(?f :syntax/form `(app/mark))}
+                  :assert #{(?f :syntax/expansion* `(assert (?todo :todo/seen true)
+                                      (_ :todo/toggle! {:item ?todo})))}})
+         (app/mark)",
+        "(deduce {:when   #{(?f :syntax/form `(app/mark ?todo ?p))}
+                  :assert #{(?f :syntax/expansion* `(assert (?todo :todo/seen true) ?p))}})
+         (app/mark ?todo (?c :todo/toggle! {:item ?todo}))",
+    ] {
+        let checked = driven::check(&analyzer, text).await?;
+        let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
+        assert!(
+            matches!(refused.as_slice(), [Some(Error::PremisedWrite(form))]
+                if form.starts_with("(assert ")),
+            "{text}: {refused:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1539,7 +1553,7 @@ async fn it_renames_an_effect_in_either_order_on_a_filesystem_branch() -> Result
 fn it_warns_of_a_name_on_a_rule_with_no_trigger() -> Result<()> {
     let warned = |text: &str| -> Result<Vec<String>> {
         let mut all = Vec::new();
-        for check in [check, dialog_notation::check_forms] {
+        for check in [check, dialog_notation::compiler::check_forms] {
             let mut analyzer = analyzer()?;
             analyzer.applied(&check(&analyzer, CLAIMS));
             let checked = check(&analyzer, text);

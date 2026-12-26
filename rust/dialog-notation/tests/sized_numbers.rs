@@ -5,7 +5,8 @@
 mod session;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 use session::Notebook;
 
 #[cfg(target_arch = "wasm32")]
