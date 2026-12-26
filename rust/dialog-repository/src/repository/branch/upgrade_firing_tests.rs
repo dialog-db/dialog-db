@@ -17,8 +17,9 @@ use dialog_corpus::{
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
-use dialog_query::{DeductiveRule, InductiveRule};
+use dialog_query::{ConceptQuery, DeductiveRule, InductiveRule, Parameters, Term};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
@@ -171,6 +172,28 @@ async fn upgrades<S: PeerSpace>(
     );
     branch.refresh(session).await?;
     Ok(())
+}
+
+/// The label `of` reads as: the one that stands, of those stored.
+async fn labeled<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    of: &str,
+) -> Result<Vec<Value>> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::constant(of.parse::<Entity>()?));
+    terms.insert("label".into(), Term::var("label"));
+    let predicate = serde_json::from_value(json!({
+        "with": { "label": { "the": "out/label", "as": "text:" } }
+    }))?;
+    let rows = branch
+        .query()
+        .select(ConceptQuery { predicate, terms })
+        .perform(session)
+        .try_vec()
+        .await?;
+    let labels = rows.iter().filter_map(|row| row.source().value_of("label"));
+    Ok(labels.cloned().collect())
 }
 
 fn text(is: &str) -> Value {
@@ -752,13 +775,19 @@ async fn again_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
                     "{the}, together: {together}: met before the upgrade"
                 );
             }
+            // Nothing says what `forgets` fires on, so it fires on the nick that
+            // came after the name too, as on any other.
+            let after = match the {
+                "user/nick" => vec![],
+                _ => vec![is.clone()],
+            };
             for branch in [Some(&main), (!together).then_some(&other)]
                 .into_iter()
                 .flatten()
             {
                 assert_eq!(
                     values(branch, session, the, "id:dan").await?,
-                    vec![is.clone()],
+                    after,
                     "{the}, together: {together}: met after it"
                 );
             }
@@ -777,7 +806,6 @@ async fn orders_scenario<S: PeerSpace>(
     peer: &Peer<S>,
     orders: u64,
 ) -> Result<()> {
-    const MARK: &str = "not fired";
     let rule = labels()?;
     for order in 1..=orders {
         let mut state = order.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -841,9 +869,10 @@ async fn orders_scenario<S: PeerSpace>(
             }
             // What the next commit fires is told by the label it leaves.
             let ofs: Vec<String> = names.iter().map(|name| format!("id:{name}")).collect();
+            let mark = text(&format!("not fired by step {step}"));
             let marks: Vec<_> = ofs
                 .iter()
-                .map(|of| ("out/label", of.as_str(), text(MARK)))
+                .map(|of| ("out/label", of.as_str(), mark.clone()))
                 .collect();
             arrived(branch, session, &marks).await?;
             match does {
@@ -855,11 +884,17 @@ async fn orders_scenario<S: PeerSpace>(
                 _ => continue,
             }
             for (name, (of, fired)) in names.iter().zip(ofs.iter().zip(&mut fired[at])) {
-                if values(branch, session, "out/label", of).await? != [text(MARK)] {
+                // Replicas marked it side by side, so more than one may be stored.
+                let label = labeled(branch, session, of).await?;
+                if label != [mark.clone()] {
+                    assert_eq!(label, [text(name)], "order {order}, {name} on {at}");
                     *fired += 1;
                 }
                 let most = usize::from(name != "n0");
-                assert!(*fired <= most, "order {order}, {name} on {at}: {said:?}");
+                if *fired > most {
+                    let stored = values(branch, session, "out/label", of).await?;
+                    panic!("order {order}, {name} on {at}: {stored:?}, {said:?}");
+                }
             }
         }
         for (at, branch) in replicas.iter().enumerate() {

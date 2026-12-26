@@ -107,11 +107,33 @@ pub(crate) struct Owes {
     pub(crate) layers: Vec<Debt>,
     /// The layers whose own rules stand at an earlier mark.
     pub(crate) behind: Vec<Behind>,
+    /// What rules an upgrade moved are owed beside: they were inert while the
+    /// others ran over it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) moved: Vec<Late>,
 }
 
 impl Owes {
     pub(crate) fn is_empty(&self) -> bool {
-        self.layers.is_empty() && self.behind.is_empty()
+        self.layers.is_empty() && self.behind.is_empty() && self.moved.is_empty()
+    }
+}
+
+/// Rules of the primary that an upgrade moved, which stand at the mark with
+/// the others but for some layers: `owed` tells of each over which trees of it
+/// they ran. Of any other layer they are owed what the others are.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Late {
+    pub(crate) rules: BTreeSet<Entity>,
+    pub(crate) owed: Vec<Debt>,
+}
+
+impl Late {
+    /// What they are owed in all, where the others are owed `layers`.
+    pub(crate) fn with(&self, layers: &[Debt]) -> Vec<Debt> {
+        let own = |debt: &&Debt| self.owed.iter().any(|own| own.layer == debt.layer);
+        let others = layers.iter().filter(|debt| !own(debt));
+        self.owed.iter().chain(others).cloned().collect()
     }
 }
 
@@ -285,6 +307,15 @@ pub(crate) struct Owing {
 }
 
 impl Owing {
+    /// `debt`, which a commit that reads no layer leaves as it is.
+    pub(crate) fn still(debt: Debt) -> Self {
+        Self {
+            debt,
+            caught_up: false,
+            stands: Vec::new(),
+        }
+    }
+
     /// The debt once the commit left the layer at the tree `wrote`, where
     /// it wrote into it.
     pub(crate) fn after(self, wrote: Option<TreeReference>) -> Debt {
@@ -324,6 +355,9 @@ pub(crate) struct Lagging {
 pub(crate) struct Outstanding {
     pub(crate) layers: Vec<Owing>,
     pub(crate) behind: Vec<Lagging>,
+    /// The rules an upgrade moved, by what each is left owed beside the
+    /// others ([`Late`]).
+    pub(crate) moved: Vec<(BTreeSet<Entity>, Vec<Owing>)>,
     /// The rules the commit installed itself, which stand with the others.
     pub(crate) installed: BTreeSet<Entity>,
 }
@@ -373,9 +407,16 @@ impl Outstanding {
             }
             behind.push(left);
         }
+        let moved = self.moved.into_iter().filter_map(|(rules, owing)| {
+            let owed = stand(owing).owed;
+            let late = !rules.is_empty() && !owed.is_empty() && owed != now.owed;
+            late.then_some(Late { rules, owed })
+        });
+        let moved = moved.collect();
         Owes {
             layers: now.owed,
             behind,
+            moved,
         }
     }
 }

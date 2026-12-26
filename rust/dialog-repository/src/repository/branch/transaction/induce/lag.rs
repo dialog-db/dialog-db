@@ -78,6 +78,20 @@ pub(super) struct Arrivals<'a> {
     pub(super) owing: Outstanding,
 }
 
+impl Arrivals<'_> {
+    /// Read each layer of `beside` at those lines too.
+    fn reads_beside(&mut self, beside: Vec<(Entity, Vec<Source>)>) {
+        for (layer, sources) in beside {
+            if !self.beside.iter().any(|(held, _)| *held == layer) {
+                self.rules = None;
+                let sources = sources.into_iter();
+                let named = sources.map(|source| (layer.clone(), source));
+                self.beside.extend(named);
+            }
+        }
+    }
+}
+
 /// The layer, the rule, the `on:` entity it was indexed at, and when it was
 /// installed there.
 pub(super) type Install = (Entity, Entity, Entity, Standing);
@@ -220,6 +234,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     let Owes {
         layers: owed,
         behind,
+        moved,
     } = owes;
     let archive = ArchiveScope::new(branch.subject());
     let store = erased(env);
@@ -254,6 +269,15 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             owing: Outstanding {
                 layers: owing.await?,
                 behind: behind.into_iter().map(left).collect(),
+                moved: moved
+                    .into_iter()
+                    .map(|late| {
+                        (
+                            late.rules,
+                            late.owed.into_iter().map(Owing::still).collect(),
+                        )
+                    })
+                    .collect(),
                 ..Outstanding::default()
             },
             ..Arrivals::default()
@@ -281,6 +305,42 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             ..Outstanding::default()
         },
     };
+    let own = memory_layer();
+    for late in moved {
+        let stand = Stand {
+            at: watermark.clone(),
+            owed: late.with(&owed),
+        };
+        let turned = turn(
+            view,
+            reads,
+            changes,
+            &late.rules,
+            &stand,
+            &own,
+            head,
+            &archive,
+            env,
+        );
+        // Boxed, as few commits have one.
+        match Box::pin(turned).await? {
+            Turned::Joins => {}
+            Turned::Waits => {
+                let owing = late.owed.into_iter().map(Owing::still).collect();
+                arrivals.owing.moved.push((late.rules, owing));
+            }
+            Turned::Runs {
+                mut turn,
+                owing,
+                beside,
+            } => {
+                turn.moved = late.rules.clone();
+                arrivals.owing.moved.push((late.rules, owing));
+                arrivals.reads_beside(beside);
+                arrivals.turns.push(turn);
+            }
+        }
+    }
     if behind.is_empty() && entered.passed.is_empty() && !reads.durables.iter().any(in_part) {
         return Ok(arrivals);
     }
@@ -313,14 +373,7 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     // A rule two layers hold ran last with the one least behind.
     caught.sort_by_key(|caught| Reverse(caught.at));
     for Caught { turn, beside, .. } in caught {
-        for (layer, sources) in beside {
-            if !arrivals.beside.iter().any(|(held, _)| *held == layer) {
-                arrivals.rules = None;
-                let sources = sources.into_iter();
-                let named = sources.map(|source| (layer.clone(), source));
-                arrivals.beside.extend(named);
-            }
-        }
+        arrivals.reads_beside(beside);
         arrivals.turns.push(turn);
     }
     Ok(arrivals)
@@ -368,7 +421,7 @@ async fn holds(
         match held {
             Ok(held) => holds.extend(held.into_iter().map(|(rule, _, _)| rule)),
             Err(why) => {
-                pass_over(durable, &why);
+                pass_over(&durable.layer, &why);
                 known = false;
             }
         }
@@ -478,7 +531,7 @@ async fn lag<Env: RuleEnv>(
     catching.retain(|(rules, _)| !rules.is_empty());
     let turns = catching.into_iter().map(async |(rules, stand)| {
         let turn = turn(
-            view, reads, changes, &rules, &stand, durable, head, archive, env,
+            view, reads, changes, &rules, &stand, layer, head, archive, env,
         );
         Ok::<_, CommitError>((turn.await?, rules, stand))
     });
@@ -540,8 +593,8 @@ enum Turned {
     },
 }
 
-/// What came since `rules` of `durable`, a layer that reads, last ran at
-/// `stand`, up to `head`.
+/// What came since `rules` of `layer`, one that reads or the primary, last ran
+/// at `stand`, up to `head`.
 ///
 /// A tree of the primary or of a layer the rules ran over that is gone tells
 /// nothing of what came since, as in [`layers`].
@@ -552,7 +605,7 @@ async fn turn<Env: RuleEnv>(
     changes: &Changes,
     rules: &BTreeSet<Entity>,
     stand: &Stand,
-    durable: &DurableLayer,
+    layer: &Entity,
     head: &Revision,
     archive: &ArchiveScope,
     env: &Env,
@@ -569,7 +622,7 @@ async fn turn<Env: RuleEnv>(
             Ok(difference) => difference,
             Err(error) if gone.load(Ordering::Relaxed) && unreadable_claim(&error) => {
                 tracing::warn!(
-                    layer = %durable.layer,
+                    %layer,
                     reason = %read_failure(&error),
                     "the tree the rules of a layer last ran at is gone: what came since fires none of them"
                 );
@@ -580,7 +633,7 @@ async fn turn<Env: RuleEnv>(
                 match judge(error, locally).await? {
                     Ok(difference) => difference,
                     Err(why) => {
-                        pass_over(durable, &why);
+                        pass_over(layer, &why);
                         return Ok(Turned::Waits);
                     }
                 }
@@ -592,7 +645,7 @@ async fn turn<Env: RuleEnv>(
         owed: &stand.owed,
     };
     let entered = layers(view, reads, changes, since, archive, env).await?;
-    if entered.passed.contains(&durable.layer) {
+    if entered.passed.contains(layer) {
         return Ok(Turned::Waits);
     }
     let mut dated = entered.dated;
@@ -607,7 +660,7 @@ async fn turn<Env: RuleEnv>(
         }
     }
     let own = Asleep {
-        layer: durable.layer.clone(),
+        layer: layer.clone(),
         rules: Some(rules.clone()),
     };
     Ok(Turned::Runs {
@@ -813,7 +866,21 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     };
     let mut dated: Vec<Install> = within(&primary, installs(from_ref(&since))).collect();
     let mut rows = vec![(primary.clone(), since.rows)];
-    if reads.stacked {
+    // A rule moved again starts anew.
+    for (late, _) in &mut arrivals.owing.moved {
+        late.retain(|rule| !rules.contains(rule));
+    }
+    for turn in &mut arrivals.turns {
+        if let Some(late) = turn
+            .own
+            .rules
+            .as_mut()
+            .filter(|_| turn.own.layer == primary)
+        {
+            late.retain(|rule| !rules.contains(rule));
+        }
+    }
+    let owing = if reads.stacked {
         let since = Since {
             watermark: then.as_ref().filter(|_| !still),
             owed: &[],
@@ -821,7 +888,21 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         let layers = Box::pin(layers(view, reads, changes, since, &archive, env)).await?;
         dated.extend(layers.dated);
         rows.extend(layers.rows);
-    }
+        layers.owing
+    } else if let Some(at) = then.as_ref() {
+        let trees = (at, &head.tree);
+        Box::pin(left_owed(
+            Vec::new(),
+            since.repointed,
+            trees,
+            &archive,
+            store,
+        ))
+        .await?
+    } else {
+        Vec::new()
+    };
+    arrivals.owing.moved.push((rules.clone(), owing));
     arrivals.turns.push(Turn {
         own: Asleep {
             layer: primary,
@@ -871,12 +952,7 @@ async fn left_owed(
         Ok::<_, CommitError>(is_declared.then(|| Debt::new(layer, ran)))
     }));
     owed.extend(new.await?.into_iter().flatten());
-    let owing = owed.into_iter().map(|debt| Owing {
-        debt,
-        caught_up: false,
-        stands: Vec::new(),
-    });
-    Ok(owing.collect())
+    Ok(owed.into_iter().map(Owing::still).collect())
 }
 
 /// What entered or left each durable layer of `reads` since the rules last
@@ -925,7 +1001,7 @@ async fn layers<'a, Env: RuleEnv>(
             Err(error) => judge(error, moved(durable, since, archive, &local)).await?,
         };
         Ok::<_, CommitError>(read.unwrap_or_else(|why| {
-            pass_over(durable, &why);
+            pass_over(&durable.layer, &why);
             None
         }))
     }));
@@ -959,7 +1035,7 @@ async fn layers<'a, Env: RuleEnv>(
         Ok::<_, CommitError>(match read {
             Ok(received) => Some(received),
             Err(why) => {
-                pass_over(moved.durable, &why);
+                pass_over(&moved.durable.layer, &why);
                 None
             }
         })
@@ -1134,9 +1210,9 @@ async fn landing(
     join_all(cells.map(|(of, the)| on_entity(archive, head, the, of, store))).await;
 }
 
-fn pass_over(durable: &DurableLayer, why: &Unread) {
+fn pass_over(layer: &Entity, why: &Unread) {
     tracing::warn!(
-        layer = %durable.layer,
+        %layer,
         reason = %why.reason,
         "what a durable layer received does not read, and fires no rule until it does"
     );

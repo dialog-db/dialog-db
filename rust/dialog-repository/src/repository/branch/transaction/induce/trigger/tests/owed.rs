@@ -21,6 +21,7 @@ use super::*;
 use crate::helpers::Interposed;
 use crate::layer_type_attr;
 use crate::repository::branch::induction::Owed;
+use crate::rules::source_attr;
 use crate::{Download, HeldCaches};
 
 const OTHER: &str = "memory:other";
@@ -901,4 +902,129 @@ async fn it_fires_an_effect_only_a_layer_held_on_a_filesystem_replica() -> Resul
     let root = tempfile::tempdir()?;
     let (operator, peer) = filesystem_session_with_peer(root.path()).await?;
     held_in_a_layer_scenario(&operator, &peer).await
+}
+
+/// An effect on `cmd/done` in `memory:notes` as [`effect`], which writes
+/// `log/also`.
+fn also() -> Result<InductiveRule> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let rule: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "also": text("log/also", None) } },
+        "when": [
+            {
+                "assert": { "with": { "done": text("cmd/done", Some(NOTES)) } },
+                "where": { "this": var("this"), "done": var("also") }
+            }
+        ]
+    }))?;
+    Ok(rule.labeled(Label {
+        trigger: Some("cmd/done".into()),
+    })?)
+}
+
+/// What [`also`] wrote, taken away as [`fired`] does.
+async fn fired_also<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    branch.refresh(operator).await?;
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    let predicate = json!({ "with": { "also": text("log/also", None) } });
+    let query = ConceptQuery {
+        predicate: serde_json::from_value(predicate)?,
+        terms,
+    };
+    let rows: Vec<ConceptConclusion> = branch
+        .query()
+        .select(query)
+        .perform(operator)
+        .try_vec()
+        .await?;
+    let mut taken = Changes::new();
+    for row in &rows {
+        let also = Value::String("a".into());
+        taken.dissociate("log/also".parse()?, row.entity().clone(), also);
+    }
+    if !rows.is_empty() {
+        alone!(branch, operator, taken);
+    }
+    Ok(rows.iter().map(|row| row.entity().to_string()).collect())
+}
+
+/// What a layer receives before `Branch::upgrade_rules` moves the rule that
+/// reads it fires the moved rule, once, whatever commits were made between:
+/// none, one on the branch alone, one through a stack, or both, and whether
+/// the layer reads then or only later. What the layer held when the earlier
+/// release stopped does not. A rule that ran all along fires once for it too.
+async fn upgraded<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let betweens = [&[][..], &["alone"], &["stack"], &["alone", "stack"]];
+    for (between, away) in betweens
+        .into_iter()
+        .flat_map(|it| [(it, false), (it, true)])
+    {
+        let name = format!("main-{}-{away}", between.join("-"));
+        let repo = test_repo(&operator, &peer).await;
+        let failing = Failing::new(operator.clone());
+        let branch = repo.branch(&name).open().perform(&failing).await?;
+        let mut held = Changes::new();
+        LayerDeclaration::new(NOTES.parse()?, LayerType::Branch).assert(&mut held);
+        for of in ["doc:0", "doc:1"] {
+            let title = Value::String("a".into());
+            held.associate("doc/title".parse()?, of.parse()?, title, Cardinality::Many);
+        }
+        held.associate(
+            source_attr(),
+            "rule:11111111111111111111111111111111".parse()?,
+            Value::Bytes(effect(Some(NOTES), None)?.encode()),
+            Cardinality::One,
+        );
+        also()?.assert(&mut held);
+        arrive(&branch, &operator, held).await?;
+        let before = minted(&repo, &operator, done(&["doc:0"])?).await?;
+        point(&branch, &operator, &before).await?;
+        alone!(branch, &failing, note("doc:5")?);
+
+        let received = minted(&repo, &operator, done(&["doc:1"])?).await?;
+        point(&branch, &operator, &received).await?;
+        if away {
+            failing.fault(Blake3Hash::from(*received.tree.hash()), Fault::Away);
+        }
+        let mut ran = Vec::new();
+        for (at, how) in between.iter().enumerate() {
+            let changes = note(&format!("doc:6{at}"))?;
+            match *how {
+                "stack" => stacked!(branch, &failing, changes),
+                _ => alone!(branch, &failing, changes),
+            }
+            ran.extend(fired_also(&branch, &operator).await?);
+        }
+        let moved = branch.upgrade_rules().perform(&failing).await?;
+        assert_eq!(moved.reinstalled.len(), 1, "{name}: {moved:?}");
+        stacked!(branch, &failing, note("doc:7")?);
+        if away {
+            assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: unread");
+            alone!(branch, &failing, note("doc:71")?);
+            failing.heal();
+            stacked!(branch, &failing, note("doc:72")?);
+        }
+        assert_eq!(
+            fired(&branch, &operator).await?,
+            [row("doc:1", "a")],
+            "{name}"
+        );
+        ran.extend(fired_also(&branch, &operator).await?);
+        stacked!(branch, &failing, note("doc:8")?);
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: once");
+        ran.extend(fired_also(&branch, &operator).await?);
+        assert_eq!(ran, ["doc:1"], "{name}: the rule that ran all along");
+        assert!(!recorded(&repo, &operator, &name).await?, "{name}");
+    }
+    Ok(())
+}
+
+on_both_providers! {
+    upgraded:
+        it_fires_a_moved_rule_for_what_a_layer_received_on_a_volatile_replica,
+        it_fires_a_moved_rule_for_what_a_layer_received_on_a_filesystem_replica;
 }
