@@ -28,7 +28,10 @@ What this changes for you:
 - Reads that go back and forth between a branch and one snapshot of it cost
   what reads of one of them do, from the second read of each on. More than two
   states read in turn assemble the rules at every read, as before.
-- A branch may hold up to twice as many assembled rule sets in memory.
+- A branch may hold a second assembled rule set in memory for each spelling of
+  a concept: about 8 KiB for each rule of the concept, and 1 KiB for each rule
+  left out (8 MiB for 1,000 rules). A branch whose rules change keeps the set
+  from before the last change too, though no snapshot is read.
 
 Why: a read should cost what it has to read.
 
