@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a number is retracted through its claim's type
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
+[#1901](https://github.com/dialog-db/dialog-db/pull/1901), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
 
 An `integer` claim reads a stored `4.3` as `4`, and retracting that `4` left
 the `4.3`: the retraction named a fact that is not stored. It now takes out
