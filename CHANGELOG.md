@@ -14,6 +14,38 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule that concludes a constant its relation cannot hold is refused
+
+[#1934](https://github.com/dialog-db/dialog-db/issues/1934).
+
+A rule that concluded `"four"` into a natural, `4` into a text or `"four"` into
+an entity compiled, was committed, and never concluded anything. Only a variable
+tied to a number its type does not hold, `-4` into a natural, was refused. Now
+each is, tied to a variable or written in the conclusion.
+
+What this changes for you:
+
+- A rule that ties a variable to a constant of another kind than a premise reads
+  it as, or than the relation it is concluded into, is refused as it compiles:
+  `TypeError::TypeInference`, "it equals "four" and is read as UnsignedInt, which
+  holds no "four"". A commit of its body is refused with
+  `CommitError::InvalidRule`.
+- A number that another number type holds is taken as before: `2.0` into a
+  natural. So is a read under `unless`, which such a constant makes exclude
+  nothing.
+- An effect that writes such a constant out stores the fact as before. One that
+  ties a variable to it wrote nothing, and is refused.
+
+Why: what is accepted has to run. A rule that can never conclude anything is a
+mistake, and its author can only mend it where it is refused.
+
+#### Compatibility and migration
+
+- A stored rule of this kind concluded nothing, and is now set aside:
+  `dialog.rule/error` says `ill-typed` and `dialog.rule/invalid` why. No answer
+  changes and nothing is rewritten. `Branch::upgrade_rules` lists it as
+  undecodable. An older release still takes it, and concludes nothing by it.
+
 ### Breaking: a name with no slash is short for the same name under `dialog/`
 
 [#1893](https://github.com/dialog-db/dialog-db/pull/1893), for [#1871](https://github.com/dialog-db/dialog-db/issues/1871).

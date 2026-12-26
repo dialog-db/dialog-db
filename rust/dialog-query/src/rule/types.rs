@@ -40,6 +40,7 @@ use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::types::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Display;
 
 mod read;
 
@@ -506,6 +507,7 @@ impl TypeEnv {
         // its own: a constant narrows what the types leave open, and
         // conflicts with none.
         if !constants.is_empty() {
+            Self::check_constants(&ctx, premises)?;
             Self::settle_constants(&mut ctx, &constants);
             Self::settle_equalities(
                 &mut ctx,
@@ -635,8 +637,8 @@ impl TypeEnv {
     /// may be ([`Self::kin`]), so a read of the variable elects among those,
     /// as a read with the constant written in it does. A variable whose
     /// type holds some of them keeps only those, and may be missing where
-    /// it might have been. One whose type holds none is left as it is: the
-    /// equality holds of no row, and refuses none.
+    /// it might have been. One tied to constants of two kinds is of those of
+    /// the first, and holds of no row.
     fn settle_constants(ctx: &mut Context, constants: &[(VarId, Primitive)]) {
         for (var, kin) in constants {
             let open = match ctx.resolve(&Inferred::Variable(*var)) {
@@ -1323,23 +1325,8 @@ impl TypeEnv {
     /// is stored (#1758). A read under `unless` does not count: a number it
     /// cannot hold makes it exclude nothing, and the body still holds.
     fn check_written(premises: &[Premise], head: &[(String, Kind)]) -> Result<(), InferenceError> {
-        let written: Vec<(&str, &Value)> = premises
-            .iter()
-            .filter_map(|premise| {
-                let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = premise
-                else {
-                    return None;
-                };
-                match (&tie.this, &tie.is) {
-                    (Pattern::Term(Term::Constant(value)), Pattern::Term(side))
-                    | (Pattern::Term(side), Pattern::Term(Term::Constant(value)))
-                        if value.data_type().is_number() =>
-                    {
-                        side.name().zip(Some(value))
-                    }
-                    _ => None,
-                }
-            })
+        let written: Vec<(&str, &Value)> = Self::constants(premises)
+            .filter(|(_, value)| value.data_type().is_number())
             .collect();
         if written.is_empty() {
             return Ok(());
@@ -1348,14 +1335,70 @@ impl TypeEnv {
         for (name, value) in written {
             let ways = reads.get(name).into_iter().flatten();
             if let Some(way) = ways.clone().find(|way| way.holds_written(value).is_none()) {
-                let written = as_written(value);
-                return Err(InferenceError::Conflict {
-                    variable: name.to_string(),
-                    reason: format!(
-                        "it equals {written} and is read as {way}, which holds no {written}, so the \
-                         premises hold of nothing"
-                    ),
-                });
+                return Err(unheld(name, value, way));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each variable a positive equality of `premises` ties to a constant,
+    /// with the constant.
+    fn constants(premises: &[Premise]) -> impl Iterator<Item = (&str, &Value)> {
+        premises.iter().filter_map(|premise| {
+            let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = premise
+            else {
+                return None;
+            };
+            match (&tie.this, &tie.is) {
+                (Pattern::Term(Term::Constant(value)), Pattern::Term(side))
+                | (Pattern::Term(side), Pattern::Term(Term::Constant(value))) => {
+                    side.name().zip(Some(value))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// Why a rule concludes nothing by writing `value` into the relation `the`
+    /// of type `kind`: the type does not hold it (#1934). `None` where it
+    /// does. A constant written in a conclusion is tied to no variable, so
+    /// neither [`Self::check_written`] nor [`Self::check_constants`] sees it.
+    pub(crate) fn misfit(the: &dyn Display, value: &Value, kind: &Kind) -> Option<String> {
+        let held = match value.data_type().is_number() {
+            true => kind
+                .number_reading()
+                .is_some_and(|read| read.holds_written(value).is_some()),
+            false => kind.primitive_part().intersect(Self::kin(value)).is_some(),
+        };
+        (!held).then(|| {
+            let written = as_written(value);
+            format!(
+                "it concludes {written} into {the}, which is read as {kind} and holds no {written}"
+            )
+        })
+    }
+
+    /// Refuse a positive equality of a variable with a constant of a kind
+    /// that no value of the variable's type is of: `?x = "four"` where `?x`
+    /// is read as a natural, or concluded into a natural field (#1934). The
+    /// body holds of nothing, as with a number its type does not hold
+    /// ([`Self::check_written`]).
+    ///
+    /// Asked before a constant narrows its variable
+    /// ([`Self::settle_constants`]), so the type is what the reads and the
+    /// head say, whichever order the equalities are written in.
+    fn check_constants(ctx: &Context, premises: &[Premise]) -> Result<(), InferenceError> {
+        let named: HashMap<&str, VarId> = ctx
+            .named_vars()
+            .map(|(name, var)| (name.as_str(), *var))
+            .collect();
+        for (name, value) in Self::constants(premises) {
+            let Some(var) = named.get(name) else {
+                continue;
+            };
+            let kind = Self::held(ctx, *var);
+            if kind.primitive_part().intersect(Self::kin(value)).is_none() {
+                return Err(unheld(name, value, &kind));
             }
         }
         Ok(())
@@ -1848,10 +1891,26 @@ impl TypeEnv {
     }
 }
 
-/// The number `value` as an author writes it, without the type it is spelled
-/// with. A decimal prints as a power of a hundred, so one that a float is
-/// spelled as is printed as that float.
+/// The refusal of a variable `name` tied to `value` and read as `kind`, which
+/// does not hold it.
+fn unheld(name: &str, value: &Value, kind: &Kind) -> InferenceError {
+    let written = as_written(value);
+    InferenceError::Conflict {
+        variable: name.to_string(),
+        reason: format!(
+            "it equals {written} and is read as {kind}, which holds no {written}, so the \
+             premises hold of nothing"
+        ),
+    }
+}
+
+/// The constant `value` as an author writes it, without the type it is spelled
+/// with, and a text in quotes. A decimal prints as a power of a hundred, so
+/// one that a float is spelled as is printed as that float.
 fn as_written(value: &Value) -> String {
+    if let Value::String(text) = value {
+        return format!("{text:?}");
+    }
     if let Value::Decimal(decimal) = value {
         let spelled = decimal.to_f64().to_string();
         if spelled.parse().is_ok_and(|read| *decimal == read) {
@@ -1860,7 +1919,7 @@ fn as_written(value: &Value) -> String {
     }
     let written = value.to_utf8();
     match written.split_once(':') {
-        Some((_, number)) => number.to_string(),
+        Some((_, constant)) => constant.to_string(),
         None => written,
     }
 }

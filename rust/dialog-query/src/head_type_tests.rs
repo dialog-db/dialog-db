@@ -224,22 +224,10 @@ async fn a_head_of_a_type_concludes_only_the_values_of_that_type_an_untyped_body
 }
 
 /// A head declared `integer:` whose variable the body sets equal to the
-/// text `"hello"`, itself or through a second variable, compiles: a
-/// constant narrows a variable the types leave open and conflicts with
-/// none, and the head types this one an integer. The rule then concludes
-/// nothing, as no integer is `"hello"`.
+/// text `"hello"`, itself or through a second variable, is refused as it
+/// compiles: no integer is `"hello"`, so the rule would conclude nothing.
 #[dialog_common::test]
-async fn a_head_set_equal_to_a_constant_of_another_type_concludes_nothing() -> anyhow::Result<()> {
-    let (operator, profile) = test_session_with_peer().await;
-    let repo = test_repo(&operator, &profile).await;
-    let branch = repo.branch("main").open().perform(&operator).await?;
-    branch
-        .transaction()
-        .assert(the!("source/flag").of(Entity::new()?).is(true))
-        .commit()
-        .publish()
-        .perform(&operator)
-        .await?;
+fn a_head_set_equal_to_a_constant_of_another_type_is_refused() {
     let tied = |this: &str, is: serde_json::Value| serde_json::json!({ "assert": "==", "where": { "this": var(this), "is": is } });
     for ties in [
         vec![tied("value", "hello".into())],
@@ -251,13 +239,16 @@ async fn a_head_set_equal_to_a_constant_of_another_type_concludes_nothing() -> a
             "where": { "this": var("this"), "flag": var("flag") }
         })];
         when.extend(ties);
-        let rule = compile("integer:", when.into())?;
-        let mut registry = RuleRegistry::new();
-        registry.register(rule)?;
-        let source = TestEnv::new(&branch, &operator, registry);
-        assert_eq!(concluded(&source).await?, Vec::<Value>::new());
+        let refused = compile("integer:", when.into());
+        assert!(
+            matches!(
+                &refused,
+                Err(TypeError::TypeInference { reason })
+                    if reason.contains("which holds no \"hello\"")
+            ),
+            "{refused:?}"
+        );
     }
-    Ok(())
 }
 
 fn decimal_rule(head: &str, formula: serde_json::Value) -> Result<DeductiveRule, TypeError> {
