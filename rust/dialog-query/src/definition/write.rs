@@ -255,6 +255,17 @@ fn term(term: &Term) -> Result<Draft, WriteError> {
     match term {
         Term::Variable { name, kind } => typed(kind.as_ref(), variable(name)?),
         Term::Blank { kind } => typed(kind.as_ref(), words(word::BLANK)?),
+        Term::Number { kind, value } if kind.is_number() && word::is_number(value) => {
+            if kind.held(value).is_none() {
+                let found = format!("({kind} {})", super::error::shown(value));
+                return Err(WriteError::NotHeld(found));
+            }
+            typed(Some(&Kind::Type(*kind)), Draft::Value(value.clone()))
+        }
+        Term::Number { kind, value } => unwritable(
+            Part::Term,
+            format!("({kind} {})", super::error::shown(value)),
+        ),
         Term::Constant(value) if bare(value) => Ok(Draft::Value(value.clone())),
         Term::Constant(value) => list(vec![words(word::QUOTE)?, Draft::Value(value.clone())]),
     }
@@ -298,7 +309,9 @@ type Inside = fn(&Shape) -> Result<Draft, WriteError>;
 /// What takes the rest: a variable or a blank.
 fn rest(rest: &Term, inside: Inside) -> Result<Draft, WriteError> {
     match rest {
-        Term::Constant(value) => unwritable(Part::Rest, super::error::shown(value)),
+        Term::Constant(value) | Term::Number { value, .. } => {
+            unwritable(Part::Rest, super::error::shown(value))
+        }
         rest => inside(&Shape::Term(rest.clone())),
     }
 }

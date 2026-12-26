@@ -1,7 +1,6 @@
-//! A comparison of a `float32` read with a number written out, at and
-//! near the values where a `float32` rounds, answers as the stored
-//! `float32` compared with the number's nearest `float32`, for every
-//! comparison.
+//! A comparison of a `float` read with a number written out, at and near
+//! the whole numbers a float rounds, answers as the stored float compared
+//! with the float nearest the number, for every comparison.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -15,7 +14,6 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:v/f32 float32) :xyz.v/f32)
 (claim (:v/f float) :xyz.v/f)
 (claim (:v/i integer) :xyz.v/i)
 (claim (:v/n natural) :xyz.v/n)"#;
@@ -77,66 +75,58 @@ async fn answered(
     Ok(subjects)
 }
 
-/// Every comparison of a `float32` read with a number written out at and
-/// near where a `float32` rounds answers as the stored `float32` compared
-/// with the number's nearest `float32`.
+/// Every comparison of a `float` read with a number written out at and near
+/// where a float rounds answers as the stored float compared with the
+/// float nearest the number: 2^53 + 1 is no float, and is compared as 2^53.
 #[dialog_common::test]
-async fn it_compares_a_float32_read_as_its_nearest_float32_at_every_boundary() -> Result<()> {
-    let tenth = 0.1f32;
-    let above = f32::from_bits(tenth.to_bits() + 1);
-    let below = f32::from_bits(tenth.to_bits() - 1);
-    let stored: [(&str, f32); 5] = [
+async fn it_compares_a_float_read_with_the_float_nearest_a_number_at_every_boundary() -> Result<()>
+{
+    const WHOLE: f64 = 9_007_199_254_740_992.0;
+    let above = 0.1f64.next_up();
+    let below = 0.1f64.next_down();
+    let stored: [(&str, f64); 6] = [
         ("x:1", below),
-        ("x:2", tenth),
+        ("x:2", 0.1),
         ("x:3", above),
-        ("x:4", 16_777_216.0),
+        ("x:4", WHOLE),
         ("x:5", 0.0),
+        ("x:6", WHOLE.next_up()),
     ];
     let mut notebook = Notebook::open().await?;
     notebook.submit(CLAIMS).await?;
     for (subject, value) in stored {
         notebook
-            .submit(&format!(
-                "(assert ({subject} :v/f32 {:?}))",
-                f64::from(value)
-            ))
+            .submit(&format!("(assert ({subject} :v/f {}))", pointed(value)))
             .await?;
     }
-    let midpoint_up = (f64::from(tenth) + f64::from(above)) / 2.0;
-    let midpoint_down = (f64::from(tenth) + f64::from(below)) / 2.0;
-    let literals: Vec<String> = [
-        0.1,
-        f64::from(tenth),
-        midpoint_up,
-        f64::from_bits(midpoint_up.to_bits() - 1),
-        f64::from_bits(midpoint_up.to_bits() + 1),
-        midpoint_down,
-        f64::from_bits(midpoint_down.to_bits() - 1),
-        f64::from_bits(midpoint_down.to_bits() + 1),
-    ]
-    .iter()
-    .map(|literal| pointed(*literal))
-    .chain(["16777217", "16777215", "16777218", "16777219"].map(String::from))
-    .collect();
+    let literals: Vec<String> = [0.1, below, above]
+        .iter()
+        .map(|literal| pointed(*literal))
+        .chain(
+            [
+                "9007199254740991",
+                "9007199254740992",
+                "9007199254740993",
+                "9007199254740994",
+                "9007199254740995",
+            ]
+            .map(String::from),
+        )
+        .collect();
     let mut wrong = Vec::new();
     for literal in &literals {
-        let number: f64 = literal.parse()?;
-        let nearest = number as f32;
+        let nearest: f64 = literal.parse()?;
         for operator in OPERATORS {
             let mut expected: Vec<String> = stored
                 .iter()
                 .filter(|(_, value)| {
-                    let ordering = if nearest.is_finite() {
-                        value.partial_cmp(&nearest)
-                    } else {
-                        f64::from(*value).partial_cmp(&number)
-                    };
+                    let ordering = value.partial_cmp(&nearest);
                     ordering.is_some_and(|ordering| holds(operator, ordering))
                 })
                 .map(|(subject, _)| subject.to_string())
                 .collect();
             expected.sort();
-            let got = answered(&mut notebook, ":v/f32", operator, literal).await?;
+            let got = answered(&mut notebook, ":v/f", operator, literal).await?;
             if got != expected {
                 wrong.push(format!(
                     "(?v {operator} {literal}): {got:?}, expected {expected:?}"

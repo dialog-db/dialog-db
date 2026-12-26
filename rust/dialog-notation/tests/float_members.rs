@@ -1,10 +1,8 @@
-//! A member of a record and an entry of a keyed collection typed
-//! `float32` are the class a `float32` field is, on each side: what a
-//! rule or a handler writes into one is kept as its nearest `float32`
-//! however it was bound, and a number written out read there answers
-//! the stored values that read as its nearest `float32`, a peer's
-//! unrounded value among them, in a select, a rule's body, `unless` and
-//! a view.
+//! A member of a record and an entry of a keyed collection of a number type
+//! are what a field of the type is, on each side: what a rule or a handler
+//! writes into one, a wider number refused in a sized one, and a number
+//! written out read there, in a select, a rule's body, `unless` and a
+//! view.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -16,18 +14,21 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/f32 float32) :xyz.src/f32)
+(claim (:src/f2 float) :xyz.src/f2)
 (claim (:src/n natural) :xyz.src/n)
 (claim (:src/f float) :xyz.src/f)
-(claim (:x/rec {:a float32 :b text}) :xyz.x/rec)
-(claim (:x/keyed {text float32}) :xyz.x.keyed)
+(claim (:x/rec {:a float :b text}) :xyz.x/rec)
+(claim (:x/keyed {text float}) :xyz.x.keyed)
 (claim (:wide/rec {:a float :b text}) :xyz.x/rec)
 (claim (:wide/keyed {text float}) :xyz.x.keyed)
 (claim (:hit/a natural) :xyz.hit/a)
+(claim (:x/small {:a natural8 :b text}) :xyz.x/small)
+(claim (:x/smalls {text natural8}) :xyz.x.smalls)
+(claim (:app/s {:s natural8 :t text}) :xyz.app/s)
 (claim (:seen/c any) :xyz.seen/c)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(claim (:app/r {:r float32 :t text}) :xyz.app/r)"#;
+(claim (:app/r {:r float :t text}) :xyz.app/r)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.
@@ -109,23 +110,18 @@ fn record(a: f64) -> Result<dialog_query::Value> {
     ))
 }
 
-/// A sum of a `float32` and `0.1`, and a quotient of a natural by `3`,
-/// written into a `float32` member of a record or a `float32` entry of a
-/// keyed collection, by a `deduce` and by an inductive rule, is kept as
-/// its nearest `float32`, as a read through a wider claim of the same
-/// relation sees: `0.6000000238418579` and `0.3333333432674408`, not the
-/// 64-bit `0.6` and `1/3`.
+/// A sum of a `float` and `0.1`, and a quotient of a natural by `3`,
+/// written into a `float` member of a record or a `float` entry of a keyed
+/// collection, by a `deduce` and by an inductive rule, is kept, as a read
+/// through another claim of the same relation sees.
 #[dialog_common::test]
-async fn it_keeps_a_variable_written_into_a_float32_member_as_its_nearest() -> Result<()> {
-    let data = "(assert (x:1 :src/f32 0.5)) (assert (x:1 :src/n 1))";
-    for (premises, nearest) in [
-        (
-            "(?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?v)",
-            "0.6000000238418579",
-        ),
+async fn it_keeps_a_variable_written_into_a_float_member() -> Result<()> {
+    let data = "(assert (x:1 :src/f2 0.5)) (assert (x:1 :src/n 1))";
+    for (premises, kept) in [
+        ("(?p :src/f2 ?x) ({:of ?x :with 0.1} math/sum ?v)", "0.6"),
         (
             "(?p :src/n ?x) ({:of ?x :by 3} math/quotient ?v)",
-            "0.3333333432674408",
+            "0.3333333333333333",
         ),
     ] {
         for (head, read) in [
@@ -142,7 +138,7 @@ async fn it_keeps_a_variable_written_into_a_float32_member_as_its_nearest() -> R
                 let mut notebook = notebook(&[&rule, data]).await?;
                 let (rows, _) = notebook.submit(read).await?;
                 assert!(
-                    matches!(rows.as_slice(), [row] if row.contains(nearest)),
+                    matches!(rows.as_slice(), [row] if row.contains(kept)),
                     "{rule}: {rows:?}"
                 );
             }
@@ -151,32 +147,32 @@ async fn it_keeps_a_variable_written_into_a_float32_member_as_its_nearest() -> R
     Ok(())
 }
 
-/// A value read from a `float` field is no `float32` member or entry
+/// A value read from a `natural` field is no `natural8` member or entry
 /// (the maintainer, 2026-12-14: "wider type can't flow int narrower
 /// one"): written into one by a `deduce` or an inductive rule, or sent
-/// as a `float32` command's field by a handler, it is `Error::Mistyped`
+/// as a `natural8` command's field by a handler, it is `Error::Mistyped`
 /// naming the variable, the member's type and the read's, and nothing is
 /// written.
 #[dialog_common::test]
-async fn it_refuses_a_float_read_written_into_a_float32_member() -> Result<()> {
+async fn it_refuses_a_natural_read_written_into_a_sized_member() -> Result<()> {
     for document in [
-        "(deduce (?p :x/rec {:a ?x :b \"t\"}) (?p :src/f ?x))",
-        "(induce {:when   #{(?p :src/f ?x)}
-                  :assert #{(?p :x/rec {:a ?x :b \"t\"})}})",
-        "(deduce (?p :x/keyed {\"k\" ?x}) (?p :src/f ?x))",
-        "(induce {:when   #{(?p :src/f ?x)}
-                  :assert #{(?p :x/keyed {\"k\" ?x})}})",
-        "(view/html (?p :app/page [:button {:onclick (:app/r! {:r ?x :t \"x\"})} \"go\"]) \
-         (?p :src/f ?x))",
+        "(deduce (?p :x/small {:a ?x :b \"t\"}) (?p :src/n ?x))",
+        "(induce {:when   #{(?p :src/n ?x)}
+                  :assert #{(?p :x/small {:a ?x :b \"t\"})}})",
+        "(deduce (?p :x/smalls {\"k\" ?x}) (?p :src/n ?x))",
+        "(induce {:when   #{(?p :src/n ?x)}
+                  :assert #{(?p :x/smalls {\"k\" ?x})}})",
+        "(view/html (?p :app/page [:button {:onclick (:app/s! {:s ?x :t \"x\"})} \"go\"]) \
+         (?p :src/n ?x))",
     ] {
         let refused = refusals(document);
         assert!(
             matches!(refused.as_slice(), [dialog_notation::Error::Mistyped(mistyped)]
-                if mistyped.variable == "?x" && mistyped.declared == "float32"
-                    && mistyped.bound == "float"),
+                if mistyped.variable == "?x" && mistyped.declared == "natural8"
+                    && mistyped.bound == "natural"),
             "{document}: {refused:?}"
         );
-        let mut notebook = notebook(&["(assert (x:1 :src/f 0.1))"]).await?;
+        let mut notebook = notebook(&["(assert (x:1 :src/n 1))"]).await?;
         let submitted = notebook.submit(document).await;
         assert!(
             matches!(
@@ -188,8 +184,8 @@ async fn it_refuses_a_float_read_written_into_a_float32_member() -> Result<()> {
             "{document}: {submitted:?}"
         );
         for read in [
-            "(select (?p :wide/rec ?r))",
-            "(select (?p :wide/keyed {\"k\" ?r}))",
+            "(select (?p :x/small ?r))",
+            "(select (?p :x/smalls {\"k\" ?r}))",
             "(select (?p :app/page ?h))",
         ] {
             let (rows, _) = notebook.submit(read).await?;
@@ -199,21 +195,17 @@ async fn it_refuses_a_float_read_written_into_a_float32_member() -> Result<()> {
     Ok(())
 }
 
-/// A handler sending a record whose `float32` member is a variable posts
-/// the command as a write of it, which keeps the member as its nearest
-/// `float32`: the command a rule receives holds `0.6000000238418579` of
-/// the sum `0.6`, and `0.3333333432674408` of the quotient `1 / 3`, as an
-/// `any` field the rule copies the whole command into shows.
+/// A handler sending a record whose `float` member is a variable posts the
+/// command as a write of it: the command a rule receives holds the sum
+/// `0.6` and the quotient `1 / 3`, as an `any` field the rule copies the
+/// whole command into shows.
 #[dialog_common::test]
-async fn it_keeps_a_variable_a_handler_sends_into_a_float32_command_as_its_nearest() -> Result<()> {
-    for (premises, nearest) in [
-        (
-            "(?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?v)",
-            "0.6000000238418579",
-        ),
+async fn it_keeps_a_variable_a_handler_sends_into_a_float_command() -> Result<()> {
+    for (premises, kept) in [
+        ("(?p :src/f2 ?x) ({:of ?x :with 0.1} math/sum ?v)", "0.6"),
         (
             "(?p :src/n ?x) ({:of ?x :by 3} math/quotient ?v)",
-            "0.3333333432674408",
+            "0.3333333333333333",
         ),
     ] {
         let mut notebook = notebook(&[
@@ -223,7 +215,7 @@ async fn it_keeps_a_variable_a_handler_sends_into_a_float32_command_as_its_neare
             ),
             "(induce {:when   #{(?i :app/r! ?c)}
                       :assert #{(?i :seen/c ?c)}})",
-            "(assert (x:1 :src/f32 0.5)) (assert (x:1 :src/n 1))",
+            "(assert (x:1 :src/f2 0.5)) (assert (x:1 :src/n 1))",
         ])
         .await?;
         let mut page = notebook
@@ -242,22 +234,22 @@ async fn it_keeps_a_variable_a_handler_sends_into_a_float32_command_as_its_neare
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let (rows, _) = notebook.submit("(select (?i :seen/c ?c))").await?;
         assert!(
-            matches!(rows.as_slice(), [row] if row.contains(&format!(":r {nearest} "))),
+            matches!(rows.as_slice(), [row] if row.contains(&format!(":r {kept} "))),
             "{premises}: sent {sent}, kept {rows:?}"
         );
     }
     Ok(())
 }
 
-/// A peer's records and entries of `0.1`, unrounded (`x:1`) and as the
-/// `float32` `0.1` (`x:2`), and of `0.2` (`x:3`): a read of the number
-/// `0.1` written in the record's `float32` member or the entry finds
-/// `x:1` and `x:2`, in a select, a rule's body, a view, and under
-/// `unless` in a select and a view, which keep `x:3` alone.
+/// A peer's records and entries of `0.1` (`x:1`), of the float next to it
+/// (`x:2`), and of `0.2` (`x:3`): a read of the number `0.1` written in the
+/// record's `float` member or the entry finds `x:1` alone, in a select, a
+/// rule's body, a view, and under `unless` in a select and a view, which
+/// keep the others.
 #[dialog_common::test]
-async fn it_reads_a_peers_unrounded_member_as_its_nearest_float32() -> Result<()> {
-    let both = vec!["x:1", "x:2"];
-    let other = vec!["x:3"];
+async fn it_reads_a_peers_member_by_the_number_it_holds() -> Result<()> {
+    let held = vec!["x:1"];
+    let other = vec!["x:2", "x:3"];
     for pattern in ["(?p :x/rec {:a 0.1})", "(?p :x/keyed {\"k\" 0.1})"] {
         let mut book = notebook(&[
             "(assert (x:1 :app/title \"a\")) (assert (x:2 :app/title \"b\")) \
@@ -266,7 +258,7 @@ async fn it_reads_a_peers_unrounded_member_as_its_nearest_float32() -> Result<()
             &format!("(view/html (?p :app/page [:b \"kept\"]) {pattern})"),
         ])
         .await?;
-        for (subject, value) in [("x:1", 0.1), ("x:2", f64::from(0.1_f32)), ("x:3", 0.2)] {
+        for (subject, value) in [("x:1", 0.1), ("x:2", 0.1_f64.next_up()), ("x:3", 0.2)] {
             planted(&book, "xyz.x/rec", subject, record(value)?).await?;
             planted(
                 &book,
@@ -278,9 +270,9 @@ async fn it_reads_a_peers_unrounded_member_as_its_nearest_float32() -> Result<()
         }
         let mut wrong = Vec::new();
         for (read, answer) in [
-            (format!("(select {pattern})"), &both),
-            ("(select (?p :hit/a ?n))".to_string(), &both),
-            ("(select (?p :app/page ?h))".to_string(), &both),
+            (format!("(select {pattern})"), &held),
+            ("(select (?p :hit/a ?n))".to_string(), &held),
+            ("(select (?p :app/page ?h))".to_string(), &held),
             (
                 format!("(select (?p :app/title ?t) (unless {pattern}))"),
                 &other,
@@ -299,7 +291,7 @@ async fn it_reads_a_peers_unrounded_member_as_its_nearest_float32() -> Result<()
             ),
         ])
         .await?;
-        for (subject, value) in [("x:1", 0.1), ("x:2", f64::from(0.1_f32)), ("x:3", 0.2)] {
+        for (subject, value) in [("x:1", 0.1), ("x:2", 0.1_f64.next_up()), ("x:3", 0.2)] {
             planted(&unless, "xyz.x/rec", subject, record(value)?).await?;
             planted(
                 &unless,

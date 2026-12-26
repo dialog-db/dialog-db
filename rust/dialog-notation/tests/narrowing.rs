@@ -604,7 +604,7 @@ async fn it_judges_a_fallback_in_a_standing_read() -> Result<()> {
 /// natural into a float is that float, a negative into a natural is none.
 #[dialog_common::test]
 async fn it_reads_a_number_a_fallback_gives_as_one_read_alone() -> Result<()> {
-    for kind in ["natural", "integer", "float", "float32", "keyword", "text"] {
+    for kind in ["natural", "integer", "float", "keyword", "text"] {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
