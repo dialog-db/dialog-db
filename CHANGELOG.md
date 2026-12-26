@@ -2452,92 +2452,6 @@ What this changes for you:
 Why: each repeat has markup of its own, so nothing of the first one's node
 is right in the second.
 
-### A signing key on disk is not readable by other users of the machine
-
-[#1750](https://github.com/dialog-db/dialog-db/pull/1750), for [#1747](https://github.com/dialog-db/dialog-db/issues/1747).
-
-On Linux and macOS a signing key and a site secret were written with the
-permissions the process's umask leaves, which with the usual one lets every
-user of the machine read them. They are now made for their owner alone, and
-one that everyone may read is narrowed when it is opened.
-
-What this changes for you:
-
-- Another user can no longer read a key or a site secret, unless they are in a
-  group that may write to a directory above it: a directory shared on purpose
-  keeps working. The file is given to that group where it is of another.
-- A file everyone may read is left so below a directory everyone may write to,
-  and below directories of two groups, since it cannot be told who shares it. A
-  shared directory without the setgid bit, used under umask 002, is such a
-  case.
-- A program that opens these files as another user needs to share a directory
-  so, or to be given the right by hand. One case is a key that root made when
-  something was installed, for a service that runs as a user of its own: once
-  root has opened it with this release the service gets "Permission denied",
-  until it owns the file (`chown`). A file that everyone may not read keeps the
-  permissions it has.
-- Whoever could read a key before may have it still. On a machine others use,
-  consider making a new one.
-
-Why: a key is who its holder is, and nobody chose to share it.
-
-#### Compatibility and migration
-
-- What the files hold is unchanged, and an earlier release opens them as the
-  same user. A key it left readable by everyone is narrowed the first time its
-  owner opens it with this one; there is nothing to run.
-
-### Breaking: a member written `:in _` reads every layer wherever its definition is read
-
-[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139;
-the spelling is taken by agents 2026-12-22, to confirm).
-
-A definition read `:in` a layer reads each member that names no layer in
-that layer. A member written `:in _` said it reads every layer, but it
-was stored as one naming none, so the layer read filled it too: the
-concept `(concept (?t :todo/any* {:title ?x}) (?t :todo/title ?x :in _))`
-read in the primary answered the primary's title, not the title elected
-across every layer. The two are now stored apart, and it answers the
-elected one.
-
-What this changes for you:
-
-- A positive, an optional or a negated member `:in _` of a concept, a
-  view or a `deduce` reads every layer whatever layer the definition is
-  read in. One naming no layer is filled by the layer read, as before.
-  The exception is a relation derived on a cycle of rules: it is not
-  evaluated within a layer, so a member reading one reads every layer,
-  whichever way it is written, as it did before (#1148). Where a member
-  is written `:in _`, that one or another, the definition answers the
-  same rows in every read that names a layer or none.
-- A deductive rule holding such a member has another identity than the
-  same rule naming no layer. So has one whose many-valued or negated
-  member names a layer variable nothing else reads, `:in ?layer`: that
-  member reads every layer too, and was filled before.
-- A one-valued read of a record by its members, `(?t :rec/one {:a ?x}
-  :in ?layer)`, and a one-valued keyed read, `(?t :rec/keyed {"k" ?x} :in
-  ?layer)`, answer each layer's value where nothing else reads `?layer`,
-  as a read of the whole value does. They elected one across every layer,
-  since the variable was stored as a blank; a rule holding one has
-  another identity.
-- An `induce` or `effect` whose premise is one of those two reads has
-  another identity too, and fires for each layer's value: it writes one
-  fact a layer, where it wrote the elected one. Every other inductive
-  rule keeps its identity: no read is evaluated within a layer of one, so
-  its premises spell `:in _` and a layer nothing else reads as they did.
-- Read `:in ?layer`, the layer free, a definition whose every positive
-  member is `:in _` binds no layer by a member, as one whose every
-  positive member names a layer does (#1149): it answers its one
-  election, in the layer elected.
-- `dialog_query::attribute::every_layer()` is the layer of such a read,
-  for a rule built in Rust: `query.with_layer(every_layer())`.
-  `Term::blank()` stays the layer of a read that names none.
-- In the primitive form a rule is shown in, such a member is
-  `(* claim/one {…})`, and one naming no layer stays `(_ claim/one {…})`.
-
-Why: a rule stored under 0.6 cannot be told what its author meant after
-the fact, so the stored form has to say it before the release.
-
 ### Breaking: a claim is stored, and a name a document does not claim is looked up
 
 [#1558](https://github.com/dialog-db/dialog-db/pull/1558), for [#1484](https://github.com/dialog-db/dialog-db/issues/1484).
@@ -2629,6 +2543,92 @@ reads the same.
   found by `check_on`.
 - An older release reads such a database as before, and has no use for the new
   facts, `dialog.claim/value` on the entity the short name is, `todo/title:`.
+
+### A signing key on disk is not readable by other users of the machine
+
+[#1750](https://github.com/dialog-db/dialog-db/pull/1750), for [#1747](https://github.com/dialog-db/dialog-db/issues/1747).
+
+On Linux and macOS a signing key and a site secret were written with the
+permissions the process's umask leaves, which with the usual one lets every
+user of the machine read them. They are now made for their owner alone, and
+one that everyone may read is narrowed when it is opened.
+
+What this changes for you:
+
+- Another user can no longer read a key or a site secret, unless they are in a
+  group that may write to a directory above it: a directory shared on purpose
+  keeps working. The file is given to that group where it is of another.
+- A file everyone may read is left so below a directory everyone may write to,
+  and below directories of two groups, since it cannot be told who shares it. A
+  shared directory without the setgid bit, used under umask 002, is such a
+  case.
+- A program that opens these files as another user needs to share a directory
+  so, or to be given the right by hand. One case is a key that root made when
+  something was installed, for a service that runs as a user of its own: once
+  root has opened it with this release the service gets "Permission denied",
+  until it owns the file (`chown`). A file that everyone may not read keeps the
+  permissions it has.
+- Whoever could read a key before may have it still. On a machine others use,
+  consider making a new one.
+
+Why: a key is who its holder is, and nobody chose to share it.
+
+#### Compatibility and migration
+
+- What the files hold is unchanged, and an earlier release opens them as the
+  same user. A key it left readable by everyone is narrowed the first time its
+  owner opens it with this one; there is nothing to run.
+
+### Breaking: a member written `:in _` reads every layer wherever its definition is read
+
+[#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139;
+the spelling is taken by agents 2026-12-22, to confirm).
+
+A definition read `:in` a layer reads each member that names no layer in
+that layer. A member written `:in _` said it reads every layer, but it
+was stored as one naming none, so the layer read filled it too: the
+concept `(concept (?t :todo/any* {:title ?x}) (?t :todo/title ?x :in _))`
+read in the primary answered the primary's title, not the title elected
+across every layer. The two are now stored apart, and it answers the
+elected one.
+
+What this changes for you:
+
+- A positive, an optional or a negated member `:in _` of a concept, a
+  view or a `deduce` reads every layer whatever layer the definition is
+  read in. One naming no layer is filled by the layer read, as before.
+  The exception is a relation derived on a cycle of rules: it is not
+  evaluated within a layer, so a member reading one reads every layer,
+  whichever way it is written, as it did before (#1148). Where a member
+  is written `:in _`, that one or another, the definition answers the
+  same rows in every read that names a layer or none.
+- A deductive rule holding such a member has another identity than the
+  same rule naming no layer. So has one whose many-valued or negated
+  member names a layer variable nothing else reads, `:in ?layer`: that
+  member reads every layer too, and was filled before.
+- A one-valued read of a record by its members, `(?t :rec/one {:a ?x}
+  :in ?layer)`, and a one-valued keyed read, `(?t :rec/keyed {"k" ?x} :in
+  ?layer)`, answer each layer's value where nothing else reads `?layer`,
+  as a read of the whole value does. They elected one across every layer,
+  since the variable was stored as a blank; a rule holding one has
+  another identity.
+- An `induce` or `effect` whose premise is one of those two reads has
+  another identity too, and fires for each layer's value: it writes one
+  fact a layer, where it wrote the elected one. Every other inductive
+  rule keeps its identity: no read is evaluated within a layer of one, so
+  its premises spell `:in _` and a layer nothing else reads as they did.
+- Read `:in ?layer`, the layer free, a definition whose every positive
+  member is `:in _` binds no layer by a member, as one whose every
+  positive member names a layer does (#1149): it answers its one
+  election, in the layer elected.
+- `dialog_query::attribute::every_layer()` is the layer of such a read,
+  for a rule built in Rust: `query.with_layer(every_layer())`.
+  `Term::blank()` stays the layer of a read that names none.
+- In the primitive form a rule is shown in, such a member is
+  `(* claim/one {…})`, and one naming no layer stays `(_ claim/one {…})`.
+
+Why: a rule stored under 0.6 cannot be told what its author meant after
+the fact, so the stored form has to say it before the release.
 
 ### Breaking: an effect fires on the relation in its head alone
 
