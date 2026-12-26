@@ -224,32 +224,134 @@ async fn it_sends_a_number_in_the_type_the_field_declares() -> Result<()> {
     Ok(())
 }
 
-/// A command into a field of any type is sent as the body reads it: as it
-/// was written where its field is of any type too, and in the type its
-/// field declares where it has one.
+/// A command into a field of any type is sent in the type the body reads
+/// it as, and in the narrowest where that is no one type of number either.
 #[dialog_common::test]
-async fn it_sends_a_number_into_an_untyped_field_as_it_was_read() -> Result<()> {
-    let seven = [
+async fn it_sends_a_number_into_an_untyped_field_in_the_type_it_is_read_as() -> Result<()> {
+    for stored in [
         Value::UnsignedInt(7),
         Value::SignedInt(7),
         Value::Float(7.0),
-    ];
-    for stored in &seven {
+    ] {
         for many in [false, true] {
-            assert_eq!(
-                written(into(None, None, None, many)?, stored, 1, true).await?,
-                vec![stored.clone()],
-                "{stored:?} read as it is, many {many}"
-            );
             for (kind, sent) in [
-                ("integer:", Value::SignedInt(7)),
-                ("float:", Value::Float(7.0)),
-                ("number:", Value::UnsignedInt(7)),
+                (None, Value::UnsignedInt(7)),
+                (Some("integer:"), Value::SignedInt(7)),
+                (Some("float:"), Value::Float(7.0)),
+                (Some("number:"), Value::UnsignedInt(7)),
             ] {
                 assert_eq!(
-                    written(into(None, Some(kind), None, many)?, stored, 1, true).await?,
+                    written(into(None, kind, None, many)?, &stored, 1, true).await?,
                     vec![sent],
-                    "{stored:?} read as {kind}, many {many}"
+                    "{stored:?} read as {kind:?}, many {many}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A number read from a field of any type into another is sent in one type
+/// whether its row is in the commit that fires the rule or was there
+/// before, however it was written, and once where two commands of one issue
+/// hold it written in two ways.
+#[dialog_common::test]
+async fn it_sends_an_untyped_number_alike_whichever_commit_it_came_in() -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |field: &str, the: &str, by: &str, typed: Option<&str>| {
+        let mut with = json!({ field: { "the": the } });
+        if let Some(typed) = typed {
+            with[field]["as"] = json!(typed);
+        }
+        json!({
+            "assert": { "with": with },
+            "where": { "this": var("command"), field: var(by) }
+        })
+    };
+    let premises = [
+        read("n", "cmd.number/n", "n", None),
+        read("w", "cmd.number/w", "w", Some("text:")),
+        read("issue", "cmd.number/issue", "this", Some("entity:")),
+    ];
+    // The commits a command comes in, by which of its three rows each holds.
+    let commits: [&[&[usize]]; 5] = [
+        &[&[0, 1, 2]],
+        &[&[1, 2], &[0]],
+        &[&[0, 2], &[1]],
+        &[&[0, 1], &[2]],
+        &[&[0], &[1], &[2]],
+    ];
+    // A bound on the number says no type of it.
+    let bound = json!({ "assert": ">", "where": { "of": var("n"), "with": 3 } });
+    let bodies = [premises.to_vec(), [premises.to_vec(), vec![bound]].concat()];
+    let turns = bodies.into_iter().flat_map(|body| {
+        (0..body.len()).map(move |turn| {
+            let mut body = body.clone();
+            body.rotate_left(turn);
+            body
+        })
+    });
+    for body in turns {
+        let rule: InductiveRule = serde_json::from_value(json!({
+            "assert!": { "with": { "n": { "the": "issue/n", "cardinality": "many" } } },
+            "when": body
+        }))?;
+        for commits in commits {
+            for commands in [
+                vec![Value::Float(7.0)],
+                vec![Value::SignedInt(7)],
+                vec![Value::Float(7.0), Value::UnsignedInt(7)],
+            ] {
+                let (operator, profile) = test_session_with_peer().await;
+                let repository = test_repo(&operator, &profile).await;
+                let branch = repository.branch("main").open().perform(&operator).await?;
+                branch
+                    .transaction()
+                    .assert(Transient(rule.conclusion().this()))
+                    .assert(rule.clone())
+                    .commit()
+                    .publish()
+                    .perform(&operator)
+                    .await?;
+                branch.refresh(&operator).await?;
+
+                let mut sent = Vec::new();
+                for rows in commits {
+                    let mut changes = Changes::new();
+                    for (at, number) in commands.iter().enumerate() {
+                        let held = [
+                            ("cmd.number/n", number.clone()),
+                            ("cmd.number/w", Value::String("w".into())),
+                            ("cmd.number/issue", Value::Entity(entity("issue:0"))),
+                        ];
+                        for row in *rows {
+                            let (the, is) = held[*row].clone();
+                            changes.associate(
+                                relation(the),
+                                entity(&format!("cmd:{at}")),
+                                is,
+                                Cardinality::One,
+                            );
+                        }
+                    }
+                    let batch = branch
+                        .transaction()
+                        .assert(changes)
+                        .commit()
+                        .perform(&operator)
+                        .await?;
+                    for instruction in batch.induced().clone().into_instructions() {
+                        if let Instruction::Assert(fact, _) = instruction {
+                            sent.push(fact.is);
+                        }
+                    }
+                    batch.publish().perform(&operator).await?;
+                    branch.refresh(&operator).await?;
+                }
+                assert_eq!(
+                    sent,
+                    [Value::UnsignedInt(7)],
+                    "{commands:?} in the commits {commits:?}: {rule:?}"
                 );
             }
         }
