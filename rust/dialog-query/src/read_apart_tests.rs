@@ -18,8 +18,7 @@ use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
-/// The number types read, as a concept's field names them. The sized floats
-/// are left out: one gives its reading to every read of the variable.
+/// The number types read, as a concept's field names them.
 const TYPES: [&str; 10] = [
     "natural:",
     "integer:",
