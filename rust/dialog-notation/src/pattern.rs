@@ -2249,7 +2249,7 @@ mod tests {
                 "{pattern}: {refused:?}"
             );
             let said = refused.unwrap_err().to_string();
-            assert!(said.contains("collection/member"), "{said}");
+            assert!(said.contains("collection-member"), "{said}");
         }
         // Two runs that take any member.
         assert_eq!(rewrite("(f #{b a})", "(f #{... ?p ... ?q})", "x"), None);
