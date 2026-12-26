@@ -40,6 +40,10 @@ use std::mem::take;
 use dialog_corpus::Entity;
 use dialog_corpus::history::Edition;
 use dialog_effects::memory::{Publish, Resolve};
+#[cfg(not(target_arch = "wasm32"))]
+use futures_util::future::BoxFuture;
+#[cfg(target_arch = "wasm32")]
+use futures_util::future::LocalBoxFuture;
 use futures_util::future::try_join;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -380,9 +384,9 @@ impl From<MarkError> for PullError {
 
 /// What naming a head is waited for by.
 #[cfg(not(target_arch = "wasm32"))]
-type Naming<'a> = futures_util::future::BoxFuture<'a, Result<(), CommitError>>;
+type Naming<'a> = BoxFuture<'a, Result<(), CommitError>>;
 #[cfg(target_arch = "wasm32")]
-type Naming<'a> = futures_util::future::LocalBoxFuture<'a, Result<(), CommitError>>;
+type Naming<'a> = LocalBoxFuture<'a, Result<(), CommitError>>;
 
 /// What names a head before it stands: the cell of a branch, by an env that
 /// writes it, which one that mints a commit need not be.

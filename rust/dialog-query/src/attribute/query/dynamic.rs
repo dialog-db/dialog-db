@@ -294,8 +294,7 @@ impl DynamicAttributeQuery {
     /// Whether this scan, its value bound by `source` or written in it,
     /// reads a range of numbers: in value order then, not sorted on the
     /// entity. A number another read bound is one where the scan's type reads
-    /// several stored numbers as it ([`reads_several`]), and so is any number
-    /// a sized float reads. A decimal written with its places is read through
+    /// several stored numbers as it ([`reads_several`]). A decimal written with its places is read through
     /// them whatever type the scan has ([`by_places`]).
     pub(crate) fn pinned_by(&self, source: &Match) -> bool {
         let (name, kind) = match self.is() {
@@ -319,9 +318,7 @@ impl DynamicAttributeQuery {
         };
         value.data_type().is_number()
             && (by_places(value)
-                || kind.is_some_and(|kind| {
-                    reads_several(kind) && (kind.float_view().is_some() || !source.written(name))
-                }))
+                || kind.is_some_and(|kind| reads_several(kind) && !source.written(name)))
     }
 
     /// Get the source term (internal claim handle).
