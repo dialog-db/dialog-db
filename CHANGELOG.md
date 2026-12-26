@@ -3064,7 +3064,12 @@ What this changes for you:
 - A value that no claim of the relation takes is refused at the check in the
   primitive form too, in a fact, a rule's head, an effect and a command, and the
   document writes nothing. Where several claims are of one relation, one that
-  takes the value is enough.
+  takes the value is enough. An entry of a collection is of the claims of its
+  whole attribute, `:xyz.c.k/a`, and of the collection's, `:xyz.c.k`.
+- A write in the primitive form beside a premise in a relation's own name gets
+  the verdict it gets in its own name. In a rule in the primitive form
+  throughout, a keyword or an entity goes into a listing, as the form does not
+  say which it is.
 - A variable read as any value, `:is ?x`, and written into a typed claim is
   refused as `Error::Mistyped`. Read it by its type, `:is (text ?x)`. This holds
   for a write in the relation's own name too, where the premise is in the

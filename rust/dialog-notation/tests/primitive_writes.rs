@@ -341,3 +341,75 @@ fn it_takes_the_primitive_form_of_a_rule_it_takes() -> Result<()> {
     }
     Ok(())
 }
+
+/// An entry of a collection whose attribute has a claim of its own is of both
+/// claims, by its whole attribute and by its key alike: what either takes is
+/// written and read by that one, and what neither takes is refused.
+#[dialog_common::test]
+async fn it_asks_the_claims_of_an_entry_and_of_its_collection() -> Result<()> {
+    let held = r#"(claim (:k/a text) :xyz.c.k/a)(claim (:c/k {text natural}) :xyz.c.k)"#;
+    for the in [":xyz.c.k/a", r#"{:domain :xyz.c.k :name "a"}"#] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(held).await?;
+        let neither = wrote(the, "true");
+        let found = refusals(held, &neither)?;
+        assert!(
+            matches!(found.as_slice(), [Error::Unfitting(..)]),
+            "{neither}: {found:?}"
+        );
+        for (is, select, row) in [
+            (r#""x""#, "(select (?e :k/a ?x))", r#"(c:1 :k/a "x")"#),
+            (
+                "7",
+                r#"(select (?e :c/k {"a" ?x}))"#,
+                r#"(c:1 :c/k {"a" 7})"#,
+            ),
+        ] {
+            let text = wrote(the, is);
+            notebook.submit(&text).await?;
+            assert_eq!(rows(&mut notebook, select).await?, [row], "{text}");
+        }
+    }
+    Ok(())
+}
+
+/// A rule whose premise is in a relation's own name is not in the form it is
+/// stored in, so its write in the primitive form gets the verdict of the one
+/// in the relation's own name, whatever type is read and whatever is written.
+#[dialog_common::test]
+fn it_judges_a_write_beside_a_named_read_as_in_the_own_name() -> Result<()> {
+    let types = [
+        "any",
+        "text",
+        "natural",
+        "integer",
+        "entity",
+        "keyword",
+        "[:lo :hi]",
+        "[:lo :mid]",
+        "{:x text}",
+        "{:x natural}",
+    ];
+    let mut taken = 0;
+    for read in types {
+        for write in types {
+            let claims = format!("(claim (:c/a {read}) :xyz.c/a)(claim (:c/b {write}) :xyz.c/b)");
+            for (kind, layer) in [("induce", ":memory"), ("deduce", "_")] {
+                let head = format!("({layer} claim/one {{:the :xyz.c/b :of ?e :is ?x}})");
+                let own = refusals(&claims, &rule(kind, "(?e :c/a ?x)", "(?e :c/b ?x)"))?;
+                let primitive = refusals(&claims, &rule(kind, "(?e :c/a ?x)", &head))?;
+                let said = |errors: &[Error]| -> Vec<_> {
+                    errors.iter().map(std::mem::discriminant).collect()
+                };
+                assert_eq!(
+                    said(&own),
+                    said(&primitive),
+                    "{kind}, {read} into {write}: {own:?} {primitive:?}"
+                );
+                taken += usize::from(own.is_empty());
+            }
+        }
+    }
+    assert!((1..200).contains(&taken), "{taken} taken");
+    Ok(())
+}
