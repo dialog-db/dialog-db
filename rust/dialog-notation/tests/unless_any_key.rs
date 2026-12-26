@@ -41,10 +41,7 @@ fn ways(absent: &str) -> [(String, String); 5] {
             format!("(induce {{:when #{{{body}}} :assert #{{(?x :o/x* ?v)}}}})"),
             read(),
         ),
-        (
-            format!("(effect {body} (assert (?x :o/x* ?v)))"),
-            read(),
-        ),
+        (format!("(effect {body} (assert (?x :o/x* ?v)))"), read()),
     ]
 }
 
@@ -92,7 +89,10 @@ async fn it_reads_each_entry_at_a_key_of_its_own() -> Result<()> {
     notebook.submit(FACTS).await?;
     for (select, left) in [
         // `c:1` holds a 4 beside its 3, under another key.
-        ("(select (?x :m/e* {_ 4}) (unless (?x :m/e* {_ 3})))", &["c:2"][..]),
+        (
+            "(select (?x :m/e* {_ 4}) (unless (?x :m/e* {_ 3})))",
+            &["c:2"][..],
+        ),
         (
             "(select (?x :m/b* _) (unless (?x :m/e* {_ 3})) (unless (?x :m/e* {_ 1})))",
             &["c:3", "c:4"],
@@ -116,7 +116,10 @@ async fn it_answers_by_the_entries_there_are() -> Result<()> {
         ))
         .await?;
     for (write, left) in [
-        ("(assert (c:1 :m/b* 1)) (assert (c:2 :m/b* 1))", &["c:1", "c:2"][..]),
+        (
+            "(assert (c:1 :m/b* 1)) (assert (c:2 :m/b* 1))",
+            &["c:1", "c:2"][..],
+        ),
         ("(assert (c:1 :m/e* {:a 3}))", &["c:2"]),
         ("(assert (c:2 :m/e* {:q 4}))", &["c:2"]),
         ("(retract (c:1 :m/e* {:a 3}))", &["c:1", "c:2"]),
@@ -203,7 +206,9 @@ async fn it_sets_aside_a_rule_that_denies_what_it_concludes() -> Result<()> {
             true => assert_eq!(rows, [written], "{absent}"),
             false => assert_eq!(rows, [derived, written], "{absent}"),
         }
-        let reported = said.iter().any(|said| said.message.contains("is set aside"));
+        let reported = said
+            .iter()
+            .any(|said| said.message.contains("is set aside"));
         assert_eq!(reported, aside, "{absent}: {said:?}");
     }
     Ok(())
