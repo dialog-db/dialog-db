@@ -2484,17 +2484,22 @@ impl ProgramAnalysis {
         loop {
             let mut edges = Edges::of(bundles, derived, &whole, draw);
             let passing = passing(&edges.rules);
-            let mut graph = judged(
-                &mut edges.rules,
-                &passing,
-                &edges.selecting,
-                set_aside,
-                &edges.concluded,
-            );
-            if reads == Reads::Stratified {
-                edges = edges.stratified();
-                graph = Graph::of(&edges.rules, &edges.selecting, set_aside, &edges.concluded);
-            }
+            let every = (reads == Reads::Every || !passing.is_empty()).then(|| {
+                judged(
+                    &mut edges.rules,
+                    &passing,
+                    &edges.selecting,
+                    set_aside,
+                    &edges.concluded,
+                )
+            });
+            let graph = match every {
+                Some(graph) if reads == Reads::Every => graph,
+                _ => {
+                    edges = edges.stratified();
+                    Graph::of(&edges.rules, &edges.selecting, set_aside, &edges.concluded)
+                }
+            };
             if edges.has_collections {
                 let folded = edges.entries.on(&graph.recursive());
                 if !folded.is_empty() {
@@ -2595,6 +2600,21 @@ impl ProgramAnalysis {
             }
         };
 
+        // Whether some node of `members`, a cycle found with `whole` whole,
+        // reads itself through an absence test in the program without the
+        // rules `aside`, as that program is by itself.
+        let by_itself = |aside: &HashSet<Entity>, members: &HashSet<&Node>| {
+            let of = |node: &Node| match node {
+                Node::Entry { collection, .. } | Node::Any(collection) => {
+                    members.contains(&Node::Concept(collection.clone()))
+                }
+                Node::Concept(_) => members.contains(node),
+            };
+            Self::by_themselves(bundles, derived, draw, aside, Reads::Every, |graph, _| {
+                graph.reading_themselves(of).next().is_some()
+            })
+        };
+
         let mut quarantined: Vec<Quarantine> = set_aside.to_vec();
         // One rule at a time, until no cycle reads a set it is still
         // deriving through a negation, an optional read or an election.
@@ -2670,6 +2690,15 @@ impl ProgramAnalysis {
                         })
                 })
                 .filter_map(|(_, rule)| live(rule))
+                .filter(|id| {
+                    // One rule of a collection that is whole for another may
+                    // seem to conclude what it tests for: another entry is.
+                    let others = rules.iter().filter_map(RuleEdges::rule);
+                    whole.is_empty() || {
+                        let others = others.filter(|other| *other != id).cloned().collect();
+                        by_itself(&others, &members)
+                    }
+                })
                 .collect();
             if !alone.is_empty() {
                 tests.retain(|test| test.owner.as_ref().is_some_and(|it| alone.contains(it)));
@@ -2725,23 +2754,13 @@ impl ProgramAnalysis {
             let mut order: Vec<Entity> =
                 newest_first.filter(|id| met.insert(*id)).cloned().collect();
             order.reverse();
-            //
             // Those before it are judged as they are by themselves: a
             // collection is whole for them where they put it on a cycle, not
             // where a rule after them does.
             let chosen = match alone.is_empty() {
                 true if !whole.is_empty() => closing(&order, |later| {
                     let aside = aside.iter().chain(later).cloned().collect();
-                    let of = |node: &Node| match node {
-                        Node::Entry { collection, .. } | Node::Any(collection) => {
-                            members.contains(&Node::Concept(collection.clone()))
-                        }
-                        Node::Concept(_) => members.contains(node),
-                    };
-                    let every = Reads::Every;
-                    Self::by_themselves(bundles, derived, draw, &aside, every, |graph, _| {
-                        graph.reading_themselves(of).next().is_some()
-                    })
+                    by_itself(&aside, &members)
                 }),
                 true => closing(&order, |later| {
                     let aside = aside.iter().chain(later).cloned().collect();
@@ -2760,6 +2779,9 @@ impl ProgramAnalysis {
                     break graph;
                 }
                 quarantined.extend(typed);
+                if !whole.is_empty() {
+                    return Pass::Aside(quarantined);
+                }
                 continue;
             };
             let concept = rules
@@ -3871,10 +3893,19 @@ mod tests {
         }
     }
 
+    /// A read of the facts of a relation of `?list` that a rule deduced, as
+    /// `?item`: one that reads a cycle it is on as an absence test does.
+    fn deduced(relation: &str) -> serde_json::Value {
+        let mut read = fact(relation, "list", var("item"));
+        read["where"]["deduced"] = true.into();
+        read
+    }
+
     /// A random rule that concludes one of three entries of a keyed
     /// collection, entries at a key it binds, or one of three relations, and
     /// reads one or two of those entries, the collection whole or the
-    /// relations, any of them but the whole maybe under `unless`.
+    /// relations, some of them under `unless`, for deduced facts alone or for
+    /// the greatest value.
     fn drawn(draw: &mut impl FnMut(usize) -> usize) -> DeductiveRule {
         let mut when = vec![fact("base/item", "list", var("item"))];
         let mut unless = Vec::new();
@@ -3889,6 +3920,16 @@ mod tests {
                     at => ["r/a", "r/b", "r/c"][at - 4],
                 };
                 unless.push(fact(relation, "list", item));
+                continue;
+            }
+            if draw(4) == 0 && place != 3 {
+                when.push(match place {
+                    at @ 0..=2 => deduced(["app.list/x", "app.list/y", "app.list/z"][at]),
+                    at => serde_json::json!({
+                        "assert": { "with": { "v": { "the": (["r/a", "r/b", "r/c"][at - 4]), "pick": "max" } } },
+                        "where": { "this": (var("list")), "v": item }
+                    }),
+                });
                 continue;
             }
             when.push(match place {
@@ -3966,7 +4007,7 @@ mod tests {
     /// test for nothing: a relation's or a collection's values as whole
     /// numbers, as floats, or neither.
     fn drawn_typed(draw: &mut impl FnMut(usize) -> usize) -> DeductiveRule {
-        let mut typed = |attribute: serde_json::Value, draw: &mut dyn FnMut(usize) -> usize| {
+        let typed = |attribute: serde_json::Value, draw: &mut dyn FnMut(usize) -> usize| {
             let mut attribute = attribute;
             attribute["cardinality"] = "many".into();
             if let Some(kind) = [None, Some("natural:"), Some("float:")][draw(3)] {
@@ -4075,6 +4116,16 @@ mod tests {
     #[dialog_common::test]
     fn it_judges_no_rule_again_for_one_installed_after_it() {
         judged_once(2_000, 250, |mut draw| drawn(&mut draw));
+    }
+
+    /// A rule of a collection that tests another entry of it, here by asking
+    /// for deduced facts alone, tests for nothing it concludes: the later rule, which
+    /// reads the collection whole and closes the cycle, is the one that goes.
+    #[dialog_common::test]
+    fn it_keeps_a_rule_that_tests_another_entry_of_its_collection() {
+        let tests = concluding(text("y"), vec![deduced("app.list/x")]);
+        let closes = concluding(text("x"), vec![entry(var("any"))]);
+        assert_eq!(verdicts(&[tests, closes]), Some(vec![false, true]));
     }
 
     /// The same of rules that type a relation of their cycle twice.

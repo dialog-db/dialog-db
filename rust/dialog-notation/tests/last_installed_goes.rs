@@ -11,8 +11,8 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim (:best {text integer}) :app.best)
-    (claim (:r/b* integer) :xyz.r/b) (claim (:r/c* integer) :xyz.r/c)
-    (claim (:p/key* text) :xyz.p/key)
+    (claim (:r/b integer) :xyz.r/b) (claim (:r/c integer) :xyz.r/c)
+    (claim (:p/key text) :xyz.p/key)
     (claim (:rule/quarantined* entity) :dialog.rule/quarantined)";
 
 const FACTS: &str = r#"(assert (p:1 :best {"x" 7})) (assert (p:1 :p/key "k"))"#;
