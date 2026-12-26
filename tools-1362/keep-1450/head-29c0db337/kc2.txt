@@ -1,0 +1,7 @@
+(?p :z/title ?h) (?p :z/has* ?r) (?r :z/log {?k ?m}) (?m :z/note _) (?m :z/tag* ?t) (?view = [:main [:ul ... #{[:li ?r [:ol ... #{[:li ?k]}] [:ol ... #{[:li ?t]}]]}]])
+(?p :z/title ?h) (?p :z/log {?k ?m}) (?m :z/by ?a) (?m :z/note _) (?m :z/tag* ?t) (?view = [:main [:ul ... #{[:li ?k]}] [:ol ... #{[:li ?a]}]])
+(?p :z/title ?h) (?p :z/log {?k ?m}) (?m :z/by ?a) (?m :z/note _) (?view = [:main [:ul ... #{[:li ?k]}] [:ol ... #{[:li ?a]}]])
+(?p :z/title ?h) (?p :z/log {?k ?m}) (?m :z/by ?a) (?a :z/note _) (?m :z/tag* ?t) (?view = [:main [:ul ... #{[:li ?k]}] [:ol ... #{[:li ?t]}]])
+(?p :z/title ?h) (?p :z/log {?k ?m}) (?m :z/note _) (?m :z/tag* ?t) (?view = [:main [:ul ... #{[:li ?k]}] [:s (count ?t)]])
+(?p :z/title ?h) (?p :z/has* ?m) (?m :z/note _) (?m :z/tag* ?t) (?m :z/name ?n) (?view = [:main [:ul ... #{[:li ?n]}] [:ol ... #{[:li ?t]}]])
+(?p :z/title ?h) (?p :z/log {?k ?m}) (?m :z/note _) (?p :z/tag* ?t) (?view = [:main [:ul ... #{[:li ?k]}] [:ol ... #{[:li ?t]}]])

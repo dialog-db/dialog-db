@@ -1,0 +1,3 @@
+(?p :z/title ?h) (?p :z/log {?k ?m}) (?view = [:main [:b ?h] [:ul ... #{[:li [:b ?m] [:ul ... #{[:li [:b ?k]]}]]}]])
+(?p :z/title ?h) (?p :z/log {?k ?m}) (?m :z/by ?w) (?view = [:main [:b ?h] [:ul ... #{[:li [:b ?m] [:i ?w] [:ul ... #{[:li [:b ?k]]}]]}]])
+(?p :z/title ?h) (?p :z/has* ?s) (?s :z/has* ?m) (?m :z/by ?w) (?view = [:main [:b ?h] [:ul ... #{[:li [:b ?w] [:ul ... #{[:li [:b ?m]]}]]}]])

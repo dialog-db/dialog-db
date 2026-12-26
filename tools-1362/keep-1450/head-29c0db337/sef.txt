@@ -1,0 +1,1 @@
+(assert (page:1 :z/title "T")) (assert (page:1 :z/has* s:1)) (assert (page:1 :z/has* s:2)) (assert (s:1 :z/has* m:1)) (assert (s:1 :z/has* m:2)) (assert (s:2 :z/has* m:3)) (assert (m:1 :z/by w:1)) (assert (m:2 :z/by w:1)) (assert (m:3 :z/by w:1)) (assert (w:1 :z/name "ann" :z/tag* "x" :z/tag* "y")) (assert (page:1 :z/log {"a" m:1})) (assert (page:1 :z/log {"b" m:2}))

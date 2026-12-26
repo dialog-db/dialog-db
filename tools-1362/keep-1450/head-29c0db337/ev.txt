@@ -1,0 +1,1 @@
+(?p :z/title ?h) (?p :z/log {?k ?m}) (?m :z/by ?w) (?view = [:main [:b ?h] [:ul ... #{[:li [:b ?m] [:i ?w] [:ul ... #{[:li [:b ?k]]}]]}]])
