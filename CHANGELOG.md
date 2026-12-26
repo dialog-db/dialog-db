@@ -27,19 +27,28 @@ What this changes for you:
 
 - A merge takes out of a cell what the commit took out of it where it was
   made, and no other value. The replicas end with one tree.
+- That holds for two values that are spelled the same and differ in type, such
+  as the text `"id:a"` and the entity `id:a`. Retracting the text could take
+  the entity out with it on a replica that merged it.
 - So it does where a commit replaces a value and then retracts the one it put
   there, and where it retracts a value and writes it again.
 - A commit that takes out several claims to assert one value records a
   retraction for each of them, so its history shows those retractions too.
 - `EntrySummary::reserved` is 32 for a record that says what it takes out.
+- `coverage_key` and `Record::coverage_entry` take the `Manifest` of the tree,
+  as `history_key` and `Record::into_entry` do.
 
 Why: two replicas with the same commits must answer the same.
 
 #### Compatibility and migration
 
 - The record of a replacement and its coverage record fill 32 bytes that every
-  record has held empty so far, so neither gets longer, and a tree splits where
-  it did. Nothing stored is rewritten, and there is nothing to run.
+  record has held empty so far, so what they hold gets no longer. Nothing
+  stored is rewritten, and there is nothing to run.
+- The key of a coverage record holds the type of the value beside its hash, so
+  it is a byte longer (two for a value of type bytes), and a tree of the same
+  commits has another root than one an earlier build of 0.6 made. A record that
+  holds the hash alone, of 0.5 or of such a build, is read as it was.
 - 0.5 refuses the heads of this release already (see the format level, below),
   so it never merges such a record.
 - A record an older release wrote does not say it, and takes out all that the

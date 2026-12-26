@@ -959,7 +959,7 @@ pub(crate) mod tests {
             history_key(&version(3), &fact.of, &fact.the, &fact.is, &manifest)
         }))?;
         assert_realizes(keys(&|fact| {
-            coverage_key(&version(4), &fact.of, &fact.the, &fact.is)
+            coverage_key(&version(4), &fact.of, &fact.the, &fact.is, &manifest)
         }))?;
         assert_realizes((0..5u8).map(|at| BlobKey::new(&[at; 32]).0).collect())?;
         Ok(())

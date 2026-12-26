@@ -12,7 +12,9 @@ use ed25519_dalek::SigningKey;
 use futures_util::TryStreamExt as _;
 
 use crate::tree::{Corpus, CorpusExt as _, SpillCache};
-use crate::{DialogCorpusError, Entity, Fact, Instruction, Relation, Value, encode_bytes};
+use crate::{
+    DialogCorpusError, Entity, Fact, Instruction, Relation, Value, ValueDataType, encode_bytes,
+};
 
 use super::{
     Authority, Causality, CausalityCache, Cause, Claim, Edition, History, HistorySelector,
@@ -2599,16 +2601,15 @@ async fn it_mirrors_covering_records_into_the_coverage_region() -> Result<()> {
         // Coverage stays value-free: the key carries the 32-byte whole-value
         // hash (coverage matches claims by version, never by content), and the
         // payload carries only the lineage. Under the in-band spill encoding
-        // that is a spilled payload whose in-key prefix is EMPTY: the value
-        // slot holds the encoding of zero raw bytes, so the key still parses,
-        // and no value bytes ride along.
+        // that is a spilled payload whose in-key prefix is the type byte of
+        // the value, and no value bytes ride along.
         let parts = parse_key(entry.key.as_ref()).expect("coverage key parses");
         let ValuePayload::Spilled { prefix, hash } = &parts.value else {
             panic!("coverage carries the whole-value hash, never value bytes");
         };
-        let mut empty = Vec::new();
-        encode_bytes(&[], &mut empty);
-        assert_eq!(prefix, &empty, "coverage carries no value bytes");
+        let mut value_type = Vec::new();
+        encode_bytes(&[ValueDataType::String.into()], &mut value_type);
+        assert_eq!(prefix, &value_type, "coverage carries no value bytes");
         assert_eq!(hash.len(), 32, "coverage carries the whole-value hash");
         assert!(!datum.supersedes.is_empty(), "coverage names its versions");
     }

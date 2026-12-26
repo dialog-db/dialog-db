@@ -265,7 +265,7 @@ fn untagged(from: &Tags, to: &Tags, author: Author) -> anyhow::Result<Vec<(Key, 
         if !gone.is_empty() {
             let record = Record::Retract(tag(value, gone)?);
             let version = retracted_by(author, value);
-            entries.extend(record.coverage_entry(&version));
+            entries.extend(record.coverage_entry(&version, &Manifest::default()));
             entries.push(record.into_entry(&version, &Manifest::default()));
         }
     }

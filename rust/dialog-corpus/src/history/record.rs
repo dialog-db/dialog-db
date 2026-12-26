@@ -83,12 +83,16 @@ impl Record {
     /// replacement since the sync base" a cheap scoped diff. `None` for
     /// records that cover nothing (plain assertions, genesis
     /// retractions).
-    pub fn coverage_entry(&self, version: &Version) -> Option<(Key, State<Datum>)> {
+    pub fn coverage_entry(
+        &self,
+        version: &Version,
+        manifest: &Manifest,
+    ) -> Option<(Key, State<Datum>)> {
         let claim = self.claim();
         if claim.cause.versions().is_empty() {
             return None;
         }
-        let key = coverage_key(version, &claim.of, &claim.the, &claim.is);
+        let key = coverage_key(version, &claim.of, &claim.the, &claim.is, manifest);
         let mut datum = Datum::default();
         datum.version = Some(*version);
         datum.supersedes = claim.cause.versions().to_vec();

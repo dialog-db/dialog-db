@@ -62,7 +62,7 @@ use futures_util::future::try_join_all;
 
 use crate::Value;
 use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version};
-use crate::key::value_reference;
+use crate::key::ValueReference;
 use crate::key::varkey::{ValueRef, build_key, parse_key, parse_key_ref, record_cell, unparsed};
 use crate::model::decode_value;
 use crate::tree::Corpus;
@@ -413,8 +413,9 @@ fn is_of_record(record_key: &Key, key: &Key) -> bool {
     if record_key.as_ref().first() == Some(&HISTORY_KEY_TAG) {
         key.as_ref().get(1..) == record_key.as_ref().get(RECORDED_CLAIM..)
     } else {
-        // A coverage record holds the hash of the value alone.
-        value_reference(record_key).is_some_and(|value| value_reference(key) == Some(value))
+        // A coverage record holds a reference to the value alone.
+        ValueReference::of(record_key)
+            .is_some_and(|value| ValueReference::of(key).is_some_and(|other| value.matches(&other)))
     }
 }
 
@@ -460,9 +461,10 @@ where
 /// entity-ordered key of the claim holds after its tag.
 const RECORDED_CLAIM: usize = 1 + VERSION_LENGTH;
 
-/// The claims retracted in the cell of the coverage record at `key` by the
-/// revision that made it, each as the bytes its keys share
-/// ([`RECORDED_CLAIM`]).
+/// The claim that the coverage record at `key` retracts, as the bytes its keys
+/// share ([`RECORDED_CLAIM`]), by the record it mirrors. For one of a release
+/// that did not say of which type the value is, every claim of the cell that
+/// the same revision retracted.
 async fn retractions_beside<Backend>(
     key: &Key,
     tree: &Corpus,
@@ -477,6 +479,7 @@ where
     let Some((entity, attribute)) = record_cell(key.as_ref()) else {
         return Ok(Vec::new());
     };
+    let retracts = ValueReference::of(key).filter(ValueReference::is_typed);
     let mut start = vec![HISTORY_KEY_TAG];
     start.extend_from_slice(&key.as_ref()[1..RECORDED_CLAIM]);
     encode_bytes(&entity, &mut start);
@@ -488,7 +491,10 @@ where
     let mut retracted = Vec::new();
     while let Some(entry) = futures_util::StreamExt::next(&mut records).await {
         let entry = entry?;
-        if matches!(&entry.value, State::Added(record) if record.retraction) {
+        let mirrored = retracts.is_none_or(|value| {
+            ValueReference::of(&entry.key).is_none_or(|other| value.matches(&other))
+        });
+        if mirrored && matches!(&entry.value, State::Added(record) if record.retraction) {
             retracted.push(entry.key.as_ref()[RECORDED_CLAIM..].to_vec());
         }
     }
