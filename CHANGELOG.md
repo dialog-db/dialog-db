@@ -362,6 +362,12 @@ What this changes for you:
   `_` and a premise under `unless` bind nothing that may be missing and are
   written as before. No existing document is refused by this: a whole claim
   could not be typed `(option …)`.
+- **Breaking.** So is one read from a member of a record claimed
+  `(option …)`, `(?p :app/card {:nick ?n})`
+  ([#1878](https://github.com/dialog-db/dialog-db/issues/1878)). It skipped
+  the records without the member. Write `{:nick (option ?n)}`, and `(text ?n)`
+  beside it for the records that have it. A concept that no claim is written
+  for is read as before.
 - An entity that only optional premises name is refused
   (`Error::OnlyOptional`). It was refused for a named variable with a message
   of the engine's, and for `_` when the select ran.
@@ -481,9 +487,9 @@ check that knew of none refused, or misread, what the branch defines.
 #### Compatibility and migration
 
 - What a stored rule reads and writes is kept by the attribute, and a claim's
-  `(option …)` is no part of it. So a rule that reads plainly, or writes what
-  may be missing, runs as it did on any replica once the claim is changed;
-  it is refused only when its text is submitted again. Nothing is rewritten.
+  `(option …)` is no part of it, of a whole value or of a member. So a rule
+  that reads plainly, or writes what may be missing, runs as it did on any
+  replica; it is refused only when its text is submitted again. Nothing is rewritten.
 - A macro that marks a key (above) is stored as it is written, in the
   encoding there was. An older release refuses the rule and uses no form by
   it, with a warning at the form. It also refuses a document that claims
@@ -2057,6 +2063,31 @@ it admits, and nothing said which one it was.
   to run.
 - A history that 0.5.0 wrote with such a hole is opened, read, pulled and
   merged past it.
+
+### A poll of a live query answers as of one head
+
+[#1827](https://github.com/dialog-db/dialog-db/pull/1827), for [#678](https://github.com/dialog-db/dialog-db/issues/678).
+
+A poll that finds many entities touched evaluates its query once for each.
+Each evaluation read the branch at the head it stood at by then, and a stack's
+layers likewise, so a commit landing in the middle gave rows of two heads in
+one answer. The next poll put it right.
+
+What this changes for you:
+
+- What a poll answers held at one head: the one it found when it began. A
+  commit, or a write into a memory layer or into the session overlay, that
+  lands while it reads is answered by the next poll.
+- Through a stack each durable layer is read where that head points it, and
+  each memory layer as it stood then.
+- A write of the branch and of a memory layer together, made on another thread
+  while a poll begins, can still be met half done: the poll then answers with
+  one of the two, and the next poll puts it right. Where writes and polls run
+  on two threads this is met more often than before
+  ([#1910](https://github.com/dialog-db/dialog-db/issues/1910)).
+- A poll asks the store for what it asked before.
+
+Why: an answer made of two heads is one no reader could have been given.
 
 ### Breaking: a stored fold is named by its own rule, and nothing else answers under its name
 

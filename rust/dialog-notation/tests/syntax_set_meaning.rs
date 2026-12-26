@@ -849,27 +849,37 @@ async fn an_expansion_reads_an_optional_claim_by_its_mark() -> Result<()> {
         format!(
             "(claim (:app/name text) :demo.app/name)\n\
              (claim (:app/nick (option text)) :demo.app/nick)\n\
+             (claim (:app/card {{:name text :nick (option text)}}) :demo.app/card)\n\
              (claim (:app/shown text) :demo.app/shown)\n\
              (deduce (?f :syntax-expansion* `(deduce (?p :app/shown ?n) {premises}))\n  \
              (?f :syntax-form `(app/show ?p ?n)))\n\
              (app/show ?who ?nick)"
         )
     };
-    let (refused, analyzed) = checked(&text("(?p :app/name _) (?p :app/nick ?n)")).await?;
-    assert!(
-        matches!(refused.as_slice(), [Error::ReadUnmarked(_)]),
-        "{refused:?}"
-    );
-    assert!(analyzed.is_empty(), "{analyzed:?}");
+    for plain in [
+        "(?p :app/name _) (?p :app/nick ?n)",
+        "(?p :app/card {:nick ?n})",
+    ] {
+        let (refused, analyzed) = checked(&text(plain)).await?;
+        assert!(
+            matches!(refused.as_slice(), [Error::ReadUnmarked(_)]),
+            "{plain}: {refused:?}"
+        );
+        assert!(analyzed.is_empty(), "{plain}: {analyzed:?}");
+    }
     let (refused, _) = checked(&text("(?p :app/nick (option ?n)) (text ?n)")).await?;
     assert!(
         matches!(refused.as_slice(), [Error::OnlyOptional(..)]),
         "{refused:?}"
     );
-    let marked = "(?p :app/name _) (?p :app/nick (option ?n)) (text ?n)";
-    let (refused, analyzed) = checked(&text(marked)).await?;
-    assert!(refused.is_empty(), "{refused:?}");
-    assert_eq!(analyzed.len(), 1, "{analyzed:?}");
+    for marked in [
+        "(?p :app/name _) (?p :app/nick (option ?n)) (text ?n)",
+        "(?p :app/card {:nick (option ?n)}) (text ?n)",
+    ] {
+        let (refused, analyzed) = checked(&text(marked)).await?;
+        assert!(refused.is_empty(), "{marked}: {refused:?}");
+        assert_eq!(analyzed.len(), 1, "{marked}: {analyzed:?}");
+    }
     Ok(())
 }
 

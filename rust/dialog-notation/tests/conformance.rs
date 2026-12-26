@@ -166,7 +166,7 @@ const DATED: &str = r#"
 const DATED_LEVELS: &[Level] = &[
     root("(app:main :app/name _)"),
     rows("(?item :item/dated {:title ?title})", &["item"]),
-    rows("(?item :item/dated {:due ?due})", &[]),
+    rows("(?item :item/dated {:due (option ?due)}) (text ?due)", &[]),
 ];
 
 /// An item with no due date, one given a date, the date changed and
