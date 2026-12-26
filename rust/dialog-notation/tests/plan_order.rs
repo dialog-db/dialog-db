@@ -6,10 +6,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use dialog_notation::{Analyzer, Step, check};
 use dialog_query::rule::TypeEnv;
 use dialog_query::{Conjunction, Environment, Plan, Planner, Premise};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -139,6 +143,66 @@ fn it_plans_an_election_alike_whatever_it_is_called() -> Result<()> {
                 assert_eq!(found.len(), 2, "an election is two rules");
                 let first = first.get_or_insert_with(|| found.clone());
                 assert_eq!(&found, first, "{concept}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What the rule below reads where `x:1` holds `firsts` things by the first
+/// relation and `seconds` by the second, each with a thing of its own by the
+/// third or the fourth, and one of each meet. `names` are the relations'.
+async fn rows_joined(names: &[&str; 4], firsts: usize, seconds: usize) -> Result<usize> {
+    let [first, second, third, fourth] = names;
+    let mut book = Notebook::open().await?;
+    let mut facts = String::from("(claim (:k/n* natural) :x.k/n) (assert (x:1 :k/n* 1))\n");
+    for name in names {
+        facts += &format!("(claim (:f/{name}* entity) :x.f/{name})\n");
+    }
+    for at in 0..firsts {
+        facts +=
+            &format!("(assert (x:1 :f/{first}* a:{at})) (assert (a:{at} :f/{third}* c:{at}))\n");
+    }
+    for at in 0..seconds {
+        let met = if at == 0 { 0 } else { firsts + at };
+        facts +=
+            &format!("(assert (x:1 :f/{second}* b:{at})) (assert (b:{at} :f/{fourth}* c:{met}))\n");
+    }
+    book.submit(&facts).await?;
+    book.submit(&format!(
+        "(deduce (?x :k/n* ?m) (?x :k/n* ?n) (?n < 3) ({{:of ?n :with 1}} math/sum ?m)
+           (?x :f/{first}* ?p) (?x :f/{second}* ?q) (?p :f/{third}* ?c) (?q :f/{fourth}* ?c))"
+    ))
+    .await?;
+    let query = book.select("(select (?x :k/n* ?v))")?;
+    let mut read = book.branch.subscribe(query.select.clone()).counting();
+    read.poll(&book.operator).await?;
+    assert_eq!(read.results().iter().count(), 3, "{names:?}");
+    read.rows_read().context("a counting subscription counts")
+}
+
+/// A rule that goes from one thing by two relations of many values, and on
+/// from what each finds to where they meet, reads what each holds, whatever
+/// the relations are called. Under some names it read every pair of the two
+/// (#1482, #1190).
+#[dialog_common::test]
+async fn it_joins_two_paths_alike_whatever_they_are_called() -> Result<()> {
+    const EACH: usize = 40;
+    // The rule runs once for each of the numbers 1, 2 and 3, and a round
+    // reads by the four relations.
+    const MOST: usize = 3 * 4 * EACH;
+    let letters = ["a", "b", "y", "z"];
+    for one in letters {
+        for two in letters {
+            for three in letters {
+                for four in letters {
+                    let names = [one, two, three, four];
+                    if names.iter().collect::<BTreeSet<_>>().len() < names.len() {
+                        continue;
+                    }
+                    let read = rows_joined(&names, EACH, EACH).await?;
+                    assert!(read <= MOST, "{names:?} read {read} rows");
+                }
             }
         }
     }
