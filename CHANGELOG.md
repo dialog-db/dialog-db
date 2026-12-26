@@ -1363,7 +1363,7 @@ Why: how many rows there are is not part of the question.
 
 ### A recursion that makes values costs the same whatever its relations are called
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1926](https://github.com/dialog-db/dialog-db/issues/1926).
+[#1938](https://github.com/dialog-db/dialog-db/pull/1938), for [#1926](https://github.com/dialog-db/dialog-db/issues/1926).
 
 A recursive rule that makes values, a count or a sum, keeps what its body finds
 of each thing between its rounds, and joins the body one read at a time. Of the
