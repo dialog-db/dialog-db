@@ -99,7 +99,7 @@ use dialog_effects::memory::Resolve;
 use dialog_query::concept::query::affected::{
     Elected, affected_by_body, affected_entities, elected_attributes, elected_attributes_of_body,
 };
-use dialog_query::concept::query::fixpoint::{Continuation, InMemoryAnswerTable};
+use dialog_query::concept::query::fixpoint::{Continuation, Retained};
 use dialog_query::error::EvaluationError;
 use dialog_query::query::{Application, Output as _, Restriction};
 use dialog_query::source::SelectRules;
@@ -568,10 +568,10 @@ pub struct Subscription<Q: Application> {
     /// The last evaluation's full result, retained to compute the
     /// next delta, indexed by the entity each row is about.
     results: Kept<Q::Conclusion>,
-    /// The retained fixpoint answer table when the subscribed
-    /// concept is recursive: additions extend it semi-naively;
-    /// recomputes rebuild into it.
-    fixpoint: Arc<Mutex<Option<InMemoryAnswerTable>>>,
+    /// The retained fixpoint answer tables when the subscribed
+    /// concept is recursive: additions extend them semi-naively;
+    /// recomputes rebuild them.
+    fixpoint: Arc<Mutex<Retained>>,
     initialized: bool,
     /// Full evaluations performed (first poll + fallbacks).
     recomputes: usize,
@@ -645,7 +645,7 @@ impl<Q: Application> Subscription<Q> {
             generation: 0,
             demand: Demand::new(),
             results: Kept::default(),
-            fixpoint: Arc::new(Mutex::new(None)),
+            fixpoint: Arc::default(),
             initialized: false,
             recomputes: 0,
             maintenances: 0,
@@ -675,7 +675,7 @@ impl<Q: Application> Subscription<Q> {
         if self.initialized {
             self.relaid = true;
             // The retained fixpoint was reached without what is laid.
-            self.fixpoint = Arc::new(Mutex::new(None));
+            self.fixpoint = Arc::default();
         }
         self
     }

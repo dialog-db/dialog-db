@@ -268,9 +268,10 @@ async fn waiting_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
     Ok(())
 }
 
-/// Entries of a collection on a cycle are evaluated together, so one that
-/// elects over the cycle may be read by no other entry: the reader is
-/// refused where a read would set it aside, and the rest answers.
+/// An entry that elects over the cycle of another entry may be read by a
+/// third: neither is on the cycle, so the reader is accepted and answers. A
+/// rule that takes what is elected back into the cycle puts the elector on
+/// it, and is refused.
 async fn collection_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -283,15 +284,17 @@ async fn collection_scenario<S: PeerSpace>(
     rules.push(entry(text("b"), Some("max"), vec![best_of("p", "a")])?);
     together(&branch, session, &rules).await?;
     let reader = entry(text("c"), None, vec![best_of("p", "b")])?;
+    together(&branch, session, from_ref(&reader)).await?;
+    let closing = entry(text("a"), None, vec![best_of("p", "c")])?;
     let head = branch.revision();
-    let refused = together(&branch, session, from_ref(&reader)).await;
+    let refused = together(&branch, session, from_ref(&closing)).await;
     assert!(
         matches!(
             &refused,
             Err(CommitError::InvalidRule {
                 rule,
                 reason: RuleError::ElectedRecursion { .. }
-            }) if *rule == reader.this()
+            }) if *rule == closing.this()
         ),
         "{refused:?}"
     );
@@ -299,6 +302,7 @@ async fn collection_scenario<S: PeerSpace>(
     assert_eq!(set_aside(&branch, session).await?, 0);
     let sevens = vec![("p:1".to_string(), 7), ("p:2".to_string(), 7)];
     assert_eq!(entries(&branch, session, "b").await?, sevens);
+    assert_eq!(entries(&branch, session, "c").await?, sevens);
     Ok(())
 }
 
@@ -342,5 +346,5 @@ providers!({
     it_refuses_an_elector_on_a_loop_in_every_order => refusing_scenario,
     it_sets_aside_a_loop_two_replicas_close => meeting_scenario,
     it_refuses_what_puts_a_waiting_elector_on_a_loop => waiting_scenario,
-    it_refuses_a_reader_of_an_entry_electing_over_its_collections_cycle => collection_scenario,
+    it_refuses_what_takes_an_elected_entry_back_into_a_cycle => collection_scenario,
 });

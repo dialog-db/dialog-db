@@ -678,15 +678,13 @@ async fn a_relation_reading_the_entry_of_its_own_name_closes_a_cycle_from_any_en
     Ok(())
 }
 
-/// Known limit for milestone 1.1: a collection with a real entry-level
-/// cycle (the entry under `"a"` concluded from itself) is analysed whole,
-/// so a rule reading the entry under `"b"` and a rule concluding the
-/// entry under `"c"` under a negation of what the first concludes are
-/// still taken for a cycle. The concluder is set aside and reported in
-/// `dialog.rule/quarantined`, the same whichever read comes first, while
-/// the recursion on `"a"` still reaches its fixpoint.
+/// A loop of one entry (the entry under `"a"` concluded from itself) says
+/// nothing of the others: a rule reading the entry under `"b"` and a rule
+/// concluding the entry under `"c"` under a negation of what the first
+/// concludes are on no cycle. Every rule answers, none is set aside, and
+/// the recursion on `"a"` reaches its fixpoint, whichever read comes first.
 #[dialog_common::test]
-async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Result<()> {
+async fn it_sets_aside_no_rule_on_other_keys_of_a_collection_on_a_cycle() -> Result<()> {
     const ENTRIES: &str = r#"
 (claim (:list/item* {text entity}) :xyz.list.item)
 (claim (:todo/title text) :xyz.todo/title)
@@ -706,8 +704,10 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
             "(select (?t :todo/done ?v))",
             &[r#"(todo:x :todo/done "y")"#],
         ),
-        // The concluder set aside, nothing is under "c".
-        (r#"(select (?l :list/item* {"c" ?t}))"#, &[]),
+        (
+            r#"(select (?l :list/item* {"c" ?t}))"#,
+            &[r#"(list:todos :list/item* {"c" todo:y})"#],
+        ),
         (
             r#"(select (?l :list/item* {"a" ?t}))"#,
             &[
@@ -721,13 +721,12 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
                 r#"(list:todos :list/item* {"a" todo:x})"#,
                 r#"(list:todos :list/item* {"a" todo:z})"#,
                 r#"(list:todos :list/item* {"b" todo:x})"#,
+                r#"(list:todos :list/item* {"c" todo:y})"#,
             ],
         ),
     ];
-    let mut set_aside: Option<String> = None;
     for (first, _) in ends {
         let mut notebook = installed(ENTRIES, &[RECURSION, READ_B, CONCLUDE_C]).await?;
-        let mut left = Vec::new();
         let reads = ends
             .iter()
             .copied()
@@ -736,22 +735,12 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
         for (select, expected) in reads {
             let (rows, left_out) = read(&mut notebook, select).await?;
             assert_eq!(rows, expected, "{select}, {first} read first");
-            anyhow::ensure!(!left_out.is_empty(), "{select} reports the rule set aside");
-            left.extend(left_out);
-        }
-        let quarantined = quarantined(&mut notebook).await?;
-        let [quarantined] = <[String; 1]>::try_from(quarantined)
-            .map_err(|rows| anyhow::anyhow!("one rule is set aside: {rows:?}"))?;
-        for rule in left {
             assert!(
-                quarantined.contains(&rule.to_string()),
-                "a read leaves out the quarantined rule alone, not {rule}: {quarantined}"
+                left_out.is_empty(),
+                "{select}, {first} read first: {left_out:?}"
             );
         }
-        match &set_aside {
-            Some(known) => assert_eq!(*known, quarantined, "the same rule from {first}"),
-            None => set_aside = Some(quarantined),
-        }
+        assert_eq!(quarantined(&mut notebook).await?, Vec::<String>::new());
     }
     Ok(())
 }

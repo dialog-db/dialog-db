@@ -242,7 +242,13 @@ impl ConceptRules {
         self.recursion.as_ref()
     }
 
-    /// Attach a standing subscription's retained fixpoint. Only
+    /// These rules for a read no cycle of the program yields.
+    pub(crate) fn without_recursion(mut self) -> Self {
+        self.recursion = None;
+        self
+    }
+
+    /// Attach a standing subscription's retained fixpoints. Only
     /// consulted when the concept is recursive.
     pub fn with_continuation(mut self, continuation: Continuation) -> Self {
         self.continuation = Some(continuation);
@@ -330,19 +336,20 @@ impl ConceptRules {
     /// This bundle without the installed rules the program analysis
     /// quarantined: each closed a cycle through an absence test or an
     /// election, and evaluation leaves it out.
-    pub fn without(mut self, quarantined: &[Quarantine]) -> Self {
+    pub fn without(self, quarantined: &[Quarantine]) -> Self {
         if quarantined.is_empty() {
             return self;
         }
+        self.only(|rule| {
+            rule.compiled_identity()
+                .is_none_or(|this| !quarantined.iter().any(|set_aside| set_aside.rule == this))
+        })
+    }
+
+    /// These rules, of the installed ones those `keep` holds for alone.
+    pub(crate) fn only(mut self, keep: impl Fn(&DeductiveRule) -> bool) -> Self {
         let before = self.installed.len();
-        let kept: Vec<bool> = self
-            .installed
-            .iter()
-            .map(|rule| {
-                rule.compiled_identity()
-                    .is_none_or(|this| !quarantined.iter().any(|set_aside| set_aside.rule == this))
-            })
-            .collect();
+        let kept: Vec<bool> = self.installed.iter().map(keep).collect();
         let mut keep = kept.iter();
         self.installed
             .retain(|_| *keep.next().expect("one verdict per rule"));
