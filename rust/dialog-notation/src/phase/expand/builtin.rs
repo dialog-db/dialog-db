@@ -56,4 +56,10 @@ pub trait Macro: Debug + ConditionalSend + ConditionalSync {
         let _ = (form, relations);
         Ok(())
     }
+
+    /// Every refusal [`check`](Self::check) has of `form`, which a check
+    /// of a document says: that one, where a macro does not say more.
+    fn refusals(&self, form: &Syntax, relations: &Relations) -> Vec<Refusal> {
+        self.check(form, relations).err().into_iter().collect()
+    }
 }
