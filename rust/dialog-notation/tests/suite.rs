@@ -32,6 +32,8 @@ mod answers_kept;
 mod any_as_stored;
 #[path = "apply.rs"]
 mod apply;
+#[path = "blank_inputs.rs"]
+mod blank_inputs;
 #[path = "bound_field.rs"]
 mod bound_field;
 #[path = "channel_shorthand.rs"]
