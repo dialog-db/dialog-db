@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A head and an older snapshot, read in turn, keep a rule set each
 
-For [#1284](https://github.com/dialog-db/dialog-db/issues/1284).
+[#1875](https://github.com/dialog-db/dialog-db/pull/1875), for [#1284](https://github.com/dialog-db/dialog-db/issues/1284).
 
 A branch kept one assembled rule set for each spelling of a concept, so a read
 of a snapshot took the place of the head's, and the next read of the head
