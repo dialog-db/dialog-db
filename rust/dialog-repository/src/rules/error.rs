@@ -17,12 +17,14 @@ use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::LazyLock;
 
+use dialog_corpus::MAX_DEPTH;
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Update as _,
     Value,
 };
 use dialog_query::attribute::The;
+use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE, MAX_WEIGHT};
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{Deepening, FactDetail, ProgramAnalysis, Quarantine, QuarantineReason};
@@ -171,6 +173,17 @@ pub enum RuleError {
         /// The concepts the read went round, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule compiles, and the last read of the recursion it is part of
+    /// left it out, and answered what the other rules derive: with it the
+    /// recursion made or joined more rows than a read may (`MAX_MADE` in all,
+    /// `MAX_MADE_OF_ONE` about one thing, `MAX_JOINED`), as one without end
+    /// does. It lifts once a read finds that the recursion ends with it.
+    Unsettled {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The concepts of the recursion, sorted.
+        cycle: Vec<Entity>,
+    },
     /// The rule compiles, and with the other rules the branch holds it
     /// puts a relation on a cycle of rules that the cycle concludes or
     /// reads under two types (integer and float are two here). A cycle's
@@ -280,6 +293,7 @@ impl RuleError {
             RuleError::NeedsUnlisted { .. } => "needs-unlisted",
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
+            RuleError::Unsettled { .. } => "unsettled",
             RuleError::TypedRecursion { .. } => "typed-recursion",
             RuleError::Unkept { .. } => "unkept",
         }
@@ -298,6 +312,7 @@ impl RuleError {
             RuleError::Cycle { .. }
                 | RuleError::Deepens { .. }
                 | RuleError::ReadsItself { .. }
+                | RuleError::Unsettled { .. }
                 | RuleError::TypedRecursion { .. }
                 | RuleError::Unkept { .. }
                 | RuleError::Needs { .. }
@@ -310,7 +325,8 @@ impl RuleError {
     pub(crate) fn typed_recursion(rule: &DeductiveRule, reason: QuarantineReason) -> Self {
         let (QuarantineReason::Cycle { cycle, .. }
         | QuarantineReason::TypedRecursion { cycle, .. }
-        | QuarantineReason::Unkept { cycle, .. }) = &reason;
+        | QuarantineReason::Unkept { cycle, .. }
+        | QuarantineReason::Unsettled { cycle }) = &reason;
         RuleError::from(&Quarantine {
             rule: rule.this(),
             held: vec![rule.this()],
@@ -380,6 +396,7 @@ impl RuleError {
             QuarantineReason::Cycle { cycle, .. }
             | QuarantineReason::TypedRecursion { cycle, .. }
             | QuarantineReason::Unkept { cycle, .. } => cycle.clone(),
+            QuarantineReason::Unsettled { .. } => Vec::new(),
         };
         RuleError::ReadsItself {
             concept: quarantine.concept.clone(),
@@ -426,6 +443,7 @@ impl RuleError {
             RuleError::Cycle { .. }
             | RuleError::Deepens { .. }
             | RuleError::ReadsItself { .. }
+            | RuleError::Unsettled { .. }
             | RuleError::TypedRecursion { .. }
             | RuleError::Unkept { .. }
             | RuleError::Needs { .. }
@@ -450,6 +468,10 @@ impl From<&Quarantine> for RuleError {
                 by: Vec::new(),
             },
             QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
+                concept: quarantine.concept.clone(),
+                cycle: cycle.clone(),
+            },
+            QuarantineReason::Unsettled { cycle } => RuleError::Unsettled {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
             },
@@ -588,6 +610,21 @@ impl Display for RuleError {
                 write!(
                     f,
                     " that the analysis did not see, so the rule concluding {concept} is set aside"
+                )
+            }
+            RuleError::Unsettled { concept, cycle } => {
+                write!(f, "a recursion through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                write!(
+                    f,
+                    " goes over what a read may do with the rule concluding {concept}: \
+                     {MAX_MADE} values made in all, {MAX_MADE_OF_ONE} about one thing, \
+                     {MAX_JOINED} pairs of rows joined, {MAX_WEIGHT} bytes of text and \
+                     composites made in all, or \
+                     composites nested {MAX_DEPTH} deep. So the rule is left out; give it a \
+                     condition that ends it sooner"
                 )
             }
             RuleError::TypedRecursion {

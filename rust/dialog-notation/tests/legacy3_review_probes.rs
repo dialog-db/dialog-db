@@ -1,8 +1,8 @@
-//! The third legacy re-review's probes: the wider-float refusal on each
-//! path a declared `float` or `float64` reaches a `float32` field by,
-//! floats of a size no type declares still accepted there, a quotient
+//! The third legacy re-review's probes: the refusal of a wider number on
+//! each path a declared `natural` reaches a `natural8` field by, floats no
+//! claim declares accepted into a `float` field, a quotient
 //! under `unless`, a division by a zero, quotient operands that hold no
-//! number, a peer's values at the edges of `float32` read by each form
+//! number, a peer's values at the edges of `float` read by each form
 //! that compares one, and the identity of rules with no float and no
 //! division.
 
@@ -17,24 +17,29 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/f32 float32) :xyz.src/f32)
+(claim (:src/f2 float) :xyz.src/f2)
 (claim (:src/f float) :xyz.src/f)
 (claim (:src/g float) :xyz.src/g)
-(claim (:src/f64 float64) :xyz.src/f64)
+(claim (:src/f3 float) :xyz.src/f3)
 (claim (:src/n natural) :xyz.src/n)
+(claim (:src/n8 natural8) :xyz.src/n8)
+(claim (:dst/n8 natural8) :xyz.dst/n8)
+(claim (:x/rec8 {:a natural8 :b text}) :xyz.x/rec8)
+(claim (:x/keyed8 {text natural8}) :xyz.x.keyed8)
+(claim (:app/r8 {:r natural8 :t text}) :xyz.app/r8)
 (claim (:src/any any) :xyz.src/any)
 (claim (:src/t text) :xyz.src/t)
-(claim (:dst/f32 float32) :xyz.dst/f32)
+(claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/any any) :xyz.dst/any)
 (claim (:dst/f float) :xyz.dst/f)
-(claim (:x/rec {:a float32 :b text}) :xyz.x/rec)
-(claim (:x/keyed {text float32}) :xyz.x.keyed)
+(claim (:x/rec {:a float :b text}) :xyz.x/rec)
+(claim (:x/keyed {text float}) :xyz.x.keyed)
 (claim (:x/r {:a natural :b text}) :xyz.x/r)
-(claim (:p/a float32) :xyz.p/a)
+(claim (:p/a float) :xyz.p/a)
 (claim (:hit/a natural) :xyz.hit/a)
 (claim (:app/title text) :xyz.app/title)
 (claim (:app/page {:html any}) :xyz.app/page)
-(claim (:app/r {:r float32 :t text}) :xyz.app/r)"#;
+(claim (:app/r {:r float :t text}) :xyz.app/r)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.
@@ -103,52 +108,53 @@ async fn planted(notebook: &Notebook, the: &str, of: &str, is: dialog_query::Val
     Ok(())
 }
 
-/// A value of a declared `float` or `float64` reaching a `float32` field
-/// is `Error::Mistyped` at the check naming `float32` and the wider
-/// type, on every path: a record member, a keyed entry, a chain of `=`,
-/// arithmetic with one declared operand, a quotient of one, a concept's
-/// field whose claim says it, a variable also read as `any`, and a handler's send of a
+/// A value of a declared `natural` reaching a `natural8` field is
+/// `Error::Mistyped` at the check naming `natural8` and the wider type,
+/// `natural`, or `integer` of a difference and `float` of a quotient, on
+/// every path: a record member, a keyed entry, a chain of `=`, arithmetic
+/// with one declared operand, a quotient of one, a concept's field whose
+/// claim says it, a variable also read as `any`, and a handler's send of a
 /// command member.
 #[dialog_common::test]
-async fn it_refuses_a_declared_wider_float_into_float32_on_every_path() -> Result<()> {
+async fn it_refuses_a_declared_wider_number_into_a_sized_field_on_every_path() -> Result<()> {
     let documents = [
-        r#"(deduce (?p :x/rec {:a ?x :b "t"}) (?p :src/f ?x))"#,
-        r#"(induce {:when   #{(?p :src/f64 ?x)}
-                    :assert #{(?p :x/rec {:a ?x :b "t"})}})"#,
-        r#"(deduce (?p :x/keyed {"k" ?x}) (?p :src/f64 ?x))"#,
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) (?y = ?x))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) (?z = ?x) (?y = ?z))",
-        "(induce {:when   #{(?p :src/f64 ?x)
+        r#"(deduce (?p :x/rec8 {:a ?x :b "t"}) (?p :src/n ?x))"#,
+        r#"(induce {:when   #{(?p :src/n ?x)}
+                    :assert #{(?p :x/rec8 {:a ?x :b "t"})}})"#,
+        r#"(deduce (?p :x/keyed8 {"k" ?x}) (?p :src/n ?x))"#,
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) (?y = ?x))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) (?z = ?x) (?y = ?z))",
+        "(induce {:when   #{(?p :src/n ?x)
                             (?x = ?z)
                             (?z = ?y)}
-                  :assert #{(?p :dst/f32 ?y)}})",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :with 1} math/sum ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :subtract 1} math/difference ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/modulo ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) (?p :src/f64 ?x) \
+                  :assert #{(?p :dst/n8 ?y)}})",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :with 1} math/sum ?y))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :subtract 1} math/difference ?y))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math/modulo ?y))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n8 ?a) (?p :src/n ?x) \
          ({:of ?a :times ?x} math/product ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/quotient ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n ?n) (?p :src/f ?x) \
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math/quotient ?y))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?n) (?p :src/n ?x) \
          ({:of ?n :by ?x} math/quotient ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f ?x) ({:of ?x :by 2} math/quotient ?q) \
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math/quotient ?q) \
          ({:of ?q :with 0.5} math/sum ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n ?n) (?p :src/f ?x) \
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?n) (?p :src/f ?x) \
          ({:of ?n :by 2} math/quotient ?q) ({:of ?q :with ?x} math/sum ?y))",
-        "(deduce (?p :dst/f32 ?x) (?p :src/any ?x) (?p :src/f ?x))",
-        "(claim (:c/v {:f float}) :app.c/v) (concept (?p :c/v {:f ?x}) (?p :src/f ?x)) \
-         (deduce (?p :dst/f32 ?y) (?p :c/v {:f ?y}))",
-        r#"(view/html (?p :app/page [:button {:onclick (:app/r! {:r ?y :t "a"})} "go"])
-             (?p :src/f ?x) (?y = ?x))"#,
-        r#"(induce {:when   #{(?p :src/f64 ?x)
+        "(deduce (?p :dst/n8 ?x) (?p :src/any ?x) (?p :src/n ?x))",
+        "(claim (:c/v {:f natural}) :app.c/v) (concept (?p :c/v {:f ?x}) (?p :src/n ?x)) \
+         (deduce (?p :dst/n8 ?y) (?p :c/v {:f ?y}))",
+        r#"(view/html (?p :app/page [:button {:onclick (:app/r8! {:r ?y :t "a"})} "go"])
+             (?p :src/n ?x) (?y = ?x))"#,
+        r#"(induce {:when   #{(?p :src/n ?x)
                               ({:of ?x :by 2} math/quotient ?y)}
-                    :assert #{(?p :app/r! {:r ?y :t "a"})}})"#,
+                    :assert #{(?p :app/r8! {:r ?y :t "a"})}})"#,
     ];
     let mut wrong = Vec::new();
     for document in documents {
         let refused = refusals(document);
         if !matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
-            if mistyped.declared == "float32"
-                && (mistyped.bound == "float" || mistyped.bound == "float64"))
+            if mistyped.declared == "natural8"
+                && ["natural", "integer", "float"].contains(&mistyped.bound.as_str()))
         {
             wrong.push(format!("{document}: {refused:?}"));
         }
@@ -158,13 +164,13 @@ async fn it_refuses_a_declared_wider_float_into_float32_on_every_path() -> Resul
 }
 
 /// The refusal writes nothing: a document whose one form sends a
-/// declared `float` through `=` into a `float32` field installs nothing,
+/// declared `natural` through `=` into a `natural8` field installs nothing,
 /// and the field stays empty.
 #[dialog_common::test]
-async fn it_writes_nothing_of_a_refused_wider_float_chain() -> Result<()> {
-    let mut notebook = notebook(&["(assert (x:1 :src/f 0.1))"]).await?;
+async fn it_writes_nothing_of_a_refused_wider_number_chain() -> Result<()> {
+    let mut notebook = notebook(&["(assert (x:1 :src/n 300))"]).await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/f32 ?y) (?p :src/f ?x) (?z = ?x) (?y = ?z))")
+        .submit("(deduce (?p :dst/n8 ?y) (?p :src/n ?x) (?z = ?x) (?y = ?z))")
         .await;
     assert!(
         matches!(
@@ -175,30 +181,31 @@ async fn it_writes_nothing_of_a_refused_wider_float_chain() -> Result<()> {
         ),
         "{submitted:?}"
     );
-    let (rows, _) = notebook.submit("(select (?p :dst/f32 ?v))").await?;
+    let (rows, _) = notebook.submit("(select (?p :dst/n8 ?v))").await?;
     assert!(rows.is_empty(), "{rows:?}");
     Ok(())
 }
 
-/// A float of a size no type declares is accepted into a `float32`
-/// field and its members: a number written out, `=` to one, through a
-/// chain, arithmetic of a `float32` read and a number written out, a
-/// quotient of naturals, and a read of `any`; a sum of that quotient and
-/// a `float32` read is refused as a mix of number types.
+/// A float no claim declares is accepted into a `float` field and its
+/// members: a number written out, `=` to one, through a chain, arithmetic of
+/// a `float` read and a number written out, a quotient of naturals, a sum of
+/// one and a `float` read, and a read of `any`.
 #[dialog_common::test]
-async fn it_accepts_an_inferred_float_into_float32() -> Result<()> {
+async fn it_accepts_an_inferred_float_into_a_float_field() -> Result<()> {
     let documents = [
-        "(deduce (?p :dst/f32 0.1) (?p :src/n _))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n _) (?y = 0.1))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n _) (?z = 0.1) (?y = ?z))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?x) ({:of ?x :with 0.1} math/sum ?y))",
-        "(deduce (?p :dst/f32 ?y) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))",
+        "(deduce (?p :dst/f2 0.1) (?p :src/n _))",
+        "(deduce (?p :dst/f2 ?y) (?p :src/n _) (?y = 0.1))",
+        "(deduce (?p :dst/f2 ?y) (?p :src/n _) (?z = 0.1) (?y = ?z))",
+        "(deduce (?p :dst/f2 ?y) (?p :src/f2 ?x) ({:of ?x :with 0.1} math/sum ?y))",
+        "(deduce (?p :dst/f2 ?y) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))",
         r#"(deduce (?p :x/rec {:a ?y :b "t"}) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))"#,
         r#"(induce {:when   #{(?p :src/n ?x)
                               ({:of 1 :by ?x} math/quotient ?y)}
                     :assert #{(?p :x/keyed {"k" ?y})}})"#,
-        "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) ({:of ?a :by 3} math/quotient ?y))",
-        "(deduce (?p :dst/f32 ?x) (?p :src/any ?x))",
+        "(deduce (?p :dst/f2 ?y) (?p :src/f2 ?a) ({:of ?a :by 3} math/quotient ?y))",
+        "(deduce (?p :dst/f2 ?x) (?p :src/any ?x))",
+        "(deduce (?p :dst/f2 ?y) (?p :src/f2 ?a) (?p :src/n ?x) \
+         ({:of ?x :by 3} math/quotient ?q) ({:of ?q :with ?a} math/sum ?y))",
     ];
     let mut wrong = Vec::new();
     for document in documents {
@@ -206,15 +213,6 @@ async fn it_accepts_an_inferred_float_into_float32() -> Result<()> {
         if !refused.is_empty() {
             wrong.push(format!("{document}: {refused:?}"));
         }
-    }
-    // A sum of that quotient, a float, and a `float32` read is a mix of
-    // number types, refused at the check (the maintainer, 2026-12-16,
-    // "Approve narrowing").
-    let mixed = "(deduce (?p :dst/f32 ?y) (?p :src/f32 ?a) (?p :src/n ?x) \
-                 ({:of ?x :by 3} math/quotient ?q) ({:of ?q :with ?a} math/sum ?y))";
-    let refused = refusals(mixed);
-    if !matches!(refused.as_slice(), [Error::Unsupported(_)]) {
-        wrong.push(format!("{mixed}: {refused:?}"));
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
@@ -237,12 +235,10 @@ async fn it_divides_under_unless_as_outside_it() -> Result<()> {
     Ok(())
 }
 
-/// A division by a float zero read from a `float` field divides as a
-/// float does (the CHANGELOG: division by zero is unchanged, a quotient
-/// by a whole zero answers nothing): `3.0 / 0.0` and `3.0 / -0.0` are
-/// the infinities they were, while a whole zero answers nothing.
+/// A division by a float zero read from a `float` field answers nothing,
+/// `0.0` and `-0.0` alike, as one by a whole zero does (#1690).
 #[dialog_common::test]
-async fn it_divides_by_a_float_zero_as_before() -> Result<()> {
+async fn it_divides_nothing_by_a_float_zero() -> Result<()> {
     let mut notebook = notebook(&[
         "(deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/g ?y) ({:of ?x :by ?y} math/quotient ?r))",
         "(assert (x:1 :src/f 3.5)) (assert (x:1 :src/g 2.0))",
@@ -251,7 +247,7 @@ async fn it_divides_by_a_float_zero_as_before() -> Result<()> {
     ])
     .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
-    assert_eq!(subjects(&rows), ["x:1", "x:2", "x:3"], "{rows:?}");
+    assert_eq!(subjects(&rows), ["x:1"], "{rows:?}");
     Ok(())
 }
 
@@ -284,58 +280,42 @@ async fn it_refuses_a_quotient_of_a_subject_or_of_text_written_out() -> Result<(
     Ok(())
 }
 
-/// What a `float32` read makes of a stored 64-bit number: its nearest
-/// `float32`, or nothing past `float32`'s range.
-fn read32(value: f64) -> Option<f32> {
-    (!value.is_finite() || value.abs() <= f64::from(f32::MAX)).then_some(value as f32)
-}
-
-/// A peer's values at the edges of `float32`, either side of where they
-/// read as a constant `c` and past the type's range, the zeros, the
-/// subnormals and the infinities, read through a `float32` claim by a
-/// pattern of `c`, `=`, `!=`, `<`, `<=`, `>`, `>=`, a rule's body, and
-/// `unless` of a pattern, of `=` and of `<`: each answers the values
-/// whose `float32` reading compares with `c`'s nearest `float32` as the
-/// form asks, and none panics or loops.
+/// A peer's values either side of a constant `c`, the next `float` and the
+/// next a single float holds, the zeros, the subnormals, the largest and the
+/// infinities, read through a `float` claim by a pattern of `c`, `=`, `!=`,
+/// `<`, `<=`, `>`, `>=`, a rule's body, and `unless` of a pattern, of `=`
+/// and of `<`: each answers the values that compare with `c` as the form
+/// asks, and none panics or loops.
 #[dialog_common::test]
-async fn it_reads_a_peers_edge_values_under_float32_as_their_nearest() -> Result<()> {
-    let max = f64::from(f32::MAX);
-    let tiny = f64::from(f32::from_bits(1));
+async fn it_compares_a_peers_edge_values_as_they_are_stored() -> Result<()> {
     let mut wrong = Vec::new();
     for (literal, c) in [
-        ("0.0", 0.0f32),
-        (
-            "0.000000000000000000000000000000000000000000001401298464324817",
-            f32::from_bits(1),
-        ),
-        ("-2.5", -2.5f32),
-        ("3.4028234663852886e38", f32::MAX),
+        ("0.0", 0.0f64),
+        ("5e-324", f64::from_bits(1)),
+        ("-2.5", -2.5),
+        ("0.1", 0.1),
+        ("3.4028234663852886e38", f64::from(f32::MAX)),
+        ("1.7976931348623157e308", f64::MAX),
     ] {
+        let single = c as f32;
         let mut values: Vec<f64> = vec![
             0.0,
             -0.0,
-            tiny,
-            -tiny,
-            tiny / 2.0,
             f64::from_bits(1),
-            max,
-            f64::from_bits(max.to_bits() + 1),
-            -max,
-            1e39,
+            -f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            f64::from(f32::from_bits(1)),
+            f64::MAX,
+            f64::MIN,
             f64::INFINITY,
             f64::NEG_INFINITY,
-            f64::from(c),
+            c,
+            c.next_up(),
+            c.next_down(),
+            f64::from(single),
+            f64::from(single.next_up()),
+            f64::from(single.next_down()),
         ];
-        for neighbour in [c.next_up(), c.next_down()] {
-            if neighbour.is_finite() {
-                let edge = (f64::from(c) + f64::from(neighbour)) / 2.0;
-                values.extend([
-                    f64::from_bits(edge.to_bits() - 1),
-                    edge,
-                    f64::from_bits(edge.to_bits() + 1),
-                ]);
-            }
-        }
         let mut seen = std::collections::BTreeSet::new();
         values.retain(|value| seen.insert(value.to_bits()));
         let mut notebook = notebook(&[&format!(
@@ -360,10 +340,10 @@ async fn it_reads_a_peers_edge_values_under_float32_as_their_nearest() -> Result
                 Err(error) => wrong.push(format!("{literal}: planting {value:e}: {error}")),
             }
         }
-        let answer = |test: &dyn Fn(f32) -> bool| -> Vec<String> {
+        let answer = |test: &dyn Fn(f64) -> bool| -> Vec<String> {
             let mut subjects: Vec<String> = kept
                 .iter()
-                .filter(|(_, value)| read32(*value).is_some_and(test))
+                .filter(|(_, value)| test(*value))
                 .map(|(subject, _)| subject.clone())
                 .collect();
             subjects.sort();
@@ -442,12 +422,12 @@ async fn it_reads_a_peers_edge_values_under_float32_as_their_nearest() -> Result
 }
 
 /// Reads of a `natural`, a `float` and an `any` claim of a number
-/// written out are unchanged by the `float32` pin: `0.1` under `float`
-/// answers the 64-bit `0.1` alone, not the `float32` `0.1`; `3` under a
+/// written out: `0.1` under `float` answers the 64-bit `0.1` alone, not the
+/// `0.1` a single float holds; `3` under a
 /// natural answers `3` stored as a float `3.0`; and `0.1` under `any`
 /// answers the 64-bit `0.1` alone.
 #[dialog_common::test]
-async fn it_reads_unsized_claims_as_before() -> Result<()> {
+async fn it_reads_unsized_claims_as_stored() -> Result<()> {
     let mut notebook = notebook(&[]).await?;
     let near = f64::from(0.1f32);
     planted(
@@ -519,7 +499,7 @@ async fn it_prints_the_identities_of_rules_with_no_float() -> Result<()> {
         r#"(induce {:when   #{(?p :src/n ?n)
                               (unless (?n = 4))}
                     :assert #{(?p :app/title "x")}})"#,
-        r#"(deduce (?p :x/keyed {"k" ?v}) (?p :src/f32 ?v))"#,
+        r#"(deduce (?p :x/keyed {"k" ?v}) (?p :src/f2 ?v))"#,
         "(deduce (?p :dst/f ?v) (?p :src/f ?v) (?v < 0.5))",
     ] {
         let mut analyzer = Analyzer::new()?;
@@ -628,13 +608,12 @@ async fn it_shows_what_a_quotient_of_a_subject_answers() -> Result<()> {
     Ok(())
 }
 
-/// A number written out reaching a comparison with a `float32` read
-/// through a variable `=` ties to it reads as the number's nearest
-/// `float32`, as one written in the comparison does: a peer's 64-bit
-/// `0.1` and the `float32` `0.1` both equal `?w` of `0.1`, and neither
-/// is less than it.
+/// A number written out reaching a comparison with a `float` read
+/// through a variable `=` ties to it compares as one written in the
+/// comparison does: a peer's 64-bit `0.1` equals `?w` of `0.1`, and the
+/// `0.1` a single float holds, which is greater, does not.
 #[dialog_common::test]
-async fn it_compares_a_float32_read_with_a_literal_through_a_variable() -> Result<()> {
+async fn it_compares_a_float_read_with_a_literal_through_a_variable() -> Result<()> {
     let mut notebook = notebook(&[]).await?;
     planted(&notebook, "xyz.p/a", "x:1", dialog_query::Value::Float(0.1)).await?;
     planted(
@@ -647,21 +626,18 @@ async fn it_compares_a_float32_read_with_a_literal_through_a_variable() -> Resul
     planted(&notebook, "xyz.p/a", "x:3", dialog_query::Value::Float(0.5)).await?;
     let mut wrong = Vec::new();
     for (read, expected) in [
-        ("(select (?p :p/a ?v) (?v = 0.1))", vec!["x:1", "x:2"]),
-        (
-            "(select (?p :p/a ?v) (?w = 0.1) (?v = ?w))",
-            vec!["x:1", "x:2"],
-        ),
-        (
-            "(select (?p :p/a ?v) (?v = ?w) (?w = 0.1))",
-            vec!["x:1", "x:2"],
-        ),
+        ("(select (?p :p/a ?v) (?v = 0.1))", vec!["x:1"]),
+        ("(select (?p :p/a ?v) (?w = 0.1) (?v = ?w))", vec!["x:1"]),
+        ("(select (?p :p/a ?v) (?v = ?w) (?w = 0.1))", vec!["x:1"]),
         (
             "(select (?p :p/a ?v) (?w = 0.1) (unless (?v = ?w)))",
-            vec!["x:3"],
+            vec!["x:2", "x:3"],
         ),
         ("(select (?p :p/a ?v) (?w = 0.1) (?v < ?w))", vec![]),
-        ("(select (?p :p/a ?v) (?w = 0.1) (?v > ?w))", vec!["x:3"]),
+        (
+            "(select (?p :p/a ?v) (?w = 0.1) (?v > ?w))",
+            vec!["x:2", "x:3"],
+        ),
     ] {
         let (rows, _) = notebook.submit(read).await?;
         if subjects(&rows) != expected {

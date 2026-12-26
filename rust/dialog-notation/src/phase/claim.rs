@@ -515,8 +515,8 @@ pub(crate) fn number_holds(field: &str, value: &str) -> bool {
 /// float alone. A float type holds the float nearest a number written
 /// out, and refuses only one past its range (the maintainer, 2026-12-15:
 /// a literal flowing into a float type takes the nearest value of that
-/// type): `16777217` and `0.1` are `float32`s, `1e39` is none. `None`
-/// where it is none, or `word` is no number type.
+/// type): `9007199254740993` is a float. `None` where it is none, or `word`
+/// is no number type.
 /// A number a float type holds only to its nearest value is kept as that
 /// value where it is written (`super::resolve::nearest`); every other is
 /// kept as written.
@@ -543,9 +543,9 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
                 .contains(integer)
                 .then_some(Value::SignedInt(*integer))
         }
-        ("float", Value::UnsignedInt(natural)) => nearest_float(*natural as f64, size),
-        ("float", Value::SignedInt(integer)) => nearest_float(*integer as f64, size),
-        ("float", Value::Float(float)) => nearest_float(*float, size),
+        ("float", Value::UnsignedInt(natural)) => finite(*natural as f64),
+        ("float", Value::SignedInt(integer)) => finite(*integer as f64),
+        ("float", Value::Float(float)) => finite(*float),
         // A number written with a point is the number it is: `5.0` is 5,
         // one number with `5`, so a whole-number field holds it.
         ("natural" | "integer", Value::Float(float))
@@ -560,14 +560,9 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
     }
 }
 
-/// The float of `bits` bits nearest `float`, a number written out;
-/// `None` where it is past that float's range.
-fn nearest_float(float: f64, bits: Option<u32>) -> Option<Value> {
-    let nearest = match bits {
-        Some(32) => (float as f32) as f64,
-        _ => float,
-    };
-    nearest.is_finite().then_some(Value::Float(nearest))
+/// `float` as a value, `None` where it is an infinity.
+fn finite(float: f64) -> Option<Value> {
+    float.is_finite().then_some(Value::Float(float))
 }
 
 /// Validate a stored attribute using the engine's relation grammar and the

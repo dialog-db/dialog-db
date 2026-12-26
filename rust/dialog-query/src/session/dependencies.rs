@@ -315,6 +315,14 @@ pub enum QuarantineReason {
         /// The concepts of the relation's cycle, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule makes values, and an evaluation of its recursion left it out
+    /// as more rows were made than a read may
+    /// ([`Unsettled`](crate::source::Unsettled)). Other facts may let it
+    /// answer.
+    Unsettled {
+        /// The concepts of the recursion, sorted.
+        cycle: Vec<Entity>,
+    },
 }
 
 impl Quarantine {
@@ -323,7 +331,9 @@ impl Quarantine {
     pub fn tested(&self) -> Option<&Tested> {
         match &self.reason {
             QuarantineReason::Cycle { tested, .. } => tested.as_ref(),
-            QuarantineReason::TypedRecursion { .. } | QuarantineReason::Unkept { .. } => None,
+            QuarantineReason::TypedRecursion { .. }
+            | QuarantineReason::Unkept { .. }
+            | QuarantineReason::Unsettled { .. } => None,
         }
     }
 }
@@ -1081,6 +1091,9 @@ pub struct ProgramAnalysis {
     /// The attribute concepts some rule derives, by entity: what an
     /// unregistered concept's selecting rule reads through.
     derived: HashSet<Entity>,
+    /// Since when each rule that needs a relation derived is in force, by
+    /// the rule ([`in_force_since`](Self::in_force_since)).
+    waited: HashMap<Entity, Installed>,
 }
 
 /// The shape of a queried concept's dependency closure, as
@@ -1215,6 +1228,11 @@ fn first_installs<'r>(rules: &'r [RuleEdges<'_>]) -> HashMap<&'r Node, &'r Insta
         *earliest = (*earliest).min(&rule.installed);
     }
     first
+}
+
+/// Whether `rule` needs a relation derived.
+fn waits(rule: &RuleEdges<'_>) -> bool {
+    rule.source.is_some_and(|rule| !rule.needs().is_empty())
 }
 
 /// Since which install `rule` is in force: its own, or, where that is
@@ -1750,8 +1768,7 @@ impl Graph {
             };
             match rule.rule() {
                 Some(id) if rule.installed != Installed::Builtin => {
-                    let waits = rule.source.is_some_and(|rule| !rule.needs().is_empty());
-                    let since = match waits {
+                    let since = match waits(rule) {
                         true => in_force_since(rule, first.get_or_init(|| first_installs(rules))),
                         false => rule.installed.clone(),
                     };
@@ -2850,6 +2867,15 @@ impl ProgramAnalysis {
             })
             .collect();
 
+        let mut waited = HashMap::new();
+        if rules.iter().any(waits) {
+            let first = first_installs(&rules);
+            for rule in rules.iter().filter(|rule| waits(rule)) {
+                if let Some(id) = rule.rule() {
+                    waited.insert(id.clone(), in_force_since(rule, &first));
+                }
+            }
+        }
         let analysis = ProgramAnalysis {
             edges,
             aliases,
@@ -2857,6 +2883,7 @@ impl ProgramAnalysis {
             component,
             absences,
             quarantined,
+            waited,
             violations,
             // The caller's, which it gives the analysis it keeps.
             derived: HashSet::new(),
@@ -3194,6 +3221,13 @@ impl ProgramAnalysis {
                 (Some(x), Some(y)) => x == y,
                 _ => false,
             }
+    }
+
+    /// Since which install the rule `rule`, installed at `installed`, is in
+    /// force: from then, or from when a rule deriving a relation it needs
+    /// derived was installed, where that is later.
+    pub fn in_force_since<'s>(&'s self, rule: &Entity, installed: &'s Installed) -> &'s Installed {
+        self.waited.get(rule).unwrap_or(installed)
     }
 
     /// Check the queried concept's dependency closure: a closure

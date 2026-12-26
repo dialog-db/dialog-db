@@ -1113,16 +1113,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 refused.push((at, (path, error)));
                 continue;
             }
-            // A read of no declared type whose variable a number is tied
-            // to is read through the type the other reads give it, before
-            // the closure makes the number its value (#1071).
-            let lensed = super::resolve::hole_lenses(&body, known);
-            if lensed != body
-                && let Syntax::Application(_, operand) = tree
-            {
-                operand.items.truncate(1);
-                operand.items.extend(lensed);
-            }
             // One whose equalities are all it holds, `(?layer = :memory)`
             // beside an `unless`, keeps them: they are what must hold.
             let holds = |tree: &Syntax| {

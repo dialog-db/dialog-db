@@ -1796,6 +1796,7 @@ mod tests {
             Error::EventRead(..) => "event-read",
             Error::Handler(..) => "handler",
             Error::Unbuilt(..) => "unbuilt",
+            Error::SizedFloat(_) => "sized-float",
             Error::TypesNoRead(..) => "types-no-read",
             Error::Inert(_) => "inert",
             Error::DialogOwned(_) => "dialog-owned",

@@ -6,7 +6,9 @@
 //! recording, rule discovery ([`SelectRules`], and [`DerivesRelation`]
 //! to ask first whether any rule derives a relation, and [`SetAside`]
 //! to set aside a rule of a cycle evaluation found, told by
-//! [`AsideEpoch`] which rules the evaluation ran without), idempotent
+//! [`AsideEpoch`] which rules the evaluation ran without, and
+//! [`Unsettled`] to report the rules a recursion does not end with),
+//! idempotent
 //! content-addressed loads for resolver premises (tree nodes through
 //! [`archive::Load`], spilled values through [`blob::Load`]), and
 //! advisory replication hints ([`Preload`]) for ranges evaluation
@@ -23,7 +25,7 @@ use dialog_effects::{archive, blob};
 use dialog_search_tree::nodes;
 
 use crate::recall::BodyMemo;
-use crate::source::{AsideEpoch, DerivesRelation, SelectRules, SetAside};
+use crate::source::{AsideEpoch, DerivesRelation, SelectRules, SetAside, Settled, Unsettled};
 
 /// The full provider bundle premise evaluation requires. Blanket
 /// implemented: any environment providing the effects is a `Scope`.
@@ -37,6 +39,8 @@ pub trait Scope<'a>:
     + Provider<DerivesRelation>
     + Provider<SetAside>
     + Provider<AsideEpoch>
+    + Provider<Settled>
+    + Provider<Unsettled>
     + Provider<archive::Load>
     + Provider<nodes::Read<CorpusNode>>
     + Provider<nodes::Preload<CorpusNode>>
@@ -59,6 +63,8 @@ impl<'a, T> Scope<'a> for T where
         + Provider<DerivesRelation>
         + Provider<SetAside>
         + Provider<AsideEpoch>
+        + Provider<Settled>
+        + Provider<Unsettled>
         + Provider<archive::Load>
         + Provider<nodes::Read<CorpusNode>>
         + Provider<nodes::Preload<CorpusNode>>
