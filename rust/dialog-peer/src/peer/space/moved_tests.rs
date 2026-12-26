@@ -186,7 +186,7 @@ async fn it_opens_a_space_of_a_moved_directory_by_its_did() -> Result<()> {
     let (_root, a, b, did) = kept().await?;
     fs::rename(&a, &b)?;
     let moved = start(&b, &b).await?;
-    let notes = moved.open(&did.to_string()).await?;
+    let notes = moved.open(did.as_ref()).await?;
     assert_eq!(notes.did(), did);
     assert_eq!(moved.read(&notes).await?, texts(&["one"]));
     Ok(())

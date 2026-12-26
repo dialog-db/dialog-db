@@ -753,7 +753,11 @@ What this changes for you:
   `StorageError::Missing`, and when its identity does not read, the error of
   that. It created an empty space under the name where it could. To replace a
   space that is lost, call `create`.
-- An exhaustive `match` on `StorageError` has to name `Missing`.
+- Code that takes `StorageError::NotFound` from loading a space by its name or
+  its DID to mean "not on this device" has to take `Missing` as well: a space
+  this peer has a record of, and whose storage was deleted, now answers that.
+  The compiler points it out only where a `match` names every variant. Loading
+  from a `Location` answers `NotFound` as before.
 
 Why: a space's identity is what its remotes and its grants are bound to. A new
 one in its place answers from the device and never syncs with the others again.
