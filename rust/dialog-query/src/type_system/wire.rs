@@ -70,7 +70,8 @@ use std::error::Error as StdError;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
-use crate::corpus::{Entity, Type as ValueType, Value, decode_value, encode_value_owned};
+use crate::corpus::{Entity, Type as ValueType, Value, encode_value_owned};
+use crate::formula::number::Numeric;
 use crate::rule::body;
 
 use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinement, Type, Views};
@@ -311,7 +312,7 @@ fn encode_refinement(primitive: Primitive, refinement: &Refinement, out: &mut Ma
             [(&interval.lower, ">=", ">"), (&interval.upper, "<=", "<")]
         {
             if let Some(bound) = side
-                && let Some((value, _)) = decode_value(interval.value_type, &bound.encoded)
+                && let Some(value) = bound.value()
             {
                 values.push(value);
                 keys.push(if bound.inclusive { inclusive } else { strict });
@@ -319,6 +320,7 @@ fn encode_refinement(primitive: Primitive, refinement: &Refinement, out: &mut Ma
         }
         one_number(primitive, &mut values);
         one_integer(&mut values);
+        one_float(&mut values);
         for (value, key) in values.iter().zip(keys) {
             if let Some(literal) = value_to_json(value) {
                 out.insert(key.into(), literal);
@@ -409,6 +411,22 @@ fn one_integer(bounds: &mut [Value]) {
     }
 }
 
+/// Whole bounds beside a fractional one as floats, where a float is each of
+/// them exactly: a body holds two bounds of one type.
+fn one_float(bounds: &mut [Value]) {
+    if !bounds.iter().any(|bound| matches!(bound, Value::Float(_))) {
+        return;
+    }
+    for bound in bounds.iter_mut() {
+        if let Some(float) = Numeric::try_from(bound.clone())
+            .ok()
+            .and_then(|number| number.instantiate(ValueType::Float))
+        {
+            *bound = Value::from(float);
+        }
+    }
+}
+
 /// Why two bounds of different types are not one interval: an interval
 /// orders by the one type its bounds share, and integers are of one once
 /// [`one_integer`] has done what it can.
@@ -464,7 +482,7 @@ pub(crate) fn uninhabited(kind: &Type) -> Option<String> {
     let mut slots = Vec::with_capacity(2);
     for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
         let Some(bound) = bound else { continue };
-        let (value, _) = decode_value(interval.value_type, &bound.encoded)?;
+        let value = bound.value()?;
         bounds.push(value);
         slots.push(match (lower, bound.inclusive) {
             (true, true) => ">=",
@@ -699,7 +717,6 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
     let mut refinement = Refinement::default();
     let mut lower = None;
     let mut upper = None;
-    let mut bound_type = None;
     let mut bounds: Vec<Value> = Vec::with_capacity(2);
     let mut slots: Vec<&str> = Vec::with_capacity(2);
     for (slot, value) in map {
@@ -786,12 +803,8 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
         });
     }
     for (literal, slot) in bounds.iter().zip(slots) {
-        let value_type = literal.data_type();
-        if bound_type.is_some_and(|known| known != value_type) {
-            return Err(WireError::Malformed("bounds of two types"));
-        }
-        bound_type = Some(value_type);
         let bound = IntervalBound {
+            value_type: literal.data_type(),
             encoded: encode_value_owned(literal),
             inclusive: slot == ">=" || slot == "<=",
         };
@@ -804,12 +817,8 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
             return Err(WireError::Malformed("two bounds on one side"));
         }
     }
-    if let Some(value_type) = bound_type {
-        refinement.interval = Some(Box::new(Interval {
-            value_type,
-            lower,
-            upper,
-        }));
+    if lower.is_some() || upper.is_some() {
+        refinement.interval = Some(Box::new(Interval { lower, upper }));
     }
     Ok(if refinement.is_empty() {
         Type::Primitive(primitive)
@@ -1034,7 +1043,8 @@ fn bound_value(json: &Json) -> Result<Value, String> {
 }
 
 /// Why `kind` has no spelling a body reads back, with the bound it is
-/// for, when it has none: a bound that is a float but not a finite one.
+/// for, when it has none: a bound that is a float but not a finite one, or
+/// two bounds that no one type holds, as `2.5` and an integer past 2^53.
 /// A rule holding such a type is refused when it compiles, as a constant
 /// no body can carry is. A type built by [`Type::with_interval`] or read
 /// from a body holds no infinity at the end of its side, which bounds
@@ -1044,11 +1054,24 @@ fn bound_value(json: &Json) -> Result<Value, String> {
 /// absence.
 pub(crate) fn unspellable(kind: &Type) -> Option<(Value, &'static str)> {
     let interval = kind.refinement()?.interval.as_ref()?;
+    if let (Some(lower), Some(upper)) = (&interval.lower, &interval.upper) {
+        let mut bounds = [lower.value()?, upper.value()?];
+        one_number(kind.primitive_part(), &mut bounds);
+        one_integer(&mut bounds);
+        one_float(&mut bounds);
+        let [lower, upper] = bounds;
+        if lower.data_type() != upper.data_type() {
+            return Some((
+                upper,
+                "a stored rule bounds a type by two values of one type",
+            ));
+        }
+    }
     [&interval.lower, &interval.upper]
         .into_iter()
         .flatten()
-        .filter_map(|bound| decode_value(interval.value_type, &bound.encoded))
-        .find_map(|(value, _)| match value {
+        .filter_map(IntervalBound::value)
+        .find_map(|value| match value {
             Value::Float(float) if float.is_nan() => Some((value, "a type is not bounded by NaN")),
             Value::Float(float) if float.is_infinite() => {
                 Some((value, "a stored rule bounds a type by finite floats"))
