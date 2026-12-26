@@ -172,13 +172,12 @@ fn layers(query: &ConceptQuery) -> Vec<Asked<'_>> {
     fields
         .iter()
         .filter_map(|(_, field)| {
-            let slot = slot(field)?;
+            let slot = slot(field).filter(|slot| !settled.contains(slot))?;
             Some(Asked {
                 name: query.terms.get(&slot)?.name()?,
                 place: Place::Layer,
                 the: field.the().to_string(),
             })
-            .filter(|_| !settled.contains(&slot))
         })
         .collect()
 }
