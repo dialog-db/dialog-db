@@ -542,3 +542,462 @@ on_both_providers! {
         it_refuses_what_no_later_commit_would_find_on_a_volatile_replica,
         it_refuses_what_no_later_commit_would_find_on_a_filesystem_replica;
 }
+
+/// Over every short order: an earlier release's body comes, is moved here or
+/// by a peer, a second layer is pointed at a tree with rows, a save. What
+/// fires with blocks away until the end against what fires with them there.
+async fn zz_moved<S: PeerSpace>(
+    operator: Peer<S, Session>,
+    peer: Peer<S>,
+    deep: usize,
+) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let more = mint_apart(&repo, &operator, "more", done(&["doc:3"])?).await?;
+    let before: Entity = "rule:11111111111111111111111111111111".parse()?;
+    let rule = effect(None, None)?;
+    let body = Value::Bytes(rule.encode());
+    let ops = ["S1", "S2", "N", "L", "B", "U", "M"];
+    let mut scripts: Vec<Vec<&str>> = vec![vec![]];
+    let mut last = scripts.clone();
+    for depth in 1..=deep {
+        last = last
+            .iter()
+            .flat_map(|script| {
+                ops.iter().map(|op| {
+                    let mut script = script.clone();
+                    script.push(*op);
+                    script
+                })
+            })
+            .filter(|script| {
+                let once = |op: &str| script.iter().filter(|it| **it == op).count() < 2;
+                once("L")
+                    && once("S1")
+                    && once("S2")
+                    && once("N")
+                    && script.windows(2).all(|two| two[0] != two[1])
+            })
+            .collect();
+        // The longest ones only where a rule can move with a layer behind.
+        scripts.extend(
+            last.iter()
+                .filter(|script| {
+                    depth < 4
+                        || script.contains(&"L") && (script.contains(&"U") || script.contains(&"M"))
+                })
+                .cloned(),
+        );
+    }
+    let (mut total, mut differ, mut left_over) = (0, 0, 0);
+    let mut wrote = 0;
+    for (at, script) in scripts.iter().enumerate() {
+        for old in [false, true] {
+            let mut told: Vec<(&str, Vec<String>)> = Vec::new();
+            for way in ["there", "other", "log", "both"] {
+                total += 1;
+                let name = format!("m{at}-{old}-{way}");
+                let mut faults = Vec::new();
+                if way == "other" || way == "both" {
+                    faults.push((root(&minted), Fault::Away));
+                }
+                if way == "log" || way == "both" {
+                    faults.push((root(&more), Fault::Away));
+                }
+                if old {
+                    let branch = repo.branch(&name).open().perform(&operator).await?;
+                    let mut stored = Changes::new();
+                    stored.associate(
+                        source_attr(),
+                        before.clone(),
+                        body.clone(),
+                        Cardinality::One,
+                    );
+                    arrive(&branch, &operator, stored).await?;
+                }
+                let effects = if old { vec![] } else { vec![rule.clone()] };
+                let branch = holding(&repo, &operator, &name, effects, &minted).await?;
+                let mut rows: Vec<String> = Vec::new();
+                let take_away = async |rows: &mut Vec<String>| -> Result<()> {
+                    branch.refresh(&operator).await?;
+                    let stack = branch.stack().perform(&operator).await?;
+                    let now = seen(&stack, &operator, None).await?;
+                    let mut taken = Changes::new();
+                    for row in &now {
+                        let of = row.split(' ').next().unwrap_or_default().parse()?;
+                        taken.dissociate("log/seen".parse()?, of, Value::String("a".into()));
+                    }
+                    if !now.is_empty() {
+                        arrive(&branch, &operator, taken).await?;
+                        branch.refresh(&operator).await?;
+                    }
+                    rows.extend(now);
+                    Ok(())
+                };
+                for op in script {
+                    branch.refresh(&operator).await?;
+                    match *op {
+                        "S1" => commit_without(&repo, &operator, &name, &faults, done(&["doc:1"])?)
+                            .await
+                            .map(|_| ())?,
+                        "S2" => commit_without(&repo, &operator, &name, &faults, done(&["doc:2"])?)
+                            .await
+                            .map(|_| ())?,
+                        "N" => commit_without(&repo, &operator, &name, &faults, note("doc:9")?)
+                            .await
+                            .map(|_| ())?,
+                        "L" => point_at(&branch, &operator, LOG, &more).await?,
+                        "B" => {
+                            let mut back = Changes::new();
+                            back.associate(
+                                source_attr(),
+                                before.clone(),
+                                body.clone(),
+                                Cardinality::One,
+                            );
+                            arrive(&branch, &operator, back).await?;
+                        }
+                        "U" => {
+                            HeldCaches::of(&operator).clear();
+                            let failing = Failing::new(operator.clone());
+                            for (block, fault) in &faults {
+                                failing.fault(block.clone(), *fault);
+                            }
+                            let through = repo.branch(&name).open().perform(&failing).await?;
+                            through.upgrade_rules().perform(&failing).await?;
+                        }
+                        _ => {
+                            let mut moved = Changes::new();
+                            rule.clone().assert(&mut moved);
+                            moved.dissociate(source_attr(), before.clone(), body.clone());
+                            arrive(&branch, &operator, moved).await?;
+                        }
+                    }
+                    take_away(&mut rows).await?;
+                }
+                commit_without(&repo, &operator, &name, &faults, note("doc:8")?).await?;
+                take_away(&mut rows).await?;
+                HeldCaches::of(&operator).clear();
+                for of in ["doc:71", "doc:72"] {
+                    stacked!(branch, &operator, note(of)?);
+                    take_away(&mut rows).await?;
+                }
+                rows.sort();
+                if !rows.is_empty() {
+                    wrote += 1;
+                }
+                if !waiting(&repo, &operator, &name, &[]).await?.is_empty() {
+                    left_over += 1;
+                    println!("ZZ LEFT {script:?} old {old} {way}");
+                }
+                told.push((way, rows));
+            }
+            let there = told[0].1.clone();
+            for (way, rows) in &told[1..] {
+                if *rows != there {
+                    differ += 1;
+                    println!("ZZ DIFFER {script:?} old {old} {way}: {rows:?} there {there:?}");
+                }
+            }
+        }
+    }
+    println!("ZZ MOVED {total} runs, {wrote} wrote, {differ} differ, {left_over} left");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn zz_moved_volatile() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let deep = std::env::var("DEEP")
+        .ok()
+        .and_then(|it| it.parse().ok())
+        .unwrap_or(4);
+    zz_moved(operator, peer, deep).await
+}
+fn zz_change(op: &str) -> Result<Changes> {
+    let mut changes = Changes::new();
+    match op.trim_start_matches('P') {
+        "S1" => done(&["doc:1"])?.assert(&mut changes),
+        "S2" => done(&["doc:2"])?.assert(&mut changes),
+        "G1" => gone("doc:1")?.assert(&mut changes),
+        "E-" => effect(None, None)?.retract(&mut changes),
+        "E+" => effect(None, None)?.assert(&mut changes),
+        "B" => {
+            done(&["doc:1"])?.assert(&mut changes);
+            effect(None, None)?.assert(&mut changes);
+        }
+        "N" => note("doc:9")?.assert(&mut changes),
+        _ => unreachable!(),
+    }
+    Ok(changes)
+}
+
+async fn zz_sequences<S: PeerSpace>(
+    operator: Peer<S, Session>,
+    peer: Peer<S>,
+    depth: usize,
+    present: bool,
+) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    // `A` before one: that commit is on the branch alone.
+    let ops = [
+        "S1", "S2", "G1", "E-", "E+", "B", "N", "PS1", "PG1", "PE-", "PE+", "AS1", "AN", "AE+",
+    ];
+    let mut scripts: Vec<Vec<&str>> = vec![vec![]];
+    let mut last = scripts.clone();
+    for _ in 0..depth {
+        last = last
+            .iter()
+            .flat_map(|script| {
+                ops.iter().map(|op| {
+                    let mut script = script.clone();
+                    script.push(*op);
+                    script
+                })
+            })
+            .collect();
+        scripts.extend(last.clone());
+    }
+    let (mut total, mut refusals, mut twice, mut lost, mut left_over) = (0, 0, 0, 0, 0);
+    for (at, script) in scripts.iter().enumerate() {
+        for held in [true, false] {
+            total += 1;
+            let name = format!("z{at}-{held}");
+            let effects = if held {
+                vec![effect(None, None)?]
+            } else {
+                vec![]
+            };
+            let branch = holding(&repo, &operator, &name, effects, &minted).await?;
+            let blocks = match present {
+                true => vec![],
+                false => vec![(root(&minted), Fault::Away)],
+            };
+            let (mut there, mut one_there, mut two_there) = (held, false, false);
+            for op in script {
+                branch.refresh(&operator).await?;
+                let (apart, bare) = match op.strip_prefix('A') {
+                    Some(bare) => (true, bare),
+                    None => (false, *op),
+                };
+                let changes = zz_change(bare)?;
+                let before = branch.revision();
+                let landed = if bare.starts_with('P') {
+                    arrive(&branch, &operator, changes)
+                        .await
+                        .map(|_| ())
+                        .map_err(anyhow::Error::from)
+                } else if apart {
+                    let alone = async {
+                        HeldCaches::of(&operator).clear();
+                        let failing = Failing::new(operator.clone());
+                        for (block, fault) in &blocks {
+                            failing.fault(block.clone(), *fault);
+                        }
+                        let through = repo.branch(&name).open().perform(&failing).await?;
+                        alone!(through, &failing, changes);
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    alone.await
+                } else {
+                    commit_without(&repo, &operator, &name, &blocks, changes)
+                        .await
+                        .map(|_| ())
+                };
+                branch.refresh(&operator).await?;
+                if let Err(error) = landed {
+                    refusals += 1;
+                    assert_eq!(before, branch.revision(), "{script:?} wrote on a refusal");
+                    println!(
+                        "ZZ REFUSED {op} there {there}: {script:?} held {held} {}",
+                        error.to_string().chars().take(60).collect::<String>()
+                    );
+                    continue;
+                }
+                match bare.trim_start_matches('P') {
+                    "S1" => one_there = true,
+                    "S2" => two_there = true,
+                    "G1" => one_there = false,
+                    "E-" => there = false,
+                    "E+" => there = true,
+                    "B" => (there, one_there) = (true, true),
+                    _ => {}
+                }
+            }
+            HeldCaches::of(&operator).clear();
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            let early = fired(&branch, &operator).await?;
+            let [one, two] = after(&branch, &operator).await?;
+            let left = waiting(&repo, &operator, &name, &[]).await?.len();
+            let mut rows = [early.clone(), one.clone(), two.clone()].concat();
+            let count = rows.len();
+            rows.sort();
+            rows.dedup();
+            let said = format!("{script:?} held {held}: {early:?} {one:?} {two:?} left {left}");
+            if rows.len() != count {
+                twice += 1;
+                println!("ZZ TWICE {present} {said}");
+            }
+            let missing = |stands: bool, of: &str| there && stands && !rows.contains(&row(of, "a"));
+            if missing(one_there, "doc:1") || missing(two_there, "doc:2") {
+                lost += 1;
+                println!("ZZ LOST {said}");
+            }
+            if left > 0 {
+                left_over += 1;
+                println!("ZZ LEFT {said}");
+            }
+        }
+    }
+    println!("ZZ TOTAL {total} refused {refusals} twice {twice} lost {lost} left {left_over}");
+    Ok(())
+}
+
+/// Two branches that wait for one layer, one of which gets it back first.
+async fn zz_two<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let away = [(root(&minted), Fault::Away)];
+    for own in [false, true] {
+        for back in ["a", "b", "both"] {
+            let (one, two) = (format!("a-{own}-{back}"), format!("b-{own}-{back}"));
+            let a = holding(&repo, &operator, &one, vec![effect(None, None)?], &minted).await?;
+            let b = repo.branch(&two).open().perform(&operator).await?;
+            let pull = async |to: &str, from: &str| -> Result<()> {
+                let from = repo.branch(from).open().perform(&operator).await?;
+                let to = repo.branch(to).open().perform(&operator).await?;
+                to.pull(Download::MinimalRanges)
+                    .from(&from)
+                    .perform(&operator)
+                    .await?;
+                Ok(())
+            };
+            pull(&two, &one).await?;
+            b.refresh(&operator).await?;
+            stacked!(b, &operator, note("doc:51")?);
+            commit_without(&repo, &operator, &one, &away, done(&["doc:1"])?).await?;
+            if own {
+                commit_without(&repo, &operator, &two, &away, done(&["doc:2"])?).await?;
+            }
+            pull(&two, &one).await?;
+            commit_without(&repo, &operator, &two, &away, note("doc:7")?).await?;
+            pull(&one, &two).await?;
+            commit_without(&repo, &operator, &one, &away, note("doc:8")?).await?;
+            let mut said = Vec::new();
+            let order: &[&String] = match back {
+                "a" => &[&one, &two],
+                "b" => &[&two, &one],
+                _ => &[&one, &two],
+            };
+            for name in order {
+                HeldCaches::of(&operator).clear();
+                let branch = repo.branch(name.as_str()).open().perform(&operator).await?;
+                stacked!(branch, &operator, note("doc:60")?);
+                if back == "both" {
+                    let branch = repo
+                        .branch(order[1].as_str())
+                        .open()
+                        .perform(&operator)
+                        .await?;
+                    stacked!(branch, &operator, note("doc:62")?);
+                }
+                let stack = branch.stack().perform(&operator).await?;
+                said.push(format!("{name} {:?}", seen(&stack, &operator, None).await?));
+                pull(order[1], order[0]).await?;
+                pull(order[0], order[1]).await?;
+            }
+            for name in order {
+                let branch = repo.branch(name.as_str()).open().perform(&operator).await?;
+                said.push(format!(
+                    "then {name} {:?} {:?}",
+                    fired(&branch, &operator).await?,
+                    after(&branch, &operator).await?
+                ));
+                said.push(format!(
+                    "left {}",
+                    waiting(&repo, &operator, name, &[]).await?.len()
+                ));
+            }
+            println!("ZZ TWO own {own} back {back}: {said:?}");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn zz_volatile() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    zz_two(operator.clone(), peer.clone()).await?;
+    zz_sequences(operator.clone(), peer.clone(), 2, false).await?;
+    zz_sequences(operator, peer, 2, true).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn zz_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, peer) = crate::helpers::filesystem_session_with_peer(root.path()).await?;
+    zz_two(operator.clone(), peer.clone()).await?;
+    zz_sequences(operator, peer, 1, true).await
+}
+
+/// What fired with the layer there, and is saved again unchanged: with the
+/// layer there, and while it is away.
+#[dialog_common::test]
+async fn zz_restated() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    for (at, script) in [
+        &["S1"][..],
+        &["B"],
+        &["E+"],
+        &["N"],
+        &["S2"],
+        &["S1", "S1"],
+        &["S1", "S2"],
+        &["N", "S1"],
+        &["G1", "S1"],
+        &["PS1"],
+        &["N", "PS1"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for away in [false, true] {
+            for held_open in [false, true] {
+                let name = format!("r{at}-{away}-{held_open}");
+                let effects = vec![effect(None, None)?];
+                let branch = holding(&repo, &operator, &name, effects, &minted).await?;
+                stacked!(branch, &operator, zz_change("S1")?);
+                let first = fired(&branch, &operator).await?;
+                stacked!(branch, &operator, note("doc:70")?);
+                let blocks = match away {
+                    true => vec![(root(&minted), Fault::Away)],
+                    false => vec![],
+                };
+                for op in script {
+                    branch.refresh(&operator).await?;
+                    if op.starts_with('P') {
+                        arrive(&branch, &operator, zz_change(op)?).await?;
+                        if held_open {
+                            commit_without(&repo, &operator, &name, &blocks, note("doc:71")?)
+                                .await?;
+                        }
+                    } else {
+                        commit_without(&repo, &operator, &name, &blocks, zz_change(op)?).await?;
+                    }
+                }
+                HeldCaches::of(&operator).clear();
+                let branch = repo.branch(&name).open().perform(&operator).await?;
+                let then = fired(&branch, &operator).await?;
+                let [one, two] = after(&branch, &operator).await?;
+                println!(
+                    "ZZ RESTATED {script:?} away {away} {held_open}: first {first:?} then {then:?} {one:?} {two:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
