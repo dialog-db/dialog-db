@@ -411,6 +411,36 @@ fn it_types_every_body_of_arithmetic_ties_and_bounds() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A quotient of `math` that makes a decimal is refused, also where the
+/// variable it makes is bounded by numbers of three types. Such a rule once
+/// compiled, as its typing stopped before the decimal reached the quotient.
+#[dialog_common::test]
+fn it_refuses_machine_arithmetic_of_a_decimal_among_bounds_of_other_types() {
+    let when = vec![
+        read("t/a", "a", "integer:"),
+        read("t/c", "c", "decimal:2"),
+        tie("c", "b"),
+        tie("a", "b"),
+        json!({
+            "assert": "math/quotient",
+            "where": {
+                "of": spelled(&Value::Float(4.0)),
+                "by": spelled(&Value::UnsignedInt(0)),
+                "is": var("b")
+            }
+        }),
+        compared("a", ">", spelled(&Value::UnsignedInt(0))),
+        compared("a", ">", spelled(&Value::SignedInt(-4))),
+        compared("b", ">", spelled(&Value::Float(4.0))),
+    ];
+    let refused = compile(rule(when)).map(|rule| rule.this());
+    assert!(
+        matches!(&refused, Err(TypeError::TypeInference { reason })
+            if reason.contains("math/quotient uses machine arithmetic")),
+        "{refused:?}"
+    );
+}
+
 /// What `the` holds, read as `kind`, by entity.
 async fn rows(
     source: &TestEnv<'_>,

@@ -1118,6 +1118,13 @@ What this changes for you:
   type already has, where it dropped both. A rule holding a type bounded by a
   fraction and by a whole number that no float is exactly is refused when it
   compiles, `TypeError::UnencodableConstant`: no stored body can say it.
+- A few rules that compiled are refused. Their typing stopped before a type
+  reached the premise it does not fit. An integer `?a` and a `decimal(2)` `?c`
+  with `(?c = ?b) (?a = ?b) (?a > 0) (?a > (integer -4)) (?b > 4.0)`, where
+  `?b` is the `math/quotient` of `4.0` by `0`, is refused with
+  `TypeError::TypeInference`: `math/quotient` makes no decimal, and
+  `decimal/quotient` does. The same rule without its last bound was refused
+  before too.
 
 Why: a rule arrives from a peer already written, and one that never finishes
 compiling hangs every replica that reads it.
@@ -1128,6 +1135,11 @@ compiling hangs every replica that reads it.
   nothing to run. A stored rule with bounds of two number types on tied
   variables answers here. 0.5.0 compiles such a rule as well; earlier builds of
   0.6 hang on it.
+- A replica that holds one of the few rules now refused sets it aside when it
+  opens after the upgrade: the rule answers nothing, a query of
+  `dialog.rule/invalid` gives the reason, and every other rule and fact answers
+  as before. None of tonk's 121 rules is one, nor any of the 397 others kept
+  from 0.5.0 to test the upgrade that this release reads.
 - A rule built in Rust with a type that `with_interval` bounds by numbers of two
   types is another rule than before, as the type keeps its bounds.
 
