@@ -206,6 +206,156 @@ fn rename(text: &str, turn: usize) -> (String, BTreeMap<String, String>) {
 fn it_says_written_problems() {
     let forms: Vec<(&str, &str, Vec<&str>)> = vec![
         (
+            "fold",
+            "(select (?l :c/n ?n) %)",
+            vec![
+                "(?l :list/item* (count ?k))",
+                "(?l :no/a ?x)",
+                "(?l :no/b ?y)",
+            ],
+        ),
+        (
+            "fold2",
+            "(select (?l :list/item* (count ?k)) %)",
+            vec!["(?l :c/n ?n)", "(?l :no/a ?x)", "(?n != 3)"],
+        ),
+        (
+            "fold3",
+            "(select (?l :c/n ?n) %)",
+            vec!["(?l :c/score* (max ?k))", "(?l :c/t 7)", "(?l :no/b ?y)"],
+        ),
+        (
+            "foldrule",
+            "(deduce (?l :out/n ?k) %)",
+            vec![
+                "(?l :list/item* (count ?k))",
+                "(?l :no/a ?x)",
+                "(?l :c/t 7)",
+            ],
+        ),
+        (
+            "tiesel",
+            "(select (?c :c/n ?n) %)",
+            vec!["(?n = 3)", "(?c :no/a ?x)", "(?c :c/t 7)"],
+        ),
+        (
+            "tiesel2",
+            "(select (?c :c/n ?n) %)",
+            vec!["(?m = ?n)", "(?c :c/m ?m)", "(?c :no/a ?x)"],
+        ),
+        (
+            "tierule",
+            "(deduce (?c :out/n ?n) %)",
+            vec!["(?m = ?n)", "(?c :c/m ?m)", "(?c :no/a ?x)", "(?c :c/t 7)"],
+        ),
+        (
+            "tieinduce",
+            "(induce {:when #{%} :assert #{(?c :out/n ?n)}})",
+            vec!["(?m = ?n)", "(?c :c/m ?m)", "(?c :no/a ?x)", "(?c :c/t 7)"],
+        ),
+        (
+            "tieconcept",
+            "(concept (?c :it/is {:n ?n}) %)",
+            vec!["(?m = ?n)", "(?c :c/m ?m)", "(?c :no/a ?x)", "(?c :c/t 7)"],
+        ),
+        (
+            "tieafter",
+            "(select (?c :c/n ?n) %)",
+            vec![
+                "(?m = ?n)",
+                "(?c :c/m ?m)",
+                "(?c :c/t ?p)",
+                "(?c :c/tag ?p)",
+            ],
+        ),
+        (
+            "twice",
+            "(select (?c :c/n ?n) %)",
+            vec!["(?c :no/a ?x)", "(?c :no/a ?x)", "(?c :no/a ?y)"],
+        ),
+        (
+            "twicerule",
+            "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+            vec!["(?c :no/a ?x)", "(?c :no/a ?x)", "(?c :no/a ?y)"],
+        ),
+        (
+            "onefact",
+            "(select (?c :c/n ?n) %)",
+            vec!["(?c :no/a ?x :no/a ?y :c/t 7)", "(?c :c/m ?m)"],
+        ),
+        (
+            "writes",
+            "(induce {:when #{(?c :c/n ?n) (?c :c/t ?t)} :assert #{%}})",
+            vec![
+                "(?c :out/t ?n)",
+                "(?c :out/n ?t)",
+                "(?c :no/a ?n)",
+                "(?c :out/s :zzz)",
+            ],
+        ),
+        (
+            "writesret",
+            "(induce {:when #{(?c :c/n ?n) (?c :c/t ?t)} :assert #{(?c :out/t ?n)} :retract #{%}})",
+            vec!["(?c :out/n ?t)", "(?c :no/a ?n)"],
+        ),
+        (
+            "writemany",
+            "(induce {:when #{(?c :c/n ?n) (?c :c/t ?t)} :assert #{%}})",
+            vec!["(?c :out/t ?n :out/n ?t)", "(?c :no/a ?n)"],
+        ),
+        (
+            "unlessmany",
+            "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+            vec![
+                "(unless (?c :no/a ?x :no/b ?y))",
+                "(unless (?c :c/t 7))",
+                "(?c :c/t \"a\")",
+            ],
+        ),
+        (
+            "disj3",
+            "(select (?c :c/n ?n) %)",
+            vec!["(?c :c/t ?p)", "(?c :c/m ?p)", "(?c :c/tag ?p)"],
+        ),
+        (
+            "disj3rule",
+            "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+            vec!["(?c :c/t ?p)", "(?c :c/m ?p)", "(?c :c/tag ?p)"],
+        ),
+        (
+            "disjhead",
+            "(select (?c :c/n ?p) %)",
+            vec!["(?c :c/t ?p)", "(?c :no/a ?x)"],
+        ),
+        (
+            "cause",
+            "(select (?c :c/n ?n) %)",
+            vec![
+                "(?c :no/a ?f)",
+                "({:of ?f :with ?n} math/sum ?r)",
+                "(?c :c/t ?r)",
+            ],
+        ),
+        (
+            "causerule",
+            "(deduce (?c :out/n ?r) %)",
+            vec![
+                "(?c :no/a ?f)",
+                "({:of ?f :with 1} math/sum ?r)",
+                "(?c :c/t ?z)",
+            ],
+        ),
+        (
+            "causeunbound",
+            "(deduce (?c :out/n ?r) %)",
+            vec!["(?c :c/t 7)", "(?c :no/a ?r)"],
+        ),
+        (
+            "blank",
+            "(select ((entity ?c) :c/n (text ?n)) %)",
+            vec!["(?c :no/a ?x)", "(?c :c/t 7)"],
+        ),
+        (
             "TT sel",
             "(select (?c :c/n ?n) %)",
             vec![
