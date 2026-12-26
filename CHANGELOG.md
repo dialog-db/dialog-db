@@ -14,6 +14,22 @@ says how to cut a release.
 
 ## Unreleased
 
+### A stored rule this release cannot use stops no read
+
+For [#1924](https://github.com/dialog-db/dialog-db/issues/1924).
+
+A rule a peer or another release stored, whose body does not decode or does not
+compile here, failed every read of the relations it concludes, live and after the
+store was opened again.
+
+What this changes for you:
+
+- Such a rule concludes nothing. Every other rule and fact answers, and the log
+  says which rule was ignored and why.
+- `Branch::upgrade_rules` lists it under `undecodable`, as before.
+
+Why: no rule another replica stored may stop a read.
+
 ### A head states its format level, and a head at a level this release does not read is refused by its level
 
 A branch head (`Revision`) carries format fields, `Revision::format`:

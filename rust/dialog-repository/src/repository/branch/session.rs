@@ -1849,7 +1849,10 @@ impl<'a> QueryEnv<'a> {
     /// read found, from the first line's body cache when the same bytes
     /// were decoded before. A body under an entity it does not hash to is
     /// forged, corrupt, or stored by an earlier release (which
-    /// `Branch::upgrade_rules` re-installs), and is inert, as at commit.
+    /// `Branch::upgrade_rules` re-installs), and is inert, as at commit. So
+    /// is a body that does not compile, which a peer or a later release may
+    /// have stored: it is logged, `Branch::upgrade_rules` lists it as
+    /// undecodable, and every other rule and fact answers.
     fn pending_body(
         &self,
         rule_entity: Entity,
@@ -1865,7 +1868,13 @@ impl<'a> QueryEnv<'a> {
         {
             return Ok(Some(body));
         }
-        let rule = hydrate(bytes)?;
+        let rule = match hydrate(bytes) {
+            Ok(rule) => rule,
+            Err(reason) => {
+                tracing::warn!(rule = %rule_entity, %reason, "ignoring a stored rule that does not compile");
+                return Ok(None);
+            }
+        };
         if !rule.stored_as(&rule_entity) {
             return Ok(None);
         }
