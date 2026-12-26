@@ -27,7 +27,7 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{Branch, Entry, LayerDeclaration, LayerType, Stack, session_layer};
+use crate::{Branch, Entry, Stack, session_layer};
 
 /// The relation a rule deduces into.
 const DEDUCED: &str = "probe.read/deduced";
@@ -695,6 +695,8 @@ async fn cycle_tombstone_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
+    use crate::{LayerDeclaration, LayerType};
+
     let durable: Entity = "memory:aside".parse()?;
     for layer in [session_layer(), durable.clone()] {
         let repository = test_repo(session, peer).await;
