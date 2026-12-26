@@ -166,7 +166,7 @@ fn answered(rows: &[String]) -> BTreeSet<String> {
 /// every order of the premises.
 #[dialog_common::test]
 async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<()> {
-    let bodies: [(&[&str], &[&str]); 11] = [
+    let bodies: [(&[&str], &[&str]); 12] = [
         // One name in both places.
         (&["(?p :a/m (option ?v))"], &["z:1", "z:2"]),
         // Two of one type.
@@ -185,6 +185,10 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
         (
             &["(?p :a/m (option ?w))", "(?v = ?w)", "(?w < 9)"],
             &["z:1"],
+        ),
+        (
+            &["(?v = ?w)", "({:of ?w :by 2} math/quotient ?q)"],
+            &["z:1", "z:3", "z:4"],
         ),
         // What `=` holds of, `unless` leaves out.
         (
