@@ -100,7 +100,7 @@ fn part<'a>(input: &'a Syntax, name: &str) -> Option<&'a Syntax> {
 
 /// `syntax/bound`: a concept whose head's record holds a field that is
 /// a variable one `=` among its premises binds to a list written out,
-/// `(?view = [:ul ... #{[:li ?title]}])`, as the concept whose head holds
+/// `(?view = [:ul ... (distinct [:li ?title])])`, as the concept whose head holds
 /// the list, its spreads of rows read as the repeats a shape reads
 /// (`crate::view::shape::spread`), and the premises but that one, each
 /// with the list put where the variable is written ([`put`]). Whatever
@@ -110,9 +110,9 @@ fn part<'a>(input: &'a Syntax, name: &str) -> Option<&'a Syntax> {
 /// ({:head (?list :list/view {:html ?view})
 ///   :body [(?list :list/item* ?todo)
 ///          (?todo :todo/title ?title)
-///          (?view = [:ul ... #{[:li ?title]}])]}
+///          (?view = [:ul ... (distinct [:li ?title])])]}
 ///  syntax/bound
-///  {:head (?list :list/view {:html [:ul ... #{[:li ?title]}]})
+///  {:head (?list :list/view {:html [:ul ... (distinct [:li ?title])]})
 ///   :body [(?list :list/item* ?todo) (?todo :todo/title ?title)]})
 /// ```
 ///

@@ -2669,6 +2669,39 @@ rested on what this session had seen gave one document two verdicts.
 Restoring the clauses from the branch instead would let a rule a peer
 wrote refuse a local read that has an answer.
 
+### A set of rows is spread as `... (distinct ROW)`, and `... {?value ROW}` orders rows by any value
+
+[#1854](https://github.com/dialog-db/dialog-db/pull/1854), for [#1505](https://github.com/dialog-db/dialog-db/issues/1505).
+
+`[:ul ... (distinct [:li ?tag])]` holds a row for each tag, with no order its
+author gives. `[:ul ... {?tag [:li ?tag]}]` holds them in the order of the
+tag. The value need not be the key of a keyed collection any more: it is any
+value the row reads, a number in the order of numbers.
+
+What this changes for you:
+
+- Write `... (distinct ROW)` for `... #{ROW}`. Both are read as the same, and
+  the errors advise the new one. `... #{ROW}` will be refused in a later
+  change. `scripts/respell-spreads.py PATH...` rewrites it in `.rs`, `.clj`
+  and `.md` files, and with `--check` only counts.
+- `... {?value ROW}` was refused as `ShapeError::Unkeyed` where `?value` is no
+  key. It is still where it is an entity, a keyword or a case of a listing, a
+  value of a row above, or a name that no premise gives a value.
+- A value that a row holds several of tells rows apart: one stands for each.
+  One that a row holds one of only orders them, so writing it moves the row.
+- `(distinct ?x)` without the dots gathers values in a field, as before.
+- `(distinct {:a 1})` is `distinct` of one map. It was `distinct` with a part
+  named `a:`, in quoted data too.
+
+Why: `#{[:li ?tag]}` reads as a set of one element, and does not say that it
+repeats.
+
+#### Compatibility and migration
+
+- A branch stores nothing of a view, so there is nothing to run. A view is in
+  the document its host evaluates, and that is where the spelling has to be
+  changed before `... #{ROW}` is refused.
+
 ### Breaking: the rows of a view are what they show, whatever leads to them
 
 [#1450](https://github.com/dialog-db/dialog-db/pull/1450), fixes

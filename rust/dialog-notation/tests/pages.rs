@@ -414,8 +414,8 @@ async fn it_omits_a_repeat_with_no_row() -> Result<()> {
     assert!(
         matches!(refused.as_slice(), [refusal]
             if matches!(&refusal.refusal, Some(Error::Shape(ShapeError::Unread(repeat)))
-                if repeat == "... #{[:li ?title]}")
-                && refusal.message.starts_with("... #{[:li ?title]} repeats once per row")),
+                if repeat == "... (distinct [:li ?title])")
+                && refusal.message.starts_with("... (distinct [:li ?title]) repeats once per row")),
         "{refused:?}"
     );
     Ok(())

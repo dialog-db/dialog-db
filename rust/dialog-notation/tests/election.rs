@@ -658,9 +658,9 @@ const SCORES: &str = r#"
 /// `ShapeError::Unspread`; `(list ?x by: ?k)` is not accepted in any of
 /// these heads, so the message does not name it. A spread is named as each
 /// place takes it, and each is accepted where the message is raised:
-/// in markup an element a row, `[:ul ... #{[:li ?x]}]` (a spread of the
+/// in markup an element a row, `[:ul ... (distinct [:li ?x])]` (a spread of the
 /// bare value there is refused, `ShapeError::Unelemented`), and
-/// elsewhere the value, `[... #{?x}]`.
+/// elsewhere the value, `[... (distinct ?x)]`.
 #[dialog_common::test]
 async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Result<()> {
     for head in [
@@ -680,8 +680,8 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         for named in [
             "(max ?x)",
             "(min ?x)",
-            "[:ul ... #{[:li ?x]}]",
-            "[... #{?x}]",
+            "[:ul ... (distinct [:li ?x])]",
+            "[... (distinct ?x)]",
         ] {
             assert!(message.contains(named), "{head}: names {named}: {message}");
         }
@@ -689,10 +689,10 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
         // accepted there.
         let (spread, elsewhere) = match markup {
             true => (
-                head.replace("[:p ?x]", "[:ul ... #{[:li ?x]}]"),
-                head.replace("[:p ?x]", "[:ul ... #{?x}]"),
+                head.replace("[:p ?x]", "[:ul ... (distinct [:li ?x])]"),
+                head.replace("[:p ?x]", "[:ul ... (distinct ?x)]"),
             ),
-            false => (head.replace("?x})", "[... #{?x}]})"), String::new()),
+            false => (head.replace("?x})", "[... (distinct ?x)]})"), String::new()),
         };
         assert_eq!(refusal(&format!("{SCORES}\n{spread}"))?, None, "{spread}");
         if !elsewhere.is_empty() {

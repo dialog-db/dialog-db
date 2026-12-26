@@ -174,13 +174,13 @@ fn refusals(document: &str) -> Result<Vec<Error>> {
 }
 
 /// A list bound to a field that holds a spread of rows, `[:ul ...
-/// #{[:li ?t]}]`, read by a premise where the list cannot stand, is
+/// (distinct [:li ?t])]`, read by a premise where the list cannot stand, is
 /// refused as any other list is, `Error::Unsubstituted`, in a concept
 /// and in the view a display macro expands to, and never as a head the
 /// engine does not take (`track-concept.md` C35 item 5).
 #[dialog_common::test]
 fn a_bound_spread_read_where_the_list_cannot_stand_is_refused() -> Result<()> {
-    let binding = "(?h = [:ul ... #{[:li ?t]}])";
+    let binding = "(?h = [:ul ... (distinct [:li ?t])])";
     for head in [
         "(concept (?p :app/page {:html ?h})",
         "(view/html (?p :app/page ?h)",
@@ -484,7 +484,7 @@ async fn a_read_of_a_concept_is_not_refused_for_what_a_clause_binds() -> Result<
     assert_eq!(rows.len(), 2, "a page by the other clause: {rows:?}");
     for definition in [
         "(deduce (?p :x/seen* ?h) (?p :x/pair* {:a ?h :b ?h}))",
-        "(view/html (?p :app/page [:ul ... #{[:li ?h]}]) (?p :app/title _) (?p :x/pair* {:a ?h :b ?h}))",
+        "(view/html (?p :app/page [:ul ... (distinct [:li ?h])]) (?p :app/title _) (?p :x/pair* {:a ?h :b ?h}))",
     ] {
         let (_, said) = notebook.submit(definition).await?;
         assert!(

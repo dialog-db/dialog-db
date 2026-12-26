@@ -5,13 +5,12 @@
 //! map spreads its entries, `{... ?entries}`, and a read spreads the rest
 //! of a sequence, `?first ... ?more`:
 //!
-//! - `[:ul ... {?at [:li ?title]}]` holds a row for each entry of the
-//!   keyed collection or positional relation whose entry introduces it,
-//!   in the order of that entry's key `?at`; several rows at one
-//!   position all stand, none overrides another;
-//! - `[:ul ... #{[:li ?title]}]` holds a row for each match, a set with
-//!   no order its author gives: the rows stand in the order of their
-//!   identity.
+//! - `[:ul ... {?at [:li ?title]}]` holds the rows in the order of `?at`,
+//!   the key of the entry that introduces each or a value the row reads;
+//!   several rows at one position all stand, none overrides another;
+//! - `[:ul ... (distinct [:li ?title])]` holds a row for each match, a set
+//!   with no order its author gives: the rows stand in the order of their
+//!   identity. `... #{[:li ?title]}` is the same.
 //!
 //! A row's identity is natural either way: the variables of its part
 //! that nothing above it determines. A field whose value is a spread
@@ -136,19 +135,30 @@ pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {
     }
 }
 
+/// Whether `tree` applies `distinct`, the set of rows a spread says.
+fn distinct(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Application(operator, _)
+        if matches!(&**operator, Syntax::Reference(word) if word == Gather::Distinct.word()))
+}
+
 /// The spread `next` says after `...`: a keyed one, `{?at ROW}`, or a set,
-/// `#{ROW}`, as the node the shape reads.
+/// `(distinct ROW)` or `#{ROW}`, as the node the shape reads.
 fn node(next: &Syntax) -> Option<Syntax> {
-    let Syntax::Map(entries) = next else {
-        return None;
-    };
-    let [(key, row)] = entries.as_slice() else {
-        return None;
-    };
-    let items = match key {
-        Syntax::Variable(_) => vec![row.clone(), key.clone()],
-        // A set's member is under the empty name.
-        Syntax::Reference(name) if name.is_empty() && *row != Syntax::Blank => vec![row.clone()],
+    let items = match next {
+        Syntax::Application(_, operand) if distinct(next) && operand.terms.is_empty() => {
+            match operand.items.as_slice() {
+                [row] if *row != Syntax::Blank => vec![row.clone()],
+                _ => return None,
+            }
+        }
+        Syntax::Map(entries) => match entries.as_slice() {
+            [(key @ Syntax::Variable(_), row)] => vec![row.clone(), key.clone()],
+            // A set's member is under the empty name.
+            [(Syntax::Reference(name), row)] if name.is_empty() && *row != Syntax::Blank => {
+                vec![row.clone()]
+            }
+            _ => return None,
+        },
         _ => return None,
     };
     Some(Syntax::Application(
@@ -161,20 +171,20 @@ fn node(next: &Syntax) -> Option<Syntax> {
 }
 
 /// The spread a repeat node is, as an author writes it: `... {?at ROW}`
-/// or `... #{ROW}`, or the gathering, `(distinct ?x)`.
+/// or `... (distinct ROW)`, or the gathering, `(distinct ?x)`.
 pub(crate) fn said(tree: &Syntax) -> String {
     if let (Some(gather), Some((row, _))) = (Gather::of(tree), parts(tree)) {
         return format!("({} {row})", gather.word());
     }
     match parts(tree) {
         Some((row, Some(key))) => format!("... {{?{key} {row}}}"),
-        Some((row, None)) => format!("... #{{{row}}}"),
+        Some((row, None)) => format!("... (distinct {row})"),
         None => tree.to_string(),
     }
 }
 
 /// `tree` with each spread of rows in it, `... {?at ROW}` or `...
-/// #{ROW}`, read as the node the shape reads; a node already read stays
+/// (distinct ROW)`, read as the node the shape reads; a node already read stays
 /// as it is, so reading twice is reading once. A tuple keeps a spread in
 /// its place, as one of its parts; a field's tuple that is a spread
 /// alone is that spread's vector. `...` followed by a map that is no
@@ -194,7 +204,7 @@ pub(crate) fn collapsed(tree: &Syntax) -> Result<Syntax, ShapeError> {
                 let item = &items[at];
                 if dots(item)
                     && let Some(next) = items.get(at + 1)
-                    && matches!(next, Syntax::Map(_))
+                    && (matches!(next, Syntax::Map(_)) || distinct(next))
                 {
                     let Some(rows) = node(next) else {
                         return Err(ShapeError::Malformed(format!("... {next}")));
@@ -297,15 +307,53 @@ mod tests {
             parts(&items[1]).map(|(row, key)| (row.to_string(), key.is_none())),
             Some(("[:li ?title]".into(), true))
         );
-        assert_eq!(said(&items[1]), "... #{[:li ?title]}");
+        assert_eq!(said(&items[1]), "... (distinct [:li ?title])");
+    }
+
+    #[test]
+    fn it_reads_distinct_after_the_dots_as_a_set() {
+        for (distinct, set) in [
+            ("[:ul ... (distinct [:li ?t])]", "[:ul ... #{[:li ?t]}]"),
+            ("[... (distinct ?t)]", "[... #{?t}]"),
+            ("[... (distinct {:of ?t})]", "[... #{{:of ?t}}]"),
+            (
+                "[... (distinct {:text ?t :done ?d})]",
+                "[... #{{:text ?t :done ?d}}]",
+            ),
+            (
+                "[:ul ... {?k [:li ... (distinct [:b ?t])]}]",
+                "[:ul ... {?k [:li ... #{[:b ?t]}]}]",
+            ),
+        ] {
+            assert_eq!(
+                collapsed(&one(distinct)).unwrap(),
+                collapsed(&one(set)).unwrap()
+            );
+        }
+        // Without the dots it gathers.
+        let gathered = collapsed(&one("[:p (distinct ?t)]")).unwrap();
+        let Syntax::Tuple(items) = &gathered else {
+            panic!("{gathered}")
+        };
+        assert_eq!(Gather::of(&items[1]), Some(Gather::Distinct));
     }
 
     #[test]
     fn it_refuses_a_malformed_spread() {
-        assert!(matches!(
-            collapsed(&one("[:ul ... {?a [:li ?a] ?b [:li ?b]}]")),
-            Err(ShapeError::Malformed(_))
-        ));
+        for spread in [
+            "... {?a [:li ?a] ?b [:li ?b]}",
+            "... (distinct [:li ?a] [:li ?b])",
+            "... (distinct [:li ?a] by: ?a)",
+            "... (distinct)",
+        ] {
+            assert!(
+                matches!(
+                    collapsed(&one(&format!("[:ul {spread}]"))),
+                    Err(ShapeError::Malformed(_))
+                ),
+                "{spread}"
+            );
+        }
     }
 
     #[test]

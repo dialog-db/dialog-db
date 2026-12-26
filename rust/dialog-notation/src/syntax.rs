@@ -1438,19 +1438,19 @@ impl Syntax {
 }
 
 /// The forms a spread of rows the check read is written as: `...` and
-/// `{?at ROW}`, or `...` and `#{ROW}`.
+/// `{?at ROW}`, or `...` and `(distinct ROW)`.
 fn spread_forms(tree: &Syntax) -> Vec<Form> {
     let Some((row, key)) = crate::view::shape::spread::parts(tree) else {
         return vec![Form::Symbol(crate::pattern::REST.into())];
     };
-    let entry = match key {
-        Some(key) => (Form::Variable(key.to_string()), row.form()),
-        None => (Form::symbol(""), row.form()),
+    let rows = match key {
+        Some(key) => Form::Map(vec![(Form::Variable(key.to_string()), row.form())]),
+        None => Form::Application(
+            Box::new(Form::symbol("distinct")),
+            vec![Part::Bare(row.form())],
+        ),
     };
-    vec![
-        Form::Symbol(crate::pattern::REST.into()),
-        Form::Map(vec![entry]),
-    ]
+    vec![Form::Symbol(crate::pattern::REST.into()), rows]
 }
 
 /// What a value with no written form, bytes or a list, is shown as where a
@@ -2197,6 +2197,9 @@ mod tests {
         for (text, items) in [
             ("(f ?t {:k 1})", 2),
             ("(distinct {?k ?v})", 1),
+            // What `distinct` is given is a member of the set.
+            ("(distinct {:of ?t})", 1),
+            ("(distinct {:text ?x :done ?d})", 1),
             ("(f {\"N1\" 1})", 1),
             ("(f #{1 2})", 1),
             ("(f {:of ?t ... ?rest})", 1),

@@ -1,0 +1,272 @@
+//! The rows of a set are spelled `... (distinct ROW)`, and a keyed spread,
+//! `... {?at ROW}`, stands in the order of any value its rows read.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Context, Result};
+use dialog_html::{HtmlMount, StringHost};
+use dialog_notation::live::Live;
+use dialog_notation::phase::expand_all;
+use dialog_notation::view::leveled::Leveled;
+use dialog_notation::view::mount::Mount;
+use dialog_notation::view::places::Places;
+use dialog_notation::view::shape::{ShapeError, Subscription};
+use dialog_notation::{Analyzer, Error, Step, check};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+const CLAIMED: &str = "
+    (claim (:t/a text) :app.t/a)
+    (claim (:t/tag* text) :app.t/tag)
+    (claim (:t/rank* integer) :app.t/rank)
+    (claim (:t/log {text entity}) :app.t.log)
+    (claim (:t/view {:html any}) :app.t/view)";
+
+const FACTS: &str = r#"
+    (assert (t:1 :t/a "one")) (assert (t:2 :t/a "two")) (assert (t:3 :t/a "three"))
+    (assert (t:1 :t/tag* "pear")) (assert (t:1 :t/tag* "apple")) (assert (t:1 :t/tag* "fig"))
+    (assert (t:1 :t/log {"a" t:2})) (assert (t:1 :t/log {"b" t:3}))
+    (assert (t:2 :t/rank* 30)) (assert (t:2 :t/rank* 4)) (assert (t:3 :t/rank* 5))"#;
+
+/// A page of `t:1`, kept as facts change.
+struct Page {
+    subscription: Subscription,
+    leveled: Leveled,
+    mount: Mount,
+    html: HtmlMount<StringHost>,
+}
+
+fn steps(view: &str) -> Result<Vec<Step>, Error> {
+    let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let checked = check(
+        &analyzer,
+        &format!(
+            "{CLAIMED} (view/html (?p :t/view ?v) {view}) (select (t:1 :t/view {{:html ?h}}))"
+        ),
+    );
+    match checked.refusals().find_map(|found| found.refusal.clone()) {
+        Some(refused) => Err(refused),
+        None => Ok(checked.steps().to_vec()),
+    }
+}
+
+impl Page {
+    async fn open(notebook: &Notebook, view: &str) -> Result<Self> {
+        let subscription = steps(view)
+            .with_context(|| view.to_string())?
+            .into_iter()
+            .find_map(|step| match step {
+                Step::Subscribed(subscription) => Some(*subscription),
+                _ => None,
+            })
+            .context("a subscription")?;
+        Self::of(notebook, subscription).await
+    }
+
+    async fn of(notebook: &Notebook, subscription: Subscription) -> Result<Self> {
+        let leveled = Live::new(notebook.branch.clone()).watch(&subscription)?;
+        let places = Places::shaped(&subscription.shaped, &dialog_html::policies())?;
+        let mut page = Self {
+            mount: Mount::new(leveled.chains().to_vec())?,
+            html: HtmlMount::new(StringHost::default(), places)?,
+            subscription,
+            leveled,
+        };
+        page.poll(notebook).await?;
+        Ok(page)
+    }
+
+    async fn poll(&mut self, notebook: &Notebook) -> Result<String> {
+        let changes = self.leveled.poll(&notebook.operator).await?;
+        self.html.apply(&self.mount.apply(changes)?)?;
+        Ok(self.html.host().html())
+    }
+
+    /// What it shows after `write`, which is what one opened now shows.
+    async fn after(&mut self, notebook: &mut Notebook, write: &str) -> Result<String> {
+        notebook.submit(write).await?;
+        let live = self.poll(notebook).await?;
+        let anew = Self::of(notebook, self.subscription.clone())
+            .await?
+            .poll(notebook)
+            .await?;
+        assert_eq!(live, anew, "after {write}");
+        Ok(live)
+    }
+}
+
+async fn notebook() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMED).await?;
+    notebook.submit(FACTS).await?;
+    Ok(notebook)
+}
+
+/// `... (distinct ROW)` is the set of the rows.
+#[dialog_common::test]
+async fn it_draws_a_distinct_spread_as_a_set() -> Result<()> {
+    let mut notebook = notebook().await?;
+    let view = "(?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... (distinct [:li ?g])])";
+    let mut page = Page::open(&notebook, view).await?;
+    assert_eq!(
+        page.poll(&notebook).await?,
+        "<ul><li>apple</li><li>fig</li><li>pear</li></ul>"
+    );
+    assert_eq!(
+        page.after(&mut notebook, r#"(retract (t:1 :t/tag* "fig"))"#)
+            .await?,
+        "<ul><li>apple</li><li>pear</li></ul>"
+    );
+    Ok(())
+}
+
+/// `... #{ROW}` and `... (distinct ROW)` are checked to the same. A document
+/// that defines a view writes nothing, so a branch holds nothing of how one
+/// is spelled, and a view an older document defines draws the same.
+#[dialog_common::test]
+fn it_keeps_a_view_the_same_in_either_spelling() -> Result<()> {
+    for view in [
+        "(?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... SET[:li ?g]END])",
+        "(?p :t/a ?a) (?p :t/log {?k ?m}) (?m :t/tag* ?g)
+         (?v = [:ul {:title ?a} ... {?k [:li ... SET[:b ?g]END]}])",
+        "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/tag* ?g)
+         (?v = [:main [:p (count ?m)] [:ul ... SET[:li {:of ?m} ... SET[:b ?g]END]END]])",
+    ] {
+        let spelled = |set: &str, end: &str| view.replace("SET", set).replace("END", end);
+        let [old, new] = [spelled("#{", "}"), spelled("(distinct ", ")")]
+            .map(|view| steps(&view).map(|steps| format!("{steps:?}")));
+        assert_eq!(old?, new?, "{view}");
+        let written = steps(&spelled("#{", "}"))?
+            .into_iter()
+            .filter(|step| !matches!(step, Step::Shaped(_) | Step::Subscribed(_)))
+            .map(|step| format!("{step:?}"))
+            .filter(|step| step.contains("t/view"))
+            .collect::<Vec<_>>();
+        assert!(
+            written.iter().all(|step| step.starts_with("Claim")),
+            "{written:?}"
+        );
+    }
+    Ok(())
+}
+
+/// What a view's definition comes to is written with `distinct`, in either
+/// spelling, so it is one that will still be read when `#{ROW}` is not.
+#[dialog_common::test]
+fn it_writes_a_set_of_rows_with_distinct() -> Result<()> {
+    for row in ["[:li ?g]", "{:tag ?g :of ?p}", "?g"] {
+        for spread in [format!("#{{{row}}}"), format!("(distinct {row})")] {
+            let view = format!(
+                "(view/html (?p :t/view ?v) (?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... {spread}]))"
+            );
+            let read = dialog_notation::parse(&view)?.remove(0);
+            let core = expand_all(&read).map_err(|(_, error)| error)?;
+            let written = core[0].form().to_string();
+            let spelled = format!("... (distinct {row})");
+            assert!(written.contains(&spelled), "{written}");
+            let again = dialog_notation::parse(&written)?.remove(0);
+            let again = again.form().to_string();
+            assert!(again.contains(&spelled), "{again}");
+        }
+    }
+    Ok(())
+}
+
+/// Rows stand in the order of the value a keyed spread names: one each
+/// where the row holds several, a number as a number, and a row moves when
+/// its value is another.
+#[dialog_common::test]
+async fn it_orders_rows_by_a_value_they_read() -> Result<()> {
+    let mut notebook = notebook().await?;
+    let tags = "(?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... {?g [:li ?g]}])";
+    let mut page = Page::open(&notebook, tags).await?;
+    assert_eq!(
+        page.after(&mut notebook, r#"(assert (t:1 :t/tag* "banana"))"#)
+            .await?,
+        "<ul><li>apple</li><li>banana</li><li>fig</li><li>pear</li></ul>"
+    );
+    // By a value of what an entry holds, and not by the entry's key.
+    let ranks = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/rank* ?r) (?m :t/a ?a)
+        (?v = [:ul ... {?r [:li ?a]}])";
+    let mut page = Page::open(&notebook, ranks).await?;
+    assert_eq!(
+        page.poll(&notebook).await?,
+        "<ul><li>two</li><li>three</li><li>two</li></ul>"
+    );
+    assert_eq!(
+        page.after(&mut notebook, "(retract (t:2 :t/rank* 4))")
+            .await?,
+        "<ul><li>three</li><li>two</li></ul>"
+    );
+    let names = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/a ?a)
+        (?v = [:ul ... {?a [:li {:key ?k} ?a]}])";
+    let mut page = Page::open(&notebook, names).await?;
+    assert_eq!(
+        page.poll(&notebook).await?,
+        r#"<ul><li key="b">three</li><li key="a">two</li></ul>"#
+    );
+    assert_eq!(
+        page.after(&mut notebook, r#"(assert (t:2 :t/a "first"))"#)
+            .await?,
+        r#"<ul><li key="a">first</li><li key="b">three</li></ul>"#
+    );
+    // Two collections lead to the rows, and neither orders them.
+    let deep = "(?p :t/a _) (?p :t/log {?k ?q}) (?q :t/log {?j ?m}) (?m :t/a ?a)
+        (?v = [:ul ... {?a [:li ?a]}])";
+    let mut page = Page::open(&notebook, deep).await?;
+    assert_eq!(
+        page.after(
+            &mut notebook,
+            r#"(assert (t:2 :t/log {"y" t:1})) (assert (t:3 :t/log {"x" t:3}))"#
+        )
+        .await?,
+        "<ul><li>one</li><li>three</li></ul>"
+    );
+    Ok(())
+}
+
+/// A row that may lack the value stands first where it does, and moves when
+/// it gets one. It is the element that shows the value that is left out.
+#[dialog_common::test]
+async fn it_puts_a_row_that_lacks_its_value_first() -> Result<()> {
+    let mut notebook = notebook().await?;
+    let names = "(?p :t/a _) (?p :t/log {?k ?m}) (?m :t/a (option ?a))
+        (?v = [:ul ... {?a [:li {:key ?k} [:b ?a]]}])";
+    let mut page = Page::open(&notebook, names).await?;
+    let named = r#"<li key="b"><b>three</b></li><li key="a"><b>two</b></li>"#;
+    assert_eq!(
+        page.after(&mut notebook, r#"(assert (t:1 :t/log {"c" t:4}))"#)
+            .await?,
+        format!(r#"<ul><li key="c"></li>{named}</ul>"#)
+    );
+    assert_eq!(
+        page.after(&mut notebook, r#"(assert (t:4 :t/a "zero"))"#)
+            .await?,
+        format!(r#"<ul>{named}<li key="c"><b>zero</b></li></ul>"#)
+    );
+    Ok(())
+}
+
+/// An entity, a value of the page and a name that no premise gives a value
+/// order nothing, and `distinct` takes one row.
+#[dialog_common::test]
+fn it_refuses_a_spread_that_says_no_rows_or_no_order() {
+    for key in ["m", "a", "zz", "y"] {
+        let refused = steps(&format!(
+            "(?p :t/a ?a) (?p :t/log {{?k ?m}}) (unless (?m :t/a ?y)) (?v = [:ul ... {{?{key} [:li {{:of ?m}}]}}])"
+        ));
+        assert!(
+            matches!(&refused, Err(Error::Shape(ShapeError::Unkeyed(_, given))) if given == key),
+            "{key}: {refused:?}"
+        );
+    }
+    let refused =
+        steps("(?p :t/a _) (?p :t/tag* ?g) (?v = [:ul ... (distinct [:li ?g] [:li ?g])])");
+    assert!(
+        matches!(&refused, Err(Error::Shape(ShapeError::Malformed(_)))),
+        "{refused:?}"
+    );
+}
