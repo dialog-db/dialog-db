@@ -4986,6 +4986,12 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
+    /// The rules [`quarantined`](Self::quarantined) sets aside, by name.
+    pub(crate) async fn set_aside(&self) -> Result<BTreeSet<Entity>, EvaluationError> {
+        let aside = self.quarantined().await?.into_iter();
+        Ok(aside.map(|quarantine| quarantine.rule).collect())
+    }
+
     /// Every rule the program analysis sets aside, over every deductive
     /// rule the layers hold, sorted by rule and concept. Kept per rule
     /// key like an assembled rule set, and recorded as rule demand, so
