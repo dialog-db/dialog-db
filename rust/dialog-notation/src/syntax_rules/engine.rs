@@ -155,7 +155,7 @@ struct Compiled {
     /// ([`lower::origin`]): the driver asks these, and no rule is told
     /// from another by one.
     origin: bool,
-    /// Whether it is the copy of a rule that reads `:syntax/origin*`, in
+    /// Whether it is the copy of a rule that reads `:syntax-origin*`, in
     /// a premise of its own or through a relation such a rule concludes:
     /// it answers the later query.
     later: bool,
@@ -203,7 +203,7 @@ impl Laid {
     /// itself: the driver asks the copies alone (a premise that reads
     /// what the rules conclude is refused), and a rule nothing asks is
     /// not checked and compiled. The copy of a rule that reads
-    /// `:syntax/origin*` (`later`) concludes the relation the later
+    /// `:syntax-origin*` (`later`) concludes the relation the later
     /// query asks.
     ///
     /// The error is the driver's own: a lowered rule that concludes
@@ -634,7 +634,7 @@ struct Asked {
     /// `None` where none of them concludes anything about one.
     ask: Option<PremiseQuery>,
     /// The query of what the rules laid here that read
-    /// `:syntax/origin*` conclude about a form; `None` where none does.
+    /// `:syntax-origin*` conclude about a form; `None` where none does.
     later: Option<PremiseQuery>,
     /// The rules laid here, as the layer every query reads them
     /// through: built once, it keeps the store its first query builds
@@ -996,7 +996,7 @@ impl Rules {
             .map(|rule| rule.canonical(kept))
             .collect::<Result<Vec<_>, _>>()?;
         // The rules that read what other rules concluded about a form,
-        // `:syntax/origin*` or a relation of a conclusion, in a premise of
+        // `:syntax-origin*` or a relation of a conclusion, in a premise of
         // their own or through a relation such a rule concludes: they are
         // asked after the others, with what those concluded given. A
         // relation is what it is kept under, whatever it is called.
@@ -1400,7 +1400,7 @@ impl Rules {
     /// `rule` as the driver says it: the name its author gives it and
     /// the first characters of what tells it from another,
     /// `greet/hi#4Xk9aB`, or, for a rule with no name, the relation it
-    /// concludes and those characters, `syntax/expansion*#4Xk9aB`. One
+    /// concludes and those characters, `syntax-expansion*#4Xk9aB`. One
     /// rule written under several names is said by the least of them,
     /// and one that concludes several relations by the least of those.
     ///
@@ -2221,7 +2221,7 @@ impl Rules {
         })
     }
 
-    /// `gathered` as rows of `:syntax/origin*`, each once, in the order
+    /// `gathered` as rows of `:syntax-origin*`, each once, in the order
     /// of the text of their forms: the rule of each by the entity that
     /// tells it from another ([`told`](Self::told)), so one rule written
     /// twice, or in two spellings, gives one row. A conclusion that
@@ -2690,7 +2690,7 @@ impl Rules {
                     "{node} is written inside {written}, and its rules conclude {}: a claim, \
                      an induction or a deduction is what a form written on its own stands \
                      for. A form inside another is given the one form compiled in its place, \
-                     by `:syntax/expansion*`",
+                     by `:syntax-expansion*`",
                     match results.len() {
                         1 => "a result of it".to_string(),
                         many => format!("{many} results of it"),
@@ -4321,7 +4321,7 @@ mod tests {
         );
         let rule = Lowered {
             name: Some("app/odd".into()),
-            relations: vec!["syntax/expansion".into()],
+            relations: vec!["syntax-expansion".into()],
             words: Vec::new(),
             concludes: vec![Conclusion::Expansion],
             rules: vec![form],
@@ -4353,11 +4353,11 @@ mod tests {
     /// of the rule that has none, of that rule alone.
     #[dialog_common::test]
     async fn a_compile_tells_its_rules_apart_only_where_that_is_read() -> anyhow::Result<()> {
-        let text = "(deduce (?f :syntax/expansion* `(assert (?t :app/x 1)))
-               (?f :syntax/form `(app/one ?t)))
-             (deduce (?f :syntax/expansion* `(assert (?t :app/y 1))) :name :app/other
-               (?f :syntax/form `(app/one ?t))
-               (unless (?f :syntax/expansion* _)))";
+        let text = "(deduce (?f :syntax-expansion* `(assert (?t :app/x 1)))
+               (?f :syntax-form `(app/one ?t)))
+             (deduce (?f :syntax-expansion* `(assert (?t :app/y 1))) :name :app/other
+               (?f :syntax-form `(app/one ?t))
+               (unless (?f :syntax-expansion* _)))";
         for eval in [Eval::Inverted, Eval::Engine] {
             let (operator, _profile) = test_session_with_peer().await;
             let rules = Rules::read_by(text, eval)?;
@@ -4374,7 +4374,7 @@ mod tests {
             let through = expanded.iter().flatten().flat_map(|form| &form.through);
             let names = rules.names(&through.copied().collect::<Vec<_>>());
             assert!(
-                matches!(names.as_slice(), [name] if name.starts_with("syntax/expansion*#")),
+                matches!(names.as_slice(), [name] if name.starts_with("syntax-expansion*#")),
                 "{eval:?}: {names:?}"
             );
             assert!(rules.told.get().is_none(), "{eval:?}: told to name one");
@@ -4391,17 +4391,17 @@ mod tests {
     #[dialog_common::test]
     async fn no_rule_reads_the_facts_of_a_form_that_are_committed() -> anyhow::Result<()> {
         let text = "(claim (:app/part* any) :demo.app/part)
-             (deduce (?f :syntax/expansion* `(assert (?t :app/x 1)))
-               (?f :syntax/form `(app/one ?t)))
-             (deduce (?f :syntax/expansion* `(assert (?t :app/y 1)))
-               (?f :syntax/form `(app/one ?t))
-               (unless (?f :syntax/form `(app/one 7))))
-             (deduce (?f :app/part* ?t) (?f :syntax/form `(app/one ?t)))
-             (deduce (?f :syntax/expansion* `(assert (?t :app/z ?n)))
-               (?f :syntax/form `(app/one ?t))
+             (deduce (?f :syntax-expansion* `(assert (?t :app/x 1)))
+               (?f :syntax-form `(app/one ?t)))
+             (deduce (?f :syntax-expansion* `(assert (?t :app/y 1)))
+               (?f :syntax-form `(app/one ?t))
+               (unless (?f :syntax-form `(app/one 7))))
+             (deduce (?f :app/part* ?t) (?f :syntax-form `(app/one ?t)))
+             (deduce (?f :syntax-expansion* `(assert (?t :app/z ?n)))
+               (?f :syntax-form `(app/one ?t))
                (?f :app/part* (count ?n)))
-             (deduce (?f :syntax/warning* \"it is expanded\")
-               (?f :syntax/expansion* _))";
+             (deduce (?f :syntax-warning* \"it is expanded\")
+               (?f :syntax-expansion* _))";
         let none: Vec<Entity> = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {
             let (operator, profile) = test_session_with_peer().await;
@@ -4465,19 +4465,19 @@ mod tests {
                 return;
             };
             let relation = operand.items.first().and_then(Syntax::as_label);
-            if relation.is_some_and(|relation| relation.starts_with("syntax/"))
+            if relation.is_some_and(optional::of_syntax)
                 && phase::applied_layer(form).and_then(Syntax::as_label) != Some(lower::LAYER)
             {
                 found.push(form.to_string());
             }
             operand.items.iter().for_each(|part| unplaced(part, found));
         }
-        let text = "(deduce (?f :syntax/warning* \"it is expanded\")
-               (?f :syntax/expansion* ?made)
-               (?f :syntax/origin* {:concluded ?made :rule ?rule})
-               (unless (?f :syntax/claim* _)))
-             (deduce (?f :syntax/error* \"it is expanded twice\")
-               (?f :syntax/expansion* (count ?n))
+        let text = "(deduce (?f :syntax-warning* \"it is expanded\")
+               (?f :syntax-expansion* ?made)
+               (?f :syntax-origin* {:concluded ?made :rule ?rule})
+               (unless (?f :syntax-claim* _)))
+             (deduce (?f :syntax-error* \"it is expanded twice\")
+               (?f :syntax-expansion* (count ?n))
                (?n > 1))";
         let mut found = Vec::new();
         for eval in [Eval::Inverted, Eval::Engine] {
