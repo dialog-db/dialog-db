@@ -23,19 +23,32 @@ use crate::{
     ValueDataType,
 };
 
-const VALUES: [&str; 3] = ["red", "blue", "green"];
+/// The values of the cell: three texts, and three numbers, of which a read
+/// through the type of whole numbers takes the first two for one.
+fn values() -> [Value; 6] {
+    [
+        Value::String("red".into()),
+        Value::String("blue".into()),
+        Value::String("green".into()),
+        Value::UnsignedInt(4),
+        Value::Float(4.3),
+        Value::UnsignedInt(5),
+    ]
+}
 
-/// One write to the cell, of a value by its place in [`VALUES`].
+/// One write to the cell, of a value by its place in [`values`].
 #[derive(Clone, Copy, Debug)]
 enum Write {
     Add(usize),
     Replace(usize),
+    /// [`Replace`], of a number through the type of whole numbers.
+    Through(usize),
     Retract(usize),
 }
 use Write::*;
 
-/// Every write there is.
-const EVERY: [Write; 9] = [
+/// Every write of a text.
+const TEXTS: [Write; 9] = [
     Add(0),
     Add(1),
     Add(2),
@@ -45,6 +58,21 @@ const EVERY: [Write; 9] = [
     Retract(0),
     Retract(1),
     Retract(2),
+];
+
+/// Every write of a number.
+const NUMBERS: [Write; 11] = [
+    Add(3),
+    Add(4),
+    Add(5),
+    Replace(3),
+    Replace(4),
+    Replace(5),
+    Through(3),
+    Through(5),
+    Retract(3),
+    Retract(4),
+    Retract(5),
 ];
 
 /// The values that stand, each with the commits it stands at.
@@ -58,7 +86,7 @@ fn tag(value: usize) -> anyhow::Result<Fact> {
     Ok(Fact {
         the: "item/tag".parse()?,
         of: "item:1".parse()?,
-        is: Value::String(VALUES[value].into()),
+        is: values()[value].clone(),
     })
 }
 
@@ -79,6 +107,9 @@ async fn with(
             Ok(match write {
                 Add(value) => Instruction::Assert(tag(*value)?, Cardinality::Many),
                 Replace(value) => Instruction::Assert(tag(*value)?, Cardinality::One),
+                Through(value) => {
+                    Instruction::AssertThrough(tag(*value)?, ValueDataType::UnsignedInt)
+                }
                 Retract(value) => Instruction::Retract(tag(*value)?),
             })
         })
@@ -93,7 +124,7 @@ async fn with(
 
 async fn held(tree: &Corpus, store: &Blocks) -> anyhow::Result<Held> {
     let mut held = Held::new();
-    for value in 0..VALUES.len() {
+    for value in 0..values().len() {
         if let Some(State::Added(datum)) = tree.get(&tag_key(value)?, store).await? {
             held.extend(datum.versions().map(|version| (value, *version)));
         }
@@ -128,16 +159,16 @@ async fn merged(
     Ok(merged)
 }
 
-/// Every commit of up to `most` writes.
-fn commits(most: usize) -> Vec<Vec<Write>> {
+/// Every commit of up to `most` writes, each one of `every`.
+fn commits(every: &[Write], most: usize) -> Vec<Vec<Write>> {
     let mut all: Vec<Vec<Write>> = vec![Vec::new()];
     let mut from = 0;
     for _ in 0..most {
         let until = all.len();
         for at in from..until {
-            for write in EVERY {
+            for write in every {
                 let mut longer = all[at].clone();
-                longer.push(write);
+                longer.push(*write);
                 all.push(longer);
             }
         }
@@ -149,16 +180,16 @@ fn commits(most: usize) -> Vec<Vec<Write>> {
 /// Every commit of up to three writes, over a cell in which one commit wrote
 /// several values and another may have written some of them too, merged with
 /// what another replica did meanwhile, both ways.
-#[dialog_common::test]
-async fn a_merge_takes_out_what_the_commit_took_out() -> anyhow::Result<()> {
+async fn merges_what_was_taken_out(every: &[Write], from: usize) -> anyhow::Result<()> {
+    let (red, blue, green) = (from, from + 1, from + 2);
     let (first, second) = (commit(1, 1), commit(2, 1));
     let (ours, theirs) = (commit(3, 2), commit(4, 2));
     let seen = [first, second];
     let before: [[&[Write]; 2]; 4] = [
-        [&[Add(0), Add(1)], &[]],
-        [&[Add(0), Add(1), Add(2)], &[]],
-        [&[Add(0), Add(1), Add(2)], &[Add(1)]],
-        [&[Add(0), Add(1)], &[Add(1), Add(2)]],
+        [&[Add(red), Add(blue)], &[]],
+        [&[Add(red), Add(blue), Add(green)], &[]],
+        [&[Add(red), Add(blue), Add(green)], &[Add(blue)]],
+        [&[Add(red), Add(blue)], &[Add(blue), Add(green)]],
     ];
     let mut tried = 0;
     for [one, two] in before {
@@ -166,10 +197,10 @@ async fn a_merge_takes_out_what_the_commit_took_out() -> anyhow::Result<()> {
         let base = with(&Corpus::empty_in(test_subject()), first, one, &store).await?;
         let base = with(&base, second, two, &store).await?;
         let stood = held(&base, &store).await?;
-        for writes in commits(3) {
+        for writes in commits(every, 3) {
             let meanwhile: &[&[Write]] = match writes.len() {
                 3 => &[&[]],
-                _ => &[&[], &[Add(0)], &[Replace(2)], &[Retract(1)]],
+                _ => &[&[], &[Add(red)], &[Replace(green)], &[Retract(blue)]],
             };
             let our_tree = with(&base, ours, &writes, &store).await?;
             let we_hold = held(&our_tree, &store).await?;
@@ -195,8 +226,21 @@ async fn a_merge_takes_out_what_the_commit_took_out() -> anyhow::Result<()> {
             }
         }
     }
-    assert_eq!(tried, 4 * (90 * 4 + 729));
+    let some = every.len();
+    assert_eq!(tried, 4 * ((some + some * some) * 4 + some * some * some));
     Ok(())
+}
+
+#[dialog_common::test]
+async fn a_merge_takes_out_what_the_commit_took_out() -> anyhow::Result<()> {
+    merges_what_was_taken_out(&TEXTS, 0).await
+}
+
+/// The same of numbers, some written through their type: a write that finds
+/// its number held already by another takes out nothing, there and here.
+#[dialog_common::test]
+async fn a_merge_takes_out_the_numbers_the_commit_took_out() -> anyhow::Result<()> {
+    merges_what_was_taken_out(&NUMBERS, 3).await
 }
 
 /// A write that replaces a value and, with it, a claim this release cannot
