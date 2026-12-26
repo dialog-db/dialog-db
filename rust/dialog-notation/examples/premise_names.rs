@@ -1,6 +1,6 @@
 //! Times one rule under other names of the relations it reads (#1190).
 //!
-//! `NAMES` gives the four relations' names in the order of the rule's reads
+//! `NAMES` names `f/a`, `f/b`, `f/c` and `f/d`, one letter each
 //! (`abcd`, `abzy`, `yzab`, `zyba`, `bacd`, `mnqp`), and `CASE` what is stored:
 //! `plain` (the first two reads alone), `few` (one fact of each of the other
 //! two) or `many` (one for each thing).
