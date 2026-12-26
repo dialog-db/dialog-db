@@ -69,14 +69,31 @@ fn testing_itself(order: Order) -> Result<Vec<(&'static str, DeductiveRule)>> {
     ])
 }
 
-/// `x/a` and `x/b` of alice and `x/c` of bob, held on a new branch with a
-/// rule concluding `y/a` from `x/c`, and `y/a` of alice where `stored`.
+/// What a branch holds of `y/a` beside the rule testing for it.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    /// Alice's is stored.
+    stored: bool,
+    /// Another rule concludes bob's. Without one a read may take the rule
+    /// tested as the one source of the relation, and skip a step.
+    another: bool,
+}
+
+/// Every [`Held`].
+fn every_held() -> impl Iterator<Item = Held> {
+    [true, false]
+        .into_iter()
+        .flat_map(|stored| [true, false].map(|another| Held { stored, another }))
+}
+
+/// `x/a` and `x/b` of alice and `x/c` of bob, on a new branch with what is
+/// `held` of `y/a`: bob's is concluded from `x/c`.
 async fn prepared<S: PeerSpace>(
     order: Order,
     repo: &crate::Repository,
     operator: &Peer<S, Session>,
     name: &str,
-    stored: bool,
+    held: Held,
 ) -> Result<Branch> {
     let branch = seeded(repo, operator, name).await?;
     let (alice, _) = entities()?;
@@ -89,23 +106,22 @@ async fn prepared<S: PeerSpace>(
                 .of("id:bob".parse::<Entity>()?)
                 .is("c".to_string()),
         );
-    if stored {
+    if held.stored {
         facts = facts.assert(the!("y/a").of(alice).is("stored".to_string()));
     }
     facts.commit().publish().perform(operator).await?;
-    let another = copy(order, "y/a", Some("text:"), "x/c", Some("text:"))?;
-    install(&branch, operator, &[&another]).await?;
+    if held.another {
+        let another = copy(order, "y/a", Some("text:"), "x/c", Some("text:"))?;
+        install(&branch, operator, &[&another]).await?;
+    }
     Ok(branch)
 }
 
-/// What `branch` holds of `y/a` where no rule testing for it answers: bob's,
-/// which another rule concludes, and alice's where it is `stored`.
-fn answers(stored: bool) -> Vec<String> {
-    let alice = stored.then(|| "id:alice text:stored".to_string());
-    alice
-        .into_iter()
-        .chain(["id:bob text:c".to_string()])
-        .collect()
+/// What a read of `y/a` answers where no rule testing for it does.
+fn answers(held: Held) -> Vec<String> {
+    let alice = held.stored.then(|| "id:alice text:stored".to_string());
+    let bob = held.another.then(|| "id:bob text:c".to_string());
+    alice.into_iter().chain(bob).collect()
 }
 
 /// The `y/a` and the `other` of each entity that has both, on `branch`.
@@ -135,18 +151,18 @@ async fn both<S: PeerSpace>(
 async fn answers_as_held<S: PeerSpace>(
     branch: &Branch,
     operator: &Peer<S, Session>,
-    stored: bool,
+    held: Held,
     name: &str,
 ) -> Result<()> {
     let text = Some("text:");
     assert_eq!(
         read(branch, operator, "y/a", text).await?,
-        answers(stored),
+        answers(held),
         "{name}"
     );
     assert_eq!(
         read(branch, operator, "y/a", None).await?,
-        answers(stored),
+        answers(held),
         "{name}: under no type"
     );
     assert_eq!(
@@ -155,7 +171,7 @@ async fn answers_as_held<S: PeerSpace>(
         "{name}"
     );
     let both = both(branch, operator, "x/b").await?;
-    let expected = stored.then(|| ("stored".to_string(), "b".to_string()));
+    let expected = held.stored.then(|| ("stored".to_string(), "b".to_string()));
     assert_eq!(both, Vec::from_iter(expected), "{name}: both at once");
     Ok(())
 }
@@ -192,11 +208,19 @@ async fn written_scenario<S: PeerSpace>(
     order: Order,
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
-    for stored in [true, false] {
-        let branch = prepared(order, &repo, operator, &format!("written-{stored}"), stored).await?;
+    for held in every_held() {
+        let Held { stored, another } = held;
+        let branch = prepared(
+            order,
+            &repo,
+            operator,
+            &format!("written-{stored}-{another}"),
+            held,
+        )
+        .await?;
         for (name, rule) in testing_itself(order)? {
             refused(&branch, operator, &rule, name).await?;
-            answers_as_held(&branch, operator, stored, name).await?;
+            answers_as_held(&branch, operator, held, name).await?;
             assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
         }
     }
@@ -214,10 +238,17 @@ async fn arriving_scenario<S: PeerSpace>(
     let repo = test_repo(operator, peer).await;
     let (alice, _) = entities()?;
     for (at, (name, theirs)) in testing_itself(order)?.into_iter().enumerate() {
-        for stored in [true, false] {
-            let name = &format!("{name}, stored: {stored}");
-            let branch =
-                prepared(order, &repo, operator, &format!("{at}-{stored}"), stored).await?;
+        for held in every_held() {
+            let Held { stored, another } = held;
+            let name = &format!("{name}, {held:?}");
+            let branch = prepared(
+                order,
+                &repo,
+                operator,
+                &format!("{at}-{stored}-{another}"),
+                held,
+            )
+            .await?;
             plant(&branch, operator, &[&theirs]).await?;
 
             let left_out = async |when: &str| {
@@ -229,7 +260,7 @@ async fn arriving_scenario<S: PeerSpace>(
                     }),
                     "{name}: {when}: {errors:?}"
                 );
-                answers_as_held(&branch, operator, stored, &format!("{name}: {when}")).await
+                answers_as_held(&branch, operator, held, &format!("{name}: {when}")).await
             };
             left_out("arrived").await?;
 
@@ -238,7 +269,7 @@ async fn arriving_scenario<S: PeerSpace>(
             commit.perform(operator).await?;
             left_out("after a commit").await?;
 
-            let far = repo.branch(format!("far-{at}-{stored}"));
+            let far = repo.branch(format!("far-{at}-{stored}-{another}"));
             let far = far.open().perform(operator).await?;
             let said = the!("x/e").of(alice.clone()).is("e".to_string());
             let commit = far.transaction().assert(said).commit().publish();
@@ -267,12 +298,13 @@ async fn part_scenario<S: PeerSpace>(
     let tests = [reads(&[("a", "y/a")]), by_attribute()];
     for (at, test) in tests.into_iter().enumerate() {
         let rule = unless(order, &concludes, test)?;
-        for stored in [true, false] {
-            let name = &format!("{at}-{stored}");
-            let branch = prepared(order, &repo, operator, name, stored).await?;
+        for held in every_held() {
+            let Held { stored, another } = held;
+            let name = &format!("{at}-{stored}-{another}");
+            let branch = prepared(order, &repo, operator, name, held).await?;
             refused(&branch, operator, &rule, name).await?;
             plant(&branch, operator, &[&rule]).await?;
-            answers_as_held(&branch, operator, stored, name).await?;
+            answers_as_held(&branch, operator, held, name).await?;
             assert_eq!(set_aside(&branch, operator).await?.0, [rule.this()]);
             let rest = read(&branch, operator, "y/c", Some("text:")).await?;
             assert_eq!(rest, ["id:alice text:b"], "{name}");
@@ -297,7 +329,11 @@ async fn accepted_scenario<S: PeerSpace>(
     let mut written = by_attribute();
     written["where"]["deduced"] = json!(false);
     let rule = unless(order, &a, written)?;
-    let branch = prepared(order, &repo, operator, "written-alone", true).await?;
+    let held = Held {
+        stored: true,
+        another: true,
+    };
+    let branch = prepared(order, &repo, operator, "written-alone", held).await?;
     install(&branch, operator, &[&rule]).await?;
     assert!(set_aside(&branch, operator).await?.0.is_empty());
     assert_eq!(
@@ -305,29 +341,31 @@ async fn accepted_scenario<S: PeerSpace>(
         ["id:alice text:a", "id:alice text:stored", "id:bob text:c"]
     );
 
-    for stored in [true, false] {
-        let name = &format!("two-{stored}");
-        let branch = prepared(order, &repo, operator, name, stored).await?;
+    for held in every_held() {
+        let Held { stored, another } = held;
+        let name = &format!("two-{stored}-{another}");
+        let branch = prepared(order, &repo, operator, name, held).await?;
         let tests = unless(order, &a, reads(&[("a", "y/d")]))?;
         let back = copy(order, "y/d", Some("text:"), "y/a", Some("text:"))?;
         install(&branch, operator, &[&back]).await?;
         install(&branch, operator, &[&tests]).await?;
         assert_eq!(set_aside(&branch, operator).await?.0, [tests.this()]);
-        answers_as_held(&branch, operator, stored, name).await?;
+        answers_as_held(&branch, operator, held, name).await?;
     }
 
     // Of a rule concluding two relations only the head on the cycle is set
     // aside, and what it gave is in no read of both relations either.
-    for stored in [true, false] {
-        let name = &format!("two-of-two-{stored}");
-        let branch = prepared(order, &repo, operator, name, stored).await?;
+    for held in every_held() {
+        let Held { stored, another } = held;
+        let name = &format!("two-of-two-{stored}-{another}");
+        let branch = prepared(order, &repo, operator, name, held).await?;
         let concludes = [("a", "y/a"), ("b", "y/c")];
         let tests = unless(order, &concludes, reads(&[("a", "y/d")]))?;
         let back = copy(order, "y/d", Some("text:"), "y/a", Some("text:"))?;
         install(&branch, operator, &[&back]).await?;
         install(&branch, operator, &[&tests]).await?;
         assert_eq!(set_aside(&branch, operator).await?.0, [tests.this()]);
-        answers_as_held(&branch, operator, stored, name).await?;
+        answers_as_held(&branch, operator, held, name).await?;
         let rest = read(&branch, operator, "y/c", Some("text:")).await?;
         assert_eq!(rest, ["id:alice text:b"], "{name}");
         let expected = stored.then(|| ("stored".to_string(), "b".to_string()));
@@ -364,13 +402,15 @@ fn rows_of(rows: &[ConceptConclusion]) -> Result<Vec<(String, String)>> {
 }
 
 /// What an effect wrote, what a subscription holds and what reads `:in` each
-/// layer answer once `x/c` of another entity is committed, on a branch with
-/// `theirs` from a peer where one is given.
+/// layer answer once a commit gives another entity a `y/a`, on a branch with
+/// `theirs` from a peer where one is given. That `y/a` is concluded where
+/// `another` rule concludes it, and written where none does.
 async fn follows<S: PeerSpace>(
     order: Order,
     repo: &crate::Repository,
     operator: &Peer<S, Session>,
     name: &str,
+    another: bool,
     theirs: Option<&DeductiveRule>,
 ) -> Result<Vec<Vec<(String, String)>>> {
     let asked = |the: &str, layer: Option<Json>| -> Result<ConceptQuery> {
@@ -389,7 +429,11 @@ async fn follows<S: PeerSpace>(
         let predicate = serde_json::from_value(read["assert"].clone())?;
         Ok(ConceptQuery { predicate, terms })
     };
-    let branch = prepared(order, repo, operator, name, true).await?;
+    let held = Held {
+        stored: true,
+        another,
+    };
+    let branch = prepared(order, repo, operator, name, held).await?;
     let commit = branch.transaction().assert(effect()?).commit().publish();
     commit.perform(operator).await?;
     if let Some(theirs) = theirs {
@@ -401,13 +445,15 @@ async fn follows<S: PeerSpace>(
     held.extend(rows_of(&first.asserted)?);
 
     let carol: Entity = "id:carol".parse()?;
-    let commit = branch
+    let later = "later".to_string();
+    let transaction = branch
         .transaction()
-        .assert(the!("x/ok").of(carol.clone()).is(true))
-        .assert(the!("x/c").of(carol).is("later".to_string()))
-        .commit()
-        .publish();
-    commit.perform(operator).await?;
+        .assert(the!("x/ok").of(carol.clone()).is(true));
+    let transaction = match another {
+        true => transaction.assert(the!("x/c").of(carol).is(later)),
+        false => transaction.assert(the!("y/a").of(carol).is(later)),
+    };
+    transaction.commit().publish().perform(operator).await?;
     branch.refresh(operator).await?;
     let change = live.poll(operator).await?.expect("a change");
     for gone in rows_of(&change.retracted)? {
@@ -436,18 +482,22 @@ async fn followed_scenario<S: PeerSpace>(
     order: Order,
 ) -> Result<()> {
     let repo = test_repo(operator, peer).await;
-    let without = follows(order, &repo, operator, "without", None).await?;
     let carol = ("id:carol".to_string(), "later".to_string());
-    for (at, answered) in without.iter().enumerate() {
-        // No fact here lies in the session layer.
-        assert_eq!(answered.contains(&carol), at != 3, "{at}: {answered:?}");
-    }
     let mut rules = testing_itself(order)?;
     let part = unless(order, &[("a", "y/a"), ("b", "y/c")], reads(&[("a", "y/a")]))?;
     rules.push(("for part of it", part));
-    for (at, (name, theirs)) in rules.into_iter().enumerate() {
-        let with = follows(order, &repo, operator, &format!("with-{at}"), Some(&theirs)).await?;
-        assert_eq!(with, without, "{name}");
+    for another in [true, false] {
+        let name = format!("without-{another}");
+        let without = follows(order, &repo, operator, &name, another, None).await?;
+        for (at, answered) in without.iter().enumerate() {
+            // No fact here lies in the session layer.
+            assert_eq!(answered.contains(&carol), at != 3, "{at}: {answered:?}");
+        }
+        for (at, (what, theirs)) in rules.iter().enumerate() {
+            let name = format!("with-{at}-{another}");
+            let with = follows(order, &repo, operator, &name, another, Some(theirs)).await?;
+            assert_eq!(with, without, "{what}, another: {another}");
+        }
     }
     Ok(())
 }
