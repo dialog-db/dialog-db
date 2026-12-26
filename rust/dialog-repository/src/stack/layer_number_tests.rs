@@ -248,8 +248,9 @@ fn answered(
         .collect()
 }
 
-/// A number another read binds, met in each layer that holds what the claim's
-/// type reads as it: a row for each, under the layer it was elected in.
+/// A number a read of another entity binds, met in each layer that holds what
+/// the claim's type reads as it: a row for each, under the layer it was
+/// elected in.
 async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> {
     let env = &peers.0;
     let mut wrong = Vec::new();
@@ -257,7 +258,7 @@ async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> 
         let stack = holding(&peers, &claims, None).await?;
         let mut changes = Changes::new();
         dialog_query::the!("ask/value")
-            .of(entity("doc:1"))
+            .of(entity("doc:2"))
             .is(1u32)
             .at(entity("memory:"))
             .assert(&mut changes);
@@ -269,7 +270,7 @@ async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> 
                 Term::<Relation>::from(Relation::from(
                     "ask/value".parse::<dialog_corpus::Relation>()?,
                 )),
-                Term::var("this"),
+                Term::var("asker"),
                 value.clone(),
                 Term::blank(),
                 Some(Cardinality::Many),
@@ -285,7 +286,7 @@ async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> 
             let found: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
             let mut found: Vec<String> = found
                 .iter()
-                .map(|row| format!("{:?}", row.get("layer").map(Value::to_string)))
+                .map(|row| format!("{:?}", row.get("layer")))
                 .collect();
             found.sort();
             let mut expected = Vec::new();
@@ -293,7 +294,7 @@ async fn joined<S: PeerSpace>(peers: (Peer<S, Session>, Peer<S>)) -> Result<()> 
                 let held: Vec<_> = claims.iter().filter(|(_, at)| *at == layer).collect();
                 let one_asked = Term::Constant(Value::UnsignedInt(1));
                 if !answered(&held, one, &one_asked, layer, true).is_empty() {
-                    expected.push(format!("{:?}", Some(layer.to_string())));
+                    expected.push(format!("{:?}", Some(Value::Entity(entity(layer)))));
                 }
             }
             if found != expected {
