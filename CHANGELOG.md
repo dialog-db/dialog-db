@@ -469,6 +469,31 @@ What this changes for you:
 
 Why: the cell was elected with a scan of one layer, whose rows do not name it.
 
+### A document's selects are read side by side
+
+[#1713](https://github.com/dialog-db/dialog-db/pull/1713), for [#1682](https://github.com/dialog-db/dialog-db/issues/1682).
+
+The selects of a document were answered one after another, and so were the
+lists of a page that share nothing. On a replica that holds the head and none of
+the tree, each waited for its own blocks alone.
+
+What this changes for you:
+
+- 16 selects wait for as many round trips as the slowest of them alone: 4 where
+  they waited for 17. 200 wait for 7 where they waited for 48. As many blocks
+  are asked for as before, more of them at the same time.
+- At most 64 selects of a document, and at most 16 lists of a page, are read at
+  once. Where the views of a document have more than 128 lists, each page reads
+  fewer of its own together.
+- Selects read together share the request for a block, so those that fail on the
+  store or the network are read once more, together, before the answers are
+  given: one request a link drops fails none of them. Over a link that is down
+  each is tried twice and says why it failed.
+- The answers and their order are what they were, and so is the refusal of a
+  select for what it says.
+
+Why: none of them depends on another's rows, so nothing was gained by waiting.
+
 ### A composite costs what its bytes do, however deep it nests
 
 [#1712](https://github.com/dialog-db/dialog-db/pull/1712), for [#1706](https://github.com/dialog-db/dialog-db/issues/1706).
@@ -655,6 +680,55 @@ What this changes for you:
 Why: what a count answers must not depend on what a peer chose to store
 under its name, and the name can now be checked from the rule's bytes
 alone.
+
+### Breaking: a rule saved again keeps its place in the order of installs
+
+[#1715](https://github.com/dialog-db/dialog-db/pull/1715), for [#1372](https://github.com/dialog-db/dialog-db/issues/1372).
+
+Of the rules of a cycle that cannot be evaluated whole, the one installed last is set
+aside. A rule written again while it was installed counted as installed by
+that write, so saving a whole document moved every rule in it. A rule now
+counts from the commit it has been installed since.
+
+What this changes for you:
+
+- Saving a working document again, unchanged or with a rule added, no
+  longer sets one of its rules aside in favour of a peer's conflicting
+  rule that arrived in between. This holds for a cycle typed twice and
+  for one through an absence test.
+- To have the rule answer that was set aside, retract the one it conflicts
+  with. Writing that one again afterwards closes the cycle over a rule that
+  answers, and the commit is refused.
+- A rule saved again while a peer retracts it, neither having seen the
+  other, stays installed as before. The retraction takes back the
+  earlier write, so the rule then counts from the save, on every replica
+  alike.
+- A rule laid over a query that the branch already holds keeps its place
+  there too. It counted as the newest.
+- A rule or a fact this replica retracts in a layer it cannot read whole
+  fires no effect of the primary or of another layer once the layer reads:
+  the commit that retracted it has run those over that already. An effect
+  held by the unread layer itself has not run, and still fires on it, as
+  before. A build between
+  [#1498](https://github.com/dialog-db/dialog-db/pull/1498) and this change
+  fired the effects a second time, or, for a retracted rule, where the commit
+  fires none.
+- `ConceptRules::install_at` keeps the first install of a rule installed
+  twice, not the last.
+- New: `FactView::first_standing`, since when a fact has held.
+
+Why: a rule nobody changed was not installed last, and turning it off
+switched off what worked before the peer's rule came.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing is rewritten: a fact
+  keeps the version of each write of it already. On upgrade a rule written
+  more than once counts from the first of those writes, so another rule of
+  such a cycle may be the one set aside.
+- An older release reading the same branch still counts from the last
+  write, so until every replica is upgraded two may set aside different
+  rules of one cycle. Nothing stored differs by it.
 
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
@@ -3572,6 +3646,30 @@ migration measured nine such rules in `layered-todo.clj` that five would
 replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
+
+### A read of a ranked field costs less
+
+[#1775](https://github.com/dialog-db/dialog-db/pull/1775), for [#1520](https://github.com/dialog-db/dialog-db/issues/1520).
+
+A read of a field that rules state several cases for, picked by `max`, `min`
+or `top`, hashed each entity again as its table grew, copied it, and moved
+every case it did not pick. Each entity is now hashed once a case, where the
+case holds it, and only what is picked is moved. Two rows a scan compares take
+their attribute and entity out of the stored key in one read of it, not two.
+
+What this changes for you:
+
+- 1,000 entities with four cases each read in about 3% fewer instructions and
+  1,000 fewer allocations. The answers and their order are the same.
+- `FactView::shares_cell` tells whether two rows are claims of one attribute
+  on one entity.
+
+Why: costs too small to fail the Perf gate one at a time had used up nearly
+all of what it allows this read.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
 
 ### Breaking: what an equality takes out of a record is held to the claim it is written into
 

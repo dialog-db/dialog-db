@@ -479,6 +479,7 @@ impl Match {
 
     /// Stand at least as new as `standing`, held under no variable where
     /// none the row itself cites is as new.
+    #[inline]
     pub(crate) fn stand_as_new(&mut self, standing: &Standing) {
         if !self.standings.iter().any(|(_, held)| held >= standing) {
             self.standings.push((READ.clone(), standing.clone()));
