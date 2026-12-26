@@ -1806,3 +1806,32 @@ async fn zz_window_trace() -> Result<()> {
     }
     Ok(())
 }
+
+/// A probe of #1897, not to land: the order the window's rule is planned in.
+#[dialog_common::test]
+fn zz_window_plan() -> Result<()> {
+    for size in [512, 10_000] {
+        for apart in [false, true] {
+            SPLIT.store(apart, std::sync::atomic::Ordering::SeqCst);
+            let list = List {
+                shape: Shape::Derived,
+                model: MODEL.into(),
+                size,
+                order: Order::Written,
+            };
+            for rule in list.rules(Held::Fact, size / 2, size / 2 + WIDTH)? {
+                let plan = rule.plan(&dialog_query::Environment::new());
+                println!("ZP {size} apart={apart} rule");
+                for step in &plan.steps {
+                    let said = format!("{step:?}");
+                    let names: std::collections::BTreeSet<&str> = said
+                        .split('"')
+                        .filter(|word| word.contains('/') || word.len() < 9)
+                        .collect();
+                    println!("ZP   {} {names:?}", said.split(['(', ' ', '{']).next().unwrap_or(""));
+                }
+            }
+        }
+    }
+    Ok(())
+}

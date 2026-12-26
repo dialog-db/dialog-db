@@ -88,6 +88,10 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros", "rt", "net", "test-util"] }
 
 [[test]]
+name = "zz_forms"
+path = "tests/zz_forms.rs"
+
+[[test]]
 name = "suite"
 path = "tests/suite.rs"
 
