@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A premise that needs a value refuses a blank
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
+[#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
 
 `(?a > _)` was accepted, and a blank has no value to compare. A rule with it
 failed every read of the relation it concludes, with
