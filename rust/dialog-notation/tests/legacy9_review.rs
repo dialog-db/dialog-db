@@ -17,8 +17,8 @@ use session::Notebook;
 
 const CLAIMS: &str = r#"
 (claim (:a/any any) :xyz.a/any)
-(claim (:r/f32 float32) :xyz.r/f32)
-(claim (:one/f32 float32) :xyz.one/f32)
+(claim (:r/f2 float) :xyz.r/f2)
+(claim (:one/f2 float) :xyz.one/f2)
 (claim (:k/t text) :xyz.k/t)"#;
 
 /// The subject of each row, `(x:1 :a/any 0.1)`'s `x:1`.
@@ -83,18 +83,18 @@ async fn answer(notebook: &mut Notebook, read: &str) -> Result<BTreeSet<String>,
     }
 }
 
-/// d342eaa7c and 253e225f4. A `float32` scan whose value the step before
+/// d342eaa7c and 253e225f4. A `float` scan whose value the step before
 /// binds, from a read of `any`, is pinned for a row binding a number and
 /// not for a row binding text, and the two kinds of row come in either
 /// order. Each row is read with its own pin: a number row joins the
-/// `float32` facts reading as it, whatever rows came before it, a text
+/// `float` facts reading as it, whatever rows came before it, a text
 /// row joins none. By another subject (the plain scan) and by the same
 /// subject (the elected read of a cardinality-one relation).
 #[dialog_common::test]
-async fn it_reads_each_row_of_a_float32_scan_with_its_own_pin() -> Result<()> {
+async fn it_reads_each_row_of_a_float_scan_with_its_own_pin() -> Result<()> {
     let mut wrong = Vec::new();
     // Rows of `:a/any`, text and numbers interleaved, in both orders of
-    // the subjects; `y:` subjects hold the `float32` facts.
+    // the subjects; `y:` subjects hold the `float` facts.
     for (anys, expected) in [
         (
             vec![
@@ -119,20 +119,20 @@ async fn it_reads_each_row_of_a_float32_scan_with_its_own_pin() -> Result<()> {
             .iter()
             .map(|(of, is)| ("xyz.a/any", *of, is.clone()))
             .collect();
-        facts.push(("xyz.r/f32", "y:1", Value::Float(0.1)));
-        facts.push(("xyz.r/f32", "y:2", Value::Float(0.5)));
-        // By the same subject: each `x:` subject's own `float32` fact.
+        facts.push(("xyz.r/f2", "y:1", Value::Float(0.1)));
+        facts.push(("xyz.r/f2", "y:2", Value::Float(0.5)));
+        // By the same subject: each `x:` subject's own `float` fact.
         for (of, is) in &anys {
             let held = match is {
                 Value::Float(number) => Value::Float(*number),
                 _ => Value::Float(9.0),
             };
-            facts.push(("xyz.one/f32", of, held));
+            facts.push(("xyz.one/f2", of, held));
         }
         let mut notebook = notebook(&facts).await?;
         for read in [
-            "(select (?p :a/any ?v) (?q :r/f32 ?v))",
-            "(select (?p :a/any ?v) (?p :one/f32 ?v))",
+            "(select (?p :a/any ?v) (?q :r/f2 ?v))",
+            "(select (?p :a/any ?v) (?p :one/f2 ?v))",
         ] {
             match answer(&mut notebook, read).await {
                 Ok(found) if found == set(&expected) => {}
@@ -252,22 +252,19 @@ fn it_shows_each_restored_check_failing_on_what_it_forbids() {
     assert!(!found(r#"(retract (task t:2 tag: "home"))"#));
 }
 
-/// H1 (d342eaa7c and 253e225f4). A `float32` sum and its `unless` split
-/// the rows exactly, whatever the order of rows whose values a `float32`
-/// view cannot pin (a stored float past `float32`'s range, an infinity)
-/// and rows it can: an unpinned row first, then pinned ones (the order
-/// d342eaa7c caches by), and pinned, unpinned, pinned (the order
-/// 253e225f4 overwrites by).
+/// H1 (d342eaa7c and 253e225f4). A `float` sum and its `unless` split
+/// the rows exactly, whatever the order of rows of ordinary numbers and of
+/// ones that are not: a great one or an infinity first, or between them.
 #[dialog_common::test]
-async fn it_splits_a_float32_sum_exactly_whatever_rows_come_first() -> Result<()> {
-    let tell = |a: f64, b: f64| f64::from(a as f32 + b as f32);
+async fn it_splits_a_float_sum_exactly_whatever_rows_come_first() -> Result<()> {
+    let tell = |a: f64, b: f64| a + b;
     let rows =
         |order: &[(&'static str, f64, f64, f64)]| -> Vec<(&'static str, &'static str, Value)> {
             let mut facts = Vec::new();
             for (of, a, b, r) in order {
-                facts.push(("xyz.a/f32", *of, Value::Float(*a)));
-                facts.push(("xyz.b/f32", *of, Value::Float(*b)));
-                facts.push(("xyz.r/f32", *of, Value::Float(*r)));
+                facts.push(("xyz.a/f2", *of, Value::Float(*a)));
+                facts.push(("xyz.b/f2", *of, Value::Float(*b)));
+                facts.push(("xyz.r/f2", *of, Value::Float(*r)));
             }
             facts
         };
@@ -290,8 +287,8 @@ async fn it_splits_a_float32_sum_exactly_whatever_rows_come_first() -> Result<()
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
-                "(claim (:a/f32 float32) :xyz.a/f32) (claim (:b/f32 float32) :xyz.b/f32)
-                 (claim (:r/f32 float32) :xyz.r/f32)",
+                "(claim (:a/f2 float) :xyz.a/f2) (claim (:b/f2 float) :xyz.b/f2)
+                 (claim (:r/f2 float) :xyz.r/f2)",
             )
             .await?;
         let mut statements = Vec::new();
@@ -319,7 +316,7 @@ async fn it_splits_a_float32_sum_exactly_whatever_rows_come_first() -> Result<()
             .perform(&notebook.operator)
             .await?;
         notebook.branch.refresh(&notebook.operator).await?;
-        let premises = "(?p :a/f32 ?x) (?p :b/f32 ?y) (?p :r/f32 ?r)";
+        let premises = "(?p :a/f2 ?x) (?p :b/f2 ?y) (?p :r/f2 ?r)";
         let all = answer(&mut notebook, &format!("(select {premises})")).await;
         for (holds, fails) in [(
             "({:of ?x :with ?y} math/sum ?r)",
@@ -334,19 +331,14 @@ async fn it_splits_a_float32_sum_exactly_whatever_rows_come_first() -> Result<()
                         .iter()
                         .filter(|s| !held.contains(*s) && !failed.contains(*s))
                         .collect();
-                    let pinned: Vec<&str> = order
-                        .iter()
-                        .filter(|(_, a, _, r)| a.abs() < 1.0 && (*r - tell(0.1, 0.2)).abs() < 1.0)
-                        .map(|(of, ..)| *of)
-                        .collect();
                     let missing: Vec<_> = order
                         .iter()
-                        .filter(|(_, a, b, r)| a.abs() < 1e30 && *r == tell(*a, *b))
+                        .filter(|(_, a, b, r)| a.is_finite() && *r == tell(*a, *b))
                         .filter(|(of, ..)| !held.contains(*of))
                         .collect();
                     if !both.is_empty() || !neither.is_empty() || !missing.is_empty() {
                         wrong.push(format!(
-                            "{order:?} {holds}: both {both:?}, neither {neither:?}, missing {missing:?} ({pinned:?})"
+                            "{order:?} {holds}: both {both:?}, neither {neither:?}, missing {missing:?}"
                         ));
                     }
                 }
@@ -359,54 +351,54 @@ async fn it_splits_a_float32_sum_exactly_whatever_rows_come_first() -> Result<()
 }
 
 /// Every spelling of joining an undeclared relation holding `0.1` and `0.5`
-/// with a `float32` relation holding `0.1` and `0.5` — any first, f32 first,
+/// with a `float` relation holding `0.1` and `0.5` — any first, float first,
 /// same subject, and `?v = ?w` — answers both `0.1` and `0.5` in every
 /// premise order, through `select` and through a concept.
 #[dialog_common::test]
-async fn it_answers_every_float32_join_spelling_in_every_premise_order() -> Result<()> {
+async fn it_answers_every_float_join_spelling_in_every_premise_order() -> Result<()> {
     let mut wrong = Vec::new();
     let facts = vec![
         ("xyz.a/any", "x:1", Value::String("a".into())),
         ("xyz.a/any", "x:2", Value::Float(0.1)),
         ("xyz.a/any", "x:3", Value::String("b".into())),
         ("xyz.a/any", "x:4", Value::Float(0.5)),
-        ("xyz.r/f32", "y:1", Value::Float(0.1)),
-        ("xyz.r/f32", "y:2", Value::Float(0.5)),
-        ("xyz.one/f32", "x:1", Value::Float(9.0)),
-        ("xyz.one/f32", "x:2", Value::Float(0.1)),
-        ("xyz.one/f32", "x:3", Value::Float(9.0)),
-        ("xyz.one/f32", "x:4", Value::Float(0.5)),
+        ("xyz.r/f2", "y:1", Value::Float(0.1)),
+        ("xyz.r/f2", "y:2", Value::Float(0.5)),
+        ("xyz.one/f2", "x:1", Value::Float(9.0)),
+        ("xyz.one/f2", "x:2", Value::Float(0.1)),
+        ("xyz.one/f2", "x:3", Value::Float(9.0)),
+        ("xyz.one/f2", "x:4", Value::Float(0.5)),
     ];
 
     // Through `select`: every premise order whose first premise is a fact.
     let mut nb = notebook(&facts).await?;
     for (read, expected) in [
-        ("(select (?p :a/any ?v) (?q :r/f32 ?v))", ["x:2", "x:4"]),
-        ("(select (?q :r/f32 ?v) (?p :a/any ?v))", ["y:1", "y:2"]),
-        ("(select (?p :a/any ?v) (?p :one/f32 ?v))", ["x:2", "x:4"]),
-        ("(select (?p :one/f32 ?v) (?p :a/any ?v))", ["x:2", "x:4"]),
+        ("(select (?p :a/any ?v) (?q :r/f2 ?v))", ["x:2", "x:4"]),
+        ("(select (?q :r/f2 ?v) (?p :a/any ?v))", ["y:1", "y:2"]),
+        ("(select (?p :a/any ?v) (?p :one/f2 ?v))", ["x:2", "x:4"]),
+        ("(select (?p :one/f2 ?v) (?p :a/any ?v))", ["x:2", "x:4"]),
         (
-            "(select (?p :a/any ?v) (?q :r/f32 ?w) (?v = ?w))",
+            "(select (?p :a/any ?v) (?q :r/f2 ?w) (?v = ?w))",
             ["x:2", "x:4"],
         ),
         (
-            "(select (?p :a/any ?v) (?v = ?w) (?q :r/f32 ?w))",
+            "(select (?p :a/any ?v) (?v = ?w) (?q :r/f2 ?w))",
             ["x:2", "x:4"],
         ),
         (
-            "(select (?p :a/any ?v) (?q :r/f32 ?w) (?w = ?v))",
+            "(select (?p :a/any ?v) (?q :r/f2 ?w) (?w = ?v))",
             ["x:2", "x:4"],
         ),
         (
-            "(select (?q :r/f32 ?w) (?p :a/any ?v) (?v = ?w))",
+            "(select (?q :r/f2 ?w) (?p :a/any ?v) (?v = ?w))",
             ["y:1", "y:2"],
         ),
         (
-            "(select (?q :r/f32 ?w) (?v = ?w) (?p :a/any ?v))",
+            "(select (?q :r/f2 ?w) (?v = ?w) (?p :a/any ?v))",
             ["y:1", "y:2"],
         ),
         (
-            "(select (?q :r/f32 ?w) (?p :a/any ?v) (?w = ?v))",
+            "(select (?q :r/f2 ?w) (?p :a/any ?v) (?w = ?v))",
             ["y:1", "y:2"],
         ),
     ] {
@@ -418,19 +410,19 @@ async fn it_answers_every_float32_join_spelling_in_every_premise_order() -> Resu
 
     // Through a concept: every premise order, including `(?v = ?w)` first.
     let bodies = [
-        "(?p :a/any ?v) (?q :r/f32 ?v)",
-        "(?q :r/f32 ?v) (?p :a/any ?v)",
-        "(?p :a/any ?v) (?p :one/f32 ?v)",
-        "(?p :one/f32 ?v) (?p :a/any ?v)",
-        "(?p :a/any ?v) (?q :r/f32 ?w) (?v = ?w)",
-        "(?p :a/any ?v) (?v = ?w) (?q :r/f32 ?w)",
-        "(?q :r/f32 ?w) (?p :a/any ?v) (?v = ?w)",
-        "(?q :r/f32 ?w) (?v = ?w) (?p :a/any ?v)",
-        "(?v = ?w) (?p :a/any ?v) (?q :r/f32 ?w)",
-        "(?v = ?w) (?q :r/f32 ?w) (?p :a/any ?v)",
-        "(?p :a/any ?v) (?q :r/f32 ?w) (?w = ?v)",
-        "(?q :r/f32 ?w) (?p :a/any ?v) (?w = ?v)",
-        "(?w = ?v) (?q :r/f32 ?w) (?p :a/any ?v)",
+        "(?p :a/any ?v) (?q :r/f2 ?v)",
+        "(?q :r/f2 ?v) (?p :a/any ?v)",
+        "(?p :a/any ?v) (?p :one/f2 ?v)",
+        "(?p :one/f2 ?v) (?p :a/any ?v)",
+        "(?p :a/any ?v) (?q :r/f2 ?w) (?v = ?w)",
+        "(?p :a/any ?v) (?v = ?w) (?q :r/f2 ?w)",
+        "(?q :r/f2 ?w) (?p :a/any ?v) (?v = ?w)",
+        "(?q :r/f2 ?w) (?v = ?w) (?p :a/any ?v)",
+        "(?v = ?w) (?p :a/any ?v) (?q :r/f2 ?w)",
+        "(?v = ?w) (?q :r/f2 ?w) (?p :a/any ?v)",
+        "(?p :a/any ?v) (?q :r/f2 ?w) (?w = ?v)",
+        "(?q :r/f2 ?w) (?p :a/any ?v) (?w = ?v)",
+        "(?w = ?v) (?q :r/f2 ?w) (?p :a/any ?v)",
     ];
     for (index, body) in bodies.iter().enumerate() {
         let mut nb = notebook(&facts).await?;
