@@ -203,3 +203,50 @@ async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()>
     }
     Ok(())
 }
+
+/// An unlisted case under the source of a `coalesce` counts as missing, as a
+/// text under a `natural` does: the fallback is concluded for it, whichever
+/// way round the premises are.
+#[dialog_common::test]
+async fn it_gives_the_fallback_for_a_case_its_target_does_not_list() -> Result<()> {
+    let premises = [
+        "(?t :c/s (option ?u))",
+        "({:source ?u :fallback :todo} coalesce ?v)",
+    ];
+    for order in orders(&premises) {
+        for rule in [
+            "(deduce (?t :out/s* ?v) (?t :c/on _) READ)",
+            "(effect (?t :c/on _) @name :xyz.app/e READ (assert (?t :out/s* ?v)))",
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook
+                .submit(
+                    "(claim (:c/on text) :xyz.c/on) (claim (:c/s [:done :todo]) :xyz.c/s)
+                     (claim (:c/other [:done :huge]) :xyz.c/s)
+                     (claim (:out/s* [:done :todo]) :xyz.out/s)",
+                )
+                .await?;
+            notebook
+                .submit(&rule.replace("READ", &order.join(" ")))
+                .await?;
+            notebook
+                .submit(
+                    "(assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))
+                     (assert (c:1 :c/on \"a\")) (assert (c:2 :c/on \"a\")) (assert (c:3 :c/on \"a\"))",
+                )
+                .await?;
+            let mut rows = notebook.submitted(READ).await?.0;
+            rows.sort();
+            assert_eq!(
+                rows,
+                [
+                    "(c:1 :out/s* :done)",
+                    "(c:2 :out/s* :todo)",
+                    "(c:3 :out/s* :todo)"
+                ],
+                "{rule} {order:?}"
+            );
+        }
+    }
+    Ok(())
+}
