@@ -2228,6 +2228,7 @@ impl<'a> Provider<Select<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<FactStream<'a>, DialogCorpusError>> {
+        traced("select", &input);
         if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
             let count = Arc::clone(count);
             return Resume::later(self.select::<Bare>(input).map(move |rows| {
@@ -2249,6 +2250,7 @@ impl<'a> Provider<SelectIn<'a>> for QueryEnv<'a> {
         &self,
         input: Selector<Constrained>,
     ) -> Resume<'_, Result<Layered<'a>, DialogCorpusError>> {
+        traced("select in", &input);
         if let Some(count) = self.demand.as_ref().and_then(crate::Demand::counter) {
             let count = Arc::clone(count);
             return Resume::later(self.select::<Named>(input).map(move |read| {
@@ -2840,6 +2842,7 @@ impl Provider<Estimate> for QueryEnv<'_> {
         input: Selector<Constrained>,
     ) -> Result<Option<u64>, DialogCorpusError> {
         let mut total: Option<u64> = None;
+        traced("estimate", &input);
         let env: &dyn TreeEnv = self.env;
         let estimates = of_each(&self.sources, |_, source| {
             crate::Select::from_view(source.as_view(), input.clone()).estimate(env)
@@ -2887,6 +2890,14 @@ impl Provider<AtHand> for QueryEnv<'_> {
 #[dialog_capability::provider]
 impl Provider<Preload> for QueryEnv<'_> {
     async fn execute(&self, input: PreloadRequest) -> bool {
+        traced(
+            if input.likelihood == Likelihood::Needed {
+                "needed"
+            } else {
+                "hint"
+            },
+            &input.selector,
+        );
         // Warming ahead of demand has something to do only for a line whose
         // misses hydrate from somewhere.
         if !self.fetches() {
@@ -10718,5 +10729,14 @@ mod laid_reach_tests {
             Selector::new().the("dialog.n.report.q1/c0".parse()?)
         ));
         Ok(())
+    }
+}
+
+/// Whether what a query asks for is printed (a probe of #1897, not to land).
+pub(crate) static TRACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn traced(what: &str, selector: &impl std::fmt::Debug) {
+    if TRACED.load(AtomicOrdering::SeqCst) {
+        println!("ZR {what} {selector:?}");
     }
 }

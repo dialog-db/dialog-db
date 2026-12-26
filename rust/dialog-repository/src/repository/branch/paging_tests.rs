@@ -1445,7 +1445,7 @@ async fn zz_window_only() -> Result<()> {
     use crate::repository::branch::cold_lookup_tests::replica_of;
     use dialog_capability::Provider;
     use dialog_corpus::{FetchBudget, Speculation};
-    for size in [512, 10_000] {
+    for size in [512] {
         for (said, apart, only) in [
             ("together", false, 0),
             ("window apart", true, 1),
@@ -1479,9 +1479,14 @@ async fn zz_window_only() -> Result<()> {
                         .set_budget(FetchBudget::default());
                 }
                 let mut subscription = branch.subscribe(list.query()?);
+                println!("ZR ==== {said} ahead={ahead}");
+                crate::repository::branch::session::TRACED
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 let (answered, rounds) =
                     env.rounds(Answered::ALL[0], subscription.poll(&env)).await;
                 answered?;
+                crate::repository::branch::session::TRACED
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
                 println!(
                     "ZO {size} {said} ahead={ahead}: {} trips, {} blocks {:?}",
                     rounds.len(),

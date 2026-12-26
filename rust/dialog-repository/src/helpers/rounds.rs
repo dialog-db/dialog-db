@@ -119,6 +119,7 @@ impl Gate {
                 assert!(!held.is_empty(), "it waits, and for no remote read");
                 let blocks: HashSet<_> = held.iter().map(|(block, _)| block.clone()).collect();
                 rounds.push(blocks.len());
+                println!("ZR == round {} answers {}", rounds.len(), blocks.len());
                 state.answered.extend(blocks);
                 held
             };
