@@ -1864,26 +1864,25 @@ where
         true => &untyped,
         false => &split.rule.analysis().types,
     };
+    if stages.keeping {
+        base = in_turn(split, base, types, &scope);
+    }
+    let mut base: Vec<(usize, Premise)> = base.into_iter().enumerate().collect();
     while !base.is_empty() || !siblings.is_empty() {
-        let (mut ready, later): (Vec<Premise>, Vec<Premise>) = base
+        let (mut ready, later): (Vec<_>, Vec<_>) = base
             .into_iter()
-            .partition(|premise| premise.feasible(&scope).is_ok());
+            .partition(|(_, premise)| premise.feasible(&scope).is_ok());
         base = later;
-        if stages.keeping && ready.iter().any(|it| looks_up(it, &scope).is_some()) {
+        if stages.keeping && ready.iter().any(|(_, it)| looks_up(it, &scope).is_some()) {
             // What binds nothing more only leaves rows out, and does so before
             // the lookups multiply them.
-            let mut filters = Vec::new();
-            let mut others = Vec::new();
-            for premise in ready {
-                let filters_only = looks_up(&premise, &scope).is_none()
-                    && Planner::with_types(vec![premise.clone()], types.clone())
-                        .plan_about(&scope, Given::Fitting, false)
-                        .is_ok_and(|plan| plan.binds.iter().all(|name| scope.contains(name)));
-                match filters_only {
-                    true => filters.push(premise),
-                    false => others.push(premise),
-                }
-            }
+            let (filters, others): (Vec<_>, Vec<_>) =
+                ready.into_iter().partition(|(_, premise)| {
+                    looks_up(premise, &scope).is_none()
+                        && Planner::with_types(vec![premise.clone()], types.clone())
+                            .plan_about(&scope, Given::Fitting, false)
+                            .is_ok_and(|plan| plan.binds.iter().all(|name| scope.contains(name)))
+                });
             ready = match filters.is_empty() {
                 true => others,
                 false => {
@@ -1893,9 +1892,9 @@ where
             };
         }
         let kept = ready.iter().enumerate().filter(|_| stages.keeping);
-        let mut kept = kept.filter_map(|(at, premise)| Some((at, looks_up(premise, &scope)?)));
-        if let Some((at, of)) = kept.next() {
-            let premise = ready.remove(at);
+        let kept = kept.filter_map(|(at, (turn, it))| Some((*turn, at, looks_up(it, &scope)?)));
+        if let Some((_, at, of)) = kept.min_by_key(|(turn, _, _)| *turn) {
+            let (_, premise) = ready.remove(at);
             base.extend(ready);
             // Planned about the entity alone, as its rows answer for every
             // other binding.
@@ -1917,6 +1916,7 @@ where
             scope.absorb(&plan.binds);
             stages.settled.push(Stage::Lookup(plan, of, rows));
         } else if !ready.is_empty() {
+            let ready = ready.into_iter().map(|(_, premise)| premise).collect();
             let plan = Planner::with_types(ready, types.clone())
                 .plan_about(&scope, Given::Fitting, false)
                 .map_err(|error| EvaluationError::Planning {
@@ -1951,6 +1951,30 @@ where
         }
     }
     Ok(partials)
+}
+
+/// The premises `base` of `split` in the order a plan of them all runs them
+/// where `scope` is bound, so that of the lookups that can run one is taken
+/// first for what it costs the rest and never for how the body lists it, which
+/// goes by the names of its relations. What the occurrences bind counts as
+/// bound: a premise may need it, and when it comes is not known here.
+fn in_turn(
+    split: &SplitRule,
+    base: Vec<Premise>,
+    types: &Arc<TypeEnv>,
+    scope: &Environment,
+) -> Vec<Premise> {
+    let mut scope = scope.clone();
+    for occurrence in &split.occurrences {
+        add_terms(&mut scope, occurrence);
+    }
+    let planned = Planner::with_types(base.clone(), types.clone()).turns(&scope);
+    match planned {
+        Ok(turns) if turns.len() == base.len() => {
+            turns.into_iter().map(|at| base[at].clone()).collect()
+        }
+        _ => base,
+    }
 }
 
 /// One stage of a rule body after its leading rows are bound: a plan

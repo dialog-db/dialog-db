@@ -1478,6 +1478,26 @@ Why: how many rows there are is not part of the question.
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
 
+### A recursion that makes values costs the same whatever its relations are called
+
+[#1938](https://github.com/dialog-db/dialog-db/pull/1938), for [#1926](https://github.com/dialog-db/dialog-db/issues/1926).
+
+A recursive rule that makes values, a count or a sum, keeps what its body finds
+of each thing between its rounds, and joins the body one read at a time. Of the
+reads that could run it took the one listed first, which goes by the name of
+its relation. It now takes the one a plan of the whole body runs first.
+
+What this changes for you:
+
+- Such a rule that goes from one thing two ways to where they meet follows one
+  way after the other under every name of its relations. Under one naming in
+  three it joined the first step of both ways, and where that was too many rows
+  to keep, it joined the body again from its start. With 1,000 things each way
+  that took 64 to 97 ms and 39 MB where 12 to 20 ms is enough.
+- Answers are the same, and so is what is stored.
+
+Why: the name of a relation says nothing of what reading it costs.
+
 ### A rule costs the same to run however it is written and whatever it is called
 
 [#1704](https://github.com/dialog-db/dialog-db/pull/1704), for [#1560](https://github.com/dialog-db/dialog-db/issues/1560), [#1190](https://github.com/dialog-db/dialog-db/issues/1190) and [#1227](https://github.com/dialog-db/dialog-db/issues/1227).
