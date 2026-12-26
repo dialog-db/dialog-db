@@ -2711,6 +2711,8 @@ What this changes for you:
   a channel with no member. It was drawn with an empty list. So is a page
   with an `unless` on what it determines. List or count what the condition is
   about, or leave the condition out, to keep the page.
+- Drawing a set that shows a text many entries lead to takes time in the
+  number of entries, no longer in its square.
 - Accepted, and refused before: a keyed spread that shows only a text of its
   entry (`{?k [:li ?x]}` over `(?c :c/log {?k ?m}) (?m :m/text ?x)`), a set
   that shows an entry's key or is led to by several keyed collections, a
