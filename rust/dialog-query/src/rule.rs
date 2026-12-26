@@ -172,6 +172,24 @@ pub trait Compile: Sized + Into<Rule> {
     }
 }
 
+/// Refuses `premises` where one is a constraint holding a blank in a slot it
+/// needs a value of ([`Constraint::blank_input`](crate::Constraint::blank_input)).
+/// A blank requires no binding, so the planner orders such a premise anywhere,
+/// and evaluating it would fail every read of what the premises are of.
+fn refuse_blank_inputs(premises: &[Premise]) -> Result<(), TypeError> {
+    for premise in premises {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+        if let Proposition::Constraint(constraint) = proposition
+            && let Some(input) = constraint.blank_input()
+        {
+            return Err(TypeError::BlankRequirement {
+                binding: input.into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// The shared compilation pipeline behind [`Compile::compile`] and
 /// [`DeductiveRule::with_reduce`](deductive::DeductiveRule::with_reduce):
 /// analysis, plannability, and head grounding, parameterized over an
@@ -315,6 +333,8 @@ fn compile_rule_as<T: Compile>(
             });
         }
     };
+
+    refuse_blank_inputs(&analysis.premises)?;
 
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose
