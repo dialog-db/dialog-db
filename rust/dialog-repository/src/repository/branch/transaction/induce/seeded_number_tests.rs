@@ -464,6 +464,31 @@ async fn it_writes_a_number_as_the_written_type_reads_it_whichever_commit_it_cam
     Ok(())
 }
 
+/// `-0.0` and `0.0` are one number: two commands of one issue that hold them
+/// send it once, whichever commit their rows came in.
+#[dialog_common::test]
+async fn it_sends_the_two_zeros_of_a_float_as_one() -> Result<()> {
+    let zeros = [Value::Float(-0.0), Value::Float(0.0), Value::UnsignedInt(0)];
+    for kind in [None, Some("float:"), Some("number:")] {
+        let rule = sending(Some("float:"), rows(kind))?;
+        for commits in COMMITS {
+            for one in &zeros {
+                for other in &zeros {
+                    let both = [one.clone(), other.clone()];
+                    let sent = sent(&rule, commits, &both).await?;
+                    let said = format!("{both:?} read as {kind:?} in the commits {commits:?}");
+                    assert_eq!(sent, [Value::Float(0.0)], "{said}");
+                    let Value::Float(zero) = sent[0] else {
+                        unreachable!("it is the float zero");
+                    };
+                    assert!(zero.is_sign_positive(), "{said}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Two numbers one command holds in two fields of any type, which the written
 /// type reads as one, meet in it, whichever commit each came in. Numbers it
 /// reads as two do not.

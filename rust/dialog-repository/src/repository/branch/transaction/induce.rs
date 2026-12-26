@@ -3410,6 +3410,12 @@ fn held_as(kind: Option<&Kind>, value: Value) -> Value {
     if !value.data_type().is_number() {
         return value;
     }
+    // A float has two zeros, which are one number: `-0.0 + 0.0` is `0.0`,
+    // and any other float stays as it is.
+    let value = match value {
+        Value::Float(float) => Value::Float(float + 0.0),
+        value => value,
+    };
     let held = |kind: &Kind| {
         kind.view(value.clone())
             .filter(|viewed| viewed.same_number(&value))
