@@ -9,7 +9,7 @@
 //!   @name :grocery/flip
 //!   :description "Toggling an item flips whether it is done."
 //!   (?item :grocery/item {:done ?done})
-//!   (?done boolean/not ?flipped)
+//!   (?done boolean-not ?flipped)
 //!   (assert (?item :grocery/done ?flipped)))
 //! ```
 //!

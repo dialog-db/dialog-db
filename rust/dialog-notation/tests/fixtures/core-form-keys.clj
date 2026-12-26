@@ -17,8 +17,8 @@
 ; run took.
 (deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
                                 :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
-                   (?assert collection/member _)
-                   (?deduce collection/member _)}
+                   (?assert collection-member _)
+                   (?deduce collection-member _)}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
                                     :retract #{... ?retract}}))
@@ -27,8 +27,8 @@
          :name   :do/both})
 (deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
                                 :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
-                   (?retract collection/member _)
-                   (?deduce collection/member _)}
+                   (?retract collection-member _)
+                   (?deduce collection-member _)}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
                                     :retract #{... ?retract}}))
@@ -40,9 +40,9 @@
 ; says what it is not for.
 (deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
                                 :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
-                   (?deduce collection/member _)
-                   (unless (?assert collection/member _))
-                   (unless (?retract collection/member _))}
+                   (?deduce collection-member _)
+                   (unless (?assert collection-member _))
+                   (unless (?retract collection-member _))}
          :assert #{(?f :syntax/expansion* `(deduce {:when   #{... ?premise}
                                     :assert #{... ?deduce}}))}
          :name   :do/deduce})
@@ -51,16 +51,16 @@
 ; one `induce` of it.
 (deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
                                 :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
-                   (?assert collection/member _)
-                   (unless (?deduce collection/member _))}
+                   (?assert collection-member _)
+                   (unless (?deduce collection-member _))}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
                                     :retract #{... ?retract}}))}
          :name   :do/write})
 (deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
                                 :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
-                   (?retract collection/member _)
-                   (unless (?deduce collection/member _))}
+                   (?retract collection-member _)
+                   (unless (?deduce collection-member _))}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
                                     :retract #{... ?retract}}))}

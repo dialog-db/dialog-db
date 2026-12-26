@@ -8,6 +8,9 @@
 //! (select (?p :app/name ?name) (?p :app/nick (option ?nick)))
 //! ```
 //!
+//! A member of a record that its claim types `(option …)` is read so too,
+//! `(?p :app/card {:name ?name :nick (option ?nick)})`.
+//!
 //! A plain `?nick` there would skip whoever has none and not say so, so it is
 //! refused, naming what to write. So that every place that may give nothing
 //! says so, no claim is needed for the mark: `(option ?x)` reads a relation
@@ -23,7 +26,7 @@
 //! Since the premise gives every subject a row, it says nothing of which
 //! subjects there are: another premise has to.
 
-use super::claim::{Claim, Relations, Type};
+use super::claim::{Relations, Type};
 use super::core::{Core, Kind};
 use super::{fact_parts, listing, member, option, written_type};
 use crate::Error;
@@ -82,44 +85,71 @@ pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Option<(usize,
 }
 
 /// The refusal of `premise` where it reads into a plain variable a relation
-/// claimed `(option …)`.
+/// claimed `(option …)`, or a member of a record claimed so.
 fn unmarked(premise: &Syntax, relations: &Relations) -> Option<Error> {
     let (subject, relation, value) = fact_parts(premise)?;
-    let term = match (listing(&value), written_type(&value)) {
-        (Some((_, term)), _) | (None, Some((_, term))) => term,
-        (None, None) => &value,
-    };
-    // One the notation made is no word of the author's.
-    let Syntax::Variable(name) = term else {
-        return None;
-    };
-    if unwritten(name) {
-        return None;
-    }
     let label = relation.as_label()?;
     let subject = subject.unwrap_or(&Syntax::Blank);
     let claim = relations.fitting(label, subject, &value, false).ok()?;
     // What is sent on the channel is a command, which is there or is not
-    // read at all.
-    if !claim.optional() || claim.in_channel() {
+    // read at all; a member of its record may be missing all the same.
+    if claim.optional() && !claim.in_channel() && plain(&value).is_some() {
+        return refused(premise, label, &value, claim.value());
+    }
+    // What a concept no claim is written for may leave out is found from its
+    // definitions, and one that arrives later may leave out more: nobody
+    // said it, and a reader accepted before is accepted after.
+    if claim.concept {
         return None;
     }
-    Some(Error::ReadUnmarked(Box::new(Unmarked {
-        premise: premise.to_string(),
-        relation: format!(":{label}"),
-        value: value.to_string(),
-        variable: format!("?{name}"),
-        claim: claim
-            .value_form()
-            .map_or_else(|| claim.form.to_string(), Syntax::to_string),
-        kind: only_present(claim),
-    })))
+    unmarked_member(premise, &value, claim.value())
 }
 
-/// The word of the type premise, `(text ?x)`, that holds of a value of
-/// `claim` and of none that is missing, where there is one.
-fn only_present(claim: &Claim) -> Option<String> {
-    claim.value().word().map(str::to_string)
+/// The refusal of `premise` for the first member of the record `written`
+/// that it reads into a plain variable, where `kind` says that the member
+/// may be missing. A member is never a record itself, nor is an entry of a
+/// keyed collection, so there is one level to look at.
+fn unmarked_member(premise: &Syntax, written: &Syntax, kind: &Type) -> Option<Error> {
+    let Syntax::Map(entries) = option(written).unwrap_or(written) else {
+        return None;
+    };
+    let Type::Record(members) = kind else {
+        return None;
+    };
+    entries.iter().find_map(|(key, value)| {
+        let key = member(key)?;
+        let (_, field) = members.iter().find(|(name, _)| name == key)?;
+        if field.optional && plain(value).is_some() {
+            return refused(premise, key, value, &field.kind);
+        }
+        None
+    })
+}
+
+/// The name of the variable that `value` is, typed or not. One the notation
+/// made is no word of the author's.
+fn plain(value: &Syntax) -> Option<&str> {
+    let term = match (listing(value), written_type(value)) {
+        (Some((_, term)), _) | (None, Some((_, term))) => term,
+        (None, None) => value,
+    };
+    match term {
+        Syntax::Variable(name) if !unwritten(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// The refusal of `premise`, which reads `value` under `key` as if it were
+/// always there, where its claim types it `(option KIND)`.
+fn refused(premise: &Syntax, key: &str, value: &Syntax, kind: &Type) -> Option<Error> {
+    Some(Error::ReadUnmarked(Box::new(Unmarked {
+        premise: premise.to_string(),
+        relation: format!(":{key}"),
+        value: value.to_string(),
+        variable: format!("?{}", plain(value)?),
+        claim: super::apply("option", vec![kind.form()]).to_string(),
+        kind: kind.word().map(str::to_string),
+    })))
 }
 
 /// The refusal of the first fact `core` writes that gives `(option …)` to
@@ -225,7 +255,7 @@ pub(crate) fn present(core: &Core) -> Core {
 pub struct Unmarked {
     /// The premise, as written.
     pub premise: String,
-    /// The relation, `:app/nick`.
+    /// The relation or the member of a record, `:app/nick`.
     pub relation: String,
     /// The value, as written.
     pub value: String,
