@@ -815,3 +815,76 @@ map is kept as a quote and not as the name. Keep the refusal for what an author
 writes, and let the lowering alone make it.
 
 Not reviewed: `#1729`, which came in with the merge from integration.
+
+### The two merges of integration, at `f84e45d97` (2026-12-26)
+
+**E8 is fixed.** A `(quote)` in an assert, in a list and in a macro's template
+is refused, with `(quote ... ?r)` too.
+
+Of the five places: `value_passed` has a gap (F4), `tied` in `stored.rs` follows
+what `tie.rs` gives it, `tie.rs` has a fault (F3). In the drafts of
+`dialog-corpus` I found nothing, from reading only. The select change is right.
+
+All faults are in what happens to a macro when it is stored. Each was run:
+`probes/zz_stored.rs` answers each form by the rules as written, and by the same
+rules stored and read back. "Before" is `49131af79`.
+
+**F3, serious, new with #1751. A number tied to a key that may be left out
+changes what the stored macro matches.**
+
+    (deduce (?f :syntax/expansion* `(app/out ?b))
+      (?f :syntax/form `(app/p {:b ?b :a (option ?a)})) (?a = 1))
+
+`(app/p {:b 1})` does not expand as written, nor stored before. Stored now, it
+expands to `(app/out 1)`. In a map inside the pattern, `{:c {:a (option ?a)}}`,
+it is worse: `{:c {:a 1}}` no longer matches and `{:c {:a (option 1)}}`, a form
+that writes the word `option`, does. Cause: `tie.rs` keeps the name of a variable
+under `Shape::Optional`, but under a backtick `definition/read.rs` (`quoted`)
+reads `(option ?a)` as a `Shape::List`, so the number goes in. The variables of
+a quoted list that opens with `option` have to stay.
+
+**F1, serious, older than the merges. A constant list or record that a rule
+concludes by an author's own relation is a value as written and a form once
+stored.**
+
+    (deduce (?f :my/n* [4 5]) (?f :syntax/form `(app/p ?x)))
+    (deduce (?f :syntax/expansion* `(app/out))
+      (?f :syntax/form `(app/p ?x)) (?f :my/n* [?y ... _]))
+
+As written this expands. Stored, it never does, and nothing is said. The same
+for `{:a 4}` read by `{:a ?y}`. The two rules `:my/n* [4 5]` and
+`` :my/n* `[4 5] `` are stored under one name, though they answer differently, so
+the difference is lost in the stored form and not in the reading: a constant
+list is always written under a backtick. `[?x 4]`, with a variable, is right.
+Through `value_passed` it also refuses: with the first rule stored, a rule that
+reads `(?f :my/n* 4)` is accepted alone and as written, and the stored set is
+refused. 160 of 965 cases, and it takes the whole set down, not one rule.
+
+**F2, medium, older, and wider since #1751. A constant list or record read of an
+own relation cannot be stored.** `(?f :my/n* ["x" 4])` and `{:a "x"}` expand as
+written; storing refuses them for "a backtick in a premise", which the author
+did not write. Since #1751 `(?f :my/n* ["x" ?q]) (?q = 4)` is refused so too.
+It has the cause of F1, and one repair may do for both: keep in the stored form
+whether a constant was quoted.
+
+**F4, small. `value_passed` refuses a value and not a pattern of values.** Where
+a rule passes a part of a form on by `:my/part*`, `1`, `:k` and `(integer ?z)` are
+refused. `[?y ?z]`, `[1 ?z]`, `{:a ?z}`, `{:a ?z ... _}`, `[... ?z]`,
+`[(integer ?z) ?q]` and `#{1 ... _}` are accepted and never match, for the same
+reason.
+
+What was run:
+
+- 15,000 random rule texts (seeds 31 and 32) by the engine, before and after the
+  merges: no answer changed.
+- The same kind of texts stored and read back: 218 differ in text. 215 are the
+  order in which a map is printed, with the same form. The other three are F3.
+- 9,008 texts: none newly refused or accepted. Three have a rule stored under a
+  new name, since a tied number is written in its place. One is refused in other
+  words.
+- 25 selects, among them those that begin with an optional fact, with a subject
+  bound by a later premise, by `=`, by nothing, or by each other: rows or a
+  refusal as decided on 2026-12-25.
+
+Not judged: 71 random texts, mostly with a name read only under `unless`, are
+refused as written and accepted once stored.
