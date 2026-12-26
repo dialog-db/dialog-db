@@ -8715,7 +8715,9 @@ before, though the layer had not moved. It lands at the first try now.
 What this changes for you:
 
 - `stack.transaction()` no longer fails with `PublishError::VersionMismatch`
-  for that reason. A layer that did move still refuses it.
+  for that reason. A layer that did move still refuses it. A claim that a pull
+  put beside the layer's own does not move it while the layer stands at its
+  own: the write lands, and the next sync merges the two.
 - A loop that tries such a write again runs it once.
 
 Why: the check compared the layer's revision as the stack wrote it with the

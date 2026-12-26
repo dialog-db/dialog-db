@@ -1952,3 +1952,84 @@ async fn it_keeps_the_record_of_a_merge_its_writer_dropped_on_the_filesystem() -
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
+
+/// `a` pulls its primary alone, which puts `b`'s claim of the layer beside
+/// its own, and writes the layer through a stack that has seen neither the
+/// pull nor the claim. The layer stands at `a`'s own claim, so the write lands
+/// at once. It takes the place of that claim and not of `b`'s, and a sync
+/// merges the two.
+async fn written_beside_an_unseen_claim<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<Vec<String>> {
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, 2).await?;
+    let [a, b] = &replicas[..] else {
+        return Err(anyhow!("two replicas"));
+    };
+    b.write(operator, "b0").await?;
+    b.deliver(operator).await?;
+    // The longer line stays the elected one.
+    for id in ["a0", "a1", "a2"] {
+        a.write(operator, id).await?;
+    }
+    let own = claims_of(a, operator).await?;
+    pull_primary(a, operator).await?;
+    let mut failures = Vec::new();
+    let beside = |claim: &Pointed| own.iter().all(|own| own.revision != claim.revision);
+    let theirs: Vec<Entity> = claims_of(a, operator)
+        .await?
+        .into_iter()
+        .filter(beside)
+        .map(|claim| claim.revision)
+        .collect();
+    if own.len() != 1 || theirs.len() != 1 {
+        failures.push(format!("{} claims beside its own", theirs.len()));
+    }
+    if let Err(error) = a.attempt(operator, noted("new", true)).await {
+        failures.push(format!("the write was refused: {error}"));
+    }
+    let claims = claims_of(a, operator).await?;
+    if claims.len() != 2 || !claims.iter().any(|claim| theirs.contains(&claim.revision)) {
+        failures.push("the write took the place of the peer's claim".to_string());
+    }
+    quiesce(&replicas, operator).await?;
+    let expected = ["a0", "a1", "a2", "b0", "new"].map(str::to_string);
+    failures.extend(misreads(&replicas, &repository, operator, &expected).await?);
+    Ok(failures
+        .into_iter()
+        .map(|failure| format!("seed {}: {failure}", seed.value()))
+        .collect())
+}
+
+#[dialog_common::test]
+async fn it_writes_a_layer_beside_a_claim_its_stack_did_not_see() -> Result<()> {
+    let mut failures = Vec::new();
+    for value in SCHEDULE_SEEDS {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        failures.extend(written_beside_an_unseen_claim(&seed, &operator, &profile).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// [`it_writes_a_layer_beside_a_claim_its_stack_did_not_see`] on the
+/// filesystem provider. Native only: the filesystem provider is the native
+/// one; the browser runs the other.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_a_layer_beside_a_claim_its_stack_did_not_see_on_the_filesystem() -> Result<()> {
+    let mut failures = Vec::new();
+    for value in SCHEDULE_SEEDS {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        failures.extend(written_beside_an_unseen_claim(&seed, &operator, &profile).await?);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
