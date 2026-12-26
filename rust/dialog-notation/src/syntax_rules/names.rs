@@ -428,9 +428,102 @@ fn composite(made: Result<Composite, dialog_corpus::CompositeError>) -> Result<V
 pub(super) struct Meanings {
     /// The claims of each name as [`marked`], with no `!`.
     claims: BTreeMap<String, Vec<Claim>>,
-    /// The names, with no `!`, that a rule says the meaning of and that a
-    /// pattern or a premise says.
-    said: BTreeSet<String>,
+    /// By the operator of a form, what the rules about it say of names.
+    by_word: BTreeMap<String, About>,
+    /// The same of the rules about a form of any operator.
+    of_any: About,
+}
+
+/// What the rules that one form leads to say of the names a rule says the
+/// meaning of, each with no `!`.
+#[derive(Clone, Debug, Default)]
+struct About {
+    /// The names a pattern or a premise of them says.
+    says: BTreeSet<String>,
+    /// The marks of the names of `says` they write where another of them reads
+    /// it, which are written with none: `None` where the author claims none.
+    writes: BTreeMap<String, BTreeSet<Option<String>>>,
+}
+
+/// One rule, by the forms and the relations it reads and concludes.
+struct Reads {
+    /// The operators of the forms it reads, `None` where it reads one of any.
+    words: Option<BTreeSet<String>>,
+    /// The relations it reads beside `:syntax/form`.
+    relations: BTreeSet<String>,
+    concludes: BTreeSet<String>,
+    /// The names its patterns and premises say, with no `!`.
+    says: BTreeSet<String>,
+}
+
+impl Reads {
+    fn of(core: &Core) -> Reads {
+        let mut words = BTreeSet::new();
+        let (mut relations, mut concludes) = (BTreeSet::new(), BTreeSet::new());
+        let mut names = BTreeSet::new();
+        let (mut any, mut forms) = (false, false);
+        for member in core.when.iter().chain(&core.unless) {
+            names_in(&member.form, &mut names);
+            for (relation, value) in facts(&member.form) {
+                if relation != FORM {
+                    relations.insert(relation.to_string());
+                    continue;
+                }
+                forms = true;
+                let pattern = match value.applies() {
+                    Some(QUASIQUOTE | QUOTE) => value.operand().and_then(|of| of.items.first()),
+                    _ => Some(value),
+                };
+                match pattern.and_then(Syntax::applies) {
+                    Some(word) => {
+                        words.insert(word.to_string());
+                    }
+                    None => any = true,
+                }
+            }
+        }
+        for member in &core.assert {
+            concludes.extend(facts(&member.form).map(|(relation, _)| relation.to_string()));
+        }
+        // One that reads neither is of every form.
+        any |= !forms && relations.is_empty();
+        Reads {
+            words: (!any).then_some(words),
+            relations,
+            concludes,
+            says: names
+                .iter()
+                .map(|name| unsent(name).0.to_string())
+                .collect(),
+        }
+    }
+
+    /// The places among `rules` of those at `from`, and of each that reads
+    /// what one of them concludes.
+    fn after(rules: &[Reads], from: impl Iterator<Item = usize>) -> BTreeSet<usize> {
+        let mut found: BTreeSet<usize> = from.collect();
+        let mut open: Vec<usize> = found.iter().copied().collect();
+        while let Some(at) = open.pop() {
+            for (reader, rule) in rules.iter().enumerate() {
+                if !rule.relations.is_disjoint(&rules[at].concludes) && found.insert(reader) {
+                    open.push(reader);
+                }
+            }
+        }
+        found
+    }
+}
+
+/// The relation a form is read by.
+const FORM: &str = "syntax/form";
+
+/// Each relation `fact` names and the value beside it.
+fn facts(fact: &Syntax) -> impl Iterator<Item = (&str, &Syntax)> {
+    let items = fact.operand().map_or(&[][..], |parts| &parts.items);
+    let (pairs, _) = items.as_chunks::<2>();
+    pairs
+        .iter()
+        .filter_map(|[relation, value]| Some((relation.as_label()?, value)))
 }
 
 impl Meanings {
@@ -463,40 +556,83 @@ impl Meanings {
         if meanings.claims.is_empty() {
             return Ok((meanings, rules.to_vec()));
         }
-        let mut said = BTreeSet::new();
-        for rule in rules {
-            for member in rule.core.when.iter().chain(&rule.core.unless) {
-                names_in(&member.form, &mut said);
-            }
-        }
         let known: BTreeSet<&String> = marks.iter().flat_map(|of_rule| of_rule.keys()).collect();
-        meanings.said = (said.iter())
-            .map(|name| unsent(name).0.to_string())
-            .filter(|name| known.contains(name))
+        let mut reads: Vec<Reads> = rules.iter().map(|rule| Reads::of(&rule.core)).collect();
+        for rule in &mut reads {
+            rule.says.retain(|name| known.contains(name));
+        }
+        // By rule, the names that another says of what it concludes: they are
+        // compared as they are written, so they are written with no mark.
+        let compared: Vec<BTreeSet<String>> = (reads.iter())
+            .map(|rule| {
+                let next = (reads.iter().enumerate())
+                    .filter(|(_, reader)| !reader.relations.is_disjoint(&rule.concludes))
+                    .map(|(at, _)| at);
+                let after = Reads::after(&reads, next);
+                after
+                    .iter()
+                    .flat_map(|at| reads[*at].says.iter().cloned())
+                    .collect()
+            })
             .collect();
-        let read = rules.iter().zip(marks).map(|(rule, marks)| {
-            let mut rule = rule.clone();
-            for member in &mut rule.core.assert {
-                let expands = crate::pattern::optional::expands(&member.form);
-                let value = (member.form.operand_mut()).and_then(|parts| parts.items.get_mut(1));
-                let Some(value) = value else {
-                    continue;
-                };
-                *value = renamed(value, &mut |name| {
-                    let (claimed, _) = unsent(name);
-                    let said = meanings.said.contains(claimed);
-                    // What another rule reads of it within the round it
-                    // compares as it is written ([`Marked::again`]).
-                    match marks.get(claimed) {
-                        _ if said && !expands => None,
-                        Some(mark) => Some(marked(name, mark)),
-                        None if said => Some(marked(name, HERE)),
-                        None => None,
+        let about = |word: Option<&str>| {
+            let reads_it = |rule: &Reads| match (&rule.words, word) {
+                (None, _) => true,
+                (Some(words), Some(word)) => words.contains(word),
+                (Some(_), None) => false,
+            };
+            let first = (reads.iter().enumerate()).filter(|(_, rule)| reads_it(rule));
+            let mut about = About::default();
+            for at in Reads::after(&reads, first.map(|(at, _)| at)) {
+                about.says.extend(reads[at].says.iter().cloned());
+                let mut written = BTreeSet::new();
+                concluded(&rules[at].core).for_each(|value| names_in(value, &mut written));
+                for name in written {
+                    let (claimed, _) = unsent(&name);
+                    if compared[at].contains(claimed) {
+                        let writes = about.writes.entry(claimed.to_string()).or_default();
+                        writes.insert(marks[at].get(claimed).cloned());
                     }
-                });
+                }
             }
-            rule
-        });
+            about
+        };
+        meanings.of_any = about(None);
+        let words = reads
+            .iter()
+            .filter_map(|rule| rule.words.as_ref())
+            .flatten();
+        meanings.by_word = words
+            .map(|word| (word.clone(), about(Some(word))))
+            .collect();
+        let read = rules
+            .iter()
+            .zip(&marks)
+            .zip(&compared)
+            .map(|((rule, marks), compared)| {
+                let mut rule = rule.clone();
+                for member in &mut rule.core.assert {
+                    let value =
+                        (member.form.operand_mut()).and_then(|parts| parts.items.get_mut(1));
+                    let Some(value) = value else {
+                        continue;
+                    };
+                    *value = renamed(value, &mut |name| {
+                        let (claimed, _) = unsent(name);
+                        match marks.get(claimed) {
+                            _ if compared.contains(claimed) => None,
+                            Some(mark) => Some(marked(name, mark)),
+                            // The author claims none, whatever the form has by
+                            // the name.
+                            None if known.contains(&claimed.to_string()) => {
+                                Some(marked(name, HERE))
+                            }
+                            None => None,
+                        }
+                    });
+                }
+                rule
+            });
         let read = read.collect();
         Ok((meanings, read))
     }
@@ -724,10 +860,21 @@ impl Meanings {
         self.claims(&every).collect::<Vec<_>>().into_iter()
     }
 
-    /// `form` as the patterns read it, and what is to be marked again in what
-    /// is made of it.
-    pub(super) fn plain(&self, form: &Syntax) -> (Syntax, Marked) {
-        let mut found: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
+    /// `form` as the patterns of the rules about it read it, and what is to be
+    /// marked again in what is made of it. A name with no mark means what
+    /// `document` says of it, the claims of the text the form is of.
+    pub(super) fn plain(&self, form: &Syntax, document: Option<&Relations>) -> (Syntax, Marked) {
+        let about = form.applies().and_then(|word| self.by_word.get(word));
+        let about = about.unwrap_or(&self.of_any);
+        // One mark for one meaning, whoever wrote the name.
+        let meant =
+            |name: &str, mark: Option<String>| mark.or_else(|| self.mark_of(name, document?));
+        let mut found: BTreeMap<String, BTreeSet<Option<String>>> = (about.writes.iter())
+            .map(|(name, marks)| {
+                let marks = marks.iter().map(|mark| meant(name, mark.clone()));
+                (name.clone(), marks.collect())
+            })
+            .collect();
         let plain = renamed(form, &mut |name| {
             let of = unmarked(name).filter(|_| self.claims.contains_key(unsent(name).0));
             let (plain, mark) = match of {
@@ -735,23 +882,28 @@ impl Meanings {
                 None => (name.to_string(), None),
             };
             let (claimed, _) = unsent(&plain);
-            if !self.said.contains(claimed) {
+            if !about.says.contains(claimed) {
                 return None;
             }
-            found.entry(claimed.to_string()).or_default().insert(mark);
+            let marks = found.entry(claimed.to_string()).or_default();
+            marks.insert(meant(claimed, mark));
             Some(plain)
         });
         (plain, Marked { found })
     }
 
-    /// Whether a pattern says a name some rule says the meaning of.
-    pub(super) fn is_said(&self) -> bool {
-        !self.said.is_empty()
+    /// The mark of `name` where it means what `document` says of it.
+    fn mark_of(&self, name: &str, document: &Relations) -> Option<String> {
+        self.claims.keys().find_map(|of| {
+            let (plain, mark) = unmarked(of)?;
+            (plain == name && self.is_own(of, document)).then(|| mark.to_string())
+        })
     }
 }
 
 /// The names of a form that some pattern says, each with the marks it had
-/// there: `None` for one with none.
+/// there: `None` for one that means what the document says, where no author of a
+/// rule claims the same.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Marked {
     found: BTreeMap<String, BTreeSet<Option<String>>>,
@@ -765,30 +917,17 @@ impl Marked {
         Some(Error::TwoMeanings(plain.to_string(), name.clone()))
     }
 
-    /// `made`, what a round made of the form, with each name that came from
-    /// the form marked as it was there. One that came from no template and is
-    /// not in the form is one a rule passed on to another, and means what
-    /// `meanings` say where they say one thing.
-    pub(super) fn again(&self, made: &Syntax, meanings: &Meanings) -> Syntax {
+    /// `made`, what a round made of the form, with each name that has no mark
+    /// for a pattern to read it marked as it was. One of a template whose author
+    /// claims it nowhere has none.
+    pub(super) fn again(&self, made: &Syntax) -> Syntax {
         renamed(made, &mut |name| {
             if let Some((plain, HERE)) = unmarked(name) {
                 return Some(plain);
             }
-            let (claimed, _) = unsent(name);
-            if !meanings.said.contains(claimed) {
-                return None;
-            }
-            let mark = match self.found.get(claimed) {
-                Some(marks) => marks.iter().next().cloned().flatten(),
-                None => {
-                    let mut means = (meanings.claims.keys()).filter_map(|of| {
-                        let (plain, mark) = unmarked(of)?;
-                        (plain == claimed).then(|| mark.to_string())
-                    });
-                    means.next().filter(|_| means.next().is_none())
-                }
-            };
-            Some(marked(name, &mark?))
+            let marks = self.found.get(unsent(name).0)?;
+            let mark = marks.iter().next()?.as_ref()?;
+            Some(marked(name, mark))
         })
     }
 }

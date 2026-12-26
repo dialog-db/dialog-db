@@ -45,7 +45,10 @@ What this changes for you:
   `definition::{Claimed, Names}`. `syntax_rules::stored` fills it from the
   claims it is given, and `syntax_rules::told` says it as `:names`.
 - A form that holds one name as two relations, where a rule about the form says
-  that name in its pattern, is refused, `Error::TwoMeanings`.
+  that name in its pattern, is refused, `Error::TwoMeanings`. One the document
+  and the author claim alike is one relation.
+- A concept named in a template is its author's where a claim declares its name,
+  and the user's where none does.
 - Markup a macro writes that posts a command its author claims is refused,
   `Error::Posted`, where the document that uses it does not claim the command
   as the author does: a page posts text, which that document's claims read.

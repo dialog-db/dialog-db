@@ -1489,8 +1489,9 @@ pub enum Error {
     /// macro claims and the document that uses it does not, and that claim.
     #[error(
         "the page posts `{0}`, which the author of the macro claims and this document does not: \
-         what a page posts is read later by the claims of the document, so write the author's \
-         here too, `{1}`"
+         what a page posts is read later by the claims of the document. Write the author's here \
+         too, `{1}`. Where this document claims `{0}` as another command, call that one by \
+         another name, or have the macro take the command as a part of its form"
     )]
     Posted(String, String),
     /// A form a macro made, as the rules about it read it, and a short name

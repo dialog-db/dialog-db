@@ -419,6 +419,109 @@ async fn it_refuses_a_form_that_holds_one_name_as_two_relations() -> Result<()> 
     Ok(())
 }
 
+/// `(app/both ?rel ?who)` passes the author's name beside the one it is given
+/// to `(app/pair …)`, which writes both.
+const BOTH: &str = "(deduce {
+  :when   #{(?f :syntax/form `(app/both ?rel ?who))}
+  :assert #{(?f :syntax/expansion* `(app/pair :app/greeting ?rel ?who))}})";
+
+/// A name is one where the document and the author claim it alike, whoever
+/// wrote it, in the document that defines the forms too.
+#[dialog_common::test]
+async fn it_takes_one_meaning_written_by_two_as_one() -> Result<()> {
+    let says = "(deduce {
+      :when   #{(?f :syntax/form `(app/pair :app/greeting ?rel ?who))}
+      :assert #{(?f :syntax/expansion* `(assert (?who ?rel \"x\")))}})";
+    let defines = format!("{AUTHOR}\n{BOTH}\n{says}");
+    let uses = "(app/both :app/greeting person:ada)";
+    let space = Space::defined(&defines).await?;
+    space.run(&format!("{AUTHOR}\n{uses}")).await?;
+    let whole = Space::defined(&format!("{defines}\n{uses}")).await?;
+    for space in [space, whole] {
+        assert_eq!(
+            space.held("demo.app/greeting").await?,
+            ["person:ada String(\"x\")"]
+        );
+    }
+    Ok(())
+}
+
+/// A rule about another form that says the name in its pattern changes nothing
+/// of this one, used in the document or not.
+#[dialog_common::test]
+async fn it_reads_a_name_by_the_rules_of_its_form_alone() -> Result<()> {
+    let pair = "(deduce {
+      :when   #{(?f :syntax/form `(app/pair ?a ?b ?who))}
+      :assert #{(?f :syntax/expansion* `(assert #{(?who ?a \"a\") (?who ?b \"b\")}))}})";
+    let unrelated = "(deduce {
+      :when   #{(?f :syntax/form `(app/unrelated :app/greeting ?who))}
+      :assert #{(?f :syntax/expansion* `(assert (?who :app/kind \"u\")))}})";
+    let kind = "(claim (:app/kind text) :demo.app/kind)";
+    let space = Space::defined(&format!("{AUTHOR}\n{kind}\n{BOTH}\n{pair}\n{unrelated}")).await?;
+    space
+        .run(&format!(
+            "{OTHER}\n(app/both :app/greeting person:ada)\n(app/unrelated :app/greeting person:bo)"
+        ))
+        .await?;
+    assert_eq!(
+        space.held("demo.app/greeting").await?,
+        ["person:ada String(\"a\")"]
+    );
+    assert_eq!(
+        space.held("other.app/salute").await?,
+        ["person:ada String(\"b\")"]
+    );
+    assert_eq!(space.held("demo.app/kind").await?.len(), 1);
+    Ok(())
+}
+
+/// A name one rule passes another by a relation of the author's, which that one
+/// compares, is the author's in what they expand to.
+#[dialog_common::test]
+async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
+    let part = "(claim (:app/part* any) :demo.app/part)";
+    let passes = "(deduce {
+      :when   #{(?f :syntax/form `(app/greet ?who ?text))}
+      :assert #{(?f :app/part* :app/greeting)}})";
+    let reads = "(deduce {
+      :when   #{(?f :syntax/form `(app/greet ?who ?text)) (?f :app/part* :app/greeting)}
+      :assert #{(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))}})";
+    let space = Space::defined(&format!("{AUTHOR}\n{part}\n{passes}\n{reads}")).await?;
+    space
+        .run(&format!("{OTHER}\n(app/greet person:ada \"Hello\")"))
+        .await?;
+    assert_eq!(
+        space.held("demo.app/greeting").await?,
+        ["person:ada String(\"Hello\")"]
+    );
+    Ok(())
+}
+
+/// A concept is the author's where a claim declares its name. One that no
+/// claim declares is read where the form is used, as any such name is.
+#[dialog_common::test]
+async fn it_takes_a_concept_for_the_authors_where_it_is_claimed() -> Result<()> {
+    let concept = "(claim (:app/due text) :demo.app/due)
+      (claim (:app/seen text) :demo.app/seen)
+      (concept (?t :app/late ?d) (?t :app/due ?d))";
+    let rule = "(deduce {
+      :when   #{(?f :syntax/form `(app/watch ?t ?d))}
+      :assert #{(?f :syntax/expansion* `(effect (?t :app/late ?d) (assert (?t :app/seen ?d))))}})";
+    let user = "(claim (:app/late text) :user.app/late)\n(app/watch ?t ?d)";
+    for (claim, reads_the_users) in [
+        ("(claim (:app/late text) :demo.app/late)", false),
+        ("", true),
+    ] {
+        let space = Space::defined(&format!("{claim}\n{concept}\n{rule}")).await?;
+        let used = space.check(user).await?;
+        assert_eq!(used.diagnostics(), &[]);
+        let steps = format!("{:?}", used.steps());
+        assert_eq!(steps.contains("user.app/late"), reads_the_users, "{claim}");
+        assert_eq!(steps.contains("demo.app/late"), !reads_the_users, "{claim}");
+    }
+    Ok(())
+}
+
 /// What a name means is a part of the rule: one text under two claims is two
 /// rules, under one claim one, and a claim of a name no template writes is no
 /// part of it.

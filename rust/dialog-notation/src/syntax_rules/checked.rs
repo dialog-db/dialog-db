@@ -132,7 +132,8 @@ pub async fn check_written<E: Reader>(
         return Ok(refused(analyzer, said.collect(), written));
     }
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
-    let approvals = Approvals::default().beside(&trees, &Kept::of(&trees));
+    let approvals =
+        (Approvals::default().beside(&trees, &Kept::of(&trees))).for_text(analyzer, &trees);
     let (expanded, rows) = rules.expand_gathered(&forms, &approvals, env).await?;
     let mut checked = compiled(
         analyzer,
@@ -515,7 +516,8 @@ impl Expansion {
             .await
             .map_err(|error| Error::Read(error.to_string()))?;
         let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
-        let approvals = from_branch.approvals().beside(trees, &Kept::of(trees));
+        let approvals =
+            (from_branch.approvals().beside(trees, &Kept::of(trees))).for_text(analyzer, trees);
         let evaluated = evaluate(&forms, &mut rules, &approvals, env).await?;
         // Why a rule that was found takes no part.
         let aside = |rule: &Entity| {
@@ -592,7 +594,7 @@ impl Expansion {
 
 /// The relations known where the text `trees` is read: those `analyzer`
 /// has been given, and those the text claims.
-fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
+pub(super) fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
     let mut relations = analyzer.relations().clone();
     trees
         .iter()

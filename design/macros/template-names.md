@@ -114,7 +114,11 @@ The calls taken, each to confirm:
 2. **A form that holds one name with two meanings is refused where a pattern
    says the name** (`Error::TwoMeanings`). A pattern that says `:app/greeting`
    fits the name whoever wrote it, since two forms are compared as they are
-   written, so nothing would say which of the two the rule meant.
+   written, so nothing would say which of the two the rule meant. A name the
+   document claims as the author does has one meaning, whoever wrote it. Only
+   the rules the form leads to are asked: those that read a form of its operator
+   or of any, and those that read what one of them concludes. A rule about
+   another form changes nothing of this one.
 3. **A page that posts the author's command needs the document to claim it**
    (`Error::Posted`, which says the claim to write). A button posts text,
    `(:app/post! {…})`, and that text is read later with the claims of the
@@ -126,9 +130,20 @@ The calls taken, each to confirm:
    rule is written** (`Error::Approves`), as the relation itself is. It was
    found only at the use.
 
-What it does not cover: a rule is told apart by the claims its document knows
-when it is stored. The same text run where the author's earlier document, the one
-with the claim, was not run is another rule, until claims are stored (#1484).
+What it does not cover:
+
+- A rule is told apart by the claims its document knows when it is stored. The
+  same text run where the author's earlier document, the one with the claim, was
+  not run is another rule, until claims are stored (#1484).
+- A concept with no claim of its name is the user's in a template, as any name
+  the author claims nowhere is: `(?t :app/late ?d)` reads the user's `:app/late`
+  even where the author's document has `(concept (?t :app/late ?d) …)`. With a
+  claim beside the concept it is the author's. A concept is to need its claim
+  (#1848), which closes this.
+- The type of a claim is a part of what a name means, so an author who changes
+  `text` to `any` and submits the macro again has two macros, and a warning at
+  each use until the first is retracted. Any edit of a stored macro does this;
+  how one replaces another is #1774.
 
 ## Size, as it was planned
 

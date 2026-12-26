@@ -2118,10 +2118,10 @@ impl Rules {
                         said: self.said_of(form, (*first, held), *kind, value),
                     })
                     .collect();
-                if self.meanings.is_said() {
+                if !self.meanings.is_empty() {
                     for row in &mut rows {
                         if let Ok(Said::Form(made)) = &mut row.said {
-                            *made = marks[at].again(made, &self.meanings);
+                            *made = marks[at].again(made);
                         }
                     }
                 }
@@ -2256,10 +2256,13 @@ impl Rules {
         gathered: Option<&mut Gathered>,
     ) -> Result<Vec<(Outcome, Vec<String>)>, Error> {
         // The rules read a form with no mark on a name their patterns say.
+        let document = (!self.meanings.is_empty())
+            .then(|| approvals.document())
+            .flatten();
         let (plain, marks): (Vec<Cow<'_, Syntax>>, Vec<Marked>) = (forms.iter())
-            .map(|form| match self.meanings.is_said() {
+            .map(|form| match !self.meanings.is_empty() {
                 true => {
-                    let (plain, marks) = self.meanings.plain(form);
+                    let (plain, marks) = self.meanings.plain(form, document);
                     (Cow::Owned(plain), marks)
                 }
                 false => (Cow::Borrowed(*form), Marked::default()),
