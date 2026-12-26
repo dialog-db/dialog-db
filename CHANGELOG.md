@@ -1865,6 +1865,21 @@ What this changes for you:
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
 
+### A retraction warns of a kept rule it leaves nothing to conclude
+
+[#1948](https://github.com/dialog-db/dialog-db/pull/1948), for [#1267](https://github.com/dialog-db/dialog-db/issues/1267).
+
+A rule writes what a concept reads, `(deduce (?t :out/t* ?v) (?t :k/w* ?v))` with
+`:out/t*` text. Where a retraction leaves the concept only definitions that give
+no text, the rule concludes nothing from then on.
+
+What this changes for you:
+
+- That retraction is warned of, in the words the same rule is warned with when it
+  is written after it. Before, nothing said so. The retraction is taken as it was.
+
+Why: one program was warned of or not by the order its documents came in.
+
 ### A quotient of a sized whole number is the quotient of the number
 
 [#1710](https://github.com/dialog-db/dialog-db/pull/1710), for [#1701](https://github.com/dialog-db/dialog-db/issues/1701).
@@ -1971,21 +1986,6 @@ and its answers depend on what had arrived.
   hold the earlier form of a reader beside the new one: both answer, and
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
-
-### A retraction warns of a kept rule it leaves nothing to conclude
-
-[#1948](https://github.com/dialog-db/dialog-db/pull/1948), for [#1267](https://github.com/dialog-db/dialog-db/issues/1267).
-
-A rule writes what a concept reads, `(deduce (?t :out/t* ?v) (?t :k/w* ?v))` with
-`:out/t*` text. Where a retraction leaves the concept only definitions that give
-no text, the rule concludes nothing from then on.
-
-What this changes for you:
-
-- That retraction is warned of, in the words the same rule is warned with when it
-  is written after it. Before, nothing said so. The retraction is taken as it was.
-
-Why: one program was warned of or not by the order its documents came in.
 
 ### A number looked up by its value answers in the layer that holds it
 
