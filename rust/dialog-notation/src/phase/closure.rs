@@ -302,12 +302,19 @@ fn closed_keeping(
             }
             // A head parameter keeps its name; otherwise a variable
             // naming a read's layer does, so a refusal of that read's
-            // layer names the variable its author wrote there.
+            // layer names the variable its author wrote there: of several,
+            // the first by name, so that no order of the premises shows.
             None => Syntax::Variable(
                 heads
                     .first()
                     .map(|name| (*name).clone())
-                    .or_else(|| members.iter().find(|name| layers.contains(*name)).cloned())
+                    .or_else(|| {
+                        members
+                            .iter()
+                            .filter(|name| layers.contains(*name))
+                            .min()
+                            .cloned()
+                    })
                     .unwrap_or_else(|| members[0].clone()),
             ),
         };

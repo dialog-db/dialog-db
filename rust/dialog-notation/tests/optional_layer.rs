@@ -7,7 +7,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::collections::BTreeSet;
+
 use anyhow::Result;
+use dialog_notation::Error;
 use dialog_notation::apply::Writer;
 
 #[path = "support/session.rs"]
@@ -212,6 +215,103 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A layer that only two optional reads name is refused in the same words in
+/// every order, by a deduction, an effect and a concept. A third premise that
+/// binds it, or a variable for each, is not (#1929).
+#[dialog_common::test]
+async fn it_refuses_a_layer_only_optional_reads_name() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DOCUMENTS).await?;
+    let title = "(?d :doc/title ?t)";
+    for tied in [false, true] {
+        let note = "(?d :doc/note (option ?n) :in ?l)";
+        let memo = match tied {
+            true => "(?d :doc/memo (option ?m) :in ?k)",
+            false => "(?d :doc/memo (option ?m) :in ?l)",
+        };
+        let bodies = match tied {
+            true => orders([title, &format!("{note} (?l = ?k)"), memo]),
+            false => orders([title, note, memo]),
+        };
+        let mut said = BTreeSet::new();
+        for body in bodies {
+            for form in [
+                format!("(concept (?d :row/r* {{:t ?t :n (option ?n) :m (option ?m)}}) {body})"),
+                format!("(deduce (?d :doc/memo ?t) {body})"),
+                format!("(induce {{:when #{{{body}}} :assert #{{(?d :doc/memo ?t)}}}})"),
+            ] {
+                let error = match notebook.submit(&form).await {
+                    Ok(answered) => panic!("{form}: {answered:?}"),
+                    Err(error) => error,
+                };
+                let Some(Error::SharedOptional(shared, first, second)) = error.downcast_ref()
+                else {
+                    panic!("{form}: {error:#}");
+                };
+                assert_eq!([first, second], ["app.doc/memo", "app.doc/note"], "{form}");
+                said.insert(shared.clone());
+            }
+        }
+        assert_eq!(said.len(), 1, "{said:?}");
+        let shared = said.first().expect("a refusal");
+        assert_eq!(shared, if tied { ":in ?k" } else { ":in ?l" });
+    }
+    for (at, body) in [
+        "(?d :doc/note (option ?n) :in ?l) (?d :doc/memo (option ?m) :in ?l) (?d :doc/shared* ?l)",
+        "(?d :doc/note (option ?n) :in ?l) (?d :doc/memo (option ?m) :in ?k)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (rows, _) = notebook
+            .submit(&format!(
+                "(concept (?d :row/r{at}* {{:t ?t :n (option ?n) :m (option ?m)}}) {title} {body})
+                 (select (?d :row/r{at}* ?r))"
+            ))
+            .await?;
+        let documents: BTreeSet<_> = rows
+            .iter()
+            .filter_map(|row| row.split_once(' '))
+            .map(|(doc, _)| doc)
+            .collect();
+        assert_eq!(documents.len(), 5, "{body}: {rows:?}");
+    }
+    Ok(())
+}
+
+/// One optional read whose layer nothing else names reads the fact of each
+/// layer, says which layer that is, and answers the same in every order.
+#[dialog_common::test]
+async fn it_answers_one_optional_read_in_a_free_layer_the_same_in_every_order() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DOCUMENTS).await?;
+    let mut said = BTreeSet::new();
+    let premises = [
+        "(?d :doc/title ?t)",
+        "(?d :doc/note (option ?n) :in ?l)",
+        "(?d :doc/pick ?p)",
+    ];
+    for (at, body) in orders(premises).into_iter().enumerate() {
+        let (mut rows, _) = notebook
+            .submit(&format!(
+                "(concept (?d :row/r{at}* {{:t ?t :n (option ?n) :l (option ?l) :p ?p}}) {body})
+                 (select (?d :row/r{at}* ?r))"
+            ))
+            .await?;
+        rows.sort();
+        // The fifth document has a note in each of two layers.
+        assert_eq!(rows.len(), 6, "{body}: {rows:?}");
+        let relation = format!(":row/r{at}*");
+        said.insert(
+            rows.iter()
+                .map(|row| row.replace(&relation, ":row/r*"))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(said.len(), 1, "{said:#?}");
     Ok(())
 }
 

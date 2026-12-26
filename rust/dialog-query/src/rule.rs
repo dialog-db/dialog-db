@@ -62,6 +62,8 @@ pub mod source;
 pub mod statement;
 /// Type inference over a rule's premises.
 pub mod types;
+/// What a variable two optional reads share may be.
+pub mod unsettled;
 /// When trait and tuple implementations.
 pub mod when;
 /// A rule's head: a set of writes.
@@ -659,6 +661,7 @@ fn compile_rule_as<T: Compile>(
     // engine rebuilds of one, whose patterns may be lowered.
     if spelling == Spelling::Stored {
         collected::check(&premises, writes.as_ref(), &reduce)?;
+        unsettled::check(&premises)?;
     }
     let mut number = 0u64;
     let premises = pattern::lower_with(premises, pattern::Lowering::Concepts, &mut number);

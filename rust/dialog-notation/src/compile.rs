@@ -31,6 +31,7 @@ use dialog_query::error::TypeError;
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
+use dialog_query::rule::unsettled::Place;
 use dialog_query::supplied::{SyntaxExpandQuery, SyntaxReadQuery};
 use dialog_query::type_system::{Primitive, Type as ValueKind};
 use dialog_query::{
@@ -4283,6 +4284,18 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
                  the value is absent the rule would conclude nothing; bind it from a premise \
                  that holds a value, or read it through a concept, which keeps the answer"
             ))
+        }
+        TypeError::Unsettled(shared) => {
+            // One the author ties to another by an equality is either.
+            let named = |name: &&String| !crate::syntax::unwritten(name.trim_start_matches('?'));
+            let name = shared.names.iter().find(named);
+            let name = name.map_or("_", |name| name.trim_start_matches('?'));
+            let word = match shared.place {
+                Place::Layer => "in",
+                Place::Cause => "cause",
+                Place::Deduced => "deduced",
+            };
+            Error::SharedOptional(format!(":{word} ?{name}"), shared.first, shared.second)
         }
         error => refused("the rule", error),
     }

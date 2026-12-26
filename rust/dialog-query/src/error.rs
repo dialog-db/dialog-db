@@ -14,6 +14,7 @@ use crate::reduce::Aggregator;
 pub use crate::rule::Rule;
 use crate::rule::collected::CollectedError;
 pub use crate::rule::deductive::DeductiveRule;
+use crate::rule::unsettled::UnsettledError;
 use crate::selective::Selective;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
@@ -407,6 +408,12 @@ pub enum TypeError {
     /// [`CollectedError`].
     #[error(transparent)]
     Collected(#[from] CollectedError),
+
+    /// Two optional reads of a rule share a variable for the layer, the
+    /// cause or the kind of what they find, and no other premise binds it:
+    /// see [`UnsettledError`].
+    #[error(transparent)]
+    Unsettled(#[from] UnsettledError),
 
     /// An inductive rule has a premise that reads an attribute directly
     /// through a relation that is not a constant relation: a variable,

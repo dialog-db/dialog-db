@@ -21,7 +21,9 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::types::{Any, Scalar};
-use dialog_query::{ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, the};
+use dialog_query::{
+    ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Term, TypeError, the,
+};
 use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -401,4 +403,110 @@ async fn it_sets_aside_a_rule_that_ties_a_natural_to_a_fraction() -> Result<()> 
     let upgraded = branch.upgrade_rules().perform(&session).await?;
     assert_eq!(upgraded.undecodable, [rule]);
     Ok(())
+}
+
+/// A rule that reads a nickname and an email in one layer, each where it may
+/// be missing, with no premise that says the layer.
+fn sharing_a_layer() -> Json {
+    let field = |the: &str| json!({ "the": the, "as": "text:", "optional": true, "in": var("at") });
+    json!({
+        "deduce": { "with": { "a": { "the": "z/a", "as": "text:" } } },
+        "when": [
+            {
+                "assert": {
+                    "with": {
+                        "name": { "the": "x/a", "as": "text:" },
+                        "nick": field("x/nick"),
+                        "email": field("x/email")
+                    }
+                },
+                "where": {
+                    "this": var("this"),
+                    "name": var("a"),
+                    "nick": var("nick"),
+                    "email": var("email"),
+                    "at": var("layer")
+                }
+            },
+            { "assert": "coalesce", "where": {
+                "source": var("nick"), "fallback": "none", "is": var("x")
+            } },
+            { "assert": "coalesce", "where": {
+                "source": var("email"), "fallback": "none", "is": var("y")
+            } }
+        ]
+    })
+}
+
+/// A rule a peer stored in which two reads of what may be missing share a
+/// layer nothing else says is set aside, and says so (#1929). The branch
+/// opens, commits and answers a sound rule of the same relation beside it.
+/// Release 0.5.0 stored such a rule as it is spelled here.
+async fn sharing_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(sharing_a_layer())?;
+    let refused = descriptor.compile();
+    assert!(
+        matches!(&refused, Err(TypeError::Unsettled(why))
+            if why.names == ["layer"] && why.first == "x/email" && why.second == "x/nick"),
+        "{refused:?}"
+    );
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(session).await?;
+    let alice: Entity = "id:alice".parse()?;
+    branch
+        .transaction()
+        .assert(the!("x/b").of(alice.clone()).is("one".to_string()))
+        .assert(relay(
+            json!({ "the": "z/a", "as": "text:" }),
+            "x/b",
+            "text:",
+        )?)
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let rule: Entity = "rule:shared".parse()?;
+    let stored = serde_ipld_dagcbor::to_vec(&json!({ "format": 4, "rule": sharing_a_layer() }))?;
+    plant_body(&branch, session, &rule, stored, 1).await?;
+
+    let branch = repo.branch("main").load().perform(session).await?;
+    branch
+        .transaction()
+        .assert(the!("x/a").of(alice.clone()).is("two".to_string()))
+        .commit()
+        .publish()
+        .perform(session)
+        .await?;
+    let (answers, left_out) = read::<_, String>(&branch, session, ("z/a", "text:"), None).await?;
+    assert_eq!(answers, [(alice, "one".to_string())]);
+    assert_eq!(left_out, [(rule.clone(), "ill-typed")]);
+    let why = ("dialog.rule/invalid", "text:");
+    let (invalid, _) = read::<_, String>(&branch, session, why, Some(&rule)).await?;
+    assert_eq!(invalid.len(), 1, "{invalid:?}");
+    assert!(
+        invalid[0]
+            .1
+            .contains("is the layer of what is read of x/email and of x/nick"),
+        "{invalid:?}"
+    );
+    let upgraded = branch.upgrade_rules().perform(session).await?;
+    assert_eq!(upgraded.undecodable, [rule]);
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_optional_reads_share_a_layer() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    sharing_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_sets_aside_a_rule_whose_optional_reads_share_a_layer` pins the same
+/// there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_optional_reads_share_a_layer_on_a_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    sharing_scenario(&session, &peer).await
 }

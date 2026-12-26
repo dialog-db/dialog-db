@@ -1822,6 +1822,7 @@ mod tests {
             Error::Undeclared(_) => "undeclared",
             Error::ReadUnmarked(_) => "read-unmarked",
             Error::OnlyOptional(..) => "only-optional",
+            Error::SharedOptional(..) => "shared-optional",
             Error::WritesOptional(..) => "writes-optional",
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
