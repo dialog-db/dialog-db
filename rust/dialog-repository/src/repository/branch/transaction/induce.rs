@@ -398,7 +398,7 @@ where
         dated,
     } = {
         let mut arrivals = arrivals(view, reads, changes, env).await?;
-        upgraded(view, reads, changes, &mut arrivals, env).await?;
+        Box::pin(upgraded(view, reads, changes, &mut arrivals, env)).await?;
         arrivals
     };
     // The layers whose rules do not run in this commit.

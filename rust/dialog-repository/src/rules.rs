@@ -746,6 +746,9 @@ const FOOTPRINTS: usize = 8;
 /// more than a graph carries beside its base.
 const GRAPHS: usize = 2;
 
+/// The rules old bodies move to, each with the entities that hold them.
+pub(crate) type Moves = BTreeMap<Entity, BTreeSet<Entity>>;
+
 #[derive(Debug, Default)]
 struct RuleCacheInner {
     /// Which rule entities derive an attribute, each with the standing
@@ -766,7 +769,7 @@ struct RuleCacheInner {
     /// The bodies a tree holds that an upgrade moves, by the rule each moves
     /// to: of the last tree they were all read of, which is where a release
     /// before this one stopped, and that does not change.
-    moves: Option<(TreeReference, Arc<BTreeMap<Entity, BTreeSet<Entity>>>)>,
+    moves: Option<(TreeReference, Arc<Moves>)>,
     /// A superset of the identifiers the committed
     /// `dialog.attribute/revoked` facts name, each set as of a head, the
     /// latest last: at most [`FOOTPRINTS`]. Scanned from a head's tree
@@ -1888,21 +1891,14 @@ impl RuleCache {
 
     /// The bodies `tree` holds that an upgrade moves, by the rule each moves
     /// to, where they were all read.
-    pub(crate) fn moves(
-        &self,
-        tree: &TreeReference,
-    ) -> Option<Arc<BTreeMap<Entity, BTreeSet<Entity>>>> {
+    pub(crate) fn moves(&self, tree: &TreeReference) -> Option<Arc<Moves>> {
         let inner = self.inner.read();
         let (told, moves) = inner.moves.as_ref()?;
         (told == tree).then(|| moves.clone())
     }
 
     /// Record the bodies `tree` holds that an upgrade moves.
-    pub(crate) fn record_moves(
-        &self,
-        tree: &TreeReference,
-        moves: BTreeMap<Entity, BTreeSet<Entity>>,
-    ) {
+    pub(crate) fn record_moves(&self, tree: &TreeReference, moves: Moves) {
         self.inner.write().moves = Some((tree.clone(), Arc::new(moves)));
     }
 

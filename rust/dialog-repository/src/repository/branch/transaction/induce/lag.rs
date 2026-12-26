@@ -49,7 +49,7 @@ use crate::repository::branch::induction::{
 use crate::repository::branch::upgrade::moved_to;
 use crate::repository::fetch::beside_asked;
 use crate::repository::source::{Source, View};
-use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
+use crate::rules::{Moves, derives_attr, on_attr, reads_attr, source_attr};
 use crate::stack::durable::{
     Local, Nodes, Noting, Pointed, Unread, cell, claims as indexed, first_standing, judge,
     on_entity, read_claim, read_failure, tree_named, unreadable_claim,
@@ -682,9 +682,6 @@ async fn turn<Env: RuleEnv>(
     })
 }
 
-/// The rules old bodies move to, each with the entities that hold them.
-type Moves = BTreeMap<Entity, BTreeSet<Entity>>;
-
 /// The bodies the tree `at` holds that an upgrade moves to one of `arrived`,
 /// by that rule ([`moved_to`]). `None` where they do not read.
 ///
@@ -786,7 +783,7 @@ async fn told_moves<Env: RuleEnv>(
                 Value::Bytes(body) => moved_to(body).is_some_and(|to| to == **rule),
                 _ => false,
             };
-            Ok::<_, CommitError>(held.iter().any(moves).then(|| (*rule, old)))
+            Ok::<_, CommitError>(held.iter().any(moves).then_some((*rule, old)))
         });
         try_join_all(bodies).await
     };
@@ -953,7 +950,7 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     };
     // Where what was held there is not to be told, a rule whose old body
     // leaves as it arrives was moved.
-    let held = moves(view, at, &arrived, &leaves, env).await?;
+    let held = Box::pin(moves(view, at, &arrived, &leaves, env)).await?;
     let told = held.is_some();
     let held = held.unwrap_or(leaves);
     let mut rules = BTreeSet::new();
