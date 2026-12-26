@@ -1927,3 +1927,248 @@ fn a_draft_is_the_value_its_parts_make() {
     }
     assert!(matches!(deep.value(), Err(CompositeError::TooDeep)));
 }
+
+/// Random content twice over: as a draft whose nested composites are
+/// drafts, and as the composite made a level at a call, each nested one
+/// finished before the one that holds it. A third of the nested parts
+/// are given to the draft as finished values, so a draft holds both.
+fn drafted(random: &mut Seeded, depth: usize) -> (CompositeDraft, Composite) {
+    let kind = random.below(5);
+    let count = match random.below(6) {
+        0 => random.below(40),
+        _ => random.below(7),
+    };
+    let mut parts = Vec::new();
+    let mut values = Vec::new();
+    for _ in 0..count {
+        let key = key(random, false);
+        if depth > 0 && random.below(3) == 0 {
+            let (draft, composite) = drafted(random, depth - 1);
+            let value = Value::Composite(composite);
+            parts.push((
+                key.clone(),
+                match random.below(3) {
+                    0 => CompositePart::Value(value.clone()),
+                    _ => CompositePart::Draft(draft),
+                },
+            ));
+            values.push((key, value));
+        } else {
+            let value = scalar_value(random);
+            parts.push((key.clone(), CompositePart::Value(value.clone())));
+            values.push((key, value));
+        }
+    }
+    let unkeyed = |parts: Vec<(Value, CompositePart)>| parts.into_iter().map(|(_, part)| part);
+    let items = values.iter().map(|(_, value)| value.clone());
+    match kind {
+        0 => (
+            CompositeDraft::tuple(unkeyed(parts)).expect("a draft"),
+            Composite::tuple(items).expect("a composite"),
+        ),
+        1 => (
+            CompositeDraft::list(unkeyed(parts)).expect("a draft"),
+            Composite::list(items).expect("a composite"),
+        ),
+        2 => (
+            CompositeDraft::set(unkeyed(parts)).expect("a draft"),
+            Composite::set(items).expect("a composite"),
+        ),
+        _ => (
+            CompositeDraft::map(parts).expect("a draft"),
+            Composite::map(values.iter().cloned()).expect("a composite"),
+        ),
+    }
+}
+
+/// A draft builds the composite the nested calls build: the same bytes,
+/// so the same value and the same reference, whatever is nested in it
+/// and whether a nested part is a draft or a finished value.
+#[dialog_common::test]
+fn it_builds_a_draft_as_the_composite_made_a_level_at_a_call() {
+    for seed in 1..=3_000 {
+        let mut random = Seeded(seed);
+        let (draft, composite) = drafted(&mut random, 4);
+        let built = draft.build().expect("a draft builds");
+        assert_eq!(built.to_bytes(), composite.to_bytes(), "seed {seed}");
+        assert_eq!(built, composite, "seed {seed}");
+        assert_eq!(built.reference(), composite.reference(), "seed {seed}");
+        assert!(built.is_root());
+    }
+}
+
+/// What a composite written already holds stands in a draft beside more, as if
+/// it were given part by part, whichever of the two is written already and
+/// whether it is the root of its buffer or nested in another.
+#[dialog_common::test]
+fn it_follows_a_draft_with_what_a_composite_holds() {
+    for seed in 1..=1_000 {
+        let mut random = Seeded(seed);
+        let (first, one) = drafted(&mut random, 3);
+        let (second, other) = drafted(&mut random, 3);
+        let holder = Composite::tuple([Value::Composite(other.clone())]).expect("a composite");
+        let Some(Value::Composite(nested)) = holder.items().next() else {
+            panic!("seed {seed}: a tuple holds its item");
+        };
+        let finished = CompositeDraft::from(&one).followed_by(&other);
+        if one.kind() != other.kind() {
+            assert!(matches!(finished, Err(CompositeError::Malformed)));
+            continue;
+        }
+        let joined = match one.is_map() {
+            true => Composite::map(one.entries().chain(other.entries())),
+            false => {
+                let items = one.items().chain(other.items());
+                match one.kind() {
+                    CompositeKind::Tuple => Composite::tuple(items),
+                    CompositeKind::List => Composite::list(items),
+                    _ => Composite::set(items),
+                }
+            }
+        }
+        .expect("a composite");
+        for draft in [
+            finished,
+            first.clone().followed_by(&nested),
+            CompositeDraft::from(&one).followed_by(second),
+        ] {
+            let built = draft.expect("one kind").build().expect("a draft builds");
+            assert_eq!(built.to_bytes(), joined.to_bytes(), "seed {seed}");
+        }
+        // Nested in another draft, it is what it is on its own.
+        let held = CompositeDraft::tuple([first.followed_by(&nested).expect("one kind")]);
+        let whole = Composite::tuple([Value::Composite(joined)]).expect("a composite");
+        assert_eq!(held.expect("a draft").build(), Ok(whole), "seed {seed}");
+    }
+}
+
+/// A tuple or a list between its first items and its last is the one made of
+/// those alone, of one short enough to be walked and of one with offsets.
+#[dialog_common::test]
+fn it_takes_the_items_between_the_first_and_the_last() {
+    for count in [0, 1, 5, 40, 200] {
+        let items: Vec<Value> = (0..count)
+            .map(|at| match at % 3 {
+                0 => Value::Composite(Composite::tuple([natural(at)]).expect("a composite")),
+                _ => natural(at),
+            })
+            .collect();
+        for make in [Composite::tuple, Composite::list] {
+            let whole = make(items.clone()).expect("a composite");
+            for (first, last) in [
+                (0, 0),
+                (1, 0),
+                (0, 1),
+                (2, 3),
+                (17, 20),
+                (100, 100),
+                (150, 60),
+            ] {
+                let end = items.len().checked_sub(last).filter(|end| *end >= first);
+                let wanted = end.map(|end| make(items[first..end].to_vec()).expect("a composite"));
+                assert_eq!(
+                    whole.between(first, last),
+                    wanted,
+                    "{count}: {first}, {last}"
+                );
+            }
+        }
+    }
+    let set = Composite::set([natural(1)]).expect("a composite");
+    assert_eq!(set.between(0, 0), None);
+}
+
+/// A draft refuses what a composite refuses, with the same error: NaN
+/// and a composite key where the part is given, and nesting past the
+/// limit where it is built.
+#[dialog_common::test]
+fn it_refuses_in_a_draft_what_a_composite_refuses() {
+    assert!(matches!(
+        CompositeDraft::tuple([Value::Float(f64::NAN)]),
+        Err(CompositeError::NotANumber)
+    ));
+    assert!(matches!(
+        CompositeDraft::set([Value::Float(f64::NAN)]),
+        Err(CompositeError::NotANumber)
+    ));
+    assert!(matches!(
+        CompositeDraft::map([(text("a"), Value::Float(f64::NAN))]),
+        Err(CompositeError::NotANumber)
+    ));
+    assert!(matches!(
+        CompositeDraft::map([(Value::Float(f64::NAN), natural(1))]),
+        Err(CompositeError::NotANumber)
+    ));
+    let key = Value::Composite(Composite::tuple([natural(1)]).expect("a composite"));
+    assert!(matches!(
+        CompositeDraft::map([(key, natural(1))]),
+        Err(CompositeError::CompositeKey)
+    ));
+
+    let nested = |depth: usize| {
+        let mut draft = CompositeDraft::tuple([natural(1)]);
+        for _ in 1..depth {
+            draft = draft.and_then(|draft| CompositeDraft::tuple([draft]));
+        }
+        draft
+    };
+    assert!(nested(MAX_DEPTH).and_then(|draft| draft.build()).is_ok());
+    assert!(matches!(
+        nested(MAX_DEPTH + 1),
+        Err(CompositeError::TooDeep)
+    ));
+    // A finished composite at the limit, held as a value, is as deep.
+    let finished = nested(MAX_DEPTH)
+        .and_then(|draft| draft.build())
+        .expect("a composite");
+    assert!(matches!(
+        CompositeDraft::set([Value::Composite(finished)]),
+        Err(CompositeError::TooDeep)
+    ));
+}
+
+/// A view compared with itself is the same without a part of it read:
+/// a variable bound to a nested value and matched against the value it
+/// was bound from costs nothing by the value's size. Two views that are
+/// not one are still compared by what they hold.
+#[test]
+fn it_compares_a_view_with_itself_without_reading_it() {
+    let inner = Composite::tuple((0..40).map(natural)).expect("a list");
+    let outer = |name: &str| {
+        Composite::map([
+            (text("name"), text(name)),
+            (text("items"), Value::Composite(inner.clone())),
+        ])
+        .expect("a map")
+    };
+    let nested = |outer: &Composite| match outer.first(&text("items")) {
+        Some(Value::Composite(nested)) => nested,
+        other => panic!("a nested list, not {other:?}"),
+    };
+    let held = outer("a");
+    let (one, again) = (nested(&held), nested(&held));
+    assert!(!one.is_root(), "a view inside another's buffer");
+
+    let before = scalar_bytes();
+    assert_eq!(one, again);
+    assert_eq!(one, one.clone());
+    assert_eq!(
+        scalar_bytes(),
+        before,
+        "one view is itself with nothing read"
+    );
+
+    // The same content in another buffer, at whatever place, is read.
+    let elsewhere = nested(&outer("another"));
+    assert_eq!(one, elsewhere);
+    assert!(scalar_bytes() > before, "two views are compared by content");
+    assert_eq!(one, inner, "and a view is the composite on its own");
+
+    // Views of one buffer that differ are told apart.
+    let pair = Composite::tuple([
+        Value::Composite(Composite::tuple([natural(1)]).expect("a list")),
+        Value::Composite(Composite::tuple([natural(2)]).expect("a list")),
+    ])
+    .expect("a list");
+    assert_ne!(pair.item(0), pair.item(1));
+}

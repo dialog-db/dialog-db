@@ -230,6 +230,29 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         .map_err(|(at, error)| (at, given.said(error)))
 }
 
+/// [`resolve`] of what an author wrote, which says which of the values it
+/// reads and writes may be missing ([`super::optional`]). A rule the
+/// notation makes for a fold reads what is there, and says nothing of it.
+pub fn resolve_written(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    let premises: Vec<&Syntax> = core.when.iter().map(|member| &member.form).collect();
+    if let Some((at, error)) = super::optional::unsaid(&premises, relations) {
+        return Err((core.when[at].written(&[]), error));
+    }
+    if let Some((at, error)) = super::optional::unfit(core, relations) {
+        return Err((core.assert[at].written(&[Segment::Item(1)]), error));
+    }
+    let core = &super::optional::present(core);
+    let resolved = resolve(core, relations)?;
+    if let Some(error) = super::optional::writes_nothing(core) {
+        return Err((core.assert[0].written(&[]), error));
+    }
+    let keys: Vec<&Syntax> = core.keys.iter().map(|(_, value)| value).collect();
+    match super::optional::unbound(&premises, &keys) {
+        Some((at, error)) => Err((core.when[at].written(&[]), error)),
+        None => Ok(resolved),
+    }
+}
+
 /// [`resolve`], where every fact `core` asserts names its entity.
 fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
     let mut uses = Vec::new();
@@ -464,7 +487,10 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                 (Role::Write, "retract") => Role::Retract,
                 (role, _) => role,
             };
-            let (fact, mut used) = fact(member, relations, role, unmarked)?;
+            let (mut fact, mut used, claim) = resolved(member, relations, role, unmarked)?;
+            if role == Role::Write {
+                fact.is = through(fact.is, &claim.value);
+            }
             placed(&fact, member)?;
             if set == "assert" {
                 conclusion_layer(&fact, member, core.kind)?;
@@ -578,23 +604,19 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
     (!unread.is_empty()).then_some(Error::Unread(unread))
 }
 
-/// What is refused of the attributes of `form`, a rule about syntax: it
-/// fires on nothing, its `:name` is a keyword, and nothing reads any other
-/// attribute but a `:description` that is text ([`unread`]).
-pub(crate) fn unread_by_syntax(form: &Syntax) -> Option<Refusal> {
-    let core = match Core::read(form) {
-        Ok(core) => core?,
-        Err(refusal) => return Some(refusal),
-    };
-    if let Some(on) = core.key("on") {
-        return Some((Vec::new(), Error::Untriggerable(on.to_string())));
+/// What is refused of the attributes of `core`, a rule about syntax: it
+/// fires on nothing, and nothing reads an attribute but its `:name`, what the
+/// names of its templates mean (`:names`) and a `:description` that is text
+/// ([`unread`]).
+#[cfg(feature = "repository")]
+pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
+    match core.key("on") {
+        Some(on) => Some(Error::Untriggerable(on.to_string())),
+        None => {
+            let keys = core.keys.iter().filter(|(key, _)| key != "names");
+            unread(&keys.cloned().collect::<Vec<_>>(), true)
+        }
     }
-    if let Some(name) = core.key("name")
-        && name.as_label().is_none()
-    {
-        return Some((Vec::new(), Error::Unnamed("name".into(), name.to_string())));
-    }
-    unread(&core.keys, true).map(|error| (Vec::new(), error))
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;
@@ -3085,6 +3107,29 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
     }
 }
 
+/// `written`, the value an effect or an assert stores in a field of
+/// `kind`, said to be of the field's type where that is a number type,
+/// sized or not, `(integer ?k)` or `(integer 4)`. The commit compares a
+/// number with the one its cell holds through the type it is written
+/// through, so that an integer 4 leaves a 4.3 as it is (#1510), and a
+/// stored rule keeps no claim to learn the type from.
+fn through(written: Syntax, kind: &Type) -> Syntax {
+    let kind = match kind {
+        Type::Keyed { value, .. } => value,
+        kind => kind,
+    };
+    let Some(word) = kind.word().filter(|word| super::claim::number(word)) else {
+        return written;
+    };
+    match &written {
+        Syntax::Variable(_) => super::apply(word, vec![written]),
+        Syntax::Constant(constant) if constant.data_type().is_number() => {
+            super::apply(word, vec![written])
+        }
+        _ => written,
+    }
+}
+
 /// What a write of `claim` must give: a record names every member not
 /// typed `(option …)`.
 fn written(form: &Syntax, name: &str, value: &Syntax, claim: &Claim) -> Result<(), Error> {
@@ -3846,16 +3891,12 @@ pub(crate) fn read_as_disjoint_types(
         let (read, name, _, at) = reads.into_iter().next()?;
         return Some((premises[at].clone(), Error::Disjoint(read, name, said)));
     }
-    // A value only facts whose value may be missing read, and no `=`
-    // ties, may be missing in every read: missing matches missing, so
-    // reads of it of no common type still answer where all are missing
-    // (#1077). A value some read requires is there, and each read of it
-    // must hold it.
-    let mut required: std::collections::BTreeSet<String> = premises
-        .iter()
-        .filter_map(tied_variables)
-        .flat_map(|(this, is)| [find(&root, this), find(&root, is)])
-        .collect();
+    // A value only facts whose value may be missing read may be missing in
+    // every read, also under several names an `=` ties: missing matches
+    // missing, so reads of it of no common type still answer where all are
+    // missing (#1077, #1094). A value some read requires is there, and each
+    // read of it must hold it.
+    let mut required: std::collections::BTreeSet<String> = Default::default();
     for premise in premises {
         let members = members_of(premise);
         for (name, _, optional) in typed_reads(&members, relations) {

@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use dialog_corpus::{Changes, Relation, Statement as _, Value};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use dialog_query::{AttributeStatement, Cardinality};
 
 #[path = "support/session.rs"]
@@ -235,9 +236,8 @@ fn it_refuses_a_select_that_says_not_which_subjects_to_list() -> Result<()> {
     ] {
         let checked = check(&analyzer, select);
         let refused = checked.refusals().next().map(|said| said.refusal.clone());
-        let words = format!("nothing says which {subject} to list");
         assert!(
-            matches!(&refused, Some(Some(Error::Refused(why))) if why.starts_with(&words)),
+            matches!(&refused, Some(Some(Error::OnlyOptional(_, named))) if named == subject),
             "{select}: {refused:?}"
         );
     }

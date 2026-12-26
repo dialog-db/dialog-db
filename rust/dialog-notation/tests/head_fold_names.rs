@@ -10,8 +10,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, anyhow, ensure};
+use dialog_notation::compiler::check;
 use dialog_notation::live::{Live, Standing};
-use dialog_notation::{Analyzer, Query, Step, check};
+use dialog_notation::{Analyzer, Query, Step};
 
 #[path = "support/session.rs"]
 mod session;
