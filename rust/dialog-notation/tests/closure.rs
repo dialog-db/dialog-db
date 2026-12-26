@@ -14,7 +14,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 use dialog_query::DeductiveRule;
 
 #[path = "support/session.rs"]
@@ -165,7 +166,7 @@ fn it_lifts_nothing_through_a_negation_a_formula_or_a_comparison() -> Result<()>
     let head = identity(&small(":display :tui", ""))?;
     for body in [
         "(?d = ?n) (unless (?d = :tui))",
-        "({:of ?n :with 1} math/sum ?d)",
+        "({:of ?n :with 1} math-sum ?d)",
         "(?d = ?n) (unless (?d = 4))",
         "(?d = ?n) (?d <= 9)",
     ] {

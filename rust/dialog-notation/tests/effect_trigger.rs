@@ -20,7 +20,8 @@
 use anyhow::Result;
 use dialog_corpus::{Entity, Relation, Statement as _};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, ApplyError, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, ApplyError, Step};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as AttributeRelation;
 use dialog_query::query::Output as _;
@@ -433,9 +434,9 @@ where
     Peer<S, Session>: Writer,
 {
     let counts = r#"(effect (?x :c/done _) @name :app/count
-        (?x :o/count ?n) ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
+        (?x :o/count ?n) ({:of ?n :with 1} math-sum ?m) (assert (?x :o/count ?m)))"#;
     let ring = r#"(effect (?x :o/count ?n) @name :app/ring
-        ({:of ?n :with 1} math/sum ?m) (assert (?x :o/count ?m)))"#;
+        ({:of ?n :with 1} math-sum ?m) (assert (?x :o/count ?m)))"#;
     let facts = r#"(assert (x:1 :o/count 0)) (assert (x:1 :c/done "d"))"#;
     let count = "(select (?x :o/count ?n))";
 
@@ -483,7 +484,7 @@ where
   (assert (?x :order/shipping ?a)))";
     // Counts each firing.
     let counts = "(effect (?x :order/ready {:address ?a}) @name :app/count
-        (?x :order/shipped ?n) ({:of ?n :with 1} math/sum ?m)
+        (?x :order/shipped ?n) ({:of ?n :with 1} math-sum ?m)
         (assert (?x :order/shipped ?m)))";
     let ready = format!("{on_ready}\n{counts}");
     let paid = |x: &str| format!("(assert ({x} :order/paid true))");

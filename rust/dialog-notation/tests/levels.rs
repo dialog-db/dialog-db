@@ -5,12 +5,13 @@
 
 use anyhow::Result;
 use dialog_html::{HtmlMount, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Mount, TextLog};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{ShapeError, Subscription};
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -392,14 +393,14 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
 /// holding every block put at it: what a concurrent placement needs, as
 /// the maintainer decided (2026-12-02): "Concurrent placement should
 /// place both blocks". A block is inserted between two positions at
-/// one `dialog/position` makes.
+/// one `position` makes.
 const ORDER: &str = r#"
     (claim (:notebook/name text) :xyz.example.notebook/name)
     (claim (:notebook/blocks* {position entity}) :xyz.example.notebook)
     (claim (:notebook/insert {:notebook entity :block entity :after text :before text})
       :xyz.example.notebook/insert)
     (induce {:when   #{(_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
-                       ({:member ?b :after ?lo :before ?hi} dialog/position ?at)}
+                       ({:member ?b :after ?lo :before ?hi} position ?at)}
              :assert #{(?n :notebook/blocks* {?at ?b})}})
     (claim (:notebook/order {:html any}) :xyz.example.notebook/order)
     (view/html (?n :notebook/order ?h)
@@ -590,7 +591,7 @@ fn it_refuses_a_position_read_as_one_block() -> Result<()> {
 }
 
 /// Two replicas each insert a block between the same two neighbours,
-/// `block:p` at `N1` and `block:q` at `N2`, with `dialog/position`, and
+/// `block:p` at `N1` and `block:q` at `N2`, with `position`, and
 /// take each other's as `sync` says.
 async fn inserted(
     sync: Merging,

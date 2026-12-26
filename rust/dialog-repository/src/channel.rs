@@ -222,12 +222,12 @@ impl Channel {
         let rows: Vec<Fact> = changes
             .iter()
             .filter_map(|(of, the, change)| match change {
-                Change::Assert(is, _) => Some(Fact {
+                Change::Assert(is, _) | Change::AssertThrough(is, _) => Some(Fact {
                     the: the.clone(),
                     of: of.clone(),
                     is: is.clone(),
                 }),
-                Change::Retract(_) => None,
+                Change::Retract(_) | Change::RetractThrough(..) => None,
             })
             .collect();
         if !rows.is_empty() {

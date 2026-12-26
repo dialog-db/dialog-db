@@ -16,9 +16,11 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
-use dialog_notation::{Analyzer, check};
+use anyhow::{Context as _, Result};
+use dialog_notation::Analyzer;
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -51,7 +53,7 @@ fn rules(retag: &str) -> String {
         r#"
 (app/assert-each #{{(?i :item/name ?n) (?i :item/tag* "new")}} :name :add :doc "an item, tagged new"
   (_ :item/add! {{:name ?n}})
-  ({{:name ?n}} entity/from ?i))
+  ({{:name ?n}} entity-from ?i))
 (app/derive (?i :item/fresh ?n)
   (?i :item/name ?n)
   (?i :item/tag* "new"))
@@ -72,10 +74,10 @@ const RETAG_KEYS: &str = r#"(app/do {:assert #{(?i :item/tag* ?b)} :retract #{(?
 
 /// The primitive core forms `text` comes to, as text, after `ITEMS`:
 /// each `induce` and `deduce` of the items, every fact written
-/// `(layer claim/one {:the … :of … :is …})`.
-fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
+/// `(layer claim-one {:the … :of … :is …})`.
+async fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
     let analyzer = Analyzer::new()?;
-    let checked = check(&analyzer, &format!("{ITEMS}\n{shape}\n{text}"));
+    let checked = driven::check(&analyzer, &format!("{ITEMS}\n{shape}\n{text}")).await?;
     anyhow::ensure!(
         checked.refusals().next().is_none(),
         "{:?}",
@@ -91,7 +93,7 @@ fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
 
 /// How many rules about syntax a fixture holds.
 fn definitions(fixture: &str) -> usize {
-    fixture.matches("(expand ").count()
+    fixture.matches(":syntax-form ").count()
 }
 
 /// How many times `part` stands in `forms`.
@@ -106,9 +108,10 @@ fn counted(forms: &[String], part: &str) -> usize {
 /// `derive` a `deduce`, `derive-each` one `deduce` of every fact, and a
 /// `do` that asserts one fact and retracts another one `induce` of both.
 #[dialog_common::test]
-fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind() -> Result<()> {
+async fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind() -> Result<()>
+{
     for (shape, retag) in [(EFFECTS, RETAG_EFFECTS), (KEYS, RETAG_KEYS)] {
-        let forms = expanded(shape, &rules(retag))?;
+        let forms = expanded(shape, &rules(retag)).await?;
         let kinds: Vec<&str> = forms
             .iter()
             .map(|form| form.split([' ', '{']).next().unwrap_or_default())
@@ -120,7 +123,7 @@ fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind()
         );
         // `assert-each`: one `induce` writing both facts when an item
         // is added.
-        assert_eq!(counted(&forms[..1], "(:memory claim/"), 2, "{forms:#?}");
+        assert_eq!(counted(&forms[..1], "(:memory claim-"), 2, "{forms:#?}");
         assert!(
             forms[0].contains("{:the :xyz.item/name :of ?i :is ?n}")
                 && forms[0].contains(r#"{:the :xyz.item/tag :of ?i :is "new"}"#),
@@ -145,9 +148,9 @@ fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind()
         // The `do` retagging: one `induce`, asserting one tag and
         // retracting the other.
         assert!(
-            forms[3].contains(":assert #{(:memory claim/many {:the :xyz.item/tag :of ?i :is ?b})}")
+            forms[3].contains(":assert #{(:memory claim-many {:the :xyz.item/tag :of ?i :is ?b})}")
                 && forms[3].contains(
-                    ":retract #{(:memory claim/many {:the :xyz.item/tag :of ?i :is ?a})}"
+                    ":retract #{(:memory claim-many {:the :xyz.item/tag :of ?i :is ?a})}"
                 ),
             "{forms:#?}"
         );
@@ -224,40 +227,35 @@ async fn it_writes_and_deduces_from_one_do() -> Result<()> {
 /// them to the `do` as keys, whatever the keywords: a `do` that keeps
 /// them, here as a record it asserts, is given `:name` and `:doc`.
 #[dialog_common::test]
-fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()> {
-    let lets_be =
-        "(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :retract #{... ?retract}
-                                :when #{... ?premise} ... _}))}
-         :assert #{(syntax (induce {:when    #{... ?premise}
-                                    :assert  #{... ?assert}
-                                    :retract #{... ?retract}}))}
-         :name   :do/write})";
-    assert!(KEYS.contains(lets_be));
-    let keeps = KEYS.replace(
-        lets_be,
-        "(deduce {:when   #{(expand (app/do {:assert #{... ?assert} :when #{... ?premise} ... ?keys}))}
-         :assert #{(syntax (induce {:assert #{(x:1 :item/made {... ?keys})}}))}
-         :name   :do/write})",
+async fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()> {
+    let (_, over) = KEYS
+        .split_once("; A form over `do` writes")
+        .context("the forms over it")?;
+    let keeps = format!(
+        "(deduce {{:when   #{{(?f :syntax-form `(app/do {{:assert (option #{{... ?assert}}) :when (option #{{... ?premise}}) ... ?keys}}))}}
+         :assert #{{(?f :syntax-expansion* `(induce {{:assert #{{(x:1 :item/made {{... ?keys}})}}}}))}}}})
+; A form over `do` writes{over}"
     );
     let rules = expanded(
         &format!("(claim (:item/made {{:doc text :name entity}}) :xyz.item/made)\n{keeps}"),
-        r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))"#,
-    )?;
+        r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i))"#,
+    )
+    .await?;
     assert_eq!(
         rules,
         vec![
-            r#"(induce {:assert #{(:memory claim/one {:the :xyz.item/made :of x:1 :is {:doc "an item" :name :add}})}})"#
+            r#"(induce {:assert #{(:memory claim-one {:the :xyz.item/made :of x:1 :is {:doc "an item" :name :add}})}})"#
         ],
     );
     Ok(())
 }
 
 /// The shape with its effects in one set takes the other shape's rules
-/// and three more, one for each kind of effect it takes into its set.
+/// and one more, which parts the effects of its set by their kind.
 #[dialog_common::test]
 fn it_counts_the_rules_each_shape_takes() {
-    assert_eq!(definitions(KEYS), 8);
-    assert_eq!(definitions(EFFECTS), 11);
+    assert_eq!(definitions(KEYS), 9);
+    assert_eq!(definitions(EFFECTS), 10);
 }
 
 /// The example run on a branch: adding an item names it and tags it new

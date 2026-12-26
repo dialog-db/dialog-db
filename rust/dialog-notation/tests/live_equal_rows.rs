@@ -7,12 +7,13 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_html::{HtmlMount, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::{Live, Standing};
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 
 #[path = "support/session.rs"]
 mod session;

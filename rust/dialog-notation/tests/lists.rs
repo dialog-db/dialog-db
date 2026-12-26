@@ -20,13 +20,14 @@ use anyhow::{Result, anyhow, bail, ensure};
 use dialog_corpus::Entity;
 use dialog_html::{Fired, HtmlMount, StringHost};
 use dialog_notation::apply::{Installation, Writer};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::phase::{self, Core};
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{ShapeError, Subscription};
-use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, Syntax, apply, check};
+use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, Syntax, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
@@ -751,9 +752,9 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                     (?todo :todo/title ?title)
                     (?view = [:ul ... #{[:li ?title]}]))";
     let primitive = r#"(deduce
-         {:when   #{(_ claim/one {:the :app.list/name :of ?list :is (text ?name)})
+         {:when   #{(_ claim-one {:the :app.list/name :of ?list :is (text ?name)})
                     (?view = [:ul ... #{[:li ?name]}])}
-          :assert #{(_ claim/many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
+          :assert #{(_ claim-many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
     for text in [inside, primitive] {
         let refused = refusals(&format!("{claim}\n{text}"))?;
         // The rows of a subject only they read are refused as unrooted,

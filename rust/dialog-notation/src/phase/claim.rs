@@ -64,6 +64,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dialog_corpus::Value;
+use dialog_corpus::tree::APPROVED_WITH;
 
 use crate::Error;
 use crate::syntax::Syntax;
@@ -290,8 +291,8 @@ impl Type {
                 )))
             }
             _ if option(written).is_some() => Err(Error::Refused(format!(
-                "{written}: `(option …)` types a member of a record; a relation of a value that \
-                 may be missing is read with `(option ?x)`"
+                "{written}: `(option …)` stands around the whole type a claim gives, `(option \
+                 text)`, or around a member's of a record, and inside no other type"
             ))),
             Syntax::Reference(word) if word == "any" => Ok(Type::Any),
             Syntax::Reference(word) if word == "keyword" => Ok(Type::Keyword),
@@ -969,16 +970,39 @@ impl Claim {
                 ),
             ));
         }
-        let value = Type::read(&value).map_err(|error| (value_at, error))?;
+        // `(option text)` says that a subject may have no value, and types
+        // the value as `text` does.
+        let (value, may_be_absent) = match option(&value) {
+            Some(inner) => (inner.clone(), true),
+            None => (value, false),
+        };
+        // A record and a collection are always there: what may be missing
+        // is a member of the one, and the other has no entries.
+        let parts = |kind: &Type| matches!(kind, Type::Record(_) | Type::Keyed { .. });
+        // A record's own names read as the mark's, `(option {:t text})`.
+        let named = value.applies() == Some("option")
+            && value
+                .operand()
+                .is_some_and(|operand| !operand.terms.is_empty());
+        let value = match Type::read(&value) {
+            Ok(kind) if may_be_absent && parts(&kind) => Err(optional_whole(&written)),
+            Err(_) if named => Err(optional_whole(&written)),
+            read => read,
+        }
+        .map_err(|error| (value_at, error))?;
         let path = |at: usize| match bare {
             true => vec![Segment::Item(map_at)],
             false => vec![Segment::Item(map_at), Segment::Value(at)],
+        };
+        let as_said = |value: &Type| match may_be_absent {
+            true => super::apply("option", vec![value.form()]),
+            false => value.form(),
         };
         let mut the = None;
         let mut cardinality = None;
         let mut layer = None;
         {
-            let tree = &shown(value.form(), &said);
+            let tree = &shown(as_said(&value), &said);
             for (at, (key, said)) in said.iter().enumerate() {
                 match member(key) {
                     Some("the") => {
@@ -1100,13 +1124,22 @@ impl Claim {
                 Error::ClaimLayer(tree.to_string(), format!(":{layer}"), format!(":{name}")),
             ));
         }
-        let tree = &shown(value.form(), &said);
+        let tree = &shown(as_said(&value), &said);
         let the = the.ok_or_else(|| {
             refused(
                 vec![Segment::Item(map_at)],
                 format!("{tree} says no `:the`: the attribute its facts are kept under"),
             )
         })?;
+        // The one claim of a name of Dialog's is what Dialog says of it: the
+        // relations of syntax are kept under their own domain.
+        let is_dialogs = name
+            .trim_end_matches('*')
+            .strip_prefix("syntax-")
+            .is_some_and(|short| the.strip_prefix("dialog.syntax/") == Some(short));
+        if dialogs(name) && !is_dialogs {
+            return Err((name_at, Error::DialogName(format!(":{name}"))));
+        }
         let starred = name.ends_with('*');
         let cardinality = match (cardinality, starred) {
             (Some((Cardinality::One, at)), true) => {
@@ -1147,6 +1180,20 @@ impl Claim {
             read: None,
         };
         Ok((claim, name_at))
+    }
+
+    /// Whether it says that a subject may have no value, by `(option …)`
+    /// around the type of its value. A macro may then leave the relation
+    /// out of what it asserts, and a premise reads it by `(option ?x)`,
+    /// never by a plain `?x` ([`super::optional`]).
+    pub fn optional(&self) -> bool {
+        self.value_form().is_some_and(|kind| option(kind).is_some())
+    }
+
+    /// The type of its value, as the claim writes it.
+    pub fn value_form(&self) -> Option<&Syntax> {
+        let head = self.form.operand()?.items.first()?;
+        head.operand()?.items.last()
     }
 
     /// Whether its name ends in `*`: it holds many values a subject.
@@ -1232,6 +1279,15 @@ impl Claim {
             read: None,
             ..self.clone()
         }
+    }
+}
+
+/// Whether the relation `name` is one Dialog names: with no namespace, short
+/// for the same name under `dialog/`, or under that one.
+pub(crate) fn dialogs(name: &str) -> bool {
+    match name.split_once('/') {
+        Some((namespace, _)) => namespace == "dialog",
+        None => !name.contains('.'),
     }
 }
 
@@ -1425,6 +1481,16 @@ fn head(name: &str, value: &Type) -> Syntax {
     )
 }
 
+/// The refusal of the claim `written`, of a record or a collection typed
+/// `(option …)` whole.
+fn optional_whole(written: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{written} types a record or a collection `(option …)` whole: say it of the members of a \
+         record that may be missing, `{{:title text :due (option text)}}`; a collection may \
+         have no entries as it is"
+    ))
+}
+
 /// Have `claim`, a claim's form, declare `value` as its relation's value.
 fn value_mut(claim: &mut Syntax, value: Syntax) {
     let head = claim
@@ -1543,6 +1609,29 @@ pub(crate) struct Defined {
     pub(crate) head: Syntax,
     pub(crate) when: Vec<Syntax>,
     pub(crate) value: Type,
+}
+
+/// The relation a member approves two rules about syntax together by, as
+/// a document names it: `(assert (rule:A :syntax-approved-with* rule:B))`.
+pub(crate) const APPROVED: &str = "syntax-approved-with*";
+
+/// The claim of [`APPROVED`], which every document has without writing it;
+/// none for any other name. The warning that asks for an approval says the
+/// form to write, and that form is whole.
+fn approval(name: &str) -> &'static [Claim] {
+    static CLAIM: std::sync::OnceLock<Vec<Claim>> = std::sync::OnceLock::new();
+    if name != APPROVED {
+        return &[];
+    }
+    CLAIM.get_or_init(|| {
+        let written = format!("(claim (:{APPROVED} entity) :{APPROVED_WITH})");
+        crate::read(&written)
+            .ok()
+            .and_then(|forms| Syntax::try_from(forms.first()?).ok())
+            .and_then(|tree| Claim::read(&tree).ok())
+            .into_iter()
+            .collect()
+    })
 }
 
 impl Relations {
@@ -2087,7 +2176,7 @@ impl Relations {
             .get(name)
             .or_else(|| self.channels.get(name))
             .map(Vec::as_slice)
-            .unwrap_or_default()
+            .unwrap_or_else(|| approval(name))
     }
 
     /// The refusal of a use of `name`, which no claim declares: one
@@ -2237,7 +2326,7 @@ impl Relations {
     /// {…}) {…})`, its members the variables of the head: it is declared
     /// with each typed. It names its relation in full, which a claim a
     /// document declares may not ([`Claim::read`]): this one is the
-    /// concept's own, which the prelude's rule of a concept or a view
+    /// concept's own, which the word of a concept or a view
     /// written in full gives beside its `deduce`, never a form a document
     /// writes, so it is read here and not refused.
     pub fn concept(claim: &Syntax, members: &[(String, Field)]) -> Result<Claim, Refusal> {
@@ -2316,8 +2405,8 @@ impl Relations {
 /// What the entity of a send, a fact of any claim written with no
 /// subject, a command's among them, is derived from, and by
 /// what: the record of its attribute, `:relation`, and its whole value,
-/// `:payload`, given to `entity/from` (the same derivation a rule asks
-/// for by `({:todo ?task} entity/from ?todo)`).
+/// `:payload`, given to `entity-from` (the same derivation a rule asks
+/// for by `({:todo ?task} entity-from ?todo)`).
 /// The payload is one value, nested, so no name a payload's member may
 /// have is taken by the derivation, and a record is the same value
 /// whatever order its members are written in, and whether it is written
@@ -2328,7 +2417,7 @@ impl Relations {
 /// ; its entity, ?invocation[0]:
 /// ({:relation :app.todo/create
 ///   :payload  {:list list:home :title "Buy milk" :position "a"}}
-///   entity/from ?invocation)
+///   entity-from ?invocation)
 /// ```
 ///
 /// A member that may be missing, `(option ?due)`, is left out of the
@@ -2350,7 +2439,7 @@ pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitiv
             (Syntax::Reference("relation".into()), super::keyword(the)),
             (Syntax::Reference("payload".into()), value.clone()),
         ]),
-        name: "entity/from".into(),
+        name: "entity-from".into(),
         output: entity.clone(),
     }
 }

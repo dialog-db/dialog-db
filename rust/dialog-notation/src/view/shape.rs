@@ -277,7 +277,7 @@ pub enum ShapeError {
     /// selected or subscribed to. No document is known to reach it: what
     /// an author can write that a level cannot take is refused before a
     /// shape is laid out, by its own variant (a rule's premise asking a
-    /// formula of the notation's, `syntax/read`, is `Error::Unsupported`).
+    /// formula of the notation's, `syntax-read`, is `Error::Unsupported`).
     /// It is the check's last guard that a shape it keeps is kept.
     #[error("the value cannot be kept by the engine's levels: {0}")]
     Unlowered(String),
@@ -392,15 +392,9 @@ fn unplaceable(markup: &Syntax) -> Option<ShapeError> {
         // A vector of rows, the whole of a read placed in markup, is no
         // element: the lay-out refuses it, `Unplaced`, naming what it is.
         Syntax::Tuple(items) if items.first().is_some_and(is_repeat) => None,
-        Syntax::Tuple(items) => items.iter().enumerate().find_map(|(at, item)| match item {
-            Syntax::Reference(name) if name == crate::pattern::REST => {
-                let next = items
-                    .get(at + 1)
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                Some(ShapeError::Malformed(
-                    format!("... {next}").trim_end().to_string(),
-                ))
+        Syntax::Tuple(items) => items.iter().find_map(|item| match item {
+            _ if crate::pattern::rest_of(item).is_some() => {
+                Some(ShapeError::Malformed(item.to_string()))
             }
             _ => unplaceable(item),
         }),
@@ -1474,7 +1468,7 @@ pub(crate) fn within(premise: &Syntax, layer: &Syntax) -> Syntax {
     // A formula is written as a read is, `(<= ?lo "": ?k)`: only a read
     // names a layer. A read's operator is a domain, which holds a `.` and
     // no `/` (`phase::claim::attribute_shape`); a formula's is a name,
-    // `math/sum`, or a sign, `<=`.
+    // `math-sum`, or a sign, `<=`.
     if !word.contains('.') || word.contains('/') {
         return premise.clone();
     }
@@ -2225,10 +2219,12 @@ fn one(
 ///   ranges over every subject, and fixes nothing;
 /// - a formula fixes its output, `is:`, once every one of its inputs is
 ///   fixed, whether written as one value or as a record of them;
-/// - `entity/from` fixes its inputs once its output is fixed as well: the
+/// - `entity-from` fixes its inputs once its output is fixed as well: the
 ///   entity it derives is of one record, so the entity gives the record,
 ///   as a subjectless fact's subject gives its value. No other formula
 ///   fixes an input;
+/// - `collection-partition` fixes what it gives, `match:` and `rest:`,
+///   once the collection it is given is fixed;
 /// - an equality, `==`, fixes either side once the other is fixed; a
 ///   comparison fixes nothing;
 /// - nothing else fixes anything.
@@ -2265,11 +2261,26 @@ fn fixes(
             false => Vec::new(),
         };
     }
-    // The entity `entity/from` derives is of the record it derives it
+    // A partition gives the members that fit its pattern and the
+    // others, both of the collection it is given and of nothing else:
+    // the variables of its pattern are its own.
+    if let Syntax::Application(operator, operand) = premise
+        && operator.as_label() == Some(crate::compile::PARTITION)
+    {
+        return match operand.terms.get("of").is_some_and(all_fixed) {
+            true => ["match", "rest"]
+                .iter()
+                .filter_map(|part| operand.terms.get(*part))
+                .flat_map(names)
+                .collect(),
+            false => Vec::new(),
+        };
+    }
+    // The entity `entity-from` derives is of the record it derives it
     // from and of no other: given the entity, the record is given, as a
     // subjectless fact's subject gives its value.
     if let Syntax::Application(operator, operand) = premise
-        && operator.as_label() == Some("entity/from")
+        && operator.as_label() == Some("entity-from")
         && let Some(output) = operand.terms.get("is")
         && all_fixed(output)
     {
@@ -3211,7 +3222,7 @@ mod tests {
                 "(board ?b name: (:one _))",
                 "(todo ?t board: (:one ?b))",
                 "(todo ?t done: (:one ?d))",
-                "(:boolean/not ?d is: ?u)",
+                "(:boolean-not ?d is: ?u)",
             ],
         )
         .unwrap();

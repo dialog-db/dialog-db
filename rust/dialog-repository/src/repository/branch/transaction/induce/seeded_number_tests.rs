@@ -128,11 +128,9 @@ async fn written(
     branch.refresh(&operator).await?;
     if transient {
         return Ok(sent
-            .into_iter()
-            .filter_map(|instruction| match instruction {
-                Instruction::Assert(fact, _) => Some(fact.is),
-                Instruction::Retract(_) => None,
-            })
+            .iter()
+            .filter_map(Instruction::asserted)
+            .map(|fact| fact.is.clone())
             .collect());
     }
     let facts: Vec<_> = branch
@@ -346,8 +344,8 @@ async fn sent_beside(
             .perform(&operator)
             .await?;
         for instruction in batch.induced().clone().into_instructions() {
-            if let Instruction::Assert(fact, _) = instruction {
-                sent.push(fact.is);
+            if let Some(fact) = instruction.asserted() {
+                sent.push(fact.is.clone());
             }
         }
         batch.publish().perform(&operator).await?;
@@ -618,8 +616,8 @@ async fn it_sends_one_command_where_untyped_fields_meet() -> Result<()> {
                             .perform(&operator)
                             .await?;
                         for instruction in batch.induced().clone().into_instructions() {
-                            if let Instruction::Assert(fact, _) = instruction {
-                                sent.push(fact.is);
+                            if let Some(fact) = instruction.asserted() {
+                                sent.push(fact.is.clone());
                             }
                         }
                         batch.publish().perform(&operator).await?;

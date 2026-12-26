@@ -12,9 +12,10 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Relations};
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Error, Segment, Step, Syntax, check};
+use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
@@ -136,10 +137,10 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         resolved.primitive.form(),
         core_form(
             r#"(deduce
-                 {:when   #{(_ claim/one
+                 {:when   #{(_ claim-one
                               {:the :demo.grocery/item :of ?item
                                :is {:name (text ?name) :done (boolean ?done) ... _}})}
-                  :assert #{(_ claim/one 
+                  :assert #{(_ claim-one 
                               {:the :demo.grocery/row :of ?item
                                :is {:html [:li
                                            [:input {:type "checkbox" :checked ?done
@@ -204,10 +205,10 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
     let primitive = rules(
         &claims,
         r#"(deduce
-             {:when   #{(_ claim/one
+             {:when   #{(_ claim-one
                           {:the :demo.grocery/item :of ?item
                            :is {:name (text ?name) :done (boolean ?done) ... _}})}
-              :assert #{(_ claim/one 
+              :assert #{(_ claim-one 
                           {:the :demo.grocery/row :of ?item
                            :is {:html [:li
                                        [:input {:type "checkbox" :checked ?done
@@ -392,7 +393,7 @@ fn it_refuses_a_handler_whose_entity_its_payload_does_not_derive() -> Result<()>
 }
 
 /// A handler is a command: what a handler record writes is in the
-/// channel, through `claim/one`, under the attribute its entity
+/// channel, through `claim-one`, under the attribute its entity
 /// is derived from. A handler record edited to write into another layer,
 /// through another selector, or another attribute, its entity left as
 /// built, is refused where it is sent, and nothing is written.
@@ -558,9 +559,9 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
         "{inside}: {refused:?}"
     );
     let primitive = r#"(deduce
-         {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
+         {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
                     (?view = [:ul ... #{[:li ?name]}])}
-          :assert #{(_ claim/one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
+          :assert #{(_ claim-one {:the :demo.grocery/listing :of ?item :is {:html ?view}})}})"#;
     let refused = refusals(&format!("{MORE}\n{primitive}"))?;
     assert!(
         matches!(refused.as_slice(), [(_, Error::Unsupported(message))]
@@ -597,9 +598,9 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
         )
     );
     let primitive = r#"(deduce
-         {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (_ claim/one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
-          :assert #{(_ claim/one {:the :demo.grocery/card :of ?item
+         {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                    (_ claim-one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
+          :assert #{(_ claim-one {:the :demo.grocery/card :of ?item
                                   :is {:html [:li ?name [:small ?note]]}})}})"#;
     assert_eq!(
         resolved,

@@ -3,6 +3,7 @@ use super::merge::merge_with_winner;
 use super::transaction::induction_ignores;
 use crate::repository::archive::erased;
 use crate::repository::archive::persist;
+use crate::repository::branch::induction::Inherited;
 use crate::repository::source::{Live, View};
 use crate::{
     Branch, CommitError, Index, PublishError, RemoteSite, RepositoryMemoryExt as _, Revision,
@@ -180,8 +181,7 @@ impl<'a, Changes> Commit<'a, Changes> {
 /// Whether induction would see this instruction's fact; see
 /// [`induction_ignores`].
 fn induces(instruction: &Instruction) -> bool {
-    let (Instruction::Assert(fact, _) | Instruction::Retract(fact)) = instruction;
-    !induction_ignores(&fact.the.to_string())
+    !induction_ignores(&instruction.fact().the.to_string())
 }
 
 impl Branch {
@@ -618,9 +618,11 @@ where
     if standing != built_on {
         return Ok(());
     }
+    let inherited = Inherited::before(Some(&standing), None);
+    let inherited = branch.owed().prepare(inherited, &owed, env).await?;
     branch
         .owed()
-        .record(Some(standing.edition), revision, owed, env)
+        .record(Some(standing.edition), revision, owed, inherited, env)
         .await?;
     // The head is already published, so this commit stands whatever happens
     // here. A watermark another writer moved in the meantime is left where
