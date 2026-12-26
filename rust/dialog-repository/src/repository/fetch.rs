@@ -185,12 +185,15 @@ where
                 Likelihood::Likely => self.likely_inflight += 1,
                 Likelihood::Maybe => self.maybe_inflight += 1,
             }
-            let sources: Vec<Source> = self
-                .lines
-                .iter()
-                .filter(|(layer, _)| selector.layer().is_none_or(|wanted| wanted == layer))
-                .map(|(_, source)| source.clone())
-                .collect();
+            // Room for the lines there are: a filter does not say how many it
+            // leaves, and a vector grown by it takes room for four.
+            let mut sources: Vec<Source> = Vec::with_capacity(self.lines.len());
+            sources.extend(
+                self.lines
+                    .iter()
+                    .filter(|(layer, _)| selector.layer().is_none_or(|wanted| wanted == layer))
+                    .map(|(_, source)| source.clone()),
+            );
             let routes = self
                 .routes
                 .get_or_insert_with(|| Routes::of(self.env))
