@@ -161,7 +161,7 @@ First the layer the fact is in. Then how its values are picked: `claim/one` wher
 ```clj
 (induce
   {:when   #{(:channel claim/one
-               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item)}})
+               {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
              (:memory claim/one
                {:the :demo.grocery/done :of ?item :is (boolean ?done)})
              (?done boolean/not ?flipped)}

@@ -272,6 +272,14 @@ fn term(term: &Term) -> Result<Draft, WriteError> {
     }
 }
 
+/// `held` as the grammar writes it, or why it cannot be written.
+pub(super) fn spelled_shape(held: &Shape) -> String {
+    match shape(held).and_then(|held| held.value().map_err(WriteError::from)) {
+        Ok(value) => super::error::shown(&value),
+        Err(error) => error.to_string(),
+    }
+}
+
 pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
     match held {
         Shape::Term(held) => term(held),

@@ -148,8 +148,10 @@ fn needing(needs: &[String], when: &[Member]) -> Result<(), BuildError> {
 struct Body {
     /// Every variable the rule names, and each made for it here.
     taken: BTreeSet<String>,
-    /// The types the facts that must hold give their variables.
-    given: BTreeMap<String, Kind>,
+    /// The type the facts that must hold give each of their variables, none
+    /// where two of them give it another: a type said elsewhere is then said,
+    /// whichever fact is written first.
+    given: BTreeMap<String, Option<Kind>>,
     /// The patterns the compile took out of a premise over a concept, each by
     /// the variable it put there ([`parted`]).
     parted: BTreeMap<String, Pattern>,
@@ -217,9 +219,11 @@ impl Body {
                         kind: Some(kind),
                     } = term
                     {
-                        self.given
-                            .entry(name.clone())
-                            .or_insert_with(|| kind.clone());
+                        let given = self.given.entry(name.clone());
+                        let given = given.or_insert_with(|| Some(kind.clone()));
+                        if given.as_ref() != Some(kind) {
+                            *given = None;
+                        }
                     }
                 });
             }
@@ -265,7 +269,7 @@ impl Body {
     /// Whether a fact gives the variable of `typed` its type.
     fn gives(&self, typed: &Term) -> bool {
         matches!(typed, Term::Variable { name, kind }
-            if kind.is_some() && self.given.get(name.as_str()) == kind.as_ref())
+            if kind.is_some() && self.given.get(name.as_str()) == Some(kind))
     }
 
     /// The premises that say `types`, but of what a fact gives its type.
@@ -350,7 +354,7 @@ impl Body {
         each_term_mut(shape, &mut |term| {
             if let Term::Variable { name, kind } = term
                 && kind.is_some()
-                && self.given.get(name.as_str()) == kind.as_ref()
+                && self.given.get(name.as_str()) == Some(&*kind)
             {
                 *kind = None;
             }

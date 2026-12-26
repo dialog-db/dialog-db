@@ -108,7 +108,7 @@ pub struct ListPattern {
 }
 
 /// Why a map pattern cannot be built.
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, PartialEq, Error)]
 pub enum MapPatternError {
     /// A pattern names the same key twice.
     #[error("a map pattern names key {0:?} more than once")]
