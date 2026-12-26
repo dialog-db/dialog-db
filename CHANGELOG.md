@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a natural and an integer are computed together, as integers
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#1079](https://github.com/dialog-db/dialog-db/issues/1079).
+[#1870](https://github.com/dialog-db/dialog-db/pull/1870), for [#1079](https://github.com/dialog-db/dialog-db/issues/1079).
 
 Every natural is an integer, so a sum, a difference, a product or a remainder
 of a natural and an integer is one of integers, whatever order the premises
