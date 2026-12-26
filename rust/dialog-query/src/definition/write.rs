@@ -81,7 +81,7 @@ fn named(name: &str) -> Result<Draft, WriteError> {
         .ok_or_else(|| WriteError::Name(name.to_string()))
 }
 
-fn member(member: &Member) -> Result<Draft, WriteError> {
+pub(super) fn member(member: &Member) -> Result<Draft, WriteError> {
     match member {
         Member::Holds(held) => premise(held),
         Member::Unless(absent) => {
@@ -243,16 +243,35 @@ pub(super) fn bare(value: &Value) -> bool {
     !matches!(value, Value::Composite(_)) && !word::is_mark(value)
 }
 
+/// `held` as it is written, for a message.
+pub(super) fn spelled(held: &Term) -> String {
+    match term(held).and_then(|held| held.value().map_err(WriteError::from)) {
+        Ok(value) => super::error::shown(&value),
+        Err(error) => error.to_string(),
+    }
+}
+
 fn term(term: &Term) -> Result<Draft, WriteError> {
     match term {
         Term::Variable { name, kind } => typed(kind.as_ref(), variable(name)?),
         Term::Blank { kind } => typed(kind.as_ref(), words(word::BLANK)?),
+        Term::Number { kind, value } if kind.is_number() && word::is_number(value) => {
+            if kind.held(value).is_none() {
+                let found = format!("({kind} {})", super::error::shown(value));
+                return Err(WriteError::NotHeld(found));
+            }
+            typed(Some(&Kind::Type(*kind)), Draft::Value(value.clone()))
+        }
+        Term::Number { kind, value } => unwritable(
+            Part::Term,
+            format!("({kind} {})", super::error::shown(value)),
+        ),
         Term::Constant(value) if bare(value) => Ok(Draft::Value(value.clone())),
         Term::Constant(value) => list(vec![words(word::QUOTE)?, Draft::Value(value.clone())]),
     }
 }
 
-fn shape(held: &Shape) -> Result<Draft, WriteError> {
+pub(super) fn shape(held: &Shape) -> Result<Draft, WriteError> {
     match held {
         Shape::Term(held) => term(held),
         Shape::Record { entries, rest } => record(entries, rest.as_ref(), shape),
@@ -290,7 +309,9 @@ type Inside = fn(&Shape) -> Result<Draft, WriteError>;
 /// What takes the rest: a variable or a blank.
 fn rest(rest: &Term, inside: Inside) -> Result<Draft, WriteError> {
     match rest {
-        Term::Constant(value) => unwritable(Part::Rest, super::error::shown(value)),
+        Term::Constant(value) | Term::Number { value, .. } => {
+            unwritable(Part::Rest, super::error::shown(value))
+        }
         rest => inside(&Shape::Term(rest.clone())),
     }
 }

@@ -11,6 +11,7 @@ use feasibility::Needs;
 pub(crate) use feasibility::categorize;
 pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
+pub(crate) use plan::field_kind;
 pub use plan::*;
 
 use crate::attribute::query::AttributeQuery;
@@ -433,11 +434,16 @@ impl Planner {
                     ))));
                 }
                 Premise::Assert(Proposition::Formula(formula)) => {
+                    let formula = plan::viewed_inputs(formula, &types, &mut premises);
                     plan::viewed_outputs(
                         formula,
                         outputs.as_ref().unwrap_or(&*types),
                         &mut premises,
                     );
+                }
+                Premise::Unless(Negation(Proposition::Formula(formula))) => {
+                    let formula = plan::viewed_inputs(formula, &types, &mut premises);
+                    premises.push(Premise::Unless(Negation(Proposition::Formula(formula))));
                 }
                 premise => premises.push(premise),
             }

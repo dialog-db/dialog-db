@@ -107,14 +107,6 @@ fn challenged(
     })
 }
 
-/// Whether `other` lies in the cell of `row`: the claims of one attribute
-/// on one entity. Compares the raw key bytes, so nothing materializes
-/// while the window slides within a cell.
-#[inline(always)]
-fn shares_cell(row: &FactView, other: &FactView) -> Result<bool, DialogCorpusError> {
-    Ok(row.the_bytes()? == other.the_bytes()? && row.of_bytes()? == other.of_bytes()?)
-}
-
 /// Slide `window` over `row`: the window holds the standing row of the
 /// current cell, and yields it when a row of another cell closes the
 /// cell. The window's row is the one elected among the cell's rows.
@@ -127,7 +119,7 @@ fn slide(
     is: &Term<Any>,
 ) -> Result<Option<FactView>, DialogCorpusError> {
     if let Some(current) = window
-        && shares_cell(current, &row)?
+        && current.shares_cell(&row)?
     {
         let current = window.take().expect("the window holds the cell's row");
         *window = Some(contend(current, row, ranking, is)?);
@@ -359,7 +351,7 @@ where
             let (row, layer) = row?;
             let mut closed = Vec::new();
             if let Some((_, held)) = cell.first()
-                && !shares_cell(held, &row)?
+                && !held.shares_cell(&row)?
             {
                 closed = take(&mut cell);
             }
@@ -490,7 +482,7 @@ where
         loop {
             let next = rows.next().await.transpose()?;
             let closes = match (cell.first(), &next) {
-                (Some((_, held)), Some((row, _))) => !shares_cell(held, row)?,
+                (Some((_, held)), Some((row, _))) => !held.shares_cell(row)?,
                 (_, next) => next.is_none(),
             };
             if closes {
