@@ -372,15 +372,16 @@ async fn it_retracts_what_an_effect_reads_until_nothing_fires_it() -> Result<()>
                 beside(&mut ours, &[4.3, 4.7]).await?;
                 ours.submit(rule).await?;
             }
-            // A commit that touches nothing the rule reads runs it no more.
-            for commit in ["of the pair", "of another fact"] {
+            // What a pull brought fires at the next commit, whatever that
+            // writes. Those after it touch nothing the rule reads, and run
+            // it no more.
+            for text in ["one", "two"] {
+                ours.submit(&format!("(assert (p:2 :t/label \"{text}\"))"))
+                    .await?;
                 let found = kept(&ours).await?;
                 if found != left {
-                    wrong.push(format!(
-                        "{rule}, pulled {pulled}, after the commit {commit}: {found:?}"
-                    ));
+                    wrong.push(format!("{rule}, pulled {pulled}, commit {text}: {found:?}"));
                 }
-                ours.submit("(assert (p:2 :t/label \"other\"))").await?;
             }
         }
     }
