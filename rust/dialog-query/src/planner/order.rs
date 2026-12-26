@@ -18,7 +18,7 @@ use super::{Waits, awaits_relative_bound, enabled_filters};
 use super::{keyed_cost, narrowed_cost, relative_cost};
 use crate::error::TypeError;
 use crate::rule::canonical;
-use crate::{Environment, Premise, Proposition, Term, Value};
+use crate::{Cardinality, Environment, Premise, Proposition, Term, Value};
 use dialog_corpus::Relation;
 
 /// How many premises a tie looks at, at most, in going on from each of
@@ -59,6 +59,9 @@ impl Costs<'_> {
     /// is one, it moves the cost of premises that hold none of its variables
     /// too ([`Waits`]).
     fn ranges(&self) -> usize {
+        if self.relative.is_none() && self.proved.is_none() {
+            return 0;
+        }
         let nothing = Environment::new();
         let ranged = |premise: &&Premise| {
             let relative = self.relative.unwrap_or(&[]);
@@ -258,15 +261,16 @@ impl<'a> Order<'a> {
     ///    which then cut the rows the others are read for;
     /// 3. the one after which the rest of the body costs least, as far as
     ///    [`AHEAD`] lets it be followed;
-    /// 4. the one that sorts first by what it is, its variables told apart
-    ///    by where they occur and not by name ([`compare`](Self::compare)).
+    /// 4. the one that gives fewer rows for each, then the one that reads by
+    ///    a longer value, then the one that sorts first by what it is, its variables told apart by where they occur
+    ///    and not by name ([`compare`](Self::compare)).
     fn next(&self, way: &Way) -> Option<(usize, Price)> {
         let (cost, only, tie) = way.least()?;
         if !tie {
             return Some((only, cost));
         }
         if self.idle(way, way.tied(cost)) {
-            return Some((self.first(way.tied(cost))?, cost));
+            return Some((self.first(way, way.tied(cost))?, cost));
         }
         let mut tied: Vec<usize> = way.tied(cost).collect();
         if let Some(relative) = self.costs.relative {
@@ -283,7 +287,7 @@ impl<'a> Order<'a> {
         } else if self.afford(tied.len()) {
             self.represent(way, &mut tied);
             if tied.len() > FEW {
-                tied.sort_by(|one, other| self.compare(*one, *other));
+                tied.sort_by(|one, other| self.compare(way, *one, *other));
                 // Of premises alike, one tells what the rest costs
                 // after any.
                 tied.dedup_by(|one, other| self.alike(*one, *other));
@@ -294,12 +298,12 @@ impl<'a> Order<'a> {
                 keep_least(&mut tied, |at| self.rest(way, at, steps));
             }
         }
-        Some((self.first(tied.into_iter())?, cost))
+        Some((self.first(way, tied.into_iter())?, cost))
     }
 
     /// The first of `tied` ([`compare`](Self::compare)).
-    fn first(&self, tied: impl Iterator<Item = usize>) -> Option<usize> {
-        tied.min_by(|one, other| self.compare(*one, *other))
+    fn first(&self, way: &Way, tied: impl Iterator<Item = usize>) -> Option<usize> {
+        tied.min_by(|one, other| self.compare(way, *one, *other))
     }
 
     /// Whether a range moves what a premise of the body costs.
@@ -329,7 +333,7 @@ impl<'a> Order<'a> {
                 break;
             };
             if tie && !self.idle(&way, way.tied(cost)) {
-                index = self.first(way.tied(cost)).unwrap_or(index);
+                index = self.first(&way, way.tied(cost)).unwrap_or(index);
             }
             rest = rest.saturating_add(cost.cost as u128);
             self.take(&mut way, index);
@@ -370,7 +374,7 @@ impl<'a> Order<'a> {
             };
             match groups.iter_mut().find(|(binds, _, _)| *binds == shared) {
                 Some((_, kept, most)) => {
-                    let first = later.cmp(most).then_with(|| self.compare(*kept, at));
+                    let first = later.cmp(most).then_with(|| self.compare(way, *kept, at));
                     if first == Ordering::Greater {
                         (*kept, *most) = (at, later);
                     }
@@ -431,14 +435,18 @@ impl<'a> Order<'a> {
     }
 
     /// Which of two premises sorts first: one that reads the relation it
-    /// names before one that reads [any](Self::any_relation), then by what
-    /// it is called, by its shape, then by where else the variables it holds
+    /// names before one that reads [any](Self::any_relation), then one that
+    /// gives no more than a row for each before one that may give
+    /// [several](Self::several), as every read after it is made for each row
+    /// there is, then one of a [longer](Self::written) value written out. Then by what it is called, by its shape, then by where else the variables it holds
     /// occur. Two still tied swap under a renaming that leaves the body what
     /// it is, so the plans that go on from each read the same. Nothing asks
     /// what a variable is called ([`places`](Self::places)).
-    fn compare(&self, one: usize, other: usize) -> Ordering {
+    fn compare(&self, way: &Way, one: usize, other: usize) -> Ordering {
         self.any_relation(one)
             .cmp(&self.any_relation(other))
+            .then_with(|| self.several(way, one).cmp(&self.several(way, other)))
+            .then_with(|| self.written(other).cmp(&self.written(one)))
             .then_with(|| self.called(one).cmp(&self.called(other)))
             .then_with(|| self.shape(one).cmp(self.shape(other)))
             .then_with(|| self.places()[one].own.cmp(&self.places()[other].own))
@@ -453,6 +461,42 @@ impl<'a> Order<'a> {
             &self.costs.premises[index],
             Premise::Assert(Proposition::Attribute(query)) if query.the().as_constant().is_none()
         )
+    }
+
+    /// Whether the premise at `index` may give several rows for one it is
+    /// made for: it reads a relation of many values and finds the value, or
+    /// reads every layer and finds which.
+    fn several(&self, way: &Way, index: usize) -> bool {
+        let read = match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => query,
+            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
+            _ => return false,
+        };
+        let finds_layer = read
+            .layer()
+            .name()
+            .is_some_and(|layer| !way.bound.contains(layer));
+        finds_layer || (read.cardinality() == Cardinality::Many && !read.is().is_bound(&way.bound))
+    }
+
+    /// How long the value is that the premise at `index` reads a relation
+    /// by, or nothing where it is a variable. Nothing here knows how many
+    /// facts hold a value. The longer it is the more others there may be, so
+    /// a title is taken to find fewer than a status, and a status than a
+    /// truth value.
+    fn written(&self, index: usize) -> usize {
+        let read = match &self.costs.premises[index] {
+            Premise::Assert(Proposition::Attribute(query)) => query,
+            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
+            _ => return 0,
+        };
+        match read.is() {
+            Term::Constant(Value::Boolean(_)) => 1,
+            Term::Constant(Value::String(text)) => text.len().max(2),
+            Term::Constant(Value::Bytes(bytes)) => bytes.len().max(2),
+            Term::Constant(_) => size_of::<f64>(),
+            Term::Variable { .. } => 0,
+        }
     }
 
     /// Whether two premises are alike in all but the names of their
@@ -618,7 +662,7 @@ mod tests {
     use super::super::Planner;
     use super::exhaustive;
     use crate::rule::DeduceDescriptor;
-    use crate::{DeductiveRule, Environment, Premise, Proposition};
+    use crate::{DeductiveRule, Environment, Premise, Proposition, Value};
     use anyhow::Result;
     use serde_json::{Value as Json, json};
     use std::collections::HashMap;
@@ -783,6 +827,76 @@ mod tests {
             let reads: Vec<bool> = places.flatten().collect();
             assert_eq!(reads, [true, false], "{:?}", bound.steps);
         }
+        Ok(())
+    }
+
+    /// The relations `when` reads in the order they are planned, whichever
+    /// is listed first, where `scope` is bound.
+    fn read_in_turn(when: Vec<Json>, scope: &[&str]) -> Result<Vec<String>> {
+        let mut premises: Vec<Premise> = when
+            .into_iter()
+            .map(|premise| Ok(Premise::Assert(serde_json::from_value(premise)?)))
+            .collect::<Result<_>>()?;
+        let mut bound = Environment::new();
+        for name in scope {
+            bound.add(*name);
+        }
+        let mut plans = Vec::new();
+        for _ in 0..premises.len() {
+            premises.rotate_left(1);
+            let plan = Planner::from(premises.clone()).plan(&bound)?;
+            let reads = plan.steps.iter().map(|step| match step.as_premise() {
+                Premise::Assert(Proposition::Attribute(query)) => match query.the().as_constant() {
+                    Some(Value::Symbol(relation)) => Some(relation.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            });
+            plans.push(reads.map(Option::unwrap_or_default).collect::<Vec<_>>());
+        }
+        assert!(plans.iter().all(|plan| *plan == plans[0]), "{plans:?}");
+        Ok(plans.swap_remove(0))
+    }
+
+    fn reading(the: &str, cardinality: &str, is: Json) -> Json {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": cardinality },
+            "where": { "of": var("this"), "is": is }
+        })
+    }
+
+    /// Of reads that cost the same, one that finds one value is made before
+    /// one that finds several, and before one that finds the layer it reads:
+    /// each later read is made for every row they give.
+    #[dialog_common::test]
+    fn it_reads_one_value_before_several() -> Result<()> {
+        let mut layered = reading("test/a", "one", var("note"));
+        layered["where"]["in"] = var("layer");
+        let when = vec![
+            reading("test/b", "many", var("tag")),
+            reading("test/z", "one", var("title")),
+            layered,
+        ];
+        assert_eq!(
+            read_in_turn(when, &["this"])?,
+            ["test/z", "test/a", "test/b"]
+        );
+        Ok(())
+    }
+
+    /// Of reads by a value written out, the longer value is read by first.
+    #[dialog_common::test]
+    fn it_reads_by_the_longer_value_first() -> Result<()> {
+        let when = vec![
+            reading("test/a", "one", json!({ "boolean:": true })),
+            reading("test/b", "one", json!({ "text:": "open" })),
+            reading(
+                "test/c",
+                "one",
+                json!({ "text:": "the title of a document" }),
+            ),
+        ];
+        assert_eq!(read_in_turn(when, &[])?, ["test/c", "test/b", "test/a"]);
         Ok(())
     }
 
