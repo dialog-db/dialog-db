@@ -4170,6 +4170,12 @@ What this changes for you:
 - A rule built in Rust whose premise names no layer reads every layer, as it
   did: `Term::blank()` is that layer. The notation writes the primary into the
   premise.
+- A `RuleRegistry` asked for one concept under two sets of field names, or in
+  two layers, gives each its own rule. It gave the second the first one's. A
+  repository was not affected.
+- `definition::Unsayable::EveryLayer` is now `UnboundLayer`. A blank layer is
+  `_` in the primitive form; what it cannot say is a field read in each layer
+  with no variable for the layer.
 
 Why: one rule says which layer a read reads, and it does not depend on who asks.
 
