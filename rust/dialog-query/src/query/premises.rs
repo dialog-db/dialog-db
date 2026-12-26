@@ -16,6 +16,7 @@ use crate::pattern;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::{Proposition, shaped};
+use crate::rule::refuse_blank_inputs;
 use crate::rule::types::TypeEnv;
 use crate::selection::{self, Match};
 use crate::term::Term;
@@ -112,6 +113,7 @@ impl PremiseQuery {
                     reason: error.to_string(),
                 })?,
             );
+        refuse_blank_inputs(&lowered)?;
         let plan = Planner::with_types(premises.clone(), types.clone()).plan(&Environment::new())?;
         let query = Self {
             plan: Arc::new(plan),

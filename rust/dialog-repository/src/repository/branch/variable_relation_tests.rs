@@ -295,6 +295,54 @@ fn unconstrained() -> Vec<(&'static str, Json)> {
     ]
 }
 
+/// Bodies holding a constraint with a blank where it needs a value (#1903),
+/// asserted and under `unless`.
+fn blank_inputs() -> Vec<(String, Json)> {
+    let blank = || json!({ "?": {} });
+    let constraints = [
+        ("less", "<", json!({ "of": var("v"), "with": blank() })),
+        ("at-most", "<=", json!({ "of": blank(), "with": var("v") })),
+        ("greater", ">", json!({ "of": blank(), "with": blank() })),
+        (
+            "at-least",
+            ">=",
+            json!({ "of": blank(), "with": { "natural:": 3 } }),
+        ),
+        ("equal", "==", json!({ "this": blank(), "is": blank() })),
+        (
+            "type",
+            "type",
+            json!({ "of": blank(), "is": { "type": { "int": {} } } }),
+        ),
+        (
+            "starts-with",
+            "starts-with",
+            json!({ "of": blank(), "prefix": "a" }),
+        ),
+        (
+            "coalesce",
+            "coalesce",
+            json!({ "source": blank(), "fallback": { "natural:": 3 }, "is": blank() }),
+        ),
+    ];
+    let copy = || field("x/n", "integer:", "v");
+    constraints
+        .into_iter()
+        .flat_map(|(name, constraint, terms)| {
+            let premise = json!({ "assert": constraint, "where": terms });
+            let mut unless = concluding(vec![copy()]);
+            unless["unless"] = json!([premise]);
+            [
+                (
+                    format!("input-{name}"),
+                    concluding(vec![copy(), premise.clone()]),
+                ),
+                (format!("input-unless-{name}"), unless),
+            ]
+        })
+        .collect()
+}
+
 /// That body as an older release stored it, with the index facts of
 /// `like`, a rule of the same conclusion, so that a read of `z/u` finds
 /// it.
@@ -327,23 +375,29 @@ fn stored(name: &str, rule: Json, like: &DeductiveRule) -> Result<(Entity, Chang
     Ok((entity, source, whole))
 }
 
-/// A read no order of the premises constrains is refused as it compiles
+/// A read no order of the premises constrains, and a constraint of a blank
+/// that has no value, is refused as it compiles
 /// and at the commit, which writes nothing. A peer's is set aside and
 /// reported, and `z/u` answers from its other rule.
-async fn unconstrained_scenario<S: PeerSpace>(
+async fn never_running_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
     let copy = compile(concluding(vec![field("x/n", "integer:", "v")]))?;
     let mut failed = Vec::new();
-    for (name, body) in unconstrained() {
+    let unconstrained = unconstrained()
+        .into_iter()
+        .map(|(name, body)| (name.to_string(), body));
+    for (name, body) in unconstrained.chain(blank_inputs()) {
+        let name = name.as_str();
         let descriptor: DeduceDescriptor = serde_json::from_value(body.clone())?;
         let refused = descriptor.compile().map(|rule| rule.this());
         let specific = match &refused {
             Err(TypeError::RequiredBindings { required }) => {
-                !name.contains("blanks") && required.contains("this")
+                !name.contains("blanks") && !name.contains("input") && required.contains("this")
             }
             Err(TypeError::UnconstrainedRead { .. }) => name.contains("blanks"),
+            Err(TypeError::BlankInput { .. }) => name.contains("input"),
             _ => false,
         };
         if !specific {
@@ -383,7 +437,9 @@ async fn unconstrained_scenario<S: PeerSpace>(
         if !matches!(&rows, Ok(rows) if *rows == ["id:a SignedInt(1)", "id:b SignedInt(7)"]) {
             failed.push(format!("{name}, the other rule: {rows:?}"));
         }
-        let said = if !name.contains("blanks") {
+        let said = if name.contains("input") {
+            "a blank has none"
+        } else if !name.contains("blanks") {
             "Required bindings"
         } else {
             "nothing in it can be looked up by"
@@ -588,10 +644,11 @@ macro_rules! cases {
             }
 
             #[dialog_common::test]
-            async fn it_refuses_a_read_nothing_constrains_and_sets_a_peers_aside() -> Result<()> {
+            async fn it_refuses_a_premise_that_can_never_run_and_sets_a_peers_aside() -> Result<()>
+            {
                 let $root = $make;
                 let (session, peer) = $session;
-                unconstrained_scenario(&session, &peer).await
+                never_running_scenario(&session, &peer).await
             }
 
             #[dialog_common::test]

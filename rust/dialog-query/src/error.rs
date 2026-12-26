@@ -581,6 +581,20 @@ pub enum TypeError {
         premise: Box<Premise>,
     },
 
+    /// A constraint needs a value where its premise holds a blank, which
+    /// binds none: a side of a comparison, `?a > _`, both sides of an equality,
+    /// or the source of a `coalesce`. No other premise can give it one, in any order.
+    #[error(
+        "The premise {premise} can never run: it needs a value for `{input}`, \
+         and a blank has none"
+    )]
+    BlankInput {
+        /// The premise, as the rule is analyzed.
+        premise: Box<Premise>,
+        /// The slot of the constraint the blank stands in.
+        input: &'static str,
+    },
+
     /// A rule's variables are too symmetric for its canonical spelling
     /// to be found: telling them apart would try more than `bound`
     /// spellings, and the best of the ones tried would depend on the

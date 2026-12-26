@@ -101,6 +101,35 @@ impl Constraint {
         }
     }
 
+    /// The first slot this constraint needs a value of that holds a blank,
+    /// `?a > _`: a blank binds nothing, so evaluating it would fail for every
+    /// row. A `coalesce` with a blank fallback is not among them: where its
+    /// source has no value it filters the row.
+    pub(crate) fn blank_input(&self) -> Option<&'static str> {
+        let blank = |term: &Term<Any>| matches!(term, Term::Variable { name: None, .. });
+        let sides = |of: &Term<Any>, with: &Term<Any>| {
+            blank(of)
+                .then_some("of")
+                .or_else(|| blank(with).then_some("with"))
+        };
+        match self {
+            // One side gives the other its value, so one blank is no fault.
+            Constraint::Equality(c) => [&c.this, &c.is]
+                .into_iter()
+                .all(|side| side.as_term().is_some_and(blank))
+                .then_some("this"),
+            Constraint::Coalesce(c) => blank(&c.source).then_some("source"),
+            Constraint::TypeOf(c) => blank(&c.of).then_some("of"),
+            Constraint::StartsWith(c) => blank(&c.of)
+                .then_some("of")
+                .or_else(|| blank(&Term::from(&c.prefix)).then_some("prefix")),
+            Constraint::LessThan(c) => sides(&c.of, &c.with),
+            Constraint::AtMost(c) => sides(&c.of, &c.with),
+            Constraint::GreaterThan(c) => sides(&c.of, &c.with),
+            Constraint::AtLeast(c) => sides(&c.of, &c.with),
+        }
+    }
+
     /// Estimates the cost of evaluating this constraint given the current environment.
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
         match self {

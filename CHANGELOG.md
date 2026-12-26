@@ -14,6 +14,34 @@ says how to cut a release.
 
 ## Unreleased
 
+### A premise that needs a value refuses a blank
+
+[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
+
+`(?a > _)` was accepted, and a blank has no value to compare. A rule with it
+failed every read of the relation it concludes, with
+`Unbound variable "with"`, whatever else the relation held, and a peer's rule
+did so too. An `induce` or an effect with it wrote nothing.
+
+What this changes for you:
+
+- A blank is refused on either side of `<`, `<=`, `>` and `>=`, on both sides of
+  `=`, in a type test such as `(natural _)`, as either term of `starts-with`, and
+  as the source of a `coalesce`, asserted or under `unless`. It is
+  `Error::Refused` in the notation. In the Rust API it is `TypeError::BlankInput`,
+  from the compile of a rule and from `PremiseQuery::new`.
+- `(?a = _)`, and a `coalesce` whose fallback or result is a blank, run as before.
+
+Why: what a check accepts has to run, and no rule another replica stored may stop
+a read.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+- A stored rule with such a premise is set aside and reported under
+  `dialog.rule/invalid`. Every other rule and fact of what it concludes answers
+  again. No such rule answered anything where its premises before it matched.
+
 ### A rule registry answers a concept by the names its reader gives
 
 [#1833](https://github.com/dialog-db/dialog-db/pull/1833), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).
