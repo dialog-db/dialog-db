@@ -914,3 +914,129 @@ fn it_ties_a_result_once() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A number with a type finds what the type reads as the number, and answers
+/// as the variable of the type tied to it does, whichever form is lowered. In
+/// a record it finds the number alone, as every pattern does.
+#[dialog_common::test]
+async fn it_reads_a_number_through_its_type() -> anyhow::Result<()> {
+    let four = Value::UnsignedInt(4);
+    let near = Value::Float(4.3);
+    let holds = value("{:k 4}");
+    let facts = [
+        four.clone(),
+        near.clone(),
+        Value::UnsignedInt(5),
+        Value::String("4".into()),
+        value("{:k 4.3}"),
+        holds.clone(),
+    ];
+    let read = |is: &str| format!("(_ claim/one {{:the :a/n :of ?0 :is {is}}})");
+    let any = read("?1");
+    let cases: Vec<(String, String, Vec<Value>)> = vec![
+        (read("4"), "true".into(), vec![Value::Boolean(true)]),
+        (
+            format!("{any} {}", read("(integer 4)")),
+            "?1".into(),
+            vec![four.clone(), near.clone()],
+        ),
+        (
+            format!("{any} {} (?2 = 4)", read("(integer ?2)")),
+            "?1".into(),
+            vec![four.clone(), near.clone()],
+        ),
+        (
+            format!("{any} {}", read("{:k (integer 4)}")),
+            "?1".into(),
+            vec![holds.clone()],
+        ),
+        (
+            format!("{any} {} (?2 = 4)", read("{:k (integer ?2)}")),
+            "?1".into(),
+            vec![holds.clone()],
+        ),
+        (
+            format!("{any} (unless {})", read("(integer 4)")),
+            "?1".into(),
+            facts[2..].to_vec(),
+        ),
+        (
+            format!("{any} (unless {})", read("{:k (integer 4)}")),
+            "?1".into(),
+            facts[..5].to_vec(),
+        ),
+        (
+            format!("{} (unless (?1 = (integer 4)))", read("(natural ?1)")),
+            "?1".into(),
+            vec![Value::UnsignedInt(5)],
+        ),
+        (
+            format!(
+                "{} ({{:of ?1 :with (natural 4)}} math/sum ?2)",
+                read("(natural ?1)")
+            ),
+            "?2".into(),
+            vec![
+                Value::UnsignedInt(8),
+                Value::UnsignedInt(8),
+                Value::UnsignedInt(9),
+            ],
+        ),
+        (
+            read("(natural 5)"),
+            "{:k (integer 4)}".into(),
+            vec![value("{:k 4}")],
+        ),
+        (
+            read("(natural 5)"),
+            "(integer 4)".into(),
+            vec![four.clone()],
+        ),
+    ];
+    for (when, is, mut expected) in cases {
+        let form = definition(&concluding(&when, &is));
+        let canonical = Definition::read(&form.canonical()?)?;
+        expected.sort_by_key(|value| format!("{value:?}"));
+        for form in [form, canonical] {
+            let found = concluded(vec![rule(&form)], &facts).await?;
+            assert_eq!(found, expected, "{when} {is}");
+        }
+    }
+    Ok(())
+}
+
+/// A float with a type is the nearest the type has, in an `unless` as in a
+/// read, and a number the type does not have is refused.
+#[dialog_common::test]
+fn it_lowers_the_number_a_type_has() {
+    let one = "(_ claim/one {:the :a/n :of ?0 :is (float ?1)})";
+    for (written, near) in [
+        (
+            "(unless (?1 = (float 9007199254740993)))",
+            "(unless (?1 = (float 9007199254740992)))",
+        ),
+        (
+            "(_ claim/one {:the :a/m :of ?0 :is (float 9007199254740993)})",
+            "(_ claim/one {:the :a/m :of ?0 :is (float 9007199254740992)})",
+        ),
+    ] {
+        let form = |held: &str| deduced(&concluding(&format!("{one} {held}"), "?1"));
+        assert_eq!(form(written).this(), form(near).this(), "{written}");
+    }
+    let refused = |when: &str, is: &str| refused(&concluding(&format!("{one} {when}"), is));
+    let none = || LowerError::NotHeld("(natural 4.3)".into());
+    for when in [
+        "(_ claim/one {:the :a/m :of ?0 :is (natural 4.3)})",
+        "(unless (_ claim/one {:the :a/m :of ?0 :is (natural 4.3)}))",
+        "(unless (?1 = (natural 4.3)))",
+    ] {
+        assert_eq!(refused(when, "?1"), none(), "{when}");
+    }
+    for is in [
+        "(natural 4.3)",
+        "(option (natural 4.3))",
+        "{:k (natural 4.3)}",
+    ] {
+        assert_eq!(refused("", is), none(), "{is}");
+    }
+}

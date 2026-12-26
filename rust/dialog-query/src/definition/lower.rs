@@ -24,6 +24,7 @@ use std::fmt;
 use thiserror::Error;
 
 use super::error::shown;
+use super::settle::{premise_of, terms_of};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind as Said,
     Layer, Member, Pick, Premise, Shape, Term, The, Write, Written, word,
@@ -196,6 +197,9 @@ pub enum LowerError {
         /// The number.
         number: String,
     },
+    /// A number said to be of a type that does not have it, `(natural 4.3)`.
+    #[error("{0} is no number: its type does not have it")]
+    NotHeld(String),
     /// A listing of no case.
     #[error("a listing names at least one case")]
     NoCase,
@@ -309,6 +313,12 @@ impl Definition {
 
 impl Deduce {
     fn lower(&self) -> Result<DeductiveRule, LowerError> {
+        let mut rule = self.clone();
+        viewed(&mut rule.when, &mut [&mut rule.assert])?;
+        rule.lower_viewed()
+    }
+
+    fn lower_viewed(&self) -> Result<DeductiveRule, LowerError> {
         let mut body = Body::of(&self.when)?;
         let assert = self
             .assert
@@ -333,6 +343,12 @@ impl Deduce {
 
 impl Induce {
     fn lower(&self) -> Result<InductiveRule, LowerError> {
+        let mut rule = self.clone();
+        viewed(&mut rule.when, &mut [&mut rule.assert, &mut rule.retract])?;
+        rule.lower_viewed()
+    }
+
+    fn lower_viewed(&self) -> Result<InductiveRule, LowerError> {
         let mut body = Body::of(&self.when)?;
         let mut writes = |writes: &[Write], verb| {
             writes
@@ -360,6 +376,83 @@ impl Induce {
         }
         .compile()?)
     }
+}
+
+/// Says each number with a type, `(integer 4)`, as a variable of the type and,
+/// among what must hold, what it equals: `(integer ?n)` and `(?n = 4)`, which
+/// is what an author can write of the same rule. It is the number the type has
+/// for it, so `(float 9007199254740993)` is `9007199254740992`.
+///
+/// Two places take the number itself. A write has a type of its own. And what
+/// an `unless` compares or computes is no read, so that the type only says
+/// which number it is.
+fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), LowerError> {
+    let mut taken = BTreeSet::new();
+    for member in when.iter() {
+        let (Member::Holds(premise) | Member::Unless(premise)) = member;
+        premise.name(&mut taken);
+    }
+    let all = writes.iter().flat_map(|writes| writes.iter());
+    all.for_each(|write| write.name(&mut taken));
+
+    let mut made = Vec::new();
+    let mut refused = None;
+    let mut view = |term: &mut Term, alone: bool| {
+        let Term::Number { kind, value } = &*term else {
+            return;
+        };
+        let Some(number) = kind.is_number().then(|| kind.held(value)).flatten() else {
+            refused
+                .get_or_insert_with(|| LowerError::NotHeld(format!("({kind} {})", shown(value))));
+            return;
+        };
+        if alone {
+            *term = Term::Constant(number);
+            return;
+        }
+        let mut at = made.len() + 1;
+        while taken.contains(&format!("[{at}]")) {
+            at += 1;
+        }
+        let name = format!("[{at}]");
+        taken.insert(name.clone());
+        made.push(Member::Holds(Premise::Constraint(Constraint {
+            left: Shape::Term(Term::Variable {
+                name: name.clone(),
+                kind: None,
+            }),
+            is: Comparison::Equal,
+            right: Shape::Term(Term::Constant(number)),
+        })));
+        *term = Term::Variable {
+            name,
+            kind: Some(Said::Type(*kind)),
+        };
+    };
+    for member in when.iter_mut() {
+        let negated = matches!(member, Member::Unless(_));
+        match premise_of(member) {
+            Premise::Fact(fact) => terms_of(&mut fact.is, &mut |term| view(term, false)),
+            Premise::Constraint(constraint) => {
+                terms_of(&mut constraint.left, &mut |term| view(term, negated));
+                terms_of(&mut constraint.right, &mut |term| view(term, negated));
+            }
+            Premise::Formula(formula) => {
+                terms_of(&mut formula.input, &mut |term| view(term, negated));
+                terms_of(&mut formula.output, &mut |term| view(term, negated));
+            }
+            Premise::Typed(_) => {}
+        }
+    }
+    for write in writes.iter_mut().flat_map(|writes| writes.iter_mut()) {
+        match &mut write.is {
+            Written::Each(Shape::Term(_)) | Written::Fold(_) => {}
+            Written::Each(Shape::Optional(held)) if matches!(**held, Shape::Term(_)) => {}
+            Written::Each(is) => terms_of(is, &mut |term| view(term, false)),
+        }
+    }
+    when.append(&mut made);
+    refused.map_or(Ok(()), Err)
 }
 
 /// The relations `members` read that a rule of the notation's own derives, a
@@ -927,7 +1020,9 @@ impl Body {
     /// beside it.
     fn term(&mut self, term: &Term) -> Result<EngineTerm<Any>, LowerError> {
         let (lowered, kind) = match term {
-            Term::Constant(value) => return Ok(EngineTerm::Constant(held(value))),
+            Term::Constant(value) | Term::Number { value, .. } => {
+                return Ok(EngineTerm::Constant(held(value)));
+            }
             Term::Blank { kind: None } => return Ok(EngineTerm::blank()),
             Term::Variable { name, kind } => (EngineTerm::<Any>::var(named(name)), kind),
             Term::Blank { kind } => (EngineTerm::var(self.fresh()), kind),
@@ -988,7 +1083,9 @@ impl Body {
         };
         let (value, optional) = match &write.is {
             Written::Each(Shape::Optional(inner)) => match &**inner {
-                Shape::Term(Term::Variable { .. } | Term::Constant(_)) => (&**inner, true),
+                Shape::Term(Term::Variable { .. } | Term::Constant(_) | Term::Number { .. }) => {
+                    (&**inner, true)
+                }
                 other => return misplaced(Place::Optional, other),
             },
             Written::Each(shape) => (shape, false),
@@ -1027,6 +1124,13 @@ impl Body {
                     let value = held(value);
                     let kind = carried(&value);
                     (value.into(), kind)
+                }
+                Term::Number { kind, value } => {
+                    let Some(number) = kind.held(value) else {
+                        let found = format!("({kind} {})", shown(value));
+                        return Err(LowerError::NotHeld(found));
+                    };
+                    (held(&number).into(), Some(kind.value_type()))
                 }
                 blank => return misplaced(Place::Written, blank),
             },
@@ -1461,7 +1565,7 @@ fn passed(members: &[Member]) -> BTreeSet<String> {
 /// `term` where the engine reads the type it says.
 fn leaf(term: &Term) -> Result<EngineTerm<Any>, LowerError> {
     Ok(match term {
-        Term::Constant(value) => EngineTerm::Constant(held(value)),
+        Term::Constant(value) | Term::Number { value, .. } => EngineTerm::Constant(held(value)),
         Term::Variable { name, kind: None } => EngineTerm::var(named(name)),
         Term::Variable {
             name,
