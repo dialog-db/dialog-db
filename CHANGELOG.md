@@ -4950,7 +4950,7 @@ turn off a rule by it.
 
 ### A map, a tuple or a list in a read elects among the values of its shape
 
-[#PRNO](https://github.com/dialog-db/dialog-db/pull/PRNO), for
+[#1850](https://github.com/dialog-db/dialog-db/pull/1850), for
 [#1753](https://github.com/dialog-db/dialog-db/issues/1753).
 
 A field of one value may hold `[4 5]` and, newer, `4`. `(?t :k/e 4)` elects
