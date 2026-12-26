@@ -851,7 +851,8 @@ What this changes for you:
   a value, read one of the two without `option`.
 - Two optional reads with no type in common, a natural and a boolean, may be
   tied by `=`, and answer where both are missing. That was refused, or accepted
-  by some forms.
+  by some forms. A select of them begins with a plain read: one that begins with
+  an optional read or with the `=` is refused, as before.
 - `(unless (?v = ?w))` leaves out the subjects that have neither, as before.
 - A rule's head writes of such a variable what it writes of the one it is tied
   to: `{:x ?w}` leaves the member out, `(count ?w)` counts none.

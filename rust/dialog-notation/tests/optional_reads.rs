@@ -162,8 +162,10 @@ fn answered(rows: &[String]) -> BTreeSet<String> {
 
 /// `(?v = ?w)` holds where both are the same value and where both are
 /// missing, and not where one is, so it says what one name in both places
-/// does: in a select, a concept, a short `deduce` and one with `:when`, in
-/// every order of the premises.
+/// does: in a concept, a short `deduce` and one with `:when`, in every order
+/// of the premises, and in a select that begins with a plain read, in every
+/// order of what follows it. A select that begins with an optional read of
+/// another type, or with the `=`, is refused, as it was before.
 #[dialog_common::test]
 async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<()> {
     let bodies: [(&[&str], &[&str]); 12] = [
