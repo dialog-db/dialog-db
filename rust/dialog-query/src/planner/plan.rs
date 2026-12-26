@@ -876,7 +876,8 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
                             stored
                         }
                         Some(own)
-                            if types.reads_apart(name) || crosses_number_types(&own, kind) =>
+                            if (types.reads_apart(name) || crosses_number_types(&own, kind))
+                                && let Some(own) = own_within(&own, kind) =>
                         {
                             match kind.is_optional() {
                                 true => own.optional(),
@@ -1052,11 +1053,15 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
     // number of the other read, by value. Typed through the meet, a
     // `float:` read joined with an `integer:` read would read a stored
     // 3.5 as the integer 3.
-    if query.is().kind().is_some_and(|own| {
-        crosses_number_types(&own, kind)
-            || (types.reads_apart(name) && as_stored(Some(&own), kind).is_none())
-    }) {
-        return query;
+    if let Some(own) = query.is().kind()
+        && (crosses_number_types(&own, kind)
+            || (types.reads_apart(name) && as_stored(Some(&own), kind).is_none()))
+        && let Some(within) = own_within(&own, kind)
+    {
+        return match within == own {
+            true => query,
+            false => query.with_type(within),
+        };
     }
     if types.reads_apart(name)
         && let Some(stored) = as_stored(query.is().kind().as_ref(), kind)
@@ -1074,6 +1079,16 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
 fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
     (holds_every_number(own) && numbers(inferred).is_some())
         .then(|| inferred.reading_every_number())
+}
+
+/// What a read of type `own` that keeps its own way of reading a number gives
+/// where the rule infers `inferred`: every number `own` does, whichever
+/// number type the rule infers, and of the rest what `inferred` holds too. A
+/// read of text or a natural gives a natural alone where a number is
+/// concluded. `None` where nothing is left.
+fn own_within(own: &Kind, inferred: &Kind) -> Option<Kind> {
+    let taken = inferred.primitive_part().union(Primitive::NUMBERS);
+    own.intersect(&Kind::from(taken))
 }
 
 /// Whether a read of type `own` gives every number, each as it is stored.

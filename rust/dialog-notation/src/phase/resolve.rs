@@ -804,6 +804,11 @@ struct Demands {
     always: Asks,
     /// Those a read or a formula binds, narrowed there where at all.
     bound: std::collections::BTreeSet<String>,
+    /// Those more than one premise gives a value, itself or through what `=`
+    /// ties to them. Where that is a number each is read as it is stored: the
+    /// type a write asks sees what they meet in, and has no say in whether
+    /// they do (#1807).
+    met: std::collections::BTreeSet<String>,
 }
 
 /// The types `core`'s writes demand of the variables they write
@@ -851,7 +856,36 @@ fn demands(core: &Core, relations: &Relations) -> Demands {
         }
         demanded.bound.extend(bound);
     }
+    if !demanded.always.is_empty() {
+        demanded.met = met(core);
+    }
     demanded
+}
+
+/// The variables more than one read, formula or pattern of `core` gives a
+/// value, those `=` ties taken as one, and one under `unless` counted: it is
+/// met with what the others give.
+fn met(core: &Core) -> std::collections::BTreeSet<String> {
+    let root = super::view::tied_classes(core.when.iter().map(|member| &member.form));
+    let mut given: std::collections::BTreeMap<String, (usize, Vec<String>)> = Default::default();
+    for member in core.when.iter().chain(&core.unless) {
+        let mut names = Vec::new();
+        match (taken_apart(&member.form), formula_parts(&member.form)) {
+            (Some((_, pattern)), _) => pattern.variables(&mut names),
+            (None, Some((_, "=" | "<" | "<=" | ">" | ">=" | "starts-with", _))) => {}
+            (None, Some((_, _, output))) => output.variables(&mut names),
+            (None, None) => member.form.variables(&mut names),
+        }
+        for name in names {
+            let (times, of) = given
+                .entry(super::view::class_of(&root, &name))
+                .or_default();
+            *times += 1;
+            of.push(name);
+        }
+    }
+    let several = given.into_values().filter(|(times, _)| *times > 1);
+    several.flat_map(|(_, of)| of).collect()
 }
 
 /// What `core`'s own writes, its head's handlers and `sent`, handlers its
@@ -1064,11 +1098,20 @@ fn narrowing(name: &str, demanded: &Asks) -> Result<Option<String>, Error> {
 /// that takes a value of `any` apart, typed as what the writes ask of it in
 /// every row, `always` ([`Demands`], [`narrowing`]): the engine reads a typed
 /// variable only where the value stored is of its type, so a row whose value
-/// is of another type is no match.
-fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
+/// is of another type is no match. A number `met` by another premise's is not
+/// typed ([`Demands::met`]).
+fn narrowed(
+    is: &Syntax,
+    kind: &Type,
+    always: &Asks,
+    met: &std::collections::BTreeSet<String>,
+) -> Result<Syntax, Error> {
     for word in ["option", "distinct"] {
         if let Some(inner) = super::wrapped(is, word) {
-            return Ok(super::apply(word, vec![narrowed(inner, kind, always)?]));
+            return Ok(super::apply(
+                word,
+                vec![narrowed(inner, kind, always, met)?],
+            ));
         }
     }
     // One read as a listing is of less than any type written asks.
@@ -1077,8 +1120,10 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
     }
     Ok(match (is, kind) {
         (Syntax::Variable(name), Type::Any) => match narrowing(name, always)? {
-            Some(word) => super::apply(&word, vec![is.clone()]),
-            None => is.clone(),
+            Some(word) if !(super::claim::number(&word) && met.contains(name)) => {
+                super::apply(&word, vec![is.clone()])
+            }
+            _ => is.clone(),
         },
         (Syntax::Map(entries), Type::Record(members)) => Syntax::Map(
             entries
@@ -1088,7 +1133,7 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
                         .and_then(|name| members.iter().find(|(known, _)| known == name))
                         .map(|(_, field)| field.kind.clone());
                     match field {
-                        Some(field) => Ok((key.clone(), narrowed(value, &field, always)?)),
+                        Some(field) => Ok((key.clone(), narrowed(value, &field, always, met)?)),
                         None => Ok((key.clone(), value.clone())),
                     }
                 })
@@ -1099,13 +1144,13 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
         (Syntax::Map(entries), Type::Any) => Syntax::Map(
             entries
                 .iter()
-                .map(|(key, value)| Ok((key.clone(), narrowed(value, kind, always)?)))
+                .map(|(key, value)| Ok((key.clone(), narrowed(value, kind, always, met)?)))
                 .collect::<Result<_, Error>>()?,
         ),
         (Syntax::Tuple(items), Type::Any) => Syntax::Tuple(
             items
                 .iter()
-                .map(|item| narrowed(item, kind, always))
+                .map(|item| narrowed(item, kind, always, met))
                 .collect::<Result<_, Error>>()?,
         ),
         _ => is.clone(),
@@ -1212,7 +1257,7 @@ fn narrowed_equality(
         Some(super::view::Bound::Typed(kind)) => kind,
         _ => &Type::Any,
     };
-    let typed = narrowed(pattern, held, &open)?;
+    let typed = narrowed(pattern, held, &open, &demanded.met)?;
     if typed == *pattern {
         return Ok(None);
     }
@@ -1329,8 +1374,8 @@ fn narrowed_premise(
         Type::Keyed { value, .. } => value.as_ref(),
         kind => kind,
     };
-    fact.is =
-        narrowed(&fact.is, kind, &demanded.always).map_err(|error| (member.written(&[]), error))?;
+    fact.is = narrowed(&fact.is, kind, &demanded.always, &demanded.met)
+        .map_err(|error| (member.written(&[]), error))?;
     Ok((Premise::Fact(Box::new(fact)), Some(used)))
 }
 

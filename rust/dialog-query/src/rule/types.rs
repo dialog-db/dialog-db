@@ -32,6 +32,7 @@ use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::matching::reads_several;
+use crate::negation::Negation;
 use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
@@ -538,7 +539,7 @@ impl TypeEnv {
         Ok(Self {
             tied,
             typed_slots: fit::typed(premises, &by_name),
-            apart: Self::read_apart(Self::number_reads(premises, &[])),
+            apart: Self::read_apart(premises, head, &by_name),
             by_name,
             narrowings,
             dead_optionality,
@@ -1162,56 +1163,40 @@ impl TypeEnv {
             .collect()
     }
 
-    /// The ways the positive reads of `premises` read a number of each
-    /// variable, each way once: a read that may be missing and a member of a
-    /// record among the reads, and with the reads of a variable those of
-    /// every one an equality ties to it. The type of a field of `head` is a
-    /// way its variable is read too: what is concluded is read through it.
-    fn number_reads(premises: &[Premise], head: &[(String, Kind)]) -> HashMap<String, Vec<Kind>> {
-        let mut read: HashMap<String, Vec<Kind>> = HashMap::new();
-        let add = |name: Option<&str>, kind: Option<Kind>, read: &mut HashMap<_, Vec<Kind>>| {
-            let way = match kind {
-                Some(kind) => kind.number_reading(),
-                None => Some(Kind::from(Primitive::NUMBERS)),
-            };
-            let Some((name, way)) = name.zip(way) else {
-                return;
-            };
-            let ways = read.entry(name.to_string()).or_default();
-            if !ways.contains(&way) {
-                ways.push(way);
-            }
-        };
-        for (field, kind) in head {
-            add(Some(field), Some(kind.clone()), &mut read);
-        }
+    /// Every read of a number by one of `premises`, as the variable it reads
+    /// and the way it does: one that may be missing and a member of a record
+    /// among them.
+    fn number_reads<'a>(
+        premises: impl IntoIterator<Item = &'a Proposition>,
+    ) -> Vec<(&'a str, Kind)> {
+        let mut read: Vec<(&str, Kind)> = Vec::new();
         for premise in premises {
             match premise {
-                Premise::Assert(Proposition::Attribute(query)) => {
-                    add(query.is().name(), query.is().kind(), &mut read)
+                Proposition::Attribute(query) => {
+                    read.extend(query.is().name().zip(way(query.is().kind())));
                 }
-                Premise::Assert(Proposition::OptionalAttribute(query)) => {
-                    add(query.is().name(), query.is().kind(), &mut read)
+                Proposition::OptionalAttribute(query) => {
+                    read.extend(query.is().name().zip(way(query.is().kind())));
                 }
-                Premise::Assert(Proposition::Concept(query)) => {
+                Proposition::Concept(query) => {
                     for (field, term) in query.terms.iter() {
                         if field != "this" {
-                            add(term.name(), field_kind(&query.predicate, field), &mut read);
+                            read.extend(term.name().zip(way(field_kind(&query.predicate, field))));
                         }
                     }
                     for (_, shape) in query.terms.shapes() {
                         for term in shape.terms() {
-                            add(term.name(), term.kind(), &mut read);
+                            read.extend(term.name().zip(way(term.kind())));
                         }
                     }
                 }
                 // A member of a record is read where the record is taken
                 // apart, by an equality of it with a pattern.
-                Premise::Assert(Proposition::Constraint(Constraint::Equality(taken))) => {
+                Proposition::Constraint(Constraint::Equality(taken)) => {
                     for side in [&taken.this, &taken.is] {
                         if side.is_composite() {
                             for term in side.terms() {
-                                add(term.name(), term.kind(), &mut read);
+                                read.extend(term.name().zip(way(term.kind())));
                             }
                         }
                     }
@@ -1219,42 +1204,88 @@ impl TypeEnv {
                 _ => {}
             }
         }
-        let ties: Vec<(&str, &str)> = premises
-            .iter()
-            .filter_map(|premise| match premise {
-                Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) => {
-                    match (&tie.this, &tie.is) {
-                        (Pattern::Term(this), Pattern::Term(is)) => this.name().zip(is.name()),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .collect();
-        loop {
-            let mut changed = false;
-            for (this, is) in &ties {
-                for (from, into) in [(this, is), (is, this)] {
-                    for way in read.get(*from).cloned().unwrap_or_default() {
-                        let ways = read.entry(into.to_string()).or_default();
-                        if !ways.contains(&way) {
-                            ways.push(way);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
         read
     }
 
-    /// The variables that `reads` read a number of in more than one way.
-    fn read_apart(mut reads: HashMap<String, Vec<Kind>>) -> HashSet<String> {
-        reads.retain(|_, ways| ways.len() > 1 && ways.iter().any(reads_several));
-        reads.into_keys().collect()
+    /// Every number a formula of `premises` makes, as the variable it binds
+    /// and the way it gives it. One that makes a number of its operands' type
+    /// says no type of its own, and gives what is `inferred`.
+    fn numbers_made(premises: &[Premise], inferred: &HashMap<String, Kind>) -> Vec<(String, Kind)> {
+        let mut made = Vec::new();
+        for premise in premises {
+            let Premise::Assert(Proposition::Formula(formula)) = premise else {
+                continue;
+            };
+            let cells = formula.cells();
+            for (cell, term) in formula.parameters().iter() {
+                let output = cells.get(cell);
+                let output =
+                    output.filter(|cell| matches!(cell.requirement(), Requirement::Optional));
+                let Some((cell, name)) = output.zip(term.name()) else {
+                    continue;
+                };
+                let kind = match cell.scheme_label() {
+                    Some(_) => inferred.get(name),
+                    None => cell.content_type().as_ref(),
+                };
+                let given = kind.and_then(Kind::number_reading);
+                made.extend(given.map(|given| (name.to_string(), given)));
+            }
+        }
+        made
+    }
+
+    /// The type each number of `head` is concluded into, as a way it is read.
+    fn concluded(head: &[(String, Kind)]) -> impl Iterator<Item = (&str, Kind)> {
+        head.iter()
+            .filter_map(|(field, kind)| Some((field.as_str(), kind.number_reading()?)))
+    }
+
+    /// The variables that `premises` give a number more than once, by a read
+    /// or by what a formula makes, and not each time in the same way. The
+    /// type `head` gives such a variable is one more way: it sees what the
+    /// premises meet in, and has no say in whether they do (#1807). A read
+    /// under `unless` is met with the others too. Variables an equality ties
+    /// are one.
+    fn read_apart(
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        inferred: &HashMap<String, Kind>,
+    ) -> HashSet<String> {
+        let made = Self::numbers_made(premises, inferred);
+        let made = made.iter().map(|(name, way)| (name.as_str(), way.clone()));
+        let read = premises.iter().map(|premise| match premise {
+            Premise::Assert(read) | Premise::Unless(Negation(read)) => read,
+        });
+        let given: Vec<_> = Self::number_reads(read).into_iter().chain(made).collect();
+        let concluded: Vec<_> = Self::concluded(head).collect();
+        if given.len() < 2
+            || !given
+                .iter()
+                .chain(&concluded)
+                .any(|(_, way)| reads_several(way))
+        {
+            return HashSet::new();
+        }
+        let tied = Tied::by(premises);
+        let mut ways: HashMap<&str, (usize, Vec<&Kind>)> = HashMap::new();
+        for (times, all) in [(1, &given), (0, &concluded)] {
+            for (name, way) in all {
+                let (given, ways) = ways.entry(tied.class(name)).or_default();
+                *given += times;
+                if !ways.contains(&way) {
+                    ways.push(way);
+                }
+            }
+        }
+        ways.retain(|_, (given, ways)| {
+            *given > 1 && ways.len() > 1 && ways.iter().any(|way| reads_several(way))
+        });
+        tied.names()
+            .chain(given.iter().map(|(name, _)| *name))
+            .filter(|name| ways.contains_key(tied.class(name)))
+            .map(str::to_string)
+            .collect()
     }
 
     /// Refuse a positive equality of a variable with a number written out
@@ -1285,10 +1316,17 @@ impl TypeEnv {
         if written.is_empty() {
             return Ok(());
         }
-        let reads = Self::number_reads(premises, head);
+        let tied = Tied::by(premises);
+        let mut ways = Self::number_reads(premises.iter().filter_map(|premise| match premise {
+            Premise::Assert(read) => Some(read),
+            Premise::Unless(_) => None,
+        }));
+        ways.extend(Self::concluded(head));
         for (name, value) in written {
-            let ways = reads.get(name).into_iter().flatten();
-            if let Some(way) = ways.clone().find(|way| way.holds_written(value).is_none()) {
+            let mut ways = ways
+                .iter()
+                .filter(|(of, _)| tied.class(of) == tied.class(name));
+            if let Some((_, way)) = ways.find(|(_, way)| way.holds_written(value).is_none()) {
                 let written = as_written(value);
                 return Err(InferenceError::Conflict {
                     variable: name.to_string(),
@@ -1761,6 +1799,54 @@ fn as_written(value: &Value) -> String {
     }
 }
 
+/// The way a read of type `kind` reads a number, where it reads any.
+fn way(kind: Option<Kind>) -> Option<Kind> {
+    match kind {
+        Some(kind) => kind.number_reading(),
+        None => Some(Kind::from(Primitive::NUMBERS)),
+    }
+}
+
+/// The variables that positive equalities tie to one another.
+struct Tied<'a> {
+    /// The class of each variable an equality names, by one of its names.
+    classes: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> Tied<'a> {
+    fn by(premises: &'a [Premise]) -> Self {
+        let mut beside: HashMap<&str, Vec<&str>> = HashMap::new();
+        for premise in premises {
+            if let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = premise
+                && let (Pattern::Term(this), Pattern::Term(is)) = (&tie.this, &tie.is)
+                && let Some((this, is)) = this.name().zip(is.name())
+            {
+                beside.entry(this).or_default().push(is);
+                beside.entry(is).or_default().push(this);
+            }
+        }
+        let mut classes = HashMap::new();
+        for first in beside.keys() {
+            let mut waiting = vec![*first];
+            while let Some(name) = waiting.pop() {
+                if !classes.contains_key(name) {
+                    classes.insert(name, *first);
+                    waiting.extend(&beside[name]);
+                }
+            }
+        }
+        Self { classes }
+    }
+
+    fn class<'b>(&'b self, name: &'b str) -> &'b str {
+        self.classes.get(name).copied().unwrap_or(name)
+    }
+
+    fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.classes.keys().copied()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
@@ -1774,7 +1860,6 @@ mod tests {
     use crate::formula::Formula;
     use crate::formula::math::Sum;
     use crate::formula::string::Length;
-    use crate::negation::Negation;
     use crate::optional::OptionalAttributeQuery;
     use crate::planner::Planner;
     use crate::types::Any;

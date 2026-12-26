@@ -224,6 +224,8 @@ mod number_grid;
 mod number_meet;
 #[path = "numbers.rs"]
 mod numbers;
+#[path = "numbers_apart.rs"]
+mod numbers_apart;
 #[path = "older_reports.rs"]
 mod older_reports;
 #[path = "option_select.rs"]
