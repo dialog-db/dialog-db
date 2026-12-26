@@ -134,9 +134,9 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 #[dialog_common::test]
 fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form() -> Result<()> {
     let older_induce = "(induce
-         {:when   #{(:channel claim/one {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
-                    (:memory claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
-          :assert #{(:memory claim/one {:the :demo.grocery/done :of ?item :is true})}})";
+         {:when   #{(:channel claim-one {:the :demo.grocery/pick :of _ :is {:item (entity ?item) ... _}})
+                    (:memory claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})}
+          :assert #{(:memory claim-one {:the :demo.grocery/done :of ?item :is true})}})";
     let agreed_rule = "(induce {:when   #{(_ :grocery/pick! {:item ?item})
                                           (?item :grocery/name ?name)}
                                 :assert #{(?item :grocery/done true)}})";
@@ -155,8 +155,8 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     );
 
     let older_deduce = r#"(deduce
-         {:when   #{(_ claim/one {:the :demo.grocery/done :of ?i :is true})}
-          :assert #{(_ claim/many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
+         {:when   #{(_ claim-one {:the :demo.grocery/done :of ?i :is true})}
+          :assert #{(_ claim-many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
     let agreed_deduce = "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");

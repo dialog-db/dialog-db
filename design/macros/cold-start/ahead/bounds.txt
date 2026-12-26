@@ -1,0 +1,81 @@
+== e1000 r1500 as built
+%% e1000 r1500 m300 broadband cards                  trips   5 blocks   61 kB   2423 ms    560
+%% e1000 r1500 m300 broadband open                   trips   9 blocks   73 kB   3366 ms    915
+%% e1000 r1500 m300 broadband check                  trips   4 blocks    5 kB    281 ms    346
+%% e1000 r1500 m300 broadband check+cards            trips   6 blocks   63 kB   2557 ms    660
+%% e1000 r1500 m300 broadband check+open             trips   9 blocks   74 kB   3434 ms    907
+%% e1000 r1500 m300 broadband check.deep+open        trips  10 blocks   75 kB   3494 ms    952
+%% e1000 r1500 m300 broadband check.nest+cards       trips   8 blocks   65 kB   2709 ms    787
+%% e1000 r1500 m300 broadband check.nest+open        trips  11 blocks   76 kB   3586 ms   1034
+== e1000 r1500 the root held
+%% e1000 r1500 m300 broadband cards                  trips   3 blocks   59 kB   2371 ms    377
+%% e1000 r1500 m300 broadband open                   trips   6 blocks   70 kB   3296 ms    628
+%% e1000 r1500 m300 broadband check                  trips   2 blocks    3 kB    229 ms    180
+%% e1000 r1500 m300 broadband check+cards            trips   4 blocks   61 kB   2505 ms    447
+%% e1000 r1500 m300 broadband check+open             trips   6 blocks   71 kB   3364 ms    613
+%% e1000 r1500 m300 broadband check.deep+open        trips   7 blocks   72 kB   3423 ms    751
+%% e1000 r1500 m300 broadband check.nest+cards       trips   6 blocks   63 kB   2657 ms    663
+%% e1000 r1500 m300 broadband check.nest+open        trips   8 blocks   73 kB   3515 ms    787
+== e1000 r1500 every rule held
+%% e1000 r1500 m300 broadband cards                  trips   2 blocks   18 kB    637 ms    213
+%% e1000 r1500 m300 broadband open                   trips   4 blocks   29 kB   1526 ms    408
+%% e1000 r1500 m300 broadband check                  trips   0 blocks    0 kB      0 ms      0
+%% e1000 r1500 m300 broadband check+cards            trips   2 blocks   18 kB    637 ms    213
+%% e1000 r1500 m300 broadband check+open             trips   4 blocks   29 kB   1526 ms    403
+%% e1000 r1500 m300 broadband check.deep+open        trips   4 blocks   29 kB   1526 ms    381
+%% e1000 r1500 m300 broadband check.nest+cards       trips   2 blocks   18 kB    637 ms    213
+%% e1000 r1500 m300 broadband check.nest+open        trips   4 blocks   29 kB   1526 ms    381
+== e8000 r135 as built
+%% e8000 r135 m30 broadband cards                  trips   6 blocks  137 kB   6280 ms    904
+%% e8000 r135 m30 broadband open                   trips  18 blocks  255 kB  13026 ms   1808
+%% e8000 r135 m30 broadband check                  trips   4 blocks    5 kB    198 ms    339
+%% e8000 r135 m30 broadband check+cards            trips   7 blocks  139 kB   6334 ms    990
+%% e8000 r135 m30 broadband check+open             trips  19 blocks  257 kB  13080 ms   1903
+%% e8000 r135 m30 broadband check.deep+open        trips  20 blocks  258 kB  13100 ms   2008
+%% e8000 r135 m30 broadband check.nest+cards       trips   7 blocks  139 kB   6334 ms    989
+%% e8000 r135 m30 broadband check.nest+open        trips  19 blocks  257 kB  13080 ms   1913
+== e8000 r135 the root held
+%% e8000 r135 m30 broadband cards                  trips   4 blocks  134 kB   6107 ms    742
+%% e8000 r135 m30 broadband open                   trips  16 blocks  252 kB  12852 ms   1671
+%% e8000 r135 m30 broadband check                  trips   2 blocks    3 kB    105 ms    170
+%% e8000 r135 m30 broadband check+cards            trips   5 blocks  136 kB   6160 ms    827
+%% e8000 r135 m30 broadband check+open             trips  17 blocks  254 kB  12906 ms   1737
+%% e8000 r135 m30 broadband check.deep+open        trips  18 blocks  255 kB  12926 ms   1819
+%% e8000 r135 m30 broadband check.nest+cards       trips   5 blocks  136 kB   6160 ms    827
+%% e8000 r135 m30 broadband check.nest+open        trips  17 blocks  254 kB  12906 ms   1721
+== e8000 r135 every rule held
+%% e8000 r135 m30 broadband cards                  trips   3 blocks  128 kB   5718 ms    630
+%% e8000 r135 m30 broadband open                   trips  14 blocks  246 kB  12503 ms   1472
+%% e8000 r135 m30 broadband check                  trips   0 blocks    0 kB      0 ms      0
+%% e8000 r135 m30 broadband check+cards            trips   3 blocks  128 kB   5718 ms    630
+%% e8000 r135 m30 broadband check+open             trips  14 blocks  246 kB  12503 ms   1488
+%% e8000 r135 m30 broadband check.deep+open        trips  14 blocks  246 kB  12503 ms   1469
+%% e8000 r135 m30 broadband check.nest+cards       trips   3 blocks  128 kB   5718 ms    630
+%% e8000 r135 m30 broadband check.nest+open        trips  14 blocks  246 kB  12503 ms   1465
+== e1000 r135 as built
+%% e1000 r135 m30 broadband cards                  trips   5 blocks   27 kB   1081 ms    492
+%% e1000 r135 m30 broadband open                   trips   8 blocks   38 kB   2001 ms    730
+%% e1000 r135 m30 broadband check                  trips   4 blocks    5 kB    140 ms    334
+%% e1000 r135 m30 broadband check+cards            trips   6 blocks   29 kB   1141 ms    577
+%% e1000 r135 m30 broadband check+open             trips   8 blocks   39 kB   2031 ms    745
+%% e1000 r135 m30 broadband check.deep+open        trips   9 blocks   40 kB   2051 ms    847
+%% e1000 r135 m30 broadband check.nest+cards       trips   6 blocks   29 kB   1141 ms    564
+%% e1000 r135 m30 broadband check.nest+open        trips   8 blocks   39 kB   2031 ms    760
+== e1000 r135 the root held
+%% e1000 r135 m30 broadband cards                  trips   3 blocks   24 kB    972 ms    315
+%% e1000 r135 m30 broadband open                   trips   6 blocks   35 kB   1892 ms    591
+%% e1000 r135 m30 broadband check                  trips   2 blocks    3 kB    112 ms    170
+%% e1000 r135 m30 broadband check+cards            trips   4 blocks   26 kB   1032 ms    406
+%% e1000 r135 m30 broadband check+open             trips   6 blocks   36 kB   1922 ms    563
+%% e1000 r135 m30 broadband check.deep+open        trips   7 blocks   37 kB   1942 ms    662
+%% e1000 r135 m30 broadband check.nest+cards       trips   4 blocks   26 kB   1032 ms    400
+%% e1000 r135 m30 broadband check.nest+open        trips   6 blocks   36 kB   1922 ms    577
+== e1000 r135 every rule held
+%% e1000 r135 m30 broadband cards                  trips   2 blocks   18 kB    637 ms    213
+%% e1000 r135 m30 broadband open                   trips   3 blocks   28 kB   1507 ms    313
+%% e1000 r135 m30 broadband check                  trips   0 blocks    0 kB      0 ms      0
+%% e1000 r135 m30 broadband check+cards            trips   2 blocks   18 kB    637 ms    213
+%% e1000 r135 m30 broadband check+open             trips   3 blocks   28 kB   1507 ms    315
+%% e1000 r135 m30 broadband check.deep+open        trips   3 blocks   28 kB   1507 ms    299
+%% e1000 r135 m30 broadband check.nest+cards       trips   2 blocks   18 kB    637 ms    213
+%% e1000 r135 m30 broadband check.nest+open        trips   3 blocks   28 kB   1507 ms    300

@@ -75,8 +75,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::history::REVISION_ATTRIBUTE;
@@ -178,6 +178,27 @@ pub(crate) fn derives_keys(attribute: &ConceptDescriptor) -> Vec<Entity> {
 /// Selector for `dialog.rule/source of = <rule>` — fetches a rule's body.
 pub(crate) fn source_selector(rule: &Entity) -> Selector<Constrained> {
     Selector::new().the(source_attr()).of(rule.clone())
+}
+
+/// [`source_selector`] for a read of a tree, which finds the body in the
+/// index by attribute. There every body lies in one region, the one a cold
+/// lookup asks for ahead (`the = dialog.rule/source`). An exact entity
+/// would be read from the index by entity, a block nobody asked for, and a
+/// cold read would wait for it once more.
+///
+/// It can give a fact of an entity whose name goes on from the rule's, which
+/// a peer may have written: a reader takes those `of` the rule alone
+/// ([`sources_of`]).
+pub(crate) fn stored_source_selector(rule: &Entity) -> Selector<Constrained> {
+    Selector::new()
+        .the(source_attr())
+        .of_starting_with(rule.to_string())
+}
+
+/// The facts of `rule` among those [`stored_source_selector`] read.
+pub(crate) fn sources_of(rule: &Entity, mut facts: Vec<Fact>) -> Vec<Fact> {
+    facts.retain(|fact| fact.of == *rule);
+    facts
 }
 
 /// Extract the rule entities from a batch of `dialog.rule/conclusion`
@@ -536,6 +557,9 @@ pub struct RuleCache {
     /// the write lock, with the change, and read without a lock by a read
     /// about to begin (see [`learned_epoch`](Self::learned_epoch)).
     learned_epoch: AtomicU64,
+    /// Whether a read here asked for every rule's body ahead, in the index
+    /// by attribute (see [`bodies_of`](Self::bodies_of)).
+    bodies_ahead: AtomicBool,
     /// How many assembled rule sets were served, so a test can tell a
     /// reuse from a rebuild.
     #[cfg(test)]
@@ -762,11 +786,12 @@ struct RuleCacheInner {
     ///
     /// Kept with the descriptor it was assembled for: the set carries
     /// that descriptor's implicit rule, which binds its field names, and
-    /// descriptors differing only in field names share an identity. One
-    /// set per spelling, at most [`SPELLINGS`] per concept, so queries
-    /// spelling one concept differently (a view's fields and a rule
-    /// premise's) do not evict each other's.
-    bundles: HashMap<Entity, Vec<Bundle>>,
+    /// descriptors differing only in field names share an identity. At
+    /// most [`SPELLINGS`] spellings per concept, so queries spelling one
+    /// concept differently (a view's fields and a rule premise's) do not
+    /// evict each other's. The spelling a set was recorded for last is
+    /// last.
+    bundles: HashMap<Entity, Vec<Spelling>>,
     /// Every rule the program analysis sets aside over layers holding
     /// these rule facts, with the rule-discovery reads finding them.
     quarantined: Option<(RuleKey, Vec<Quarantine>, RuleDemand)>,
@@ -913,6 +938,10 @@ impl RuleContent {
 /// How many spellings of one concept keep an assembled rule set each.
 const SPELLINGS: usize = 4;
 
+/// How many sets of one spelling are kept, each over other rule facts: a
+/// head's and an older snapshot's, once both are read in turn.
+const STATES: usize = 2;
+
 /// What became of a rule a read chose to set aside
 /// ([`RuleCache::learn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -933,10 +962,9 @@ const ANSWERS: usize = 4096;
 
 /// A rule set assembled for one descriptor, as of the rule facts of the
 /// layers it was resolved from.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Bundle {
     key: RuleKey,
-    descriptor: ConceptDescriptor,
     rules: ConceptRules,
     /// What the rule-discovery reads assembling it demanded, recorded
     /// as rule demand for a subscription that reuses it.
@@ -945,6 +973,85 @@ struct Bundle {
     /// that reuses it: `None` when it left out none, so reusing a set
     /// that left out nothing copies nothing.
     skipped: Skipped,
+    /// What tells this set from the others of its spelling.
+    id: u64,
+    /// Whether it was read after another set of its spelling, once
+    /// recorded, or is of a state whose set gave way before: a head whose
+    /// rules change, read alone, has no such set.
+    again: AtomicBool,
+}
+
+/// The rule sets kept for one spelling of a concept.
+#[derive(Debug)]
+struct Spelling {
+    descriptor: ConceptDescriptor,
+    /// At most [`STATES`], each over other rule facts.
+    sets: Vec<Bundle>,
+    /// The rule facts of the sets that last gave way, at most [`STATES`]:
+    /// a set recorded over one of them is of a state read again.
+    past: Vec<RuleKey>,
+    /// How many sets were recorded: the [`id`](Bundle::id) of the last.
+    recorded: u64,
+    /// The [`id`](Bundle::id) of the set read last.
+    last: AtomicU64,
+}
+
+impl Spelling {
+    fn new(descriptor: ConceptDescriptor) -> Self {
+        Self {
+            descriptor,
+            sets: Vec::new(),
+            past: Vec::new(),
+            recorded: 0,
+            last: AtomicU64::new(0),
+        }
+    }
+
+    /// The set over the rule facts `key` names, read now.
+    fn read(&self, key: &RuleKey) -> Option<&Bundle> {
+        let set = self.sets.iter().find(|set| set.key == *key)?;
+        if self.last.swap(set.id, Ordering::Relaxed) != set.id {
+            set.again.store(true, Ordering::Relaxed);
+        }
+        Some(set)
+    }
+
+    /// Drop the sets `gone` says, noting their rule facts.
+    fn drop_sets(&mut self, gone: impl Fn(&Bundle) -> bool) {
+        for set in self.sets.extract_if(.., |set| gone(set)) {
+            self.past.push(set.key);
+        }
+        let over = self.past.len().saturating_sub(STATES);
+        self.past.drain(..over);
+    }
+
+    /// Keep `set`, which a read just assembled.
+    ///
+    /// Over the rule facts of a set still held it replaces that one alone.
+    /// Over those of a set that gave way it is of a state read again, and
+    /// is kept beside the set read last. Over any other, most often a
+    /// head's rules changed: it takes the place of every set but the one
+    /// read last, and of that too unless it was read in turn with another,
+    /// so a head read alone keeps one set and a snapshot read in turn with
+    /// it keeps its own.
+    fn keep(&mut self, mut set: Bundle) {
+        let last = *self.last.get_mut();
+        if let Some(at) = self.sets.iter().position(|held| held.key == set.key) {
+            set.again = self.sets.remove(at).again;
+        } else if let Some(at) = self.past.iter().position(|key| *key == set.key) {
+            self.past.remove(at);
+            set.again = AtomicBool::new(true);
+            if self.sets.len() == STATES {
+                self.drop_sets(|held| held.id != last);
+            }
+        } else {
+            self.drop_sets(|held| held.id != last || !held.again.load(Ordering::Relaxed));
+        }
+        self.recorded += 1;
+        set.id = self.recorded;
+        *self.last.get_mut() = set.id;
+        self.sets.push(set);
+    }
 }
 
 /// The rules an assembled rule set left out: `None` when it left out
@@ -962,8 +1069,11 @@ pub(crate) type Skipped = Option<Arc<LeftOut>>;
 /// reads none however many rules a peer wrote.
 /// Evaluations that run at once and find nothing kept each read the maps:
 /// at most a poll's window of them. What was said goes with the rule set
-/// it is kept beside: a head and a snapshot holding other rule facts, read
-/// in turn, assemble the rule set and read the names again each time.
+/// it is kept beside: a head and an older snapshot, read in turn, keep one
+/// each from the second read of the first on, whether they hold the same
+/// rule facts or not, and then read no name again. More than [`STATES`]
+/// states read in turn assemble the rule set and read the names again each
+/// time.
 #[derive(Debug, Default)]
 pub(crate) struct LeftOut {
     entries: Vec<Entry>,
@@ -1137,6 +1247,29 @@ pub(crate) struct Selecting {
 }
 
 impl RuleCache {
+    /// Note that a read asked for every rule's body ahead, and that
+    /// something listened.
+    pub(crate) fn asked_for_bodies(&self) {
+        self.bodies_ahead.store(true, Ordering::Relaxed);
+    }
+
+    /// What finds the bodies of `rule` in a line's tree: in the index by
+    /// attribute once a read asked for that region ahead, where they are
+    /// then held, and by entity otherwise. A commit asks for nothing ahead,
+    /// and looks its own rules up by entity: it fetches blocks that hold
+    /// bodies too, and reading those bodies by attribute would fetch others.
+    /// So on a branch no read has asked on, a commit reads bodies by entity.
+    /// After such a read it reads them by attribute as well.
+    ///
+    /// A reader takes the facts [`sources_of`] the rule alone.
+    pub(crate) fn bodies_of(&self, rule: &Entity) -> Selector<Constrained> {
+        if self.bodies_ahead.load(Ordering::Relaxed) {
+            stored_source_selector(rule)
+        } else {
+            source_selector(rule)
+        }
+    }
+
     /// A fresh, empty cache.
     pub fn new() -> Self {
         Self::default()
@@ -1442,7 +1575,9 @@ impl RuleCache {
         };
         inner.learned[at].1.push((under + 1, quarantine));
         for spellings in inner.bundles.values_mut() {
-            spellings.retain(|bundle| !dropped.contains(&bundle.key));
+            for spelling in spellings {
+                spelling.drop_sets(|set| dropped.contains(&set.key));
+            }
         }
         self.learned_epoch.store(under + 1, Ordering::Release);
         Learned::Aside
@@ -1464,11 +1599,15 @@ impl RuleCache {
         };
         let held: Vec<ConceptRules> = spellings
             .iter()
+            .flat_map(|spelling| &spelling.sets)
             .filter(|bundle| bundle.key == *key)
             .map(|bundle| bundle.rules.clone())
             .collect();
         let other = match held.is_empty() {
-            true => spellings.first().map(|bundle| bundle.descriptor.clone()),
+            true => spellings
+                .iter()
+                .find(|spelling| !spelling.sets.is_empty())
+                .map(|spelling| spelling.descriptor.clone()),
             false => None,
         };
         (held, other)
@@ -1613,7 +1752,8 @@ impl RuleCache {
             .bundles
             .get(&descriptor.this())?
             .iter()
-            .find(|bundle| bundle.descriptor == *descriptor && bundle.key == *key)?;
+            .find(|spelling| spelling.descriptor == *descriptor)?
+            .read(key)?;
         #[cfg(test)]
         self.reused.fetch_add(1, Ordering::Relaxed);
         Some((
@@ -1626,7 +1766,11 @@ impl RuleCache {
     /// How many spellings of `concept` hold an assembled rule set.
     #[cfg(test)]
     pub(crate) fn spellings(&self, concept: &Entity) -> usize {
-        self.inner.read().bundles.get(concept).map_or(0, Vec::len)
+        let inner = self.inner.read();
+        let spellings = inner.bundles.get(concept).into_iter().flatten();
+        spellings
+            .filter(|spelling| !spelling.sets.is_empty())
+            .count()
     }
 
     /// How many assembled rule sets [`bundle`](Self::bundle) served.
@@ -1651,9 +1795,10 @@ impl RuleCache {
 
     /// Record the rule set assembled for `descriptor` over layers holding
     /// the rule facts `key` names, with the rule-discovery reads
-    /// assembling it made and the rules it left out, replacing one
-    /// recorded for that spelling before, and the oldest spelling of its
-    /// concept past [`SPELLINGS`].
+    /// assembling it made and the rules it left out, replacing those of
+    /// that spelling it is not to be kept beside ([`Spelling::keep`]), and
+    /// the spelling of its concept longest without a new one past
+    /// [`SPELLINGS`].
     ///
     /// `under` is the epoch noted before it was assembled
     /// ([`learned_epoch`](Self::learned_epoch)). A set assembled while
@@ -1675,17 +1820,27 @@ impl RuleCache {
         #[cfg(test)]
         self.assembled.fetch_add(1, Ordering::Relaxed);
         let spellings = inner.bundles.entry(descriptor.this()).or_default();
-        spellings.retain(|bundle| bundle.descriptor != descriptor);
-        if spellings.len() == SPELLINGS {
-            spellings.remove(0);
-        }
-        spellings.push(Bundle {
+        let known = spellings
+            .iter()
+            .position(|spelling| spelling.descriptor == descriptor);
+        let mut spelling = match known {
+            Some(at) => spellings.remove(at),
+            None => {
+                if spellings.len() == SPELLINGS {
+                    spellings.remove(0);
+                }
+                Spelling::new(descriptor)
+            }
+        };
+        spelling.keep(Bundle {
             key,
-            descriptor,
             rules,
             demand: RuleDemand::new(reads),
             skipped,
+            id: 0,
+            again: AtomicBool::new(false),
         });
+        spellings.push(spelling);
     }
 
     /// The selecting rules built for `descriptor` reading `derived`
@@ -2127,6 +2282,107 @@ mod tests {
                 .bundle(&concept, &key(1), cache.learned_epoch())
                 .is_some()
         );
+    }
+
+    /// Read the states of one line in turn, each by the seed of its rule
+    /// facts: which reads assembled a rule set, and the states whose set is
+    /// kept after.
+    fn read_states(states: &[u8]) -> (Vec<bool>, Vec<u8>) {
+        let cache = RuleCache::default();
+        let (concept, rules) = rule_set();
+        let assembled = states.iter().map(|state| {
+            let missed = cache.bundle(&concept, &key(*state), 0).is_none();
+            if missed {
+                let (concept, rules) = (concept.clone(), rules.clone());
+                cache.record_bundle(concept, key(*state), rules, Vec::new(), None, 0);
+            }
+            missed
+        });
+        let assembled = assembled.collect();
+        assert_eq!(cache.spellings(&concept.this()), 1);
+        let kept = (0..8).filter(|state| cache.bundle(&concept, &key(*state), 0).is_some());
+        (assembled, kept.collect())
+    }
+
+    /// A line whose rules change and that is read at its head alone keeps
+    /// one rule set, its newest. Where it held two, for a snapshot nothing
+    /// reads any more, it is back to one after two changes.
+    #[test]
+    fn it_keeps_one_rule_set_for_a_head_whose_rules_change() {
+        assert_eq!(read_states(&[0, 0, 1]).1, [1]);
+        assert_eq!(read_states(&[0, 1, 1, 2, 2, 3]).1, [3]);
+        assert_eq!(read_states(&[0, 1, 0, 1, 0, 2]).1, [0, 2]);
+        assert_eq!(read_states(&[0, 1, 0, 1, 0, 2, 2, 3]).1, [3]);
+        assert_eq!(read_states(&[0, 1, 0, 1, 2, 2, 3]).1, [3]);
+    }
+
+    /// A state read again after a newer one took its place keeps its rule
+    /// set beside it, and never more than two are kept.
+    #[test]
+    fn it_keeps_the_rule_set_of_a_state_read_again() {
+        let (assembled, kept) = read_states(&[0, 1, 0, 1, 0, 1]);
+        assert_eq!(assembled, [true, true, true, false, false, false]);
+        assert_eq!(kept, [0, 1]);
+        assert_eq!(read_states(&[0, 1, 2, 0, 1, 2]).1.len(), 2);
+    }
+
+    /// A snapshot, here state 0, read after each change of the head's rules
+    /// assembles its set twice at most: at its first read, and at its first
+    /// after a newer state took its place.
+    #[test]
+    fn it_keeps_the_rule_set_of_a_snapshot_while_the_head_changes() {
+        let (assembled, kept) = read_states(&[1, 0, 2, 0, 3, 0, 4, 0, 5, 0]);
+        let of_snapshot: Vec<bool> = assembled.into_iter().skip(1).step_by(2).collect();
+        assert_eq!(of_snapshot, [true, true, false, false, false]);
+        assert_eq!(kept, [0, 5]);
+    }
+
+    /// A rule set recorded for a state that already has one, as two reads
+    /// assembling it at once do, takes the place of that one alone.
+    #[test]
+    fn it_replaces_only_the_rule_set_of_the_same_state() {
+        let cache = RuleCache::default();
+        let (concept, rules) = rule_set();
+        for state in [0, 1, 0, 0, 1] {
+            let (concept, rules) = (concept.clone(), rules.clone());
+            cache.record_bundle(concept, key(state), rules, Vec::new(), None, 0);
+        }
+        for state in [0, 1] {
+            assert!(cache.bundle(&concept, &key(state), 0).is_some());
+        }
+    }
+
+    /// A spelling past [`SPELLINGS`] takes the place of the one longest
+    /// without a new set, every set of it with it, and no other's.
+    #[test]
+    fn it_drops_the_spelling_longest_without_a_new_rule_set() {
+        let cache = RuleCache::default();
+        let (_, rules) = rule_set();
+        let spelling = |at: usize| -> ConceptDescriptor {
+            let field = serde_json::json!({ "the": "doc/title", "as": "text:" });
+            let with = serde_json::json!({ (format!("name-{at}")): field });
+            serde_json::from_value(serde_json::json!({ "with": with })).expect("a concept")
+        };
+        assert_eq!(spelling(0).this(), spelling(1).this());
+        let record = |at, seed| {
+            let rules = rules.clone();
+            cache.record_bundle(spelling(at), key(seed), rules, Vec::new(), None, 0);
+        };
+        for seed in [0, 1, 0] {
+            for at in 0..SPELLINGS {
+                record(at, seed);
+            }
+        }
+        record(0, 1);
+        record(SPELLINGS, 0);
+        let kept = |at| [0, 1].map(|seed| cache.bundle(&spelling(at), &key(seed), 0).is_some());
+        assert_eq!(kept(0), [true, true]);
+        assert_eq!(kept(1), [false, false]);
+        for at in 2..SPELLINGS {
+            assert_eq!(kept(at), [true, true]);
+        }
+        assert_eq!(kept(SPELLINGS), [true, false]);
+        assert_eq!(cache.spellings(&spelling(0).this()), SPELLINGS);
     }
 
     /// What is set aside is kept for a few sets of rule facts. When the

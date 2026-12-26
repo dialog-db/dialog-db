@@ -68,8 +68,8 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let document = format!(
         "{CARDS}\
-         (deduce {{:when #{{(?f :syntax/form `(app/query ?head ?premise))}}\n\
-                   :assert #{{(?f :syntax/expansion* `(concept ?head ?premise))}}\n\
+         (deduce {{:when #{{(?f :syntax-form `(app/query ?head ?premise))}}\n\
+                   :assert #{{(?f :syntax-expansion* `(concept ?head ?premise))}}\n\
                    :name :app/query}})\n\
          (app/query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))\n\
          (assert (card:a :card/title \"one\"))\n\
@@ -97,8 +97,8 @@ async fn refusals(text: &str) -> Result<Vec<Error>> {
 /// of `card:a`.
 fn titling(word: &str, name: &str, title: &str) -> String {
     format!(
-        "(deduce {{:when #{{(?f :syntax/form `({word}))}}\n\
-                  :assert #{{(?f :syntax/expansion* `(assert (card:a :card/title \"{title}\")))}}\n\
+        "(deduce {{:when #{{(?f :syntax-form `({word}))}}\n\
+                  :assert #{{(?f :syntax-expansion* `(assert (card:a :card/title \"{title}\")))}}\n\
                   :name :{name}}})\n"
     )
 }
@@ -109,8 +109,8 @@ fn titling(word: &str, name: &str, title: &str) -> String {
 async fn a_bare_query_macro_is_refused_as_the_cores() -> Result<()> {
     let refused = refusals(&format!(
         "{CARDS}\
-         (deduce {{:when #{{(?f :syntax/form `(query ?head ?premise))}}\n\
-                   :assert #{{(?f :syntax/expansion* `(concept ?head ?premise))}}\n\
+         (deduce {{:when #{{(?f :syntax-form `(query ?head ?premise))}}\n\
+                   :assert #{{(?f :syntax-expansion* `(concept ?head ?premise))}}\n\
                    :name :query}})\n\
          (query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))"
     ))
@@ -215,7 +215,8 @@ async fn a_later_definition_stands_beside_the_stored_one_until_it_is_retracted()
     assert_eq!(titles(&mut notebook).await?, titled(&["one", "two"]));
 
     let written = Syntax::try_from(&read(&first)?[0])?;
-    let stored = dialog_notation::syntax_rules::stored(&written, &[])?;
+    let claims = [Syntax::try_from(&read(&many(CARDS))?[0])?];
+    let stored = dialog_notation::syntax_rules::stored(&written, &claims)?;
     notebook
         .submit(&format!("(retract {})", stored.entity()))
         .await?;
@@ -259,8 +260,8 @@ async fn a_refused_documents_definitions_are_not_kept() -> Result<()> {
 /// it titles `title`, named `name`.
 fn titling_one(word: &str, name: &str, title: &str) -> String {
     format!(
-        "(deduce {{:when #{{(?f :syntax/form `({word} ?c))}}\n\
-                  :assert #{{(?f :syntax/expansion* `(assert (?c :card/title \"{title}\")))}}\n\
+        "(deduce {{:when #{{(?f :syntax-form `({word} ?c))}}\n\
+                  :assert #{{(?f :syntax-expansion* `(assert (?c :card/title \"{title}\")))}}\n\
                   :name :{name}}})\n"
     )
 }
@@ -305,7 +306,7 @@ async fn two_clauses_of_a_word_each_take_the_forms_they_match() -> Result<()> {
 async fn a_refused_clause_leaves_the_other_clauses_of_its_word() -> Result<()> {
     let refusing = |code: &str| {
         format!(
-            "(deduce {{:when #{{(?f :syntax/form `(app/title ?x))}}\n\
+            "(deduce {{:when #{{(?f :syntax-form `(app/title ?x))}}\n\
                       :assert #{{(refusal ?x \"is not taken\" {code})}}\n\
                       :name :app/title}})\n"
         )
@@ -350,15 +351,15 @@ async fn a_refused_clause_leaves_the_other_clauses_of_its_word() -> Result<()> {
 async fn a_clause_is_refused_alone_whatever_refuses_it() -> Result<()> {
     for (bad, expected) in [
         (
-            "(deduce {:when #{(?f :syntax/form `(app/title ?x))} :assert (refusal ?x \"no\" :app/no)})",
+            "(deduce {:when #{(?f :syntax-form `(app/title ?x))} :assert (refusal ?x \"no\" :app/no)})",
             "gives `:assert`",
         ),
         (
-            "(deduce {:when #{(?f :syntax/form `(app/title ?x))} :assert #{(refusal ?x \"no\" :app/no)} \"k\" 1})",
+            "(deduce {:when #{(?f :syntax-form `(app/title ?x))} :assert #{(refusal ?x \"no\" :app/no)} \"k\" 1})",
             "a key is a keyword",
         ),
         (
-            "(deduce {:when #{(?f :syntax/form `(app/title ?x))} :assert #{(?f :syntax/expansion* `(assert (card:a :dialog.n/x \"two\")))}})",
+            "(deduce {:when #{(?f :syntax-form `(app/title ?x))} :assert #{(?f :syntax-expansion* `(assert (card:a :dialog.n/x \"two\")))}})",
             "dialog.n/x",
         ),
     ] {
@@ -412,8 +413,8 @@ async fn a_starred_word_keeps_every_candidate() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let titled = |name: &str, card: &str| {
         format!(
-            "(deduce {{:when #{{(?f :syntax/form `(app/title*))}}\n\
-                      :assert #{{(?f :syntax/expansion* `(assert ({card} :card/title \"{name}\")))}}\n\
+            "(deduce {{:when #{{(?f :syntax-form `(app/title*))}}\n\
+                      :assert #{{(?f :syntax-expansion* `(assert ({card} :card/title \"{name}\")))}}\n\
                       :name :app/{name}}})\n"
         )
     };
