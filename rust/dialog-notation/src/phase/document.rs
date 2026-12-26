@@ -719,7 +719,9 @@ fn keep_derived(at: usize, core: &Core, found: Option<&Claim>, relations: &mut R
                 return;
             };
             let value = resolve::concept_value(&head.form, &when, &core.when, relations);
-            match relations.concept_claim(name, &value) {
+            let concluded = super::fact_parts(&head.form).map(|(_, _, concluded)| concluded);
+            let concluded = concluded.unwrap_or(Syntax::Blank);
+            match relations.concept_claim(name, &value, &concluded) {
                 Some(claim) => claim.the.clone(),
                 None => return,
             }
@@ -820,8 +822,18 @@ fn declare_concept(
         }
         None => {
             let value = resolve::concept_value(&head.form, &when, &core.when, relations);
-            if relations.has_concept(name, &value) {
+            let (subject, _, concluded) =
+                super::fact_parts(&head.form).unwrap_or((None, &Syntax::Blank, Syntax::Blank));
+            if relations.has_concept(name, &value, &concluded) {
                 return Ok(None);
+            }
+            // A number no claim of the name holds, or several do, is refused
+            // in the words a write of it is.
+            if writes_number(&concluded)
+                && let Err((_, error)) =
+                    relations.fitting(name, subject.unwrap_or(&Syntax::Blank), &concluded, false)
+            {
+                return Err(error);
             }
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
@@ -833,6 +845,16 @@ fn declare_concept(
                 name.rsplit('/').next().unwrap_or(name)
             )))
         }
+    }
+}
+
+/// Whether `concluded`, the value of a concept's head, is a number written
+/// out or a record with one.
+fn writes_number(concluded: &Syntax) -> bool {
+    match concluded {
+        Syntax::Constant(constant) => constant.data_type().is_number(),
+        Syntax::Map(entries) => entries.iter().any(|(_, value)| writes_number(value)),
+        _ => false,
     }
 }
 

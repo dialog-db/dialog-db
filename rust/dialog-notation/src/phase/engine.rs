@@ -316,8 +316,9 @@ fn keyed(collection: &Map<String, Json>) -> crate::primitive::Keyed {
 /// A number is shown with the number type the write declares, `(integer 4)`
 /// or `(integer ?x)`, which an effect's write is compared through (#1510).
 /// `spelled_type` says that a number written out bare declares the type it is
-/// spelled in, as in a conclusion and a retraction, so one of that type is
-/// shown bare.
+/// spelled in, as in a conclusion and a retraction, so one that reads back
+/// as that type is shown bare: `-4` is an integer, and `4` a natural, so an
+/// integer 4 is `(integer 4)`.
 fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact, Error> {
     let spelled = serde_json::to_value(write).map_err(|error| refused("a write", error))?;
     let attribute = spelled.get("attribute").cloned().unwrap_or_default();
@@ -361,7 +362,7 @@ fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact
             Syntax::Variable(_) => super::apply(&word, vec![is]),
             Syntax::Constant(number)
                 if number.data_type().is_number()
-                    && !(spelled_type && super::compile::carried(number) == Some(&word)) =>
+                    && !(spelled_type && reads_as(number) == Some(&word)) =>
             {
                 super::apply(&word, vec![is])
             }
@@ -383,6 +384,15 @@ fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact
         },
         deduced: None,
     })
+}
+
+/// The type `number` is of once it is written out and read: a whole number
+/// not below zero is a natural, whichever type held it.
+fn reads_as(number: &dialog_query::Value) -> Option<&'static str> {
+    match number {
+        dialog_query::Value::SignedInt(whole) if *whole >= 0 => Some("natural"),
+        _ => super::compile::carried(number),
+    }
 }
 
 /// The facts a form with no fact premise writes, shown back as the

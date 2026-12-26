@@ -596,7 +596,11 @@ fn concluded(
         (role, _) => role,
     };
     let (mut fact, used, claim) = resolved(member, relations, role, unmarked)?;
-    if role == Role::Write {
+    // What a rule concludes is stored by no commit, which would compare it
+    // through the claim's type, so a variable there keeps the type its
+    // premises give it. A number written out has none but the claim's.
+    let number = role == Role::Conclude && matches!(fact.is, Syntax::Constant(_));
+    if role == Role::Write || number {
         fact.is = through(fact.is, &claim.value);
     }
     placed(&fact, member)?;
@@ -3207,11 +3211,12 @@ fn declared(written: Syntax, kind: &Type, role: Role) -> Syntax {
 }
 
 /// `written`, the value an effect or an assert stores in a field of
-/// `kind`, said to be of the field's type where that is a number type,
-/// sized or not, `(integer ?k)` or `(integer 4)`. The commit compares a
-/// number with the one its cell holds through the type it is written
-/// through, so that an integer 4 leaves a 4.3 as it is (#1510), and a
-/// stored rule keeps no claim to learn the type from.
+/// `kind`, or a number a rule concludes there, said to be of the field's
+/// type where that is a number type, sized or not, `(integer ?k)` or
+/// `(integer 4)`. The commit compares a number with the one its cell holds
+/// through the type it is written through, so that an integer 4 leaves a
+/// 4.3 as it is (#1510), and a stored rule keeps no claim to learn the type
+/// from: `4` and `4.0` would conclude a natural and a float.
 fn through(written: Syntax, kind: &Type) -> Syntax {
     let kind = match kind {
         Type::Keyed { value, .. } => value,
