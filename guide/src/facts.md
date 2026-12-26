@@ -104,7 +104,7 @@ A calculation is meant to be exact in the same way: the types of its inputs and 
 | `float:` | as the nearest 64-bit float |
 | `natural:8` to `natural:128`, `integer:8` to `integer:128` | the same, fitted to a width |
 
-> ℹ️ A float has no size. Release 0.5 had `float:32` and `float:64`, and what declares either is read as `float:`. For fewer digits, use a decimal with the places you need. Sums of floats are still rounded along the way, which is to change ([#1506](https://github.com/dialog-db/dialog-db/issues/1506)).
+> ℹ️ A float has no size. For fewer digits, use a decimal with the places you need. Sums of floats are still rounded along the way, which is to change ([#1506](https://github.com/dialog-db/dialog-db/issues/1506)).
 
 A type has a range, and a number outside it does not fit the attribute's definition. For that attribute the number does not exist, even though it exists in the relation and another attribute over the same relation may read it. Through `natural:8`, a stored `300` or `-1` is simply not there.
 
