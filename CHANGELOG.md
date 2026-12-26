@@ -247,6 +247,28 @@ Why: how many rows there are is not part of the question.
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
 
+### A refusal of tied variables names what you wrote, in one order
+
+[#1805](https://github.com/dialog-db/dialog-db/pull/1805), for [#1251](https://github.com/dialog-db/dialog-db/issues/1251).
+
+[#1752](https://github.com/dialog-db/dialog-db/pull/1752) gave a select whose
+equalities tie its variables one verdict in every order of its premises. The
+words of two refusals still followed the order.
+
+What this changes for you:
+
+- A refusal names a variable the select reports as you wrote it, `?a`, and not
+  `c0`, the name of a column of the report.
+- "is tied to both 1.5 and 5" names every constant the variables are tied to
+  and every one of those variables, in one order: "is tied to 5, 6 and 7" where
+  it named two of the three.
+
+Why: a refusal that names what is not in the document cannot be acted on.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### Breaking: a commit reads the cells it writes to together
 
 [#1623](https://github.com/dialog-db/dialog-db/pull/1623), for [#1603](https://github.com/dialog-db/dialog-db/issues/1603).
