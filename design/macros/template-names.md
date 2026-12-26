@@ -115,12 +115,14 @@ The calls taken, each to confirm:
    used the macro claimed. A name is refused only where the template says that it
    is a relation: in a fact within Dialog's own words, `assert`, `retract`,
    `effect`, `concept`, `view/html`, `unless`, `select`, `deduce` and `induce`,
-   or a fact that is the whole expansion.
+   or a fact that is the whole expansion. So is the command that a handler in
+   the markup of a page posts, `{:onclick (:app/post! {…})}`: under an attribute
+   named `on…` a page takes a send and nothing else.
 
    Not refused, and the user's as before where nobody claims it: a keyword that
    is a value, `(?p :app/state :app/greeting)`; one in another macro's form,
-   `(app/set ?who :app/greeting ?text)`, which may take it for data; one in the
-   markup of a page, a handler's command included; and one in a rule that
+   `(app/set ?who :app/greeting ?text)`, which may take it for data; one
+   elsewhere in the markup of a page; and one in a rule that
    concludes something other than an expansion. A name the template claims, or
    defines as the head of a concept or a view, needs no other claim. Where
    another macro's form stands beside the template's own forms nothing is
@@ -154,7 +156,8 @@ What it does not cover:
   not run is another rule, until claims are stored (#1484).
 - A keyword the template does not say is a relation (call 1) means what the
   user's document claims, where the author claims it nowhere, and nothing is
-  said of it.
+  said of it. There is no warning, since one at every keyword that is data would
+  teach people to pass over it (#1881).
 - The type of a claim is a part of what a name means, so an author who changes
   `text` to `any` and submits the macro again has two macros, and a warning at
   each use until the first is retracted. Any edit of a stored macro does this;

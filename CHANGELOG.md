@@ -48,8 +48,9 @@ What this changes for you:
   and the author claim alike is one relation.
 - A template that names a relation its author claims nowhere is refused where
   the macro is written, `Error::Unclaimed`: write the claim beside the macro. The
-  name of a concept needs one too. A keyword that may be data, as a value or as a
-  part of another macro's form, is not refused.
+  name of a concept needs one too, and the command a page's handler posts. A
+  keyword that may be data, as a value or as a part of another macro's form, is
+  not refused.
 - Markup a macro writes that posts a command its author claims is refused,
   `Error::Posted`, where the document that uses it does not claim the command
   as the author does: a page posts text, which that document's claims read.

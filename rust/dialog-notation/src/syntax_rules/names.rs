@@ -212,8 +212,9 @@ pub(super) fn of_author(core: &Core, relations: &Relations) -> Vec<Claim> {
 /// the names they define themselves.
 ///
 /// A keyword is a relation where it stands as one in a fact of Dialog's own
-/// words. As a value, in the markup of a page or as a part of another macro's
-/// form it may be data, and is not told here.
+/// words, and where a handler of a page posts it. As a value, elsewhere in
+/// markup or as a part of another macro's form it may be data, and is not told
+/// here.
 #[derive(Default)]
 struct Named {
     relations: BTreeSet<String>,
@@ -241,6 +242,33 @@ impl Named {
         named
     }
 
+    /// The commands the markup in `node` posts. Under an attribute named
+    /// `on…` a page takes a send and nothing else, so its relation is no data.
+    fn posted(&mut self, node: &Syntax) {
+        match node {
+            Syntax::Tuple(items) => {
+                let attributes = match items.get(1) {
+                    Some(Syntax::Map(entries)) => &entries[..],
+                    _ => &[],
+                };
+                for (key, value) in attributes {
+                    if key_of(key).is_some_and(|name| name.len() > 2 && name.starts_with("on"))
+                        && phase::subjectless(send(value))
+                    {
+                        self.relations.extend(relations_of(send(value)));
+                    }
+                }
+                items.iter().for_each(|item| self.posted(item));
+            }
+            Syntax::Application(_, operand) => {
+                (operand.items.iter().chain(operand.terms.values()))
+                    .for_each(|part| self.posted(part));
+            }
+            Syntax::Map(entries) => entries.iter().for_each(|(_, value)| self.posted(value)),
+            _ => {}
+        }
+    }
+
     /// Those of `form`, which stands where a document's do if `outermost`.
     fn form(&mut self, form: &Syntax, outermost: bool) {
         if let Some(members) = phase::members(form) {
@@ -256,9 +284,12 @@ impl Named {
         let items = form.operand().map_or(&[][..], |parts| &parts.items);
         match form.applies() {
             // The first part names what the form defines.
-            Some("concept" | HTML) => {
+            Some(word @ ("concept" | HTML)) => {
                 if let Some((head, body)) = items.split_first() {
                     self.defined.extend(relations_of(head));
+                    if word == HTML {
+                        self.posted(head);
+                    }
                     body.iter().for_each(|part| self.form(part, false));
                 }
             }
@@ -278,6 +309,24 @@ impl Named {
             Some("claim") | None => {}
             Some(_) => self.may_claim |= outermost,
         }
+    }
+}
+
+/// The send of a handler, `(:app/post! {…})`: written alone, or under `:assert`
+/// among its options.
+fn send(handler: &Syntax) -> &Syntax {
+    let Syntax::Map(options) = handler else {
+        return handler;
+    };
+    let mut sends = (options.iter()).filter(|(key, _)| key_of(key) == Some("assert"));
+    sends.next().map_or(handler, |(_, send)| send)
+}
+
+/// The name an entry of a map is under.
+fn key_of(key: &Syntax) -> Option<&str> {
+    match key {
+        Syntax::Reference(name) => Some(name),
+        key => key.as_label(),
     }
 }
 

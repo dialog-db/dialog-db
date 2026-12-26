@@ -930,7 +930,11 @@ pub enum Error {
         "the template names {0}, a relation no claim of the macro's author declares: declare it \
          beside the macro, `{claim}`. To use the relation of whoever uses the macro, take it as a \
          part of the form",
-        claim = declaration(.0)
+        claim = match .0.strip_suffix('!') {
+            // A command is claimed without its `!`, by its fields.
+            Some(command) => format!("(claim ({command} {{:field text}}) :domain.name/name)"),
+            None => declaration(.0),
+        }
     )]
     Unclaimed(String),
     /// A premise reads into a plain variable a relation whose claim says,

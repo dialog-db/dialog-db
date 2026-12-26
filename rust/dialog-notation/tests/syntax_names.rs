@@ -576,6 +576,40 @@ async fn it_refuses_a_template_that_names_a_relation_its_author_does_not_claim()
     Ok(())
 }
 
+/// The command a button of a page posts is claimed by the macro's author, and
+/// a keyword beside it in the markup may be data.
+#[dialog_common::test]
+async fn it_refuses_a_page_that_posts_a_command_its_author_does_not_claim() -> Result<()> {
+    let state = "(claim (:app/state keyword) :demo.app/state)";
+    let space = Space::defined(state).await?;
+    let page = |markup: &str| {
+        let view = format!("(view/html (?p :app/button {markup}) (?p :app/state ?v))");
+        format!("{state}\n{}", expands_to(&view))
+    };
+    for markup in [
+        "[:button {:onclick (:app/lost! {:of ?p})} \"go\"]",
+        "[:div [:p \"a\"] [:button {:class \"b\" :onclick (:app/lost! {:of ?p})} \"go\"]]",
+        "[:form {:onsubmit {:assert (:app/lost! {:of ?p}) :prevent-default true}}]",
+    ] {
+        let rule = page(markup);
+        let refused = space.check(&rule).await?;
+        assert_eq!(unclaimed(&refused), [":app/lost!"], "{markup}");
+        let said = &refused.diagnostics()[0].message;
+        assert!(said.contains("(claim (:app/lost {:field text}) "), "{said}");
+        let claimed = format!("{rule}\n(claim (:app/lost {{:of entity}}) :demo.app/lost)");
+        assert_eq!(space.check(&claimed).await?.diagnostics(), &[], "{markup}");
+    }
+    for markup in [
+        "[:p {:title :app/lost} \"go\"]",
+        "[:p :app/lost]",
+        "[:button {:onclick (?v {:of ?p})} \"go\"]",
+    ] {
+        let checked = space.check(&page(markup)).await?;
+        assert_eq!(checked.diagnostics(), &[], "{markup}");
+    }
+    Ok(())
+}
+
 /// A keyword that may be data is none the template is refused for, and neither
 /// is a name the template claims or defines, one written in full, or one
 /// another macro's form beside it may claim.
