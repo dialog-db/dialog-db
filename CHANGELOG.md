@@ -4218,6 +4218,36 @@ would refuse is refused at the check.
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
 
+### A select answers alike whichever fact it shows, and says so where it begins with none
+
+[#1896](https://github.com/dialog-db/dialog-db/pull/1896), for [#1869](https://github.com/dialog-db/dialog-db/issues/1869), [#1888](https://github.com/dialog-db/dialog-db/issues/1888) and item 2 of [#1042](https://github.com/dialog-db/dialog-db/issues/1042).
+
+A select shows the fact it begins with. Which fact that was could decide whether
+it was answered: beginning with `(?p :a/n (option ?v))` beside `(?p :a/b (option
+?v))`, two reads that share no type, it passed the check and failed as it was
+asked. It answers now where both are missing, as it did in another order. A
+record tied by `=`, `(?h = {:a 1})`, is taken as a tuple is.
+
+What this changes for you:
+
+- **A record on a side of `=` in a select is the record it says and no more**, as
+  in a `deduce` and a concept. `(?h = {:m 1})` answered `{:m 1 :n 2}` too. Write
+  `(?h = {:m 1 ... _})` for every record holding `:m 1`.
+- A select that begins with a premise that is no fact, an `=`, a comparison, a
+  type, a formula or an `unless`, is refused with the new `Error::Unshown`, which
+  names the fact to write first. It was `Error::Unknown`.
+- A rule concluding an optional field its body always leaves absent concludes
+  nothing for it (`DeductiveRule::heads`). Every read of that field's relation
+  failed before, whoever wrote the rule.
+
+Why: which fact is written first says what a select shows, and never whether it
+is answered.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A stored rule, or a peer's, that made reads of a relation
+  fail is read now, and needs no change.
+
 ### A rule on a cycle reads a concept whatever its fields are called
 
 [#1675](https://github.com/dialog-db/dialog-db/pull/1675), for [#1635](https://github.com/dialog-db/dialog-db/issues/1635).
