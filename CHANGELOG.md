@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### A write into a layer lands after a commit through the branch
+
+Pull request PRNUM, for [#1886](https://github.com/dialog-db/dialog-db/issues/1886).
+
+A `StackTransaction` that wrote into a durable layer was refused once after
+any commit through the branch, when the same stack had written the layer
+before, though the layer had not moved. It lands at the first try now.
+
+What this changes for you:
+
+- `stack.transaction()` no longer fails with `PublishError::VersionMismatch`
+  for that reason. A layer that did move still refuses it.
+- A loop that tries such a write again runs it once.
+
+Why: the check compared the layer's revision as the stack wrote it with the
+same revision read back, which has no signature. It compares the version and
+the tree.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes.
+
 ### A rule registry answers a concept by the names its reader gives
 
 [#1833](https://github.com/dialog-db/dialog-db/pull/1833), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).

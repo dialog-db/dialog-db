@@ -1204,7 +1204,7 @@ impl TransactionCommit<&Branch> {
             if moved {
                 stack.scheduled.store(true, Ordering::Release);
             }
-            if resolved.revisions != stack.pinned.revisions {
+            if !resolved.stands_as(&stack.pinned) {
                 return Err(PublishError::VersionMismatch {
                     expected: base_version,
                     current: Current::Unknown,
