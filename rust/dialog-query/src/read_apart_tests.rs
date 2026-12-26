@@ -21,8 +21,7 @@ use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
-/// The number types read, as a concept's field names them. The sized floats
-/// are left out: one gives its reading to every read of the variable.
+/// The number types read, as a concept's field names them.
 const TYPES: [&str; 10] = [
     "natural:",
     "integer:",
@@ -287,7 +286,6 @@ fn it_refuses_a_written_number_that_a_read_does_not_hold() {
         ("decimal:", json!(0.1)),
         ("float:", json!(1.5)),
         ("float:", json!(9_007_199_254_740_993u64)),
-        ("float:32", json!(0.1)),
         ("any", json!(1.5)),
     ] {
         for when in every(read, &number) {
@@ -400,7 +398,6 @@ fn it_refuses_a_written_number_that_the_head_does_not_hold() {
         ("integer:", json!(-1), true),
         ("natural:8", json!(255), true),
         ("float:", json!(1), true),
-        ("float:32", json!(0.1), true),
     ] {
         let subject = || direct("m/c", "x", "any");
         for when in [

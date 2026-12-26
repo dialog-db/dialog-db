@@ -16,7 +16,7 @@ type Stored = (&'static str, Option<&'static str>);
 
 /// Each sized type of a few, with what is stored and what a fact's own value
 /// is read as: nothing where the type does not hold it.
-const READ: [(&str, [Stored; 4]); 5] = [
+const READ: [(&str, [Stored; 4]); 4] = [
     (
         "natural8",
         [
@@ -45,16 +45,7 @@ const READ: [(&str, [Stored; 4]); 5] = [
         ],
     ),
     (
-        "float32",
-        [
-            ("0.5", Some("0.5")),
-            ("0.1", Some("0.10000000149011612")),
-            ("1e300", None),
-            ("\"a\"", None),
-        ],
-    ),
-    (
-        "float64",
+        "float",
         [
             ("0.5", Some("0.5")),
             ("0.1", Some("0.1")),
@@ -117,12 +108,14 @@ async fn it_reads_a_sized_type_alike_wherever_it_is_written() -> Result<()> {
                 "{body}"
             );
         }
-        // In a record, as `t:9` has none to conclude.
+        // In a record, as `t:9` has none to conclude: its record has no `:v`.
         let mut notebook = holding(kind, &stored).await?;
         let option = "(?p :c/r {:m (option ?v)})";
+        let mut read = as_read(|is| format!("{{:v {is}}}"));
+        read.push("(t:9 :c/out {})".into());
         assert_eq!(
             concluded(&mut notebook, "{:v ?v}", option).await?,
-            as_read(|is| format!("{{:v {is}}}")),
+            read,
             "{kind}"
         );
         let (rows, _) = notebook.submit(&format!("(select {option})")).await?;
@@ -142,7 +135,7 @@ async fn it_keeps_under_unless_what_a_sized_type_does_not_hold() -> Result<()> {
             &["1", "2", "3"][..],
         ),
         ("integer8", ["2", "300", "-3", "\"a\""], &["1", "3"]),
-        ("float32", ["2", "0.5", "1e300", "\"a\""], &["2", "3"]),
+        ("float", ["2", "0.5", "1e300", "\"a\""], &["3"]),
     ] {
         let mut notebook = holding(kind, &stored).await?;
         let body = format!("(?p :w/n ?v) (unless ({kind} ?v))");

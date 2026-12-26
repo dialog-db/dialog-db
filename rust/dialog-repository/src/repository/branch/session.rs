@@ -2928,7 +2928,7 @@ impl<'a> QueryEnv<'a> {
         selector: Selector<Constrained>,
     ) -> Result<Vec<Fact>, DialogCorpusError> {
         Ok(self
-            .select_tree_standing(source, selector)
+            .select_tree_since(source, selector)
             .await?
             .into_iter()
             .map(|(fact, _)| fact)
@@ -3008,9 +3008,10 @@ impl<'a> QueryEnv<'a> {
         (view, unheld)
     }
 
-    /// [`select_tree`](Self::select_tree), each fact with the
-    /// standing of the commit that wrote it.
-    async fn select_tree_standing(
+    /// [`select_tree`](Self::select_tree), each fact with the standing
+    /// of the first commit it has held since: a fact written again while
+    /// it holds is no newer for it ([`FactView::first_standing`]).
+    async fn select_tree_since(
         &self,
         source: &Source,
         selector: Selector<Constrained>,
@@ -3035,7 +3036,7 @@ impl<'a> QueryEnv<'a> {
                 }
                 Err(error) => return Err(error),
             };
-            let standing = Standing::new(row.standing());
+            let standing = Standing::new(row.first_standing());
             facts.push((fact, standing));
         }
         Ok(facts)
@@ -3158,7 +3159,7 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// The committed rule entities under `index` at `key` on `source`,
-    /// each with the standing of the commit indexing it: discovery
+    /// each with the standing of the commit it is indexed since: discovery
     /// alone, no body read. Cached per (key, head); a head move
     /// (commit/pull) re-scans.
     async fn durable_rule_entities(
@@ -3204,7 +3205,7 @@ impl<'a> QueryEnv<'a> {
             }
         }
         let claims = self
-            .select_tree_standing(source, index.selector(key))
+            .select_tree_since(source, index.selector(key))
             .await
             .map_err(|e| EvaluationError::Store(format!("rule index lookup: {e:?}")))?;
         let entities: Vec<(Entity, Installed)> = claims
@@ -5090,8 +5091,9 @@ impl<'a> QueryEnv<'a> {
     /// line's durable layer (committed, head-cached) and session
     /// overlay, the per-query overlay, and the staged layers, the last
     /// three read fresh. Each rule comes with when it was installed: a
-    /// committed rule at the standing of the commit indexing it, any
-    /// other as pending, newer than every commit.
+    /// committed rule at the standing of the commit it is indexed since,
+    /// any other as pending, newer than every commit. One held already and
+    /// written again is no newer for it.
     ///
     /// A rule that is [out of force](Self::out_of_force) for what it needs
     /// derived is set aside, as a rule that does not compile is: reported
@@ -5436,17 +5438,39 @@ impl<'a> QueryEnv<'a> {
                             all.extend(&bundle);
                             every = Some(Box::new(all));
                         }
-                        let read = match reads {
+                        // The entries read through their collection, which
+                        // they are only while no rule derives them themselves.
+                        let (read, entries) = match reads {
                             true => {
                                 self.asking_derives(|derives| {
-                                    head.reading_collections(&|the: &The| {
-                                        derives_name(the).is_some_and(|name| derives(&name))
-                                    })
+                                    let entries = RefCell::new(BTreeSet::new());
+                                    let read = head.reading_collections(&|the: &The| {
+                                        let derived =
+                                            derives_name(the).is_some_and(|name| derives(&name));
+                                        let reach = Reach::of(the);
+                                        if !derived
+                                            && matches!(the, The::Relation(_))
+                                            && collection_name(&reach)
+                                                .is_some_and(|name| derives(&name))
+                                        {
+                                            entries.borrow_mut().extend(reach.on_entity());
+                                        }
+                                        derived
+                                    });
+                                    (read, entries.into_inner())
                                 })
                                 .await?
                             }
-                            false => Ok(None),
+                            false => (Ok(None), BTreeSet::new()),
                         };
+                        // The first rule that derives such an entry changes
+                        // how it is read, so its key is rule demand.
+                        if !entries.is_empty() {
+                            let manifest = &self.format().await?.manifest;
+                            for on in &entries {
+                                self.read_rules(&Index::Deriving.selector(on), manifest);
+                            }
+                        }
                         let read = match read {
                             Ok(read) => read,
                             Err(_) if self.verdict_on().is_some() => continue,
