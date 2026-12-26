@@ -56,8 +56,8 @@ fn said(rows: &[Page]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// An effect that reads no layer: a commit on a branch alone that installs
-/// it writes a note of it beside the branch's head.
+/// An effect that reads no layer: a commit that installs it writes what it
+/// owes and what it has run over into cells of its own, around the head's.
 fn effect() -> Result<InductiveRule> {
     Ok(serde_json::from_value(json!({
         "assert!": { "with": { "copy": {
@@ -74,62 +74,73 @@ fn effect() -> Result<InductiveRule> {
 }
 
 /// One commit on a branch alone writes a label into the branch, takes a
-/// note out of its session overlay and installs an effect. A poll runs
-/// while the note of the effect is written, after the store took the head,
-/// which the store in memory does at once: it finds the label written and
-/// the page's note gone.
+/// note out of its session overlay and installs an effect. A poll runs as
+/// each cell of the commit is written, in turn: it finds the head where it
+/// was and the note there, or the head moved and the note gone.
 #[dialog_common::test]
 async fn it_shows_the_overlay_as_the_head_moves() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
-    let repo = test_repo(&session, &peer).await;
-    let branch = repo.branch("main").open().perform(&session).await?;
-    let label = |text: &str| Label::of(page()).is(text.to_string());
-    let note = || the!("page/note").of(page()).is("a note".to_string());
-    branch
-        .transaction()
-        .assert(label("old"))
-        .commit()
-        .publish()
-        .perform(&session)
-        .await?;
-    let mut held = Changes::new();
-    note().assert(&mut held);
-    branch.overlay().apply(held)?;
+    let mut met = Vec::new();
+    for at in 1.. {
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let label = |text: &str| Label::of(page()).is(text.to_string());
+        let note = || the!("page/note").of(page()).is("a note".to_string());
+        branch
+            .transaction()
+            .assert(label("old"))
+            .commit()
+            .publish()
+            .perform(&session)
+            .await?;
+        let mut held = Changes::new();
+        note().assert(&mut held);
+        branch.overlay().apply(held)?;
 
-    let mut live: Subscription<Query<Page>> = branch.subscribe(Query::<Page>::default());
-    let mut rows = Vec::new();
-    apply(&mut rows, live.poll(&session).await?);
-    assert_eq!(said(&rows), [("old".into(), "a note".into())]);
+        let mut live: Subscription<Query<Page>> = branch.subscribe(Query::<Page>::default());
+        let mut rows = Vec::new();
+        apply(&mut rows, live.poll(&session).await?);
+        assert_eq!(said(&rows), [("old".into(), "a note".into())]);
 
-    let env = Interposing::new(session.clone());
-    let before = branch.revision();
-    let polled = Arc::new(Mutex::new(None));
-    let (under, met) = (branch.clone(), polled.clone());
-    env.under(Under::CellWrite, 2, move |session| {
-        Box::pin(async move {
-            let moved = under.revision() != before;
-            let delta = live.poll(session).await.expect("the poll reads");
-            apply(&mut rows, delta);
-            *met.lock() = Some((moved, said(&rows)));
-        })
-    });
-    let mut gone = Changes::new();
-    note().retract(&mut gone);
-    branch
-        .transaction()
-        .retract(label("old"))
-        .assert(label("new"))
-        .assert(gone)
-        .assert(effect()?)
-        .commit()
-        .publish()
-        .perform(&env)
-        .await?;
-    assert_eq!(
-        polled.lock().take(),
-        Some((true, Vec::new())),
-        "the head has moved, and the note is gone with it"
-    );
+        let env = Interposing::new(session.clone());
+        let before = branch.revision();
+        let polled = Arc::new(Mutex::new(None));
+        let (under, found) = (branch.clone(), polled.clone());
+        env.under(Under::CellWrite, at, move |session| {
+            Box::pin(async move {
+                let moved = under.revision() != before;
+                let delta = live.poll(session).await.expect("the poll reads");
+                apply(&mut rows, delta);
+                *found.lock() = Some((moved, said(&rows)));
+            })
+        });
+        let mut gone = Changes::new();
+        note().retract(&mut gone);
+        branch
+            .transaction()
+            .retract(label("old"))
+            .assert(label("new"))
+            .assert(gone)
+            .assert(effect()?)
+            .commit()
+            .publish()
+            .perform(&env)
+            .await?;
+        // Every cell the commit writes has had its poll.
+        let Some((moved, rows)) = polled.lock().take() else {
+            break;
+        };
+        let whole = match moved {
+            true => Vec::new(),
+            false => vec![("old".to_string(), "a note".to_string())],
+        };
+        assert_eq!(
+            rows, whole,
+            "under cell write {at}, the head moved: {moved}"
+        );
+        met.push(moved);
+    }
+    assert!(met.contains(&false) && met.contains(&true), "{met:?}");
     Ok(())
 }
 

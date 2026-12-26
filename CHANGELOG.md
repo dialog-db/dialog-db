@@ -27,8 +27,8 @@ What this changes for you:
 
 - A poll finds such a write in the branch and in every memory layer it went
   into, or in none of them.
-- The same holds of a commit that takes a fact out of the session overlay and
-  installs an effect, which a poll on the same thread could meet half done.
+- The same holds of a commit that writes into the branch and takes a fact out
+  of its session overlay.
 - What a stack records of where its layers stand, and what a dispatch writes
   into channels, still follow the write. A query that is not live still reads
   the branch and the layers one after the other.
