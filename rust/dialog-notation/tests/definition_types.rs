@@ -7,6 +7,14 @@ use anyhow::Result;
 use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::apply::Writer;
 use dialog_notation::{Analyzer, Checked, Error, Step, check};
+use dialog_query::attribute::AttributeDescriptor;
+use dialog_query::definition::{BuildError, Definition, Unsayable};
+use dialog_query::types::Any;
+use dialog_query::{
+    ConceptDescriptor, ConceptQuery, DeductiveRule, Parameters, Premise, Proposition, Term, Value,
+    Write,
+};
+use serde_json::json;
 
 #[path = "support/session.rs"]
 mod session;
@@ -854,6 +862,107 @@ async fn it_reads_beside_a_typed_rule_of_a_peer_on_a_filesystem_branch() -> Resu
     let root = tempfile::tempdir()?;
     let (operator, branch) = filesystem::branch(root.path()).await?;
     reads_beside_a_typed_rule_of_a_peer(Notebook::on(operator, branch)?).await
+}
+
+/// A rule built in Rust that holds `constant` in a field declared a natural:
+/// one that reads it, or one that writes it.
+fn mistyped(constant: Value, written: bool) -> Result<DeductiveRule> {
+    let attribute = |the: &str, kind: Option<&str>| {
+        let mut said = json!({ "the": the });
+        if let Some(kind) = kind {
+            said["as"] = json!(kind);
+        }
+        serde_json::from_value::<AttributeDescriptor>(said)
+    };
+    let read = |the: &str, kind, is: Term<Any>| -> Result<Premise> {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("is".into(), is);
+        let fields = [("is", attribute(the, kind)?)];
+        let predicate = ConceptDescriptor::try_from(fields.to_vec())?;
+        let query = ConceptQuery { terms, predicate };
+        Ok(Premise::Assert(Proposition::Concept(query)))
+    };
+    let this = Term::<Any>::var("this");
+    let constant = Term::Constant(constant);
+    let every = read("xyz.c/n", None, Term::var("any"))?;
+    Ok(match written {
+        true => {
+            let write = Write::new(attribute("xyz.out/n", Some("natural:"))?, this, constant);
+            DeductiveRule::deduce(vec![write], vec![every])?
+        }
+        false => {
+            let write = Write::new(attribute("xyz.out/f", None)?, this, Term::var("any"));
+            let typed = read("xyz.c/n", Some("natural:"), constant)?;
+            DeductiveRule::deduce(vec![write], vec![typed, every])?
+        }
+    })
+}
+
+/// A rule that holds a constant its relation's type does not have has no
+/// primitive form. One that a peer stored is held and run all the same: the
+/// replica opens and syncs, and a read of anything else answers as before.
+async fn reads_beside_a_mistyped_rule_of_a_peer<E: Writer>(
+    mut notebook: Notebook<E>,
+) -> Result<()> {
+    notebook.submit(BASE).await?;
+    let others = [
+        "(select (?x :c/n ?v))",
+        "(select (?x :c/t ?v))",
+        "(select (?x :c/any ?v))",
+    ];
+    let mut before = Vec::new();
+    for select in others {
+        before.push(notebook.submit(select).await?.0);
+    }
+
+    let mut changes = Changes::new();
+    for constant in [Value::from("four".to_string()), Value::SignedInt(-4)] {
+        for written in [false, true] {
+            let rule = mistyped(constant.clone(), written)?;
+            let why = match Definition::try_from(&rule) {
+                Err(BuildError::Premise { why, .. } | BuildError::Write { why, .. }) => why,
+                other => panic!("no form: {other:?}"),
+            };
+            assert!(matches!(why, Unsayable::NotOfType(..)), "{why}");
+            rule.assert(&mut changes);
+        }
+    }
+    dialog_repository::helpers::arrive(&notebook.branch, &notebook.operator, changes).await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+
+    for (select, rows) in others.iter().zip(&before) {
+        assert_eq!(&notebook.submit(select).await?.0, rows, "{select}");
+    }
+    let none: [&str; 0] = [];
+    let found = notebook.submit("(select (?x :out/f* ?v))").await?.0;
+    assert_eq!(found, none, "no natural is a text or below zero");
+    notebook.submit("(claim (:out/n any) :xyz.out/n)").await?;
+    let written = notebook.submit("(select (?x :out/n ?v))").await?.0;
+    assert_eq!(written.len(), 1, "the rules that write run: {written:?}");
+    let aside = "(select (?r :rule/quarantined* ?v))";
+    assert_eq!(notebook.submit(aside).await?.0, none);
+    notebook.submit("(assert (c:8 :c/n 8))").await?;
+    assert_eq!(
+        notebook.submit(others[0]).await?.0.len(),
+        before[0].len() + 1
+    );
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_beside_a_mistyped_rule_of_a_peer_on_a_volatile_branch() -> Result<()> {
+    reads_beside_a_mistyped_rule_of_a_peer(Notebook::open().await?).await
+}
+
+/// On the filesystem provider, which is native; the volatile test covers
+/// the web.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_beside_a_mistyped_rule_of_a_peer_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    reads_beside_a_mistyped_rule_of_a_peer(Notebook::on(operator, branch)?).await
 }
 
 /// A value computed by `coalesce` is asked of its source as the type it is
