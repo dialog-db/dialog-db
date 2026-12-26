@@ -2454,8 +2454,15 @@ impl PreparedPull<'_> {
             Box::pin(doubting).await?;
         }
         if branch.revision().as_ref() != Some(&new_revision) {
-            branch.save_dropped::<_, PullError>(env).await?;
+            let owed = branch.owed();
+            let stood = branch.revision();
+            try_join(branch.save_dropped::<_, PullError>(env), async {
+                let settled = owed.settle(branch.induction_cell(), stood.as_ref(), env);
+                settled.await.map_err(PullError::from)
+            })
+            .await?;
             head.publish(new_revision.clone(), env).await?;
+            owed.pass(&new_revision);
             // Remembered for this writer's commits: a fast-forward adopts
             // a head another writer issued, and a merging commit through
             // another handle must still know it moved by this writer's

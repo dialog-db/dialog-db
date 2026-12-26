@@ -118,9 +118,9 @@ fn record(a: f64) -> Result<dialog_query::Value> {
 async fn it_keeps_a_variable_written_into_a_float_member() -> Result<()> {
     let data = "(assert (x:1 :src/f2 0.5)) (assert (x:1 :src/n 1))";
     for (premises, kept) in [
-        ("(?p :src/f2 ?x) ({:of ?x :with 0.1} math/sum ?v)", "0.6"),
+        ("(?p :src/f2 ?x) ({:of ?x :with 0.1} math-sum ?v)", "0.6"),
         (
-            "(?p :src/n ?x) ({:of ?x :by 3} math/quotient ?v)",
+            "(?p :src/n ?x) ({:of ?x :by 3} math-quotient ?v)",
             "0.3333333333333333",
         ),
     ] {
@@ -202,9 +202,9 @@ async fn it_refuses_a_natural_read_written_into_a_sized_member() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_a_variable_a_handler_sends_into_a_float_command() -> Result<()> {
     for (premises, kept) in [
-        ("(?p :src/f2 ?x) ({:of ?x :with 0.1} math/sum ?v)", "0.6"),
+        ("(?p :src/f2 ?x) ({:of ?x :with 0.1} math-sum ?v)", "0.6"),
         (
-            "(?p :src/n ?x) ({:of ?x :by 3} math/quotient ?v)",
+            "(?p :src/n ?x) ({:of ?x :by 3} math-quotient ?v)",
             "0.3333333333333333",
         ),
     ] {

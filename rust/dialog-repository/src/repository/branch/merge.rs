@@ -92,13 +92,17 @@ where
         // before the head, so the bases cell is read after the head, and
         // beside the context, which has reads of its own to wait for.
         let contexts = branch.contexts();
-        let (context, ()) = try_join!(
+        let (context, (), ()) = try_join!(
             published_context(&theirs, Whose::Ours, &contexts, &subject, &store)
                 .map_err(CommitError::from),
             branch
                 .bases
                 .resolve()
                 .perform(env)
+                .map_err(CommitError::from),
+            branch
+                .owed()
+                .settle(branch.induction_cell(), Some(&theirs), env)
                 .map_err(CommitError::from),
         )?;
         branch.load_dropped();
@@ -117,6 +121,7 @@ where
             merged(branch, base.as_ref(), &mine, (&theirs, sound), context, env).await?;
         match head.publish(merged.clone(), env).await {
             Ok(()) => {
+                branch.owed().pass(&merged);
                 branch.contexts().insert(merged.version(), merged_context);
                 return Ok(merged);
             }
