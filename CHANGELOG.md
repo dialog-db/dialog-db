@@ -95,6 +95,12 @@ What this changes for you:
   `_` and a premise under `unless` bind nothing that may be missing and are
   written as before. No existing document is refused by this: a whole claim
   could not be typed `(option …)`.
+- **Breaking.** So is one read from a member of a record claimed
+  `(option …)`, `(?p :app/card {:nick ?n})`
+  ([#1878](https://github.com/dialog-db/dialog-db/issues/1878)). It skipped
+  the records without the member. Write `{:nick (option ?n)}`, and `(text ?n)`
+  beside it for the records that have it. A concept that no claim is written
+  for is read as before.
 - An entity that only optional premises name is refused
   (`Error::OnlyOptional`). It was refused for a named variable with a message
   of the engine's, and for `_` when the select ran.
@@ -214,9 +220,9 @@ check that knew of none refused, or misread, what the branch defines.
 #### Compatibility and migration
 
 - What a stored rule reads and writes is kept by the attribute, and a claim's
-  `(option …)` is no part of it. So a rule that reads plainly, or writes what
-  may be missing, runs as it did on any replica once the claim is changed;
-  it is refused only when its text is submitted again. Nothing is rewritten.
+  `(option …)` is no part of it, of a whole value or of a member. So a rule
+  that reads plainly, or writes what may be missing, runs as it did on any
+  replica; it is refused only when its text is submitted again. Nothing is rewritten.
 - A macro that marks a key (above) is stored as it is written, in the
   encoding there was. An older release refuses the rule and uses no form by
   it, with a warning at the form. It also refuses a document that claims

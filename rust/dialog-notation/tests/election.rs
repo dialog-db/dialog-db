@@ -2746,7 +2746,7 @@ async fn a_premise_reading_a_field_a_concept_gathers_in_its_head_is_refused() ->
 /// missing beside a gathered field, `:motto (option ?m)`, is held where
 /// the board has one and left out where it has none, never answered as
 /// `(option …)`; and a read naming fewer fields than the record holds,
-/// `{:all ?a}`, or a member left out, `{:motto ?m}`, answers each board
+/// `{:all ?a}`, or the boards with a motto, `{:motto _}`, answers each board
 /// with what it names, as a read of a concept with no gathered field
 /// does.
 #[dialog_common::test]
@@ -2777,7 +2777,7 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
     );
     assert_eq!(
         replica
-            .rows("(select (?b :board/card {:name ?n :motto ?m}))")
+            .rows("(select (?b :board/card {:name ?n :motto _}))")
             .await?,
         ["(b:1 :board/card {:name \"Home\" :motto \"go\"})"]
     );
