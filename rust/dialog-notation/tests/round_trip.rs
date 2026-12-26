@@ -106,7 +106,7 @@ const SIZED: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/item
 (induce {:when   #{(_ claim/many {:the :demo.grocery/count :of ?item :is ?count})
                    (_ claim/many {:the :demo.grocery/price :of ?item :is ?price})
                    (natural8 ?count)
-                   (unless (float32 ?price))}
+                   (unless (integer8 ?price))}
          :assert #{(:memory claim/one {:the :demo.grocery/sum :of ?item :is [?count ?price]})}})"#;
 
 /// A command declared, sent from a rule, received, and sent from a

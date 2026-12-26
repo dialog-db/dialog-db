@@ -29,6 +29,7 @@
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -438,14 +439,36 @@ impl Pattern {
         }
     }
 
-    /// Whether this pattern, a member of a map, is a variable of a kind
-    /// that may be absent: a member the map may not hold.
+    /// Whether this pattern, a member of a map, is a variable or a blank of
+    /// a kind that may be absent: a member the map may not hold. A rule that
+    /// uses the variable once holds a blank in its place.
     fn optional_member(&self) -> Option<&Term<Any>> {
         match self {
-            Pattern::Term(term @ Term::Variable { name: Some(_), .. }) if term.is_optional() => {
-                Some(term)
-            }
+            Pattern::Term(term @ Term::Variable { .. }) if term.is_optional() => Some(term),
             _ => None,
+        }
+    }
+
+    /// Collect into `found` the variable of every optional member of a
+    /// map in this pattern, at any depth.
+    pub(crate) fn optional_members(&self, found: &mut HashSet<String>) {
+        match self {
+            Pattern::Term(_) => {}
+            Pattern::Map(map) => {
+                for (_, part) in &map.entries {
+                    match part.optional_member().and_then(Term::name) {
+                        Some(name) => {
+                            found.insert(name.to_string());
+                        }
+                        None => part.optional_members(found),
+                    }
+                }
+            }
+            Pattern::List(list) => {
+                for part in &list.items {
+                    part.optional_members(found);
+                }
+            }
         }
     }
 
@@ -465,9 +488,9 @@ impl Pattern {
     /// makes no value.
     ///
     /// A variable of a refined type that reads some numbers as others
-    /// ([`reads_several`]), a member of a `float32` or a
-    /// `natural:8` field, is built as its value read through the type:
-    /// the nearest `float32`, the whole number below. The record holds
+    /// ([`reads_several`]), a member of a `natural:8`
+    /// field, is built as its value read through the type: the whole
+    /// number below. The record holds
     /// what the member's type reads, however the variable was bound.
     pub fn build(&self, row: &Match) -> Option<Value> {
         let leaf = |term: &Term<Any>| match term {
@@ -676,8 +699,8 @@ impl Pattern {
 }
 
 /// The type of `term` where it is refined and reads some numbers as
-/// others ([`reads_several`]), a member of a `float32` or a
-/// `natural:8` field: `None` for every other term, which a pattern builds
+/// others ([`reads_several`]), a member of a `natural:8`
+/// field: `None` for every other term, which a pattern builds
 /// and matches as the value it is. Borrowed from the term, so a leaf of
 /// no type, or of a type with no refinement, costs one match and no
 /// call.
@@ -699,17 +722,6 @@ fn reading_apart(term: &Term<Any>) -> Option<&Kind> {
 /// it has one, reads, as a variable of that type does. Inside a map or a
 /// list a leaf is matched more narrowly (`Pattern::take_apart`).
 fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
-    // A pin, a number written out read where a sized float stands, takes
-    // only the values that read as it: its type's interval is the scan's
-    // bound, which no type's view checks.
-    if let Some(kind) = reading_apart(term)
-        && let Some(pinned) = kind.pinned()
-        && !kind
-            .view(value.clone())
-            .is_some_and(|read| read.same_number(&pinned))
-    {
-        return false;
-    }
     match term {
         Term::Constant(constant) => value == constant || value.reads_as(constant),
         Term::Variable { name: None, .. } => term
