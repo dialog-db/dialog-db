@@ -729,9 +729,10 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
 
 /// Refuses a constant a class of `tied` is tied to where a type `body`
 /// writes on a variable of the class, `(text ?v)` or `([:done :todo] ?v)`,
-/// does not hold it. One written within `unless` refuses nothing: the
-/// premise finds nothing there, and the definition holds. Each is refused,
-/// by the words of its refusal.
+/// does not hold it. One written within `unless` is not asked here: the
+/// premise finds nothing there, and it is refused as an `unless` that leaves
+/// nothing out (`super::resolve::tied_to_what_no_unless_holds`). Each is
+/// refused, by the words of its refusal.
 fn fits(
     tied: &[(String, Vec<String>)],
     classes: &Classes,
