@@ -772,6 +772,65 @@ async fn ended_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
     Ok(())
 }
 
+/// A writer that ended before its mark leaves the mark behind a head its rules
+/// ran up to. A rule it moved is held at that head and not at the mark, and
+/// moved again there, as a peer brought its old body back, it fires for nothing
+/// it ran over before.
+async fn ended_and_moved_again_scenario<S: PeerSpace>(
+    session: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let rule = counts()?;
+    let repo = test_repo(session, peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let visits = "user/visits";
+    let facts = [
+        ("user/name", "id:ann", text("Ann")),
+        (visits, "id:ann", natural(1)),
+    ];
+    stored(&main, session, &rule, &facts).await?;
+    commits(&main, session, "opened").await?;
+    let mark = main.revision().expect("a revision");
+    let late = [
+        ("user/name", "id:bob", text("Bob")),
+        (visits, "id:bob", natural(1)),
+    ];
+    arrived(&main, session, &late).await?;
+    upgrades(&main, session, &rule).await?;
+    let ends = async || -> Result<()> {
+        let cell = main.induction_cell();
+        cell.resolve().perform(session).await?;
+        cell.publish(mark.clone()).perform(session).await?;
+        main.refresh(session).await?;
+        Ok(())
+    };
+    ends().await?;
+
+    // A peer on the earlier release brings the old body back, and a commit
+    // here that fires the rule goes on from it. What arrives moves the mark
+    // to the head the rules ran up to, so it is put back by hand.
+    let source = source_attr().to_string();
+    let cat = [
+        (source.as_str(), BEFORE, Value::Bytes(rule.encode())),
+        ("user/name", "id:cat", text("Cat")),
+        (visits, "id:cat", natural(1)),
+    ];
+    arrived(&main, session, &cat).await?;
+    commits(&main, session, "between").await?;
+    ends().await?;
+
+    upgrades(&main, session, &rule).await?;
+    commits(&main, session, "after").await?;
+    for (of, is) in [("id:ann", 1), ("id:bob", 2), ("id:cat", 2)] {
+        assert_eq!(
+            values(&main, session, visits, of).await?,
+            vec![natural(is)],
+            "{of}"
+        );
+    }
+    Ok(())
+}
+
 /// Three replicas that take the upgrade from one, or each upgrade first,
 /// and push what they hold back: nothing fires, on any of them.
 async fn three_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
@@ -1423,4 +1482,21 @@ async fn it_fires_no_moved_rule_of_a_replica_the_release_before_wrote() -> Resul
         }
     }
     Ok(())
+}
+
+#[dialog_common::test]
+async fn it_fires_no_rule_moved_again_after_a_writer_ended_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    ended_and_moved_again_scenario(&session, &peer).await
+}
+
+/// Native only: the filesystem provider is the native one. The web run of
+/// `it_fires_no_rule_moved_again_after_a_writer_ended_on_a_volatile_branch`
+/// pins the same scenario there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_fires_no_rule_moved_again_after_a_writer_ended_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    ended_and_moved_again_scenario(&session, &peer).await
 }
