@@ -277,10 +277,10 @@ async fn a_pattern_takes_one_form() -> Result<()> {
 /// its rows by, so its premise means one form: refused where it is written.
 #[dialog_common::test]
 async fn a_select_that_no_rule_answers_takes_one_expansion() -> Result<()> {
-    let ask = "(select (?t :todo/title ?s) ({:text ?s} syntax/read {:at ?n :tree ?tree})";
+    let ask = "(select (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree})";
     let error = refusal(&format!("{ask} (app/over ?t))")).await?;
     assert!(
-        matches!(&error, Error::Unsupported(why) if why.contains("syntax/read")),
+        matches!(&error, Error::Unsupported(why) if why.contains("syntax-read")),
         "{error:?}"
     );
     // With one expansion it compiles to its one query.
@@ -366,7 +366,7 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     // Two values for a relation of one, and a select that no rule answers.
     let two = "(concept (?t :todo/card {:n ?n}) (?t :todo/title _) (app/sized ?t ?n))";
     let uses = "(select (?t :todo/card ?c))";
-    let read = "(select (?t :todo/title ?s) ({:text ?s} syntax/read {:at ?n :tree ?tree}) \
+    let read = "(select (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree}) \
                 (app/over ?t))";
     let text = format!("{RULES}{over}{two}{uses}{read}{over}");
     let checked = syntax_rules::check_forms(&analyzer, &branch, &text, &operator).await?;
@@ -377,7 +377,7 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     assert!(
         matches!(
             refused.as_slice(),
-            [Error::Shape(_), _, Error::Unsupported(why)] if why.contains("syntax/read")
+            [Error::Shape(_), _, Error::Unsupported(why)] if why.contains("syntax-read")
         ),
         "{refused:?}"
     );
@@ -453,6 +453,7 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut analyzer = Analyzer::new()?;
     let earlier = "(claim (:c/base natural) :xyz.c/base)
+         (claim (:k/told natural) :xyz.k/told)
          (deduce {:when #{(?f :syntax/form `(app/mk ?a))}
                   :assert #{(?f :syntax/expansion* `(claim (:k/made natural) :xyz.k/made))
                             (?f :syntax/expansion* `(concept (?t ?a ?y) (?t :c/base ?y)))}})
