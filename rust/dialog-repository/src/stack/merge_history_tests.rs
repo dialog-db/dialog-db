@@ -1975,7 +1975,12 @@ async fn written_beside_an_unseen_claim<S: PeerSpace>(
         a.write(operator, id).await?;
     }
     let own = claims_of(a, operator).await?;
-    pull_primary(a, operator).await?;
+    // Not `pull_primary`, which shows the stack what it pulled.
+    a.stack
+        .primary()
+        .pull(Download::QueriedRanges)
+        .perform(operator)
+        .await?;
     let mut failures = Vec::new();
     let beside = |claim: &Pointed| own.iter().all(|own| own.revision != claim.revision);
     let theirs: Vec<Entity> = claims_of(a, operator)
