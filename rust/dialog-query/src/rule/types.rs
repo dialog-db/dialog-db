@@ -1369,7 +1369,8 @@ impl TypeEnv {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
             Pattern::List(list) if list.is_tuple() => ValueType::Tuple,
-            Pattern::List(_) => ValueType::List,
+            // A set is typed as a list is.
+            Pattern::List(_) | Pattern::Set(_) => ValueType::List,
             Pattern::Term(_) => ValueType::Composite,
         };
         let shape = Inferred::Static(Kind::from(shape_kind));
@@ -1444,7 +1445,39 @@ impl TypeEnv {
                 for part in list.items() {
                     Self::infer_leaves(ctx, part, records, optional, missing)?;
                 }
-                Self::infer_remainder(ctx, list.run(), records, leaf)
+                match list.each() {
+                    // Each variable of a pattern every item of the run
+                    // matches holds a tuple, of what it took of each: it
+                    // is checked as a run's variable is.
+                    Some(each) => {
+                        for term in each.terms() {
+                            Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                        }
+                    }
+                    None => Self::infer_remainder(ctx, list.run(), records, leaf)?,
+                }
+                for part in list.after() {
+                    Self::infer_leaves(ctx, part, records, optional, missing)?;
+                }
+                Ok(())
+            }
+            Pattern::Set(set) => {
+                for part in set.parts() {
+                    match part.is_run() {
+                        false => {
+                            Self::infer_leaves(ctx, part.pattern(), records, optional, missing)?
+                        }
+                        // Each variable of a run holds a collection:
+                        // the set of the members a variable takes, or
+                        // the tuple of what it took of each.
+                        true => {
+                            for term in part.pattern().terms() {
+                                Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                            }
+                        }
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -1773,6 +1806,7 @@ mod tests {
     use crate::error::TypeError;
     use crate::formula::Formula;
     use crate::formula::math::Sum;
+    use crate::formula::string::Length;
     use crate::negation::Negation;
     use crate::optional::OptionalAttributeQuery;
     use crate::planner::Planner;
@@ -2507,5 +2541,62 @@ mod tests {
                 "{premises:?}"
             );
         }
+    }
+
+    /// What a formula makes of one type meets a read of its variable by
+    /// value, as two reads do (#1440): a length and an integer or a float
+    /// are a natural, in either order. A text and a length are no value, and
+    /// a read that may be missing meets it in its own number type only.
+    #[dialog_common::test]
+    fn it_meets_a_formulas_result_by_value() -> anyhow::Result<()> {
+        let mut parameters = Parameters::new();
+        parameters.insert("of".to_string(), Term::<Any>::var("w"));
+        parameters.insert("is".to_string(), Term::<Any>::var("x"));
+        let length = Length::apply(parameters)?;
+        let length = Premise::Assert(Proposition::Formula(length.into()));
+        let query = |kind: ValueType| {
+            AttributeQuery::new(
+                Term::from(the!("num/n")),
+                Term::<Entity>::var("p"),
+                Term::<Any>::var("x").with_kind(Kind::from(kind)),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+        };
+        let orders = |read: Premise| {
+            [
+                vec![length.clone(), read.clone()],
+                vec![read, length.clone()],
+            ]
+        };
+        for kind in [
+            ValueType::UnsignedInt,
+            ValueType::SignedInt,
+            ValueType::Float,
+        ] {
+            for premises in orders(query(kind).into()) {
+                let env = TypeEnv::infer(&premises)?;
+                assert_eq!(env.get("x"), Some(&Kind::from(ValueType::UnsignedInt)));
+            }
+        }
+        let optional = OptionalAttributeQuery::new(
+            Term::from(the!("num/n")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::SignedInt)),
+            Term::blank(),
+            Some(Cardinality::One),
+        );
+        for refused in [query(ValueType::String).into(), optional.into()] {
+            for premises in orders(refused) {
+                assert!(
+                    matches!(
+                        TypeEnv::infer(&premises),
+                        Err(InferenceError::Conflict { .. })
+                    ),
+                    "{premises:?}"
+                );
+            }
+        }
+        Ok(())
     }
 }

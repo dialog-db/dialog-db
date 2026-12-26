@@ -41,7 +41,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const ENTITIES: usize = 1000;
 
 /// The seed of the replica's keys.
-const REPLICA: u64 = 1510;
+pub(super) const REPLICA: u64 = 1510;
 
 /// How many of them hold the text the reads ask for: few enough that their
 /// other field is looked up entity by entity, and spread over the leaves.
@@ -61,7 +61,7 @@ const COMMIT_TRIPS: usize = 7;
 /// looking the rows up one by one after that takes 10.
 const LAYERED_TRIPS: usize = 7;
 
-type Env = Counting<Peer<VolatileSpace, Session>>;
+pub(super) type Env = Counting<Peer<VolatileSpace, Session>>;
 
 fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
     Ok(Instruction::Assert(
@@ -156,7 +156,7 @@ fn entity(at: usize) -> String {
 /// A replica at the head of the upstream `write` writes, that holds none of
 /// its blocks, each block it fetches counted, and that fetches nothing on a
 /// guess. The replica's keys are those of the seed `keys`.
-async fn replica_of(
+pub(super) async fn replica_of(
     keys: &Seed,
     write: impl AsyncFnOnce(&Branch, &Peer<VolatileSpace, Session>) -> Result<()>,
 ) -> Result<(Env, Branch)> {

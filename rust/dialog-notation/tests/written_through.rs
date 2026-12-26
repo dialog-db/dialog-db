@@ -8,8 +8,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
+use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Kind, engine};
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 use dialog_query::{DeductiveRule, InductiveRule};
 
 #[path = "support/session.rs"]

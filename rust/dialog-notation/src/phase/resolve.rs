@@ -230,6 +230,29 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         .map_err(|(at, error)| (at, given.said(error)))
 }
 
+/// [`resolve`] of what an author wrote, which says which of the values it
+/// reads and writes may be missing ([`super::optional`]). A rule the
+/// notation makes for a fold reads what is there, and says nothing of it.
+pub fn resolve_written(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    let premises: Vec<&Syntax> = core.when.iter().map(|member| &member.form).collect();
+    if let Some((at, error)) = super::optional::unsaid(&premises, relations) {
+        return Err((core.when[at].written(&[]), error));
+    }
+    if let Some((at, error)) = super::optional::unfit(core, relations) {
+        return Err((core.assert[at].written(&[Segment::Item(1)]), error));
+    }
+    let core = &super::optional::present(core);
+    let resolved = resolve(core, relations)?;
+    if let Some(error) = super::optional::writes_nothing(core) {
+        return Err((core.assert[0].written(&[]), error));
+    }
+    let keys: Vec<&Syntax> = core.keys.iter().map(|(_, value)| value).collect();
+    match super::optional::unbound(&premises, &keys) {
+        Some((at, error)) => Err((core.when[at].written(&[]), error)),
+        None => Ok(resolved),
+    }
+}
+
 /// [`resolve`], where every fact `core` asserts names its entity.
 fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
     let mut uses = Vec::new();
@@ -581,23 +604,15 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
     (!unread.is_empty()).then_some(Error::Unread(unread))
 }
 
-/// What is refused of the attributes of `form`, a rule about syntax: it
-/// fires on nothing, its `:name` is a keyword, and nothing reads any other
-/// attribute but a `:description` that is text ([`unread`]).
-pub(crate) fn unread_by_syntax(form: &Syntax) -> Option<Refusal> {
-    let core = match Core::read(form) {
-        Ok(core) => core?,
-        Err(refusal) => return Some(refusal),
-    };
-    if let Some(on) = core.key("on") {
-        return Some((Vec::new(), Error::Untriggerable(on.to_string())));
+/// What is refused of the attributes of `core`, a rule about syntax: it
+/// fires on nothing, and nothing reads an attribute but its `:name` and a
+/// `:description` that is text ([`unread`]).
+#[cfg(feature = "repository")]
+pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
+    match core.key("on") {
+        Some(on) => Some(Error::Untriggerable(on.to_string())),
+        None => unread(&core.keys, true),
     }
-    if let Some(name) = core.key("name")
-        && name.as_label().is_none()
-    {
-        return Some((Vec::new(), Error::Unnamed("name".into(), name.to_string())));
-    }
-    unread(&core.keys, true).map(|error| (Vec::new(), error))
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;
@@ -3930,6 +3945,27 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     let missing = |value: &String| !required.contains(value) && common.get(value) == Some(&None);
+    // The number type a formula makes each value of, or the greatest or the
+    // least of a relation is, the first by its text.
+    let mut numbers: std::collections::BTreeMap<String, Read> = Default::default();
+    let mut formulas: Vec<(String, usize, String, String)> = premises
+        .iter()
+        .enumerate()
+        .filter_map(|(at, premise)| {
+            let (name, word) = super::view::number_made(premise)
+                .map(|(name, word)| (name.to_string(), word))
+                .or_else(|| number_kept(premise, relations))?;
+            Some((premise.to_string(), at, name, word))
+        })
+        .collect();
+    formulas.sort();
+    for (_, at, name, word) in formulas {
+        if let Some(read) = primitives(&word) {
+            let value = find(&root, &name);
+            let made = (name, word, read, at, false);
+            numbers.entry(value).or_insert(made);
+        }
+    }
     for (at, reads) in asked {
         let premise = &premises[at];
         // The premise at a place, where it is not this one.
@@ -3942,6 +3978,7 @@ pub(crate) fn read_as_disjoint_types(
             let Some(read) = primitives(&word) else {
                 continue;
             };
+            let number = numbers.get(&value);
             let (may, reads) = met.entry(value).or_insert_with(|| (read, Vec::new()));
             let Some(both) = meet_values(*may, read) else {
                 // The read it contradicts: one no value of both is, or
@@ -3962,7 +3999,7 @@ pub(crate) fn read_as_disjoint_types(
             // Tied by `=` alike: a rule's closure makes the two one
             // variable, so its reads would meet as above.
             if let Some((first, was, _, there, _)) =
-                reads.iter().find(|(_, _, earlier, _, earlier_optional)| {
+                (reads.iter().chain(number)).find(|(_, _, earlier, _, earlier_optional)| {
                     (optional || *earlier_optional) && crossed(*earlier, read)
                 })
             {
@@ -3975,6 +4012,22 @@ pub(crate) fn read_as_disjoint_types(
         }
     }
     None
+}
+
+/// The variable `premise` binds to the greatest or the least of a relation,
+/// `(?c :c/m* (max ?n))`, and the number type its claim keeps it in.
+fn number_kept(premise: &Syntax, relations: &Relations) -> Option<(String, String)> {
+    let (subject, relation, value) = fact_parts(premise)?;
+    let Syntax::Variable(name) =
+        super::wrapped(&value, "max").or_else(|| super::wrapped(&value, "min"))?
+    else {
+        return None;
+    };
+    let claim = relations.fitting(relation.as_label()?, subject?, &value, false);
+    match &claim.ok()?.value {
+        Type::Word(word) if super::claim::number(word) => Some((name.clone(), word.clone())),
+        _ => None,
+    }
 }
 
 /// Whether a fact's value as written may be missing: an `option` at any
