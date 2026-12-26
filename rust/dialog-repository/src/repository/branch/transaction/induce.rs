@@ -116,6 +116,7 @@ use crate::placement::{
 use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::induction::{Asleep, Outstanding};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
+use crate::repository::fetch::beside_asked;
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
@@ -397,7 +398,7 @@ where
         dated,
     } = {
         let mut arrivals = arrivals(view, reads, changes, env).await?;
-        upgraded(view, reads, changes, &mut arrivals, env).await?;
+        Box::pin(upgraded(view, reads, changes, &mut arrivals, env)).await?;
         arrivals
     };
     // The layers whose rules do not run in this commit.
@@ -1649,17 +1650,22 @@ impl<'a> Dispatch<'a> {
         let footprint = match cache.footprint(head) {
             Some(footprint) => footprint,
             None => {
-                let mut footprint = TriggerFootprint::default();
-                for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
-                    if let Value::Entity(key) = claim.is {
-                        footprint.on.insert(key);
+                let scanned = async {
+                    let mut footprint = TriggerFootprint::default();
+                    for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
+                        if let Value::Entity(key) = claim.is {
+                            footprint.on.insert(key);
+                        }
                     }
-                }
-                for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
-                    if let Value::Entity(key) = claim.is {
-                        footprint.reads.insert(key);
+                    for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
+                        if let Value::Entity(key) = claim.is {
+                            footprint.reads.insert(key);
+                        }
                     }
-                }
+                    Ok::<_, CommitError>(footprint)
+                };
+                let earlier = alike::ask_earlier(&view, env);
+                let footprint = Box::pin(beside_asked(scanned, earlier, env)).await?;
                 cache.record_footprint(head.clone(), footprint.clone());
                 footprint
             }
@@ -3728,6 +3734,7 @@ mod oracle {
     }
 }
 
+mod alike;
 mod dormancy;
 pub(crate) mod held;
 mod lag;

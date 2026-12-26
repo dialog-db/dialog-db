@@ -340,6 +340,36 @@ pub fn on_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
     premise_trigger_entities(descriptor.when.iter().chain(descriptor.unless.iter()))
 }
 
+/// The index entities every release files a rule of these premises under:
+/// those of the relations its concepts name, as an earlier one filed no direct
+/// read of a relation. Of a rule that reads no concept, all it is filed under.
+fn premise_entities_of_every_release(
+    when: &[Proposition],
+    unless: &[Proposition],
+) -> BTreeSet<Entity> {
+    let premises = || when.iter().chain(unless);
+    let concepts = premises().filter(|premise| matches!(premise, Proposition::Concept(_)));
+    let filed = premise_trigger_entities(concepts);
+    match filed.is_empty() {
+        true => premise_trigger_entities(premises()),
+        false => filed,
+    }
+}
+
+/// Those of [`on_entities`] that `rule` was filed under by every release that
+/// could store it.
+pub fn lasting_on_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
+    let descriptor = rule.descriptor().induce;
+    premise_entities_of_every_release(&descriptor.when, &descriptor.unless)
+}
+
+/// Those of [`reads_entities`] that `rule` was filed under by every release
+/// that could store it.
+pub fn lasting_reads_entities(rule: &DeductiveRule) -> BTreeSet<Entity> {
+    let descriptor = rule.descriptor();
+    premise_entities_of_every_release(&descriptor.when, &descriptor.unless)
+}
+
 /// The trigger-index entities of the premises an inductive rule reads
 /// where they must hold, `when`: what an effect's trigger is one of.
 pub fn when_entities(rule: &InductiveRule) -> BTreeSet<Entity> {
