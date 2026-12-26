@@ -2,7 +2,7 @@
 //! premises (#1718).
 //!
 //! What types a formula's operands is the reads of them, wherever they
-//! are written: a natural times `-1` is refused before and after the read
+//! are written: a natural times `1.5` is refused before and after the read
 //! that says it is a natural, and the length of a text joined with a read
 //! of an integer is accepted before and after it.
 
@@ -96,6 +96,10 @@ fn difference(of: Json, subtract: Json, is: Json) -> Json {
         "math/difference",
         json!({ "of": of, "subtract": subtract, "is": is }),
     )
+}
+
+fn equal(this: &str, is: &str) -> Json {
+    json!({ "assert": "==", "where": { "this": var(this), "is": var(is) } })
 }
 
 fn length(is: Json) -> Json {
@@ -220,16 +224,13 @@ macro_rules! over {
     }};
 }
 
+mod chains;
+mod results;
+
 /// Each case is accepted in every order, and answers what `m/out` lists,
 /// or is refused in every order as a conflict of types, in one message.
 #[dialog_common::test]
 async fn it_gives_a_formula_one_verdict_in_every_order() -> anyhow::Result<()> {
-    /// Refused, naming each of these.
-    const NATURAL_BY_NEGATIVE: Result<&[f64], &[&str]> = Err(&[
-        "`-1` is SignedInt|Float",
-        "is read as UnsignedInt",
-        "as an integer",
-    ]);
     let n = || var("n");
     let r = || var("r");
     type Case = (
@@ -246,13 +247,13 @@ async fn it_gives_a_formula_one_verdict_in_every_order() -> anyhow::Result<()> {
             "a natural times -1",
             vec![read("n", "uint"), product(n(), json!(-1), r())],
             "r",
-            NATURAL_BY_NEGATIVE,
+            Ok(&[0.0, -2.0, -1.0]),
         ),
         (
             "-1 times a natural",
             vec![read("n", "uint"), product(json!(-1), n(), r())],
             "r",
-            NATURAL_BY_NEGATIVE,
+            Ok(&[0.0, -2.0, -1.0]),
         ),
         (
             "a natural times -1, read as an integer",
@@ -262,7 +263,7 @@ async fn it_gives_a_formula_one_verdict_in_every_order() -> anyhow::Result<()> {
                 read_as("three", "r", "int"),
             ],
             "r",
-            NATURAL_BY_NEGATIVE,
+            Ok(&[]),
         ),
         (
             "a natural and 1.5",
@@ -314,17 +315,58 @@ async fn it_gives_a_formula_one_verdict_in_every_order() -> anyhow::Result<()> {
             Ok(&[-0.5]),
         ),
         (
+            "a natural and what 1 and -3 make",
+            vec![
+                read("n", "uint"),
+                sum(json!(1), json!(-3), var("s")),
+                sum(n(), var("s"), r()),
+            ],
+            "r",
+            Ok(&[-2.0, 0.0, -1.0]),
+        ),
+        (
+            "a natural and 1 less 3",
+            vec![
+                read("n", "uint"),
+                difference(json!(1), json!(3), var("s")),
+                sum(n(), var("s"), r()),
+            ],
+            "r",
+            Ok(&[-2.0, 0.0, -1.0]),
+        ),
+        (
+            "a natural and 1, times -1, and the natural",
+            vec![
+                read("n", "uint"),
+                sum(n(), json!(1), var("s")),
+                product(var("s"), json!(-1), var("t")),
+                sum(var("t"), n(), r()),
+            ],
+            "r",
+            Ok(&[-1.0]),
+        ),
+        (
+            "what a natural times -1 makes, read as a natural",
+            vec![
+                read("n", "uint"),
+                product(n(), json!(-1), r()),
+                read("r", "uint"),
+            ],
+            "r",
+            Ok(&[]),
+        ),
+        (
             "an integer times -1",
             vec![read("n", "int"), product(n(), json!(-1), r())],
             "r",
             Ok(&[0.0, -2.0, 2.0, -1.0]),
         ),
         (
-            // A `natural8`, so what is past its range is no result.
+            // `-1` is no `natural8`, so the two are computed as integers.
             "a sized natural times -1",
             vec![read("n", "natural8"), product(n(), json!(-1), r())],
             "r",
-            Ok(&[0.0]),
+            Ok(&[0.0, -2.0, -1.0]),
         ),
         (
             "a float times -1",
@@ -431,7 +473,59 @@ async fn it_gives_a_formula_one_verdict_in_every_order() -> anyhow::Result<()> {
                 product(n(), json!(-1), r()),
             ],
             "r",
-            NATURAL_BY_NEGATIVE,
+            Ok(&[0.0, -2.0, -1.0]),
+        ),
+        (
+            "a natural and what is equal to an integer",
+            vec![
+                read("n", "uint"),
+                read_as("minus", "k", "int"),
+                equal("d", "k"),
+                sum(n(), var("d"), r()),
+            ],
+            "r",
+            Ok(&[-1.0, 1.0, 0.0]),
+        ),
+        (
+            "a natural times what two equalities make an integer",
+            vec![
+                read("n", "uint"),
+                read_as("minus", "k", "int"),
+                equal("k", "d"),
+                equal("e", "d"),
+                product(var("e"), n(), r()),
+            ],
+            "r",
+            Ok(&[0.0, -2.0, -1.0]),
+        ),
+        (
+            // The number is each of them, so it is the integer.
+            "a natural and what is equal to an integer and a float",
+            vec![
+                read("n", "uint"),
+                read_as("minus", "k", "int"),
+                read_as("minus", "f", "float"),
+                equal("d", "k"),
+                equal("f", "d"),
+                sum(n(), var("d"), r()),
+            ],
+            "r",
+            Ok(&[-1.0, 1.0, 0.0]),
+        ),
+        (
+            "a natural and what is equal to a float",
+            vec![
+                read("n", "uint"),
+                read_as("half", "f", "float"),
+                equal("d", "f"),
+                sum(n(), var("d"), r()),
+            ],
+            "r",
+            Err(&[
+                "is read as UnsignedInt",
+                "as Float",
+                "not computed together",
+            ]),
         ),
     ];
     let numbers = [
@@ -483,6 +577,120 @@ async fn it_gives_a_formula_one_verdict_in_every_order() -> anyhow::Result<()> {
             }
         }
     });
+    Ok(())
+}
+
+/// A natural and an integer compute as integers (#1079), whether each is
+/// read or written out, and in every order of the premises. The remainder
+/// takes the sign of the number divided, and what no integer of 128 bits
+/// holds has no row.
+#[dialog_common::test]
+async fn it_computes_a_natural_with_an_integer_as_integers() -> anyhow::Result<()> {
+    const SUM: (&str, &str) = ("math/sum", "with");
+    const LESS: (&str, &str) = ("math/difference", "subtract");
+    const TIMES: (&str, &str) = ("math/product", "times");
+    const MODULO: (&str, &str) = ("math/modulo", "by");
+    const TOP: i128 = i128::MAX;
+    const PAST: u128 = i128::MAX as u128 + 1;
+    let natural = Value::UnsignedInt;
+    let integer = Value::SignedInt;
+    /// The operation, its two operands, and what it makes.
+    type Case = ((&'static str, &'static str), Value, Value, Option<i128>);
+    let cases: Vec<Case> = vec![
+        (SUM, natural(7), integer(-9), Some(-2)),
+        (SUM, integer(-9), natural(7), Some(-2)),
+        (LESS, natural(7), integer(-3), Some(10)),
+        (LESS, integer(-3), natural(7), Some(-10)),
+        (TIMES, natural(7), integer(-3), Some(-21)),
+        (TIMES, integer(-3), natural(7), Some(-21)),
+        (MODULO, natural(7), integer(3), Some(1)),
+        (MODULO, natural(7), integer(-3), Some(1)),
+        (MODULO, integer(-7), natural(3), Some(-1)),
+        (MODULO, integer(-7), integer(-3), Some(-1)),
+        (MODULO, integer(-7), natural(0), None),
+        // The upper end of the integers.
+        (SUM, natural(TOP as u128), integer(-1), Some(TOP - 1)),
+        (LESS, natural(TOP as u128), integer(-1), None),
+        (TIMES, natural(TOP as u128), integer(-1), Some(-TOP)),
+        // A natural past it is no integer.
+        (SUM, natural(PAST), integer(-1), None),
+        (TIMES, integer(-1), natural(PAST), None),
+        (MODULO, natural(PAST), integer(-3), None),
+        // The lower end.
+        (SUM, natural(0), integer(i128::MIN), Some(i128::MIN)),
+        (LESS, integer(i128::MIN), natural(1), None),
+        (TIMES, natural(2), integer(i128::MIN), None),
+        (TIMES, natural(1), integer(i128::MIN), Some(i128::MIN)),
+    ];
+    let values: Vec<Vec<(&str, Value)>> = cases
+        .iter()
+        .map(|(_, a, b, _)| vec![("a", a.clone()), ("b", b.clone())])
+        .collect();
+    let (statements, _) = things(&values)?;
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let mut transaction = branch.transaction();
+    for statement in statements {
+        transaction = transaction.assert(statement);
+    }
+    transaction.commit().publish().perform(&operator).await?;
+    for (thing, ((name, beside), a, b, made)) in cases.iter().enumerate() {
+        let expected: Vec<Value> = made.iter().copied().map(Value::SignedInt).collect();
+        // Each operand is read, or written into the formula.
+        for (a_is_read, b_is_read) in [(true, true), (true, false), (false, true)] {
+            // JSON holds no number past 64 bits.
+            let written =
+                |value: &Value| serde_json::to_value(Term::<Any>::Constant(value.clone()));
+            if !a_is_read && written(a).is_err() || !b_is_read && written(b).is_err() {
+                continue;
+            }
+            let mut premises = vec![];
+            let mut operand = |is_read: bool, name: &str, value: &Value| {
+                let kind = match value {
+                    Value::UnsignedInt(_) => "uint",
+                    _ => "int",
+                };
+                if is_read {
+                    premises.push(read(name, kind));
+                    return Ok(var(name));
+                }
+                written(value)
+            };
+            let mut cells = json!({ "is": var("r") });
+            cells["of"] = operand(a_is_read, "a", a)?;
+            cells[*beside] = operand(b_is_read, "b", b)?;
+            premises.push(formula(name, cells));
+            for when in orders(&premises) {
+                let mut registry = RuleRegistry::new();
+                registry.register(rule("r", &when)?)?;
+                let source = TestEnv::new(&branch, &operator, registry);
+                let mut terms = Parameters::new();
+                terms.insert("i".into(), Term::constant(thing as u128));
+                terms.insert("o".into(), Term::var("o"));
+                let query = ConceptQuery {
+                    terms,
+                    predicate: serde_json::from_value(json!({
+                        "with": { "i": { "the": "m/at" }, "o": { "the": "m/out" } }
+                    }))?,
+                };
+                let found: Vec<Value> = query
+                    .evaluate(Match::new().seed(), &source)
+                    .try_vec()
+                    .await?
+                    .iter()
+                    .map(|found| Ok(found.lookup(&Term::<Any>::var("o"))?.content()?.clone()))
+                    .collect::<anyhow::Result<_>>()?;
+                // A `3` written beside a natural is a natural, so what the
+                // two make is compared by value.
+                assert!(
+                    found.len() == expected.len()
+                        && found.iter().zip(&expected).all(|(a, b)| a.same_number(b)),
+                    "{name} of {a:?} and {b:?} is {found:?}, not {expected:?}: {when:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

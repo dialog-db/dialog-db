@@ -376,7 +376,7 @@ impl Equality {
     /// with one, the other side takes it apart, binding its variables,
     /// and a value it does not match filters the row. A side that is
     /// bound to nothing has no value of any shape, so the row is
-    /// filtered. With neither, the equality has nothing to work with.
+    /// filtered, also where the other side holds a blank and is no value. With neither, the equality has nothing to work with.
     fn unify(base: Match, this: &Pattern, is: &Pattern) -> Result<Option<Match>, EvaluationError> {
         // A term absent in the row filters it, unless the term is of a
         // kind that may be absent: as a member of a map, the record is
@@ -399,11 +399,15 @@ impl Equality {
             (Some(value), None) => (value, is),
             (None, Some(value)) => (value, this),
             (None, None) => {
-                // A side whose variables all have values and which
-                // still is no value (a rest that is not a map) equals
+                // A side whose variables are all decided, each a value or
+                // missing, and which still is no value (a rest that is not
+                // a map, a missing value and no member of a map) equals
                 // nothing.
-                let environment = base.environment();
-                if this.is_bound(&environment) || is.is_bound(&environment) {
+                let decided = |side: &Pattern| {
+                    let mut terms = side.terms().into_iter();
+                    !side.has_blank() && terms.all(|term| base.lookup(term).is_ok())
+                };
+                if decided(this) || decided(is) {
                     return Ok(None);
                 }
                 return Err(EvaluationError::ConstraintViolation {
@@ -430,6 +434,7 @@ mod tests {
     use super::*;
     use crate::corpus::Composite;
     use crate::corpus::Type as ValueType;
+    use crate::type_system::Primitive;
     use futures_util::TryStreamExt;
 
     /// Two integer variables, one bound to a float a read of another
@@ -461,6 +466,43 @@ mod tests {
                 carried.into_iter().collect::<Vec<_>>(),
                 "{float} into y"
             );
+        }
+        Ok(())
+    }
+
+    /// A side decided to be missing, alone or as an item of a list,
+    /// equals no composite, though its type admits absence and the other
+    /// side holds a blank and so is no value either. A side nothing
+    /// decided is still an error.
+    #[dialog_common::test]
+    async fn it_equates_a_missing_value_with_no_composite() -> Result<(), EvaluationError> {
+        let missing = Term::<Any>::typed_var("x", Kind::from(Primitive::ALL).optional());
+        let open =
+            Pattern::map([(Value::String("m".into()), Term::<Any>::blank())]).expect("a map");
+        let mut row = Match::new();
+        row.bind_absent(&missing)?;
+        for side in [
+            Pattern::from(missing.clone()),
+            Pattern::list([missing.clone()]),
+            Pattern::tuple([Term::Constant(Value::from(1u32)), missing.clone()]),
+            Pattern::map([(Value::String("n".into()), Pattern::tuple([missing.clone()]))])
+                .expect("a map"),
+        ] {
+            for equality in [
+                Equality::between(side.clone(), open.clone()),
+                Equality::between(open.clone(), side.clone()),
+            ] {
+                let evaluated = equality.clone().evaluate(row.clone().seed());
+                let rows: Vec<Match> = evaluated.try_collect().await?;
+                assert!(rows.is_empty(), "{equality}: {rows:?}");
+
+                let undecided = equality.evaluate(Match::new().seed());
+                let error = undecided.try_collect::<Vec<Match>>().await.err();
+                assert!(
+                    matches!(error, Some(EvaluationError::ConstraintViolation { .. })),
+                    "{side:?}: {error:?}"
+                );
+            }
         }
         Ok(())
     }
