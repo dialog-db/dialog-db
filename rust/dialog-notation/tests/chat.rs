@@ -19,8 +19,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow, bail, ensure};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::phase::{self, Core, Definition, Kind, Relations, engine};
-use dialog_notation::{Analyzer, Error, Step, apply, check, check_forms, stage};
+use dialog_notation::{Analyzer, Error, Step, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_repository::{Branch, Stack};
@@ -700,7 +701,7 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
 /// Every word a claim types a value by: a member may be named as any of
 /// them, `:text`, and the word written bare as a key, `{text entity}`, is
 /// a keyed collection's key type.
-const TYPE_WORDS: [&str; 22] = [
+const TYPE_WORDS: [&str; 20] = [
     "text",
     "natural",
     "integer",
@@ -719,8 +720,6 @@ const TYPE_WORDS: [&str; 22] = [
     "integer32",
     "integer64",
     "integer128",
-    "float32",
-    "float64",
     "keyword",
     "any",
 ];

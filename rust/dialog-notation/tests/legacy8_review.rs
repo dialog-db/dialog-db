@@ -10,7 +10,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 
 #[path = "support/session.rs"]
@@ -22,23 +23,23 @@ const CLAIMS: &str = r#"
 (claim (:a/n8 natural8) :xyz.a/n8)
 (claim (:a/i integer) :xyz.a/i)
 (claim (:a/f float) :xyz.a/f)
-(claim (:a/f32 float32) :xyz.a/f32)
+(claim (:a/f2 float) :xyz.a/f2)
 (claim (:a/any any) :xyz.a/any)
 (claim (:r/n natural) :xyz.r/n)
 (claim (:r/n8 natural8) :xyz.r/n8)
 (claim (:r/i integer) :xyz.r/i)
 (claim (:r/f float) :xyz.r/f)
-(claim (:r/f32 float32) :xyz.r/f32)
+(claim (:r/f2 float) :xyz.r/f2)
 (claim (:a/n16 natural16) :xyz.a/n16)
 (claim (:a/i8 integer8) :xyz.a/i8)
-(claim (:b/f32 float32) :xyz.b/f32)
+(claim (:b/f2 float) :xyz.b/f2)
 (claim (:c/n8 natural8) :xyz.c/n8)
 (claim (:c/n16 natural16) :xyz.c/n16)
 (claim (:c/n natural) :xyz.c/n)
 (claim (:c/i integer) :xyz.c/i)
 (claim (:c/i8 integer8) :xyz.c/i8)
 (claim (:c/f float) :xyz.c/f)
-(claim (:c/f32 float32) :xyz.c/f32)
+(claim (:c/f2 float) :xyz.c/f2)
 (claim (:c/n8-any any) :xyz.c/n8)
 (claim (:a/n32 natural32) :xyz.a/n32)
 (claim (:a/n64 natural64) :xyz.a/n64)
@@ -208,8 +209,8 @@ fn it_refuses_a_result_tied_into_another_number_type() {
             "(?p :a/i16 ?x) ({:of ?x :subtract 1} math/difference ?s) (?r = ?s)",
         ),
         (
-            "(?p :c/f ?r)",
-            "(?p :a/f32 ?x) ({:of ?x :times 2} math/product ?s) (?s = ?r)",
+            "(?p :c/n ?r)",
+            "(?p :a/f2 ?x) ({:of ?x :times 2} math/product ?s) (?s = ?r)",
         ),
         (
             "(?p :c/recn {:v ?r})",
@@ -251,7 +252,7 @@ fn it_accepts_a_result_tied_into_its_own_number_type() {
     for document in [
         "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
         "(deduce (?p :c/n ?r) (?p :a/n ?x) (?r = ?t) ({:of ?x :with 1} math/sum ?t))",
-        "(deduce (?p :c/f32 ?r) (?p :a/n ?x) ({:of ?x :by 2} math/quotient ?s) (?r = ?s))",
+        "(deduce (?p :c/f2 ?r) (?p :a/n ?x) ({:of ?x :by 2} math/quotient ?s) (?r = ?s))",
         "(deduce (?p :dst/any ?r) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?r = ?s))",
         "(select (?p :a/n ?x) (?p :r/n ?a) (?a = ?b) ({:of ?x :with 1} math/sum ?b))",
         "(view/html (?p :app/page [:h1 {:onclick (:app/n8! {:n ?n})} ?t]) (?p :app/title ?t) (?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?s) (?n = ?s))",
@@ -271,10 +272,10 @@ fn it_accepts_a_result_tied_into_its_own_number_type() {
 fn it_refuses_arithmetic_of_a_tie_of_two_number_types() {
     let mut wrong = Vec::new();
     for body in [
-        "(?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a)",
-        "(?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?b = ?a) ({:of ?x :with 1} math/sum ?a)",
-        "(?p :a/f ?x) (?p :r/f ?a) (?p :r/f32 ?b) (?a = ?c) (?c = ?b) ({:of ?x :with 1} math/sum ?a)",
-        "(?p :a/f ?x) (?c = ?b) ({:of ?x :with 1} math/sum ?a) (?p :r/f ?a) (?a = ?c) (?p :r/f32 ?b)",
+        "(?p :a/f ?x) (?p :r/f ?a) (?p :r/n ?b) (?a = ?b) ({:of ?x :with 1} math/sum ?a)",
+        "(?p :a/f ?x) (?p :r/f ?a) (?p :r/n ?b) (?b = ?a) ({:of ?x :with 1} math/sum ?a)",
+        "(?p :a/f ?x) (?p :r/f ?a) (?p :r/n ?b) (?a = ?c) (?c = ?b) ({:of ?x :with 1} math/sum ?a)",
+        "(?p :a/f ?x) (?c = ?b) ({:of ?x :with 1} math/sum ?a) (?p :r/f ?a) (?a = ?c) (?p :r/n ?b)",
         "(?p :a/n ?x) (?p :r/n ?a) (?p :r/i ?b) (?a = ?b) ({:of ?a :with 1} math/sum ?r)",
         "(?p :a/n8 ?x) (?p :a/n ?y) (?x = ?y) ({:of ?x :with 1} math/sum ?r)",
     ] {

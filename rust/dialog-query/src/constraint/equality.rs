@@ -82,8 +82,7 @@ fn read(bound: Result<(), EvaluationError>) -> Result<bool, EvaluationError> {
 
 /// `value` read as a value of `kind`, the type of the variable an
 /// equality carries it into: through its lens where `kind` holds
-/// `value`'s own type (a `float:32` reads a peer's `0.1` as its own
-/// `0.1`), and only as the number it is where `kind` holds another
+/// `value`'s own type (a `natural:8` reads a peer's `300` as nothing), and only as the number it is where `kind` holds another
 /// number type, as a join of a read of one number type with a read of
 /// another matches by exact value (#1078): the float `3.0` is the
 /// integer `3`, the float `3.5` is no integer. `None` for a value
@@ -101,10 +100,15 @@ fn read_in(meet: &Kind, value: &Value) -> Option<Value> {
 /// the rule meets by value (#1078); then the number `into`'s type holds
 /// exactly (the float `3.0` into an integer is `3`), or none (the float
 /// `3.5` is no integer), as `Equality::holds` compares the two when both
-/// are bound. A constant `from` is read at planning (`read_literals`).
+/// are bound. A number written out is carried as the number it is, or not
+/// at all where `into`'s type does not hold it ([`Kind::holds_written`]):
+/// `?x = 1.5` gives a natural `?x` no value, and not `1`.
 fn propagated(from: &Term<Any>, into: &Term<Any>, value: Value) -> Option<Value> {
     match (from, into.kind()) {
         (Term::Variable { .. }, Some(kind)) if from.kind().is_some() => read_in(&kind, &value),
+        (Term::Constant(_), Some(kind)) if value.data_type().is_number() => {
+            kind.holds_written(&value)
+        }
         _ => Some(value),
     }
 }
@@ -167,11 +171,14 @@ impl Equality {
     /// compared as each was read ([`Self::holds`]), as a join of the two
     /// reads meets them: `4.3` read as `any` is not the natural `4` (#1081),
     /// and `!=`, the absence of this, keeps exactly the rows the join leaves
-    /// out. Two other values of variables of declared types, and two numbers
-    /// where one is read through a sized float, are compared through the meet of their types ([`Kind::intersect`]): one the meet
+    /// out. Two other values of variables of declared types are compared
+    /// through the meet of their types ([`Kind::intersect`]): one the meet
     /// does not read is no value of the joined variable, so it equals
     /// nothing.
     fn read_as_one(this: &Term<Any>, is: &Term<Any>, this_val: &Value, is_val: &Value) -> bool {
+        if this_val.data_type().is_number() && is_val.data_type().is_number() {
+            return Self::holds(this_val, is_val);
+        }
         let meet = match (this, is) {
             (Term::Variable { .. }, Term::Variable { .. }) => this
                 .kind()
@@ -179,9 +186,7 @@ impl Equality {
                 .and_then(|(this, is)| this.intersect(&is)),
             _ => None,
         };
-        let numbers = this_val.data_type().is_number() && is_val.data_type().is_number();
         match meet {
-            Some(meet) if numbers && meet.float_view().is_none() => Self::holds(this_val, is_val),
             Some(meet) => match (meet.view(this_val.clone()), meet.view(is_val.clone())) {
                 (Some(this_val), Some(is_val)) => Self::holds(&this_val, &is_val),
                 _ => false,
@@ -239,7 +244,11 @@ impl Equality {
     /// Returns `Some(cost)` if the constraint can be evaluated (at least one term is bound).
     /// Returns `None` if the constraint cannot be evaluated yet (neither term is bound).
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
-        if self.this.is_bound(env) | self.is.is_bound(env) {
+        // A side that is only ever built, the set of what its parts
+        // are, is no way to bind its variables from the other side.
+        let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
+        if (self.this.is_bound(env) | self.is.is_bound(env)) && ready(&self.this) && ready(&self.is)
+        {
             Some(EQUALITY_COST)
         } else {
             None
@@ -370,7 +379,7 @@ impl Equality {
         if absent(this) || absent(is) {
             return Ok(None);
         }
-        let (value, other) = match (this.build(&base), is.build(&base)) {
+        let (value, other) = match (this.make(&base)?, is.make(&base)?) {
             // Two numbers of one value are equal whatever types they
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.

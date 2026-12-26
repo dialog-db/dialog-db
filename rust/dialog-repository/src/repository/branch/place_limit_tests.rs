@@ -63,6 +63,33 @@ async fn store_as_peer<S: PeerSpace>(
     Ok(())
 }
 
+/// Stores `fact` as a peer would, as raw index entries, standing at the
+/// version after the branch's head: the newest claim of its cell.
+async fn store_newer_as_peer<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    fact: Fact,
+) -> Result<()> {
+    let manifest = dialog_search_tree::Manifest::default();
+    let mut datum = Datum::for_fact(&fact);
+    datum.absorb_versions([&super::undecodable_tests::next_version(branch)?]);
+    let entries = [
+        EntityKey::from_fact(&fact, &manifest).into_key(),
+        AttributeKey::from_fact(&fact, &manifest).into_key(),
+        ValueKey::from_fact(&fact, &manifest).into_key(),
+    ]
+    .into_iter()
+    .map(|key| (key, State::Added(datum.clone())))
+    .collect();
+    branch
+        .commit(stream::iter(Vec::<Instruction>::new()))
+        .with_entries(entries)
+        .perform(session)
+        .await?;
+    branch.refresh(session).await?;
+    Ok(())
+}
+
 /// The values a read of `the` declared `declared` (none for no type)
 /// answers, read many.
 async fn read<S: PeerSpace>(
@@ -71,7 +98,18 @@ async fn read<S: PeerSpace>(
     the: &str,
     declared: Option<&str>,
 ) -> Result<Vec<Value>> {
-    let mut field = json!({ "the": the, "cardinality": "many" });
+    read_under(branch, session, the, declared, "many").await
+}
+
+/// [`read`] under `cardinality`.
+async fn read_under<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    the: &str,
+    declared: Option<&str>,
+    cardinality: &str,
+) -> Result<Vec<Value>> {
+    let mut field = json!({ "the": the, "cardinality": cardinality });
     if let Some(declared) = declared {
         field["as"] = declared.into();
     }
@@ -249,5 +287,60 @@ async fn a_rule_copying_a_peer_decimal_past_the_place_limit_does_not_block_commi
         .publish()
         .perform(&session)
         .await?;
+    Ok(())
+}
+
+/// Under cardinality one, a read elects the newest claim it can read. A
+/// peer's newest claim past the place limit is omitted by a `decimal:`,
+/// `decimal:2` and `integer:` read, so the older claim at the limit beneath
+/// it answers there, as `natural:8` passes over a newest `300`. A `float:`
+/// read and a read with no type elect the newest claim.
+#[dialog_common::test]
+async fn a_newest_peer_claim_past_the_place_limit_leaves_the_older_claim_to_answer() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let item = Entity::new()?;
+    let (past, at) = (decimal(limit()? + 5)?, decimal(limit()?)?);
+    branch
+        .transaction()
+        .assert(AttributeStatement {
+            the: the!("item/size"),
+            of: item.clone(),
+            is: at.clone(),
+            cardinality: None,
+        })
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    store_newer_as_peer(
+        &branch,
+        &session,
+        Fact {
+            the: "item/size".parse()?,
+            of: item,
+            is: past.clone(),
+        },
+    )
+    .await?;
+
+    let floored = |text: &str| -> Result<Value> { Ok(Value::Decimal(text.parse()?)) };
+    for (declared, expected) in [
+        ("decimal:", at.clone()),
+        ("decimal:2", floored("-0.41")?),
+        ("integer:", Value::SignedInt(-1)),
+    ] {
+        let read = read_under(&branch, &session, "item/size", Some(declared), "one").await?;
+        assert!(same_numbers(&read, &[expected]), "{declared}: {read:?}");
+    }
+    for declared in [Some("float:"), None] {
+        let read = read_under(&branch, &session, "item/size", declared, "one").await?;
+        assert_eq!(read.len(), 1, "{declared:?}: {read:?}");
+        assert!(
+            !read[0].same_number(&at),
+            "{declared:?} elects the newest claim: {read:?}"
+        );
+    }
     Ok(())
 }

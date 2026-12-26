@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
+use dialog_corpus::tree::APPROVED_WITH;
 use dialog_query::rule::canonical::Label;
 
 use crate::Error;
@@ -158,6 +159,11 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
                 .is_some_and(|rest| rest.starts_with('.'));
         if crate::compile::writes_into_dialog(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
+        }
+        // That two rules are approved together is a member's to write,
+        // and no rule's to conclude.
+        if attribute == APPROVED_WITH && matches!(definition.kind, Kind::Deduce | Kind::Induce) {
+            return Err(Error::Approves);
         }
     }
     Ok(())
@@ -469,9 +475,18 @@ fn rules(
         .collect::<Result<Vec<_>, _>>()?;
     let mut heads = Vec::new();
     for fact in &definition.assert {
+        let mut read = head(fact)?;
+        // How a number is spelled types no write: one a claim of a number
+        // type writes stands typed by it, and any other is stored as it
+        // is, compared with nothing but itself (#1510).
+        if definition.kind != Kind::Deduce && bare_number(&fact.is) {
+            for field in &mut read.fields {
+                field.kind = None;
+            }
+        }
         heads.push(Written {
             retract: false,
-            read: head(fact)?,
+            read,
         });
     }
     for fact in &definition.retract {
@@ -576,7 +591,7 @@ fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
 
 /// The type a constant carries, by its word: `false` is a boolean. All
 /// numbers are one band; a whole number not below zero is a natural.
-fn carried(constant: &Value) -> Option<&'static str> {
+pub(super) fn carried(constant: &Value) -> Option<&'static str> {
     match constant {
         Value::String(_) => Some("text"),
         Value::Boolean(_) => Some("boolean"),
@@ -586,6 +601,12 @@ fn carried(constant: &Value) -> Option<&'static str> {
         Value::Float(_) => Some("float"),
         _ => None,
     }
+}
+
+/// Whether `is` is a number written out and typed by nothing.
+fn bare_number(is: &Syntax) -> bool {
+    let is = option(is).unwrap_or(is);
+    matches!(is, Syntax::Constant(number) if number.data_type().is_number())
 }
 
 /// A value's term, its type and whether it may be missing: `(option
@@ -604,9 +625,9 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     if let Some((word, term)) = typed(is) {
         return (term.clone(), Some(word.to_string()), false);
     }
-    // A number a sized float reads is its nearest value of the type,
-    // however the number came to stand there (written in, or put in for
-    // a variable `=` ties to it).
+    // A number typed by its claim is the value of that type, a float's
+    // nearest, however the number came to stand there (written in, or put
+    // in for a variable `=` ties to it).
     if let Some((word, number)) = super::typed_number(is) {
         let near = super::resolve::nearest(number, &super::claim::Type::Word(word.to_string()));
         return (near, Some(word.to_string()), false);
@@ -911,6 +932,39 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     }
                 }
                 Ok(application(label("coalesce")?, Vec::new(), terms))
+            }
+            // `({:of ?effects :by [:assert _]} collection/partition {:match
+            // ?asserts :rest ?others})`: the engine's partition, its
+            // cells the members of the two records.
+            crate::compile::PARTITION => {
+                let (Syntax::Map(given), Syntax::Map(made)) = (left, right) else {
+                    return Err(Error::Refused(format!(
+                        "{tree}: a partition takes a record and gives one, `({{:of ?all :by \
+                         PATTERN}} collection/partition {{:match ?fitting :rest ?others}})`"
+                    )));
+                };
+                let mut terms = BTreeMap::new();
+                for (entries, cells) in [(given, ["of", "by"]), (made, ["match", "rest"])] {
+                    for (key, part) in entries {
+                        match member(key) {
+                            Some(cell) if cells.contains(&cell) => {
+                                terms.insert(cell.to_string(), part.clone());
+                            }
+                            _ => {
+                                return Err(Error::Refused(format!(
+                                    "{tree}: a partition takes `:{}` and `:{}` there, and {key} \
+                                     is neither",
+                                    cells[0], cells[1]
+                                )));
+                            }
+                        }
+                    }
+                }
+                Ok(application(
+                    label(crate::compile::PARTITION)?,
+                    Vec::new(),
+                    terms,
+                ))
             }
             other => Err(Error::Unsupported(format!(
                 "{tree}: the constraint `{other}` has no spelling in a rule of the notation yet"

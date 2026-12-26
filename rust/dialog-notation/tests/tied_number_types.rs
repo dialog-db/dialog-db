@@ -8,7 +8,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::{Fact, Relation, Selector, Value};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use futures_util::TryStreamExt as _;
 
 #[path = "support/session.rs"]
@@ -16,7 +17,7 @@ mod session;
 use session::Notebook;
 
 /// What `?n` and what is tied to it are read as.
-const READ: [&str; 8] = [
+const READ: [&str; 7] = [
     "natural",
     "natural8",
     "natural32",
@@ -24,13 +25,10 @@ const READ: [&str; 8] = [
     "integer8",
     "integer32",
     "float",
-    "float32",
 ];
 
 /// What `?n` is written into.
-const WRITTEN: [&str; 6] = [
-    "natural", "natural8", "integer", "integer8", "float", "float32",
-];
+const WRITTEN: [&str; 5] = ["natural", "natural8", "integer", "integer8", "float"];
 
 /// A claim of each type for a read and for a write, `c:1`, which holds 3 as
 /// every type, and `c:2`, which holds another number as each.
@@ -65,8 +63,8 @@ fn premises(a: &str, b: &str) -> [String; 3] {
     ]
 }
 
-/// Whether a select or a page writes a number read as both `a` and `b` into
-/// `into`: where one of the two holds no more than `into` does.
+/// Whether a select, a page or a rule writes a number read as both `a` and
+/// `b` into `into`: where one of the two holds no more than `into` does.
 fn is_written(a: &str, b: &str, into: &str) -> bool {
     let holds: &[&str] = match into {
         "natural" => &["natural", "natural8", "natural32"],
@@ -80,21 +78,10 @@ fn is_written(a: &str, b: &str, into: &str) -> bool {
             "integer32",
         ],
         "integer8" => &["integer8"],
-        "float" => &["float", "float32"],
-        "float32" => &["float32"],
+        "float" => &["float"],
         other => panic!("no {other} is written here"),
     };
     holds.contains(&a) || holds.contains(&b)
-}
-
-/// Whether a rule concludes such a number into `into`: as [`is_written`], but
-/// one read as a `float32` only where `into` holds both, as the engine rounds
-/// what it joins with a `float32` (#1142).
-fn is_concluded(a: &str, b: &str, into: &str) -> bool {
-    match a == "float32" || b == "float32" {
-        true => into == "float" && a.starts_with("float") && b.starts_with("float"),
-        false => is_written(a, b, into),
-    }
 }
 
 /// Between a rule and the commands that run it, in what [`answered`] submits.
@@ -202,10 +189,7 @@ async fn written_scenario(form: usize) -> Result<()> {
                     ),
                 ];
                 for (kind, (definition, select, row)) in cases.into_iter().enumerate() {
-                    let written = match kind {
-                        2 | 3 => is_concluded(a, b, into),
-                        _ => is_written(a, b, into),
-                    };
+                    let written = is_written(a, b, into);
                     let expected = written.then(|| vec![row]);
                     let found = answered(&mut notebook, &definition, &select).await?;
                     if kind == 3 && written {
@@ -244,19 +228,19 @@ async fn it_writes_a_number_tied_along_a_chain_to_one_of_another_type() -> Resul
     written_scenario(2).await
 }
 
-/// A `float32` and a number of another type are one where a `float32` holds
-/// it, and only that number is written, never the nearest one: `0.1` and
-/// 16777217 match no `float32`. A rule, which would conclude the nearest
-/// (#1142), is refused where a select and a page are taken.
+/// A `float` and a number of another type are one where they are the same
+/// number, and only that number is written, never the nearest one: no `float`
+/// is 9007199254740993, and `0.1` is not the `0.1` a single float holds. A
+/// rule concludes what a select and a page write (#1142).
 #[dialog_common::test]
-async fn it_never_writes_the_nearest_float32() -> Result<()> {
+async fn it_never_writes_the_nearest_float() -> Result<()> {
     for (kind, into, facts, one, sent) in [
         (
             "float",
-            "float32",
+            "float",
             "(assert (c:1 :c/a 0.5)) (assert (c:1 :c/g 0.5))
-             (assert (c:2 :c/a 0.1)) (assert (c:2 :c/g 0.1))
-             (assert (c:3 :c/a 16777217.0)) (assert (c:3 :c/g 16777216.0))",
+             (assert (c:2 :c/a 0.1)) (assert (c:2 :c/g 0.10000000149011612))
+             (assert (c:3 :c/a 9007199254740994.0)) (assert (c:3 :c/g 9007199254740992.0))",
             "0.5",
             "0.5",
         ),
@@ -264,16 +248,16 @@ async fn it_never_writes_the_nearest_float32() -> Result<()> {
             "natural",
             "natural",
             "(assert (c:1 :c/a 3)) (assert (c:1 :c/g 3.0))
-             (assert (c:3 :c/a 16777217)) (assert (c:3 :c/g 16777216.0))",
+             (assert (c:3 :c/a 9007199254740993)) (assert (c:3 :c/g 9007199254740992.0))",
             "3",
             "3",
         ),
         // Written into the float it is tied to, a whole number is that float.
         (
             "natural",
-            "float32",
+            "float",
             "(assert (c:1 :c/a 3)) (assert (c:1 :c/g 3.0))
-             (assert (c:3 :c/a 16777217)) (assert (c:3 :c/g 16777216.0))",
+             (assert (c:3 :c/a 9007199254740993)) (assert (c:3 :c/g 9007199254740992.0))",
             "3.0",
             "3",
         ),
@@ -281,7 +265,7 @@ async fn it_never_writes_the_nearest_float32() -> Result<()> {
             "integer32",
             "integer",
             "(assert (c:1 :c/a -3)) (assert (c:1 :c/g -3.0))
-             (assert (c:3 :c/a 16777217)) (assert (c:3 :c/g 16777216.0))",
+             (assert (c:3 :c/a 2147483647)) (assert (c:3 :c/g 2147483648.0))",
             "-3",
             "-3",
         ),
@@ -289,7 +273,7 @@ async fn it_never_writes_the_nearest_float32() -> Result<()> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(&format!(
-                "(claim (:c/a {kind}) :mt.c/a) (claim (:c/g float32) :mt.c/g)
+                "(claim (:c/a {kind}) :mt.c/a) (claim (:c/g float) :mt.c/g)
                  (claim (:o/x {into}) :mt.o/x) (claim (:r/x* {into}) :mt.r/x)
                  (claim (:send/x {{:x {into}}}) :mt.send/x) {facts}"
             ))
@@ -320,11 +304,15 @@ async fn it_never_writes_the_nearest_float32() -> Result<()> {
             assert_eq!(rows, Some(vec![row]), "{page}");
             let rule = format!("(deduce (?c :r/x* ?n) {premises})");
             let rows = answered(&mut notebook, &rule, "(select (?c :r/x* ?v))").await?;
-            assert_eq!(rows, None, "{rule}");
+            assert_eq!(rows, Some(vec![format!("(c:1 :r/x* {one})")]), "{rule}");
             let rule = induce(&at.to_string(), into, premises);
             let select = format!("(select (?c :ind/k{at} ?v))");
             let rows = answered(&mut notebook, &rule, &select).await?;
-            assert_eq!(rows, None, "{rule}");
+            assert_eq!(
+                rows,
+                Some(vec![format!("(c:1 :ind/k{at} {one})")]),
+                "{rule}"
+            );
         }
     }
     Ok(())
@@ -337,7 +325,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(&document()).await?;
     let premises = "(?c :c/float ?n) (?c :c/integer ?b) (?n <= ?b) (?n >= ?b)";
-    let sized = "(?c :c/natural ?n) (?c :c/float32 ?b) (?n <= ?b) (?n >= ?b)";
+    let sized = "(?c :c/natural ?n) (?c :c/float ?b) (?n <= ?b) (?n >= ?b)";
     for (definition, select, row) in [
         (
             String::new(),
@@ -363,7 +351,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
             "(select (?c :ind/k0 ?v))".to_string(),
             "(c:1 :ind/k0 3.0)",
         ),
-        // The way left to a rule where a tie to a `float32` is refused.
+        // The way left to a rule where a tie to a `float` is refused.
         (
             induce("1", "natural", sized),
             "(select (?c :ind/k1 ?v))".to_string(),
@@ -380,7 +368,7 @@ async fn it_writes_a_float_compared_with_a_whole_number() -> Result<()> {
 /// 2^53 too, where a `float` begins to round, by a select and by both kinds
 /// of rule, in either order and into either type.
 #[dialog_common::test]
-async fn it_never_writes_the_nearest_float() -> Result<()> {
+async fn it_writes_the_float_a_whole_number_is_exactly() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(

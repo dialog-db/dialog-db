@@ -17,12 +17,15 @@
 //! | declared | the notation's code gives a row for |
 //! |---|---|
 //! | `syntax/read` | each form [`parse_document`] reads of the text: `at`, its place among them; `tree`, the form as data ([`Syntax::value`](crate::Syntax::value)); its range |
-//! | `syntax/expand` | the form given as `tree`, expanded by the rules about syntax of the prelude and its built-in `view/html` ([`Rules::prelude`]) alone, no host's macro and no macro's check of a handler's command: `expanded`, the claim it declares beside its rule, where it declares one, then its core form ([`Core::form`](crate::phase::Core::form)), each as data; `said`, the refusal of it, a record of `code`, `message` and `path` |
+//! | `syntax/expand` | the form given as `tree`, expanded by Dialog's own words and the built-in `view/html` ([`Words::new`]) alone, no host's macro and no macro's check of a handler's command: `expanded`, the claim it declares beside its rule, where it declares one, then its core form ([`Core::form`](crate::phase::Core::form)), each as data; `said`, the refusal of it, a record of `code`, `message` and `path` |
 //! | `syntax/analyze` | each thing [`Analyzer::analyze`] says of the forms together: `at`, the form it is about; `severity`, `"error"` or `"warning"`; `code`, its kind as a word; `message`; `path`, the way to the part of the form it is about |
 //!
-//! `syntax/expand` is a function of the form alone: the prelude is
-//! compiled in, and a rule about syntax a document defines is not read,
-//! so a form only such a rule expands expands to nothing here. A refusal
+//! `syntax/expand` is a function of the form alone: Dialog's own words
+//! are compiled in, and a rule about syntax a document defines is not
+//! read, so a form only such a rule expands expands to nothing here.
+//! Nor does `syntax/analyze` expand by one: the rule engine evaluates
+//! them over a branch, which neither is given. It refuses the rule,
+//! saying so, and a form of its word is one nothing defines. A refusal
 //! is a row, not a failure of the query: a query over the forms of many
 //! texts answers for each, and a form refused is said where it is, as
 //! `syntax/analyze` says it. Its `path` is the way into the form as
@@ -64,7 +67,7 @@ use crate::analyze::Analyzer;
 use crate::data;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
-use crate::phase::Rules;
+use crate::phase::Words;
 use crate::written::{Point, Segment, Span};
 use crate::{Error, Syntax};
 
@@ -90,7 +93,7 @@ pub(crate) fn named(keyword: &str) -> Option<&'static str> {
 
 /// Hold the notation's code for `syntax/read`, `syntax/expand` and
 /// `syntax/analyze` in `env`, the environment queries run in: the
-/// reader, the expander by the prelude, and an analyzer over what
+/// reader, the expander by Dialog's own words, and an analyzer over what
 /// `analyzer` defines now (temporary, see the module docs). Asking one
 /// where nothing is held fails the query with
 /// [`EvaluationError::Unsupplied`].
@@ -117,7 +120,7 @@ impl SyntaxRead for Read {
     }
 }
 
-/// `syntax/expand`: the rules about syntax of the prelude.
+/// `syntax/expand`: Dialog's own words.
 #[derive(Debug)]
 pub struct Expand;
 
@@ -160,12 +163,12 @@ fn forms(text: &str) -> Vec<Output> {
         .collect()
 }
 
-/// The row of `syntax/expand` for `tree`: the forms the prelude expands
-/// it to, or what is refused of it. A value that is no form is said to
+/// The row of `syntax/expand` for `tree`: the forms it expands
+/// to, or what is refused of it. A value that is no form is said to
 /// be one, as `syntax/analyze` says it.
 ///
-/// The rules are the prelude's and its one built-in macro, `view/html`
-/// ([`Rules::prelude`]): a macro a host registers with
+/// The words are Dialog's own and its one built-in macro, `view/html`
+/// ([`Words::new`]): a macro a host registers with
 /// [`Analyzer::with_macro`](crate::Analyzer::with_macro) is not known
 /// here, and no macro's check of what a document declares is asked, so
 /// a handler's command is not checked.
@@ -187,7 +190,7 @@ fn expansion(tree: &Value) -> Output {
                 true => form.value(),
                 false => Syntax::Said(Box::new(form), relations.clone()).value(),
             };
-            match (misplaced.first(), Rules::prelude().expanded(&form)) {
+            match (misplaced.first(), Words::new().expanded(&form)) {
                 (Some(said), _) => refused(code(said), said.message.clone(), &said.path[1..]),
                 (_, Ok(None)) => (Vec::new(), Vec::new()),
                 (_, Ok(Some((core, claim)))) => match claim
@@ -354,12 +357,19 @@ fn word(error: &Error) -> &str {
         Error::NameWithin(_) => "name-within",
         Error::Unknown(_) => "unknown",
         Error::Undeclared(_) => "undeclared",
+        Error::Unclaimed(_) => "unclaimed",
+        Error::ReadUnmarked(_) => "read-unmarked",
+        Error::OnlyOptional(..) => "only-optional",
+        Error::WritesOptional(..) => "writes-optional",
         Error::Unfitting(..) => "unfitting",
         Error::Forged(_) => "forged",
         Error::Concluded(_) => "concluded",
         Error::Placed(..) => "placed",
         Error::Subjectless(_) => "subjectless",
+        Error::SizedFloat(_) => "sized-float",
         Error::Refused(_) => "refused",
+        Error::SetPattern(..) => "set-pattern",
+        Error::Collected(_) => "collected-variable",
         Error::Unplaced(_) => "unplaced",
         Error::Sent(_) => "sent",
         Error::UnknownLayer(..) => "unknown-layer",
@@ -373,6 +383,8 @@ fn word(error: &Error) -> &str {
         Error::Unsafe(_) => "unsafe",
         Error::Unchecked(_) => "unchecked",
         Error::Several(..) => "several",
+        Error::Together(..) => "together",
+        Error::Unsettled(..) => "unsettled",
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
         Error::Cardinality(..) => "cardinality",
@@ -397,10 +409,12 @@ fn word(error: &Error) -> &str {
         Error::EventKey(..) => "event-key",
         Error::EventRead(..) => "event-read",
         Error::Handler(..) => "handler",
+        Error::Posted(..) => "posted",
         Error::Unbuilt(..) => "unbuilt",
         Error::TypesNoRead(..) => "types-no-read",
         Error::Inert(_) => "inert",
         Error::DialogOwned(_) => "dialog-owned",
+        Error::Approves => "approves",
         Error::Derived(_) => "derived",
         Error::InvalidRelation(_) => "invalid-relation",
         Error::Unlisted(_) => "unlisted",
@@ -416,6 +430,7 @@ fn word(error: &Error) -> &str {
         Error::Unnamed(..) => "unnamed",
         Error::Untriggerable(_) => "untriggerable",
         Error::Ambiguous(..) => "ambiguous",
+        Error::TwoMeanings(..) => "two-meanings",
         Error::PremisedWrite(_) => "premised-write",
         Error::Bare(_) => "bare",
         Error::Retired(..) => "retired",

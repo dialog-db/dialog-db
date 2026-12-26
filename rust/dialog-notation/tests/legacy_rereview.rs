@@ -1,6 +1,6 @@
 //! The checks the re-review of the legacy-removal fix round probed: a
 //! number written out reaching a formula through a variable, a quotient
-//! of a read of `any` by a whole float, a literal kept in a `float32`
+//! of a read of `any` by a whole float, a literal kept in a `float`
 //! field read back by a pattern, and one variable tied to one number
 //! written two ways.
 
@@ -8,7 +8,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -19,7 +20,7 @@ const CLAIMS: &str = r#"
 (claim (:src/any any) :xyz.src/any)
 (claim (:dst/n natural) :xyz.dst/n)
 (claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f32 float32) :xyz.dst/f32)
+(claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/any any) :xyz.dst/any)
 (claim (:app/title text) :xyz.app/title)
 (claim (:x/pair {:a any :b any}) :xyz.x/pair)"#;
@@ -105,35 +106,35 @@ async fn a_quotient_of_any_by_a_whole_float_answers_as_before() -> Result<()> {
 }
 
 /// The nearest-float ruling (the maintainer, 2026-12-15: a literal
-/// flowing into a float type takes the nearest value of that type). On
-/// 2860121f4 a literal is kept as written and only a read through the
-/// `float32` lens rounds it, so `16777217` written into a `float32` field
-/// reads `16777216.0` as `?v`, but a read of the field's value written
-/// out disagrees: `(?p :dst/f32 16777216)` misses it, and `(?p :dst/f32
-/// 16777217)` finds it and reports `16777217`, a value no `float32` is.
-/// Likewise `0.1` written in is not `(?v <= 0.1)`. Before the round both
-/// literals were refused, so every value kept was its own nearest
-/// `float32`. Required: the fact is the nearest `float32` however it is
-/// read.
+/// flowing into a float type takes the nearest value of that type): 2^53 + 1
+/// written into a `float` field is kept as 2^53, so a pattern of either
+/// number finds it, and what is reported is a float. `0.1` written in is
+/// `(?v <= 0.1)`.
 #[dialog_common::test]
-async fn a_literal_kept_in_a_float32_field_is_its_nearest_float32_however_read() -> Result<()> {
+async fn a_literal_kept_in_a_float_field_is_its_nearest_float_however_read() -> Result<()> {
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     notebook.submit(CLAIMS).await?;
     notebook
-        .submit("(assert (x:1 :dst/f32 16777217)) (assert (x:2 :dst/f32 0.1))")
+        .submit("(assert (x:1 :dst/f2 9007199254740993)) (assert (x:2 :dst/f2 0.1))")
         .await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/f32 16777216))").await?;
+    let (rows, _) = notebook
+        .submit("(select (?p :dst/f2 9007199254740992))")
+        .await?;
     assert!(
         rows.iter().any(|row| row.starts_with("(x:1 ")),
-        "x:1 reads 16777216.0 as ?v, and a read of 16777216 misses it: {rows:?}"
-    );
-    let (rows, _) = notebook.submit("(select (?p :dst/f32 16777217))").await?;
-    assert!(
-        !rows.iter().any(|row| row.ends_with(":dst/f32 16777217)")),
-        "a float32 fact reported as 16777217: {rows:?}"
+        "x:1 reads 9007199254740992.0 as ?v, and a read of 9007199254740992 misses it: {rows:?}"
     );
     let (rows, _) = notebook
-        .submit("(select (?p :dst/f32 ?v) (?v <= 0.1))")
+        .submit("(select (?p :dst/f2 9007199254740993))")
+        .await?;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.ends_with(":dst/f2 9007199254740993)")),
+        "a float fact reported as 9007199254740993: {rows:?}"
+    );
+    let (rows, _) = notebook
+        .submit("(select (?p :dst/f2 ?v) (?v <= 0.1))")
         .await?;
     assert!(
         rows.iter().any(|row| row.starts_with("(x:2 ")),

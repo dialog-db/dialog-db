@@ -12,7 +12,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow, bail};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -20,7 +21,7 @@ use session::Notebook;
 
 #[path = "support/spellings.rs"]
 mod spellings;
-use spellings::{renamed, spellings};
+use spellings::{orders, renamed, spellings};
 
 /// A relation of one value and a relation a select or a rule writes, of
 /// each type, and a command of a page that takes one.
@@ -28,7 +29,7 @@ const TYPES: [(&str, &str); 8] = [
     ("n", "natural"),
     ("i", "integer"),
     ("f", "float"),
-    ("g", "float32"),
+    ("g", "natural16"),
     ("m", "natural8"),
     ("t", "text"),
     ("b", "boolean"),
@@ -175,7 +176,7 @@ fn it_checks_a_head_fold_by_everything_its_variable_is_tied_to() -> Result<()> {
         ("i", "b", "i", Some("boolean")),
         ("n", "f", "f", None),
         ("n", "i", "f", Some("natural")),
-        // A number both hold is one a `float32` holds.
+        // A number both hold is one a `natural16` holds.
         ("f", "g", "g", None),
         ("n", "i", "n", None),
         ("n", "i", "i", None),
@@ -267,7 +268,7 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
         (
             "i",
             "g",
-            "reads ?n as float32 and integer, no one number type",
+            "reads ?n as integer and natural16, no one number type",
         ),
         (
             "n",
@@ -308,23 +309,28 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
 }
 
 /// A value bound to no type a claim writes is checked beside the types it
-/// is tied to, and neither is picked: a quotient takes the size of the
-/// float it flows into, and a `float` read tied to it does not fit a
-/// `float32`, whichever is written first.
+/// is tied to, and neither is picked: a quotient is a float, so where a
+/// text is tied to it no field holds both, whichever is written first.
 #[dialog_common::test]
 fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
     let analyzer = analyzer()?;
     let quotient = "({:of ?q :by 2} math/quotient ?n)";
-    assert_accepted(&analyzer, &fold("g"), &["(?c :c/n ?q)", quotient])?;
-    let premises = ["(?c :c/n ?q)", quotient, "(?c :c/f ?a)", "(?n = ?a)"];
-    for form in [fold("g"), send("g")] {
-        let write = match form.starts_with("(select") {
-            true => "(?c :out/g (max ?n))",
-            false => ":onclick (:send/g! {:x ?n})",
-        };
-        assert_mistyped(&analyzer, &form, &premises, write, "float")?;
+    assert_accepted(&analyzer, &fold("f"), &["(?c :c/n ?q)", quotient])?;
+    let premises = |read: &'static str| ["(?c :c/n ?q)", quotient, read, "(?n = ?a)"];
+    for (out, read, bound) in [
+        ("f", "(?c :c/t ?a)", "text"),
+        ("t", "(?c :c/t ?a)", "float"),
+        ("i", "(?c :c/f ?a)", "float"),
+    ] {
+        for form in [fold(out), send(out)] {
+            let write = match form.starts_with("(select") {
+                true => format!("(?c :out/{out} (max ?n))"),
+                false => format!(":onclick (:send/{out}! {{:x ?n}})"),
+            };
+            assert_mistyped(&analyzer, &form, &premises(read), &write, bound)?;
+        }
     }
-    assert_accepted(&analyzer, &fold("f"), &premises)
+    assert_accepted(&analyzer, &fold("f"), &premises("(?c :c/f ?a)"))
 }
 
 /// A variable is checked by all that ties bind its class to, at whatever
@@ -375,11 +381,10 @@ fn it_checks_a_chain_of_ties_as_a_direct_read() -> Result<()> {
     Ok(())
 }
 
-/// A count tied to a number of another type by one `=`, or read as one
-/// itself, is refused, as it was before ties were followed. Tied by more it
-/// is accepted: the two may be one number, and a view shows it.
+/// A count read as a number of another type, or tied to one, by one `=` or
+/// by more, is taken: the two may be one number (#1440).
 #[dialog_common::test]
-fn it_refuses_a_count_and_another_number_at_one_tie_alone() -> Result<()> {
+fn it_takes_a_count_tied_to_a_number_of_any_type() -> Result<()> {
     let analyzer = analyzer()?;
     let deduce = "(deduce (?c :out/i ?n) %)".to_string();
     for premises in [
@@ -387,12 +392,7 @@ fn it_refuses_a_count_and_another_number_at_one_tie_alone() -> Result<()> {
         &["(?c :c/s* (count ?n))", "(?c :c/i ?b)", "(?n = ?b)"],
     ] {
         for form in [&deduce, &send("n")] {
-            let found = alike(&analyzer, form, premises)?;
-            assert!(
-                matches!(&found, Some((Error::Refused(why), _))
-                    if why.contains("is a count, a natural") && why.contains("reads it as integer")),
-                "{form} {premises:?}: {found:?}"
-            );
+            assert_accepted(&analyzer, form, premises)?;
         }
     }
     let any = "(deduce (?c :out/a ?n) %)".to_string();
@@ -413,9 +413,8 @@ fn it_refuses_a_count_and_another_number_at_one_tie_alone() -> Result<()> {
 }
 
 /// A view that ties a count along a chain to a number of another type shows
-/// it where the two are one number and nowhere else. Whether a rule or a
-/// select of such a tie finds the row still depends on the order its
-/// premises run in, which is the engine's (#1440).
+/// it where the two are one number and nowhere else. `computed_numbers` asks
+/// the same of a select, a rule and an effect.
 #[dialog_common::test]
 async fn it_shows_a_count_tied_to_another_number_along_a_chain() -> Result<()> {
     let facts = "(assert (x:1 :c/label \"one\")) (assert (x:2 :c/label \"two\"))
@@ -445,14 +444,15 @@ async fn it_shows_a_count_tied_to_another_number_along_a_chain() -> Result<()> {
 fn it_lists_the_types_of_a_term_in_one_order() -> Result<()> {
     let analyzer = analyzer()?;
     let sum = "({:of ?n :with 1} math/sum ?r)";
-    let said = "({:of ?n :with 1} math/sum ?r) reads ?n as float and float32, no one number type";
+    let said =
+        "({:of ?n :with 1} math/sum ?r) reads ?n as natural and natural16, no one number type";
     for premises in [
-        &["(?c :c/f ?n)", "(?c :c/g ?n)", sum][..],
-        &["(?c :c/g ?n)", "(?c :c/f ?n)", "(?c :c/a ?n)", sum],
-        &["(?c :c/g ?n)", "(?c :c/f ?a)", "(?n = ?a)", sum],
+        &["(?c :c/n ?n)", "(?c :c/g ?n)", sum][..],
+        &["(?c :c/g ?n)", "(?c :c/n ?n)", "(?c :c/a ?n)", sum],
+        &["(?c :c/g ?n)", "(?c :c/n ?a)", "(?n = ?a)", sum],
         &[
             "(?c :c/g ?n)",
-            "(?c :c/f ?b)",
+            "(?c :c/n ?b)",
             "(?n = ?a)",
             "(?b = ?a)",
             sum,
@@ -497,14 +497,14 @@ fn it_refuses_two_sums_making_one_variable_alike() -> Result<()> {
         &analyzer,
         SELECT,
         &[
-            "(?c :c/f ?a)",
-            "(?c :c/f ?b)",
+            "(?c :c/n ?a)",
+            "(?c :c/n ?b)",
             "(?c :c/g ?d)",
             "({:of ?a :times ?d} math/product ?r)",
             "({:of ?b :times ?d} math/product ?s)",
         ],
-        "each of 2 premises of the form `({:of ? :times ?} math/product ?)` reads ? as float \
-         and ? as float32",
+        "each of 2 premises of the form `({:of ? :times ?} math/product ?)` reads ? as natural \
+         and ? as natural16",
     )?;
     assert_mistyped(
         &analyzer,
@@ -906,9 +906,9 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
                 let premises = [body[a], body[b], body[c]].join(" ");
                 let text = form.replace("BODY", &premises);
                 let mut analyzer = dialog_notation::Analyzer::new()?;
-                let claimed = dialog_notation::check(&analyzer, claims);
+                let claimed = dialog_notation::compiler::check(&analyzer, claims);
                 analyzer.applied(&claimed);
-                let checked = dialog_notation::check(&analyzer, &text);
+                let checked = dialog_notation::compiler::check(&analyzer, &text);
                 let refused = checked.refusals().next().map(|said| said.refusal.clone());
                 match refused {
                     Some(Some(Error::Refused(why))) => said.insert(why),
@@ -916,6 +916,177 @@ fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
                 };
             }
             assert_eq!(said.len(), 1, "{form} {body:?}: {said:#?}");
+        }
+    }
+    Ok(())
+}
+
+/// Programs of #1251, whose verdict followed the written order: a number
+/// that is a float and the length of a text or an integer, compared,
+/// divided and written. Each is accepted in every order or refused in
+/// every order with one message, whichever premise the select reports.
+#[dialog_common::test]
+fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
+    let analyzer = analyzer()?;
+    let form = "(select %)";
+    let mixed = [
+        "(?c :c/label ?z)",
+        "(?n = 1.5)",
+        "(?c :c/i ?a)",
+        "({:of ?a :with 1} math/sum ?b)",
+        "(?n = ?b)",
+        "({:of ?n :with 1} math/sum ?r)",
+    ];
+    let mut said = std::collections::BTreeSet::new();
+    for (document, names) in spellings(form, &mixed) {
+        // The first part of a select is a fact it reports.
+        if !document.starts_with("(select (?") || document.starts_with("(select (?n =") {
+            continue;
+        }
+        let as_written: BTreeMap<String, String> =
+            names.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
+        if renamed(&document, &as_written).starts_with("(select (?n =") {
+            continue;
+        }
+        let found = refusal(&analyzer, &document)?;
+        let Some((Error::Refused(_), message)) = found else {
+            bail!("{document}: {found:?}");
+        };
+        said.insert(renamed(&message, &as_written));
+    }
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said.iter().all(|said| said.contains("read ?a as a float")),
+        "{said:?}"
+    );
+
+    assert_accepted(
+        &analyzer,
+        SELECT,
+        &[
+            "(?c :c/f ?a)",
+            "(?n = ?a)",
+            "(?c :c/t ?b)",
+            "(?b text/length ?n)",
+            "({:of ?n :by 2} math/quotient ?r)",
+        ],
+    )?;
+    // A length is a natural beside a read of `any` too, and no float.
+    assert_mistyped(
+        &analyzer,
+        "(deduce (?c :out/f ?n) %)",
+        &["(?c :c/a ?n)", "(?c :c/t ?a)", "(?a text/length ?n)"],
+        "(?c :out/f ?n)",
+        "natural",
+    )
+}
+
+/// The names an author gives, where they are those Dialog-DB is given for
+/// what a select reports, `c0` and `c1`, the other way round: the refusal
+/// says the variable the author wrote.
+#[dialog_common::test]
+fn it_names_a_variable_called_as_a_column_is() -> Result<()> {
+    let analyzer = analyzer()?;
+    let mixed = [
+        "(?c5 :c/label ?c1)",
+        "(?c2 = 1.5)",
+        "(?c5 :c/i ?c0)",
+        "({:of ?c0 :with 1} math/sum ?c3)",
+        "(?c2 = ?c3)",
+        "({:of ?c2 :with 1} math/sum ?c4)",
+    ];
+    let mut said = std::collections::BTreeSet::new();
+    for order in orders(&mixed) {
+        // The first part of a select is a fact it reports.
+        if !order[0].starts_with("(?c5 ") {
+            continue;
+        }
+        let document = format!("(select {})", order.join(" "));
+        let found = refusal(&analyzer, &document)?;
+        let Some((Error::Refused(_), message)) = found else {
+            bail!("{document}: {found:?}");
+        };
+        said.insert(message);
+    }
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said.iter().all(|said| said.contains("read ?c0 as a float")),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+/// Variables tied to constants that are no one value are refused naming
+/// all of either, in words that do not follow the order the ties are
+/// written in: also where one more tie, or one more constant, is written
+/// after the two that clash first.
+#[dialog_common::test]
+fn it_says_every_constant_of_a_tie_in_one_order() -> Result<()> {
+    let analyzer = analyzer()?;
+    for (premises, variables, constants) in [
+        (
+            vec!["(?c :c/f ?n)", "(?n = 5)", "(?n = 1.5)"],
+            vec!["?n"],
+            "both 1.5 and 5,",
+        ),
+        (
+            vec![
+                "(?n = 5)",
+                "(?n = ?m)",
+                "(?m = 1.5)",
+                "(?m = ?d)",
+                "(?c :c/f ?d)",
+            ],
+            vec!["?d", "?m", "?n"],
+            "both 1.5 and 5,",
+        ),
+        (
+            vec!["(?n = 5)", "(?n = 6)", "(?n = 7)", "(?c :c/i ?n)"],
+            vec!["?n"],
+            "5, 6 and 7,",
+        ),
+        (
+            vec![
+                "(?n = 5)",
+                "(?m = 1.5)",
+                "(?n = ?m)",
+                "(?n = 7)",
+                "(?c :c/f ?n)",
+            ],
+            vec!["?m", "?n"],
+            "1.5, 5 and 7,",
+        ),
+        // One number, however it is written, is one constant.
+        (
+            vec!["(?n = 5)", "(?n = 5.0)", "(?n = 6)", "(?c :c/f ?n)"],
+            vec!["?n"],
+            "both 5 and 6,",
+        ),
+    ] {
+        for (document, names) in spellings(SELECT, &premises) {
+            let found = refusal(&analyzer, &document)?;
+            let Some((Error::Refused(_), message)) = found else {
+                bail!("{document}: {found:?}");
+            };
+            let back: BTreeMap<String, String> =
+                names.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
+            let message = renamed(&message, &back);
+            let verb = if variables.len() == 1 {
+                " is "
+            } else {
+                " are "
+            };
+            let Some((named, said)) = message.split_once(verb) else {
+                bail!("{document}: {message}");
+            };
+            // The variables are said by their names, which a renaming moves.
+            let mut named: Vec<&str> = named.split(", ").collect();
+            named.sort();
+            assert_eq!(named, variables, "{document}: {message}");
+            assert!(
+                said.starts_with(&format!("tied to {constants}")),
+                "{document}: {message}"
+            );
         }
     }
     Ok(())

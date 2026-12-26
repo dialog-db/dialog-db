@@ -20,7 +20,8 @@
 use anyhow::Result;
 use dialog_corpus::{Entity, Relation, Statement as _};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, ApplyError, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, ApplyError, Step};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as AttributeRelation;
 use dialog_query::query::Output as _;

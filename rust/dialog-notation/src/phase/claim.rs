@@ -64,6 +64,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dialog_corpus::Value;
+use dialog_corpus::tree::APPROVED_WITH;
 
 use crate::Error;
 use crate::syntax::Syntax;
@@ -290,8 +291,8 @@ impl Type {
                 )))
             }
             _ if option(written).is_some() => Err(Error::Refused(format!(
-                "{written}: `(option …)` types a member of a record; a relation of a value that \
-                 may be missing is read with `(option ?x)`"
+                "{written}: `(option …)` stands around the whole type a claim gives, `(option \
+                 text)`, or around a member's of a record, and inside no other type"
             ))),
             Syntax::Reference(word) if word == "any" => Ok(Type::Any),
             Syntax::Reference(word) if word == "keyword" => Ok(Type::Keyword),
@@ -516,8 +517,8 @@ pub(crate) fn number_holds(field: &str, value: &str) -> bool {
 /// float alone. A float type holds the float nearest a number written
 /// out, and refuses only one past its range (the maintainer, 2026-12-15:
 /// a literal flowing into a float type takes the nearest value of that
-/// type): `16777217` and `0.1` are `float32`s, `1e39` is none. `None`
-/// where it is none, or `word` is no number type.
+/// type): `9007199254740993` is a float. `None` where it is none, or `word`
+/// is no number type.
 /// A number a float type holds only to its nearest value is kept as that
 /// value where it is written (`super::resolve::nearest`); every other is
 /// kept as written.
@@ -544,9 +545,9 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
                 .contains(integer)
                 .then_some(Value::SignedInt(*integer))
         }
-        ("float", Value::UnsignedInt(natural)) => nearest_float(*natural as f64, size),
-        ("float", Value::SignedInt(integer)) => nearest_float(*integer as f64, size),
-        ("float", Value::Float(float)) => nearest_float(*float, size),
+        ("float", Value::UnsignedInt(natural)) => finite(*natural as f64),
+        ("float", Value::SignedInt(integer)) => finite(*integer as f64),
+        ("float", Value::Float(float)) => finite(*float),
         // A number written with a point is the number it is: `5.0` is 5,
         // one number with `5`, so a whole-number field holds it.
         ("natural" | "integer", Value::Float(float))
@@ -561,14 +562,9 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
     }
 }
 
-/// The float of `bits` bits nearest `float`, a number written out;
-/// `None` where it is past that float's range.
-fn nearest_float(float: f64, bits: Option<u32>) -> Option<Value> {
-    let nearest = match bits {
-        Some(32) => (float as f32) as f64,
-        _ => float,
-    };
-    nearest.is_finite().then_some(Value::Float(nearest))
+/// `float` as a value, `None` where it is an infinity.
+fn finite(float: f64) -> Option<Value> {
+    float.is_finite().then_some(Value::Float(float))
 }
 
 /// Validate a stored attribute using the engine's relation grammar and the
@@ -974,16 +970,39 @@ impl Claim {
                 ),
             ));
         }
-        let value = Type::read(&value).map_err(|error| (value_at, error))?;
+        // `(option text)` says that a subject may have no value, and types
+        // the value as `text` does.
+        let (value, may_be_absent) = match option(&value) {
+            Some(inner) => (inner.clone(), true),
+            None => (value, false),
+        };
+        // A record and a collection are always there: what may be missing
+        // is a member of the one, and the other has no entries.
+        let parts = |kind: &Type| matches!(kind, Type::Record(_) | Type::Keyed { .. });
+        // A record's own names read as the mark's, `(option {:t text})`.
+        let named = value.applies() == Some("option")
+            && value
+                .operand()
+                .is_some_and(|operand| !operand.terms.is_empty());
+        let value = match Type::read(&value) {
+            Ok(kind) if may_be_absent && parts(&kind) => Err(optional_whole(&written)),
+            Err(_) if named => Err(optional_whole(&written)),
+            read => read,
+        }
+        .map_err(|error| (value_at, error))?;
         let path = |at: usize| match bare {
             true => vec![Segment::Item(map_at)],
             false => vec![Segment::Item(map_at), Segment::Value(at)],
+        };
+        let as_said = |value: &Type| match may_be_absent {
+            true => super::apply("option", vec![value.form()]),
+            false => value.form(),
         };
         let mut the = None;
         let mut cardinality = None;
         let mut layer = None;
         {
-            let tree = &shown(value.form(), &said);
+            let tree = &shown(as_said(&value), &said);
             for (at, (key, said)) in said.iter().enumerate() {
                 match member(key) {
                     Some("the") => {
@@ -1105,7 +1124,7 @@ impl Claim {
                 Error::ClaimLayer(tree.to_string(), format!(":{layer}"), format!(":{name}")),
             ));
         }
-        let tree = &shown(value.form(), &said);
+        let tree = &shown(as_said(&value), &said);
         let the = the.ok_or_else(|| {
             refused(
                 vec![Segment::Item(map_at)],
@@ -1152,6 +1171,20 @@ impl Claim {
             read: None,
         };
         Ok((claim, name_at))
+    }
+
+    /// Whether it says that a subject may have no value, by `(option …)`
+    /// around the type of its value. A macro may then leave the relation
+    /// out of what it asserts, and a premise reads it by `(option ?x)`,
+    /// never by a plain `?x` ([`super::optional`]).
+    pub fn optional(&self) -> bool {
+        self.value_form().is_some_and(|kind| option(kind).is_some())
+    }
+
+    /// The type of its value, as the claim writes it.
+    pub fn value_form(&self) -> Option<&Syntax> {
+        let head = self.form.operand()?.items.first()?;
+        head.operand()?.items.last()
     }
 
     /// Whether its name ends in `*`: it holds many values a subject.
@@ -1430,6 +1463,16 @@ fn head(name: &str, value: &Type) -> Syntax {
     )
 }
 
+/// The refusal of the claim `written`, of a record or a collection typed
+/// `(option …)` whole.
+fn optional_whole(written: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{written} types a record or a collection `(option …)` whole: say it of the members of a \
+         record that may be missing, `{{:title text :due (option text)}}`; a collection may \
+         have no entries as it is"
+    ))
+}
+
 /// Have `claim`, a claim's form, declare `value` as its relation's value.
 fn value_mut(claim: &mut Syntax, value: Syntax) {
     let head = claim
@@ -1548,6 +1591,29 @@ pub(crate) struct Defined {
     pub(crate) head: Syntax,
     pub(crate) when: Vec<Syntax>,
     pub(crate) value: Type,
+}
+
+/// The relation a member approves two rules about syntax together by, as
+/// a document names it: `(assert (rule:A :syntax/approved-with* rule:B))`.
+pub(crate) const APPROVED: &str = "syntax/approved-with*";
+
+/// The claim of [`APPROVED`], which every document has without writing it;
+/// none for any other name. The warning that asks for an approval says the
+/// form to write, and that form is whole.
+fn approval(name: &str) -> &'static [Claim] {
+    static CLAIM: std::sync::OnceLock<Vec<Claim>> = std::sync::OnceLock::new();
+    if name != APPROVED {
+        return &[];
+    }
+    CLAIM.get_or_init(|| {
+        let written = format!("(claim (:{APPROVED} entity) :{APPROVED_WITH})");
+        crate::read(&written)
+            .ok()
+            .and_then(|forms| Syntax::try_from(forms.first()?).ok())
+            .and_then(|tree| Claim::read(&tree).ok())
+            .into_iter()
+            .collect()
+    })
 }
 
 impl Relations {
@@ -2092,7 +2158,7 @@ impl Relations {
             .get(name)
             .or_else(|| self.channels.get(name))
             .map(Vec::as_slice)
-            .unwrap_or_default()
+            .unwrap_or_else(|| approval(name))
     }
 
     /// The refusal of a use of `name`, which no claim declares: one
@@ -2242,7 +2308,7 @@ impl Relations {
     /// {…}) {…})`, its members the variables of the head: it is declared
     /// with each typed. It names its relation in full, which a claim a
     /// document declares may not ([`Claim::read`]): this one is the
-    /// concept's own, which the prelude's rule of a concept or a view
+    /// concept's own, which the word of a concept or a view
     /// written in full gives beside its `deduce`, never a form a document
     /// writes, so it is read here and not refused.
     pub fn concept(claim: &Syntax, members: &[(String, Field)]) -> Result<Claim, Refusal> {

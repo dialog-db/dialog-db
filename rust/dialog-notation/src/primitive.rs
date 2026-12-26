@@ -10,15 +10,15 @@ use std::collections::BTreeSet;
 use dialog_corpus::Value;
 
 use crate::Error;
-use crate::pattern::REST;
+use crate::pattern::rest_of;
 use crate::syntax::{self, Syntax};
 
 /// The types a term may be read under: `(:text ?x)`. A number type may
 /// be sized, as the engine's are: `:natural8` to `:natural128`,
-/// `:integer8` to `:integer128`, `:float32` and `:float64`, each naming
-/// the engine's type `natural:8` and so on. The unsized word is the
-/// engine's unsized type, `natural:`.
-pub const TYPES: [&str; 20] = [
+/// `:integer8` to `:integer128`, each naming the engine's type,
+/// `natural:8` and so on. The unsized word is the engine's unsized type,
+/// `natural:`. A float is not sized ([`SIZED_FLOATS`]).
+pub const TYPES: [&str; 18] = [
     "text",
     "natural",
     "integer",
@@ -37,15 +37,17 @@ pub const TYPES: [&str; 20] = [
     "integer32",
     "integer64",
     "integer128",
-    "float32",
-    "float64",
 ];
 
 /// The number types that come sized.
-const NUMBERS: [&str; 3] = ["natural", "integer", "float"];
+const NUMBERS: [&str; 2] = ["natural", "integer"];
 
-/// A type word split into the type it sizes and its size: `float64` is
-/// `("float", Some("64"))`, `text` is `("text", None)`.
+/// The words of the sized floats, which a document is refused for
+/// ([`Error::SizedFloat`]): there is one float, `float`.
+pub const SIZED_FLOATS: [&str; 2] = ["float32", "float64"];
+
+/// A type word split into the type it sizes and its size: `natural8` is
+/// `("natural", Some("8"))`, `text` is `("text", None)`.
 pub fn sized(word: &str) -> (&str, Option<&str>) {
     NUMBERS
         .iter()
@@ -57,7 +59,7 @@ pub fn sized(word: &str) -> (&str, Option<&str>) {
         .unwrap_or((word, None))
 }
 
-/// The entity naming the type `word` names: `text:`, `float:64`.
+/// The entity naming the type `word` names: `text:`, `natural:8`.
 pub fn type_uri(word: &str) -> String {
     match sized(word) {
         (base, Some(size)) => format!("{base}:{size}"),
@@ -331,6 +333,13 @@ pub struct Rule {
 /// quoted form is the form as data, the value `syntax/read` gives as
 /// its tree.
 pub const QUOTE: &str = "quote";
+
+/// What the reader makes of a backtick before a form, `` `form ``:
+/// `(quasiquote form)`. It is syntax that a rule about syntax holds, the
+/// pattern it matches or the expansion it gives (specification 001,
+/// "Patterns and expansions"). No form in it is expanded where it
+/// stands.
+pub const QUASIQUOTE: &str = "quasiquote";
 
 pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     Ok(match node {
@@ -667,10 +676,8 @@ pub(crate) fn read(node: &Syntax) -> Result<Read, Error> {
     // A trailing `...` says the other fields are left out on purpose. A
     // relation has no list of its fields, so it reads the same with it
     // and without.
-    let dots = |part: &Syntax| matches!(part, Syntax::Reference(name) if name == REST);
     let items = match operand.items.as_slice() {
-        [items @ .., last] if dots(last) => items,
-        [items @ .., last, Syntax::Blank] if dots(last) => items,
+        [items @ .., last] if rest_of(last) == Some(&Syntax::Blank) => items,
         items => items,
     };
     let entity = match items {

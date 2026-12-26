@@ -87,6 +87,36 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     if tree.applies() != Some("select") {
         return Ok(None);
     }
+    let items = tree.operand().map_or(&[][..], |operand| &operand.items);
+    let members = members(items)?;
+    let premises: Vec<&Syntax> = members.iter().map(|member| &member.form).collect();
+    if let Some((at, error)) = super::optional::unsaid(&premises, relations) {
+        return Err((members[at].written(&[]), error));
+    }
+    let lowered = lowered(tree, relations)?;
+    if let Some((at, error)) = super::optional::unbound(&premises, &[]) {
+        return Err((members[at].written(&[]), error));
+    }
+    Ok(lowered)
+}
+
+/// What must hold together among `items`, a select's parts, each fact of
+/// several relations as one a relation.
+fn members(items: &[Syntax]) -> Result<Vec<Member>, Refusal> {
+    let mut members = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let at = vec![Segment::Item(index)];
+        if is_fact(item) {
+            members.extend(super::read::split(item, &at)?);
+        } else if item.applies() != Some("unless") {
+            members.push(Member::at(item.clone(), at));
+        }
+    }
+    Ok(members)
+}
+
+/// [`lower`], of a select whose reads say which values may be missing.
+fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refusal> {
     let asking = Asking {
         relations,
         keys: RefCell::new(super::compile::Keys::default()),
@@ -143,7 +173,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         }
     }
     // A select reports its first part, and a report holds a value in each
-    // field: a `_` in the value of a fact reported, `(select (?p :a/f32
+    // field: a `_` in the value of a fact reported, `(select (?p :a/f
     // _))`, is a variable of its own, which the report keeps and the
     // author asked nothing of. A `_` subject is left as it is: a read of
     // no one subject, which an election in it elects across.
@@ -175,7 +205,9 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             operand.items.insert(1 + at, taken.clone());
         }
     }
-    let check_from = usize::from(projected.is_some());
+    // The report of a group is no read of what it reports: the premises bind
+    // that, and are checked as those of a rule are.
+    let check_from = usize::from(projected.is_some() || reports_a_group(&operand.items));
     let checked = &operand.items[check_from..];
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, as in a rule (`super::resolve::resolve`).
@@ -195,10 +227,6 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             .unwrap_or_default();
         return Err((at, error));
     }
-    // A read of no declared type whose variable a number is tied to is
-    // read through the type the other reads give it, as in a rule (#1071).
-    operand.items = super::resolve::hole_lenses(&operand.items, relations);
-    let checked = &operand.items[check_from..];
     // A number tied to a variable read as a number type that cannot hold
     // it, as in a rule (#1078).
     if let Some((tie, error)) =
@@ -265,7 +293,8 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             }
         }
     }
-    let mut read = asking.premises(&operand.items, check_from, &Path::new())?;
+    let read_from = usize::from(projected.is_some());
+    let mut read = asking.premises(&operand.items, read_from, &Path::new())?;
     // A select reports its first part. A fact of several relations asked
     // on its own reports each relation and reads them all. A fact
     // reported beside other premises is read too, as every other fact of
@@ -388,7 +417,7 @@ pub(crate) fn row_field(at: usize) -> String {
 /// `value`, a pattern a fact's relation is matched by, with each part
 /// it does not name named, at any depth: a blank, the members of a map it
 /// does not name (a map in a fact is open, a record or a dictionary) and
-/// the items of a list after `...`. `fresh` names each. Taken apart from
+/// the items of a list `...` takes. `fresh` names each. Taken apart from
 /// the whole value by an equality, which is closed, it matches what the
 /// fact would. A set and a constant are left as they are.
 fn named_pattern(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Syntax {
@@ -416,13 +445,19 @@ fn named_pattern(value: &Syntax, fresh: &mut dyn FnMut() -> Syntax) -> Syntax {
             let mut at = 0;
             while at < items.len() {
                 let item = &items[at];
-                if dots(item) {
-                    named.push(item.clone());
-                    match items.get(at + 1) {
-                        Some(Syntax::Variable(run)) => named.push(Syntax::Variable(run.clone())),
-                        _ => named.push(fresh()),
-                    }
-                    break;
+                if let Some(run) = crate::pattern::rest_of(item) {
+                    named.push(crate::pattern::rest(match run {
+                        Syntax::Variable(run) => Syntax::Variable(run.clone()),
+                        Syntax::Blank => fresh(),
+                        // A pattern each of those items matches, named
+                        // as any pattern is: what names a part of it
+                        // takes a list.
+                        other => named_pattern(other, fresh),
+                    }));
+                    // The items written after the run are the last of
+                    // the list, each named as the first are.
+                    at += 1;
+                    continue;
                 }
                 named.push(named_pattern(item, fresh));
                 at += 1;
