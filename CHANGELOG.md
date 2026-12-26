@@ -164,12 +164,13 @@ Why: how many rows there are is not part of the question.
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
 
-### A refusal of a select reads the same whatever order its premises are in
+### A refusal of tied variables names what you wrote, in one order
 
 [#1805](https://github.com/dialog-db/dialog-db/pull/1805), for [#1251](https://github.com/dialog-db/dialog-db/issues/1251).
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752) gave such a select
-one verdict in every order of its premises. The words still followed the order.
+one verdict in every order of its premises. The words of two refusals still
+followed the order.
 
 What this changes for you:
 
