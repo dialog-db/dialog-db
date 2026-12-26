@@ -63,7 +63,7 @@ written in two orders, or `1` and `1.0`, as one value in the inversion too (11).
 
 Also filled, found by running the whole notation suite with the engine as the
 default: a quoted form inside a pattern (10); the named parts of a call spread
-into a map, `` `(… (put {... ?keys})) ``; and `(unless (?all collection/member
+into a map, `` `(… (put {... ?keys})) ``; and `(unless (?all collection-member
 _))` for what a key that may be left out holds.
 
 Found by the second review of #1776 and put right: a set is told from a map, by
@@ -149,7 +149,7 @@ as a special case for syntax.
   named part, and, read out once where it is kept, the form with its
   keyword pairs as named parts and the parts after the pairs (see
   "Keyword pairs" below). The pattern premise is lowered to the engine's own patterns
-  over that value, with `collection/member` and `collection/partition` for
+  over that value, with `collection-member` and `collection-partition` for
   the members of a set or the entries of a map. The engine builds every template. Nothing is matched and
   no template is filled outside the engine.
 
@@ -287,7 +287,7 @@ notation in the engine.
 
 Replaced in the fourth piece: `collection/apart` and the cap at two named
 members are gone, a set pattern parts a set in one pass, and
-`collection/partition` is what the lowering says it by. What follows is
+`collection-partition` is what the lowering says it by. What follows is
 the second piece as it was.
 
 - Engine: the formula `collection/apart`, one row for each member of a
@@ -425,7 +425,7 @@ matcher's, for the maintainer.
 ### 3. What named members of a set leave, written as parts in order (0 entries, was 1)
 
 - Smallest: ``(deduce (?f :syntax-expansion `(app/list ... ?others)) (?f :syntax-form `(app/pick #{(first ?m) ... ?others})))``.
-- Filled in the fourth piece: what `collection/partition` leaves is read
+- Filled in the fourth piece: what `collection-partition` leaves is read
   by a list pattern over the set's entries, and both ways agree.
 
 ### 7. A gathered set written as parts in order (2 entries)
@@ -451,7 +451,7 @@ matcher's, for the maintainer.
 
 ### 9, 10 (1 entry each)
 
-- 9, a map key that is a variable (``{?k ?v}``): `collection/member` over
+- 9, a map key that is a variable (``{?k ?v}``): `collection-member` over
   the entries binds a key, so this is probably the lowering's refusal
   alone. Not done.
 - 10, a quote inside a pattern (`` '?x ``): probably the lowering's refusal
@@ -685,7 +685,7 @@ tests `deduced_by_tests.rs`, and `read_by_tests.rs` in
 `dialog-repository` over a branch on both providers):
 
 - `AttributeQuery::with_by`, the wire key `where.by`, and in the notation
-  `:by` in a fact, `(_ claim/many {:the :rel :of ?e :is ?v :by ?rule})`,
+  `:by` in a fact, `(_ claim-many {:the :rel :of ?e :is ?v :by ?rule})`,
   beside `:deduced`.
 - A variable is bound to the entity of the rule that deduced each fact, as
   the rule was installed: a rule of several writes and a rule that folds
@@ -931,7 +931,7 @@ by the driver, `Error::SetPattern` (`set-pattern`).
 
 ### The premise under it
 
-`({:of ?set :by PATTERN} collection/partition {:match ?kept :rest ?left})`
+`({:of ?set :by PATTERN} collection-partition {:match ?kept :rest ?left})`
 holds the members of a list or a set that fit a pattern and the others,
 each in the order the collection keeps. `PATTERN` is known where the rule
 is compiled and its variables are its own; a member fits by how it is
@@ -1001,7 +1001,7 @@ leaving the others. They are one rule, `:effect/part`, whose pattern parts
 the effects by their kind: ``#{... (assert ?assert) ... (retract ?retract)
 ... (derive ?deduce)}``. The three patterns `#{?first ... ?rest}`, which
 only said a set is not empty, are a run and a premise that reads one
-member of it, `(?assert collection/member _)`, which today's expander now
+member of it, `(?assert collection-member _)`, which today's expander now
 takes among a rule's premises. A form of `app/do` comes to its `induce` in
 two steps where it took three.
 
@@ -1114,7 +1114,7 @@ Branch `fix/set-pattern-review`, from `30bc2079`, against
   tuple, which is the view's set of rows.
 - A run of a pattern binds each of the pattern's variables to a list, one
   item for each member, in the set's own order. Two such lists read by
-  `collection/member` give every pair, and nothing reads them side by
+  `collection-member` give every pair, and nothing reads them side by
   side.
 
 ### What it costs
@@ -1228,7 +1228,7 @@ Not verified:
 - The other targets of `dialog-repository` and the tests of the other
   crates were not run.
 - No older release was run against a rule that says `set`, `runs` or
-  `collection/partition`: that it sets such a rule aside is read from its
+  `collection-partition`: that it sets such a rule aside is read from its
   decoder, not seen.
 - The costs are from debug builds on a machine that was not quiet.
 
@@ -1236,7 +1236,7 @@ Not verified:
 
 Each with the alternative in brackets.
 
-1. The premise is named `collection/partition` [`set/partition`]: it
+1. The premise is named `collection-partition` [`set/partition`]: it
    parts a list as well as a set, and the engine's words over both are
    `collection/…`.
 2. It is a constraint that holds a pattern known where the rule is
@@ -1255,7 +1255,7 @@ Each with the alternative in brackets.
    premises].
 6. The variables of `by` are its own [shared with the rule].
 7. The body format of a stored rule stays 6. An older release sets aside
-   a rule that says `set`, `runs` or `collection/partition`, as it does
+   a rule that says `set`, `runs` or `collection-partition`, as it does
    any rule it cannot read [raise the format to 7].
 8. Two parts are refused only where one member can fit both. Inside a
    map, which has no left, two that each say more than the other
@@ -1274,7 +1274,7 @@ Each with the alternative in brackets.
 12. A rule that reads a member of what such a key's run took concludes
     nothing of a form that leaves the key out, so the engine-alone
     lowering writes no rule for that case [refuse the rule, as it did].
-13. That a run is not empty is said by `(?run collection/member _)`, a
+13. That a run is not empty is said by `(?run collection-member _)`, a
     premise today's expander now reads among a rule's own and that binds
     nothing [`unless` of the empty set; a new word].
 14. `:effect/part` is closed: a member of `:effect` that is no `assert`,
@@ -1408,9 +1408,9 @@ fifth on the slice. Two causes, measured apart:
   recovered storing and about half of the port, and nothing of the slice
   or of the first round's queries.
 - A run that did take members was kept as one list, which the engine
-  then took apart again by `collection/member`, a form at a time. A run
+  then took apart again by `collection-member`, a form at a time. A run
   that a pattern names once and the rule reads only through
-  `collection/member` is now kept as one fact a member
+  `collection-member` is now kept as one fact a member
   (`Pattern::members`), the list is not kept, and the member premise is
   lowered to a read of that fact. A set has no order and a fact a member
   keeps none, so what the rule concludes does not depend on the order the
@@ -1556,7 +1556,7 @@ perf and replication gates, and the benchmark by the clock on the head.
 7. The copy stands in the place of the rule [beside it, which made
    reading the rules a third dearer in the inversion and four fifths on
    the engine alone].
-8. A run read only by `collection/member` is kept a fact a member [only
+8. A run read only by `collection-member` is kept a fact a member [only
    leaving out the empty matches, which recovered half].
 
 ## The origin after its review, and every expansion kept
@@ -1913,7 +1913,7 @@ part written alone and of what may read a run's variables.
   the rule is defined (`SetPatternError::VariablePart`, raised by
   `SetPattern::new` and by the notation's `pattern::parts`), and the
   message says to write `... PATTERN`, or `... ?rest` and a premise
-  `(?rest collection/member ?member)`.
+  `(?rest collection-member ?member)`.
 - `... PATTERN` takes every member that fits. Its variables are collected:
   written back under `...` in what the rule concludes, and read nowhere
   else. `... ?rest` alone is one ordinary value, the set of the members no
@@ -1922,7 +1922,7 @@ part written alone and of what may read a run's variables.
   set's part collected is not written into a list or a tuple; what a
   list's or a tuple's part collected is written anywhere, in its order.
 - A row for each member is asked for by a formula over the set:
-  `#{... ?effects}`, `(?effects collection/member ?effect)`, and
+  `#{... ?effects}`, `(?effects collection-member ?effect)`, and
   ``(?effect = `(assert ?fact))``.
 - A key written in a map pattern, and a named part of a call, has to be
   there. `(option PATTERN)` under it marks one that may be left out.
@@ -2024,11 +2024,11 @@ lowered.
 ### The inversion and the rule with a member formula
 
 The inversion kept a run as one fact for each member and read it back by
-`collection/member`, which is why `#{... (assert ?facts) ...}` with
-`(?facts collection/member ?fact)` cost what it did. That spelling is now
+`collection-member`, which is why `#{... (assert ?facts) ...}` with
+`(?facts collection-member ?fact)` cost what it did. That spelling is now
 refused, and its replacement is three premises. `lower::matched_members`
 rewrites the replacement, for the inversion only, into the run it was:
-where a rule reads `#{… ... ?set}`, `(?set collection/member ?m)` and
+where a rule reads `#{… ... ?set}`, `(?set collection-member ?m)` and
 ``(?m = `T)``, with `?set` and `?m` read nowhere else, `T` naming one
 variable once and holding no `...` or `(option …)` of its own, and the
 set's other members constants, the form premise is
@@ -2050,7 +2050,7 @@ piece:
   engine alone refuses both (reason 6).
 - **The rest of a set read as one value by a premise**, `(?rest = ?other)`:
   the inversion gives a set, the engine alone refuses it, since it holds
-  the list of the members. `(?rest collection/member ?m)` is read by both.
+  the list of the members. `(?rest collection-member ?m)` is read by both.
 - **A part of a set that holds an open map or a set**, beside others: the
   engine alone tells a part by one pattern over a member (reason 14).
 - **`(option _)` under a key of a part of a set**: the inversion takes it,
@@ -2421,7 +2421,7 @@ Not verified:
 - A key of a map is the keyword it is written as wherever a pattern takes it by a
   variable: to a test, compared, and written out. It was taken as its bare name.
 - A part compared with what the rule writes out, `(?x = 1)`, `(?x = [1])`,
-  ``(?x = `(foo 1))``, `(?x > 1)`, `(?xs collection/member 1)`, is compared by
+  ``(?x = `(foo 1))``, `(?x > 1)`, `(?xs collection-member 1)`, is compared by
   what it writes: numbers by value, forms node by node. It is one more test the
   driver answers, so both evaluators and `unless` read it alike. It was accepted
   and never held, and under `unless` always held.
@@ -2430,12 +2430,12 @@ Not verified:
   member of what is no run, and any comparison of a part another rule passed on.
 - Not refused, since each works by the value: `(?xs = [])` of a run, and a part that
   another rule passed on compared after a backtick or a quote, ``(?p = `(foo 1))``.
-- Left: `(unless (?xs collection/member 1))` is refused as not supported. A rule of
+- Left: `(unless (?xs collection-member 1))` is refused as not supported. A rule of
   its own says it by a relation of the form, and `unless` denies that one.
 - Left: a part inside a record or a list a rule concludes, `{:kind 1 :part ?x}`, is
   not followed into the rule that reads it, so a constant compared with it there
   never holds.
-- `(?xs collection/member ?x)` over the rest of a call, `(app/a ... ?xs)`,
+- `(?xs collection-member ?x)` over the rest of a call, `(app/a ... ?xs)`,
   gives its parts in order, and none of its named parts, by both evaluators.
 - Left: a call's `... ?xs` also takes the named parts of the form by the
   default evaluator, and by the engine alone the pattern does not fit a form

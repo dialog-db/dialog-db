@@ -36,7 +36,7 @@ read → expand → resolve → compile → store. **[chapter]**
    is `deduce`, `induce` and `claim` in short names.
 3. **Resolve.** Each short name is replaced by what its claim says. A row
    `(?item :grocery/done ?d)` becomes the primitive fact
-   `(_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?d)})`. The row is only
+   `(_ dialog/claim-one {:the :demo.grocery/done :of ?item :is (boolean ?d)})`. The row is only
    what an author writes; its name has no known domain until a claim resolves it. **[you, 12-24]**
 
 4. **Compile.** Variables are renamed and premises sorted, giving the canonical form.
@@ -113,8 +113,8 @@ Ana's rule, compiled. This listing is **[mine]**; you have not seen it:
 ```clj
 ; deduce:1:‹reference›
 (deduce
-  {:when   #{(:memory claim/one {:the :dialog.syntax/form   :of ?0 :is `(app/greet ?1 ?2)})}
-   :assert #{(_ claim/many    {:the :dialog.syntax/expansion :of ?0
+  {:when   #{(:memory dialog/claim-one {:the :dialog.syntax/form   :of ?0 :is `(app/greet ?1 ?2)})}
+   :assert #{(_ dialog/claim-many    {:the :dialog.syntax/expansion :of ?0
                                :is `(assert (?1 :app/greeting ?2))})}})
 ```
 
@@ -165,8 +165,9 @@ says more, or other, than this page:
    necessarily nor it seems necessary"): `{:concluded … :rule …}`. Your plain relations were compared the same day and
    the built one kept ("I'm ok with your form"): the source of an expansion is
    `:syntax-expansion` read from its other end.
-4. **What a version counts.** **[mine]**: the highest version among the constructs a
-   definition uses, so adding a construct moves no existing definition.
+4. **What a version counts.** The highest version among the constructs a definition
+   uses, so adding a construct moves no existing definition. **[you, 12-26]**: "Exactly",
+   to "only rules that use the new feature".
 5. **`4.3` where the attribute is `integer`.** **[mine]**: refused when the rule is
    defined, as a write of it would be.
    **Since 04:05Z, from the plan on #1613:** the grammar has `(type ?0)` and no
