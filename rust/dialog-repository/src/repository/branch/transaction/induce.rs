@@ -104,7 +104,7 @@ use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term,
 };
-use futures_util::future::{join, try_join, try_join_all};
+use futures_util::future::{join, try_join, try_join_all, try_join3};
 use futures_util::{StreamExt as _, TryStreamExt};
 
 use super::{DurableLayer, StackContext};
@@ -661,6 +661,8 @@ where
             // The rules saved under each key of the index, and into which
             // layers.
             let mut saved: BTreeMap<Entity, BTreeMap<Entity, BTreeSet<Entity>>> = BTreeMap::new();
+            // The rules whose body arrived, and where.
+            let mut embodied: BTreeSet<(Holder, Entity)> = BTreeSet::new();
             let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
             let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
             let arriving = |at: &usize| round == 1 && arrived.contains(at);
@@ -689,10 +691,9 @@ where
                     ) if *the == *SOURCE
                         && arriving(&at)
                         && pass.installs(at, layer, of)
-                        && !installed.contains(of)
                         && judge_body(of, bytes).is_ok() =>
                     {
-                        installed.insert(of.clone());
+                        embodied.extend(holder(layer).map(|holder| (holder, of.clone())));
                     }
                     Instruction::Assert(a, _) if a.the == reads => {
                         installed_deductive.insert(a.of.clone());
@@ -756,7 +757,8 @@ where
             );
             // Beside it, whether each rule the round saves was in force where
             // it is filed: one that was not is installed.
-            let brought = !saved.is_empty() || !installed.is_empty();
+            embodied.retain(|(_, rule)| !installed.contains(rule));
+            let brought = !saved.is_empty() || !installed.is_empty() || !embodied.is_empty();
             let saves = saved.into_iter().map(async |(key, rules)| {
                 let bodied = dispatch.bodied(&key, rules.keys(), &overlay, env).await?;
                 let unnamed = Named::default();
@@ -774,8 +776,15 @@ where
                     None => Ok(Some(BTreeSet::new())),
                 }
             };
-            let saves = try_join(try_join_all(saves), alone);
-            let (filed, (saves, alone)) = try_join(filed, saves).await?;
+            // A body that arrived alone installs where its index row stands
+            // beside it. Without one it is what a withdrawal left.
+            let whole = try_join_all(embodied.iter().map(async |(holder, rule)| {
+                let filed = dispatch.files(holder, rule, &overlay, env).await?;
+                Ok::<_, CommitError>(filed.then_some(rule))
+            }));
+            let saves = try_join3(try_join_all(saves), alone, whole);
+            let (filed, (saves, alone, whole)) = try_join(filed, saves).await?;
+            installed.extend(whole.into_iter().flatten().cloned());
             // Where that is not known any may be one: better one that runs
             // twice than one that never does.
             let is_alone = |rule: &Entity| alone.as_ref().is_none_or(|alone| alone.contains(rule));
@@ -1645,6 +1654,26 @@ impl<'a> Dispatch<'a> {
             bodied.entry(rule.clone()).or_default().insert(at);
         }
         Ok(bodied)
+    }
+
+    /// Whether the line of `holder` files `rule` under a key, and `overlay`
+    /// does not take it back there. Read among the rule's own facts.
+    async fn files<Env: RuleEnv>(
+        &self,
+        holder: &Holder,
+        rule: &Entity,
+        overlay: &OverlayTriggers,
+        env: &Env,
+    ) -> Result<bool, CommitError> {
+        let mut lines = self.lines().filter(|(at, _)| *at == holder.as_ref());
+        let Some((at, line)) = lines.next() else {
+            return Ok(false);
+        };
+        if overlay.removes(at, rule) {
+            return Ok(false);
+        }
+        let selector = Selector::new().the(on_attr()).of(rule.clone());
+        Ok(!committed(&line.view, selector, env).await?.is_empty())
     }
 
     /// The rule entities this line's committed tree files under `key`,
