@@ -1505,13 +1505,14 @@ pub enum Error {
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
-    /// A command a page posts, in markup a macro wrote, that the author of the
-    /// macro claims and the document that uses it does not, and that claim.
+    /// A command a page posts, in markup a macro wrote, that the document does
+    /// not claim as the author of the macro does, or claims otherwise too, and
+    /// the author's claim.
     #[error(
-        "the page posts `{0}`, which the author of the macro claims and this document does not: \
-         what a page posts is read later by the claims of the document. Write the author's here \
-         too, `{1}`. Where this document claims `{0}` as another command, call that one by \
-         another name, or have the macro take the command as a part of its form"
+        "the page posts `{0}`, which this document has to claim as the author of the macro does, \
+         and in no other way: what a page posts is read later by the claims of the document. Write \
+         the author's here too, `{1}`. Where this document claims `{0}` as another command, call \
+         that one by another name, or have the macro take the command as a part of its form"
     )]
     Posted(String, String),
     /// A form a macro made, as the rules about it read it, and a short name

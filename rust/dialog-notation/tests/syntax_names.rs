@@ -331,7 +331,9 @@ async fn it_needs_the_claim_of_what_a_page_posts() -> Result<()> {
                    :assert #{{(?f :syntax/expansion* `{view})}}}})"
     );
     let space = Space::defined(&format!("{claims}\n{rule}")).await?;
-    for other in ["", "(claim (:app/post {:body text}) :other.app/post)"] {
+    let otherwise = "(claim (:app/post {:body text}) :other.app/post)";
+    let both = format!("{otherwise}\n(claim (:app/post {{:text text}}) :demo.app/post)");
+    for other in ["", otherwise, &both] {
         let (error, message) = space
             .refused(&format!("{other}\n(app/it ?p ?text)"))
             .await?;

@@ -621,6 +621,9 @@ struct Reads {
 }
 
 impl Reads {
+    /// A premise whose relation is a variable, `(?f ?any ?r)`, is refused in a
+    /// rule about syntax, so every relation a rule reads is one it names. If
+    /// that is ever taken, such a premise reads what any rule concludes.
     fn of(core: &Core) -> Reads {
         let mut words = BTreeSet::new();
         let (mut relations, mut concludes) = (BTreeSet::new(), BTreeSet::new());
