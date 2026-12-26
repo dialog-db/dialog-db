@@ -1290,6 +1290,32 @@ What this changes for you:
 Why: a row that nothing stored gives any more is a wrong answer, and it
 stayed until the query was opened again.
 
+### A number in a rule built in Rust says the type of its relation
+
+[#1829](https://github.com/dialog-db/dialog-db/pull/1829), for
+[#1665](https://github.com/dialog-db/dialog-db/issues/1665).
+
+`Definition::try_from(&rule)` gives `(integer 4)` for a number a rule reads
+from or writes to a relation declared an integer, where it gave `4`.
+
+What this changes for you:
+
+- `Unsayable::TypedConstant` is gone. A type said of a constant that is of it is
+  left out of the form, as it says nothing.
+- A rule can run and have no form. A constant its relation's type does not have
+  is refused with `Unsayable::NotOfType`, which names both: `-4`, `4.5` or a
+  text for a `natural`, in a read, under `unless` and in a write. The first two
+  had a form until now, and so did the text. The engine still runs such a rule
+  as before: a `natural` field given `4.5` finds the stored `4.5`, given a text
+  finds nothing, and a write of any of them writes it.
+- A type said of a constant that is not of it is refused with `NotOfType` too,
+  and an `unless` of one that is of it with `Unsayable::Always`.
+- No stored rule, identity or answer changes: nothing is stored by this form
+  yet.
+
+Why: a rule holds the relation it reads and not the type its author gave it, so
+the number has to say through which type it is seen.
+
 ### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1007).
@@ -3043,6 +3069,48 @@ Why: what a write replaces has to be the claim a read answers with.
   number that was given another's version before keeps it until it is replaced
   or retracted.
 
+### Breaking: a rule that ties a variable to a number its read does not hold is refused
+
+[#1783](https://github.com/dialog-db/dialog-db/pull/1783), for [#1758](https://github.com/dialog-db/dialog-db/issues/1758).
+
+A rule made in Rust, or read from its JSON, that reads `?c` as a `natural:` and
+says `?c = 1.5` answered `1`, for every entity that holds `1` and for every one
+that holds `1.5`: the number written out was rounded as a stored one is. So did
+one that concludes `?c` into a `natural:` field. The notation refused most such
+rules. It took one that reads a relation claimed as `any` and concludes into a
+number type: with `:o/i` an `integer`,
+`(deduce (?p :o/i ?x) (?p :m/any ?x) (?x = 1.5))` concluded `1`, and is refused
+now.
+
+What this changes for you:
+
+- Such a rule or query is refused where it is made, `TypeError::TypeInference`,
+  in every order of its premises and through other variables tied by `=`. The
+  reason names the number and the type. So are `-1` for a `natural:`, `300` for
+  a `natural:8` and `2.25` for a `decimal:1`.
+- The type of the field a variable is concluded into counts as a read of it.
+- A number the type holds is taken however it is written: `1.0` is a natural.
+  A float still takes the float nearest the number, and a type of several
+  number types takes a number one of them holds.
+- Such an `=` under `unless` stays accepted, and leaves out nothing. Beside a
+  read of `?n` as a `natural:`, `unless ?n = 1.5` left out what holds `1`, so a
+  rule that says it answers more.
+- Where no premise reads the variable, as with one a formula gives, the `=`
+  carries the number as it is, or holds of nothing.
+
+Why: a number written out has no type to round it from. Where it and a read
+disagree the rule is a mistake, and its author is told of it.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity moves, and there is nothing
+  to run. A stored rule that ties a variable so is set aside on read:
+  `dialog.rule/invalid` and `dialog.rule/error` say why, and every other rule
+  answers as before. `Branch::upgrade_rules` leaves it as it is and lists it
+  in `RulesUpgraded::undecodable`. An older release still reads it and answers
+  with the rounded number. To replace it, retract it and write the number or
+  the type that was meant.
+
 ### Breaking: two reads of one variable each round a number in their own way
 
 [#1779](https://github.com/dialog-db/dialog-db/pull/1779), for [#1759](https://github.com/dialog-db/dialog-db/issues/1759).
@@ -4706,6 +4774,30 @@ What this changes for you:
 
 Why: the check refused a document that runs, and the refusal named a
 type, `entity`, the author never wrote.
+
+### A read of several layers waits for what they lack together
+
+[#1789](https://github.com/dialog-db/dialog-db/pull/1789), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+Where a peer had written into several layers of a stack, the next read waited
+for one layer after another. While it waits for one, it now reads the others on
+to what they lack, so it waits as often as over one layer.
+
+What this changes for you:
+
+- The first read after a sync takes 2 round trips over ten layers where it took
+  up to 5, counted with 1,000 notes in each. The answers and their order are the
+  same.
+- A read that is dropped before its end may have fetched blocks of other layers
+  that it did not need, and the more layers it reads, the more of them: the
+  first 500 rows of twenty layers fetched 47 blocks for 23. It takes no more
+  round trips for them, and the first 50 rows cost what they did. Where the
+  read passes over most rows of a layer, the layer may be read to its end.
+- While it waits, a read holds up to 16,384 rows, or 8 MiB of them, that it met
+  before their turn, over all its layers together.
+
+Why: a layer asked for what it lacked only once the rows before it were read,
+and nothing read them while another layer was waited for.
 
 ### Breaking: an inductive rule may be called by a name and fire on a trigger, both part of what it is
 
