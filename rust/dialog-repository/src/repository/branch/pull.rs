@@ -31,7 +31,7 @@ use super::context::{full_context, head_observes, held, own_count, published_con
 use super::fetch::fetch_one;
 use super::migrate::aligned;
 use super::resolve::resolve;
-use super::twin::{self, Doubts, Side, Twins};
+use super::twin::{self, Doubted, Doubts, Side, Twins};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
@@ -559,21 +559,21 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
     }
 }
 
-/// [`reconcile`] of an upstream head that `doubts` are not to be believed of.
-/// They are kept with the sync base the head becomes: its tree says the same
-/// for as long as it is the base.
+/// [`reconcile`] of two heads that `doubted` is not to be believed of. What
+/// that is of the upstream's is kept with the sync base the head becomes: its
+/// tree says the same for as long as it is the base.
 async fn doubting<'a, Env: ResolveEnv>(
     branch: &'a Branch,
     upstream: Upstream,
     upstream_revision: Revision,
-    doubts: Doubts,
+    doubted: Doubted,
     env: &Env,
 ) -> Result<PreparedPull<'a>, PullError> {
-    let doubted = Some(doubts.clone());
-    let pull = reconcile(branch, upstream, upstream_revision, doubted, env);
+    let doubts = doubted.theirs.clone();
+    let pull = reconcile(branch, upstream, upstream_revision, Some(doubted), env);
     let mut pull = Box::pin(pull).await?;
     if let PreparedPull::Merged(merged) = &mut pull {
-        merged.doubts = Some(doubts);
+        merged.doubts = doubts;
     }
     Ok(pull)
 }
@@ -581,7 +581,7 @@ async fn doubting<'a, Env: ResolveEnv>(
 /// Phase one from the upstream's head on: rebase local changes onto
 /// `upstream_revision` and persist the merged tree's blocks.
 ///
-/// `doubts` is what the head is not believed on: it claims commits of a key
+/// `doubts` is what the heads are not believed on: one claims commits of a key
 /// that did not sign them (see [`Twins::refuse`]). What this branch holds of
 /// that key is then kept, as news to that head, and what the head holds of
 /// those commits is left out.
@@ -589,7 +589,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
     branch: &'a Branch,
     upstream: Upstream,
     upstream_revision: Revision,
-    doubts: Option<Doubts>,
+    doubts: Option<Doubted>,
     env: &Env,
 ) -> Result<PreparedPull<'a>, PullError> {
     {
@@ -715,11 +715,17 @@ async fn reconcile<'a, Env: ResolveEnv>(
         // once. Resolved only once a gate needs it: the two gates below
         // decide a follower's pull from the heads alone.
         let contexts = branch.contexts();
+        let ours_doubted = doubts.as_ref().and_then(|doubts| doubts.ours.clone());
         let local_context = || async {
             match &local_revision {
                 Some(revision) => {
                     let history = branch.history(env);
-                    full_context(revision, &contexts, &subject, &store, &history).await
+                    let context =
+                        full_context(revision, &contexts, &subject, &store, &history).await?;
+                    Ok::<_, DialogCorpusError>(match &ours_doubted {
+                        Some(doubts) => Arc::new(doubts.believed(&context)),
+                        None => context,
+                    })
                 }
                 None => Ok(Arc::new(Context::new())),
             }
@@ -738,7 +744,8 @@ async fn reconcile<'a, Env: ResolveEnv>(
             && (upstream_revision.region || upstream_revision.context.is_some())
         {
             if let Some(context) = upstream_revision.inline_context() {
-                contexts.insert(upstream_revision.version(), Arc::new(context.clone()));
+                let context = context.clone().believed_of(upstream_revision.edition);
+                contexts.insert(upstream_revision.version(), Arc::new(context));
             }
             return Ok(PreparedPull::Merged(Box::new(Merged {
                 branch,
@@ -782,6 +789,11 @@ async fn reconcile<'a, Env: ResolveEnv>(
             )
             .await?
             {
+                // What our head says of a line is not believed, so that it has
+                // seen the head is asked of what is.
+                _ if ours_doubted.is_some() => local_context()
+                    .await?
+                    .observes(&upstream_revision.version()),
                 Some(seen) => seen,
                 None => local_context()
                     .await?
@@ -814,6 +826,11 @@ async fn reconcile<'a, Env: ResolveEnv>(
                         .map(|_| (base_tree.clone(), base_version, base_doubts.clone())),
                 };
                 doubted = Box::pin(twins.refuse(branch, store, env)).await?;
+                // Our head does not hold it after all.
+                if let Some(doubts) = doubted.take_if(|doubted| doubted.ours.is_some()) {
+                    let merge = doubting(branch, upstream, upstream_revision, doubts, env);
+                    return Box::pin(merge).await;
+                }
             }
             return Ok(PreparedPull::Merged(Box::new(Merged {
                 branch,
@@ -824,7 +841,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
                 sync: upstream.with_tree(upstream_revision.tree.clone()),
                 base,
                 dropped: None,
-                doubts: doubted,
+                doubts: doubted.and_then(|doubted| doubted.theirs),
             })));
         }
 
@@ -883,7 +900,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
         }
 
         let upstream_context = upstream_context().await?;
-        let upstream_context = match &doubts {
+        let upstream_context = match doubts.as_ref().and_then(|doubts| doubts.theirs.as_ref()) {
             Some(doubts) => upstream_context.map(|claimed| Arc::new(doubts.believed(&claimed))),
             None => upstream_context,
         };
@@ -1531,12 +1548,16 @@ async fn reconcile<'a, Env: ResolveEnv>(
             upstream_tree.root() != &NodeHash::from(*upstream_revision.tree.hash());
         // The local context as it stood: the merged tree started as ours, so
         // its context region is what this held.
-        let local_full = Arc::clone(&local_context);
+        // What was not believed of it, the head minted here states anew.
+        let local_full = match &ours_doubted {
+            Some(doubts) => Arc::new(doubts.stated(&local_context)),
+            None => Arc::clone(&local_context),
+        };
         let integrated = Box::pin(integrate::<PullError>(
             (&base_tree, &upstream_tree, local_index),
             local_context,
             unacquainted,
-            doubts,
+            doubts.and_then(|doubts| doubts.theirs),
             branch.archive(),
             store,
         ));

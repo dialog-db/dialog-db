@@ -66,7 +66,7 @@ where
         return Ok(Some(context));
     }
     let context = match head.inline_context() {
-        Some(context) => Arc::new(context.clone()),
+        Some(context) => Arc::new(context.clone().believed_of(head.edition)),
         None if !head.region => return Ok(None),
         None => {
             let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
@@ -145,7 +145,9 @@ where
         return Ok(Some(context.observes(version)));
     }
     if let Some(context) = head.inline_context() {
-        return Ok(Some(context.observes(version)));
+        return Ok(Some(
+            version.edition <= head.edition && context.observes(version),
+        ));
     }
     if !head.region {
         return Ok(None);
@@ -163,7 +165,7 @@ where
     Ok(Some(
         region_entry(&tree, &version.origin, store)
             .await?
-            .is_some_and(|watermark| watermark.edition >= version.edition),
+            .is_some_and(|seen| seen.believed_of(head.edition).edition >= version.edition),
     ))
 }
 
@@ -302,6 +304,7 @@ where
         }
         let tree = Index::at(subject.clone(), NodeHash::from(*parent.tree.hash()));
         let held = region_entry(&tree, &version.origin, store).await?;
+        let held = held.map(|held| held.believed_of(parent.edition));
         let carried = dropped.since(held.as_ref().map(|held| held.edition), &version);
         let ours = Watermark {
             edition: version.edition,
