@@ -939,6 +939,11 @@ impl Fixed {
 /// layer of the stack as they stood then, and each durable layer where
 /// that head points it. Every evaluation of the poll reads this, so none
 /// sees a commit that lands between two of them (#678).
+///
+/// The head and the memory layers are taken one after the other, so a
+/// dispatch into both on another thread can be met half done as the poll
+/// begins: every evaluation then reads that one mix, and the next poll puts
+/// it right.
 struct Reading<'a> {
     /// The branch at the poll's head.
     primary: Source,

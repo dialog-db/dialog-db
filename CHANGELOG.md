@@ -1306,6 +1306,9 @@ What this changes for you:
   lands while it reads is answered by the next poll.
 - Through a stack each durable layer is read where that head points it, and
   each memory layer as it stood then.
+- A write of the branch and of a memory layer together, made on another thread
+  while a poll begins, can still be met half done: the poll then answers with
+  one of the two, and the next poll puts it right.
 - A poll asks the store for what it asked before.
 
 Why: an answer made of two heads is one no reader could have been given.
