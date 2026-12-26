@@ -10,11 +10,10 @@
 //!   Of the other sides of an `=` the one with the lesser reference is first,
 //!   with each variable in it `?`.
 //! - A premise is said once, and a variable that is named once, in a premise,
-//!   is `_`. A layer stays a variable where the premise must hold and picks
-//!   one of the values (all but `dialog/claim-many`): it picks one in each layer, and
-//!   with `_` one of all of them. A variable in a set keeps its name too: it
-//!   is what tells its member from another, and two members that are `_` are
-//!   one.
+//!   is `_`. A layer stays a variable: a read in it finds the facts stored in
+//!   each layer, and with `_` what rules conclude too, in no layer. A variable
+//!   in a set keeps its name too: it is what tells its member from another, and
+//!   two members that are `_` are one.
 //! - `:deduced _` is left out.
 //! - A number tied to a variable by `=` stands in the place of the variable,
 //!   with the type the variable has in that place, and the `=` is left out:

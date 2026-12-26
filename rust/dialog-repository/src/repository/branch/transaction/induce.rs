@@ -98,7 +98,6 @@ use dialog_query::attribute::The;
 use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
-use dialog_query::source::Unplaced;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
@@ -460,8 +459,6 @@ where
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
     let mut aside: Vec<(Entity, String)> = Vec::new();
-    // The deductions the rounds' reads left out for lying in no one layer.
-    let mut unplaced: BTreeSet<Unplaced> = BTreeSet::new();
     let mut asserted: Vec<Derived> = Vec::new();
     let mut every = Pass {
         own: None,
@@ -580,7 +577,6 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
-            unplaced.clear();
             asserted = Vec::new();
             round = 0;
             continue;
@@ -1143,9 +1139,6 @@ where
             late.extend(contributed.iter().cloned());
         }
 
-        // What the round's reads left out for lying in no one layer.
-        unplaced.extend(view.unplaced());
-
         // A round is one instant: its rules fire in no order the outcome
         // may depend on, so a claim one rule retracts and another asserts
         // in it is retracted and asserted at once, and holds afterwards
@@ -1208,11 +1201,6 @@ where
     }
 
     aside.extend(unsettled_reasons);
-    // Said of the rule that made them, whichever rules read them.
-    aside.extend(unplaced.into_iter().filter_map(|unplaced| {
-        let rule = unplaced.rule.clone()?;
-        Some((rule.clone(), format!("rule {rule}: {unplaced}")))
-    }));
     owing.installed = installed_rules(changes);
     Ok((induced, ticks, round, aside, asserted, owing))
 }

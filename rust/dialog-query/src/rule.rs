@@ -16,7 +16,6 @@
 //! reporting is uniform across both kinds.
 
 use crate::Constraint;
-use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::{AnalysisError, TypeError};
@@ -441,20 +440,6 @@ pub(crate) fn compile_concept<T: Compile>(
     compile_rule_as::<T>(conclusion, premises, reduce, Spelling::Deferred, None)
 }
 
-/// [`compile_concept`] for a rule rewritten within a layer
-/// ([`DeductiveRule::within_layer`](deductive::DeductiveRule::within_layer)):
-/// its head, the writes of the rule it was rewritten from where it has
-/// them, is kept, so a head split from it concludes what the source's
-/// did. It takes its canonical spelling on first ask, and runs as it was
-/// written.
-pub(crate) fn compile_within<T: Compile>(
-    conclusion: ConceptDescriptor,
-    premises: Vec<Premise>,
-    head: Option<(Writes, bool)>,
-) -> Result<T, TypeError> {
-    compile_rule_as::<T>(conclusion, premises, Vec::new(), Spelling::Deferred, head)
-}
-
 #[cfg(test)]
 use std::cell::Cell;
 
@@ -530,10 +515,6 @@ fn compile_rule_as<T: Compile>(
     spelling: Spelling,
     head: Option<(Writes, bool)>,
 ) -> Result<T, TypeError> {
-    let premises = match T::KIND {
-        RuleKind::Inductive => unlayered(premises),
-        RuleKind::Deductive => premises,
-    };
     let shaped = head.as_ref().is_none_or(|(_, shaped)| *shaped);
     // A rule the engine writes for itself (no `head`) is a concept's head,
     // whose writes are its fields'; they are spelled out only where its
@@ -929,11 +910,10 @@ fn compile_rule_as<T: Compile>(
         // which the working spelling keeps as given.
         Some(writes) if writes.folds() => canonical::Canonical {
             reduce: authored_reduce.clone(),
-            ..canonical::canonicalize_writes(T::KIND, writes, spelled)?
+            ..canonical::canonicalize_writes(writes, spelled)?
         },
-        Some(writes) => canonical::canonicalize_writes(T::KIND, writes, spelled)?,
+        Some(writes) => canonical::canonicalize_writes(writes, spelled)?,
         None if authored_reduce.is_empty() => canonical::canonicalize_writes(
-            T::KIND,
             &Writes::of_concept(&conclusion, Polarity::Assert),
             spelled,
         )?,

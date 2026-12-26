@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use base58::ToBase58 as _;
 use dialog_corpus::tree::APPROVED_WITH;
-use dialog_corpus::{Entity, MAX_DEPTH, Value};
+use dialog_corpus::{Entity, MAX_DEPTH, Value, memory_layer};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::query::PremiseQuery;
 use dialog_query::session::{QuarantineReason, RuleRegistry};
@@ -567,8 +567,8 @@ const CONCLUDED: &str = "concluded";
 
 /// The query of what the copies of the rules conclude, the relation
 /// `select` reads: each form and, as one record, what a rule concluded
-/// about it, by which relation, and which rule. The query names its
-/// layer by a variable, as `select` does.
+/// about it, by which relation, and which rule. It reads the primary, as
+/// `select` does, where what rules conclude is found.
 pub(super) fn origin(select: &ConceptQuery) -> Result<PremiseQuery, Error> {
     let fields = select.predicate.with();
     let mut fields = fields.iter();
@@ -590,7 +590,7 @@ pub(super) fn origin(select: &ConceptQuery) -> Result<PremiseQuery, Error> {
         Term::blank(),
         Some(descriptor.cardinality()),
     )
-    .with_layer(Term::var("layer"));
+    .with_layer(Term::from(memory_layer()));
     PremiseQuery::new(vec![read.into()], [FORM, CONCLUDED])
         .map_err(|error| refused("the query of what the rules conclude", error))
 }
@@ -1242,12 +1242,10 @@ impl Rules {
             .collect();
 
         // One query of what the rules conclude about a form, by the
-        // copies that say which rule concluded. It names a layer by a
-        // variable: a rule that gathers answers in no layer of its own
-        // and one that does not answers in the layer the forms are held
-        // in, and a read that binds its layer is answered by both.
+        // copies that say which rule concluded. What they conclude is in
+        // no layer, and a read that names none finds it.
         let asking = |relation: &str| -> Result<Option<PremiseQuery>, Error> {
-            let select = format!("(select (?form :{relation} ?concluded :in ?layer))");
+            let select = format!("(select (?form :{relation} ?concluded))");
             let checked = check(&analyzer, &select);
             if let Some(refusal) = checked.refusals().next() {
                 return Err(Error::Refused(format!(

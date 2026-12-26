@@ -12,7 +12,6 @@ use std::slice::from_ref;
 use dialog_corpus::Composite;
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, Step, Syntax, parse};
-use dialog_query::attribute::every_layer;
 use dialog_query::constraint::{Coalesce, TypeOf};
 use dialog_query::definition::{BuildError, Definition, Unsayable};
 use dialog_query::proposition::shaped::{Read, Selected, Shaped};
@@ -381,6 +380,10 @@ fn it_builds_the_layer_and_the_origin_of_a_read() {
     beside(
         age().with_layer(Term::var("layer")),
         "(?layer dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age)})",
+    );
+    beside(
+        age().with_layer(Term::blank()),
+        "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age)})",
     );
     beside(
         age().with_deduced(Term::from(true)),
@@ -910,16 +913,6 @@ fn it_refuses_a_read_the_grammar_does_not_have() {
         )),
         Unsayable::VariableRelation
     ));
-    let age = read(
-        the!("demo.probe/age"),
-        "this",
-        natural("age"),
-        Cardinality::One,
-    );
-    assert!(matches!(
-        refused(age.with_layer(every_layer())),
-        Unsayable::EveryLayer
-    ));
     // A concept whose field is read in the layer a slot names, left blank.
     let layered = ConceptDescriptor::try_from([(
         "age",
@@ -933,7 +926,7 @@ fn it_refuses_a_read_the_grammar_does_not_have() {
             predicate: layered,
             terms,
         }))),
-        Unsayable::EveryLayer
+        Unsayable::UnboundLayer
     ));
     assert!(matches!(refused(var("out").textual()), Unsayable::Type(_)));
     assert!(matches!(

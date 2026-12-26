@@ -465,6 +465,7 @@ impl Error {
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
+            Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
@@ -1360,10 +1361,18 @@ pub enum Error {
     #[error(
         "{0} says `:in {1}`: a claim says no layer. Write `:in {1}` on the facts of {2} that \
          read and write it there, `(?e {2} ?v :in {1})`; a fact naming no layer is written \
-         into the primary and read where it is evaluated, a `select` and a rule's premise in \
-         the primary, a concept's or a view's member in the layer it is read in"
+         into the primary and read there"
     )]
     ClaimLayer(String, String, String),
+    /// A read `:in` a layer of a relation only a concept or a view
+    /// concludes, `(?t :todo/open ?o :in :session)`: what is concluded is
+    /// in no layer. The relation and the layer, as written.
+    #[error(
+        "{0} holds only what a concept or a view concludes, which is in no layer, so no read of \
+         it `:in {1}` finds any: write `:in {1}` on the premises of its definition, and read \
+         {0} with no `:in`"
+    )]
+    InNoLayer(String, String),
     /// A claim declared under a `!` name, `(claim (:demo/go! …) …)`: a
     /// claim is declared by its plain name, and `!` is the channel it is
     /// sent in (R46; taken by agents 2026-12-20, to confirm). The claim as

@@ -2101,8 +2101,7 @@ impl Lowering {
                 continue;
             }
             // The relation a premise reads, where it is a fact, and
-            // whether a rule that gathers concludes it: such a relation
-            // answers in a layer that depends on the rule.
+            // whether a rule that gathers concludes it.
             let read = phase::fact_parts(&member.form).and_then(|(_, relation, value)| {
                 relation.as_label().map(|label| (label.to_string(), value))
             });
@@ -2127,8 +2126,8 @@ impl Lowering {
                     }
                     premises.push(survey.placed(&member.form, folds));
                 }
-                // What a rule that gathers concludes is read in
-                // whichever layer holds it, the value whole.
+                // What a rule that gathers concludes is read with the
+                // value whole.
                 (None, Some((_, value))) if gathered && unplaced => {
                     if !matches!(
                         value,
@@ -2140,8 +2139,7 @@ impl Lowering {
                             member.form
                         )));
                     }
-                    let layer = self.fresh("layer");
-                    premises.push(placed(&member.form, layer));
+                    premises.push(survey.placed(&member.form, folds));
                 }
                 (None, Some(_)) => premises.push(survey.placed(&member.form, folds)),
                 _ => premises.push(self.over_items(&member.form)),
@@ -2244,8 +2242,6 @@ impl Lowering {
         let gathered = reads
             .as_ref()
             .is_some_and(|relation| survey.gathers(relation));
-        // What a rule that gathers concludes answers in a layer that
-        // depends on the rule, and a negation reads one layer.
         if gathered {
             return Err(unsupported(format!(
                 "{premise}: `unless` of a relation that a rule which gathers concludes"

@@ -137,7 +137,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         resolved.primitive.form(),
         core_form(
             r#"(deduce
-                 {:when   #{(_ claim-one
+                 {:when   #{(:memory claim-one
                               {:the :demo.grocery/item :of ?item
                                :is {:name (text ?name) :done (boolean ?done) ... _}})}
                   :assert #{(_ claim-one 
@@ -205,7 +205,7 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
     let primitive = rules(
         &claims,
         r#"(deduce
-             {:when   #{(_ claim-one
+             {:when   #{(:memory claim-one
                           {:the :demo.grocery/item :of ?item
                            :is {:name (text ?name) :done (boolean ?done) ... _}})}
               :assert #{(_ claim-one 
@@ -598,8 +598,8 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
         )
     );
     let primitive = r#"(deduce
-         {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (_ claim-one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
+         {:when   #{(:memory claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                    (:memory claim-one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
           :assert #{(_ claim-one {:the :demo.grocery/card :of ?item
                                   :is {:html [:li ?name [:small ?note]]}})}})"#;
     assert_eq!(

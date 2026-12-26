@@ -440,8 +440,11 @@ async fn followed_scenario<S: PeerSpace>(
         let name = format!("without-{another}");
         let without = follows(order, &repo, operator, &name, another, None).await?;
         for (at, answered) in without.iter().enumerate() {
-            // No fact here lies in the session layer.
-            assert_eq!(answered.contains(&carol), at != 3, "{at}: {answered:?}");
+            // No fact here lies in the session layer, and what a rule
+            // concludes lies in none, so a read binding the layer finds
+            // what is written alone.
+            let found = at != 3 && !(at == 4 && another);
+            assert_eq!(answered.contains(&carol), found, "{at}: {answered:?}");
         }
         for (at, (what, theirs)) in rules.iter().enumerate() {
             let name = format!("with-{at}-{another}");

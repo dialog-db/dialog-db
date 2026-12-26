@@ -155,7 +155,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     );
 
     let older_deduce = r#"(deduce
-         {:when   #{(_ claim-one {:the :demo.grocery/done :of ?i :is true})}
+         {:when   #{(:memory claim-one {:the :demo.grocery/done :of ?i :is true})}
           :assert #{(_ claim-many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
     let agreed_deduce = "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;

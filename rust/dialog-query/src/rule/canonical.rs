@@ -51,7 +51,6 @@ use std::mem;
 
 use crate::Entity;
 use crate::attribute::The;
-use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality};
@@ -64,7 +63,6 @@ use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::Shaped;
 use crate::reduce::ReduceSpec;
-use crate::rule::RuleKind;
 use crate::rule::deductive::rename::{
     Rename, blank_premises, rename_premises, rename_term, variables,
 };
@@ -500,17 +498,16 @@ pub(crate) fn canonicalize(
 /// given, since an evaluation reads the head by those names, and renames
 /// the body's other locals.
 pub(crate) fn canonicalize_writes(
-    kind: RuleKind,
     writes: &Writes,
     premises: &[Premise],
 ) -> Result<Canonical, TypeError> {
-    respell(kind, writes, premises, Keyed::Identity).map(|(_, canonical)| canonical)
+    respell(writes, premises, Keyed::Identity).map(|(_, canonical)| canonical)
 }
 
 /// The canonical spelling of a deductive rule making `writes` from
 /// `premises`, encoded with each premise as it answers ([`Keyed::Exactly`]).
 pub(crate) fn exact_writes(writes: &Writes, premises: &[Premise]) -> Result<Vec<u8>, TypeError> {
-    respell(RuleKind::Deductive, writes, premises, Keyed::Exactly).map(|(encoded, _)| encoded)
+    respell(writes, premises, Keyed::Exactly).map(|(encoded, _)| encoded)
 }
 
 /// What a premise is told apart by as a set of writes is labelled and
@@ -529,7 +526,6 @@ enum Keyed {
 /// [`canonicalize_writes`], with each premise told apart as `keyed` says,
 /// beside the encoding the labelling chose the spelling by.
 fn respell(
-    kind: RuleKind,
     writes: &Writes,
     premises: &[Premise],
     keyed: Keyed,
@@ -569,14 +565,8 @@ fn respell(
             break named;
         }
         // An optional field a blank now stands for is dropped, as
-        // `canonicalize` drops it. No read is evaluated within a layer of
-        // an inductive rule, so a read of its across every layer is one
-        // that says none.
+        // `canonicalize` drops it.
         let blanked = blank_premises(current, &once)?;
-        let blanked = match kind {
-            RuleKind::Inductive => unlayered(blanked),
-            RuleKind::Deductive => blanked,
-        };
         let next = distinct(narrowed(blanked))?;
         // Past the first pass, one that drops no premise and no variable
         // changes nothing.
@@ -2361,33 +2351,27 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
         && query.terms.get(name).is_some_and(Term::says_nothing)
 }
 
-/// Whether a premise of `premises` reads a relation holding one value a
-/// subject in the layer `name`: such a read binds each layer's value, one
-/// row a layer, where a blank in its place elects one value across every
-/// layer (R45, `:in ?layer` against `:in _`), so the variable is not
-/// spelled as a blank though used once.
+/// Whether a premise of `premises` reads its relation in the layer `name`:
+/// such a read finds the facts stored in each layer, one row a layer, where
+/// a blank in its place finds what rules deduce beside them and elects one
+/// value across every layer (R45, `:in ?layer` against `:in _`), so the
+/// variable is not spelled as a blank though used once.
 ///
-/// Only a premise that must hold binds: under `unless` a variable used
-/// once binds nothing whatever it stands in, and is spelled as a blank.
 /// A concept premise needs no arm here: a layered field it leaves unbound
-/// is given a variable of its own (see [`unjoined`]), which reads
-/// one value a layer already.
+/// is given a variable of its own (see [`unjoined`]).
 fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
-    premises.iter().any(|premise| match premise {
-        Premise::Assert(Proposition::Attribute(query)) => {
-            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
-        }
-        Premise::Assert(Proposition::OptionalAttribute(query)) => {
-            let query = query.query();
-            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
-        }
-        Premise::Assert(Proposition::Shaped(shaped)) => match &**shaped {
-            Shaped::Read(read) => {
-                read.cardinality == crate::Cardinality::One && read.layer.name() == Some(name)
-            }
-            _ => false,
-        },
-        _ => false,
+    premises.iter().any(|premise| {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+        let layer = match proposition {
+            Proposition::Attribute(query) => query.layer(),
+            Proposition::OptionalAttribute(query) => query.query().layer(),
+            Proposition::Shaped(shaped) => match &**shaped {
+                Shaped::Read(read) => &read.layer,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        layer.name() == Some(name)
     })
 }
 
@@ -3226,51 +3210,33 @@ mod tests {
         assert_eq!(blank.encode(), unbound.encode(), "one body");
     }
 
-    /// A one-valued attribute read in a layer variable it alone names
-    /// reads one value a layer (R45): the variable is kept, so the rule is
-    /// not the one reading the layer as a blank, which elects across
-    /// every layer. A many-valued read spells it as a blank. A
-    /// body stored in the blank spelling, as
-    /// every once-used layer was before, decodes under the identity it
-    /// was stored under.
+    /// An attribute read in a layer variable it alone names finds the facts
+    /// stored in each layer (R45): the variable is kept, so the rule is not
+    /// the one whose layer is a blank, which finds what rules deduce too,
+    /// and elects across every layer.
     #[dialog_common::test]
-    fn it_keeps_the_layer_a_one_valued_read_alone_names() {
-        let read = |cardinality: &str, layer: Value| {
-            json!({
-                "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
-                "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} }, "in": layer }
-            })
-        };
-        let free = || json!({ "?": { "name": "layer" } });
-        let blank = || json!({ "?": {} });
-
-        let each = rule(vec![knows("this", "friend"), read("one", free())]);
-        let every = rule(vec![knows("this", "friend"), read("one", blank())]);
-        assert_ne!(each.this(), every.this(), "a layer each, not elected");
-        let stored = DeductiveRule::decode(&every.encode()).expect("decodes");
-        assert_eq!(
-            stored.this(),
-            every.this(),
-            "the blank spelling keeps its identity"
-        );
-
-        let many = rule(vec![knows("this", "friend"), read("many", free())]);
-        let many_blank = rule(vec![knows("this", "friend"), read("many", blank())]);
-        assert_eq!(
-            many.this(),
-            many_blank.this(),
-            "a many-valued read blanks it"
-        );
+    fn it_keeps_the_layer_a_read_alone_names() {
+        for cardinality in ["one", "many"] {
+            let read = |layer: Value| {
+                json!({
+                    "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
+                    "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} }, "in": layer }
+                })
+            };
+            let each = read(json!({ "?": { "name": "layer" } }));
+            let blank = read(json!({ "?": {} }));
+            let each = rule(vec![knows("this", "friend"), each]);
+            let every = rule(vec![knows("this", "friend"), blank]);
+            assert_ne!(each.this(), every.this(), "{cardinality}: each layer's");
+            let stored = DeductiveRule::decode(&every.encode()).expect("decodes");
+            assert_eq!(stored.this(), every.this(), "{cardinality}: its identity");
+        }
     }
 
-    /// A read saying nothing of its layer and one across every layer are
-    /// two rules, since a read within a layer fills the first alone
-    /// (#1139): two identities, each its own once stored and read back.
-    /// The first spells no `in`, as every body stored before did, so
-    /// those keep their identity. A layer variable a many-valued read
-    /// alone names reads each layer, so it is the second.
+    /// A read whose layer is a blank and one with no layer are one read
+    /// across every layer: one identity and one body, which spells no `in`.
     #[dialog_common::test]
-    fn it_tells_a_read_of_every_layer_from_one_naming_none() {
+    fn it_spells_a_blank_layer_as_none() {
         for cardinality in ["one", "many"] {
             let read = |layer: Option<Value>| {
                 let mut read = json!({
@@ -3282,18 +3248,10 @@ mod tests {
                 }
                 rule(vec![knows("this", "friend"), read])
             };
-            let unsaid = read(None);
-            let every = read(Some(json!({ "?": {} })));
-            assert_ne!(unsaid.this(), every.this(), "{cardinality}");
-            for rule in [&unsaid, &every] {
-                let stored = DeductiveRule::decode(&rule.encode()).expect("decodes");
-                assert_eq!(stored.this(), rule.this(), "{cardinality}");
-                assert_eq!(stored.encode(), rule.encode(), "{cardinality}");
-            }
-            if cardinality == "many" {
-                let free = read(Some(json!({ "?": { "name": "layer" } })));
-                assert_eq!(free.this(), every.this());
-            }
+            let none = read(None);
+            let blank = read(Some(json!({ "?": {} })));
+            assert_eq!(none.this(), blank.this(), "{cardinality}: one identity");
+            assert_eq!(none.encode(), blank.encode(), "{cardinality}: one body");
         }
     }
 

@@ -266,19 +266,20 @@ fn it_refuses_a_quotient_of_a_variable_of_no_type() {
     }
 }
 
-/// A rule stored before a quotient left its operands as they are is the same
-/// rule: it keeps its identity, and answers what it says.
+/// A quotient that leaves its operands as they are is spelled as before it
+/// did, so the rule's identity says nothing of it. The read is in the layer
+/// the head's fact is in, `memory:`, and that is a part of the identity.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_quotient() {
     let analyzer = Analyzer::new().expect("an analyzer");
     for (kind, identity) in [
         (
             "natural8",
-            "rule:EwukZeMHbckEMsfCwQJrkU1jRyn4o4cHN3F1JGaZ7X6b",
+            "rule:8o4gg4S1FvW3isTz4bfXb5GYpGCMP3KDwbFFpMaZ13oM",
         ),
         (
             "natural",
-            "rule:DkH9gK3yv48DcifSf1qEKkAM6xV3NDo4tC8S8jygZauy",
+            "rule:HAAoyfevYe4XCCB9jpMdbxwsxMboCsKw4sKDdj3P93JZ",
         ),
     ] {
         let text = format!(

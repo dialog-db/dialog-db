@@ -73,13 +73,17 @@ impl DeclaredClaim {
         );
         let mut relations = Relations::new();
         relations.declare(claim.clone());
-        let (fact, _) = resolve::fact(
+        let (mut fact, _) = resolve::fact(
             &Member::at(read, Vec::new()),
             &relations,
             resolve::Role::Read,
-            resolve::Unmarked::Within,
         )
         .map_err(|(_, error)| error)?;
+        // A claim says no layer, and neither does its descriptor: a read
+        // that names none reads the primary.
+        if claim.layer.is_none() {
+            fact.layer = Syntax::Blank;
+        }
         let read = crate::primitive::read(&crate::phase::compile::engine_read(&fact)?)?;
         let [field] = read.fields.as_slice() else {
             return Err(Error::Refused(format!(
@@ -138,7 +142,8 @@ pub struct Line {
     /// write may leave it out.
     pub optional: bool,
     /// `in:`, the layer: a label's name, `channel` for `:channel`, a
-    /// variable as written, `?layer`, or `_` for every layer.
+    /// variable as written, `?layer`, or `_` for every layer. `memory` where
+    /// a read says none.
     pub layer: Option<String>,
     /// The key, where the line is over a collection.
     pub key: Option<Key>,
@@ -209,12 +214,8 @@ fn fact_concept(
                 continue;
             };
             let member = Member::at(part.clone(), Vec::new());
-            let fact = phase::resolve::body(
-                &member,
-                analyzer.relations(),
-                phase::resolve::Unmarked::Within,
-            )
-            .map_err(|(_, err)| err)?;
+            let fact =
+                phase::resolve::body(&member, analyzer.relations()).map_err(|(_, err)| err)?;
             let read = crate::primitive::read(&phase::compile::engine_read(&fact)?)?;
             // A read of one relation is one field; one that is not is no
             // line of this concept's metadata, and refuses nothing the
@@ -270,8 +271,7 @@ fn fact_concept(
                 ),
                 optional: field.optional,
                 layer: match &fact.layer {
-                    Syntax::Blank => None,
-                    layer if *layer == phase::primitive::every() => Some("_".into()),
+                    Syntax::Blank => Some("_".into()),
                     layer => Some(
                         layer
                             .as_label()

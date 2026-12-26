@@ -1351,14 +1351,6 @@ fn it_says_each_part_in_one_way() {
             "(_ dialog/claim-one {:the :x/y :of {1} :is (text _)})",
         ),
         (
-            "({3} dialog/claim-many {:the :x/y :of {1} :is _})",
-            "(_ dialog/claim-many {:the :x/y :of {1} :is _})",
-        ),
-        (
-            "(unless ({3} dialog/claim-one {:the :x/y :of {1} :is _}))",
-            "(unless (_ dialog/claim-one {:the :x/y :of {1} :is _}))",
-        ),
-        (
             "(_ dialog/claim-one {:the :x/y :of {1} :is _ :deduced {3}})",
             "(_ dialog/claim-one {:the :x/y :of {1} :is _})",
         ),
@@ -1388,6 +1380,14 @@ fn it_says_each_part_in_one_way() {
         (
             "({1} dialog/starts-with {2})",
             "({2} dialog/starts-with {1})",
+        ),
+        (
+            "({3} dialog/claim-many {:the :x/y :of {1} :is _})",
+            "(_ dialog/claim-many {:the :x/y :of {1} :is _})",
+        ),
+        (
+            "(unless ({3} dialog/claim-one {:the :x/y :of {1} :is _}))",
+            "(unless (_ dialog/claim-one {:the :x/y :of {1} :is _}))",
         ),
         (
             "({1} dialog/starts-with \"a\")",
