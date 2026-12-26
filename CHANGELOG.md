@@ -27,6 +27,9 @@ What this changes for you:
 - Such a rule concludes nothing. Every other rule and fact answers, and the log
   says which rule was ignored and why.
 - `Branch::upgrade_rules` lists it under `undecodable`, as before.
+- A rule with a blank where a constraint needs a value, `?a > _`, is refused as it
+  compiles, with `TypeError::BlankRequirement`. It compiled before, and then
+  failed every read ([#1903](https://github.com/dialog-db/dialog-db/issues/1903)).
 
 Why: no rule another replica stored may stop a read.
 
