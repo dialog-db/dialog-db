@@ -1,3 +1,4 @@
+mod conclusion;
 mod conjunction;
 mod disjunction;
 mod feasibility;
@@ -5,6 +6,7 @@ pub(crate) mod fit;
 mod plan;
 mod segments;
 
+pub use conclusion::Conclusion;
 pub use conjunction::*;
 pub use disjunction::*;
 use feasibility::Needs;
@@ -22,6 +24,7 @@ use crate::formula::query::FormulaQuery;
 use crate::negation::Negation;
 use crate::pattern;
 use crate::proposition::Proposition;
+use crate::rule::deductive::rename::{Rename, rename_premises};
 use crate::rule::types::TypeEnv;
 use crate::schema::{RANGE_SCAN_COST, Requirement};
 use crate::selection::Match;
@@ -58,10 +61,10 @@ pub struct Planner {
     /// the side of either variable. Set when the premises are narrowed,
     /// and `None` for a rule that compares no two variables.
     relative: Option<Arc<[RelativeBound]>>,
-    /// The variables the rule reads through a sized number type, never absent,
-    /// each with its type: what a formula under `unless` reads its outputs
-    /// through ([`Header::viewed`]). Set when the premises are narrowed.
-    sized: Vec<(String, Kind)>,
+    /// The fields of the rule these premises are the body of that a sized
+    /// number type reads from what they bind. See
+    /// [`concluding`](Self::concluding).
+    conclusions: Vec<Conclusion>,
 }
 
 impl Planner {
@@ -77,7 +80,7 @@ impl Planner {
             ranged: None,
             proved: None,
             relative: None,
-            sized: Vec::new(),
+            conclusions: Vec::new(),
         }
     }
 
@@ -85,6 +88,31 @@ impl Planner {
     /// range. See [`ranged`](Self::ranged).
     pub fn with_ranged(mut self, ranged: Option<Environment>) -> Self {
         self.ranged = ranged.filter(|ranged| !ranged.is_empty());
+        self
+    }
+
+    /// This planner of the body of a rule, its plan giving each row what the
+    /// rule concludes: a field [`concluded`](TypeEnv::concluded) in a sized
+    /// number type is read through it, after every premise. The body holds
+    /// the number under another name, so what a caller binds the field to is
+    /// compared with what the rule concludes, and never with a number of the
+    /// body.
+    pub(crate) fn concluding(mut self) -> Self {
+        let Some(types) = self.types.as_ref().filter(|types| types.concludes()) else {
+            return self;
+        };
+        let names: Rename = types
+            .concluded()
+            .map(|(field, _)| (field.to_string(), conclusion::held_as(field)))
+            .collect();
+        let premises = rename_premises(&self.premises, &names)
+            .expect("a variable renamed to a variable fits where it stood");
+        self.conclusions = types
+            .concluded()
+            .map(|(field, kind)| Conclusion::new(field, &names[field], kind.clone()))
+            .collect();
+        self.types = Some(Arc::new(types.renamed(&names)));
+        self.premises = premises;
         self
     }
 
@@ -188,6 +216,7 @@ impl Planner {
         // (per-premise unification).
         let types = self.narrow()?;
 
+        let conclusions = mem::take(&mut self.conclusions);
         let env = scope.clone();
         let mut bound = scope.clone();
         let mut remaining: Vec<Premise> = mem::take(&mut self.premises);
@@ -304,7 +333,6 @@ impl Planner {
             // A premise with no estimate costs `usize::MAX`.
             cost = cost.saturating_add(step_cost);
             bound.absorb(&binds);
-            let viewed = self.viewed(&premise);
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
                 // A negated premise takes no type from the rule. A listing
@@ -326,12 +354,14 @@ impl Planner {
                     binds,
                     env: step_env,
                     ranges: shared.clone(),
-                    viewed,
                     narrowing,
                 },
             ));
         }
 
+        for conclusion in &conclusions {
+            bound.add(conclusion.field());
+        }
         let mut binds = Environment::new();
         for var_name in bound.iter() {
             if !env.contains(var_name) {
@@ -346,6 +376,7 @@ impl Planner {
             binds,
             env,
             checks: fit.finish(concludes),
+            conclusions: (!conclusions.is_empty()).then(|| Arc::new(conclusions)),
             placed,
         })
     }
@@ -404,19 +435,6 @@ impl Planner {
             }
             (!proved.is_empty()).then_some(proved)
         });
-        // What a formula derives through a sized type is asked only of a
-        // plan with a formula: every other plan is typed as it was.
-        let formulas = self.premises.iter().any(|premise| {
-            matches!(
-                premise,
-                Premise::Assert(Proposition::Formula(_))
-                    | Premise::Unless(Negation(Proposition::Formula(_)))
-            )
-        });
-        let outputs = match formulas {
-            true => tied_to_sized(&self.premises, &types),
-            false => None,
-        };
         let keys = match &proved {
             Some(proved) => entry_keys(&self.premises, proved, &types),
             None => Vec::new(),
@@ -435,11 +453,7 @@ impl Planner {
                 }
                 Premise::Assert(Proposition::Formula(formula)) => {
                     let formula = plan::viewed_inputs(formula, &types, &mut premises);
-                    plan::viewed_outputs(
-                        formula,
-                        outputs.as_ref().unwrap_or(&*types),
-                        &mut premises,
-                    );
+                    premises.push(Premise::Assert(Proposition::Formula(formula)));
                 }
                 Premise::Unless(Negation(Proposition::Formula(formula))) => {
                     let formula = plan::viewed_inputs(formula, &types, &mut premises);
@@ -451,58 +465,7 @@ impl Planner {
         self.premises = premises;
         self.proved = proved;
         self.relative = relative_ranges(&self.premises);
-        if formulas {
-            let types = outputs.as_ref().unwrap_or(&*types);
-            self.sized = types
-                .iter()
-                .filter(|(_, kind)| kind.sized_view().is_some() && !kind.is_optional())
-                .filter(|(name, _)| types.viewed_by_head(name))
-                .map(|(name, kind)| (name.clone(), kind.clone()))
-                .collect();
-        }
         Ok(types)
-    }
-
-    /// Of `premise`, a formula under `unless`, each output variable the
-    /// rule reads through a sized number type, with its type
-    /// ([`Header::viewed`]); `None` for any other premise, or a formula
-    /// with no such output.
-    fn viewed(&self, premise: &Premise) -> Option<Arc<Vec<(String, Kind)>>> {
-        // A formula where it must hold derives what a sized type reads
-        // into a variable of its own ([`plan::viewed_outputs`]), which an
-        // equality may bind first, to the row's value: the formula reads
-        // what it makes through the type before it compares, whichever
-        // runs first.
-        let (formula, derived) = match premise {
-            Premise::Unless(Negation(Proposition::Formula(formula))) => (formula, false),
-            Premise::Assert(Proposition::Formula(formula)) => (formula, true),
-            _ => return None,
-        };
-        if self.sized.is_empty() {
-            return None;
-        }
-        let cells = formula.cells();
-        let viewed: Vec<(String, Kind)> = formula
-            .parameters()
-            .iter()
-            .filter(|(cell, _)| {
-                cells
-                    .get(cell)
-                    .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional))
-            })
-            .filter_map(|(_, term)| {
-                let name = term.name()?;
-                let read = match derived {
-                    true => name.strip_suffix(plan::DERIVED)?,
-                    false => name,
-                };
-                self.sized
-                    .iter()
-                    .find(|(sized, _)| sized == read)
-                    .map(|(_, kind)| (name.to_string(), kind.clone()))
-            })
-            .collect();
-        (!viewed.is_empty()).then(|| Arc::new(viewed))
     }
 
     /// Build a planning error when no remaining premise is feasible:
@@ -1150,51 +1113,6 @@ fn takes_proved_range(query: &AttributeQuery, proved: &Environment) -> bool {
         && pushes_interval(query.is())
 }
 
-/// `types`, with each variable no sized number type reads that an `==`
-/// where it must hold ties to one the head alone reads through a sized
-/// number type typed as that
-/// one is, `None` where there is none: a formula deriving such a variable reads what it
-/// makes through the type ([`plan::viewed_outputs`]), as it does deriving
-/// the variable tied to it, so `?r` concluded into a `natural:8` and `(?r == ?q)`
-/// of a quotient `?q` compare the whole number below the quotient, as the
-/// quotient written into `?r` does.
-fn tied_to_sized(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
-    let sized = |name: &str| {
-        types
-            .get(name)
-            .filter(|kind| kind.sized_view().is_some() && !kind.is_optional())
-            .filter(|_| types.viewed_by_head(name))
-    };
-    let mut tied: Vec<(String, Kind)> = Vec::new();
-    for premise in premises {
-        let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
-        else {
-            continue;
-        };
-        let (pattern::Pattern::Term(this), pattern::Pattern::Term(is)) =
-            (&equality.this, &equality.is)
-        else {
-            continue;
-        };
-        let (Some(this), Some(is)) = (this.name(), is.name()) else {
-            continue;
-        };
-        match (sized(this), sized(is)) {
-            (Some(kind), None) => tied.push((is.to_string(), kind.clone())),
-            (None, Some(kind)) => tied.push((this.to_string(), kind.clone())),
-            _ => {}
-        }
-    }
-    if tied.is_empty() {
-        return None;
-    }
-    let mut types = types.clone();
-    for (name, kind) in tied {
-        types.view_by_head(name, kind);
-    }
-    Some(types)
-}
-
 impl From<Vec<Premise>> for Planner {
     fn from(premises: Vec<Premise>) -> Self {
         Planner {
@@ -1203,7 +1121,7 @@ impl From<Vec<Premise>> for Planner {
             ranged: None,
             proved: None,
             relative: None,
-            sized: Vec::new(),
+            conclusions: Vec::new(),
         }
     }
 }

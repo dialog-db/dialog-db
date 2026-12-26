@@ -475,6 +475,7 @@ impl DeductiveRule {
     /// The planner of this rule's body.
     fn planner(&self) -> Planner {
         Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
+            .concluding()
     }
 
     /// Plan this rule's body with `planner`, in a scope that binds the

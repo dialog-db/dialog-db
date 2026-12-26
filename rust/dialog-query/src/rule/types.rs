@@ -32,6 +32,7 @@ use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
 use crate::matching::reads_several;
+use crate::negation::Negation;
 use crate::pattern::Pattern;
 use crate::planner::field_kind;
 use crate::planner::fit::{self, Typed};
@@ -170,9 +171,10 @@ pub struct TypeEnv {
     /// The variables whose reads read a number in more than one way
     /// ([`Self::reads_apart`]).
     apart: HashSet<String>,
-    /// The variables the head alone reads through a sized number type
-    /// ([`Self::viewed_by_head`]).
-    concluded: HashSet<String>,
+    /// The variables the head reads through a sized number type that a
+    /// formula of the body makes or takes, each with that type
+    /// ([`Self::concluded`]).
+    concluded: BTreeMap<String, Kind>,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -476,10 +478,15 @@ impl TypeEnv {
             .named_vars()
             .map(|(name, var)| (name.clone(), *var))
             .collect();
+        let mut concluded = Self::concluded_apart(premises, head);
         for (field, declared) in head {
             let Some(var) = named.get(field) else {
                 continue;
             };
+            // Read through its type once the body holds, and not within it.
+            if concluded.contains_key(field) {
+                continue;
+            }
             let open = match ctx.resolve(&Inferred::Variable(*var)) {
                 Inferred::Static(kind) => kind,
                 Inferred::Variable(root) => Kind::from(ctx.constraint(root)),
@@ -563,12 +570,15 @@ impl TypeEnv {
         }
         Self::check_schemes(&ctx, &schemes)?;
 
-        let concluded = Self::concluded(&ctx, premises, head, &equalities.both);
         let tied = Self::tied_to_constants(&ctx, &constants, &equalities.both);
         let mut by_name = HashMap::new();
         for (name, var_id) in ctx.named_vars() {
             by_name.insert(name.clone(), Self::resolve(&ctx, *var_id));
         }
+        concluded.retain(|field, _| {
+            let held = by_name.get(field).map(Kind::primitive_part);
+            held.is_some_and(|held| held.intersect(Primitive::NUMBERS).is_some())
+        });
 
         // Dead optionality: declared optional, inferred required.
         // The premise to blame is the first one whose contribution
@@ -1436,48 +1446,62 @@ impl TypeEnv {
         )
     }
 
-    /// The variables of `head` in a field of a sized number type that no
-    /// read of `premises` binds, nor one `equalities` ties to such a read
-    /// ([`Self::viewed_by_head`]).
-    fn concluded(
-        ctx: &Context,
-        premises: &[Premise],
-        head: &[(String, Kind)],
-        equalities: &[(VarId, VarId)],
-    ) -> HashSet<String> {
-        let mut concluded: Vec<&String> = head
-            .iter()
-            .filter(|(_, declared)| declared.sized_view().is_some())
-            .map(|(field, _)| field)
-            .collect();
-        if concluded.is_empty() {
-            return HashSet::new();
-        }
-        let named: HashMap<&String, VarId> =
-            ctx.named_vars().map(|(name, var)| (name, *var)).collect();
-        let mut read: HashSet<VarId> = HashSet::new();
-        for premise in premises {
-            if let Premise::Assert(proposition) = premise
-                && Self::reads_facts(proposition)
-            {
-                let parameters = premise.parameters();
-                let names = parameters.leaves().filter_map(|term| term.name());
-                read.extend(names.filter_map(|name| named.get(&name.to_string())));
-            }
-        }
-        loop {
-            let before = read.len();
-            for (a, b) in equalities {
-                if read.contains(a) || read.contains(b) {
-                    read.extend([*a, *b]);
+    /// The variables each positive equality of `premises` ties together.
+    fn ties(premises: &[Premise]) -> impl Iterator<Item = (&str, &str)> {
+        premises.iter().filter_map(|premise| match premise {
+            Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) => {
+                match (&tie.this, &tie.is) {
+                    (Pattern::Term(this), Pattern::Term(is)) => this.name().zip(is.name()),
+                    _ => None,
                 }
             }
-            if read.len() == before {
+            _ => None,
+        })
+    }
+
+    /// The variables of `head` in a field of a sized number type that a
+    /// formula of `premises` makes or takes, or that an equality ties to one
+    /// it does, each with the type ([`Self::concluded`]).
+    fn concluded_apart(premises: &[Premise], head: &[(String, Kind)]) -> BTreeMap<String, Kind> {
+        let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
+        for (field, declared) in head {
+            if declared.sized_view().is_none() {
+                continue;
+            }
+            // One written into two fields is read through both types.
+            let kind = declared.clone().required();
+            let kind = match concluded.get(field) {
+                Some(other) => other.intersect(&kind).unwrap_or(kind),
+                None => kind,
+            };
+            concluded.insert(field.clone(), kind);
+        }
+        if concluded.is_empty() {
+            return concluded;
+        }
+        let mut computed: HashSet<String> = HashSet::new();
+        for premise in premises {
+            let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+            if matches!(proposition, Proposition::Formula(_)) {
+                let parameters = proposition.parameters();
+                let names = parameters.leaves().filter_map(|term| term.name());
+                computed.extend(names.map(str::to_string));
+            }
+        }
+        let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
+        loop {
+            let before = computed.len();
+            for (one, other) in &ties {
+                if computed.contains(*one) || computed.contains(*other) {
+                    computed.extend([one.to_string(), other.to_string()]);
+                }
+            }
+            if computed.len() == before {
                 break;
             }
         }
-        concluded.retain(|field| named.get(field).is_none_or(|var| !read.contains(var)));
-        concluded.into_iter().cloned().collect()
+        concluded.retain(|field, _| computed.contains(field));
+        concluded
     }
 
     /// The variables an optional attribute read of `premises` binds its
@@ -1552,18 +1576,7 @@ impl TypeEnv {
                 _ => {}
             }
         }
-        let ties: Vec<(&str, &str)> = premises
-            .iter()
-            .filter_map(|premise| match premise {
-                Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) => {
-                    match (&tie.this, &tie.is) {
-                        (Pattern::Term(this), Pattern::Term(is)) => this.name().zip(is.name()),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .collect();
+        let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
         loop {
             let mut changed = false;
             for (this, is) in &ties {
@@ -1988,21 +2001,42 @@ impl TypeEnv {
         self.tied.get(name)
     }
 
-    /// Whether the variable `name` is read through a sized number type for
-    /// being concluded into a field of one, and no premise reads it. Such a
-    /// field holds its type's value of what a formula makes: `0.5` into a
-    /// `natural:8` is `0`. A number another premise reads is compared with
-    /// what a formula makes by value: `0.5` is not the `0` that a
-    /// `natural:8` reads (#1785).
-    pub(crate) fn viewed_by_head(&self, name: &str) -> bool {
-        self.concluded.contains(name)
+    /// The variables the head reads through a sized number type, each with
+    /// that type, where a formula of the body makes or takes the number. The
+    /// body compares numbers by value and is typed without the head's type:
+    /// `0.5` is not the `0` a `natural:8` reads of it (#1785). So who
+    /// concludes from a row of the body reads these through their types,
+    /// which hold no row past their range.
+    pub fn concluded(&self) -> impl Iterator<Item = (&str, &Kind)> {
+        self.concluded.iter().map(|(name, kind)| (&**name, kind))
     }
 
-    /// Read `name`, which an equality ties to a variable the head alone
-    /// reads through the sized type `kind`, through that type too.
-    pub(crate) fn view_by_head(&mut self, name: String, kind: Kind) {
-        self.concluded.insert(name.clone());
-        self.insert(name, kind);
+    /// The type the head reads the variable `name` through, if it is one of
+    /// [`concluded`](Self::concluded).
+    pub fn concluded_as(&self, name: &str) -> Option<&Kind> {
+        self.concluded.get(name)
+    }
+
+    /// Whether the head reads any variable so.
+    pub(crate) fn concludes(&self) -> bool {
+        !self.concluded.is_empty()
+    }
+
+    /// These types with the variables renamed as `names` says, for a body
+    /// renamed so.
+    pub(crate) fn renamed(&self, names: &BTreeMap<String, String>) -> Self {
+        let mut types = self.clone();
+        for (from, to) in names {
+            for kinds in [&mut types.by_name, &mut types.tied] {
+                if let Some(kind) = kinds.remove(from) {
+                    kinds.insert(to.clone(), kind);
+                }
+            }
+            if types.apart.remove(from) {
+                types.apart.insert(to.clone());
+            }
+        }
+        types
     }
 
     /// Record a variable's type directly, bypassing inference. Used

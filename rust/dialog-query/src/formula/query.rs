@@ -333,18 +333,6 @@ impl FormulaQuery {
         matched: Match,
         cache: &FormulaCache,
     ) -> Result<Vec<Match>, EvaluationError> {
-        self.expand_viewed(matched, cache, None)
-    }
-
-    /// [`expand_with`](Self::expand_with), each output named in `viewed`
-    /// read through its type before it is compared with the value the
-    /// row holds ([`Bindings::viewed`]).
-    fn expand_viewed(
-        &self,
-        matched: Match,
-        cache: &FormulaCache,
-        viewed: Option<Arc<Vec<(String, Kind)>>>,
-    ) -> Result<Vec<Match>, EvaluationError> {
         let formula = Arc::new(self.clone());
         let parameters = self.adapt_literals(&matched);
         // One that makes text makes no more than a few times what it reads.
@@ -362,7 +350,7 @@ impl FormulaQuery {
                 };
             }
         }
-        let mut bindings = Bindings::new(formula, matched, parameters).viewed(viewed);
+        let mut bindings = Bindings::new(formula, matched, parameters);
         match self.resolve_with(&mut bindings, cache) {
             Ok(output) => Ok(output),
             Err(EvaluationError::Conflict { .. })
@@ -381,18 +369,6 @@ impl FormulaQuery {
         self,
         selection: M,
         env: &Env,
-    ) -> impl Selection {
-        self.evaluate_viewed(selection, env, None)
-    }
-
-    /// [`evaluate`](Self::evaluate), each output named in `viewed` read
-    /// through its type before it is compared with the value the row
-    /// holds ([`crate::planner::Header::viewed`]).
-    pub fn evaluate_viewed<M: Selection, Env: Holds + ?Sized>(
-        self,
-        selection: M,
-        env: &Env,
-        viewed: Option<Arc<Vec<(String, Kind)>>>,
     ) -> impl Selection {
         let formula = self;
         let cache = FormulaCache::of(env);
@@ -433,7 +409,7 @@ impl FormulaQuery {
                 _ => {}
             }
             for await candidate in selection {
-                for extension in formula.expand_viewed(candidate?, &cache, viewed.clone())? {
+                for extension in formula.expand_with(candidate?, &cache)? {
                     yield extension;
                 }
             }

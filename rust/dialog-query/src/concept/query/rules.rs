@@ -699,7 +699,6 @@ impl ConceptRules {
             binds: binds.clone(),
             env: scope.clone(),
             ranges: None,
-            viewed: None,
             narrowing: None,
         };
         let recall = Recall {
@@ -718,6 +717,7 @@ impl ConceptRules {
             binds,
             env: scope.clone(),
             checks: None,
+            conclusions: None,
             placed: false,
         }
     }

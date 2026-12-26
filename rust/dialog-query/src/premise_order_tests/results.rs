@@ -10,6 +10,7 @@ fn seen(kind: &str, number: f64) -> Option<f64> {
         "uint" => (whole >= 0.0).then_some(whole),
         "int" => Some(whole),
         "natural8" => (0.0..256.0).contains(&whole).then_some(whole),
+        "integer8" => (-128.0..128.0).contains(&whole).then_some(whole),
         _ => Some(number),
     }
 }
@@ -26,10 +27,11 @@ fn stored(number: f64) -> Value {
 /// What becomes of a formula's result.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Goes {
-    /// Joined with a read of `m/o` as a kind, `m/a` concluded.
-    Joined(&'static str),
-    /// The same under `unless`.
-    Unless(&'static str),
+    /// Joined with a read of `m/o` as a kind, and concluded into a field of
+    /// another.
+    Joined(&'static str, &'static str),
+    /// The same under `unless`: what is read is concluded.
+    Unless(&'static str, &'static str),
     /// Concluded into a field of a kind.
     Into(&'static str),
 }
@@ -37,8 +39,10 @@ enum Goes {
 /// [`rule`], its field `head` of the type `kind`.
 fn rule_into(head: &str, kind: &str, when: &[Json]) -> Result<DeductiveRule, TypeError> {
     let mut field = json!({ "the": "m/out" });
-    if kind == "natural8" {
-        field["as"] = json!("natural:8");
+    match kind {
+        "natural8" => field["as"] = json!("natural:8"),
+        "integer8" => field["as"] = json!("integer:8"),
+        _ => {}
     }
     let (holds, fails): (Vec<Json>, Vec<Json>) = when
         .iter()
@@ -86,16 +90,20 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
             for a in ["uint", "int", "float", "natural8", "2", "-4", "1.5"] {
                 for b in ["uint", "int", "float", "natural8", "2", "-2", "1.5"] {
                     for goes in [
-                        Goes::Joined("uint"),
-                        Goes::Joined("int"),
-                        Goes::Joined("float"),
-                        Goes::Joined("natural8"),
-                        Goes::Joined("any"),
-                        Goes::Unless("uint"),
-                        Goes::Unless("int"),
-                        Goes::Unless("float"),
-                        Goes::Unless("natural8"),
-                        Goes::Unless("any"),
+                        Goes::Joined("uint", "any"),
+                        Goes::Joined("int", "any"),
+                        Goes::Joined("float", "any"),
+                        Goes::Joined("natural8", "any"),
+                        Goes::Joined("any", "any"),
+                        Goes::Joined("float", "integer8"),
+                        Goes::Joined("any", "integer8"),
+                        Goes::Unless("uint", "any"),
+                        Goes::Unless("int", "any"),
+                        Goes::Unless("float", "any"),
+                        Goes::Unless("natural8", "any"),
+                        Goes::Unless("any", "any"),
+                        Goes::Unless("float", "integer8"),
+                        Goes::Unless("any", "integer8"),
                         Goes::Into("any"),
                         Goes::Into("natural8"),
                     ] {
@@ -113,13 +121,13 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
                         cells[beside] = with;
                         let made = formula(name, cells);
                         let (head, kind) = match goes {
-                            Goes::Joined(o) => {
+                            Goes::Joined(o, into) => {
                                 when.extend([read_as("o", "r", o), made]);
-                                ("r", "any")
+                                ("r", into)
                             }
-                            Goes::Unless(o) => {
+                            Goes::Unless(o, into) => {
                                 when.extend([read_as("o", "r", o), json!({ "unless": made })]);
-                                ("r", "any")
+                                ("r", into)
                             }
                             Goes::Into(kind) => {
                                 when.push(made);
@@ -137,8 +145,12 @@ async fn it_compares_what_a_formula_makes_by_value() -> anyhow::Result<()> {
                             };
                             let made = compute(x, y);
                             let out = match goes {
-                                Goes::Joined(kind) => seen(kind, *o).filter(|o| *o == made),
-                                Goes::Unless(kind) => seen(kind, *o).filter(|o| *o != made),
+                                Goes::Joined(kind, into) => seen(kind, *o)
+                                    .filter(|o| *o == made)
+                                    .and_then(|o| seen(into, o)),
+                                Goes::Unless(kind, into) => seen(kind, *o)
+                                    .filter(|o| *o != made)
+                                    .and_then(|o| seen(into, o)),
                                 Goes::Into(kind) => seen(kind, made),
                             };
                             expected.extend(out.map(|out| row(i, &Held::Number(out))));
@@ -251,6 +263,62 @@ async fn it_answers_the_reported_programs_in_every_order() -> anyhow::Result<()>
             Some(-8.0),
         ),
     ];
+    let floor = |of: Json| formula("math/floor", json!({ "of": of, "is": r() }));
+    // What the head reads through its type is compared by its value first,
+    // whoever else reads it.
+    cases.extend([
+        (
+            "300 is no integer:8, though a float read is 300 too".into(),
+            "integer8",
+            vec![
+                read_as("big", "x", "uint"),
+                floor(var("x")),
+                read_as("big", "r", "float"),
+            ],
+            None,
+        ),
+        (
+            "half, less 0, is half, and concluded as 0".into(),
+            "integer8",
+            vec![
+                read_as("half", "x", "float"),
+                difference(var("x"), json!(0), r()),
+                read_as("half", "r", "float"),
+            ],
+            Some(0.0),
+        ),
+        (
+            "0.5 is not the floor of 0, which leaves it".into(),
+            "integer8",
+            vec![
+                read_as("zero", "x", "uint"),
+                read_as("half", "r", "float"),
+                unless(floor(var("x"))),
+            ],
+            Some(0.0),
+        ),
+        (
+            "0 is the floor of 0, which leaves it out".into(),
+            "integer8",
+            vec![
+                read_as("zero", "x", "uint"),
+                read_as("zero", "r", "float"),
+                unless(floor(var("x"))),
+            ],
+            None,
+        ),
+        (
+            "what is tied to a number concluded is the number".into(),
+            "integer8",
+            vec![
+                read_as("half", "q", "float"),
+                difference(var("q"), json!(0), var("s")),
+                json!({ "assert": "==", "where": { "this": r(), "is": var("s") } }),
+                read_as("half", "r", "any"),
+            ],
+            Some(0.0),
+        ),
+    ]);
     for kind in ["uint", "int", "natural8", "any"] {
         for (made, of) in [
             (sum(json!(-4), json!(8), r()), "four"),
