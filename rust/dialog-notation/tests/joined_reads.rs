@@ -407,3 +407,44 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
+
+/// A rule that ties a variable to a number that a read of it, or the relation
+/// it is concluded into, does not hold is refused at the check. The first two
+/// were taken and concluded `1`, of what holds `1.5` and of what holds `1`
+/// (#1758).
+#[dialog_common::test]
+fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
+    for document in [
+        "(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1.5))",
+        "(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1.5) (unless (?p :a/i8 ?x)))",
+        "(deduce (?p :a/i ?x) (?p :a/i8 ?x) (?x = 1.5))",
+    ] {
+        let refused = refusals(document)?;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [Error::Refused(why)] if why.contains("hold of nothing") || why.contains("holds of nothing")
+            ),
+            "{document}: {refused:?}"
+        );
+    }
+    for document in [
+        "(deduce (?p :a/n ?x) (?p :a/t ?t) (?x = 1.5))",
+        "(deduce (?p :a/n ?x) (?p :a/t ?t) (?x = -1))",
+    ] {
+        let refused = refusals(document)?;
+        assert!(
+            matches!(refused.as_slice(), [Error::Mistyped(_)]),
+            "{document}: {refused:?}"
+        );
+    }
+    for document in [
+        "(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1))",
+        "(deduce (?p :a/n ?x) (?p :a/t ?t) (?x = 1))",
+        "(deduce (?p :a/f ?x) (?p :a/t ?t) (?x = 1.5))",
+    ] {
+        let refused = refusals(document)?;
+        assert!(refused.is_empty(), "{document}: {refused:?}");
+    }
+    Ok(())
+}
