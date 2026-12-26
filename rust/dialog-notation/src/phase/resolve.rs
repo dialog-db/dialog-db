@@ -336,7 +336,7 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
     let judged = match refused.is_empty() && judge == Judged::Whole {
         true => match together(core, &mut primitive, relations) {
             Ok(()) => written_misfits(core, &primitive.when, relations),
-            Err(refusal) => vec![refusal],
+            Err(refusals) => refusals,
         },
         false => Vec::new(),
     };
@@ -371,8 +371,15 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
 /// What is wrong with the parts of `core` taken together, each of its
 /// premises being one that is read: `primitive` holds them resolved, and
 /// is given the trigger as the attribute it reads.
-fn together(core: &Core, primitive: &mut Definition, relations: &Relations) -> Result<(), Refusal> {
-    if let Some(on) = trigger(core, &primitive.when)? {
+/// The checks are made one after another, and what the first to refuse
+/// refuses is said, each premise of it: what a later one would say may only
+/// follow from that.
+fn together(
+    core: &Core,
+    primitive: &mut Definition,
+    relations: &Relations,
+) -> Result<(), Vec<Refusal>> {
+    if let Some(on) = trigger(core, &primitive.when).map_err(|refusal| vec![refusal])? {
         for (key, value) in &mut primitive.keys {
             if key == "on" {
                 *value = on.clone();
@@ -384,10 +391,10 @@ fn together(core: &Core, primitive: &mut Definition, relations: &Relations) -> R
         && core.kind == Kind::Deduce
     {
         let error = Error::Unnamed("name".into(), name.to_string());
-        return Err((Vec::new(), error));
+        return Err(vec![(Vec::new(), error)]);
     }
     if let Some(unread) = unread(&primitive.keys, !primitive.writes_once()) {
-        return Err((Vec::new(), unread));
+        return Err(vec![(Vec::new(), unread)]);
     }
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, whatever its result flows into.
@@ -397,16 +404,29 @@ fn together(core: &Core, primitive: &mut Definition, relations: &Relations) -> R
         .iter()
         .map(|member| member.form.clone())
         .collect();
-    if let Some((formula, error)) = super::view::arithmetic_misfit(&premises, &unless, relations) {
-        let at = core
-            .when
-            .iter()
-            .chain(&core.unless)
-            .find(|member| member.form == formula)
-            .map(|member| member.written(&[]))
-            .unwrap_or_default();
-        return Err((at, error));
-    }
+    // Each at the member it is of.
+    let at_members = |found: Vec<(Syntax, Error)>| -> Result<(), Vec<Refusal>> {
+        let refused: Vec<Refusal> = found
+            .into_iter()
+            .map(|(form, error)| {
+                let at = core
+                    .when
+                    .iter()
+                    .chain(&core.unless)
+                    .find(|member| member.form == form)
+                    .map(|member| member.written(&[]))
+                    .unwrap_or_default();
+                (at, error)
+            })
+            .collect();
+        match refused.is_empty() {
+            true => Ok(()),
+            false => Err(refused),
+        }
+    };
+    at_members(super::view::arithmetic_misfit(
+        &premises, &unless, relations,
+    ))?;
     // What must not hold is asked too: a hole read under `unless` is one
     // a tied number cannot be read through (`tied_across_number_types`).
     let asked: Vec<Syntax> = premises
@@ -422,34 +442,9 @@ fn together(core: &Core, primitive: &mut Definition, relations: &Relations) -> R
             )
         }))
         .collect();
-    if let Some((tie, error)) = tied_across_number_types(&asked, relations) {
-        let at = core
-            .when
-            .iter()
-            .find(|member| member.form == tie)
-            .map(|member| member.written(&[]))
-            .unwrap_or_default();
-        return Err((at, error));
-    }
-    if let Some((tie, error)) = tied_to_what_its_read_cannot_hold(&premises, relations) {
-        let at = core
-            .when
-            .iter()
-            .find(|member| member.form == tie)
-            .map(|member| member.written(&[]))
-            .unwrap_or_default();
-        return Err((at, error));
-    }
-    if let Some((read, error)) = read_as_disjoint_types(&premises, relations) {
-        let at = core
-            .when
-            .iter()
-            .find(|member| member.form == read)
-            .map(|member| member.written(&[]))
-            .unwrap_or_default();
-        return Err((at, error));
-    }
-    Ok(())
+    at_members(tied_across_number_types(&asked, relations))?;
+    at_members(tied_to_what_its_read_cannot_hold(&premises, relations))?;
+    at_members(read_as_disjoint_types(&premises, relations))
 }
 
 /// What `core` writes that its premises, `when` once resolved, give no
@@ -493,7 +488,7 @@ fn written_misfits(core: &Core, when: &[Premise], relations: &Relations) -> Vec<
         .chain(&core.retract)
         .map(|member| member.form.clone())
         .collect();
-    if let Some((formula, error)) =
+    for (formula, error) in
         super::view::arithmetic_mixed(&premises, &unless, &writes, &[], relations)
     {
         let at = core
@@ -3716,7 +3711,7 @@ pub(crate) fn any_reads(
 pub(crate) fn tied_across_number_types(
     premises: &[Syntax],
     relations: &Relations,
-) -> Option<(Syntax, Error)> {
+) -> Vec<(Syntax, Error)> {
     let numeric = |value: &Syntax| {
         matches!(
             value,
@@ -3744,7 +3739,7 @@ pub(crate) fn tied_across_number_types(
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
     if !tied.iter().any(|(_, _, is)| numeric(is)) {
-        return None;
+        return Vec::new();
     }
     let kinds = number_reads(&written, relations);
     // The variables a read of a relation claimed as `any` reads: holes.
@@ -3783,6 +3778,7 @@ pub(crate) fn tied_across_number_types(
             }
         }
     }
+    let mut refused = Vec::new();
     for (premise, this, constant) in &tied {
         if !numeric(constant) {
             continue;
@@ -3820,7 +3816,7 @@ pub(crate) fn tied_across_number_types(
             && super::claim::number(word)
             && super::claim::as_number(word, value).is_none()
         {
-            return Some((
+            refused.push((
                 (*premise).clone(),
                 Error::Refused(format!(
                     "{premise} ties {constant} to ?{this}, which a claim of {word} reads, and \
@@ -3829,6 +3825,7 @@ pub(crate) fn tied_across_number_types(
                      that holds {constant}"
                 )),
             ));
+            continue;
         }
         // A read of `any` gives each number as it is stored (#1081), so a
         // number tied to a hole beside a `float` is found by its exact
@@ -3845,13 +3842,13 @@ pub(crate) fn tied_across_number_types(
         }
         if read.len() > 1 {
             let read: Vec<Type> = read.into_iter().cloned().collect();
-            return Some((
+            refused.push((
                 (*premise).clone(),
                 tie_refused(premise, &format!("?{this}"), constant, &read),
             ));
         }
     }
-    None
+    refused
 }
 
 /// The first premise of `premises` that must hold and reads one value
@@ -3883,7 +3880,7 @@ pub(crate) fn tied_across_number_types(
 pub(crate) fn read_as_disjoint_types(
     premises: &[Syntax],
     relations: &Relations,
-) -> Option<(Syntax, Error)> {
+) -> Vec<(Syntax, Error)> {
     fn find(root: &std::collections::BTreeMap<String, String>, name: &str) -> String {
         let mut at = name.to_string();
         while let Some(up) = root.get(&at).filter(|up| **up != at) {
@@ -3916,7 +3913,10 @@ pub(crate) fn read_as_disjoint_types(
             }
         }
     }
-    for mut reads in listed.into_values() {
+    // Each value is refused once.
+    let mut refused = Vec::new();
+    let mut done: std::collections::BTreeSet<String> = Default::default();
+    for (value, mut reads) in listed {
         let kinds: Vec<Type> = reads.iter().map(|(_, _, kind, _)| kind.clone()).collect();
         if !matches!(super::claim::common(&kinds), Some(Type::Enum(cases)) if cases.is_empty()) {
             continue;
@@ -3929,8 +3929,10 @@ pub(crate) fn read_as_disjoint_types(
             .collect();
         said.sort();
         said.dedup();
-        let (read, name, _, at) = reads.into_iter().next()?;
-        return Some((premises[at].clone(), Error::Disjoint(read, name, said)));
+        if let Some((read, name, _, at)) = reads.into_iter().next() {
+            refused.push((premises[at].clone(), Error::Disjoint(read, name, said)));
+            done.insert(value);
+        }
     }
     // A value only facts whose value may be missing read, and no `=`
     // ties, may be missing in every read: missing matches missing, so
@@ -3996,22 +3998,29 @@ pub(crate) fn read_as_disjoint_types(
         let other = |there: usize| premises.get(there).filter(|_| there != at);
         for (name, word, optional) in reads {
             let value = find(&root, &name);
-            if missing(&value) {
+            if missing(&value) || done.contains(&value) {
                 continue;
             }
             let Some(read) = primitives(&word) else {
                 continue;
             };
-            let (may, reads) = met.entry(value).or_insert_with(|| (read, Vec::new()));
+            let (may, reads) = met
+                .entry(value.clone())
+                .or_insert_with(|| (read, Vec::new()));
             let Some(both) = meet_values(*may, read) else {
                 // The read it contradicts: one no value of both is, or
                 // else the last that narrowed what the value may be.
-                let (first, was, _, there, _) = reads
+                let Some((first, was, _, there, _)) = reads
                     .iter()
                     .find(|(_, _, earlier, _, _)| meet_values(*earlier, read).is_none())
-                    .or(reads.last())?;
+                    .or(reads.last())
+                else {
+                    continue;
+                };
                 let error = disjoint_refused(premise, &name, &word, first, was, other(*there));
-                return Some((premise.clone(), error));
+                refused.push((premise.clone(), error));
+                done.insert(value);
+                continue;
             };
             // A fact whose value may be missing, read as a number type
             // another read of the value does not hold, meets it only where
@@ -4028,13 +4037,15 @@ pub(crate) fn read_as_disjoint_types(
             {
                 let error =
                     optional_across_refused(premise, &name, &word, first, was, other(*there));
-                return Some((premise.clone(), error));
+                refused.push((premise.clone(), error));
+                done.insert(value);
+                continue;
             }
             *may = both;
             reads.push((name, word, read, at, optional));
         }
     }
-    None
+    refused
 }
 
 /// Whether a fact's value as written may be missing: an `option` at any
@@ -4157,7 +4168,7 @@ pub(super) fn typed_reads(
 pub(crate) fn tied_to_what_its_read_cannot_hold(
     premises: &[Syntax],
     relations: &Relations,
-) -> Option<(Syntax, Error)> {
+) -> Vec<(Syntax, Error)> {
     let number = |value: &Syntax| match value {
         Syntax::Constant(
             value @ (Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_)),
@@ -4180,7 +4191,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         })
         .collect();
     if pinned.is_empty() {
-        return None;
+        return Vec::new();
     }
     let ties: Vec<(&str, &str)> = premises.iter().filter_map(tied_variables).collect();
     let written: Vec<Member> = premises
@@ -4188,6 +4199,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
     let reads = typed_reads(&written, relations);
+    let mut refused = Vec::new();
     for (premise, variable, constant, value) in pinned {
         // The variables tied to `variable`.
         let mut class: Vec<&str> = vec![variable];
@@ -4213,7 +4225,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
                 true => String::new(),
                 false => format!(", which ?{variable} is tied to,"),
             };
-            return Some((
+            refused.push((
                 premise.clone(),
                 Error::Refused(format!(
                     "{premise} ties ?{variable} to `{constant}`, and ?{name}{tied} is read as \
@@ -4222,7 +4234,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
             ));
         }
     }
-    None
+    refused
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`

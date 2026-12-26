@@ -85,6 +85,64 @@ fn supplied_formula(
 /// is not a `select`. One with several problems is refused with each of
 /// them ([`Refusals`]).
 pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refusals> {
+    let mut places = Places::default();
+    lowered(tree, relations, &mut places).map_err(|refusals| places.written(refusals))
+}
+
+/// Where each part of a select was written, as its reading adds parts to
+/// those it was written with and leaves parts out: for each part read, the
+/// place of the one it stands for, and whether it is that one, and not made
+/// for a part of it. None is moved while it is empty.
+#[derive(Default)]
+struct Places(Vec<(usize, bool)>);
+
+impl Places {
+    /// Those of `parts` parts as written, `taken` made for the first and
+    /// standing after it.
+    fn taking(parts: usize, taken: usize) -> Self {
+        let made = std::iter::repeat_n((0, false), taken);
+        let first = std::iter::once((0, true));
+        Places(
+            first
+                .chain(made)
+                .chain((1..parts).map(|at| (at, true)))
+                .collect(),
+        )
+    }
+
+    /// Those of the parts left, in order, each at its place among these.
+    fn left(&self, left: impl IntoIterator<Item = usize>) -> Self {
+        Places(
+            left.into_iter()
+                .filter_map(|at| self.0.get(at).copied())
+                .collect(),
+        )
+    }
+
+    /// `refusals`, whose ways are into the parts read, by the ways into the
+    /// parts written.
+    fn written(&self, refusals: Refusals) -> Refusals {
+        refusals.placed(&|mut way| {
+            let Some(Segment::Item(at)) = way.first() else {
+                return way;
+            };
+            match self.0.get(*at) {
+                Some((written, true)) => way[0] = Segment::Item(*written),
+                Some((written, false)) => way = vec![Segment::Item(*written)],
+                None => {}
+            }
+            way
+        })
+    }
+}
+
+/// [`lower`], a refusal's way being into the parts the select is read as,
+/// each written where `places` says.
+fn lowered(
+    tree: &Syntax,
+    relations: &Relations,
+    places: &mut Places,
+) -> Result<Option<Syntax>, Refusals> {
     if tree.applies() != Some("select") {
         return Ok(None);
     }
@@ -147,7 +205,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             })
         });
         if let Err(refusal) = typed {
-            return Err(asking.beside(refusal, &operand.items, 0));
+            return Err(asking.beside(vec![refusal], &operand.items, 0));
         }
     }
     // A select reports its first part, and a report holds a value in each
@@ -172,7 +230,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             Some(first) if !reports_a_group(&operand.items) => {
                 match asking.row(first, &super::joined(&Path::new(), [Segment::Item(0)])) {
                     Ok(row) => row,
-                    Err(refusal) => return Err(asking.beside(refusal, &operand.items, 0)),
+                    Err(refusal) => return Err(asking.beside(vec![refusal], &operand.items, 0)),
                 }
             }
             _ => None,
@@ -180,6 +238,8 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     } else {
         None
     };
+    let taken = row.as_ref().map_or(0, |row| row.taken.len());
+    *places = Places::taking(operand.items.len(), taken);
     if let Some(row) = &row {
         operand.items[0] = row.named.clone();
         for (at, taken) in row.taken.iter().enumerate() {
@@ -188,78 +248,62 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     }
     let check_from = usize::from(projected.is_some());
     let checked = &operand.items[check_from..];
-    // Arithmetic whose operands are no one kind of number is refused at
-    // the formula, as in a rule (`super::resolve::resolve`).
-    if let Some((formula, error)) = super::view::arithmetic_misfit(checked, &[], relations) {
-        let at = checked
-            .iter()
-            .position(|item| *item == formula)
-            .map(|at| vec![Segment::Item(at + check_from)])
-            .unwrap_or_default();
-        return Err(asking.beside((at, error), &operand.items, check_from));
-    }
-    if let Some((tie, error)) = super::resolve::tied_across_number_types(checked, relations) {
-        let at = checked
-            .iter()
-            .position(|item| *item == tie)
-            .map(|at| vec![Segment::Item(at + check_from)])
-            .unwrap_or_default();
-        return Err(asking.beside((at, error), &operand.items, check_from));
-    }
-    // A number tied to a variable read as a number type that cannot hold
-    // it, as in a rule (#1078).
-    if let Some((tie, error)) =
-        super::resolve::tied_to_what_its_read_cannot_hold(checked, relations)
-    {
-        let at = checked
-            .iter()
-            .position(|item| *item == tie)
-            .map(|at| vec![Segment::Item(at + check_from)])
-            .unwrap_or_default();
-        return Err(asking.beside((at, error), &operand.items, check_from));
-    }
-    // One value read as two types no value is of, as in a rule.
-    if let Some((read, error)) = super::resolve::read_as_disjoint_types(checked, relations) {
-        let at = checked
-            .iter()
-            .position(|item| *item == read)
-            .map(|at| vec![Segment::Item(at + check_from)])
-            .unwrap_or_default();
-        return Err(asking.beside((at, error), &operand.items, check_from));
-    }
-    // Arithmetic not of one number type, as in a rule.
-    if let Some((formula, error)) = super::view::arithmetic_mixed(checked, &[], &[], &[], relations)
-    {
-        let at = checked
-            .iter()
-            .position(|item| *item == formula)
-            .map(|at| vec![Segment::Item(at + check_from)])
-            .unwrap_or_default();
-        return Err(asking.beside((at, error), &operand.items, check_from));
+    // What the premises say together, as in a rule: the checks of
+    // `super::resolve::resolve`, what the first to refuse refuses said.
+    let checks: [&dyn Fn() -> Vec<(Syntax, Error)>; 5] = [
+        // Arithmetic whose operands are no one kind of number.
+        &|| super::view::arithmetic_misfit(checked, &[], relations),
+        &|| super::resolve::tied_across_number_types(checked, relations),
+        // A number tied to a variable read as a number type that cannot
+        // hold it (#1078).
+        &|| super::resolve::tied_to_what_its_read_cannot_hold(checked, relations),
+        // One value read as two types no value is of.
+        &|| super::resolve::read_as_disjoint_types(checked, relations),
+        // Arithmetic not of one number type.
+        &|| super::view::arithmetic_mixed(checked, &[], &[], &[], relations),
+    ];
+    for check in checks {
+        let refused: Vec<Refusal> = check()
+            .into_iter()
+            .map(|(form, error)| {
+                let at = checked.iter().position(|item| *item == form);
+                let way = at.map(|at| vec![Segment::Item(at + check_from)]);
+                (way.unwrap_or_default(), error)
+            })
+            .collect();
+        if !refused.is_empty() {
+            return Err(asking.beside(refused, &operand.items, check_from));
+        }
     }
     // Close equalities across the select's head and premises: refuses a
     // variable tied to two constants or a self-held list, and substitutes
     // constants that are no number tied through variables; a number stays
     // an `=` compared by its value, as in a deduce.
     let no_optional = std::collections::BTreeSet::new();
-    if let Some(report) = &mut projected {
-        let (closed_head, closed_body) =
-            super::closure::closed_select(report, &operand.items[1..], &no_optional)
-                .map_err(|error| Refusals::from((Path::new(), error)))?;
-        *report = closed_head;
-        operand.items.truncate(1);
-        operand.items.extend(closed_body);
-    } else if let Some(row) = &mut row {
-        let (closed_head, closed_body) =
-            super::closure::closed_select(&row.report, &operand.items, &no_optional)
-                .map_err(|error| Refusals::from((Path::new(), error)))?;
+    let closed = |head: &Syntax, body: &[Syntax]| {
+        super::closure::closed_select(head, body, &no_optional).map_err(|errors| {
+            let refused = errors.into_iter().map(|error| (Path::new(), error));
+            asking.beside(refused.collect(), &operand.items, check_from)
+        })
+    };
+    if let Some(row) = &mut row {
+        let (closed_head, closed_body) = closed(&row.report, &operand.items)?;
         row.report = closed_head;
-        operand.items = closed_body;
-    } else if operand.items.len() > 1 {
-        let (closed_head, closed_body) =
-            super::closure::closed_select(&operand.items[0], &operand.items[1..], &no_optional)
-                .map_err(|error| Refusals::from((Path::new(), error)))?;
-        operand.items = std::iter::once(closed_head).chain(closed_body).collect();
+        *places = places.left(closed_body.iter().map(|(at, _)| *at));
+        operand.items = closed_body.into_iter().map(|(_, item)| item).collect();
+    } else if projected.is_some() || operand.items.len() > 1 {
+        let head = projected.as_ref().unwrap_or(&operand.items[0]);
+        let (closed_head, closed_body) = closed(head, &operand.items[1..])?;
+        let left = closed_body.iter().map(|(at, _)| at + 1);
+        *places = places.left(std::iter::once(0).chain(left));
+        match &mut projected {
+            Some(report) => *report = closed_head,
+            None => operand.items[0] = closed_head,
+        }
+        operand.items.truncate(1);
+        operand
+            .items
+            .extend(closed_body.into_iter().map(|(_, item)| item));
     }
     let checked = &operand.items[check_from..];
     // A number written out that a comparison sets against a variable read
@@ -566,18 +610,18 @@ struct Asking<'a> {
 }
 
 impl Asking<'_> {
-    /// `refusal`, of the select whose parts are `items`, with that of each
-    /// premise among them from `from` that is refused by itself. Of the
-    /// part `refusal` is about, it alone is said.
-    fn beside(&self, refusal: Refusal, items: &[Syntax], from: usize) -> Refusals {
-        let others: Vec<Refusal> = match self.premises(items, from, &Path::new()) {
+    /// `refused`, one at least, of the select whose parts are `items`, with
+    /// that of each premise among them from `from` that is refused by
+    /// itself. Of a part one of `refused` is about, it alone is said.
+    fn beside(&self, refused: Vec<Refusal>, items: &[Syntax], from: usize) -> Refusals {
+        let mut others = match self.premises(items, from, &Path::new()) {
             Ok(_) => Vec::new(),
-            Err(refusals) => refusals
-                .into_iter()
-                .filter(|(at, _)| at.first() != refusal.0.first())
-                .collect(),
+            Err(refusals) => refusals.into_iter().collect(),
         };
-        Refusals::of(refusal, others)
+        others.retain(|(at, _)| refused.iter().all(|(said, _)| at.first() != said.first()));
+        let mut refused = refused.into_iter().chain(others);
+        let first = refused.next().expect("one refusal at least");
+        Refusals::of(first, refused)
     }
 
     /// The premises among `items` from `from`, as the analyzer reads

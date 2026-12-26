@@ -1170,8 +1170,11 @@ What this changes for you:
 - A view says every handler that posts what it may not, and every field of one.
   Two handlers that send one command are each refused where they are written;
   the first was blamed for both.
-- A refusal in a form with a fold is said of the part you wrote. It could point
-  at another, an `=`.
+- A refusal in a form with a fold, or in a select with an equality, is said of
+  the part you wrote. It could point at another, an `=`.
+- Each variable tied to two constants, each value read as two types and each
+  sum of two number types is said, whatever the variables are named. One was
+  chosen, by the order or by the names.
 - A display macro may say several refusals of a form: `Macro::refusals`, which
   by default gives the one of `Macro::check`.
 - `apply` still answers the first refusal, and `phase::resolve` the one written

@@ -16,6 +16,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
     (claim (:c/n integer) :xyz.c/n)
+    (claim (:c/m integer) :xyz.c/m)
+    (claim (:c/f float) :xyz.c/f)
     (claim (:c/t text) :xyz.c/t)
     (claim (:c/tag entity) :xyz.c/tag)
     (claim (:c/any any) :xyz.c/any)
@@ -63,7 +65,19 @@ fn assert_refused(form: &str, premises: &[&str], parts: &[&str]) -> Result<()> {
             .collect();
         assert_eq!(said.len(), found.len(), "{document}: {found:#?}");
         let of: BTreeSet<&str> = said.iter().map(|(_, part)| part.as_str()).collect();
-        assert_eq!(of, parts.iter().copied().collect(), "{document}: {said:#?}");
+        // The whole form, where a refusal is of no one part of it.
+        let parts = parts.iter().map(|part| match *part == form {
+            true => document.as_str(),
+            false => part,
+        });
+        assert_eq!(of, parts.collect(), "{document}: {said:#?}");
+        let said: BTreeSet<(String, String)> = said
+            .iter()
+            .map(|(error, part)| match *part == document {
+                true => (error.clone(), form.to_string()),
+                false => (error.clone(), part.clone()),
+            })
+            .collect();
         assert_eq!(&said, first.get_or_insert(said.clone()), "{document}");
     }
     Ok(())
@@ -181,4 +195,175 @@ fn it_says_the_part_as_written_of_a_form_read_as_another() -> Result<()> {
         ],
         &[":no/a", ":no/b"],
     )
+}
+
+/// In a select that also holds an equality, which is closed and left out,
+/// a refusal is said of its own part, wherever the equality stands.
+#[dialog_common::test]
+fn it_says_the_part_as_written_of_a_select_with_an_equality() -> Result<()> {
+    assert_refused(
+        "(select (?c :c/n ?n) %)",
+        &[
+            "(?m = ?n)",
+            "(?c :c/m ?m)",
+            "(?c :no/a ?x)",
+            "(?c :no/b ?m)",
+        ],
+        &[":no/a", ":no/b"],
+    )?;
+    assert_refused(
+        "(select (?c :c/n ?n :c/any {:a ?a}) %)",
+        &["(?k = \"a\")", "(?c :c/t ?k)", "(?c :no/a ?x)"],
+        &[":no/a"],
+    )
+}
+
+/// Each variable that equalities tie to several constants is said, in the
+/// same words in every order.
+#[dialog_common::test]
+fn it_says_every_contradiction() -> Result<()> {
+    let premises = ["(?a = 1)", "(?a = 2)", "(?b = 3)", "(?b = 4)"];
+    for form in [
+        "(select (?c :c/n ?n) %)",
+        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+        "(concept (?c :it/is {:n ?n}) (?c :c/n ?n) %)",
+    ] {
+        for order in orders(&premises) {
+            let document = form.replace('%', &order.join(" "));
+            let mut said: Vec<String> = refused(&document)?
+                .into_iter()
+                .map(|(error, _)| error.to_string())
+                .collect();
+            said.sort();
+            assert!(
+                matches!(said.as_slice(), [a, b]
+                    if a.contains("?a is tied to both 1 and 2")
+                        && b.contains("?b is tied to both 3 and 4")),
+                "{document}: {said:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A value bound to two lists is refused in the same words in every order.
+#[dialog_common::test]
+fn it_says_a_value_bound_twice_alike() -> Result<()> {
+    assert_refused(
+        "(select (?c :c/t ?t) %)",
+        &["(?h = [:h1 ?t])", "(?h = [:h2 ?t])", "(?c :c/n ?n)"],
+        &["(select (?c :c/t ?t) %)"],
+    )
+}
+
+/// Each value read as two types no value is of is said, and each sum of
+/// numbers of two types, whatever its variables are named.
+#[dialog_common::test]
+fn it_says_every_value_of_two_types_and_every_mixed_sum() -> Result<()> {
+    for (p, q) in [("?p", "?q"), ("?q", "?p")] {
+        for form in [
+            "(select (?c :c/tag ?g) %)",
+            "(deduce (?c :c/tag ?g) (?c :c/tag ?g) %)",
+        ] {
+            let reads = [
+                format!("(?c :c/t {p})"),
+                format!("(?c :c/m {p})"),
+                format!("(?c :c/t {q})"),
+                format!("(?c :c/n {q})"),
+            ];
+            let reads: Vec<&str> = reads.iter().map(String::as_str).collect();
+            for order in orders(&reads) {
+                let document = form.replace('%', &order.join(" "));
+                let found = refused(&document)?;
+                let of = |name: &str| {
+                    found
+                        .iter()
+                        .filter(|(error, _)| error.to_string().contains(name))
+                        .count()
+                };
+                assert_eq!(
+                    (found.len(), of(p), of(q)),
+                    (2, 1, 1),
+                    "{document}: {found:#?}"
+                );
+            }
+        }
+        let first = format!("({{:of ?n :with ?f}} math/sum {p})");
+        let second = format!("({{:of ?f :times ?n}} math/product {q})");
+        assert_refused(
+            "(select (?c :c/tag ?g) %)",
+            &["(?c :c/n ?n)", "(?c :c/f ?f)", &first, &second],
+            &[&first, &second],
+        )?;
+    }
+    Ok(())
+}
+
+/// Each sized float type of a form is said, and each spelling this release
+/// does not build.
+#[dialog_common::test]
+fn it_says_every_type_and_spelling_not_built() -> Result<()> {
+    for form in [
+        "(select (?c :c/n ?n) %)",
+        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+    ] {
+        assert_refused(
+            form,
+            &["(?c :c/any (float32 ?x))", "(?c :c/any (float64 ?y))"],
+            &["float32", "float64"],
+        )?;
+    }
+    let premises = ["(?c :c/any ?x :in (max ?l))", "(?c :c/m ?y :in (min ?l))"];
+    let mut first = None;
+    for order in orders(&premises) {
+        let document = format!("(select (?c :c/n ?n) {})", order.join(" "));
+        let said: BTreeSet<String> = refused(&document)?
+            .iter()
+            .map(|(error, _)| error.to_string())
+            .collect();
+        assert_eq!(said.len(), 2, "{document}: {said:#?}");
+        assert_eq!(&said, first.get_or_insert(said.clone()), "{document}");
+    }
+    Ok(())
+}
+
+/// Equalities that cannot hold together do not hide what is wrong with a
+/// premise beside them.
+#[dialog_common::test]
+fn it_says_what_stands_beside_a_contradiction() -> Result<()> {
+    for form in [
+        "(select (?c :c/n ?n) %)",
+        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+        "(concept (?c :it/is {:n ?n}) (?c :c/n ?n) %)",
+    ] {
+        assert_refused(
+            form,
+            &["(?a = 1)", "(?a = 2)", "(?c :no/a ?x)", "(?c :c/t 7)"],
+            &[form, ":no/a", "7"],
+        )?;
+    }
+    Ok(())
+}
+
+/// Two sums of two types that make one variable are one mistake, said at
+/// one of them, the same one in every order.
+#[dialog_common::test]
+fn it_says_two_types_made_of_one_variable_once() -> Result<()> {
+    let premises = [
+        "(?c :c/n ?n)",
+        "(?c :c/f ?f)",
+        "({:of ?n :with 1} math/sum ?r)",
+        "({:of ?f :with 1} math/sum ?r)",
+    ];
+    let mut first = None;
+    for order in orders(&premises) {
+        let document = format!("(select (?c :c/tag ?g) {})", order.join(" "));
+        let said: Vec<(String, String)> = refused(&document)?
+            .into_iter()
+            .map(|(error, part)| (error.to_string(), part))
+            .collect();
+        assert_eq!(said.len(), 1, "{document}: {said:#?}");
+        assert_eq!(&said, first.get_or_insert(said.clone()), "{document}");
+    }
+    Ok(())
 }

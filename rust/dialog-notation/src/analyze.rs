@@ -110,28 +110,22 @@ impl State {
                 );
                 continue;
             }
-            if let Some((path, word)) = sized_float(tree) {
-                let mut way = vec![Segment::Item(at)];
-                way.extend(path);
-                refused.insert(
-                    at,
-                    Diagnostic::refused(
-                        Some(Syntax::Reference(word.clone())),
-                        way,
-                        Error::SizedFloat(word),
-                    ),
-                );
+            let mut sized = Vec::new();
+            sized_floats(tree, &mut vec![Segment::Item(at)], &mut sized);
+            if !sized.is_empty() {
+                let said = |(way, word): (Path, String)| {
+                    let form = Some(Syntax::Reference(word.clone()));
+                    Diagnostic::refused(form, way, Error::SizedFloat(word))
+                };
+                refused.insert(at, sized.into_iter().map(said).collect());
                 continue;
             }
-            if let Some((part, error)) = unbuilt(tree) {
-                refused.insert(
-                    at,
-                    vec![Diagnostic::refused(
-                        Some(part.clone()),
-                        vec![Segment::Item(at)],
-                        error,
-                    )],
-                );
+            let parts = unbuilt(tree);
+            if !parts.is_empty() {
+                let said = |(part, error): (&Syntax, Error)| {
+                    Diagnostic::refused(Some(part.clone()), vec![Segment::Item(at)], error)
+                };
+                refused.insert(at, parts.into_iter().map(said).collect());
                 continue;
             }
             if let Some(refusal) = phased.refused.get(&at) {
@@ -143,15 +137,18 @@ impl State {
                 continue;
             }
             if let Some(primitive) = phased.primitive.get(&at) {
-                if let Some(error) = primitive.iter().find_map(crate::compile::write_refusal) {
-                    refused.insert(
-                        at,
-                        vec![Diagnostic::refused(
-                            Some(tree.clone()),
-                            vec![Segment::Item(at)],
-                            error,
-                        )],
-                    );
+                let mut reserved: Vec<Error> = Vec::new();
+                for error in primitive.iter().filter_map(crate::compile::write_refusal) {
+                    if !reserved.contains(&error) {
+                        reserved.push(error);
+                    }
+                }
+                if !reserved.is_empty() {
+                    let said = |error| {
+                        let way = vec![Segment::Item(at)];
+                        Diagnostic::refused(Some(tree.clone()), way, error)
+                    };
+                    refused.insert(at, reserved.into_iter().map(said).collect());
                     continue;
                 }
                 let mut primitive = primitive.clone();
@@ -362,15 +359,16 @@ impl State {
     }
 }
 
-/// The first spelling in `tree` the design records and this release
-/// does not build, and what it is ([`Error::Unbuilt`]): a ranked
+/// Each spelling in `tree` the design records and this release does not
+/// build, in the order written, and what it is ([`Error::Unbuilt`]): a ranked
 /// sentinel, an application of a list of values to a variable,
 /// `([:draft :published] ?state)` (A2), wherever it does not type the
 /// value of a read ([`read_listings`]); and a layer elected by a variant
 /// of its own, `:in (max ?layer)` or `:in (min ?layer)`. What is quoted
 /// is not a form. A list of cases in what is written types no read, and is
 /// refused as that ([`Error::TypesNoRead`]).
-fn unbuilt(tree: &Syntax) -> Option<(&Syntax, Error)> {
+fn unbuilt(tree: &Syntax) -> Vec<(&Syntax, Error)> {
+    let mut found = Vec::new();
     let mut typing = Vec::new();
     read_listings(tree, &mut typing);
     let mut open = vec![tree];
@@ -415,10 +413,12 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, Error)> {
                         format!("write `{typed}` here, and `{part}` in the premise that reads it")
                     }
                 };
-                return Some((part, Error::TypesNoRead(part.to_string(), instead)));
+                found.push((part, Error::TypesNoRead(part.to_string(), instead)));
+                continue;
             }
             let what = "a ranked sentinel, an election by the order of a list of values (A2)";
-            return Some((part, Error::Unbuilt(part.to_string(), what.into())));
+            found.push((part, Error::Unbuilt(part.to_string(), what.into())));
+            continue;
         }
         let elected = |layer: &&Syntax| matches!(layer.applies(), Some("max" | "min"));
         let after_in = operand
@@ -429,13 +429,13 @@ fn unbuilt(tree: &Syntax) -> Option<(&Syntax, Error)> {
         if let Some(layer) = operand.terms.get("in").filter(elected).or(after_in) {
             let what = "a layer elected by a variant of its own; read the layer bare for the value \
                         elected across layers, or bind it by another premise";
-            return Some((layer, Error::Unbuilt(layer.to_string(), what.into())));
+            found.push((layer, Error::Unbuilt(layer.to_string(), what.into())));
         }
         open.push(operator);
         open.extend(operand.terms.values().rev());
         open.extend(operand.items.iter().rev());
     }
-    None
+    found
 }
 
 /// Whether `rule`, a primitive tree, defines a rule, installed once however
@@ -1722,55 +1722,53 @@ impl Analyzer {
     }
 }
 
-/// The first sized float type written in `tree`, `float32` or `float64`,
-/// with the way to it: `(claim (:a/b float32) …)`, `(float64 ?x)`, or
-/// `(:float32 ?x)`. Data quoted holds no type, and a keyword alone, a case
-/// of an enum, and the name of a record's member are names.
-fn sized_float(tree: &Syntax) -> Option<(Path, String)> {
+/// Adds to `found` each sized float type written in `tree`, `float32` or
+/// `float64`, with the way to it, `way` being that to `tree`:
+/// `(claim (:a/b float32) …)`, `(float64 ?x)`, or `(:float32 ?x)`. Data
+/// quoted holds no type, and a keyword alone, a case of an enum, and the
+/// name of a record's member are names.
+fn sized_floats(tree: &Syntax, way: &mut Path, found: &mut Vec<(Path, String)>) {
     let sized = |word: &str| crate::primitive::SIZED_FLOATS.contains(&word);
+    let mut parts: Vec<(Segment, &Syntax)> = Vec::new();
     match tree {
-        Syntax::Reference(word) => sized(word).then(|| (Path::new(), word.clone())),
+        Syntax::Reference(word) if sized(word) => found.push((way.clone(), word.clone())),
         Syntax::Application(operator, operand) => {
             if tree.applies() == Some("quote") {
-                return None;
+                return;
             }
-            if let Some(word) = operator.as_label().filter(|word| sized(word))
-                && operand.items.len() == 1
-            {
-                return Some((vec![Segment::Operator], word.to_string()));
+            match operator.as_label().filter(|word| sized(word)) {
+                Some(word) if operand.items.len() == 1 => {
+                    let mut way = way.clone();
+                    way.push(Segment::Operator);
+                    found.push((way, word.to_string()));
+                }
+                _ => parts.push((Segment::Operator, operator)),
             }
-            within(Segment::Operator, operator)
-                .or_else(|| {
-                    let mut items = operand.items.iter().enumerate();
-                    items.find_map(|(at, item)| within(Segment::Item(at), item))
-                })
-                .or_else(|| {
-                    let mut terms = operand.terms.iter();
-                    terms.find_map(|(label, term)| within(Segment::Term(label.clone()), term))
-                })
+            let items = operand.items.iter().enumerate();
+            parts.extend(items.map(|(at, item)| (Segment::Item(at), item)));
+            let terms = operand.terms.iter();
+            parts.extend(terms.map(|(label, term)| (Segment::Term(label.clone()), term)));
         }
         Syntax::Tuple(items) => {
-            let mut items = items.iter().enumerate();
-            items.find_map(|(at, item)| within(Segment::Item(at), item))
+            let items = items.iter().enumerate();
+            parts.extend(items.map(|(at, item)| (Segment::Item(at), item)));
         }
-        Syntax::Map(entries) => entries.iter().enumerate().find_map(|(at, (key, value))| {
-            let key = match key {
-                Syntax::Reference(_) => None,
-                key => within(Segment::Key(at), key),
-            };
-            key.or_else(|| within(Segment::Value(at), value))
-        }),
-        Syntax::Said(form, _) => sized_float(form),
-        Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) => None,
+        Syntax::Map(entries) => {
+            for (at, (key, value)) in entries.iter().enumerate() {
+                if !matches!(key, Syntax::Reference(_)) {
+                    parts.push((Segment::Key(at), key));
+                }
+                parts.push((Segment::Value(at), value));
+            }
+        }
+        Syntax::Said(form, _) => sized_floats(form, way, found),
+        Syntax::Reference(_) | Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) => {}
     }
-}
-
-/// [`sized_float`] of `part`, with the way to it from what holds it at
-/// `segment`.
-fn within(segment: Segment, part: &Syntax) -> Option<(Path, String)> {
-    let (mut path, word) = sized_float(part)?;
-    path.insert(0, segment);
-    Some((path, word))
+    for (segment, part) in parts {
+        way.push(segment);
+        sized_floats(part, way, found);
+        way.pop();
+    }
 }
 
 /// The value of each premise of `tree`, a rule kept on a branch, that reads

@@ -123,6 +123,13 @@ impl Refusals {
         *self.0
     }
 
+    /// These, each at the way `place` gives for its own.
+    pub(crate) fn placed(self, place: &dyn Fn(Path) -> Path) -> Refusals {
+        let mut placed = self.into_iter().map(|(at, error)| (place(at), error));
+        let first = placed.next().expect("one refusal at least");
+        Refusals::of(first, placed)
+    }
+
     /// These, each error passed through `say`.
     pub(crate) fn said(self, say: &dyn Fn(Error) -> Error) -> Refusals {
         let said = |(at, error)| (at, say(error));

@@ -1059,6 +1059,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // looked into: facts, other clauses and a peer's rules answer its
     // relation beside the clause that holds itself (#1046). A rule about
     // syntax is a template.
+    //
+    // Equalities that cannot hold together are kept by themselves: what is
+    // wrong with a premise beside them does not follow from them.
+    let mut contradicted: Vec<(usize, Error)> = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         if Rule::is(tree) || refused.iter().any(|(held, _)| *held == at) {
             continue;
@@ -1110,9 +1114,14 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             Some("effect" | "induce") => super::closure::mistyped(&premises).err(),
             _ => None,
         };
-        let error = super::closure::self_held(&premises).err().or_else(mistyped);
-        if let Some(error) = error {
-            refused.push((at, (Vec::new(), error)));
+        match super::closure::self_held(&premises) {
+            Ok(()) => {
+                let errors = mistyped().into_iter().flatten();
+                contradicted.extend(errors.map(|error| (at, error)));
+            }
+            Err(errors) => {
+                refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
+            }
         }
     }
     // A list or a record equated to a variable, `([:h1 ?t] = ?h)`, is read as the
@@ -1172,13 +1181,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 }
                 known
             });
-            if let Some((tie, error)) = super::resolve::tied_across_number_types(&body, known) {
-                let path = body
-                    .iter()
-                    .position(|premise| *premise == tie)
-                    .map(|at| vec![Segment::Item(at + 1)])
-                    .unwrap_or_default();
-                refused.push((at, (path, error)));
+            let ties = super::resolve::tied_across_number_types(&body, known);
+            if !ties.is_empty() {
+                for (tie, error) in ties {
+                    let path = body
+                        .iter()
+                        .position(|premise| *premise == tie)
+                        .map(|at| vec![Segment::Item(at + 1)])
+                        .unwrap_or_default();
+                    refused.push((at, (path, error)));
+                }
                 continue;
             }
             // One whose equalities are all it holds, `(?layer = :memory)`
@@ -1197,7 +1209,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             match closing(tree) {
                 Ok(closed) if holds(&closed) || !holds(tree) => *tree = closed,
                 Ok(_) => {}
-                Err(error) => refused.push((at, (Vec::new(), error))),
+                Err(errors) => {
+                    contradicted.extend(errors.into_iter().map(|error| (at, error)));
+                }
             }
         }
     }
@@ -1254,7 +1268,9 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         .extend(phased.declared.iter().map(|(at, _)| *at));
     // What each display macro checks once the claims are declared: the
     // commands its handlers post; and the forms refused for them.
-    let mut posting: BTreeSet<usize> = BTreeSet::new();
+    // Those refused for either, whose premises are still read, each part
+    // by itself.
+    let mut apart: BTreeSet<usize> = BTreeSet::new();
     for at in kept {
         if phased.refused.contains_key(&at) {
             continue;
@@ -1273,7 +1289,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                         .unwrap_or_default(),
                 };
                 phased.refuse(at, &written[at], (place, error));
-                posting.insert(at);
+                apart.insert(at);
             }
         }
     }
@@ -1283,14 +1299,19 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         }
         for refusal in super::view::primitive_commands(&trees[at], relations) {
             phased.refuse(at, &written[at], refusal);
-            posting.insert(at);
+            apart.insert(at);
         }
     }
+    for (at, error) in contradicted {
+        if !phased.refused.contains_key(&at) {
+            apart.insert(at);
+        }
+        phased.refuse(at, &written[at], (Path::new(), error));
+    }
     for (at, tree) in trees.iter().enumerate() {
-        // A form whose handlers are refused is read on for what is wrong
-        // with its premises.
-        if phased.claims.contains(&at)
-            || (phased.refused.contains_key(&at) && !posting.contains(&at))
+        // A form whose handlers are refused, or whose equalities cannot
+        // hold together, is read on for what is wrong with its premises.
+        if phased.claims.contains(&at) || (phased.refused.contains_key(&at) && !apart.contains(&at))
         {
             continue;
         }
@@ -1335,7 +1356,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         // as the select's, in its words, before the rule a fold of it lays
         // over the same premises is resolved.
         let mut refused = false;
-        let judged = match posting.contains(&at) {
+        let judged = match apart.contains(&at) {
             true => Judged::Parts,
             false => Judged::Whole,
         };

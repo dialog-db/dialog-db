@@ -509,13 +509,22 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         .unwrap_or_default();
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, before what it makes is checked where it is sent.
-    if let Some((formula, error)) = arithmetic_misfit(premises, &[], relations) {
-        let at = premises
-            .iter()
-            .position(|premise| *premise == formula)
-            .map(|at| vec![Segment::Item(at + 1)])
-            .unwrap_or_default();
-        return vec![(at, error)];
+    let at_premises = |found: Vec<(Syntax, Error)>| -> Vec<Refusal> {
+        let at = |formula: &Syntax| {
+            premises
+                .iter()
+                .position(|premise| premise == formula)
+                .map(|at| vec![Segment::Item(at + 1)])
+                .unwrap_or_default()
+        };
+        found
+            .into_iter()
+            .map(|(formula, error)| (at(&formula), error))
+            .collect()
+    };
+    let misfits = at_premises(arithmetic_misfit(premises, &[], relations));
+    if !misfits.is_empty() {
+        return misfits;
     }
     if let Some((_, markup)) = entries.iter().find(|(key, _)| member(key) == Some("html")) {
         let refused: Vec<Refusal> = posted(markup, relations, &optional, premises)
@@ -533,15 +542,7 @@ pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -
         .find(|(key, _)| member(key) == Some("html"))
         .map(|(_, markup)| sends(markup, relations))
         .unwrap_or_default();
-    if let Some((formula, error)) = arithmetic_mixed(premises, &[], &[], &sent, relations) {
-        let at = premises
-            .iter()
-            .position(|premise| *premise == formula)
-            .map(|at| vec![Segment::Item(at + 1)])
-            .unwrap_or_default();
-        return vec![(at, error)];
-    }
-    Vec::new()
+    at_premises(arithmetic_mixed(premises, &[], &[], &sent, relations))
 }
 
 /// What a variable a handler sends holds, as the view's premises bind
@@ -1172,7 +1173,7 @@ pub(crate) fn arithmetic_misfit(
     premises: &[Syntax],
     unless: &[Syntax],
     relations: &Relations,
-) -> Option<(Syntax, Error)> {
+) -> Vec<(Syntax, Error)> {
     let (holds, mut fails) = spelled_arithmetic(premises);
     let (also, more) = spelled_arithmetic(unless);
     fails.extend(also.into_iter().chain(more));
@@ -1210,6 +1211,7 @@ pub(crate) fn arithmetic_misfit(
             misfit.bound.clone(),
         ]
     })
+    .into_iter()
     .map(|(written, misfit, quoted)| {
         let operand = match quoted.named {
             true => misfit.operand.to_string(),
@@ -1226,6 +1228,7 @@ pub(crate) fn arithmetic_misfit(
         }));
         (written, error)
     })
+    .collect()
 }
 
 /// `tree` as written with no variable named.
@@ -1241,9 +1244,9 @@ struct Quoted {
     named: bool,
 }
 
-/// Of `found`, each a form as written and what is refused of it, the one
-/// a refusal says: the least by the form with no variable named and then
-/// by `alike`, what is refused said with no variable named. Several alike
+/// Of `found`, each a form as written and what is refused of it, those a
+/// refusal says, one for each form: by the form with no variable named and
+/// then by `alike`, what is refused said with no variable named. Several alike
 /// are counted, "each of 2 premises of the form `(? + ?)`", as a head fold's are
 /// (`super::fold::blocked`): only the author's names, or the order they
 /// are written in, would choose one of them to quote, or one place to
@@ -1251,7 +1254,7 @@ struct Quoted {
 fn refused<T: PartialEq, K: Ord>(
     found: Vec<(Syntax, T)>,
     alike: impl Fn(&T) -> K,
-) -> Option<(Syntax, T, Quoted)> {
+) -> Vec<(Syntax, T, Quoted)> {
     let mut groups: BTreeMap<(String, K), Vec<(Syntax, T)>> = BTreeMap::new();
     for (form, what) in found {
         let group = groups
@@ -1262,29 +1265,38 @@ fn refused<T: PartialEq, K: Ord>(
             group.push(one);
         }
     }
-    let ((unnamed, _), group) = groups.pop_first()?;
-    let mut forms: Vec<&Syntax> = Vec::new();
-    for (form, _) in &group {
-        if !forms.contains(&form) {
-            forms.push(form);
-        }
-    }
-    let (count, named) = (forms.len(), group.len() == 1);
-    let (form, what) = group.into_iter().next()?;
-    Some(match count {
-        1 => {
-            let said = form.to_string();
-            (form, what, Quoted { said, named })
-        }
-        _ => (
-            super::fold::unnamed(&form),
-            what,
-            Quoted {
-                said: format!("each of {count} premises of the form `{unnamed}`"),
-                named,
-            },
-        ),
-    })
+    // One form is refused for one thing.
+    let mut said: Vec<Syntax> = Vec::new();
+    groups
+        .into_iter()
+        .filter_map(|((unnamed, _), mut group)| {
+            group.retain(|(form, _)| !said.contains(form));
+            said.extend(group.iter().map(|(form, _)| form.clone()));
+            let mut forms: Vec<&Syntax> = Vec::new();
+            for (form, _) in &group {
+                if !forms.contains(&form) {
+                    forms.push(form);
+                }
+            }
+            let (count, named) = (forms.len(), group.len() == 1);
+            let (form, what) = group.into_iter().next()?;
+            let refused = match count {
+                1 => {
+                    let said = form.to_string();
+                    (form, what, Quoted { said, named })
+                }
+                _ => (
+                    super::fold::unnamed(&form),
+                    what,
+                    Quoted {
+                        said: format!("each of {count} premises of the form `{unnamed}`"),
+                        named,
+                    },
+                ),
+            };
+            Some(refused)
+        })
+        .collect()
 }
 
 /// The refusal of arithmetic among `premises`, and among `unless`, what
@@ -1298,12 +1310,12 @@ pub(crate) fn arithmetic_mixed(
     writes: &[Syntax],
     sent: &[(String, Type, String)],
     relations: &Relations,
-) -> Option<(Syntax, Error)> {
+) -> Vec<(Syntax, Error)> {
     let (holds, mut fails) = spelled_arithmetic(premises);
     let (also, more) = spelled_arithmetic(unless);
     fails.extend(also.into_iter().chain(more));
     if holds.is_empty() && fails.is_empty() {
-        return None;
+        return Vec::new();
     }
     let mut known: Vec<Syntax> = premises
         .iter()
@@ -1370,7 +1382,7 @@ fn mixed(
     sent: &[(String, Type, String)],
     relations: &Relations,
     unnarrowed: &BTreeSet<String>,
-) -> Option<(Syntax, Error)> {
+) -> Vec<(Syntax, Error)> {
     let members: Vec<super::core::Member> = premises
         .iter()
         .map(|premise| super::core::Member::at(unelected(premise), Vec::new()))
@@ -1529,6 +1541,21 @@ fn mixed(
             (None, _) => any,
         }
     };
+    // Each formula refused. Of several that make one variable one is, as
+    // the one is often of the wrong type for what another makes: a natural
+    // sum and an integer one of one `?r` are one mistake.
+    let said = |found: Vec<(Syntax, Mismatch)>| -> Vec<(Syntax, Error)> {
+        let mut makes: BTreeSet<String> = BTreeSet::new();
+        let alike = |mismatch: &Mismatch| (mismatch.unnamed.clone(), mismatch.convert.clone());
+        refused(found, alike)
+            .into_iter()
+            .filter(|(at, _, _)| match formula_parts(at) {
+                Some((_, _, Syntax::Variable(made))) => makes.insert(class_of(&root, made)),
+                _ => true,
+            })
+            .map(|(at, mismatch, quoted)| (at, mismatch.refusal(&quoted)))
+            .collect()
+    };
     // The type of each variable arithmetic makes and nothing reads, as
     // the arithmetic making it is, learned until nothing more is. A pass
     // over the formulas reads what the passes before it learned, and what
@@ -1568,10 +1595,9 @@ fn mixed(
                 }
             }
         }
-        if let Some((at, mismatch, quoted)) = refused(found, |mismatch| {
-            (mismatch.unnamed.clone(), mismatch.convert.clone())
-        }) {
-            return Some((at, mismatch.refusal(&quoted)));
+        let mismatched = said(found);
+        if !mismatched.is_empty() {
+            return mismatched;
         }
         learned.retain(|made, _| !reads.contains_key(made) && !inferred.contains_key(made));
         let mut changed = !learned.is_empty();
@@ -1624,10 +1650,9 @@ fn mixed(
             }
         }
     }
-    if let Some((at, mismatch, quoted)) = refused(found, |mismatch| {
-        (mismatch.unnamed.clone(), mismatch.convert.clone())
-    }) {
-        return Some((at, mismatch.refusal(&quoted)));
+    let mismatched = said(found);
+    if !mismatched.is_empty() {
+        return mismatched;
     }
     // What arithmetic makes, written into a field of a number type, is of
     // that type: a natural sum is no integer, and a `natural8` sum no
@@ -1656,12 +1681,15 @@ fn mixed(
                 (at, unnamed)
             }
             (None, written) => {
-                let at = match written {
-                    [one] => one.clone(),
-                    several => several
-                        .iter()
-                        .map(super::fold::unnamed)
-                        .min_by_key(Syntax::to_string)?,
+                let unnamed = || {
+                    let unnamed = written.iter().map(super::fold::unnamed);
+                    unnamed.min_by_key(Syntax::to_string)
+                };
+                let Some(at) = (match written {
+                    [one] => Some(one.clone()),
+                    _ => unnamed(),
+                }) else {
+                    continue;
                 };
                 (at, write.replace(&format!("?{variable}"), "?"))
             }
@@ -1682,14 +1710,16 @@ fn mixed(
             }
         }
     }
-    let (at, write, quoted) = refused(found, |write| {
+    refused(found, |write| {
         (
             write.unnamed.clone(),
             write.made.clone(),
             write.word.clone(),
         )
-    })?;
-    Some((at, write.refusal(quoted.named)))
+    })
+    .into_iter()
+    .map(|(at, write, quoted)| (at, write.refusal(quoted.named)))
+    .collect()
 }
 
 /// Calls `found` with each variable `tree` writes a type of, wherever in it,

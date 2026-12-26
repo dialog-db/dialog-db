@@ -1064,7 +1064,7 @@ fn lift_head(
                 terms: operand.terms.clone(),
             },
         );
-        if super::view::arithmetic_mixed(rest, &[], &[write], &[], relations).is_some() {
+        if !super::view::arithmetic_mixed(rest, &[], &[write], &[], relations).is_empty() {
             return Err(refuse(Error::Unsupported(format!(
                 "{head} folds ?{out}, which arithmetic makes of another kind than {}, the \
                  claim of {relation_name}: make ?{out} of the arithmetic's kind, or declare \
