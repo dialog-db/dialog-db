@@ -356,6 +356,7 @@ fn word(error: &Error) -> &str {
         Error::MisplacedSaid(_) => "misplaced-said",
         Error::NameWithin(_) => "name-within",
         Error::Unknown(_) => "unknown",
+        Error::Lacking(..) => "lacking",
         Error::Undeclared(_) => "undeclared",
         Error::ReadUnmarked(_) => "read-unmarked",
         Error::OnlyOptional(..) => "only-optional",

@@ -56,7 +56,7 @@ async fn comes_to_by(ways: &[Eval], rules: &str, cases: &[(&str, Option<&str>)])
         for ((given, expected), expanded) in cases.iter().zip(expanded) {
             let came = match expanded {
                 Ok(expanded) => expanded.forms,
-                Err(Error::Unknown(_)) => Vec::new(),
+                Err(Error::Unknown(_) | Error::Lacking(..)) => Vec::new(),
                 Err(error) => bail!("{rules} by {eval:?}, {given}: {error}"),
             };
             let entities = |forms: &[Syntax]| -> Result<Vec<Entity>> {
@@ -682,9 +682,20 @@ async fn what_may_be_missing_is_handed_on_to_another_form() -> Result<()> {
     assert!(refused.is_empty(), "{refused:?}");
     let (refused, _) = checked(&format!("{claims}{hand}{needed}{without}")).await?;
     assert!(
-        matches!(refused.as_slice(), [why] if why.to_string().contains("app/log")),
+        matches!(
+            refused.as_slice(),
+            [Error::Lacking(form, keys)] if form.contains("app/log") && keys == "`:note`"
+        ),
         "{refused:?}"
     );
+    // Through a third, which hands it on again.
+    let again = "(deduce (?f :syntax/expansion* `(app/person ?p {:name ?n :note (option ?note)}))\n  \
+                   (?f :syntax/form `(app/member ?p {:name ?n :note (option ?note)})))\n";
+    let uses = format!("{with}\n{without}").replace("app/person", "app/member");
+    let (refused, analyzed) = checked(&format!("{claims}{again}{hand}{optional}{uses}")).await?;
+    assert!(refused.is_empty(), "{refused:?}");
+    let said = analyzed.join("\n");
+    assert_eq!(said.matches(":the :demo.app/note").count(), 1, "{said}");
     Ok(())
 }
 

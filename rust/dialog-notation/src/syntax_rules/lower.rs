@@ -911,6 +911,13 @@ pub(super) struct Read {
 }
 
 impl Read {
+    /// The patterns it reads a form by, each as written after its backtick.
+    pub(super) fn patterns(&self) -> impl Iterator<Item = &Syntax> {
+        (self.core.when.iter())
+            .filter_map(|member| form_premise(&member.form))
+            .filter_map(|(_, value)| held(value))
+    }
+
     /// The keys it says may be missing in what it asserts.
     pub(super) fn marks(&self) -> Vec<Mark> {
         let said = self.core.assert.iter();

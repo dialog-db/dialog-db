@@ -1279,7 +1279,9 @@ async fn a_set_pattern_parts_a_set_the_same_both_ways() -> Result<()> {
             for ((form, expanded), expected) in forms.iter().zip(expanded).zip(*expected) {
                 let came: Option<Vec<String>> = match expanded {
                     Ok(expanded) => Some(expanded.forms.iter().map(said).collect()),
-                    Err(dialog_notation::Error::Unknown(_)) => None,
+                    Err(
+                        dialog_notation::Error::Unknown(_) | dialog_notation::Error::Lacking(..),
+                    ) => None,
                     Err(error) => anyhow::bail!("{name} by {eval:?}: {form}: {error}"),
                 };
                 let expected = match expected {

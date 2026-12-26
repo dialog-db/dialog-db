@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### `(app/p ... _)` is any use of a word, and a macro hands on what may be missing
 
-For [#1876](https://github.com/dialog-db/dialog-db/issues/1876).
+For [#1876](https://github.com/dialog-db/dialog-db/issues/1876) and
+[#1877](https://github.com/dialog-db/dialog-db/issues/1877).
 `design/macros/engine-gaps.md` argues it.
 
 ```clj
@@ -36,6 +37,8 @@ What this changes for you:
   whose word is an author's. It was refused there
   (`CollectedError::NothingLeftOut`). Where the other macro needs the key, the
   use is refused.
+- A use that leaves out a key a macro of its word needs, and fits otherwise, is
+  refused by `Error::Lacking`, which names the key. It was `Error::Unknown`.
 
 Why: a pattern that reads as open left uses out, and a macro built on another
 could not pass along what it had not been given.

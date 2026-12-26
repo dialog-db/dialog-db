@@ -339,6 +339,7 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
+            Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
             // The premise is shown as written.
@@ -918,6 +919,10 @@ pub enum Error {
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
+    /// A form, the one given, leaves out what every rule that would take it
+    /// needs: the keys, as written, `:note`.
+    #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
+    Lacking(String, String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
     #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
