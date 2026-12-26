@@ -4767,7 +4767,7 @@ What this changes for you:
   replica where a stored number is not the one written: the cell it is in is
   read to see which value wins. Where many are not, each cell is read, as for a
   read of as many rows: 1,000 fractions from `4.0` to `4.999` under `integer`
-  are found by `4` in 9 round trips, where 3 found the one `4.0`. A read that
+  are found by `4` in 7 round trips, where 2 found the one `4.0`. A read that
   finds only whole numbers waits no longer and asks for no more.
 
 Why: a type says how a relation's numbers are seen. That a written `4` and a
