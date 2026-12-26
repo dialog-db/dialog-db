@@ -73,8 +73,9 @@ async fn it_leaves_no_row_in_a_join_and_in_its_unless() -> Result<()> {
         ("x:4", Value::UnsignedInt(9_007_199_254_740_993)),
     ];
     let mut wrong = Vec::new();
-    for read in ["float", "natural", "integer", "natural8", "any"] {
-        for hidden in ["float", "natural", "integer", "natural8", "any"] {
+    let types = ["float", "natural", "integer", "natural8", "integer8", "any"];
+    for read in types {
+        for hidden in types {
             let claims = format!(
                 "(claim (:a/v {read}) :xyz.a/v) (claim (:u/v {hidden}) :xyz.u/v) \
                  (claim (:d/v any) :xyz.d/v) (deduce (?p :d/v ?v) (?p :u/v ?v))"
@@ -271,5 +272,235 @@ async fn it_asks_a_type_of_the_number_whichever_read_binds_it() -> Result<()> {
         wrong.len(),
         wrong.join("\n")
     );
+    Ok(())
+}
+
+/// Every order of `premises`.
+fn orders(premises: &[&str]) -> Vec<String> {
+    if premises.is_empty() {
+        return vec![String::new()];
+    }
+    let mut all = Vec::new();
+    for at in 0..premises.len() {
+        let mut rest = premises.to_vec();
+        let first = rest.remove(at);
+        all.extend(
+            orders(&rest)
+                .into_iter()
+                .map(|rest| format!("{first} {rest}")),
+        );
+    }
+    all
+}
+
+/// The subject and the number of each of `rows`, `(x:1 :o/r 1.5)` or
+/// `(x:1 :c/z {:r 1.5})`.
+fn numbers(rows: &[String]) -> Result<Vec<(String, f64)>> {
+    let mut read = Vec::new();
+    for row in rows {
+        let words: Vec<&str> = row
+            .split(|c: char| c.is_whitespace() || "(){}".contains(c))
+            .collect();
+        let words: Vec<&str> = words.into_iter().filter(|word| !word.is_empty()).collect();
+        let (of, is) = (words[0].to_string(), words[words.len() - 1].parse()?);
+        read.push((of, is));
+    }
+    read.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(read)
+}
+
+/// A number written out tied to a variable that a read of `any` and one of
+/// `float` read, and arithmetic of it, are taken in every order of the
+/// premises, as a select, a `deduce` and a `concept` (#1211). Each finds the
+/// rows whose two numbers are one, and computes of them what it does of the
+/// `float` alone: `2^53 + 1` is `2^53` of a float, whichever read ran first.
+#[dialog_common::test]
+async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()> {
+    const GREAT: u128 = 1 << 53;
+    let held = [
+        ("x:half", Value::Float(0.5), Value::Float(0.5)),
+        ("x:one", Value::UnsignedInt(1), Value::Float(1.0)),
+        ("x:whole", Value::Float(1.0), Value::UnsignedInt(1)),
+        ("x:less", Value::SignedInt(-3), Value::Float(-3.0)),
+        (
+            "x:great",
+            Value::UnsignedInt(GREAT),
+            Value::UnsignedInt(GREAT),
+        ),
+        ("x:apart", Value::Float(1.5), Value::Float(1.0)),
+        (
+            "x:rounds",
+            Value::UnsignedInt(GREAT + 1),
+            Value::UnsignedInt(GREAT + 1),
+        ),
+        ("x:text", Value::String("1".into()), Value::Float(1.0)),
+    ];
+    let meets = |of: &str| !["x:apart", "x:rounds", "x:text"].contains(&of);
+    let facts: Vec<_> = held
+        .iter()
+        .flat_map(|(of, any, float)| {
+            [
+                ("xyz.a/u", *of, any.clone()),
+                ("xyz.x/s", *of, float.clone()),
+            ]
+        })
+        .collect();
+    let claims = "(claim (:a/u any) :xyz.a/u) (claim (:x/s float) :xyz.x/s) \
+                  (claim (:o/r any) :xyz.o/r)";
+    let (any, float) = ("(?p :a/u ?v)", "(?p :x/s ?v)");
+    let mut wrong = Vec::new();
+    for (last, made) in [
+        ("(?v = 0.5)", "?v"),
+        ("(?v = 1)", "?v"),
+        ("({:of ?v :with 1} math/sum ?r)", "?r"),
+        ("({:of ?v :with 0.5} math/sum ?r)", "?r"),
+        ("({:of ?v :by 3} math/quotient ?r)", "?r"),
+        ("({:of ?v :with ?v} math/sum ?r)", "?r"),
+        (
+            "({:of ?v :with 1} math/sum ?r) (unless ({:of ?v :with 0.5} math/sum 1))",
+            "?r",
+        ),
+    ] {
+        let rule = |body: &str| {
+            [
+                format!("(deduce (?p :o/r {made}) {body})"),
+                "(select (?p :o/r ?r))".to_string(),
+            ]
+        };
+        let mut alone = notebook(claims, &facts).await?;
+        let mut expected = Vec::new();
+        for document in rule(&format!("{float} {last}")) {
+            expected = alone.submit(&document).await?.0;
+        }
+        let mut expected = numbers(&expected)?;
+        expected.retain(|(of, _)| meets(of));
+        assert!(!expected.is_empty(), "{last}");
+        for body in [
+            orders(&[any, float, last]),
+            orders(&[any, "(?p :x/s ?w)", "(?v = ?w)", last]),
+        ]
+        .concat()
+        {
+            for form in ["select", "deduce", "concept"] {
+                // A select begins with a read, and its rows hold what that
+                // read does.
+                if form == "select" && !body.starts_with("(?p") {
+                    continue;
+                }
+                let documents = match form {
+                    "select" => vec![format!("(select {body})")],
+                    "deduce" => rule(&body).to_vec(),
+                    _ => vec![
+                        format!("(concept (?p :c/z {{:r {made}}}) {body})"),
+                        "(select (?p :c/z ?r))".to_string(),
+                    ],
+                };
+                let mut notebook = notebook(claims, &facts).await?;
+                let mut rows = Vec::new();
+                for document in &documents {
+                    let (found, said) = notebook.submit(document).await?;
+                    if let Some(said) = said.iter().find(|said| said.refusal.is_some()) {
+                        wrong.push(format!("{document}: {said:?}"));
+                    }
+                    rows = found;
+                }
+                let found = numbers(&rows)?;
+                let same = match form {
+                    "select" => found
+                        .iter()
+                        .map(|(of, _)| of)
+                        .eq(expected.iter().map(|(of, _)| of)),
+                    _ => found == expected,
+                };
+                if !same {
+                    wrong.push(format!("{form} {body}: {found:?}, not {expected:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Two reads that round a number in different ways each round it in their own,
+/// and meet by value: a stored `1.5` is the `1` a `natural8` reads of it and
+/// the `1.5` a `float` does, so the two do not meet, however the body is
+/// written: read directly, as a field of a concept, as a member of a record,
+/// through a variable of each read tied by `=`, in each order, and in a select
+/// as in a rule (#1759).
+#[dialog_common::test]
+async fn it_meets_two_reads_that_round_by_the_number_each_reads() -> Result<()> {
+    let claims = "(claim (:a/n8 natural8) :xyz.a/n8) (claim (:a/i8 integer8) :xyz.a/i8) \
+                  (claim (:a/f float) :xyz.a/f) (claim (:a/u any) :xyz.a/u) \
+                  (claim (:a/n natural) :xyz.a/n) \
+                  (concept (?p :k/n8 {:v ?v}) (?p :a/n8 ?v)) \
+                  (concept (?p :k/i8 {:v ?v}) (?p :a/i8 ?v)) \
+                  (concept (?p :k/f {:v ?v}) (?p :a/f ?v)) \
+                  (concept (?p :k/u {:v ?v}) (?p :a/u ?v)) \
+                  (concept (?p :k/n {:v ?v}) (?p :a/n ?v))";
+    let mut facts = Vec::new();
+    for (of, is) in [
+        ("x:1", Value::Float(1.5)),
+        ("x:2", Value::Float(4.0)),
+        ("x:3", Value::UnsignedInt(4)),
+        ("x:4", Value::UnsignedInt(300)),
+    ] {
+        for the in ["xyz.a/n8", "xyz.a/i8", "xyz.a/f", "xyz.a/u", "xyz.a/n"] {
+            facts.push((the, of, is.clone()));
+        }
+    }
+    let mut notebook = notebook(claims, &facts).await?;
+    let mut wrong = Vec::new();
+    let mut at = 0;
+    for (one, other, met) in [
+        ("n8", "f", vec!["x:2", "x:3"]),
+        ("i8", "f", vec!["x:2", "x:3"]),
+        ("n8", "u", vec!["x:2", "x:3"]),
+        ("i8", "u", vec!["x:2", "x:3"]),
+        ("n", "f", vec!["x:2", "x:3", "x:4"]),
+        // Both round `1.5` to `1`.
+        ("n8", "n", vec!["x:1", "x:2", "x:3"]),
+        ("n8", "i8", vec!["x:1", "x:2", "x:3"]),
+    ] {
+        let expected: BTreeSet<String> = met.into_iter().map(String::from).collect();
+        for (one, other) in [(one, other), (other, one)] {
+            for body in [
+                format!("(?p :a/{one} ?x) (?p :a/{other} ?x)"),
+                format!("(?p :k/{one} {{:v ?x}}) (?p :a/{other} ?x)"),
+                format!("(?p :a/{one} ?x) (?p :k/{other} {{:v ?x}})"),
+                format!("(?p :k/{one} {{:v ?x}}) (?p :k/{other} {{:v ?x}})"),
+                format!("(?p :a/{one} ?x) (?p :a/{other} ?y) (?x = ?y)"),
+                format!("(?p :a/{one} ?x) (?y = ?x) (?p :a/{other} ?y)"),
+            ] {
+                at += 1;
+                let (_, said) = notebook
+                    .submit(&format!(
+                        "(claim (:r{at}/x any) :xyz.r{at}/x) (deduce (?p :r{at}/x ?x) {body})"
+                    ))
+                    .await?;
+                if let Some(refused) = said.iter().find_map(|said| said.refusal.as_ref()) {
+                    wrong.push(format!("{body}: {refused:?}"));
+                    continue;
+                }
+                for read in [
+                    format!("(select {body})"),
+                    format!("(select (?p :r{at}/x ?x))"),
+                ] {
+                    let (found, said) = notebook.submit(&read).await?;
+                    if said.iter().any(|said| said.refusal.is_some())
+                        || subjects(&found) != expected
+                    {
+                        wrong.push(format!("{read}  <- {body}: {found:?} {said:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }

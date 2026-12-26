@@ -136,6 +136,16 @@ impl Primitive {
             | Self::bit_for(ValueType::Float),
     };
 
+    /// Every shape but the whole numbers, absence among them: what a
+    /// variable is of that reads another as a float, by an `=` of the two.
+    /// It takes the other's value and says nothing of the other's type, so
+    /// type inference does not tie the two: a quotient reads its operands
+    /// through one, and an operand is read as it is everywhere else.
+    pub const FRACTIONAL: Self = Self {
+        bits: Self::ANY.bits
+            & !(Self::bit_for(ValueType::UnsignedInt) | Self::bit_for(ValueType::SignedInt)),
+    };
+
     /// All stored numbers, including exact decimals. The machine
     /// arithmetic schemes keep their original NUMERIC bound.
     pub const NUMBERS: Self = Self {
@@ -210,7 +220,6 @@ impl Primitive {
             ValueType::I8 | ValueType::I16 | ValueType::I32 | ValueType::I64 | ValueType::I128 => {
                 1 << 3
             }
-            ValueType::F32 | ValueType::F64 => 1 << 4,
         }
     }
 
@@ -484,9 +493,9 @@ pub struct Refinement {
     /// the attribute string alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_shape: Option<NameShape>,
-    /// sized number types (`natural:8` .. `float:64`) the value is read through,
+    /// sized number types (`natural:8` .. `integer:128`) the value is read through,
     /// all of them: a row is read through each, which filters what is
-    /// out of its range and rounds what it reads less precisely, and is
+    /// out of its range, and is
     /// admitted when each holds what it reads. The meet unions the set
     /// (a `natural:16` field joined with an `integer:8` one reads 0 to 127), and a
     /// view another in the set nests in is dropped.
@@ -553,11 +562,11 @@ impl FromIterator<ConceptRef> for Conformance {
     }
 }
 
-/// A set of sized number types (`natural:8` .. `float:64`), one bit each, so a
+/// A set of sized number types (`natural:8` .. `integer:128`), one bit each, so a
 /// refinement carrying them stays small.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Views {
-    // The low twelve bits hold sized views. One more marks the scale
+    // The low ten bits hold sized views. One more marks the scale
     // present, so even u32::MAX is distinct from an absent scale. Byte
     // alignment keeps Views in the space beside the other refinement tags.
     bits: u16,
@@ -581,7 +590,7 @@ impl Views {
     }
 
     /// Every sized number type, in type order: what a set can hold.
-    const SIZED: [ValueType; 12] = [
+    const SIZED: [ValueType; 10] = [
         ValueType::U8,
         ValueType::U16,
         ValueType::U32,
@@ -592,8 +601,6 @@ impl Views {
         ValueType::I32,
         ValueType::I64,
         ValueType::I128,
-        ValueType::F32,
-        ValueType::F64,
     ];
 
     /// The views, in type order. It walks the sized number types alone,
@@ -633,13 +640,16 @@ impl Serialize for Views {
 impl<'de> Deserialize<'de> for Views {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let views = Vec::<ValueType>::deserialize(deserializer)?;
-        if let Some(view) = views.iter().find(|view| !view.is_view()) {
-            return Err(DeError::custom(format!(
-                "`{}` is not a sized number type",
-                view.uri()
-            )));
-        }
-        Ok(views.into_iter().collect())
+        // An earlier release's sized float is read as `float:`, which is no
+        // view of what the type holds.
+        let views = views.into_iter().filter(|view| *view != ValueType::Float);
+        views
+            .map(|view| {
+                view.is_view().then_some(view).ok_or_else(|| {
+                    DeError::custom(format!("`{}` is not a sized number type", view.uri()))
+                })
+            })
+            .collect()
     }
 }
 
@@ -1280,9 +1290,8 @@ impl Type {
             || self.view(value.clone()).is_some()
     }
 
-    /// The sized number type this type reads its numbers through, a
-    /// sized float (see [`Self::float_view`]) or a sized natural or
-    /// integer, `natural:8` or `integer:16`, if it reads them through
+    /// The sized number type this type reads its numbers through, a sized
+    /// natural or integer, `natural:8` or `integer:16`, if it reads them through
     /// one: a number it reads is that type's value of it, a number past
     /// a sized integer's range none. An unrefined type reads through
     /// none.
@@ -1319,83 +1328,12 @@ impl Type {
         }
     }
 
-    /// The sized float type this type reads its numbers through,
-    /// `float:32` or `float:64`, if it reads them through one: a number
-    /// it reads is that float's value nearest it, so many stored numbers
-    /// read as one. An unrefined type reads through none, and is not
-    /// asked anything more.
-    pub(crate) fn float_view(&self) -> Option<ValueType> {
-        match self {
-            Type::Primitive(_) => None,
-            Type::Refined(_, refinement) => refinement
-                .views
-                .iter()
-                .find(|view| matches!(view, ValueType::F32 | ValueType::F64)),
-        }
-    }
-
-    /// The float type a number written out takes its nearest value of
-    /// where it is compared with a variable of this type, if any: the
-    /// sized float it reads through ([`Self::float_view`]), or a float
-    /// where it reads every number as one (`float:`, which reads the
-    /// natural 2^53 + 1 as 2^53). A literal compared with what such a
-    /// type reads is compared as the value that type would read of it,
-    /// so `0.1` is the `float:32` nearest it under `float:32`. `None`
-    /// for every other type, whose literal adapts as written.
-    pub(crate) fn literal_reading(&self) -> Option<ValueType> {
-        if let Some(view) = self.float_view() {
-            return Some(view);
-        }
-        (self.primitive_part().required() == Primitive::from(ValueType::Float))
-            .then_some(ValueType::Float)
-    }
-
-    /// The type of a scan's value pinned to `read`, a value this type
-    /// reads through its sized float ([`Self::float_view`]): this type's
-    /// members and views, narrowed to the one value `read`, so the scan
-    /// reads the interval of stored numbers that read as it and keeps
-    /// those that do ([`Self::pinned`]). `None` where this type reads
-    /// through no sized float, or `read` is no finite number of it.
-    pub fn pin(&self, read: &Value) -> Option<Type> {
-        let Type::Refined(primitive, refinement) = self else {
-            return None;
-        };
-        self.float_view()?;
-        if !matches!(read, Value::Float(float) if float.is_finite()) {
-            return None;
-        }
-        let bare = Type::Refined(
-            *primitive,
-            Refinement {
-                views: refinement.views,
-                ..Refinement::default()
-            },
-        );
-        bare.with_interval(read, true, true)?
-            .with_interval(read, true, false)
-    }
-
-    /// The value a scan's value is pinned to ([`Self::pin`]): a type
-    /// reading through a sized float whose interval holds that one value.
-    /// An interval is advisory where a comparison states it, which checks
-    /// each row itself; a pin has no comparison behind it, so the scan
-    /// checks it.
-    pub(crate) fn pinned(&self) -> Option<Value> {
-        let Type::Refined(_, refinement) = self else {
-            return None;
-        };
-        let interval = refinement.interval.as_deref()?;
-        let (Some(lower), Some(upper)) = (&interval.lower, &interval.upper) else {
-            return None;
-        };
-        if !(lower.inclusive && upper.inclusive && lower.encoded == upper.encoded) {
-            return None;
-        }
-        self.float_view()?;
-        match decode_value(interval.value_type, &lower.encoded) {
-            Some((value, [])) => Some(value),
-            _ => None,
-        }
+    /// Whether this type reads every number as a float, the natural
+    /// 2^53 + 1 as 2^53. A number written out is compared with what such a
+    /// type reads as the value the type would read of it. The literal
+    /// adapts as written to every other type.
+    pub(crate) fn reads_floats(&self) -> bool {
+        self.primitive_part().required() == Primitive::from(ValueType::Float)
     }
 
     /// True when the given runtime value inhabits this type: the
@@ -1674,6 +1612,53 @@ impl Type {
         }
     }
 
+    /// `written`, a number written out, as a value of this type, where the
+    /// type holds it: a float the float nearest it, and every other type that
+    /// number alone, so a natural holds no `1.5` and a `natural:8` no `300`.
+    /// A type of several number types holds what one of them does. A stored
+    /// `1.5` is another thing: a natural reads it, as `1`.
+    pub(crate) fn holds_written(&self, written: &Value) -> Option<Value> {
+        let read = self.view(written.clone())?;
+        if read.same_number(written) {
+            return Some(read);
+        }
+        // Read through the first number type it lists, the number is another.
+        // A float is last, which holds the one nearest the number.
+        [
+            ValueType::SignedInt,
+            ValueType::UnsignedInt,
+            ValueType::Decimal,
+            ValueType::Float,
+        ]
+        .into_iter()
+        .filter(|number| self.primitive_part().contains(*number))
+        .find_map(|number| {
+            let held = written.clone().viewed_as(number)?;
+            let held = (held.data_type() == number).then_some(held)?;
+            let nearest = number == ValueType::Float || held.same_number(written);
+            (nearest && self.view(held.clone())? == held).then_some(held)
+        })
+    }
+
+    /// What this type reads a number as and nothing else of it: its number
+    /// types and the sized ones it reads through. `None` where it holds none.
+    pub(crate) fn number_reading(&self) -> Option<Type> {
+        let numbers = self.primitive_part().intersect(Primitive::NUMBERS)?;
+        let views = self.refinement().map(|refinement| &refinement.views);
+        Some(match views.filter(|views| !views.is_empty()) {
+            // A sized type reads a number the same whichever number types it
+            // is met with.
+            Some(views) => Type::Refined(
+                Primitive::NUMBERS,
+                Refinement {
+                    views: *views,
+                    ..Refinement::default()
+                },
+            ),
+            None => Type::Primitive(numbers),
+        })
+    }
+
     /// This type with every number, each read as it is stored: its other
     /// members and refinements stay, and what it reads a number through goes.
     pub(crate) fn reading_every_number(&self) -> Type {
@@ -1792,6 +1777,7 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dialog_corpus::SizedFloat;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
@@ -1814,10 +1800,10 @@ mod tests {
         assert_eq!(Views::SIZED.to_vec(), sized);
         let all = Views::from_iter(sized.iter().copied());
         assert_eq!(all.iter().collect::<Vec<_>>(), sized);
-        let some = Views::from_iter([ValueType::U16, ValueType::F64]);
+        let some = Views::from_iter([ValueType::U16, ValueType::I8]);
         assert_eq!(
             some.iter().collect::<Vec<_>>(),
-            [ValueType::U16, ValueType::F64]
+            [ValueType::U16, ValueType::I8]
         );
     }
 
@@ -2577,12 +2563,6 @@ mod tests {
         assert_eq!(narrow, p(ValueType::U8));
         assert!(p(ValueType::U16).includes(&p(ValueType::U8)));
         assert!(!p(ValueType::U8).includes(&p(ValueType::U16)));
-
-        // `float:32` rounds what it reads.
-        assert_eq!(
-            p(ValueType::F32).view(Value::Float(0.1)),
-            Some(Value::Float(f64::from(0.1f32)))
-        );
     }
 
     /// Views survive the kind wire format.
@@ -2590,7 +2570,6 @@ mod tests {
     fn views_round_trip_through_the_wire() {
         for kind in [
             p(ValueType::U8),
-            p(ValueType::F32),
             p(ValueType::U16)
                 .intersect(&p(ValueType::I8))
                 .expect("overlap"),
@@ -2598,5 +2577,21 @@ mod tests {
             let json = wire::encode(&kind);
             assert_eq!(wire::decode(&json).expect("decodes"), kind, "{json}");
         }
+    }
+
+    /// The sized floats earlier releases wrote are read as `float:`, as a
+    /// type and among the views of one, and a type that sizes nothing is
+    /// no view.
+    #[dialog_common::test]
+    fn it_reads_the_sized_floats_of_earlier_releases() -> Result<(), serde_json::Error> {
+        for sized in [SizedFloat::Single, SizedFloat::Double] {
+            let views: Views = serde_json::from_value(serde_json::json!([sized.uri()]))?;
+            assert!(views.is_empty());
+            let kind: ValueType = serde_json::from_value(serde_json::json!(sized.uri()))?;
+            assert_eq!(kind, ValueType::Float);
+        }
+        let text: Result<Views, _> = serde_json::from_value(serde_json::json!(["text:"]));
+        assert!(text.is_err_and(|error| error.to_string().contains("not a sized number type")));
+        Ok(())
     }
 }

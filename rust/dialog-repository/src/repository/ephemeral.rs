@@ -40,7 +40,7 @@
 use std::borrow::Borrow;
 use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -1272,6 +1272,38 @@ impl Ephemeral {
                     .collect(),
             ),
         }
+    }
+
+    /// Whether this line hides no fact beneath it.
+    pub(crate) fn hides_nothing(&self) -> bool {
+        self.state.read().now.tombstones.is_empty()
+    }
+
+    /// Whether this line may have changed a fact of one of `relations` since
+    /// it was at `before`: also where that is no revision it went through, or
+    /// one it no longer remembers.
+    pub(crate) fn touched_since(
+        &self,
+        before: &EphemeralRevision,
+        relations: &BTreeSet<Relation>,
+    ) -> bool {
+        let state = self.state.read();
+        if state.now.revision() == *before {
+            return false;
+        }
+        let started = EphemeralRevision {
+            sequence: 0,
+            hash: Blake3Hash::from([0; 32]),
+        };
+        let mut log = state.log.iter();
+        // The instants after `before`, which the log holds or began with.
+        let known = (*before == started && log.clone().next().is_some_and(|at| at.sequence == 1))
+            || log.any(|at| at.sequence == before.sequence && at.hash == before.hash);
+        !known
+            || log.any(|instant| {
+                let moved = instant.asserted.iter().chain(&instant.retracted);
+                moved.into_iter().any(|fact| relations.contains(&fact.the))
+            })
     }
 
     /// Sort keys of every fact this line hides beneath it, keyed under
