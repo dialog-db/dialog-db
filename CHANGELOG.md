@@ -14,6 +14,30 @@ says how to cut a release.
 
 ## Unreleased
 
+### A record read under an `unless` has to hold the members it names
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1933](https://github.com/dialog-db/dialog-db/issues/1933).
+
+`(?g = {:m ?h ... _})` holds only of a record that has `:m`, also where `?h`
+may be missing. Under an `unless` the same tie took a record without `:m` where
+`?h` was missing, so such a subject was left out by the tie and by its denial.
+Now the tie means one thing in both places, and every subject the other
+premises answer is left by exactly one of the two.
+
+What this changes for you:
+
+- **Results differ**: `(?p :k/q (option ?g)) (?p :k/r (option ?h)) (unless (?g =
+  {:m ?h ... _}))` keeps a subject with no `:k/r` whose `:k/q` is a record
+  without `:m`. The same holds of a record inside another or in a tuple, and in
+  a select as in a rule that deduces or induces.
+- To leave such a subject out as before, read the member as one that may be
+  missing: `(unless (?g = {:m (option ?h) ... _}))`.
+- A rule already stored, a peer's among them, answers the new way. Nothing
+  stored is rewritten and no rule's identity changes. An older release reads
+  such a rule the old way.
+
+Why: a condition and its denial have to divide what they are asked of.
+
 ### A pattern under `unless` in a rule is refused with what to write instead
 
 For [#2034](https://github.com/dialog-db/dialog-db/issues/2034).

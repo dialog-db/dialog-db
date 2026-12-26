@@ -23,6 +23,9 @@
 //! `?r`. A member is read where its record holds the key so. The classes are
 //! the least that the equalities make, so they are the same in whatever order
 //! the premises stand.
+//!
+//! An equality under an `unless` is asked the same of, so that it holds of the
+//! rows the same equality outside one keeps.
 
 use std::collections::{HashMap, HashSet};
 use std::mem::take;
@@ -32,6 +35,7 @@ use crate::Proposition;
 use crate::Requirement;
 use crate::Term;
 use crate::constraint::Constraint;
+use crate::constraint::equality::Equality;
 use crate::pattern::Pattern;
 use crate::types::Any;
 
@@ -39,6 +43,18 @@ use crate::types::Any;
 /// premise of `premises` reads.
 pub(super) fn read_members(premises: &[Premise]) -> HashSet<String> {
     let mut places = places(premises);
+    places.settle();
+    places.members()
+}
+
+/// The variables that are a member, written with no type, of a record that
+/// `equality`, under an `unless` beside `premises`, reads: those a premise
+/// that says it outside an `unless` would read. What another `unless` says is
+/// not asked, as nothing need hold of it.
+pub(super) fn read_members_under(premises: &[Premise], equality: &Equality) -> HashSet<String> {
+    let mut places = places(premises);
+    places.named.clear();
+    places.equate(equality);
     places.settle();
     places.members()
 }
@@ -51,9 +67,7 @@ fn places(premises: &[Premise]) -> Places {
             continue;
         };
         if let Proposition::Constraint(Constraint::Equality(equality)) = proposition {
-            let this = places.pattern(&equality.this);
-            let is = places.pattern(&equality.is);
-            places.equal(this, is);
+            places.equate(equality);
             continue;
         }
         let params = premise.parameters();
@@ -207,6 +221,13 @@ impl Places {
             }
         }
         left
+    }
+
+    /// Take the two sides of `equality` for one value.
+    fn equate(&mut self, equality: &Equality) {
+        let this = self.pattern(&equality.this);
+        let is = self.pattern(&equality.is);
+        self.equal(this, is);
     }
 
     /// The place of `term`: one for each variable, and one for each
@@ -503,7 +524,6 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::constraint::equality::Equality;
     use crate::pattern::{ListPattern, MapPattern, SetPart, SetPattern};
     use crate::{AttributeQuery, Value, the};
 
@@ -572,6 +592,26 @@ mod tests {
         let whole = Pattern::Map(map(&[("a", written)]));
         let parts = Pattern::Map(map(&[("a", member("y"))]));
         assert_eq!(read(vec![equal(whole, parts)]), ["y"]);
+    }
+
+    /// An equality under an `unless` reads what it would outside one, and
+    /// says nothing of what the premises beside it read.
+    #[dialog_common::test]
+    fn it_reads_under_an_unless_what_the_equality_would_outside_it() {
+        let under = |premises: &[Premise], tie: Equality| {
+            let mut read: Vec<_> = read_members_under(premises, &tie).into_iter().collect();
+            read.sort();
+            read
+        };
+        let tie = || Equality::between(var("r"), member("y"));
+        assert_eq!(under(&[gives("r"), gives("y")], tie()), ["y"]);
+        // Built, there as here.
+        let built = [gives("y"), equal(var("r"), member("y"))];
+        assert_eq!(under(&built, tie()), [""; 0]);
+        // A member of a record read beside it is that premise's to say.
+        let beside = [gives("r"), equal(var("r"), member("z"))];
+        assert_eq!(under(&beside, tie()), ["y"]);
+        assert_eq!(under(&beside, Equality::new(var("r"), var("s"))), [""; 0]);
     }
 
     /// A record of given parts is built, and so is one set equal to it.

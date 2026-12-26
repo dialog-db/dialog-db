@@ -9,6 +9,7 @@
 //! builds. Where the other side is bound instead, the pattern takes that
 //! value apart and binds the variables inside it.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use crate::corpus::Type as ValueType;
@@ -152,18 +153,9 @@ impl Equality {
     /// `pattern` with each variable that declares no type of what `said`
     /// makes of the one `types` infers.
     fn typed_as(pattern: Pattern, types: &TypeEnv, said: impl Fn(&Kind) -> Kind) -> Pattern {
-        let leaf = |term: &Term<Any>| match term.name().and_then(|name| types.get(name)) {
-            Some(kind) if term.kind().is_none() => {
-                let name = term.name().unwrap_or_default();
-                // Reads that round in different ways meet by value, so the
-                // equality carries the number as it is.
-                let kind = match types.reads_apart(name) {
-                    true => kind.reading_every_number(),
-                    false => said(kind),
-                };
-                Term::typed_var(name.to_string(), kind)
-            }
-            _ => term.clone(),
+        let leaf = |term: &Term<Any>| match Self::kind_among(term, types, &said) {
+            Some((name, kind)) => Term::typed_var(name, kind),
+            None => term.clone(),
         };
         // A side that is one term is typed as it is; a map or a list is
         // rebuilt only where it holds a term to type.
@@ -178,6 +170,41 @@ impl Equality {
                 composite.map_terms(&leaf)
             }
             composite => composite,
+        }
+    }
+
+    /// The name of `term`, a variable that declares no type, and what `said`
+    /// makes of the kind `types` infers for it.
+    fn kind_among(
+        term: &Term<Any>,
+        types: &TypeEnv,
+        said: impl Fn(&Kind) -> Kind,
+    ) -> Option<(String, Kind)> {
+        let name = term.name().filter(|_| term.kind().is_none())?;
+        let kind = types.get(name)?;
+        // Reads that round in different ways meet by value, so the
+        // equality carries the number as it is.
+        let kind = match types.reads_apart(name) {
+            true => kind.reading_every_number(),
+            false => said(kind),
+        };
+        Some((name.to_string(), kind))
+    }
+
+    /// This equality with each variable of `present` that declares no type
+    /// typed as [`typed`](Self::typed) does, and as one that is never
+    /// missing.
+    pub(crate) fn requiring(self, present: &HashSet<String>, types: &TypeEnv) -> Self {
+        if present.is_empty() {
+            return self;
+        }
+        let leaf = |term: &Term<Any>| match Self::kind_among(term, types, Kind::without_shapes) {
+            Some((name, kind)) if present.contains(&name) => Term::typed_var(name, kind.required()),
+            _ => term.clone(),
+        };
+        Self {
+            this: self.this.map_terms(&leaf),
+            is: self.is.map_terms(&leaf),
         }
     }
 
