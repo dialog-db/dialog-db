@@ -367,26 +367,27 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
         let refused = refusals(document);
         assert!(refused.is_empty(), "{document}: {refused:?}");
     }
-    for (premises, declared, bound) in [
-        (
-            "(?p :src/n ?x) (?k = -1) ({:of ?x :with ?k} math-sum ?r)",
-            "natural",
-            "integer",
+    let document = "(deduce (?p :dst/any ?r) (?p :src/i ?x) (?k = 0.5) \
+                    ({:of ?x :times ?k} math-product ?r))";
+    let refused = refusals(document);
+    assert!(
+        matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
+            if mistyped.declared == "integer" && mistyped.bound == "float"),
+        "{document}: {refused:?}"
+    );
+    // `-1` beside a natural makes a sum of integers (#1079), which a natural
+    // field does not take.
+    let premises = "(?p :src/n ?x) (?k = -1) ({:of ?x :with ?k} math-sum ?r)";
+    let refused = refusals(&format!("(deduce (?p :dst/any ?r) {premises})"));
+    assert!(refused.is_empty(), "{refused:?}");
+    let refused = refusals(&format!("(deduce (?p :dst/n ?r) {premises})"));
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [Error::Mistyped(_) | Error::Unsupported(_)]
         ),
-        (
-            "(?p :src/i ?x) (?k = 0.5) ({:of ?x :times ?k} math-product ?r)",
-            "integer",
-            "float",
-        ),
-    ] {
-        let document = format!("(deduce (?p :dst/any ?r) {premises})");
-        let refused = refusals(&document);
-        assert!(
-            matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
-                if mistyped.declared == declared && mistyped.bound == bound),
-            "{document}: {refused:?}"
-        );
-    }
+        "{refused:?}"
+    );
 }
 
 /// What is accepted runs: a number written out that the operands' kind

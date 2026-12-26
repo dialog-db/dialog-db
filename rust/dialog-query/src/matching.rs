@@ -80,7 +80,10 @@ impl Asked<'_> {
         }
         let members = kind.primitive_part();
         let whole = members.contains(ValueDataType::UnsignedInt)
-            || members.contains(ValueDataType::SignedInt);
+            || members.contains(ValueDataType::SignedInt)
+            // A sized type reads whole numbers whatever types hold them:
+            // a float read as a `natural:8` is the whole one below it.
+            || kind.sized_view().is_some();
         let near = members
             .contains(ValueDataType::Float)
             .then(|| neighbours(bound))
@@ -253,7 +256,17 @@ mod tests {
             numbers.push(decimal(&format!("-{text}")));
         }
         let mut missed = Vec::new();
-        for declared in [
+        // A sized type reads whole numbers whichever type holds them, where a
+        // formula narrowed the read to the type it computes in.
+        let sized = |held: Primitive| {
+            let views: Kind = serde_json::from_value(serde_json::json!({
+                "type": { "decimal": {}, "float": {}, "int": {}, "uint": {} },
+                "views": ["natural:8"]
+            }))
+            .expect("a sized type");
+            views.intersect(&Kind::Primitive(held)).expect("numbers")
+        };
+        let kinds = [
             ValueDataType::UnsignedInt,
             ValueDataType::SignedInt,
             ValueDataType::Float,
@@ -261,14 +274,21 @@ mod tests {
             ValueDataType::DecimalPlaces(0),
             ValueDataType::DecimalPlaces(1),
             ValueDataType::DecimalPlaces(2),
-        ] {
-            let kind = Kind::from(declared);
+        ]
+        .map(Kind::from)
+        .into_iter()
+        .chain([
+            sized(Primitive::NUMBERS),
+            sized(ValueDataType::Float.into()),
+            sized(ValueDataType::UnsignedInt.into()),
+        ]);
+        for kind in kinds {
             for asked in &numbers {
                 let bound = Asked::Bound(asked, Some(&kind));
                 let reach = bound.reach();
                 for stored in &numbers {
                     if bound.met_by(stored) && !within(&reach, asked, stored) {
-                        missed.push(format!("{declared:?}: {asked:?} misses {stored:?}"));
+                        missed.push(format!("{kind:?}: {asked:?} misses {stored:?}"));
                     }
                 }
             }

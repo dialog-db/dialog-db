@@ -3481,6 +3481,21 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
         let Ok(Binding::Present(value)) = matched.lookup(write.value()) else {
             continue;
         };
+        // A number a formula makes is of the body until here: the head reads
+        // it through its type, and a match past the type's range writes
+        // nothing.
+        let types = &rule.analysis().types;
+        let read = write.value().name();
+        let value = match read.and_then(|name| types.concluded_as(name)) {
+            Some(kind) if value.data_type().is_number() => match kind.view(value) {
+                Some(value) => value,
+                None => return Ok(Vec::new()),
+            },
+            Some(kind) if !kind.primitive_part().contains(value.data_type()) => {
+                return Ok(Vec::new());
+            }
+            _ => value,
+        };
         // A collection write lands under `domain/key`, the key being
         // what the body bound to the write's key.
         let relation = write.the();

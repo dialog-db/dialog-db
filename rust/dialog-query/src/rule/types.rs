@@ -40,6 +40,7 @@ use crate::type_system::Type as Kind;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::types::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::slice::from_ref;
 
 mod read;
 
@@ -96,6 +97,20 @@ struct Scheme {
     /// what is beside them in one number type only, as they meet another
     /// read.
     missing: Vec<VarId>,
+    /// The operands that may be below zero whatever the premises read, and
+    /// what one is of beside a natural ([`TypeEnv::below_zero`]).
+    below: HashMap<VarId, Below>,
+}
+
+/// What an operand that may be below zero is of beside a natural, where no
+/// read says (#1079).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Below {
+    /// An integer: tied to `-1`, or made with one, or a difference.
+    Integer,
+    /// Left open: made of numbers written out alone, `3 - 1` or `1 - 3`,
+    /// whose value and not whose type says whether it is a natural.
+    Open,
 }
 
 /// A number written into a formula's cell.
@@ -156,6 +171,9 @@ pub struct TypeEnv {
     /// The variables whose reads read a number in more than one way
     /// ([`Self::reads_apart`]).
     apart: HashSet<String>,
+    /// The variables the head reads through a sized number type apart from
+    /// the body, each with that type ([`Self::concluded`]).
+    concluded: BTreeMap<String, Kind>,
 }
 
 /// The order inference visits the slots of a premise in. A schema holds
@@ -258,6 +276,8 @@ impl TypeEnv {
         // the constant is of, settled once every premise has contributed
         // (see [`Self::settle_constants`]).
         let mut constants: Vec<(VarId, Primitive)> = Vec::new();
+        // Those of them that are whole numbers below zero.
+        let mut negative: Vec<VarId> = Vec::new();
         // The variables a pattern makes hold composites: what an equality
         // sets equal to a map or a list, a rest and a run.
         // Checked once every premise has contributed (see
@@ -275,6 +295,9 @@ impl TypeEnv {
         // read beside it, so across number types it would match through
         // that type's lens and not by value.
         let missing = Self::missing_reads(premises);
+        // The variables a read gives as they are stored, in whatever number
+        // type that is.
+        let mut stored: Vec<VarId> = Vec::new();
 
         for premise in premises {
             // Negation premises don't contribute; they filter on
@@ -350,6 +373,11 @@ impl TypeEnv {
                     widened.push((var_name.to_string(), premise.to_string()));
                 }
                 let var = ctx.var_for_name(var_name);
+                if Self::reads_facts(proposition)
+                    && slot_kind.primitive_part().includes(Primitive::NUMBERS)
+                {
+                    stored.push(var);
+                }
                 let unified = if missing.contains(var_name) {
                     ctx.unify(&lift(&slot_kind), &Inferred::Variable(var))
                 } else {
@@ -399,7 +427,11 @@ impl TypeEnv {
                         (side, other)
                         && let Some(name) = side.name()
                     {
-                        constants.push((ctx.var_for_name(name), Self::kin(value)));
+                        let var = ctx.var_for_name(name);
+                        constants.push((var, Self::kin(value)));
+                        if Numeric::try_from(value.clone()).is_ok_and(Self::is_below_zero) {
+                            negative.push(var);
+                        }
                     }
                 }
             }
@@ -407,6 +439,28 @@ impl TypeEnv {
             Self::record_narrowings(&ctx, premise, &mut current, &mut narrowings);
         }
 
+        // A read of any number gives it as it is stored, so what a formula
+        // makes is compared with it and does not say what it is read as.
+        for scheme in &mut schemes {
+            for made in [&mut scheme.results, &mut scheme.signed] {
+                made.retain(|var| {
+                    !stored.contains(var) || Self::number(&Self::held(&ctx, *var)).is_some()
+                });
+            }
+        }
+        // What a formula makes is of the type that formula computes in, and
+        // not of that of a number it is later computed with, so such an
+        // operand waits for its own: `?m + ?d` of a natural `?m` and a
+        // difference `?d` is one of integers.
+        let made = Self::below_zero(&mut schemes, &equalities.both, &negative);
+        Self::type_tied_operands(
+            &mut ctx,
+            &schemes,
+            &equalities.both,
+            &made,
+            &mut current,
+            &mut narrowings,
+        );
         let mut settle = |ctx: &mut Context, waiting: &[(VarId, VarId)]| {
             Self::settle_schemes(ctx, &schemes, waiting, &mut current, &mut narrowings);
             Self::settle_equalities(
@@ -421,6 +475,10 @@ impl TypeEnv {
         // What a formula makes of a variable read as a float has the size of
         // that variable, which another formula or an `=` may give it, so
         // these are settled first.
+        if !made.is_empty() {
+            let waiting: Vec<_> = equalities.read.iter().copied().chain(made).collect();
+            settle(&mut ctx, &waiting);
+        }
         if !equalities.read.is_empty() {
             settle(&mut ctx, &equalities.read);
         }
@@ -431,9 +489,16 @@ impl TypeEnv {
             .named_vars()
             .map(|(name, var)| (name.clone(), *var))
             .collect();
+        let mut concluded = Self::concluded_apart(premises, head);
         for (field, declared) in head {
             let Some(var) = named.get(field) else {
                 continue;
+            };
+            // Read through its type once the body holds, and within it as the
+            // number it is.
+            let declared = &match concluded.contains_key(field) {
+                true => declared.reading_every_number(),
+                false => declared.clone(),
             };
             let open = match ctx.resolve(&Inferred::Variable(*var)) {
                 Inferred::Static(kind) => kind,
@@ -523,6 +588,10 @@ impl TypeEnv {
         for (name, var_id) in ctx.named_vars() {
             by_name.insert(name.clone(), Self::resolve(&ctx, *var_id));
         }
+        concluded.retain(|field, _| {
+            let held = by_name.get(field).map(Kind::primitive_part);
+            held.is_some_and(|held| held.intersect(Primitive::NUMBERS).is_some())
+        });
 
         // Dead optionality: declared optional, inferred required.
         // The premise to blame is the first one whose contribution
@@ -550,7 +619,8 @@ impl TypeEnv {
         Ok(Self {
             tied,
             typed_slots: fit::typed(premises, &by_name),
-            apart: Self::read_apart(Self::number_reads(premises, &[])),
+            apart: Self::read_apart(Self::number_ways(premises, &[], true)),
+            concluded,
             by_name,
             narrowings,
             dead_optionality,
@@ -693,6 +763,197 @@ impl TypeEnv {
             ValueType::SignedInt => 1,
             _ => 2,
         }
+    }
+
+    /// The number type `scheme` computes in where `number` is the widest its
+    /// operands are read in: the integers where that is the naturals and a
+    /// whole number that is no natural is written among the operands, as
+    /// `-1` beside a natural (#1079). Every natural is an integer.
+    fn computed(scheme: &Scheme, number: ValueType) -> ValueType {
+        let negative = scheme.literals.iter().any(|literal| {
+            let of = literal.value.admissible();
+            !literal.made && !of.contains(number) && of.contains(ValueType::SignedInt)
+        });
+        match number {
+            ValueType::UnsignedInt if negative => ValueType::SignedInt,
+            number => number,
+        }
+    }
+
+    /// Whether `number` is a whole number that is an integer and no natural.
+    fn is_below_zero(number: Numeric) -> bool {
+        let of = number.admissible();
+        !of.contains(ValueType::UnsignedInt) && of.contains(ValueType::SignedInt)
+    }
+
+    /// The one variable that stands for all it is tied to by `equalities`, for
+    /// each variable that is.
+    fn standing(equalities: &[(VarId, VarId)]) -> HashMap<VarId, VarId> {
+        let mut stands: HashMap<VarId, VarId> = HashMap::new();
+        for (a, b) in equalities {
+            let of = |var: &VarId| stands.get(var).copied().unwrap_or(*var);
+            let (kept, other) = (of(a), of(b));
+            stands.insert(*a, kept);
+            stands.insert(*b, kept);
+            for stand in stands.values_mut().filter(|stand| **stand == other) {
+                *stand = kept;
+            }
+        }
+        stands
+    }
+
+    /// Give each operand of `schemes` that no read types the number type of a
+    /// variable that `equalities` tie it to and a read does, before the numbers
+    /// beside it give it theirs: `?d` of `(?d = ?i)` is an integer where `?i`
+    /// is, and `?n + ?d` of a natural `?n` one of integers. An operand that a
+    /// formula makes, one of `waiting`, is of the type it is computed in.
+    ///
+    /// Where the types read share none, the number is one of each, so it is of
+    /// the narrowest.
+    fn type_tied_operands(
+        ctx: &mut Context,
+        schemes: &[Scheme],
+        equalities: &[(VarId, VarId)],
+        waiting: &[(VarId, VarId)],
+        current: &mut HashMap<String, Kind>,
+        narrowings: &mut Vec<Narrowing>,
+    ) {
+        if schemes.is_empty() || equalities.is_empty() {
+            return;
+        }
+        let stands = Self::standing(equalities);
+        let mut names: Vec<(String, VarId)> = ctx
+            .named_vars()
+            .map(|(name, var)| (name.clone(), *var))
+            .collect();
+        names.sort_by(|(a, _), (b, _)| a.cmp(b));
+        // The types read of each variable that stands, in the order of the
+        // names that are.
+        let mut read: HashMap<VarId, Vec<Kind>> = HashMap::new();
+        for (_, var) in &names {
+            let held = Self::held(ctx, *var);
+            if let Some(stand) = stands.get(var)
+                && Self::number(&held).is_some()
+            {
+                read.entry(*stand).or_default().push(held);
+            }
+        }
+        for scheme in schemes {
+            for var in &scheme.operands {
+                let Some(kinds) = stands.get(var).and_then(|stand| read.get(stand)) else {
+                    continue;
+                };
+                if Self::number(&Self::held(ctx, *var)).is_some()
+                    || waiting.iter().any(|(made, _)| made == var)
+                {
+                    continue;
+                }
+                let (first, rest) = kinds.split_first().expect("a type that is read");
+                let shared = rest
+                    .iter()
+                    .try_fold(first.clone(), |held, kind| Self::shared(&held, kind));
+                let narrowest = || {
+                    let rank = |kind: &&Kind| Self::number(kind).map(Self::rank);
+                    kinds.iter().min_by_key(rank).cloned()
+                };
+                let Some(kind) = shared.or_else(narrowest) else {
+                    continue;
+                };
+                // One that can hold no such number is told by the equality.
+                if ctx
+                    .unify_values(&Inferred::Variable(*var), &Inferred::Static(kind))
+                    .is_err()
+                {
+                    continue;
+                }
+                let to = Self::resolve(ctx, *var);
+                for (name, _) in names.iter().filter(|(_, named)| named == var) {
+                    narrowings.push(Narrowing {
+                        variable: name.clone(),
+                        premise: scheme.premise.clone(),
+                        from: current.insert(name.clone(), to.clone()),
+                        to: to.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Say of each operand of `schemes` whether it may be below zero for
+    /// what makes it ([`Scheme::below`]), by the formulas that do, the
+    /// `equalities` between variables and the ones tied to a `negative`
+    /// constant. Returned are the operands a formula makes, each beside
+    /// itself, as [`Self::settle_schemes`] waits for one.
+    fn below_zero(
+        schemes: &mut [Scheme],
+        equalities: &[(VarId, VarId)],
+        negative: &[VarId],
+    ) -> Vec<(VarId, VarId)> {
+        if schemes.is_empty() {
+            return Vec::new();
+        }
+        let stands = Self::standing(equalities);
+        let of = |var: &VarId| stands.get(var).copied().unwrap_or(*var);
+        let mut below: HashMap<VarId, Below> = negative
+            .iter()
+            .map(|var| (of(var), Below::Integer))
+            .collect();
+        for (var, number) in Self::written(schemes) {
+            if number == ValueType::SignedInt {
+                below.entry(of(&var)).or_insert(Below::Open);
+            }
+        }
+        loop {
+            let mut changed = false;
+            for scheme in schemes.iter() {
+                let operands: Vec<Below> = scheme
+                    .operands
+                    .iter()
+                    .filter_map(|var| below.get(&of(var)).copied())
+                    .collect();
+                let literal = scheme
+                    .literals
+                    .iter()
+                    .any(|literal| !literal.made && Self::is_below_zero(literal.value));
+                let made = match (operands.contains(&Below::Open), literal) {
+                    (true, _) => Some(Below::Open),
+                    (false, true) => Some(Below::Integer),
+                    (false, false) => operands.first().copied(),
+                };
+                let results = scheme.results.iter().map(|var| (var, made));
+                let signed = scheme.signed.iter();
+                let signed = signed.map(|var| (var, made.or(Some(Below::Integer))));
+                for (var, made) in results.chain(signed) {
+                    // Open once is open, so this ends.
+                    if let Some(made) = made
+                        && !matches!(below.get(&of(var)), Some(held) if *held == made || *held == Below::Open)
+                    {
+                        below.insert(of(var), made);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let made: HashSet<VarId> = schemes
+            .iter()
+            .flat_map(|scheme| scheme.results.iter().chain(&scheme.signed))
+            .map(of)
+            .collect();
+        let mut waiting = Vec::new();
+        for scheme in schemes {
+            for var in &scheme.operands {
+                if let Some(held) = below.get(&of(var)) {
+                    scheme.below.insert(*var, *held);
+                }
+                if made.contains(&of(var)) && !waiting.contains(&(*var, *var)) {
+                    waiting.push((*var, *var));
+                }
+            }
+        }
+        waiting
     }
 
     /// Type every variable of `schemes` that nothing else types.
@@ -842,7 +1103,23 @@ impl TypeEnv {
             })
             .cloned();
         let of = match widest.clone() {
-            Some(kind) => kind,
+            Some(kind) => match Self::number(&kind) {
+                Some(number) if kind.sized_view().is_some() => {
+                    // A sized type is how its own numbers are read, and
+                    // neither what is beside them nor what is made of them.
+                    let fraction = scheme.literals.iter().any(|literal| {
+                        !literal.made && !literal.value.admissible().contains(ValueType::SignedInt)
+                    });
+                    Kind::from(match fraction && Self::rank(number) < 2 {
+                        true => ValueType::Float,
+                        false => Self::computed(scheme, number),
+                    })
+                }
+                Some(number) if Self::computed(scheme, number) != number => {
+                    Kind::from(Self::computed(scheme, number))
+                }
+                _ => kind,
+            },
             // No operand is of one type yet: a read of the result says
             // which, where the numbers written in may be of it.
             None => scheme
@@ -861,10 +1138,16 @@ impl TypeEnv {
                 .operands
                 .iter()
                 .filter(|var| open_one(var))
-                .map(|var| (*var, of.clone())),
+                .filter_map(|var| {
+                    let natural = Self::number(&of) == Some(ValueType::UnsignedInt);
+                    match scheme.below.get(var).filter(|_| natural) {
+                        Some(Below::Integer) => Some((*var, Kind::from(ValueType::SignedInt))),
+                        Some(Below::Open) => None,
+                        None => Some((*var, of.clone())),
+                    }
+                }),
         );
         if read.len() == scheme.operands.len() || widest.is_none() {
-            // A sized operand leaves it open whether the result is whole.
             let image = Kind::from(signed(of.primitive_part()));
             let results = scheme.results.iter().map(|var| (var, &of));
             let images = scheme.signed.iter().map(|var| (var, &image));
@@ -956,7 +1239,10 @@ impl TypeEnv {
                 };
                 let kind = Primitive::singleton(*number);
                 for literal in scheme.literals.iter().filter(|literal| !literal.made) {
-                    if literal.value.admissible().intersect(kind).is_none() {
+                    let of = literal.value.admissible();
+                    let whole = *number == ValueType::UnsignedInt;
+                    if of.intersect(kind).is_none() && !(whole && of.contains(ValueType::SignedInt))
+                    {
                         refusals.push((
                             &literal.slot,
                             format!(
@@ -994,7 +1280,13 @@ impl TypeEnv {
                 // the number is of.
                 let of = match kind.sized_view() {
                     Some(_) => kind.primitive_part(),
-                    None => Primitive::singleton(image(literal.signed, *number)),
+                    None => {
+                        let computed = Self::computed(scheme, *number);
+                        // What is left open may make a natural an integer.
+                        let open = literal.made
+                            && scheme.below.values().any(|below| *below == Below::Open);
+                        Primitive::singleton(image(literal.signed || open, computed))
+                    }
                 };
                 if literal.value.admissible().intersect(of).is_none() {
                     let whole = literal.value.admissible().contains(ValueType::SignedInt);
@@ -1040,9 +1332,9 @@ impl TypeEnv {
                 let Some(number) = Self::number(&Self::held(ctx, *var)) else {
                     continue;
                 };
-                let made = widest
-                    .as_ref()
-                    .map(|(_, of, _)| image(scheme.signed.contains(var), *of));
+                let made = widest.as_ref().map(|(_, of, _)| {
+                    image(scheme.signed.contains(var), Self::computed(scheme, *of))
+                });
                 let beside = match scheme.operands.contains(var) {
                     true => read.iter().map(|(_, of, _)| *of).find(|of| *of != number),
                     false => made.filter(|of| *of != number),
@@ -1206,6 +1498,89 @@ impl TypeEnv {
         })
     }
 
+    /// Whether `proposition` reads facts, of the store or deduced.
+    fn reads_facts(proposition: &Proposition) -> bool {
+        matches!(
+            proposition,
+            Proposition::Attribute(_) | Proposition::OptionalAttribute(_) | Proposition::Concept(_)
+        )
+    }
+
+    /// The variables each positive equality of `premises` ties together.
+    fn ties(premises: &[Premise]) -> impl Iterator<Item = (&str, &str)> {
+        premises.iter().filter_map(|premise| match premise {
+            Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) => {
+                match (&tie.this, &tie.is) {
+                    (Pattern::Term(this), Pattern::Term(is)) => this.name().zip(is.name()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+
+    /// The variables of `head` in a field of a sized number type that the
+    /// head reads apart from the body, each with the type
+    /// ([`Self::concluded`]): all but two kinds.
+    ///
+    /// One a premise reads through that very type is what the type reads
+    /// already. One that a single read binds and nothing else mentions is
+    /// compared with nothing, so the read takes it through the type. In both,
+    /// a value the head is asked for is one to look up where it is read.
+    fn concluded_apart(premises: &[Premise], head: &[(String, Kind)]) -> BTreeMap<String, Kind> {
+        let mut concluded: BTreeMap<String, Kind> = BTreeMap::new();
+        for (field, declared) in head {
+            if declared.sized_view().is_none() {
+                continue;
+            }
+            // One written into two fields is read through both types.
+            let kind = declared.clone().required();
+            let kind = match concluded.get(field) {
+                Some(other) => other.intersect(&kind).unwrap_or(kind),
+                None => kind,
+            };
+            concluded.insert(field.clone(), kind);
+        }
+        if concluded.is_empty() {
+            return concluded;
+        }
+        let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
+        let reads = Self::number_reads(premises, &[]);
+        concluded.retain(|field, kind| {
+            let ways = reads.get(field).map(Vec::as_slice).unwrap_or_default();
+            let own = kind.number_reading();
+            if ways.iter().any(|way| Some(way) == own.as_ref()) {
+                return false;
+            }
+            let mut names = HashSet::from([field.as_str()]);
+            while let Some(name) = ties.iter().find_map(|(this, is)| {
+                match (names.contains(this), names.contains(is)) {
+                    (true, false) => Some(*is),
+                    (false, true) => Some(*this),
+                    _ => None,
+                }
+            }) {
+                names.insert(name);
+            }
+            let mut mentions = 0;
+            let mut read = false;
+            for premise in premises {
+                if Self::ties(from_ref(premise)).next().is_some() {
+                    continue;
+                }
+                let parameters = premise.parameters();
+                let leaves = parameters.leaves().filter_map(|term| term.name());
+                let here = leaves.filter(|name| names.contains(name)).count();
+                mentions += here;
+                read |= here > 0
+                    && matches!(premise, Premise::Assert(proposition) if Self::reads_facts(proposition));
+            }
+            let sized = ways.iter().any(|way| way.sized_view().is_some());
+            mentions != 1 || !read || sized
+        });
+        concluded
+    }
+
     /// The variables an optional attribute read of `premises` binds its
     /// value to, a read whose whole value may be missing
     /// (`OptionalAttributeQuery`). A negated premise types nothing.
@@ -1227,6 +1602,17 @@ impl TypeEnv {
     /// every one an equality ties to it. The type of a field of `head` is a
     /// way its variable is read too: what is concluded is read through it.
     fn number_reads(premises: &[Premise], head: &[(String, Kind)]) -> HashMap<String, Vec<Kind>> {
+        Self::number_ways(premises, head, false)
+    }
+
+    /// [`Self::number_reads`], and where `made` says so the types formulas of
+    /// `premises` make their numbers in: what one makes is compared by value
+    /// with a read of the variable, as another read is.
+    fn number_ways(
+        premises: &[Premise],
+        head: &[(String, Kind)],
+        made: bool,
+    ) -> HashMap<String, Vec<Kind>> {
         let mut read: HashMap<String, Vec<Kind>> = HashMap::new();
         let add = |name: Option<&str>, kind: Option<Kind>, read: &mut HashMap<_, Vec<Kind>>| {
             let way = match kind {
@@ -1264,6 +1650,15 @@ impl TypeEnv {
                         }
                     }
                 }
+                Premise::Assert(Proposition::Formula(formula)) if made => {
+                    let parameters = formula.parameters();
+                    for (name, cell) in formula.cells().iter() {
+                        if matches!(cell.requirement(), Requirement::Optional) {
+                            let term = parameters.get(name).and_then(Term::name);
+                            add(term, cell.content_type().clone(), &mut read);
+                        }
+                    }
+                }
                 // A member of a record is read where the record is taken
                 // apart, by an equality of it with a pattern.
                 Premise::Assert(Proposition::Constraint(Constraint::Equality(taken))) => {
@@ -1278,18 +1673,7 @@ impl TypeEnv {
                 _ => {}
             }
         }
-        let ties: Vec<(&str, &str)> = premises
-            .iter()
-            .filter_map(|premise| match premise {
-                Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) => {
-                    match (&tie.this, &tie.is) {
-                        (Pattern::Term(this), Pattern::Term(is)) => this.name().zip(is.name()),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .collect();
+        let ties: Vec<(&str, &str)> = Self::ties(premises).collect();
         loop {
             let mut changed = false;
             for (this, is) in &ties {
@@ -1663,6 +2047,7 @@ impl TypeEnv {
                     signed: Vec::new(),
                     literals: Vec::new(),
                     missing: Vec::new(),
+                    below: HashMap::new(),
                 });
                 if !cell.is_signed() {
                     scheme.bound = bound.primitive_part();
@@ -1756,6 +2141,44 @@ impl TypeEnv {
     /// value itself, so it holds within `unless` as outside it.
     pub fn tied(&self, name: &str) -> Option<&Kind> {
         self.tied.get(name)
+    }
+
+    /// The variables the head reads through a sized number type, each with
+    /// that type, where the body does more with the number than read it once.
+    /// The body compares numbers by value and is typed without the head's type:
+    /// `0.5` is not the `0` a `natural:8` reads of it (#1785). So who
+    /// concludes from a row of the body reads these through their types,
+    /// which hold no row past their range.
+    pub fn concluded(&self) -> impl Iterator<Item = (&str, &Kind)> {
+        self.concluded.iter().map(|(name, kind)| (&**name, kind))
+    }
+
+    /// The type the head reads the variable `name` through, if it is one of
+    /// [`concluded`](Self::concluded).
+    pub fn concluded_as(&self, name: &str) -> Option<&Kind> {
+        self.concluded.get(name)
+    }
+
+    /// Whether the head reads any variable so.
+    pub(crate) fn concludes(&self) -> bool {
+        !self.concluded.is_empty()
+    }
+
+    /// These types with the variables renamed as `names` says, for a body
+    /// renamed so.
+    pub(crate) fn renamed(&self, names: &BTreeMap<String, String>) -> Self {
+        let mut types = self.clone();
+        for (from, to) in names {
+            for kinds in [&mut types.by_name, &mut types.tied] {
+                if let Some(kind) = kinds.remove(from) {
+                    kinds.insert(to.clone(), kind);
+                }
+            }
+            if types.apart.remove(from) {
+                types.apart.insert(to.clone());
+            }
+        }
+        types
     }
 
     /// Record a variable's type directly, bypassing inference. Used
