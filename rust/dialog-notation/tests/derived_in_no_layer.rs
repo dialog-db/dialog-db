@@ -292,7 +292,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
         ),
     ];
     let mut definitions = "(claim (:d/link* entity) :app.d/link)\n".to_string();
-    let mut facts = vec![
+    let mut facts = [
         "(assert (n:1 :d/link* n:2)) (assert (n:2 :d/link* n:3))".to_string(),
         String::new(),
         String::new(),

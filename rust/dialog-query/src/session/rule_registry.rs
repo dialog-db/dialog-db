@@ -52,12 +52,15 @@ pub struct RuleRegistry {
     /// neither what the fields are called nor which layers they are read
     /// in, and the concept's own rule does, so each spelling met has its
     /// own.
-    bundles: Arc<RwLock<HashMap<Entity, Vec<(NamedAttributes, ConceptRules)>>>>,
+    bundles: Arc<RwLock<HashMap<Entity, Vec<Spelled>>>>,
     /// Lazily computed program-level dependency analysis (recursion
     /// and stratification), shared across clones and invalidated by
     /// [`register`](Self::register) / [`extend`](Self::extend).
     analysis: Arc<RwLock<Option<Arc<ProgramAnalysis>>>>,
 }
+
+/// The bundle of a concept, beside the fields it was assembled for.
+type Spelled = (NamedAttributes, ConceptRules);
 
 /// The entity a field's relation is indexed under: the `derives`
 /// index's key, shared by every attribute over that relation.

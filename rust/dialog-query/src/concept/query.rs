@@ -3502,10 +3502,8 @@ mod tests {
                 value: Value::UnsignedInt(value),
                 key: None,
                 standing: None,
-                layer: None,
                 deduced: false,
                 met: false,
-                unbound: false,
                 source: Source::Owned(Match::new()),
             }
         }
