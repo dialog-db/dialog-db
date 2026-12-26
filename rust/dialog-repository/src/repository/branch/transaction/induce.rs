@@ -97,9 +97,7 @@ use dialog_effects::memory::Resolve;
 use dialog_query::attribute::The;
 use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
-use dialog_query::rule::statement::{
-    Reach, derives_entities, lasting_on_entities, lasting_reads_entities, name_attr, trigger_attr,
-};
+use dialog_query::rule::statement::Reach;
 use dialog_query::source::Unplaced;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{
@@ -118,7 +116,7 @@ use crate::placement::{
 use crate::repository::branch::attributes::Declarations;
 use crate::repository::branch::induction::{Asleep, Outstanding};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
-use crate::repository::branch::upgrade::{Decoded, read_body};
+use crate::repository::fetch::beside_asked;
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
@@ -1653,17 +1651,22 @@ impl<'a> Dispatch<'a> {
         let footprint = match cache.footprint(head) {
             Some(footprint) => footprint,
             None => {
-                let mut footprint = TriggerFootprint::default();
-                for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
-                    if let Value::Entity(key) = claim.is {
-                        footprint.on.insert(key);
+                let scanned = async {
+                    let mut footprint = TriggerFootprint::default();
+                    for claim in committed(&view, Selector::new().the(on_attr()), env).await? {
+                        if let Value::Entity(key) = claim.is {
+                            footprint.on.insert(key);
+                        }
                     }
-                }
-                for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
-                    if let Value::Entity(key) = claim.is {
-                        footprint.reads.insert(key);
+                    for claim in committed(&view, Selector::new().the(reads_attr()), env).await? {
+                        if let Value::Entity(key) = claim.is {
+                            footprint.reads.insert(key);
+                        }
                     }
-                }
+                    Ok::<_, CommitError>(footprint)
+                };
+                let earlier = alike::ask_earlier(&view, env);
+                let footprint = Box::pin(beside_asked(scanned, earlier, env)).await?;
                 cache.record_footprint(head.clone(), footprint.clone());
                 footprint
             }
@@ -1674,92 +1677,6 @@ impl<'a> Dispatch<'a> {
             layers: Vec::new(),
             held: OverlayTriggers::default(),
         })
-    }
-
-    /// For each of `rules`, by its body, the other rules of the primary at
-    /// `view` that may be the same rule as an earlier release stored it, told
-    /// by their index rows alone.
-    ///
-    /// Such a rule is filed under every relation the rule itself is, of those
-    /// it reads through concepts and, a deductive one, those it derives, which
-    /// every release filed. No release that stored rules otherwise wrote what
-    /// an effect fires on beside it, so none of those filed so is one, but for
-    /// one that a build between two releases named there.
-    async fn filed_alike<Env: RuleEnv>(
-        view: View<'a>,
-        rules: &BTreeMap<Entity, Vec<u8>>,
-        env: &Env,
-    ) -> Result<BTreeMap<Entity, BTreeSet<Entity>>, CommitError> {
-        let mut reads = BTreeMap::new();
-        for (rule, body) in rules {
-            match read_body(body) {
-                Some(Decoded::Inductive(body)) => {
-                    let keys = lasting_on_entities(&body);
-                    reads.insert(rule, (Watch::On, keys, BTreeSet::new()));
-                }
-                Some(Decoded::Deductive(body)) => {
-                    let keys = lasting_reads_entities(&body);
-                    reads.insert(rule, (Watch::Reads, keys, derives_entities(&body)));
-                }
-                None => {}
-            }
-        }
-        let line = &Self::resolve(view, env).await?;
-        // Most rules an application installs read a relation none here does.
-        reads.retain(|_, (index, keys, _)| {
-            let unread = |key| {
-                line.known(*index, key)
-                    .is_some_and(|filed| filed.is_empty())
-            };
-            !keys.iter().any(unread)
-        });
-        let under = async |the: Relation, key: Value| {
-            let filed = committed(&line.view, Selector::new().the(the).is(key), env).await?;
-            let filed = filed.into_iter().map(|claim| claim.of);
-            Ok::<_, CommitError>(filed.collect::<BTreeSet<Entity>>())
-        };
-        let alike = reads.iter().map(async |(rule, (index, keys, derives))| {
-            let filed = keys.iter().map(async |key| match line.known(*index, key) {
-                Some(filed) => Ok(filed.into_iter().collect()),
-                None => {
-                    let filed = line.committed_rules(*index, key, env).await?;
-                    Ok::<BTreeSet<_>, CommitError>(filed.into_iter().collect())
-                }
-            });
-            let derives = derives.iter();
-            let derived = derives.map(|key| under(derives_attr(), Value::Entity(key.clone())));
-            let (filed, derived) = try_join(try_join_all(filed), try_join_all(derived)).await?;
-            let filed = filed.into_iter().chain(derived);
-            let mut alike = filed.reduce(|one, other| &one & &other).unwrap_or_default();
-            alike.remove(*rule);
-            Ok::<_, CommitError>(((*rule).clone(), alike))
-        });
-        let effects = async {
-            let on = reads
-                .values()
-                .filter(|(index, ..)| matches!(index, Watch::On));
-            let on: BTreeSet<&Entity> = on.flat_map(|(_, keys, _)| keys).collect();
-            let triggers = on.into_iter().filter_map(|key| {
-                let relation: Relation = key.as_str().strip_prefix("on:")?.parse().ok()?;
-                Some(under(trigger_attr(), Value::Symbol(relation)))
-            });
-            let triggers: Vec<_> = triggers.collect();
-            if triggers.is_empty() {
-                return Ok(BTreeSet::new());
-            }
-            let named = committed(&line.view, Selector::new().the(name_attr()), env);
-            let (effects, named) = try_join(try_join_all(triggers), named).await?;
-            let mut effects: BTreeSet<Entity> = effects.into_iter().flatten().collect();
-            for claim in named {
-                effects.remove(&claim.of);
-            }
-            Ok::<_, CommitError>(effects)
-        };
-        let (alike, effects) = try_join(try_join_all(alike), effects).await?;
-        let alike = alike
-            .into_iter()
-            .map(|(rule, alike)| (rule, &alike - &effects));
-        Ok(alike.collect())
     }
 
     /// The rule entities `index` files under any of `keys`, each with its
@@ -3751,6 +3668,7 @@ mod oracle {
     }
 }
 
+mod alike;
 mod dormancy;
 mod lag;
 mod trigger;

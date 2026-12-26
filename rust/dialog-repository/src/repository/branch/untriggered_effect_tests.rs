@@ -38,8 +38,6 @@ enum Holds {
     OneTrigger(usize),
     /// This many, each on a trigger of its own.
     OwnTriggers(usize),
-    /// This many, all on the trigger of the one that comes.
-    Shared(usize),
 }
 
 fn text(the: &str, of: &str, is: &str) -> Result<Instruction> {
@@ -106,35 +104,11 @@ async fn cold<S: PeerSpace>(
     let (count, trigger): (usize, fn(usize) -> String) = match holds {
         Holds::OneTrigger(count) => (count, |_| "cmd.effect/n0".into()),
         Holds::OwnTriggers(count) => (count, |at| format!("cmd.effect/n{at}")),
-        Holds::Shared(count) => (count, |_| "cmd.other/a".into()),
     };
-    let (ahead, old, rule, stacked) = *CASE.lock().unwrap();
-    if !old {
-        for at in 0..count {
-            held = held.assert(effect(at, &trigger(at))?);
-        }
+    for at in 0..count {
+        held = held.assert(effect(at, &trigger(at))?);
     }
     held.commit().publish().perform(&operator).await?;
-    if old {
-        let mut bodies = Vec::new();
-        for at in 0..count {
-            bodies.push(Instruction::Assert(
-                Fact {
-                    the: crate::rules::source_attr(),
-                    of: format!("rule:{at:1>32}").parse()?,
-                    is: Value::Bytes(effect(at, &trigger(at))?.encode()),
-                },
-                Cardinality::Many,
-            ));
-        }
-        crate::helpers::arrive(
-            &upstream,
-            &operator,
-            bodies.into_iter().collect::<Changes>(),
-        )
-        .await?;
-        upstream.refresh(&operator).await?;
-    }
     upstream.push().perform(&operator).await?.context("push")?;
 
     peer.access()
@@ -158,89 +132,11 @@ async fn cold<S: PeerSpace>(
     let tracked = origin.branch("main").open().perform(&session).await?;
     branch.set_upstream(tracked).perform(&session).await?;
     let env = Counting::new(session);
-    let env = if ahead { env } else { env.on_demand() };
     branch
         .pull(Download::MinimalRanges)
         .perform(&env)
         .await?
         .context("the replica adopts the head")?;
-    if std::env::var("UPG").is_ok() {
-        let plain = |of: &str| -> Result<Changes> {
-            Ok([text("plain/name", of, "ours")?]
-                .into_iter()
-                .collect::<Changes>())
-        };
-        branch
-            .transaction()
-            .integrate(plain("id:first")?)
-            .commit()
-            .publish()
-            .perform(&env)
-            .await?;
-        let theirs = upstream.transaction().integrate(
-            [text("plain/name", "id:theirs", "theirs")?]
-                .into_iter()
-                .collect::<Changes>(),
-        );
-        let theirs = if rule {
-            theirs.assert(effect(50_000, "cmd.other/a")?)
-        } else {
-            theirs
-        };
-        theirs.commit().publish().perform(&operator).await?;
-        upstream.push().perform(&operator).await?;
-        let stack = branch.stack().perform(&env).await?;
-        env.reset();
-        let pull = if stacked {
-            let (done, pull) = env
-                .rounds(
-                    Order::Together,
-                    stack.sync(Download::MinimalRanges).perform(&env),
-                )
-                .await;
-            done?;
-            pull
-        } else {
-            let (done, pull) = env
-                .rounds(
-                    Order::Together,
-                    branch.pull(Download::MinimalRanges).perform(&env),
-                )
-                .await;
-            done?;
-            pull
-        };
-        let next = if stacked {
-            let commit = stack
-                .transaction()
-                .integrate(plain("id:second")?)
-                .commit()
-                .publish();
-            let (done, next) = env.rounds(Order::Together, commit.perform(&env)).await;
-            done?;
-            next
-        } else {
-            let commit = branch
-                .transaction()
-                .integrate(plain("id:second")?)
-                .commit()
-                .publish();
-            let (done, next) = env.rounds(Order::Together, commit.perform(&env)).await;
-            done?;
-            next
-        };
-        println!(
-            "UPG|{}|{}|{}|{}|{count}|{}/{}|{}/{}|{pull:?}{next:?}",
-            if old { "0.5" } else { "0.6" },
-            if stacked { "stack sync" } else { "branch pull" },
-            if ahead { "ahead" } else { "on demand" },
-            if rule { "one rule" } else { "facts" },
-            pull.len(),
-            pull.iter().sum::<usize>(),
-            next.len(),
-            next.iter().sum::<usize>()
-        );
-    }
     Ok((branch, env))
 }
 
@@ -255,7 +151,7 @@ async fn reads_of_commits<S: PeerSpace>(
     peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<Vec<(u64, u64)>> {
     let (branch, env) = cold(holds, peers).await?;
-    let (Holds::OneTrigger(count) | Holds::OwnTriggers(count) | Holds::Shared(count)) = holds;
+    let (Holds::OneTrigger(count) | Holds::OwnTriggers(count)) = holds;
     let commit = async |the: &str, of: &str| -> Result<(u64, u64)> {
         env.reset();
         branch
@@ -362,35 +258,6 @@ async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
                     effect <= fact,
                     "{holds:?}, {order:?}: saved {case} in {effect} round trips, a fact in {fact}"
                 );
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Run with UPG=1 and --nocapture. Prints form|way|fetching|brings|held|trips/blocks of the pull or sync|of the next commit.
-static CASE: std::sync::Mutex<(bool, bool, bool, bool)> =
-    std::sync::Mutex::new((true, false, false, false));
-#[dialog_common::test]
-async fn zz_counts_a_pull_that_brings_a_rule() -> Result<()> {
-    for old in [false, true] {
-        for stacked in [false, true] {
-            for ahead in [false, true] {
-                for rule in [false, true] {
-                    for held in [1, 20, 300, 3000] {
-                        *CASE.lock().unwrap() = (ahead, old, rule, stacked);
-                        cold(Holds::OwnTriggers(held), test_session_with_peer().await).await?;
-                    }
-                    if rule {
-                        // All on the relation of the one that comes.
-                        println!("SHARED");
-                        for held in [20, 300, 3000] {
-                            *CASE.lock().unwrap() = (ahead, old, rule, stacked);
-                            cold(Holds::Shared(held), test_session_with_peer().await).await?;
-                        }
-                        println!("OWN");
-                    }
-                }
             }
         }
     }

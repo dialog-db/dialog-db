@@ -100,7 +100,7 @@ use dialog_search_tree::{Cache, KeyRanges, Manifest};
 use parking_lot::{Mutex, RwLock};
 
 use crate::EphemeralRevision;
-use crate::{Revision, schema};
+use crate::{Revision, TreeReference, schema};
 use dialog_common::Blake3Hash;
 use graph::{RuleEdit, RuleGraph, RulesAt};
 
@@ -735,6 +735,14 @@ struct RuleCacheInner {
     /// a head of its own, so one slot would be taken by each line in
     /// turn and every dispatch would scan them all again.
     footprints: VecDeque<(Revision, TriggerFootprint)>,
+    /// Whether a tree files an effect as a release before this one did, the
+    /// latest told last: at most [`FOOTPRINTS`]. By the tree alone, as the
+    /// one where such a release stopped is asked about after every pull.
+    earlier: VecDeque<(TreeReference, bool)>,
+    /// The bodies a tree holds that an upgrade moves, by the rule each moves
+    /// to: of the last tree they were all read of, which is where a release
+    /// before this one stopped, and that does not change.
+    moves: Option<(TreeReference, Arc<BTreeMap<Entity, BTreeSet<Entity>>>)>,
     /// A superset of the identifiers the committed
     /// `dialog.attribute/revoked` facts name, each set as of a head, the
     /// latest last: at most [`FOOTPRINTS`]. Scanned from a head's tree
@@ -1811,6 +1819,44 @@ impl RuleCache {
             inner.footprints.pop_front();
         }
         inner.footprints.push_back((head, footprint));
+    }
+
+    /// Whether `tree` files an effect as an earlier release did, where that
+    /// was told.
+    pub(crate) fn files_earlier(&self, tree: &TreeReference) -> Option<bool> {
+        let inner = self.inner.read();
+        let told = inner.earlier.iter().find(|(told, _)| told == tree);
+        told.map(|(_, files)| *files)
+    }
+
+    /// Record whether `tree` files an effect as an earlier release did.
+    pub(crate) fn record_earlier(&self, tree: &TreeReference, files: bool) {
+        let mut inner = self.inner.write();
+        inner.earlier.retain(|(told, _)| told != tree);
+        if inner.earlier.len() >= FOOTPRINTS {
+            inner.earlier.pop_front();
+        }
+        inner.earlier.push_back((tree.clone(), files));
+    }
+
+    /// The bodies `tree` holds that an upgrade moves, by the rule each moves
+    /// to, where they were all read.
+    pub(crate) fn moves(
+        &self,
+        tree: &TreeReference,
+    ) -> Option<Arc<BTreeMap<Entity, BTreeSet<Entity>>>> {
+        let inner = self.inner.read();
+        let (told, moves) = inner.moves.as_ref()?;
+        (told == tree).then(|| moves.clone())
+    }
+
+    /// Record the bodies `tree` holds that an upgrade moves.
+    pub(crate) fn record_moves(
+        &self,
+        tree: &TreeReference,
+        moves: BTreeMap<Entity, BTreeSet<Entity>>,
+    ) {
+        self.inner.write().moves = Some((tree.clone(), Arc::new(moves)));
     }
 
     /// A superset of the identifiers the committed revocations name at

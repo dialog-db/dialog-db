@@ -236,7 +236,7 @@ pub(crate) async fn on_entity(
 }
 
 /// The claims of `root` whose keys lie in `range`.
-async fn within(
+pub(crate) async fn within(
     archive: &ArchiveScope,
     root: &TreeReference,
     range: RangeInclusive<Key>,

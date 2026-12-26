@@ -34,7 +34,11 @@ use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
 use futures_util::future::{Either, join, join_all, select, try_join, try_join_all};
 
-use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, foresee, induction_ignores};
+use super::alike::{alike, foretell};
+use super::{
+    Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, foresee, induction_ignores,
+    read_triggers,
+};
 use crate::placement::{
     Declared, branch_tree_attr, declared, is_layer, layer_type_attr, memory_layer,
 };
@@ -43,6 +47,7 @@ use crate::repository::branch::induction::{
     Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Stand,
 };
 use crate::repository::branch::upgrade::moved_to;
+use crate::repository::fetch::beside_asked;
 use crate::repository::source::{Source, View};
 use crate::rules::{derives_attr, on_attr, reads_attr, source_attr};
 use crate::stack::durable::{
@@ -247,6 +252,9 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
                 CommitError::Induction(format!("watermark diff: {}", read_failure(&error)))
             })
     };
+    // Where the difference waits for a remote, what tells the earlier form of
+    // a rule it may bring is asked for in the same round trips.
+    let primary = beside_asked(primary, foretell(view, &watermark.tree, env), env);
     if !reads.stacked {
         let left = |behind| Lagging {
             behind,
@@ -681,9 +689,11 @@ type Moves = BTreeMap<Entity, BTreeSet<Entity>>;
 /// by that rule ([`moved_to`]). `None` where they do not read.
 ///
 /// One the replica still held as its rules last ran, which is the only kind
-/// asked for, leaves in what arrives, so is among `leaves`, or is filed at the
-/// head under the relations the rule reads. No other body is read, however
-/// many rules there are.
+/// asked for, leaves in what arrives, so is among `leaves`, or is one of those
+/// [`alike`] finds at the head. No other body is read, however many rules
+/// there are, unless an effect of an earlier release may be meant: then all
+/// are, in one scan, and what it tells is kept, as `at` is the same tree after
+/// every pull.
 async fn moves<Env: RuleEnv>(
     view: &View<'_>,
     at: &TreeReference,
@@ -691,8 +701,76 @@ async fn moves<Env: RuleEnv>(
     leaves: &Moves,
     env: &Env,
 ) -> Result<Option<Moves>, CommitError> {
+    let told = told_moves(view, at, arrived, leaves, env);
+    // The triggers are read next, and may be with what is asked for here.
+    beside_asked(told, read_triggers(view.clone(), env), env).await
+}
+
+/// The bodies `tree` holds that an upgrade moves, by the rule each moves to.
+pub(super) async fn moves_within(
+    archive: &ArchiveScope,
+    tree: &TreeReference,
+    store: &dyn TreeEnv,
+) -> Result<Moves, CommitError> {
+    let mut held = Moves::new();
+    for (of, is, _) in indexed(archive, tree, &source_attr(), None, store).await? {
+        if let Value::Bytes(body) = &is
+            && let Some(to) = moved_to(body).filter(|to| *to != of)
+        {
+            held.entry(to).or_default().insert(of);
+        }
+    }
+    Ok(held)
+}
+
+/// Log that the bodies an earlier release left do not read.
+fn say_unread(why: &Unread) {
+    tracing::warn!(
+        reason = %why.reason,
+        "the rules an earlier release left do not read, and one that moved is told by what it leaves"
+    );
+}
+
+/// What [`moves`] says.
+async fn told_moves<Env: RuleEnv>(
+    view: &View<'_>,
+    at: &TreeReference,
+    arrived: &BTreeMap<Entity, Vec<u8>>,
+    leaves: &Moves,
+    env: &Env,
+) -> Result<Option<Moves>, CommitError> {
     let (archive, source, store) = (view.archive(), source_attr(), erased(env));
-    let mut filed = Dispatch::filed_alike(view.clone(), arrived, env).await?;
+    let cache = view.rule_cache();
+    let of_those = |held: &Moves| {
+        let held = arrived.keys().filter_map(|rule| {
+            let olds = held.get(rule)?;
+            Some((rule.clone(), olds.clone()))
+        });
+        held.collect::<Moves>()
+    };
+    if let Some(held) = cache.moves(at) {
+        return Ok(Some(of_those(&held)));
+    }
+    let local = Local(store);
+    let alike = alike(view, arrived, env).await?;
+    if alike.effects {
+        let held = match moves_within(&archive, at, store).await {
+            Ok(held) => Ok(held),
+            Err(error) => judge(error, moves_within(&archive, at, &local)).await?,
+        };
+        return Ok(match held {
+            Ok(held) => {
+                let told = of_those(&held);
+                cache.record_moves(at, held);
+                Some(told)
+            }
+            Err(why) => {
+                say_unread(&why);
+                None
+            }
+        });
+    }
+    let mut filed = alike.deductions;
     let mut asked: Vec<(&Entity, Entity)> = Vec::new();
     for rule in arrived.keys() {
         let mut olds = filed.remove(rule).unwrap_or_default();
@@ -712,7 +790,6 @@ async fn moves<Env: RuleEnv>(
         });
         try_join_all(bodies).await
     };
-    let local = Local(store);
     let found = match read(store).await {
         Ok(found) => Ok(found),
         Err(error) => judge(error, read(&local)).await?,
@@ -726,10 +803,7 @@ async fn moves<Env: RuleEnv>(
             Ok(Some(held))
         }
         Err(why) => {
-            tracing::warn!(
-                reason = %why.reason,
-                "the rules an earlier release left do not read, and one that moved is told by what it leaves"
-            );
+            say_unread(&why);
             Ok(None)
         }
     }
@@ -832,10 +906,20 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         settled.extend(leaves.get(rule).into_iter().flatten().cloned());
     };
     again.iter().for_each(|rule| settle(rule));
-    let held = restated.iter().map(async |rule| {
-        let held = on_entity(&archive, &ran, &source, rule, store).await;
-        held.map(|held| (*rule, !held.is_empty()))
-    });
+    // Of what an application installs, few have an old body here: those are
+    // told first.
+    let mut installed: BTreeSet<Entity> = BTreeSet::new();
+    if !reads.restates {
+        installed.extend(restated.iter().map(|rule| (*rule).clone()));
+        entered.append(&mut restated);
+    }
+    let holds = async |rule: &Entity, tree: &TreeReference| {
+        let held = on_entity(&archive, tree, &source, rule, store).await?;
+        Ok::<_, CommitError>(!held.is_empty())
+    };
+    let held = restated
+        .iter()
+        .map(async |rule| Ok::<_, CommitError>((*rule, holds(rule, &ran).await?)));
     let mut runs = Vec::new();
     for (rule, held) in try_join_all(held).await? {
         match held {
@@ -875,21 +959,20 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     let mut rules = BTreeSet::new();
     let mut entities = BTreeSet::new();
     // Where the rules last ran with no body of one, it was withdrawn since,
-    // and is new here.
-    let ran = (*at != ran).then_some(&ran);
+    // and is new here. One an application states again runs with the others.
+    let since = *at != ran;
+    let ran = &ran;
     let moved = entered.into_iter().filter_map(|rule| {
         let olds = held.get(&rule)?;
         Some((rule, olds))
     });
     let moved = moved.map(async |(rule, olds)| {
-        let Some(ran) = ran else {
-            return Ok((rule, olds, true));
-        };
-        let bodies = olds
-            .iter()
-            .map(|old| on_entity(&archive, ran, &source, old, store));
-        let bodies = try_join_all(bodies).await?;
-        Ok::<_, CommitError>((rule, olds, bodies.iter().any(|held| !held.is_empty())))
+        let bodies = olds.iter().filter(|_| since);
+        let bodies = try_join_all(bodies.map(|old| holds(old, ran)));
+        let stated = async { Ok(installed.contains(&rule) && holds(&rule, ran).await?) };
+        let (bodies, stated) = try_join(bodies, stated).await?;
+        let runs = !stated && (!since || bodies.contains(&true));
+        Ok::<_, CommitError>((rule, olds, runs))
     });
     for (rule, olds, runs) in try_join_all(moved).await? {
         if runs {

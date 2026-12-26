@@ -17,9 +17,10 @@ use dialog_corpus::{
 };
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::migration::concept_identity_v1;
 use dialog_query::rule::canonical::Label;
 use dialog_query::rule::statement::{
-    derives_entities, lasting_on_entities, lasting_reads_entities,
+    derives_entities, induces_attr, lasting_on_entities, lasting_reads_entities,
 };
 use dialog_query::{DeductiveRule, InductiveRule};
 #[cfg(not(target_arch = "wasm32"))]
@@ -107,7 +108,14 @@ fn filed(body: &[u8]) -> Vec<(Relation, Entity)> {
         rows.collect::<Vec<_>>()
     };
     match read_body(body) {
-        Some(Decoded::Inductive(rule)) => under(on_attr(), lasting_on_entities(&rule)),
+        Some(Decoded::Inductive(rule)) => {
+            let head = concept_identity_v1(rule.conclusion());
+            [
+                under(on_attr(), lasting_on_entities(&rule)),
+                vec![(induces_attr(), head)],
+            ]
+            .concat()
+        }
         Some(Decoded::Deductive(rule)) => [
             under(reads_attr(), lasting_reads_entities(&rule)),
             under(derives_attr(), derives_entities(&rule)),
