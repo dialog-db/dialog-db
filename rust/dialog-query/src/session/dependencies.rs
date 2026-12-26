@@ -91,6 +91,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::iter;
 use std::mem::take;
+use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
 use typed_loops::{Added, Twice, TypedLoops};
@@ -1958,10 +1959,8 @@ enum Reads {
     Stratified,
 }
 
-/// What one pass of the analysis comes to ([`ProgramAnalysis::settled`]).
-enum Pass {
-    /// The analysis, and whether the program has reads by name.
-    Settled(Box<ProgramAnalysis>, bool),
+/// Why a pass of the analysis is not the last ([`ProgramAnalysis::settled`]).
+enum Again {
     /// Keyed collections found on a cycle, to be analysed whole.
     Whole(HashSet<Entity>),
     /// The rules set aside so far, one of them with a collection whole.
@@ -2384,6 +2383,25 @@ struct Drawn<'a> {
     passing: Vec<(usize, usize)>,
 }
 
+/// One of the drawings a [`Program`] keeps.
+enum Kept<'k, 'a> {
+    /// With no collection whole.
+    ByEntries(&'k Drawn<'a>),
+    /// With some whole.
+    Whole(Rc<Drawn<'a>>),
+}
+
+impl<'a> Deref for Kept<'_, 'a> {
+    type Target = Drawn<'a>;
+
+    fn deref(&self) -> &Drawn<'a> {
+        match self {
+            Kept::ByEntries(drawn) => drawn,
+            Kept::Whole(drawn) => drawn,
+        }
+    }
+}
+
 /// A program under analysis, with what each question about it asks again.
 ///
 /// The edges a program's rules contribute depend on which collections are
@@ -2393,7 +2411,11 @@ struct Drawn<'a> {
 struct Program<'a, 'p> {
     bundles: &'p [(&'p Entity, &'a ConceptRules)],
     derived: &'p HashSet<Entity>,
-    /// The edges drawn, the last asked for last, at most [`Self::KEPT`].
+    /// The edges drawn with no collection whole, by [`Draw`]: most programs
+    /// need no others.
+    by_entries: [OnceCell<Drawn<'a>>; 2],
+    /// Those drawn with some whole, the last asked for last, at most
+    /// [`Self::KEPT`].
     drawn: RefCell<Vec<Rc<Drawn<'a>>>>,
     /// The concepts and collections that read themselves through an absence
     /// test by each rule alone, by the rule.
@@ -2410,13 +2432,31 @@ impl<'a, 'p> Program<'a, 'p> {
         Program {
             bundles,
             derived,
+            by_entries: [OnceCell::new(), OnceCell::new()],
             drawn: RefCell::default(),
             alone: RefCell::default(),
         }
     }
 
     /// The program's edges, the collections in `whole` drawn as one node each.
-    fn edges(&self, whole: &HashSet<Entity>, draw: Draw) -> Rc<Drawn<'a>> {
+    fn edges(&self, whole: &HashSet<Entity>, draw: Draw) -> Kept<'_, 'a> {
+        let new = || {
+            let edges = Edges::of(self.bundles, self.derived, whole, draw);
+            Drawn {
+                draw,
+                whole: whole.clone(),
+                passing: passing(&edges.rules),
+                edges: RefCell::new(edges),
+            }
+        };
+        if whole.is_empty() {
+            let [evaluated, named] = &self.by_entries;
+            let drawing = match draw {
+                Draw::Evaluated => evaluated,
+                Draw::Named => named,
+            };
+            return Kept::ByEntries(drawing.get_or_init(new));
+        }
         let mut kept = self.drawn.borrow_mut();
         let known = kept
             .iter()
@@ -2424,20 +2464,14 @@ impl<'a, 'p> Program<'a, 'p> {
         let drawn = match known {
             Some(at) => kept.remove(at),
             None => {
-                let edges = Edges::of(self.bundles, self.derived, whole, draw);
                 if kept.len() == Self::KEPT {
                     kept.remove(0);
                 }
-                Rc::new(Drawn {
-                    draw,
-                    whole: whole.clone(),
-                    passing: passing(&edges.rules),
-                    edges: RefCell::new(edges),
-                })
+                Rc::new(new())
             }
         };
         kept.push(drawn.clone());
-        drawn
+        Kept::Whole(drawn)
     }
 
     /// Whether `rule`, with every other rule of `rules` set aside, has one of
@@ -2528,9 +2562,9 @@ impl ProgramAnalysis {
         let mut set_aside = set_aside;
         loop {
             match Self::analyze_entries(program, &whole, draw, &set_aside) {
-                Pass::Settled(analysis, has_named) => return (*analysis, has_named),
-                Pass::Whole(folded) => whole.extend(folded),
-                Pass::Aside(quarantined) => {
+                Ok(settled) => return settled,
+                Err(Again::Whole(folded)) => whole.extend(folded),
+                Err(Again::Aside(quarantined)) => {
                     set_aside = quarantined;
                     whole.clear();
                 }
@@ -2714,14 +2748,14 @@ impl ProgramAnalysis {
     /// `whole` analysed as one node each and every other one by its
     /// entries, the rules `set_aside` left out. The pass says so instead
     /// where another collection is to be analysed whole, or a rule it set
-    /// aside may leave one that need not be ([`Pass`]). A relation typed
+    /// aside may leave one that need not be ([`Again`]). A relation typed
     /// twice is looked for over the reads evaluation makes alone.
     fn analyze_entries(
         program: &Program<'_, '_>,
         whole: &HashSet<Entity>,
         draw: Draw,
         set_aside: &[Quarantine],
-    ) -> Pass {
+    ) -> Result<(Self, bool), Again> {
         let drawn = program.edges(whole, draw);
         // With no collection whole nothing below asks the program about other
         // rules, so the pass reads the drawing itself; else it needs a copy, as
@@ -2794,7 +2828,7 @@ impl ProgramAnalysis {
             if has_collections {
                 let folded = entries.on(&graph.recursive());
                 if !folded.is_empty() {
-                    return Pass::Whole(folded);
+                    return Err(Again::Whole(folded));
                 }
             }
             let Some(cycle) = graph.first_unstratified() else {
@@ -2808,7 +2842,7 @@ impl ProgramAnalysis {
                 // that was not there with them.
                 quarantined.extend(typed);
                 if !whole.is_empty() {
-                    return Pass::Aside(quarantined);
+                    return Err(Again::Aside(quarantined));
                 }
                 break Graph::of(rules, selecting, &out_of(&quarantined), concluded);
             };
@@ -2942,7 +2976,7 @@ impl ProgramAnalysis {
                 }
                 quarantined.extend(typed);
                 if !whole.is_empty() {
-                    return Pass::Aside(quarantined);
+                    return Err(Again::Aside(quarantined));
                 }
                 continue;
             };
@@ -2970,7 +3004,7 @@ impl ProgramAnalysis {
                 reason: QuarantineReason::Cycle { cycle, tested },
             });
             if !whole.is_empty() {
-                return Pass::Aside(quarantined);
+                return Err(Again::Aside(quarantined));
             }
         };
 
@@ -3015,7 +3049,7 @@ impl ProgramAnalysis {
         }
 
         // Every recursive node here is a `Node::Concept`: any recursive
-        // `Node::Entry` or `Node::Any` returned `Pass::Whole` above.
+        // `Node::Entry` or `Node::Any` returned `Again::Whole` above.
         let recursive: HashSet<Entity> = recursive
             .into_iter()
             .filter_map(|node| match node {
@@ -3059,7 +3093,7 @@ impl ProgramAnalysis {
             // The caller's, which it gives the analysis it keeps.
             derived: HashSet::new(),
         };
-        Pass::Settled(Box::new(analysis), has_named)
+        Ok((analysis, has_named))
     }
 
     /// The rules set aside because each closed a cycle through an
