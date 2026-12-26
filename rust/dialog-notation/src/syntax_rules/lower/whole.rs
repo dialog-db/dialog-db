@@ -516,6 +516,8 @@ struct Variant {
     /// The two variables of each `... {?key ?value}` that something else in
     /// the rule names one of ([`written_apart`]).
     apart: BTreeSet<(String, String)>,
+    /// The variables that are a word, not a relation ([`by_a_word`]).
+    words: Vec<String>,
 }
 
 /// The variables `node`, a template, writes as members one at a time:
@@ -618,6 +620,7 @@ fn paired(made: Vec<Variant>) -> Result<Vec<Variant>, Error> {
                     unpaired: choice.unpaired.clone(),
                     nothing: choice.nothing.clone(),
                     apart: choice.apart.clone(),
+                    words: choice.words.clone(),
                 };
                 if let Some(Syntax::Application(_, operand)) = without.core.when[at]
                     .form
@@ -929,9 +932,182 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
             unpaired: Vec::new(),
             nothing: nothing.clone(),
             apart: apart.clone(),
+            words: Vec::new(),
         });
     }
-    paired(made)
+    by_a_word(paired(made)?)
+}
+
+/// Each of `made` once for each choice, of each call `(?w {:of ?v})` in a
+/// pattern, whose head is a variable or `_`, between a relation's record of
+/// that one member and a word's one part.
+///
+/// The two are written alike and kept apart: `(:app/sum {:of 3})` holds its
+/// part under a name and `(todo {:of 3})` is `(todo 3)` ([`Form::of`]). So
+/// the pattern takes either, and never `(:app/sum 3)`, a fact of another
+/// value: a head that takes a part with no name is held to be a word.
+///
+/// [`Form::of`]: crate::form::Form::of
+fn by_a_word(made: Vec<Variant>) -> Result<Vec<Variant>, Error> {
+    let mut all = Vec::new();
+    for variant in made {
+        let mut count = 0;
+        for member in &variant.core.when {
+            if let Some(pattern) = read_by(&member.form) {
+                let (calls, inside) = of_calls(pattern);
+                if inside {
+                    return Err(unsupported(format!(
+                        "{pattern}: a call of a variable or `_` with the one part `:of`, inside a \
+                         set or after `...`: write `(?word ?part)` for a word's call, or name the \
+                         relation,"
+                    )));
+                }
+                count += calls;
+            }
+        }
+        if count > OPTIONAL {
+            return Err(unsupported(format!(
+                "a rule whose patterns say more than {OPTIONAL} calls of a variable or `_` with the \
+                 one part `:of` ({count} here)"
+            )));
+        }
+        for choice in 0..(1usize << count) {
+            let mut core = variant.core.clone();
+            let mut taken = BTreeSet::new();
+            for member in core.when.iter().chain(&core.unless).chain(&core.assert) {
+                let mut named = Vec::new();
+                member.form.variables(&mut named);
+                taken.extend(named);
+            }
+            let mut words = Vec::new();
+            let mut at = 0;
+            for member in &mut core.when {
+                if read_by(&member.form).is_some()
+                    && let Some(pattern) = member
+                        .form
+                        .operand_mut()
+                        .and_then(|operand| operand.items.last_mut())
+                {
+                    word_calls(pattern, choice, &mut at, &mut taken, &mut words);
+                }
+            }
+            all.push(Variant {
+                core,
+                absent: variant.absent.clone(),
+                unpaired: variant.unpaired.clone(),
+                nothing: variant.nothing.clone(),
+                apart: variant.apart.clone(),
+                words,
+            });
+        }
+    }
+    Ok(all)
+}
+
+/// The pattern `premise` reads a form by, or takes a value apart by.
+fn read_by(premise: &Syntax) -> Option<&Syntax> {
+    match form_premise(premise) {
+        Some((_, value)) => held(value),
+        None => Some(taken_apart(premise)?.1),
+    }
+}
+
+/// Whether `node` is `(?w {:of ?v})`, a call of a variable or `_` with that
+/// one part.
+fn of_call(node: &Syntax) -> bool {
+    let Syntax::Application(operator, operand) = node else {
+        return false;
+    };
+    matches!(**operator, Syntax::Variable(_) | Syntax::Blank)
+        && operand.items.is_empty()
+        && operand.terms.len() == 1
+        && operand.terms.contains_key("of")
+}
+
+/// How many calls `pattern` holds that are [`of_call`], and whether one is
+/// in a set or after `...`, where a member is told by one pattern.
+fn of_calls(pattern: &Syntax) -> (usize, bool) {
+    let mut count = usize::from(of_call(pattern));
+    let mut inside = false;
+    let mut each = |part: &Syntax, apart: bool| {
+        let (calls, within) = of_calls(part);
+        count += calls;
+        inside |= within || (apart && calls > 0);
+    };
+    match pattern {
+        Syntax::Application(..) if pattern.applies() == Some(QUOTE) => {}
+        Syntax::Application(operator, operand) => {
+            each(operator, false);
+            let run = rest_of(pattern).is_some();
+            operand
+                .items
+                .iter()
+                .chain(operand.terms.values())
+                .for_each(|part| each(part, run));
+        }
+        Syntax::Map(entries) => {
+            let set = crate::select::is_set(pattern);
+            for (key, value) in entries {
+                each(key, set);
+                each(value, set);
+            }
+        }
+        Syntax::Tuple(items) => items.iter().for_each(|part| each(part, false)),
+        _ => {}
+    }
+    (count, inside)
+}
+
+/// Makes each call of `pattern` that is [`of_call`] and whose bit of
+/// `choice` is set, `at` being that of the next, the call of a word with one
+/// part, `(?w ?v)`, and adds the variable of its head to `words`. A head that
+/// is `_` is given one that is not `taken`.
+fn word_calls(
+    pattern: &mut Syntax,
+    choice: usize,
+    at: &mut usize,
+    taken: &mut BTreeSet<String>,
+    words: &mut Vec<String>,
+) {
+    let chosen = of_call(pattern) && {
+        *at += 1;
+        choice & (1 << (*at - 1)) != 0
+    };
+    if pattern.applies() == Some(QUOTE) {
+        return;
+    }
+    match pattern {
+        Syntax::Application(operator, operand) => {
+            if chosen && let Some(of) = operand.terms.remove("of") {
+                if **operator == Syntax::Blank {
+                    let named = (1..).map(|at| format!("word{at}"));
+                    let fresh = named.into_iter().find(|name| !taken.contains(name));
+                    **operator = Syntax::Variable(fresh.unwrap_or_default());
+                }
+                if let Syntax::Variable(name) = &**operator {
+                    taken.insert(name.clone());
+                    words.push(name.clone());
+                }
+                operand.items.push(of);
+            }
+            word_calls(operator, choice, at, taken, words);
+            for part in operand.items.iter_mut().chain(operand.terms.values_mut()) {
+                word_calls(part, choice, at, taken, words);
+            }
+        }
+        Syntax::Map(entries) => {
+            for (key, value) in entries {
+                word_calls(key, choice, at, taken, words);
+                word_calls(value, choice, at, taken, words);
+            }
+        }
+        Syntax::Tuple(items) => {
+            for item in items {
+                word_calls(item, choice, at, taken, words);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether a key a form may leave out, `(option pattern)`, is read by one
@@ -1513,6 +1689,9 @@ impl Lowering {
             premises.append(&mut self.added);
         }
         premises.append(&mut unpaired);
+        let word = || kept("reference", vec![("name", Syntax::Blank)]);
+        let is_word =
+            |name: &String| phase::apply_parts(Syntax::Variable(name.clone()), "=", word());
         // Then the premises that are no pattern, as written.
         for member in &rule.when {
             if form_premise(&member.form).is_some() {
@@ -1583,6 +1762,7 @@ impl Lowering {
                 _ => premises.push(survey.placed(&member.form, folds)),
             }
         }
+        premises.extend(variant.words.iter().map(is_word));
         for name in rule.when.iter().flat_map(|member| {
             let mut named = Vec::new();
             if form_premise(&member.form).is_none() {

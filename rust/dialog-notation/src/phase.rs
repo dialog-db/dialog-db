@@ -135,8 +135,8 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 ///
 /// The reader gives a call written as one record of field names as the
 /// call of its fields (`form.rs`): `(:todo/create {:title "Buy milk"})`
-/// reads as `(:todo/create title: "Buy milk")`, and a member `:of` as the
-/// call's first part. Such a call is the fact of that record
+/// reads as `(:todo/create title: "Buy milk")`, and a member `:of` beside
+/// others as the call's first part. Such a call is the fact of that record
 /// ([`subjectless_value`]), whatever its members are named. A call of a
 /// formula of the older spelling has the same shape, `(:boolean-not ?d
 /// is: ?f)`, and is told apart by its name: one of the formulas the
@@ -151,10 +151,14 @@ pub(crate) fn subjectless(tree: &Syntax) -> bool {
         (true, _) => false,
         (false, items) => items.len() <= 1,
     };
-    shaped
-        && relation
-            .as_label()
-            .is_some_and(|name| name.contains('/') && !formula_name(name))
+    shaped && relation.as_label().is_some_and(relation_name)
+}
+
+/// Whether the keyword `name` is a relation's, `:todo/create`, which a fact
+/// written with no subject begins with, and no formula's of the older
+/// spelling ([`formula_name`]).
+pub(crate) fn relation_name(name: &str) -> bool {
+    name.contains('/') && !formula_name(name)
 }
 
 /// Whether `name` names a formula the notation compiles, called in the

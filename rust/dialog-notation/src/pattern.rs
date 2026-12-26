@@ -1031,11 +1031,20 @@ fn struct_call(pattern: &Syntax) -> Option<(&Syntax, &Syntax)> {
 /// names, `(do {:effect e :when w})`: the call `(do effect: e when: w)`,
 /// as the reader makes of it. `tree` as it is where it is not such an
 /// application, or the struct says `...`. Its entries are moved, not
-/// copied, and looked over once, burning one each ([`burn`]).
+/// copied, and looked over once, burning one each ([`burn`]). A call of
+/// named parts is one already, with the part named `of:` where the reader
+/// puts it: a template of `(?w {:of ?v})` is `(todo ?v)` once `?w` is `todo`.
 pub(crate) fn called(tree: Syntax) -> Syntax {
     let Syntax::Application(_, operand) = &tree else {
         return tree;
     };
+    if operand.items.is_empty() && operand.terms.contains_key("of") {
+        let Syntax::Application(operator, operand) = tree else {
+            return tree;
+        };
+        let operand = primary(&operator, operand);
+        return Syntax::Application(operator, operand);
+    }
     let ([Syntax::Map(entries)], true) = (operand.items.as_slice(), operand.terms.is_empty())
     else {
         return tree;
@@ -1064,15 +1073,26 @@ pub(crate) fn called(tree: Syntax) -> Syntax {
         let label = field_name(&key).unwrap_or_default().to_string();
         parameters.terms.insert(label, value);
     }
-    Syntax::Application(operator, primary(parameters))
+    let parameters = primary(&operator, parameters);
+    Syntax::Application(operator, parameters)
+}
+
+/// Whether `operator` is a relation, which a fact written with no subject
+/// begins with.
+fn relates(operator: &Syntax) -> bool {
+    operator.as_label().is_some_and(crate::phase::relation_name)
 }
 
 /// `parameters` as the reader makes them: a part named `of:`, where no
 /// part is written without a parameter name, is that part
 /// (`syntax.rs`), so a call a template fills is the tree its text reads
-/// back as.
-fn primary(mut parameters: Parameters) -> Parameters {
-    if parameters.items.is_empty()
+/// back as. The one member of a fact's record, `(:app/sum {:of 3})`, stays
+/// named, as it does there ([`crate::form::Form::of`]).
+fn primary(operator: &Syntax, mut parameters: Parameters) -> Parameters {
+    let record = parameters.terms.len() == 1
+        && (matches!(operator, Syntax::Variable(_) | Syntax::Blank) || relates(operator));
+    if !record
+        && parameters.items.is_empty()
         && let Some(of) = parameters.terms.remove("of")
     {
         parameters.items.push(of);
@@ -1230,6 +1250,17 @@ pub fn matches_in<'t>(
                 return None;
             };
             let bindings = matches_in(operator, wanted, bindings, order)?;
+            // `(?f {:of ?x})` is a fact's record of one member where `?f` is a
+            // relation, and a call of one part, `(todo ?x)`, where it is a word.
+            if let (Syntax::Variable(_) | Syntax::Blank, [], [item]) =
+                (&**wanted, named.items.as_slice(), operand.items.as_slice())
+                && operand.terms.is_empty()
+                && named.terms.len() == 1
+                && let Some(of) = named.terms.get("of")
+                && matches!(**operator, Syntax::Reference(_))
+            {
+                return matches_in(item, of, bindings, order);
+            }
             let mut bindings = run(&operand.items, &named.items, bindings, order)?;
             // A part written under a parameter name has to be there,
             // but one written `(option p)`.
@@ -1804,11 +1835,9 @@ fn fill_scoped(
                     }
                 }
             }
-            let made = Syntax::Application(
-                Box::new(fill_scoped(operator, scope, fresh, order)?),
-                primary(filled),
-            );
-            called(made)
+            let operator = fill_scoped(operator, scope, fresh, order)?;
+            let filled = primary(&operator, filled);
+            called(Syntax::Application(Box::new(operator), filled))
         }
         literal => {
             burn_or_spent(burn_copy(literal))?;
