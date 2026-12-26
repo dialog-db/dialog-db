@@ -69,6 +69,62 @@ under `dialog/`, so a formula added later takes no name of an author's.
   warning, and an approval that names it names nothing. Store it again from its
   text. No release stored one.
 
+### Breaking: a relation named in a macro means what the macro's author claims
+
+[#1858](https://github.com/dialog-db/dialog-db/pull/1858). `design/macros/template-names.md` argues it.
+
+```clj
+; one document
+(claim (:app/greeting text) :demo.app/greeting)
+(concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
+  (?form :syntax/form `(app/greet ?who ?text)))
+
+; another, on another replica
+(claim (:app/greeting text) :other.app/salute)
+(app/greet person:ada "Hello") ; writes demo.app/greeting
+```
+
+The name in the template used to mean what the document that used the macro
+claimed, so this wrote `other.app/salute`, and was refused where the document
+claimed no such name. The stored rule now carries what the names of its
+templates mean.
+
+What this changes for you:
+
+- A document that uses a macro needs no claim of the names the macro writes.
+- To write a relation of the user's, take it as a part of the form,
+  `(app/greet-as ?rel ?who ?text)`: a name the form is given means what the
+  document that gives it says.
+- `dialog_query::definition::Deduce` has a field, `names`, and there are
+  `definition::{Claimed, Names}`. `syntax_rules::stored` fills it from the
+  claims it is given, and `syntax_rules::told` says it as `:names`.
+- A form that holds one name as two relations, where a rule about the form says
+  that name in its pattern, is refused, `Error::TwoMeanings`. One the document
+  and the author claim alike is one relation.
+- A template that names a relation its author claims nowhere is refused where
+  the macro is written, `Error::Unclaimed`: write the claim beside the macro. The
+  name of a concept needs one too, and the command a page's handler posts. A
+  keyword that may be data, as a value or as a part of another macro's form, is
+  not refused.
+- Markup a macro writes that posts a command its author claims is refused,
+  `Error::Posted`, where the document that uses it does not claim the command
+  as the author does: a page posts text, which that document's claims read.
+- A template that writes the relation of approvals under a name its author
+  claims is refused where the rule is written, `Error::Approves`.
+
+Why: a macro is shared by syncing it, and its author cannot know what other
+documents call their relations. A rule that wrote another relation for each
+reader was no one rule.
+
+#### Compatibility and migration
+
+- A stored rule about syntax whose templates name a relation its author claims
+  has one more key, `:names`, so its entity differs from the one a build of
+  this branch gave it. No release stored such a rule, so nothing is migrated: a
+  rule stored by such a build keeps its entity and its old meaning, and the
+  text submitted again is another rule.
+- An older release expands nothing by a stored rule, with this key or without.
+
 ### Breaking: a number is written through its claim's type
 
 [#1738](https://github.com/dialog-db/dialog-db/pull/1738), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
@@ -1982,6 +2038,38 @@ Why: what a count answers must not depend on what a peer chose to store
 under its name, and the name can now be checked from the rule's bytes
 alone.
 
+### Breaking: an `=` holds where both of its values are missing
+
+[#1821](https://github.com/dialog-db/dialog-db/pull/1821), for [#1584](https://github.com/dialog-db/dialog-db/issues/1584) and [#1094](https://github.com/dialog-db/dialog-db/issues/1094).
+
+`(?v = ?w)` says what one name in both places says: both are the same value,
+or both are missing. A select, a concept and a short `deduce` answered so
+already. A `deduce` with `:when` did not.
+
+What this changes for you:
+
+- `(?p :a/n (option ?v)) (?p :a/m (option ?w)) (?v = ?w)` in a `deduce` with
+  `:when` also answers a subject that has neither. To have only those that hold
+  a value, read one of the two without `option`.
+- Two optional reads with no type in common, a natural and a boolean, may be
+  tied by `=`, and answer where both are missing. That was refused, or accepted
+  by some forms. A select of them begins with a plain read: one that begins with
+  an optional read or with the `=` is refused, as before.
+- `(unless (?v = ?w))` leaves out the subjects that have neither, as before.
+- A rule's head writes of such a variable what it writes of the one it is tied
+  to: `{:x ?w}` leaves the member out, `(count ?w)` counts none.
+
+Why: a rule contradicted itself. A subject with neither value passed neither
+`(?v = ?w)` nor `(unless (?v = ?w))`, and one body answered differently in a
+select and in a rule.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, no rule's identity changes, and there is
+  nothing to run. A stored rule that ties two values that may both be missing
+  derives more once this release opens the branch: the subjects where both are.
+  An older release beside it, on the same data, does not derive them.
+
 ### Breaking: a rule saved again keeps its place in the order of installs
 
 [#1715](https://github.com/dialog-db/dialog-db/pull/1715), for [#1372](https://github.com/dialog-db/dialog-db/issues/1372).
@@ -3659,6 +3747,24 @@ R48 agreed claims lose `:in`).
   An embedder calls nothing: no stored fact moves, and no
   `Branch::upgrade_rules` is needed.
 
+### A row that says a field is missing is held to the facts the read asks for
+
+[#1860](https://github.com/dialog-db/dialog-db/pull/1860) · [#1830](https://github.com/dialog-db/dialog-db/issues/1830)
+
+An `OptionalAttributeQuery` with a constant `deduced`, or a constant `cause`,
+reads only the facts that are of it. A row that said the value is missing was
+still dropped where the relation had any other fact.
+
+What this changes for you:
+
+- Such a row is kept where the read finds nothing: over a written fact with
+  `deduced: true`, over a deduced one with `deduced: false`, and under a cause
+  that no fact has.
+- A read that names neither, or a variable for either, answers as before.
+
+Why: a row that says nothing of the value learned that it is missing, so
+which premise ran first decided whether there was an answer.
+
 ### Breaking: a count, a length and any other number a premise makes equals a stored number of its value
 
 [#1740](https://github.com/dialog-db/dialog-db/pull/1740), for [#1440](https://github.com/dialog-db/dialog-db/issues/1440).
@@ -4051,6 +4157,40 @@ What this changes for you:
 
 Why: a rule stored under 0.6 cannot be told what its author meant after
 the fact, so the stored form has to say it before the release.
+
+### Breaking: a rule that tests for what it concludes stops no read
+
+[#1868](https://github.com/dialog-db/dialog-db/pull/1868), for [#1843](https://github.com/dialog-db/dialog-db/issues/1843).
+
+A rule that concludes `d/a` unless `{d/a, s/b}` holds tests for what it
+concludes itself. It was accepted, and from then on every read of `d/a`, and
+every read of `dialog.rule/quarantined`, failed with "negates its own
+conclusion". One such rule from a peer was enough. It is now set aside and
+reported like any other rule on a cycle, and the rest answers.
+
+What this changes for you:
+
+- Reads of a relation such a rule concludes answer what is stored and what the
+  other rules conclude. The rule is listed under `dialog.rule/quarantined`.
+- A rule that concludes `d/a` and `d/b` and tests for `d/a` alone goes on
+  concluding `d/b`. Before, reads of both failed.
+- A read of two relations one rule concludes no longer gives a row from the
+  part of that rule that is set aside. A read of `d/a` alone gave no such value,
+  and a read of `d/a` with `d/b` did, where nothing was stored under either.
+- Such a rule can still be written, and answers nothing. The commit will refuse
+  it with [#1638](https://github.com/dialog-db/dialog-db/issues/1638).
+- `DeductiveRule::covering` returns `Option<DeductiveRule>`, where it returned a
+  `Result` of one: a body that does not compile under the concept read is no
+  shortcut, and no error. `Exact` has a new field, `source`, the identities its
+  rule is installed under.
+
+Why: a rule a peer wrote must not stop a working replica from reading.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A replica that holds such a rule reads again
+  once it is upgraded, with nothing to run. Release 0.5.0 fails the same reads
+  while it holds the rule; retracting the rule cures it there.
 
 ### Breaking: an effect fires on the relation in its head alone
 

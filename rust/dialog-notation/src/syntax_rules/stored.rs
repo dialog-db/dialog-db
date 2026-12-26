@@ -20,7 +20,20 @@
 //!          :assert #{(_ dialog/claim-many {:the :app.do.form/part :of ?0 :is ?1})}})
 //! ```
 //!
-//! A pattern and a template are stored as they are written: a name in one
+//! A pattern and a template are stored as they are written. What a name in a
+//! template means is stored beside them, by the claim of the rule's author:
+//!
+//! ```clj
+//! (claim (:app/greeting text) :demo.app/greeting)
+//! (deduce {:when   #{(?f :syntax/form `(app/greet ?who ?text))}
+//!          :assert #{(?f :syntax/expansion*
+//!                        `(assert (?who :app/greeting ?text)))}})
+//! ; is stored with
+//! :names {app/greeting #{{:the :demo.app/greeting :many false :type text}}}
+//! ```
+//!
+//! So the rule means one thing wherever it is used, and two authors who claim
+//! one name as two relations wrote two rules. A name the author claims nowhere
 //! is what the form that uses the rule means by it. The parts of a call
 //! written with names, `(app/do name: ?n)`, are the call of a map, which is
 //! how the reader gives `(app/do {:name ?n})` too.
@@ -51,13 +64,15 @@ use super::ahead;
 use super::approval::Approvals;
 
 use super::engine::{Expanded, Gathered, Rules};
+use super::names::{self, NAMES};
 use super::reading::{Reading, Readings};
 use super::{Eval, lower};
 use crate::form::{Form, Part};
 use crate::live::Reader;
 use crate::pattern::REST;
+use crate::phase;
+use crate::phase::claim::{Claim, Relations};
 use crate::phase::expand::SHAPES;
-use crate::phase::{self, core::Core};
 use crate::primitive::{QUASIQUOTE, QUOTE, TYPES};
 use crate::syntax::{Syntax, number};
 use crate::{Error, read};
@@ -73,13 +88,27 @@ const WRITTEN: &str = "syntax/";
 /// The value reads back as the rule: one that would not is refused here,
 /// and so is one the driver refuses.
 pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
+    let mut relations = Relations::new();
+    let read = claims.iter().filter_map(|claim| Claim::read(claim).ok());
+    read.for_each(|claim| relations.declare(claim));
+    stored_by(rule, claims, &relations)
+}
+
+/// [`stored`], the names its templates write by what `relations` say of them:
+/// those its author's document has, claimed there or before it.
+pub(super) fn stored_by(
+    rule: &Syntax,
+    claims: &[Syntax],
+    relations: &Relations,
+) -> Result<SyntaxRule, Error> {
     let read = lower::read(rule, &phase::Words::new())?;
+    let read = by_author(read, relations);
     // The name is no part of the rule, and is held to what any rule's is.
     let named = read.core.keys.iter().find(|(key, _)| key == "name");
     if let Some((key, name)) = named.filter(|(_, name)| name.as_label().is_none()) {
         return Err(Error::Unnamed(key.clone(), name.to_string()));
     }
-    let stored = defined(&read.core, &attributes(claims)).map_err(|error| match error {
+    let stored = defined(&read, &attributes(claims)).map_err(|error| match error {
         Error::Refused(why) => Error::Refused(format!("{rule}: {why}")),
         error => error,
     })?;
@@ -105,13 +134,50 @@ pub(super) fn entities<'a>(
     let kept = attributes(&claims);
     rules
         .into_iter()
-        .map(|rule| Some(defined(&rule.core, &kept).ok()?.entity().clone()))
+        .map(|rule| Some(defined(rule, &kept).ok()?.entity().clone()))
         .collect()
 }
 
-/// The rule `core` says, as it is stored, and not whether the driver reads it.
-pub(super) fn defined(core: &Core, kept: &Kept) -> Result<SyntaxRule, Error> {
-    if let Some((key, form)) = core.keys.iter().find(|(key, _)| key != "name") {
+/// `read`, with the claims `relations` have of the names its templates write
+/// where it does not say them itself.
+pub(super) fn by_author(mut read: lower::Read, relations: &Relations) -> lower::Read {
+    if read.core.key(NAMES).is_none() {
+        read.names = names::of_author(&read.core, relations);
+    }
+    read
+}
+
+/// Why `rule` is refused, where its templates name a relation that neither it
+/// nor `relations` claim ([`names::unclaimed`]).
+pub(super) fn unclaimed(rule: &Syntax, relations: &Relations) -> Option<Error> {
+    // One that does not read is refused for that.
+    let mut read = lower::read(rule, &phase::Words::new()).ok()?;
+    if let Some(said) = names::said(&read.core).ok()? {
+        read.names = said;
+    }
+    names::unclaimed(&read, relations)
+}
+
+/// `rule` with what `relations` say of the names its templates write said in it,
+/// where they say anything.
+pub(super) fn saying_names(rule: &Syntax, relations: &Relations) -> Result<Syntax, Error> {
+    let read = by_author(lower::read(rule, &phase::Words::new())?, relations);
+    if read.names.is_empty() || read.core.key(NAMES).is_some() {
+        return Ok(rule.clone());
+    }
+    let mut core = read.core;
+    // A `concept` is given the relation it defines for a name.
+    core.keys
+        .retain(|(key, _)| key != "name" || read.name.is_some());
+    core.keys.push((NAMES.into(), names::form(&read.names)));
+    Ok(core.form())
+}
+
+/// The rule `read` is, as it is stored, and not whether the driver reads it.
+pub(super) fn defined(read: &lower::Read, kept: &Kept) -> Result<SyntaxRule, Error> {
+    let core = &read.core;
+    let known = |key: &str| key == "name" || key == NAMES;
+    if let Some((key, form)) = core.keys.iter().find(|(key, _)| !known(key)) {
         return Err(unsupported(form, &format!("the key `:{key}`")));
     }
     let mut when = Vec::new();
@@ -127,7 +193,10 @@ pub(super) fn defined(core: &Core, kept: &Kept) -> Result<SyntaxRule, Error> {
     }
     let body = map(vec![("when", set(when)?), ("assert", set(concluded)?)])?;
     let value = list(vec![symbol("deduce")?, body])?;
-    let definition = Definition::read(&value).map_err(refused)?;
+    let mut definition = Definition::read(&value).map_err(refused)?;
+    if let Definition::Deduce(rule) = &mut definition {
+        rule.names = names::stored(&read.names)?;
+    }
     SyntaxRule::new(&definition).map_err(refused)
 }
 
@@ -198,8 +267,11 @@ pub async fn expand_stored<E: Reader>(
                 .or_insert_with(|| error.to_string());
         }
     }
+    let by = &evaluated.by.0;
     Ok(Compiled {
-        forms: evaluated.forms,
+        forms: (evaluated.forms.into_iter())
+            .map(|form| Ok(form?.shown(by)))
+            .collect(),
         unread,
     })
 }
@@ -471,14 +543,14 @@ pub(super) fn applied(form: &Syntax, words: &mut BTreeSet<String>) {
 /// The rule as the driver reads it, which is refused where it does not say
 /// the same rule: a value may hold what no text says.
 pub(super) fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
-    let Definition::Deduce(body) = rule.definition() else {
+    let Definition::Deduce(deduce) = rule.definition() else {
         return Err(Error::Refused(format!(
             "{} concludes nothing",
             rule.entity()
         )));
     };
     let unread = || Error::Unsupported(format!("{} has no written form", rule.entity()));
-    let written = Definition::Deduce(body.clone())
+    let written = Definition::Deduce(deduce.clone())
         .write()
         .map_err(|_| unread())?;
     let parts = items(&written).ok_or_else(unread)?;
@@ -505,7 +577,12 @@ pub(super) fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
         text.push_str(&format!(":{key} #{{{members}}}\n  "));
     }
     text.push_str("})");
-    one(&text)
+    let mut form = one(&text)?;
+    let names = names::read(&deduce.names)?;
+    if let (false, Some(operand)) = (names.is_empty(), form.operand_mut()) {
+        operand.terms.insert(NAMES.into(), names::form(&names));
+    }
+    Ok(form)
 }
 
 /// `value`, of a member of a stored rule, with a variable of its own in the
@@ -1146,7 +1223,7 @@ mod tests {
     /// A rule as a peer may store it: not asked whether the driver reads it.
     fn peers(text: &str) -> Result<SyntaxRule, Error> {
         let read = lower::read(&one(text)?, &phase::Words::new())?;
-        defined(&read.core, &attributes(&[]))
+        defined(&read, &attributes(&[]))
     }
 
     /// Each thing a rule may say that the engine does not take yet, one of

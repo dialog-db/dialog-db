@@ -67,6 +67,9 @@ impl Definition {
                 entries.push((text(key), Draft::Set(facts)));
             }
         }
+        if let Definition::Deduce(rule) = self {
+            entries.extend(super::names::write(&rule.names)?);
+        }
         if let Some(on) = on {
             entries.push((text("on"), named(on.as_str())?));
         }

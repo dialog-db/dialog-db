@@ -67,6 +67,26 @@ fn told(text: &str, eval: Eval) -> Result<Vec<Entity>> {
     Ok(Rules::read_by(text, eval)?.told().to_vec())
 }
 
+/// The entity of each of the rules `text` writes in a document with `claims`,
+/// which say what the names of their templates mean.
+fn claimed(claims: &str, text: &str) -> Result<Vec<Entity>> {
+    let trees = |text: &str| -> Result<Vec<Syntax>> {
+        let forms = read(text)?;
+        Ok(forms
+            .iter()
+            .map(Syntax::try_from)
+            .collect::<Result<_, _>>()?)
+    };
+    let claims = trees(claims)?;
+    let rules = trees(text)?.into_iter();
+    rules
+        .map(|rule| {
+            let rule = dialog_notation::syntax_rules::stored(&rule, &claims)?;
+            Ok(rule.entity().clone())
+        })
+        .collect()
+}
+
 /// The first characters of `entity` a rule is said by.
 fn segment(entity: &Entity) -> Result<String> {
     let entity = entity.to_string();
@@ -860,7 +880,7 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
     let claims = "(claim (:todo/overdue boolean) :demo.todo/overdue)\n\
                   (claim (:todo/late boolean) :demo.todo/late)";
-    let told = Rules::read(&format!("{OVERDUE}\n{LATE}"))?.told().to_vec();
+    let told = claimed(claims, &format!("{OVERDUE}\n{LATE}"))?;
     let row = |concluded: &str, rule: &Entity| {
         (
             "(app/overdue todo:1)".to_string(),
@@ -889,11 +909,10 @@ async fn the_check_of_a_text_gives_the_origin_of_the_compile() -> Result<()> {
 (deduce (?f :syntax/expansion* `(assert (?who :app/log ?text))) :name :app/logs
   (?f :syntax/form `(app/greet ?who ?text)))"#;
     let greet = r#"(app/greet person:ada "Hello")"#;
-    let text = format!(
-        "(claim (:app/greeting text) :demo.app/greeting)\n\
-         (claim (:app/log text) :demo.app/log){both}\n{greet}"
-    );
-    let told = Rules::read(both)?.told().to_vec();
+    let claims = "(claim (:app/greeting text) :demo.app/greeting)\n\
+                  (claim (:app/log text) :demo.app/log)";
+    let text = format!("{claims}{both}\n{greet}");
+    let told = claimed(claims, both)?;
     let mut analyzer = Analyzer::new()?;
     let checked = dialog_notation::syntax_rules::check_written(&analyzer, &text, &operator).await?;
     analyzer.applied(&checked);

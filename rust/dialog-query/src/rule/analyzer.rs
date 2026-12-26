@@ -597,7 +597,14 @@ pub fn analyze_with(
     kind: RuleKind,
     reduce: Vec<(String, ReduceSpec)>,
 ) -> Result<AnalyzedRule, AnalysisError> {
-    analyze_head(conclusion, premises, kind, reduce, None)
+    let analysis = analyze_head(conclusion, premises, kind, reduce, None)?;
+    let negated = (kind == RuleKind::Deductive)
+        .then(|| self_negation(&analysis.conclusion, &analysis.premises, None))
+        .flatten();
+    match negated {
+        Some(error) => Err(error),
+        None => Ok(analysis),
+    }
 }
 
 /// One variable a head reads, with what the head declares of it: the
@@ -651,6 +658,56 @@ fn head_operands(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec
             })
             .collect(),
     }
+}
+
+/// The concept `conclusion` and `writes` conclude that one of `premises`
+/// tests the absence of, if one does.
+///
+/// A *deductive* rule that negates its own conclusion is a negative
+/// self-loop: it would derive a row exactly when it doesn't, and no
+/// stratification can order it. This is the local, always detectable case;
+/// negation over *other* derived concepts is a negative IDB edge, surfaced
+/// per rule by [`AnalyzedRule::negated_concepts`] for the global
+/// stratification pass to consume.
+///
+/// Asked of a rule its author wrote, who is refused. Not of one the engine
+/// writes for itself while it reads: a head split from a rule of several
+/// relations may negate the one it concludes where the rule as written
+/// negates part of its conclusion, and the program analysis is what sets
+/// that rule aside. An error here would fail the read instead.
+///
+/// An *inductive* rule is exempt: its `unless` reads the pre-transition
+/// state while its head asserts into the next one, so "assert P unless P
+/// exists" is the standard idempotence guard (Dedalus `P@next :- body, not
+/// P@now`), stratified by the time step rather than paradoxical. Inductive
+/// rules never join deductive resolution, so the head is base data to the
+/// same-instant program and no global negative edge arises either.
+pub(crate) fn self_negation(
+    conclusion: &ConceptDescriptor,
+    premises: &[Premise],
+    writes: Option<&Writes>,
+) -> Option<AnalysisError> {
+    // A head of writes concludes each write's relation, and its concept is
+    // the one its writes form: negating either is negating what the rule
+    // concludes.
+    let mut concluded: Vec<Entity> = vec![conclusion.this()];
+    if let Some(writes) = writes {
+        concluded.extend(
+            writes
+                .iter()
+                .map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this()),
+        );
+    }
+    premises.iter().find_map(|premise| match premise {
+        Premise::Unless(Negation(Proposition::Concept(query)))
+            if concluded.contains(&query.predicate.this()) =>
+        {
+            Some(AnalysisError::SelfNegation {
+                concept: query.predicate.this().to_string(),
+            })
+        }
+        _ => None,
+    })
 }
 
 /// [`analyze_with`] for a rule whose head is a set of writes, when
@@ -999,44 +1056,6 @@ pub(crate) fn analyze_head(
     for premise in &premises {
         if let Premise::Unless(Negation(Proposition::OptionalAttribute(_))) = premise {
             return Err(AnalysisError::NegatedOptional);
-        }
-    }
-
-    // A *deductive* rule that negates its own conclusion is a
-    // negative self-loop: it would derive a row exactly when it
-    // doesn't, and no stratification can order it. This is the
-    // local, always detectable case; negation over *other* derived
-    // concepts is a negative IDB edge, surfaced per rule by
-    // [`AnalyzedRule::negated_concepts`] for the global
-    // stratification pass to consume.
-    //
-    // An *inductive* rule is exempt: its `unless` reads the
-    // pre-transition state while its head asserts into the next one,
-    // so "assert P unless P exists" is the standard idempotence
-    // guard (Dedalus `P@next :- body, not P@now`), stratified by the
-    // time step rather than paradoxical. Inductive rules never join
-    // deductive resolution, so the head is base data to the same-
-    // instant program and no global negative edge arises either.
-    if kind == RuleKind::Deductive {
-        // A head of writes concludes each write's relation, and its
-        // concept is the one its writes form: negating either is
-        // negating what the rule concludes.
-        let mut concluded: Vec<Entity> = vec![conclusion.this()];
-        if let Some(writes) = writes {
-            concluded.extend(
-                writes
-                    .iter()
-                    .map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this()),
-            );
-        }
-        for premise in &premises {
-            if let Premise::Unless(Negation(Proposition::Concept(query))) = premise
-                && concluded.contains(&query.predicate.this())
-            {
-                return Err(AnalysisError::SelfNegation {
-                    concept: query.predicate.this().to_string(),
-                });
-            }
         }
     }
 

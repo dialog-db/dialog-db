@@ -453,6 +453,7 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
     let branch = repo.branch("main").open().perform(&operator).await?;
     let mut analyzer = Analyzer::new()?;
     let earlier = "(claim (:c/base natural) :xyz.c/base)
+         (claim (:k/told natural) :xyz.k/told)
          (deduce {:when #{(?f :syntax/form `(app/mk ?a))}
                   :assert #{(?f :syntax/expansion* `(claim (:k/made natural) :xyz.k/made))
                             (?f :syntax/expansion* `(concept (?t ?a ?y) (?t :c/base ?y)))}})

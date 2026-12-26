@@ -605,13 +605,17 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
 }
 
 /// What is refused of the attributes of `core`, a rule about syntax: it
-/// fires on nothing, and nothing reads an attribute but its `:name` and a
-/// `:description` that is text ([`unread`]).
+/// fires on nothing, and nothing reads an attribute but its `:name`, what the
+/// names of its templates mean (`:names`) and a `:description` that is text
+/// ([`unread`]).
 #[cfg(feature = "repository")]
 pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
     match core.key("on") {
         Some(on) => Some(Error::Untriggerable(on.to_string())),
-        None => unread(&core.keys, true),
+        None => {
+            let keys = core.keys.iter().filter(|(key, _)| key != "names");
+            unread(&keys.cloned().collect::<Vec<_>>(), true)
+        }
     }
 }
 
@@ -3879,16 +3883,12 @@ pub(crate) fn read_as_disjoint_types(
         let (read, name, _, at) = reads.into_iter().next()?;
         return Some((premises[at].clone(), Error::Disjoint(read, name, said)));
     }
-    // A value only facts whose value may be missing read, and no `=`
-    // ties, may be missing in every read: missing matches missing, so
-    // reads of it of no common type still answer where all are missing
-    // (#1077). A value some read requires is there, and each read of it
-    // must hold it.
-    let mut required: std::collections::BTreeSet<String> = premises
-        .iter()
-        .filter_map(tied_variables)
-        .flat_map(|(this, is)| [find(&root, this), find(&root, is)])
-        .collect();
+    // A value only facts whose value may be missing read may be missing in
+    // every read, also under several names an `=` ties: missing matches
+    // missing, so reads of it of no common type still answer where all are
+    // missing (#1077, #1094). A value some read requires is there, and each
+    // read of it must hold it.
+    let mut required: std::collections::BTreeSet<String> = Default::default();
     for premise in premises {
         let members = members_of(premise);
         for (name, _, optional) in typed_reads(&members, relations) {

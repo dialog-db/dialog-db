@@ -6,7 +6,7 @@
 //! have. [`Definition::write`] gives the value back.
 //!
 //! ```text
-//! definition ::= (deduce {:when set :assert set})
+//! definition ::= (deduce {:when set :assert set :names names?})
 //!             |  (induce {:when set :assert set? :retract set? :on attribute?})
 //! member     ::= premise | (unless premise)
 //! premise    ::= fact | gathered | formula | constraint | (type term) | (node term)
@@ -35,6 +35,8 @@
 //! member     ::= item | (`...` item)
 //! term       ::= ?0 | _ | (type ?0) | (type _) | constant | (type number)
 //! type       ::= text, natural8, decimal, decimal2, … | [entity ...]
+//! names      ::= {name #{claim ...} ...}
+//! claim      ::= {:the symbol :many boolean :type value}
 //! node       ::= keyword | application | list | set | map | variable | fact | relation
 //! constant   ::= scalar | (quote value)
 //! ```
@@ -91,6 +93,13 @@
 //! [`ReadError::Spelling`]. A name under `dialog/` that this release has no
 //! formula of is read: a newer one may have it, and what lowers it says so.
 //!
+//! `:names` says what the names a rule's templates write mean: for each
+//! keyword of what it concludes that a claim of its author's declares, that
+//! claim, under the name with no star and no `!`. The keyword stays in the
+//! template as its author wrote it, since it may be data. A name that no
+//! conclusion writes is no part of the rule, and [`Definition::canonical`]
+//! leaves it out.
+//!
 //! # What this does not decide
 //!
 //! A definition read is well formed. Whether its variables are bound, its
@@ -116,6 +125,7 @@ mod built;
 mod canonical;
 mod error;
 mod named;
+mod names;
 mod number;
 mod once;
 mod read;
@@ -131,6 +141,7 @@ mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
+pub use names::{Claimed, Names};
 pub use word::{NodeWord, TypeWord};
 
 /// A rule in its primitive form. See the [module](self). Two are equal where
@@ -166,6 +177,9 @@ pub struct Deduce {
     /// `:assert`: what it concludes, at least one. A conclusion is in no
     /// layer, so the layer of each is [`Layer::Unsaid`].
     pub assert: Vec<Write>,
+    /// `:names`: what the names its templates write mean. Left out where there
+    /// is none.
+    pub names: Names,
 }
 
 /// What an inductive rule says.
