@@ -2800,6 +2800,59 @@ What this changes for you:
 Why: what a branch says of itself does not depend on whether its commits are
 published at once or link by link.
 
+### Breaking: a natural and an integer are computed together, as integers
+
+[#1870](https://github.com/dialog-db/dialog-db/pull/1870), for [#1079](https://github.com/dialog-db/dialog-db/issues/1079).
+
+Every natural is an integer, so a sum, a difference, a product or a remainder
+of a natural and an integer is one of integers, whatever order the premises
+are written in. The notation refused it, and the engine refused some of it and
+lost rows of the rest.
+
+What this changes for you:
+
+- `(?p :a/n ?n) (?p :a/i ?i) ({:of ?n :with ?i} math-sum ?r)`, with `:a/n` a
+  natural and `:a/i` an integer, is accepted. So is a negative number written
+  beside a natural, `?n` times `-1`, in the formula or tied to a variable of
+  it. What they make is an integer: into a field of a natural it is refused at
+  the check.
+- A natural and what a formula makes are computed as integers where that may be
+  below zero. `?m` plus `?d`, with `?d` the difference of two naturals,
+  answered only the rows whose difference is a natural.
+- A variable that is only equal to another, `?d` of `(?d = ?i)`, is computed
+  with in the type `?i` is read as. Beside a natural it was read as one, so an
+  effect lost the rows where `?i` is below zero.
+- A quotient of a natural by an integer is accepted. It divides as floats, as
+  every quotient does.
+- What is made of numbers written out is of the type of its value. A natural
+  plus `1 - 3` is an integer, and refused into a field of a natural; a
+  `natural8` plus `1 - 3` is refused, as with `-2` written. Both were accepted
+  and answered nothing.
+- The remainder has the sign of the number divided, as it had: `-7` modulo `3`
+  is `-1`.
+- A result past 128 bits, and one of a natural above 2^127 - 1 and an integer,
+  is no row.
+- A whole number and a float are refused still, and so is a sized type beside
+  another type.
+
+Why: `?balance - ?spent` had to be written with both relations declared alike,
+and a rule that lost rows said nothing of it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no identity changes. A rule of this release
+that computes a natural with a negative number written out is one an older
+release refuses: synced to one, it is set aside there, and answers nothing. A
+stored rule that adds a natural and a difference answers rows it left out.
+
+A stored rule that computes a whole number with a variable equal to a float,
+`?n` plus `?d` with `(?d = ?f)`, answered the rows where the float is whole.
+It is set aside now, as one that reads the float itself is, and answers
+nothing; `math-floor`, `math-round` or `math-truncate` of the float makes it a
+rule again. A stored rule of a `natural8` and a variable equal to another
+number answers rows it left out, and beside a float it computes with the
+fraction: `1` plus `1.5` was `2` and is `2.5`.
+
 ### Breaking: two first starts at once end with one key and one home
 
 [#1726](https://github.com/dialog-db/dialog-db/pull/1726), for [#1681](https://github.com/dialog-db/dialog-db/issues/1681).
@@ -3265,59 +3318,6 @@ What this changes for you:
 
 Why: a view draws an entity under two keys once, so its key does not tell two
 rows apart. Where the key is the value asked for, that dropped it.
-
-### Breaking: a natural and an integer are computed together, as integers
-
-[#1870](https://github.com/dialog-db/dialog-db/pull/1870), for [#1079](https://github.com/dialog-db/dialog-db/issues/1079).
-
-Every natural is an integer, so a sum, a difference, a product or a remainder
-of a natural and an integer is one of integers, whatever order the premises
-are written in. The notation refused it, and the engine refused some of it and
-lost rows of the rest.
-
-What this changes for you:
-
-- `(?p :a/n ?n) (?p :a/i ?i) ({:of ?n :with ?i} math-sum ?r)`, with `:a/n` a
-  natural and `:a/i` an integer, is accepted. So is a negative number written
-  beside a natural, `?n` times `-1`, in the formula or tied to a variable of
-  it. What they make is an integer: into a field of a natural it is refused at
-  the check.
-- A natural and what a formula makes are computed as integers where that may be
-  below zero. `?m` plus `?d`, with `?d` the difference of two naturals,
-  answered only the rows whose difference is a natural.
-- A variable that is only equal to another, `?d` of `(?d = ?i)`, is computed
-  with in the type `?i` is read as. Beside a natural it was read as one, so an
-  effect lost the rows where `?i` is below zero.
-- A quotient of a natural by an integer is accepted. It divides as floats, as
-  every quotient does.
-- What is made of numbers written out is of the type of its value. A natural
-  plus `1 - 3` is an integer, and refused into a field of a natural; a
-  `natural8` plus `1 - 3` is refused, as with `-2` written. Both were accepted
-  and answered nothing.
-- The remainder has the sign of the number divided, as it had: `-7` modulo `3`
-  is `-1`.
-- A result past 128 bits, and one of a natural above 2^127 - 1 and an integer,
-  is no row.
-- A whole number and a float are refused still, and so is a sized type beside
-  another type.
-
-Why: `?balance - ?spent` had to be written with both relations declared alike,
-and a rule that lost rows said nothing of it.
-
-#### Compatibility and migration
-
-Nothing stored is rewritten, and no identity changes. A rule of this release
-that computes a natural with a negative number written out is one an older
-release refuses: synced to one, it is set aside there, and answers nothing. A
-stored rule that adds a natural and a difference answers rows it left out.
-
-A stored rule that computes a whole number with a variable equal to a float,
-`?n` plus `?d` with `(?d = ?f)`, answered the rows where the float is whole.
-It is set aside now, as one that reads the float itself is, and answers
-nothing; `math-floor`, `math-round` or `math-truncate` of the float makes it a
-rule again. A stored rule of a `natural8` and a variable equal to another
-number answers rows it left out, and beside a float it computes with the
-fraction: `1` plus `1.5` was `2` and is `2.5`.
 
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
