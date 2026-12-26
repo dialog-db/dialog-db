@@ -26,13 +26,14 @@ use crate::attribute::layer::finds_deduced_in as finds_deduced;
 use crate::attribute::query::all::{pushes_interval, read_kind};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
+use crate::error::TypeError;
 use crate::matching;
 use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
-use crate::rule::deductive::DeductiveRule;
+use crate::rule::deductive::{DeductiveRule, names_onto};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Selection, Standing};
 use crate::selective::{Ranking, Selective};
@@ -2708,6 +2709,27 @@ impl ConceptQuery {
             predicate: ConceptDescriptor::of_attribute(field),
             terms,
         }
+    }
+
+    /// This query with the field names of `target`, the same concept under
+    /// others: each field takes the name of a field of the same attribute,
+    /// and the terms are re-keyed with them. Each field is read in the layer
+    /// it was, whatever layer `target` reads its own in. The query itself
+    /// where the names are already `target`'s, or the fields are not the
+    /// same.
+    pub(crate) fn respelled(self, target: &ConceptDescriptor) -> Result<Self, TypeError> {
+        let Some(names) = names_onto(&self.predicate, target).filter(|names| !names.is_empty())
+        else {
+            return Ok(self);
+        };
+        let named = |name: &str| names.get(name).map_or(name, String::as_str).to_string();
+        let fields: Vec<_> = (self.predicate.with().iter())
+            .map(|(name, field)| (named(name), field.clone()))
+            .collect();
+        Ok(ConceptQuery {
+            predicate: ConceptDescriptor::try_from(fields)?,
+            terms: self.terms.rekeyed(named),
+        })
     }
 }
 

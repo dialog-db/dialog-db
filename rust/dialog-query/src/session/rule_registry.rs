@@ -2,7 +2,7 @@ use super::dependencies::{AggregationViolation, ProgramAnalysis};
 use crate::Entity;
 use crate::EvaluationError;
 use crate::attribute::The;
-use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
+use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor, NamedAttributes};
 use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
@@ -48,8 +48,11 @@ pub struct RuleRegistry {
     /// than the relation's own key.
     collections: Arc<AtomicBool>,
     /// Bundles assembled per queried concept, keyed by the concept's
-    /// entity and cleared whenever the rule set changes.
-    bundles: Arc<RwLock<HashMap<Entity, ConceptRules>>>,
+    /// entity and cleared whenever the rule set changes. The entity says
+    /// neither what the fields are called nor which layers they are read
+    /// in, and the concept's own rule does, so each spelling met has its
+    /// own.
+    bundles: Arc<RwLock<HashMap<Entity, Vec<(NamedAttributes, ConceptRules)>>>>,
     /// Lazily computed program-level dependency analysis (recursion
     /// and stratification), shared across clones and invalidated by
     /// [`register`](Self::register) / [`extend`](Self::extend).
@@ -179,14 +182,19 @@ impl RuleRegistry {
     /// Assemble the rule bundle for `predicate` from the index.
     fn bundle(&self, predicate: &ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
         let entity = predicate.this();
-        if let Some(bundle) = self.bundles.read().map_err(poisoned)?.get(&entity) {
+        let fields = predicate.with();
+        if let Some(held) = self.bundles.read().map_err(poisoned)?.get(&entity)
+            && let Some((_, bundle)) = held.iter().find(|(spelled, _)| spelled == fields)
+        {
             return Ok(bundle.clone());
         }
         let bundle = self.assemble(predicate, false)?;
         self.bundles
             .write()
             .map_err(poisoned)?
-            .insert(entity, bundle.clone());
+            .entry(entity)
+            .or_default()
+            .push((fields.clone(), bundle.clone()));
         Ok(bundle)
     }
 

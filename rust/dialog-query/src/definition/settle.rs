@@ -5,8 +5,8 @@
 use super::canonical::blanked;
 use super::write::{member, shape};
 use super::{
-    Comparison, Constraint, Definition, Fact, Fold, Formula, Items, Layer, Member, Pick, Premise,
-    Shape, Term, The, Write, WriteError, Written,
+    Comparison, Constraint, Definition, Fact, Fold, Formula, Items, Layer, Member, Premise, Shape,
+    Term, The, Write, WriteError, Written,
 };
 use crate::corpus::Draft;
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,18 +56,9 @@ pub(super) fn settled(definition: &Definition) -> Result<Definition, WriteError>
         let once = |name: &String| uses.get(name) == Some(&1) && !written.contains(name);
         let mut blanked = false;
         for held in when.iter_mut() {
-            let holds = matches!(held, Member::Holds(_));
-            let premise = premise_of(held);
-            if let Premise::Fact(Fact { layer, pick, .. }) = premise
-                && matches!(layer, Layer::Variable(name) if once(name))
-                // This one is asked for in each layer, and with `_` in all of
-                // them together. Under `unless` the two say the same.
-                && !(holds && *pick != Pick::Many)
-            {
-                *layer = Layer::Unsaid;
-                blanked = true;
-            }
-            terms(premise, &mut |term| {
+            // A layer stays a variable though used once: it reads the facts
+            // stored in each layer, and `_` what rules conclude beside them.
+            terms(premise_of(held), &mut |term| {
                 if let Term::Variable { name, kind } = term
                     && once(name)
                 {
