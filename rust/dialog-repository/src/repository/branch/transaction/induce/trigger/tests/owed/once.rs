@@ -2,7 +2,10 @@
 //! moved the head and not the watermark yet, as another writer or the next
 //! one finds it (#1737).
 
+use dialog_query::ConceptDescriptor;
+
 use super::*;
+use crate::Transient;
 
 /// Who comes next once a commit that woke the effect has moved the head and
 /// not the watermark.
@@ -462,6 +465,63 @@ async fn cost<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result
     Ok(())
 }
 
+/// A rule woken for nothing, as no command it reads was given, says nothing of
+/// the head: what gives the command wakes it. An effect does, or it would meet
+/// its trigger again beside a command that came later.
+async fn for_nothing<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    for trigger in [None, Some("doc/shown")] {
+        let name = format!("branch-{}", trigger.is_some());
+        let branch = repo.branch(&name).open().perform(&operator).await?;
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let command = json!({ "with": { "wanted": text("cmd/wanted", None) } });
+        let rule: InductiveRule = serde_json::from_value(json!({
+            "assert!": { "with": { "seen": text("log/seen", None) } },
+            "when": [
+                {
+                    "assert": { "with": { "shown": text("doc/shown", None) } },
+                    "where": { "this": var("this"), "shown": var("seen") }
+                },
+                {
+                    "assert": command,
+                    "where": { "this": var("this"), "wanted": var("wanted") }
+                }
+            ]
+        }))?;
+        let rule = match trigger {
+            Some(trigger) => rule.labeled(Label {
+                trigger: Some(trigger.into()),
+            })?,
+            None => rule,
+        };
+        let command: ConceptDescriptor = serde_json::from_value(command)?;
+        let mut changes = Changes::new();
+        Transient(command.this()).assert(&mut changes);
+        copied("doc/shown", "doc/title", Some("text:"))?.assert(&mut changes);
+        rule.assert(&mut changes);
+        alone!(branch, &operator, changes);
+        let cells = Cells::new(operator.clone());
+        let branch = repo.branch(&name).open().perform(&cells).await?;
+        // The first write of a handle that never read the cell reads it.
+        alone!(branch, &cells, note("doc:0")?);
+        cells.marks();
+        alone!(branch, &cells, write(PRIMARY, "doc/title", "doc:1", "a")?);
+        let marks = cells.marks();
+        let named = marks.iter().any(|mark| mark == "write owed");
+        assert_eq!(named, trigger.is_some(), "{trigger:?}: {marks:?}");
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{trigger:?}");
+        branch.refresh(&cells).await?;
+        let mut both = write(PRIMARY, "doc/title", "doc:2", "b")?;
+        both.merge(write(PRIMARY, "cmd/wanted", "doc:2", "a")?);
+        cells.marks();
+        alone!(branch, &cells, both);
+        let marks = cells.marks();
+        assert!(marks.contains(&"write owed".to_string()), "{marks:?}");
+        assert_eq!(fired(&branch, &operator).await?, [row("doc:2", "b")]);
+    }
+    Ok(())
+}
+
 on_both_providers! {
     ended:
         it_fires_once_where_a_writer_ended_before_its_watermark_on_a_volatile_replica,
@@ -484,4 +544,7 @@ on_both_providers! {
     cost:
         it_names_a_head_only_where_a_rule_woke_on_a_volatile_replica,
         it_names_a_head_only_where_a_rule_woke_on_a_filesystem_replica;
+    for_nothing:
+        it_names_no_head_where_a_rule_woke_for_nothing_on_a_volatile_replica,
+        it_names_no_head_where_a_rule_woke_for_nothing_on_a_filesystem_replica;
 }

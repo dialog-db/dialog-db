@@ -1604,7 +1604,9 @@ What this changes for you:
 - A commit that wakes a rule writes one small cell more on the replica's own
   store, beside its blocks and waited for with them. Published as the last of
   a chain of commits, it writes it after them. A commit that wakes no rule
-  reads and writes what it did.
+  reads and writes what it did, but where a writer before it ended between
+  the head and the mark: it then says so of its own head too. A raw commit
+  or a merge that finds the mark behind moves it up first.
 - What a rule dispatches on a channel is there as soon as the head has moved.
   It was there once the mark had moved too.
 
