@@ -248,6 +248,7 @@ async fn sync_over<S: PeerSpace>(
     stack.sync(Download::MinimalRanges).perform(&env).await?;
     let (blocks, _) = env.fetched_blocks();
     let took = (blocks, env.round_trips());
+    println!("ZT sync {size} {took:?}");
     assert_eq!(read(&stack, &env).await?, size + 2, "{size} notes");
     Ok(took)
 }
@@ -364,6 +365,7 @@ async fn trips_over(count: usize) -> Result<Vec<u64>> {
         env.reset();
         stack.sync(Download::MinimalRanges).perform(&env).await?;
         took.push(env.round_trips());
+        println!("ZT layers {count} {took:?}");
     }
     Ok(took)
 }
@@ -418,6 +420,7 @@ async fn merge_cold(
     )
     .await?;
     let took = (env.fetched_blocks().0, env.round_trips());
+    println!("ZT cold {took:?}");
     Ok((merged.merged.root().clone(), took))
 }
 
