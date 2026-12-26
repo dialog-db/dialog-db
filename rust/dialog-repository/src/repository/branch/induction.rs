@@ -26,6 +26,12 @@
 //! revision it is about to land, even where that is nothing: a head named here
 //! is one the rules ran up to, wherever the mark stands.
 //!
+//! An effect a commit on the branch alone installs has met no layer. That is
+//! kept apart, in the `alone` cell, which only a commit that installs or saves
+//! an effect reads: saved again through a stack, the effect runs over what the
+//! branch alone did not show it. It is written before the head too: whoever
+//! finds the head named does not run the effect again, and could not tell.
+//!
 //! The cell is replica-local, beside the mark. A release that does not know
 //! it moves the mark and leaves it, so what it holds counts only for the
 //! revision it names: at any other mark nothing is owed.
@@ -40,6 +46,7 @@ use std::mem::take;
 use dialog_corpus::Entity;
 use dialog_corpus::history::Edition;
 use dialog_effects::memory::{Publish, Resolve};
+use futures_util::TryFutureExt as _;
 #[cfg(not(target_arch = "wasm32"))]
 use futures_util::future::BoxFuture;
 #[cfg(target_arch = "wasm32")]
@@ -301,6 +308,32 @@ pub(crate) struct Outstanding {
     /// Whether what the commit writes or what arrived before it touched a
     /// rule: one that did not leaves nothing that could fire twice.
     pub(crate) woke: bool,
+    pub(crate) alone: Alone,
+}
+
+/// What a commit does to the effects known to have met no layer.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Alone {
+    /// Those it installs on the branch alone.
+    pub(crate) installed: BTreeSet<Entity>,
+    /// Those it runs, or installs, through a stack.
+    pub(crate) met: BTreeSet<Entity>,
+}
+
+impl Alone {
+    /// What installs `installed` on the branch alone and nothing else.
+    pub(crate) fn installing(installed: BTreeSet<Entity>) -> Self {
+        let met = BTreeSet::new();
+        Self { installed, met }
+    }
+
+    /// Do what `next` does after this.
+    pub(crate) fn extend(&mut self, next: Self) {
+        self.met.retain(|rule| !next.installed.contains(rule));
+        self.installed.retain(|rule| !next.met.contains(rule));
+        self.installed.extend(next.installed);
+        self.met.extend(next.met);
+    }
 }
 
 impl Outstanding {
@@ -391,7 +424,15 @@ type Naming<'a> = LocalBoxFuture<'a, Result<(), CommitError>>;
 /// What names a head before it stands: the cell of a branch, by an env that
 /// writes it, which one that mints a commit need not be.
 pub(crate) trait NameHead: ConditionalSync {
-    fn name(&self, tip: Revision, owes: Owes) -> Naming<'_>;
+    /// Say that the rules owe `owes` at `tip`, even where that is nothing if
+    /// `woke`, and that `installed` are effects that met no layer.
+    fn name(
+        &self,
+        tip: Revision,
+        owes: Owes,
+        woke: bool,
+        installed: BTreeSet<Entity>,
+    ) -> Naming<'_>;
 }
 
 /// The cell `owed` beside `mark`, written through `env`.
@@ -405,16 +446,24 @@ impl<Env> NameHead for CellBeside<'_, Env>
 where
     Env: Provider<Publish> + Provider<Resolve> + ConditionalSync,
 {
-    fn name(&self, tip: Revision, owes: Owes) -> Naming<'_> {
+    fn name(
+        &self,
+        tip: Revision,
+        owes: Owes,
+        woke: bool,
+        installed: BTreeSet<Entity>,
+    ) -> Naming<'_> {
         Box::pin(async move {
             let standing = self.mark.read(|mark| mark.edition);
-            let named = self.owed.record(standing, &tip, owes, true, self.env);
-            Ok(named.await?)
+            let named = self.owed.record(standing, &tip, owes, woke, self.env);
+            let noted = self.owed.note(Alone::installing(installed), self.env);
+            try_join(named.map_err(CommitError::from), noted).await?;
+            Ok(())
         })
     }
 }
 
-/// The entry a commit that woke a rule writes beside its blocks.
+/// What a commit that woke or installed a rule writes beside its blocks.
 pub(crate) struct Before<'a> {
     pub(crate) names: &'a dyn NameHead,
     pub(crate) owing: Outstanding,
@@ -427,14 +476,16 @@ impl Before<'_> {
     pub(crate) async fn write(self, tip: Revision) -> Result<(), CommitError> {
         let Self {
             names,
-            owing,
+            mut owing,
             wrote,
         } = self;
+        let woke = owing.woke;
+        let installed = take(&mut owing.alone.installed);
         let owes = owing.after(&tip, |layer| {
             let wrote = wrote.iter().find(|(written, _)| written == layer);
             wrote.map(|(_, tree)| tree.clone())
         });
-        names.name(tip, owes).await
+        names.name(tip, owes, woke, installed).await
     }
 }
 
@@ -448,6 +499,8 @@ pub(crate) struct OwedCell(Arc<Held>);
 struct Held {
     cell: Cell<Owed>,
     clear: Clear,
+    /// The effects installed on the branch alone and in no stack since.
+    alone: Cell<BTreeSet<Entity>>,
 }
 
 /// The tree of the mark at which nothing is known to be owed, which spares
@@ -492,6 +545,7 @@ impl OwedCell {
     pub(crate) fn of(branch: &BranchReference, clear: Clear) -> Self {
         Self(Arc::new(Held {
             cell: branch.cell("owed"),
+            alone: branch.cell("alone"),
             clear,
         }))
     }
@@ -499,6 +553,54 @@ impl OwedCell {
     /// What the handles of the branch share.
     pub(crate) fn clear(&self) -> Clear {
         self.0.clear.clone()
+    }
+
+    /// The effects installed on the branch alone and in no stack since:
+    /// `None` where the cell is of no form this release reads, which may name
+    /// any. It is left as it is, rather than fail a commit.
+    pub(crate) async fn alone<Env>(
+        &self,
+        env: &Env,
+    ) -> Result<Option<BTreeSet<Entity>>, CommitError>
+    where
+        Env: Provider<Resolve>,
+    {
+        match self.0.alone.resolve().perform(env).await {
+            Ok(_) => Ok(Some(self.0.alone.content().unwrap_or_default())),
+            Err(ResolveError::Decode(reason)) => {
+                tracing::warn!(reason, "the effects that met no layer do not decode");
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Note what a commit does to those effects, `did`, which has read them.
+    /// Nothing is written where that is nothing.
+    pub(crate) async fn note<Env>(&self, did: Alone, env: &Env) -> Result<(), CommitError>
+    where
+        Env: Provider<Publish> + Provider<Resolve>,
+    {
+        loop {
+            let held = self.0.alone.content().unwrap_or_default();
+            let mut alone = held.clone();
+            alone.retain(|rule| !did.met.contains(rule));
+            alone.extend(did.installed.iter().cloned());
+            if alone == held {
+                return Ok(());
+            }
+            match self.0.alone.publish(alone).perform(env).await {
+                Ok(()) => return Ok(()),
+                Err(PublishError::VersionMismatch { .. }) => {
+                    match self.0.alone.resolve().perform(env).await {
+                        Ok(_) => {}
+                        Err(ResolveError::Decode(_)) => return Ok(()),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     /// What is owed at `mark`. Read after the mark was, as it is written

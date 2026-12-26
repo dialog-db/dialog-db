@@ -40,7 +40,7 @@ use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
 use crate::repository::branch::induction::{
-    Asleep, Before, CellBeside, NameHead, Outstanding, OwedCell,
+    Alone, Asleep, Before, CellBeside, NameHead, Outstanding, OwedCell,
 };
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
@@ -86,7 +86,7 @@ use dialog_query::query::Output as _;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
-use futures_util::future::try_join;
+use futures_util::future::try_join3;
 use futures_util::{StreamExt as _, TryFutureExt as _, stream};
 use std::iter::once;
 use std::iter::repeat_n;
@@ -653,7 +653,7 @@ impl BatchPublish {
             base_version,
             induction,
             owed,
-            owing,
+            mut owing,
             bases,
             chain,
             context,
@@ -677,6 +677,7 @@ impl BatchPublish {
             declared,
         } = self.batch;
         let tip = snapshot.revision();
+        let alone = take(&mut owing.alone);
         // Where the chain left each layer the rules owe something, known
         // before the layers are settled.
         let woke = owing.woke;
@@ -762,6 +763,7 @@ impl BatchPublish {
                 let edition = standing.map(|(edition, _)| edition);
                 owed.record(edition, &tip, owing, false, env).await?;
             }
+            owed.note(alone, env).await?;
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
             settle()?;
             let wrote = writes(&shares);
@@ -790,15 +792,18 @@ impl BatchPublish {
         let dropped = &snapshot.caches().dropped;
         // And what the rules have run over: every staged commit ran them, and
         // until the mark says so another writer finds a head they seem not to
-        // have reached. Where the head is not won, this names a revision no
-        // head is, and the next commit that writes here drops it. A commit
-        // published at once wrote it beside its blocks, and writes nothing
-        // here.
+        // have reached. An effect that met no layer is noted with it, as
+        // whoever finds the head named does not run it again. Where the head
+        // is not won, this names a revision no head is, which the next commit
+        // that writes here drops, and notes a rule nobody holds, which goes
+        // once one is installed. A commit published at once wrote both beside
+        // its blocks, and writes nothing here.
         let standing = induction.read(|mark| mark.edition);
-        try_join(
+        try_join3(
             dropped.save::<_, CommitError>(&bases, env),
             owed.record(standing, &tip, owing, woke, env)
                 .map_err(CommitError::from),
+            owed.note(Alone::installing(alone.installed.clone()), env),
         )
         .await?;
         head.publish(tip.clone(), env).await?;
@@ -841,6 +846,8 @@ impl BatchPublish {
         // What the rules dispatched is on its channel by then: the next
         // instant does not run them again to dispatch it.
         let landed = land();
+        // The effects that met a layer are noted before the mark moves.
+        owed.note(alone, env).await?;
         advance_watermark(&induction, &tip, base, env).await?;
         landed?;
         Ok(tip)
@@ -1457,6 +1464,7 @@ impl TransactionCommit<TransactionBatch> {
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
         batch.owing.woke |= owing.woke;
+        batch.owing.alone.extend(owing.alone);
         if batch.stack.is_some() {
             batch.landing = Some(landing(&dispatched, &induced));
         }
@@ -1943,7 +1951,7 @@ pub(super) fn refuse_unwritable<'a>(
 /// Asked to `tell`, it puts there what it found of the facts the link's own
 /// writes retract, once it has minted them.
 ///
-/// Where the link woke a rule, `names` is told the revision it mints beside
+/// Where the link woke or installed a rule, `names` is told the revision it mints beside
 /// its blocks: that of a link published at once, not of one staged, which may
 /// never be a head.
 #[allow(clippy::too_many_arguments)]
@@ -2407,6 +2415,7 @@ where
         None
     };
     let mut told = Vec::new();
+    let writes = owing.woke || !owing.alone.installed.is_empty();
     let outcome = Mint {
         view,
         changes: changes.into_stream(),
@@ -2418,7 +2427,7 @@ where
         amend,
         told: asked.is_some().then_some(&mut told),
         rebuild: None,
-        entry: names.filter(|_| owing.woke).map(|names| Before {
+        entry: names.filter(|_| writes).map(|names| Before {
             names,
             owing: owing.clone(),
             wrote: durables
