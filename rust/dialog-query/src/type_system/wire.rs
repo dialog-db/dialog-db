@@ -218,7 +218,8 @@ impl<'de> Deserialize<'de> for Type {
     }
 }
 
-/// Write a [`Type`] as the named wire form.
+/// Write a [`Type`] as the named wire form. The shapes a rule's premises take
+/// a value apart by are said by those premises, and not written.
 pub fn encode(kind: &Type) -> Json {
     let mut out = Map::new();
     out.insert("type".into(), encode_set(kind.primitive_part()));

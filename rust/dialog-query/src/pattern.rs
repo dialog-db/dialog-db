@@ -270,6 +270,18 @@ impl Pattern {
         Pattern::List(ListPattern::tuple(items.into_iter().map(Into::into)))
     }
 
+    /// The pattern that holds the members of `composite`, each a constant.
+    /// `None` for a set, whose members no pattern names, and for a map no
+    /// pattern can be written of.
+    pub(crate) fn holding(composite: &Composite) -> Option<Self> {
+        match composite.kind() {
+            CompositeKind::Map => Self::map(composite.entries()).ok(),
+            CompositeKind::Tuple => Some(Self::tuple(composite.items())),
+            CompositeKind::List => Some(Self::list(composite.items())),
+            _ => None,
+        }
+    }
+
     /// The leaf this pattern is, when it is one.
     pub fn as_term(&self) -> Option<&Term<Any>> {
         match self {

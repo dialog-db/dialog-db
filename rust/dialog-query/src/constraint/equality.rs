@@ -118,6 +118,14 @@ impl Equality {
     /// record bound by an optional field is of a kind that may be absent,
     /// and the record is built without it where it is.
     pub(crate) fn typed(self, types: &TypeEnv) -> Self {
+        Self {
+            this: Self::typed_side(self.this, types),
+            is: Self::typed_side(self.is, types),
+        }
+    }
+
+    /// `pattern`, a side of an equality, as [`typed`](Self::typed) types it.
+    pub(crate) fn typed_side(pattern: Pattern, types: &TypeEnv) -> Pattern {
         let leaf = |term: &Term<Any>| match term.name().and_then(|name| types.get(name)) {
             Some(kind) if term.kind().is_none() => {
                 Term::typed_var(term.name().unwrap_or_default().to_string(), kind.clone())
@@ -135,7 +143,7 @@ impl Equality {
         };
         // A side that is one term is typed as it is; a map or a list is
         // rebuilt only where it holds a term to type.
-        let side = |pattern: Pattern| match pattern {
+        match pattern {
             Pattern::Term(term) => Pattern::Term(leaf(&term)),
             composite
                 if composite.terms().into_iter().any(|term| {
@@ -146,10 +154,6 @@ impl Equality {
                 composite.map_terms(&member)
             }
             composite => composite,
-        };
-        Self {
-            this: side(self.this),
-            is: side(self.is),
         }
     }
 

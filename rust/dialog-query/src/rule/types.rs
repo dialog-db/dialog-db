@@ -27,7 +27,7 @@ use crate::Premise;
 use crate::Proposition;
 use crate::Requirement;
 use crate::Term;
-use crate::constraint::Constraint;
+use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::InferenceError;
 use crate::formula::number::Numeric;
@@ -37,9 +37,12 @@ use crate::planner::fit::{self, Typed};
 use crate::planner::{field_kind, holds_every_number};
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
+use crate::type_system::shape::ValueShape;
 use crate::type_system::unifier::{Context, Type as Inferred, UnifyError, VarId, lift};
 use crate::types::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::slice;
+use std::sync::Arc;
 
 mod read;
 
@@ -170,6 +173,39 @@ impl Slots {
             .flatten()
             .chain(named.into_iter().flatten())
     }
+}
+
+/// How many shapes within one another are read into the type of a variable
+/// ([`TypeEnv::tie_to_shapes`]), where each is written as a variable of its
+/// own. One deeper is of its kind, and of any members.
+const SHAPES_WITHIN: usize = 32;
+
+/// The variables `equalities` set equal to each other, by each of them.
+fn same_variable<'a>(equalities: &[&'a Equality]) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut beside: HashMap<&str, Vec<&str>> = HashMap::new();
+    for equality in equalities {
+        if let (Some(a), Some(b)) = (equality.this.name(), equality.is.name()) {
+            beside.entry(a).or_default().push(b);
+            beside.entry(b).or_default().push(a);
+        }
+    }
+    let mut groups: HashMap<&str, Vec<&str>> = HashMap::new();
+    for start in beside.keys() {
+        if groups.contains_key(start) {
+            continue;
+        }
+        let mut group = vec![*start];
+        let mut seen = HashSet::from([*start]);
+        let mut next = 0;
+        while let Some(name) = group.get(next).copied() {
+            next += 1;
+            group.extend(beside[name].iter().filter(|name| seen.insert(**name)));
+        }
+        for name in &group {
+            groups.insert(name, group.clone());
+        }
+    }
+    groups
 }
 
 impl TypeEnv {
@@ -509,15 +545,104 @@ impl TypeEnv {
         }
 
         let met = Self::met_numbers(premises);
-        Ok(Self {
+        let mut types = Self {
             tied,
-            typed_slots: fit::typed(premises, &by_name),
+            typed_slots: Typed::default(),
             apart: Self::apart_numbers(&met, premises),
             met,
             by_name,
             narrowings,
             dead_optionality,
-        })
+        };
+        types.tie_to_shapes(premises);
+        types.typed_slots = fit::typed(premises, &types.by_name);
+        Ok(types)
+    }
+
+    /// Give each variable an equality sets equal to a map, a tuple or a list,
+    /// written out or of terms, the shape of it ([`ValueShape`]), and each
+    /// variable set equal to one of those the same. So a read of the variable
+    /// elects among the values of that shape, as a read of a variable tied to
+    /// a constant elects among those of its type. One whose type holds no
+    /// value of the shape is left as it is: the equality holds of no row, and
+    /// refuses none.
+    fn tie_to_shapes(&mut self, premises: &[Premise]) {
+        let equalities: Vec<&Equality> = premises
+            .iter()
+            .filter_map(|premise| match premise {
+                Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => {
+                    Some(equality)
+                }
+                _ => None,
+            })
+            .collect();
+        let holds_shape = |side: &Pattern| {
+            side.is_composite()
+                || matches!(side, Pattern::Term(Term::Constant(Value::Composite(_))))
+        };
+        let tying: Vec<&Equality> = equalities
+            .iter()
+            .copied()
+            .filter(|equality| holds_shape(&equality.this) || holds_shape(&equality.is))
+            .collect();
+        if tying.is_empty() {
+            return;
+        }
+        let groups = same_variable(&equalities);
+        let bare = (self.by_name.clone(), self.tied.clone());
+        // A member may be a variable that is itself set equal to a shape, so
+        // what a shape holds is known once those are: one more round for each
+        // shape within another. A variable set equal to what holds it has no
+        // value, and is typed as far as the rounds go.
+        for _ in 0..tying.len().min(SHAPES_WITHIN) {
+            let mut found: BTreeMap<String, Vec<Arc<ValueShape>>> = BTreeMap::new();
+            for equality in &tying {
+                let typed = (*equality).clone().typed(self);
+                for (side, other) in [(&typed.this, &typed.is), (&typed.is, &typed.this)] {
+                    let (true, Some(name)) = (holds_shape(side), other.name()) else {
+                        continue;
+                    };
+                    let constant;
+                    let pattern = match side {
+                        Pattern::Term(Term::Constant(Value::Composite(value))) => {
+                            constant = Pattern::holding(value);
+                            constant.as_ref()
+                        }
+                        pattern => Some(pattern),
+                    };
+                    let Some(pattern) = pattern else { continue };
+                    let shape = Arc::new(ValueShape::of(pattern));
+                    let one = groups
+                        .get(name)
+                        .map_or(slice::from_ref(&name), Vec::as_slice);
+                    for name in one {
+                        let shapes = found.entry(name.to_string()).or_default();
+                        shapes.push(shape.clone());
+                    }
+                }
+            }
+            let (mut by_name, mut tied) = bare.clone();
+            for (name, shapes) in found {
+                let shaped = |kind: &Kind| {
+                    shapes
+                        .iter()
+                        .try_fold(kind.clone(), |kind, shape| kind.with_shape(shape.clone()))
+                };
+                if let Some(kind) = by_name.get(&name).and_then(shaped) {
+                    by_name.insert(name.clone(), kind);
+                }
+                let held = tied.get(&name).cloned();
+                if let Some(kind) = shaped(&held.unwrap_or(Kind::from(Primitive::ALL))) {
+                    tied.insert(name, kind);
+                }
+            }
+            let settled = by_name == self.by_name;
+            self.by_name = by_name;
+            self.tied = tied;
+            if settled {
+                break;
+            }
+        }
     }
 
     /// Resolve a unifier variable to its current best kind: the
