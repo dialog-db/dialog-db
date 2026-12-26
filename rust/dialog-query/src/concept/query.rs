@@ -15,6 +15,8 @@ pub mod nesting;
 mod plan_cache;
 /// Per-concept rule management with adornment-keyed plan caching.
 pub mod rules;
+/// A long evaluation lets others run.
+mod turn;
 
 pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
 pub use rules::{ConceptRules, Exact, Installed};
@@ -2792,31 +2794,32 @@ fn merge_candidate(
     key_operand: &str,
     reads: Option<&Reads>,
 ) -> Result<Option<Match>, EvaluationError> {
-    let mut row = fixpoint::Row::new();
-    row.insert("this".to_string(), candidate.this);
+    let mut row = Vec::with_capacity(4);
+    row.push((fixpoint::operand_name("this"), candidate.this));
     let value = match written {
         Some(_) if !candidate.met => return Ok(None),
         Some(written) => written.clone(),
         None => candidate.value,
     };
-    row.insert(ConceptDescriptor::VALUE.to_string(), value);
+    row.push((fixpoint::operand_name(ConceptDescriptor::VALUE), value));
     if let Some(key) = candidate.key {
-        row.insert(key_operand.to_string(), key);
+        row.push((key_operand.into(), key));
     }
     // A field whose layer the caller names by a term reads the primary here
     // (see [`finds_deduced`]); whether the candidate was deduced, and the
     // cause it stands on, bind what an attribute read asks of them.
     if let Some(reads) = reads {
         if let Some(slot) = &reads.slot {
-            row.insert(slot.clone(), Value::Entity(memory_layer()));
+            row.push((slot.as_str().into(), Value::Entity(memory_layer())));
         }
         if reads.deduced.is_some() {
-            row.insert(DEDUCED.to_string(), Value::Boolean(candidate.deduced));
+            row.push((DEDUCED.into(), Value::Boolean(candidate.deduced)));
         }
     }
     if reads.is_some_and(|reads| reads.cause) {
-        row.insert(CAUSE.to_string(), Value::Bytes(vec![0; 32]));
+        row.push((CAUSE.into(), Value::Bytes(vec![0; 32])));
     }
+    let row = row.into_iter().collect();
     let Some(mut merged) = fixpoint::join(input, terms, &row)? else {
         return Ok(None);
     };
@@ -3448,10 +3451,11 @@ where
             .filter_map(|entry| matched.standing_of(&entry.field))
             .max()
     };
+    let operands = fixpoint::operand_names(rule.conclusion());
     let answers = folded
         .iter()
         .filter_map(|matched| {
-            let row = fixpoint::project_complete(rule.conclusion(), matched)?;
+            let row = fixpoint::project_complete(rule.conclusion(), &operands, matched)?;
             Some(fixpoint::Answer::new(row, chosen(matched)))
         })
         .collect();

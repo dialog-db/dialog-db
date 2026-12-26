@@ -20,6 +20,7 @@ use dialog_notation::{Analyzer, Error, Step, check, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::{ConceptConclusion, ConceptQuery};
+use dialog_repository::helpers::fail_recursion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
@@ -2158,10 +2159,62 @@ async fn a_deduction_reads_each_premise_in_the_layer_it_names() -> Result<()> {
     Ok(())
 }
 
+/// A rule that counts without end is left out of every way its relation is
+/// read, in a layer too: each answers what is written. A read of a named layer
+/// or of each layer finds stored facts alone, so it runs no rule and has none
+/// to warn of. What a concept concludes is in no layer, so a read of it names
+/// none, and its premise finds what the primary holds.
+#[dialog_common::test]
+async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"(claim (:todo/climb* integer) :app.todo/climb)
+(claim (:todo/placed* {:at integer}) :app.todo/placed)
+(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(concept (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))"#,
+    )
+    .await?;
+    replica
+        .write(
+            r#"(assert (t:1 :todo/climb* 1 :in memory:a))
+(assert (t:2 :todo/climb* 7))"#,
+        )
+        .await?;
+    let one = "(t:1 :todo/climb* 1)";
+    let two = "(t:2 :todo/climb* 7)";
+    let placed = |row: &str| {
+        let row = row.replace(":todo/climb* ", ":todo/placed* {:at ");
+        row.replace(')', "})")
+    };
+    for (select, rows, warns) in [
+        ("?n))", vec![two], true),
+        ("?n :in memory:a))", vec![one], false),
+        ("?n :in _))", vec![one, two], true),
+        ("?n :in ?l))", vec![one, two], false),
+    ] {
+        let climb = format!("(select (?t :todo/climb* {select}");
+        let concept = climb.replace(":todo/climb* ?n", ":todo/placed* {:at ?n}");
+        let mut reads: Vec<(String, Vec<String>)> =
+            vec![(climb, rows.iter().map(|row| row.to_string()).collect())];
+        if warns {
+            reads.push((concept, vec![placed(two)]));
+        }
+        for (select, rows) in reads {
+            let (answered, said) = replica.warned(&select).await?;
+            assert_eq!(answered, rows, "{select}");
+            assert_eq!(said.len(), usize::from(warns), "{select}: {said:?}");
+            assert!(
+                said.iter().all(|said| said.contains("unsettled")),
+                "{select}: {said:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A view or a concept that nothing selects or subscribes to is never
 /// evaluated. Observed by a tripwire: the view `:todo/page` and the
 /// concept `:todo/placed*` read `:todo/climb*`, which a rule derives from
-/// itself plus one, and so fail whenever they run once it holds a number,
+/// itself plus one and the test makes fail, and so fail whenever they run,
 /// with the engine's `EvaluationError::FixpointDivergence`. Beside them, in one document, a view of
 /// other markup over the same facts, `:todo/plain`, is subscribed alone.
 /// Commits that would make the tripwires fail land, the subscription's
@@ -2183,6 +2236,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (view/html (?t :todo/plain [:h1 ?title]) (?t :todo/title ?title :in memory:a))"#,
     )
     .await?;
+    fail_recursion(&replica.branch, "app.todo/climb");
     let mut plain = replica.watch("(select (t:1 :todo/plain ?v))")?;
     plain.poll(&replica).await?;
     assert_eq!(plain.value(), "");

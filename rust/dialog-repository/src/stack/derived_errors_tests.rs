@@ -34,7 +34,7 @@ use serde_json::{Value as Json, json};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{arrive, test_repo};
+use crate::helpers::{arrive, fail_recursion, test_repo};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
 use crate::rules::error::set_aside_attr;
 use crate::rules::source_attr;
@@ -862,7 +862,7 @@ fn text(the: &str, of: &str, is: &str) -> Changes {
 }
 
 /// Two rules a peer wrote. `probe/climb` of an entity is itself plus one,
-/// a recursion that never ends once some entity holds one. `probe/height`
+/// a recursion the tests make fail ([`fail_recursion`]). `probe/height`
 /// of an entity whose `probe/kind` is `spin` is its `probe/climb`, so a
 /// read of the height of such an entity fails, and of another reads no
 /// recursion.
@@ -961,6 +961,7 @@ async fn full_evaluation_scenario<S: PeerSpace>(
     }
     rule.clone().assert(&mut rules);
     let branch = planted(session, peer, rules).await?;
+    fail_recursion(&branch, "probe/climb");
     let unrelated = stored(&branch, session, "doc/note").await?;
     let stack = branch.stack().perform(session).await?;
     stack
@@ -1027,6 +1028,7 @@ async fn per_seed_evaluation_scenario<S: PeerSpace>(
     }
     rule.clone().assert(&mut rules);
     let branch = planted(session, peer, rules).await?;
+    fail_recursion(&branch, "probe/climb");
     let unrelated = stored(&branch, session, "doc/note").await?;
     let stack = branch.stack().perform(session).await?;
     stack
@@ -1109,6 +1111,7 @@ async fn succession_evaluation_scenario<S: PeerSpace>(
     marked()?.assert(&mut rules);
     rule.clone().assert(&mut rules);
     let branch = planted(session, peer, rules).await?;
+    fail_recursion(&branch, "probe/climb");
     let unrelated = stored(&branch, session, "doc/note").await?;
     let stack = branch.stack().perform(session).await?;
     stack
