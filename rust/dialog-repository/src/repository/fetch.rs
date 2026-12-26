@@ -42,7 +42,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_corpus::tree::selector_range;
+use dialog_corpus::tree::{UnderAttribute, selector_range};
 use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
 
 use crate::repository::archive::TreeEnv;
@@ -344,7 +344,8 @@ async fn warm_source(
     let range = selector_range(selector, &manifest);
     let scope = [range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()];
 
-    let visits = tree.traverse_available_within(&storage, &scope);
+    let sought = UnderAttribute::of(selector);
+    let visits = tree.traverse_available_for(&storage, &scope, sought);
     futures_util::pin_mut!(visits);
     while let Some(visit) = visits.next().await {
         // A present node has landed in the caches, which is the whole

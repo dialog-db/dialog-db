@@ -58,9 +58,9 @@ const COMMIT_TRIPS: usize = 7;
 /// looking the rows up one by one after that takes 10.
 const LAYERED_TRIPS: usize = 7;
 
-type Env = Counting<Peer<VolatileSpace, Session>>;
+pub(super) type Env = Counting<Peer<VolatileSpace, Session>>;
 
-fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
+pub(super) fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
     Ok(Instruction::Assert(
         Fact {
             the: the.parse()?,
@@ -146,14 +146,14 @@ async fn cold_replica() -> Result<(Env, Branch)> {
 }
 
 /// The entity `at`, spread over the tree.
-fn entity(at: usize) -> String {
+pub(super) fn entity(at: usize) -> String {
     format!("id:{:08x}", (at as u32).wrapping_mul(2_654_435_761))
 }
 
 /// A replica at the head of the upstream `write` writes, that holds none of
 /// its blocks, each block it fetches counted, and that fetches nothing on a
 /// guess.
-async fn replica_of(
+pub(super) async fn replica_of(
     write: impl AsyncFnOnce(&Branch, &Peer<VolatileSpace, Session>) -> Result<()>,
 ) -> Result<(Env, Branch)> {
     let seed = Seed::new(1396);

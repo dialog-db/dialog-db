@@ -1,7 +1,7 @@
 use crate::nodes::{Preload, Read};
 use dialog_capability::Provider;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     future::Future,
     marker::PhantomData,
     ops::{Bound, RangeBounds},
@@ -24,8 +24,8 @@ use rkyv::{
 use std::sync::Arc;
 
 use crate::{
-    DecodedKeys, DialogSearchTreeError, Entry, Key, Link, NodeBody, NoveltyOp, PersistentNode,
-    Reading, Value, into_owned,
+    DecodedKeys, DialogSearchTreeError, Entry, IndexView, Key, Link, NodeBody, NoveltyOp,
+    PersistentNode, Reading, Relevance, Value, into_owned,
 };
 
 /// How [`TreeWalker::stream`] materializes the keys of the entries it yields.
@@ -412,7 +412,7 @@ where
         // second `try_stream!` layer measurably bloats every future that
         // embeds a walk (clippy's `large_futures` catches it downstream).
         futures_util::TryStreamExt::map_ok(
-            self.stream_scan::<R, Env, TypedKey<Key>>(range, env, reading),
+            self.stream_scan::<R, Env, TypedKey<Key>, ()>(range, env, reading, ()),
             |entry| Entry::new(entry.key.0, entry.value),
         )
     }
@@ -421,20 +421,23 @@ where
     /// [`KeyHandle`] instead of the typed [`Key`]: a warm leaf's entries
     /// borrow the memoized decoded-keys arena with NO per-entry copy, and
     /// only novelty ops and cold streaming decodes copy. For consumers that
-    /// work on the raw key bytes.
-    pub fn stream_handles<R, Env>(
+    /// work on the raw key bytes. It passes over the subtrees that hold no
+    /// key `sought` is after ([`Relevance`]), without reading them.
+    pub fn stream_handles<R, Env, Sought>(
         self,
         range: R,
         env: &Env,
         reading: Reading,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<KeyHandle, Value>, DialogSearchTreeError>> + ConditionalSend
     where
         R: RangeBounds<Key> + ConditionalSend,
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
+        Sought: Relevance,
     {
-        self.stream_scan::<R, Env, KeyHandle>(range, env, reading)
+        self.stream_scan::<R, Env, KeyHandle, Sought>(range, env, reading, sought)
     }
 
     /// [`stream`](Self::stream) in reverse: the entries within `range`, the
@@ -453,26 +456,28 @@ where
             + ConditionalSync,
     {
         futures_util::TryStreamExt::map_ok(
-            self.stream_scan_reverse::<R, Env, TypedKey<Key>>(range, env, reading),
+            self.stream_scan_reverse::<R, Env, TypedKey<Key>, ()>(range, env, reading, ()),
             |entry| Entry::new(entry.key.0, entry.value),
         )
     }
 
     /// [`stream_reverse`](Self::stream_reverse), yielding each entry's key
     /// as a [`KeyHandle`], as [`stream_handles`](Self::stream_handles) does.
-    pub fn stream_handles_reverse<R, Env>(
+    pub fn stream_handles_reverse<R, Env, Sought>(
         self,
         range: R,
         env: &Env,
         reading: Reading,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<KeyHandle, Value>, DialogSearchTreeError>> + ConditionalSend
     where
         R: RangeBounds<Key> + ConditionalSend,
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
+        Sought: Relevance,
     {
-        self.stream_scan_reverse::<R, Env, KeyHandle>(range, env, reading)
+        self.stream_scan_reverse::<R, Env, KeyHandle, Sought>(range, env, reading, sought)
     }
 
     /// The walk of [`stream_reverse`](Self::stream_reverse) and
@@ -491,11 +496,12 @@ where
     /// held. It warms no sibling ahead: a reader of the greatest keys stops
     /// after a few of them, so a read-ahead would fetch leaves that no one
     /// reads.
-    fn stream_scan_reverse<R, Env, Out>(
+    fn stream_scan_reverse<R, Env, Out, Sought>(
         self,
         range: R,
         env: &Env,
         reading: Reading,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<Out, Value>, DialogSearchTreeError>> + ConditionalSend
     where
         R: RangeBounds<Key> + ConditionalSend,
@@ -503,6 +509,7 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         Out: ScanKey + 'static,
+        Sought: Relevance,
     {
         try_stream! {
             let Some(root) = self.root.clone() else {
@@ -551,13 +558,23 @@ where
 
             'walk: while let Some((node, maybe_index)) = path.pop() {
                 if let NodeBody::Index(index) = node.body() {
-                    let child_index = match maybe_index {
+                    let mut child_index = match maybe_index {
                         // The first child is done: the parent steps left.
                         Some(0) => continue,
                         Some(at) => at - 1,
                         None if index.is_empty() => continue,
                         None => index.len() - 1,
                     };
+                    if sought.selects() {
+                        let mut held = may_hold(&sought, &path, index, child_index)?;
+                        while !held && child_index > 0 {
+                            child_index -= 1;
+                            held = may_hold(&sought, &path, index, child_index)?;
+                        }
+                        if !held {
+                            continue;
+                        }
+                    }
                     let hash = index.hash_at(child_index)?;
                     let next_node = reading.node(env, hash).await?;
                     path.push((node, Some(child_index)));
@@ -648,11 +665,12 @@ where
     /// The walk shared by [`stream`](Self::stream) and
     /// [`stream_handles`](Self::stream_handles); `Out` decides how yielded
     /// keys materialize (see [`ScanKey`]).
-    fn stream_scan<R, Env, Out>(
+    fn stream_scan<R, Env, Out, Sought>(
         self,
         range: R,
         env: &Env,
         reading: Reading,
+        sought: Sought,
     ) -> impl Stream<Item = Result<Entry<Out, Value>, DialogSearchTreeError>> + ConditionalSend
     where
         R: RangeBounds<Key> + ConditionalSend,
@@ -660,6 +678,7 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
         Out: ScanKey + 'static,
+        Sought: Relevance,
     {
         try_stream! {
             // Get the start key. Included/Excluded ranges are identical here,
@@ -682,6 +701,9 @@ where
             let mut entered_range = false;
             let mut warming = FuturesUnordered::new();
             let mut queued = HashSet::new();
+            // What `sought` said of each child, asked once: a node is come
+            // back to for every child the walk reads below it.
+            let mut judged: HashMap<Blake3Hash, bool> = HashMap::new();
 
             'walk: while let Some((node, maybe_index)) = search_path.pop() {
                 let body = node.body();
@@ -690,7 +712,7 @@ where
                     let NodeBody::Index(index) = body else {
                         unreachable!("checked above")
                     };
-                    let child_index = if let Some(index) = maybe_index {
+                    let mut child_index = if let Some(index) = maybe_index {
                         index + 1
                     } else {
                         0
@@ -702,6 +724,26 @@ where
                             Bound::Excluded(bound) => Bound::Excluded(bound.as_ref()),
                             Bound::Unbounded => Bound::Unbounded,
                         })?;
+                        // A child that holds nothing sought is passed over,
+                        // and warmed neither.
+                        if sought.selects() {
+                            for at in child_index..visitable {
+                                let hash = index.hash_at(at)?;
+                                if !judged.contains_key(hash) {
+                                    let held = may_hold(&sought, &search_path, index, at)?;
+                                    judged.insert(hash.clone(), held);
+                                }
+                            }
+                            while child_index < visitable
+                                && judged.get(index.hash_at(child_index)?) == Some(&false)
+                            {
+                                child_index += 1;
+                            }
+                            // The range may go on in the next subtree.
+                            if child_index == index.len() {
+                                continue;
+                            }
+                        }
                         // A sibling the walk moves on to begins at its
                         // separator, and past the range's end so do every
                         // later sibling and every later subtree of the
@@ -738,6 +780,9 @@ where
                         // the walk reads each sibling as it reaches it.
                         for sibling in (child_index + 1)..visitable {
                             let hash = index.hash_at(sibling)?.clone();
+                            if judged.get(&hash) == Some(&false) {
+                                continue;
+                            }
                             if queued.insert(hash.clone()) {
                                 warming.push(reading.warm(env, hash));
                             }
@@ -1251,6 +1296,47 @@ where
             .collect::<Result<Vec<Link>, _>>()?;
         Ok(NonEmpty::from_vec(owned))
     }
+}
+
+/// Whether the child of `index` at `at` may hold a key `sought` is after.
+/// `above` is the path to `index`, each node with the child taken: where
+/// `index` does not bound the child, an ancestor does.
+fn may_hold<Key, Value>(
+    sought: &impl Relevance,
+    above: &IndexedPath<Key, Value>,
+    index: IndexView<'_, Value>,
+    at: usize,
+) -> Result<bool, DialogSearchTreeError>
+where
+    Key: self::Key,
+    Value: self::Value,
+    Value::Archived: for<'a> CheckBytes<
+        Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+    >,
+{
+    let mut from = match at {
+        0 => None,
+        at => Some(index.separator(at)?),
+    };
+    let mut to = match at + 1 < index.len() {
+        true => Some(index.separator(at + 1)?),
+        false => None,
+    };
+    for (node, taken) in above.iter().rev() {
+        if from.is_some() && to.is_some() {
+            break;
+        }
+        let (NodeBody::Index(index), Some(taken)) = (node.body(), *taken) else {
+            continue;
+        };
+        if from.is_none() && taken > 0 {
+            from = Some(index.separator(taken)?);
+        }
+        if to.is_none() && taken + 1 < index.len() {
+            to = Some(index.separator(taken + 1)?);
+        }
+    }
+    Ok(sought.may_hold(from.as_deref(), to.as_deref()))
 }
 
 /// The path taken from the root to a leaf during a tree search.
