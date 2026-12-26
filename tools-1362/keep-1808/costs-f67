@@ -1,0 +1,121 @@
+test repository::branch::zz1808::zz_costs ... volatile
+  layers 1 away 0 open                       get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 read primary 300           get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 read report 4              get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 poll 1 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 read primary 300           get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 read report 4              get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 poll 1 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 commit ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 read primary 301           get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 read report 4              get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 0 poll 1 ok                  get    0 hydrate   0 fork   0 rounds 0
+volatile
+  layers 3 away 0 open                       get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 read primary 300           get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 read report 8              get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 poll 1 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 read primary 300           get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 read report 8              get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 poll 1 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 commit ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 read primary 301           get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 read report 8              get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 0 poll 1 ok                  get    0 hydrate   0 fork   0 rounds 0
+volatile
+  layers 10 away 0 open                       get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 read primary 300           get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 read report 22             get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 poll 1 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 read primary 300           get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 read report 22             get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 poll 1 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 commit ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 read primary 301           get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 read report 22             get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 0 poll 1 ok                  get    0 hydrate   0 fork   0 rounds 0
+volatile
+  layers 1 away 1 open                       get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 read primary 300           get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 read report ERR Layer memory:l0 stands a get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 poll 0 ok                  get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 poll 1 ERR Layer memory:l0 stands at the get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 read primary 300           get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 read report ERR Layer memory:l0 stands a get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 poll 1 ERR Layer memory:l0 stands at the get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 commit ok                  get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 read primary 301           get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 read report ERR Layer memory:l0 stands a get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 poll 0 ok                  get    2 hydrate   0 fork   0 rounds 0
+  layers 1 away 1 poll 1 ERR Layer memory:l0 stands at the get    2 hydrate   0 fork   0 rounds 0
+volatile
+  layers 3 away 1 open                       get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 read primary 300           get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 read report ERR Layer memory:l0 stands a get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 poll 0 ok                  get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 poll 1 ERR Layer memory:l0 stands at the get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 read primary 300           get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 read report ERR Layer memory:l0 stands a get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 poll 1 ERR Layer memory:l0 stands at the get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 commit ok                  get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 read primary 301           get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 read report ERR Layer memory:l0 stands a get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 poll 0 ok                  get    2 hydrate   0 fork   0 rounds 0
+  layers 3 away 1 poll 1 ERR Layer memory:l0 stands at the get    2 hydrate   0 fork   0 rounds 0
+volatile
+  layers 3 away 3 open                       get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 read primary 300           get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 read report ERR Layer memory:l0 stands a get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 poll 0 ok                  get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 poll 1 ERR Layer memory:l0 stands at the get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 read primary 300           get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 read report ERR Layer memory:l0 stands a get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 poll 1 ERR Layer memory:l0 stands at the get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 commit ok                  get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 read primary 301           get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 read report ERR Layer memory:l0 stands a get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 poll 0 ok                  get    6 hydrate   0 fork   0 rounds 0
+  layers 3 away 3 poll 1 ERR Layer memory:l0 stands at the get    6 hydrate   0 fork   0 rounds 0
+volatile
+  layers 10 away 1 open                       get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 read primary 300           get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 read report ERR Layer memory:l0 stands a get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 poll 0 ok                  get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 poll 1 ERR Layer memory:l0 stands at the get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 read primary 300           get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 read report ERR Layer memory:l0 stands a get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 poll 1 ERR Layer memory:l0 stands at the get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 commit ok                  get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 read primary 301           get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 read report ERR Layer memory:l0 stands a get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 poll 0 ok                  get    2 hydrate   0 fork   0 rounds 0
+  layers 10 away 1 poll 1 ERR Layer memory:l0 stands at the get    2 hydrate   0 fork   0 rounds 0
+volatile
+  layers 10 away 10 open                       get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 read primary 300           get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 read report ERR Layer memory:l0 stands a get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 poll 0 ok                  get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 poll 1 ERR Layer memory:l0 stands at the get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 read primary 300           get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 read report ERR Layer memory:l0 stands a get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 poll 0 ok                  get    0 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 poll 1 ERR Layer memory:l0 stands at the get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 commit ok                  get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 read primary 301           get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 read report ERR Layer memory:l0 stands a get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 poll 0 ok                  get   20 hydrate   0 fork   0 rounds 0
+  layers 10 away 10 poll 1 ERR Layer memory:l0 stands at the get   20 hydrate   0 fork   0 rounds 0
+ok

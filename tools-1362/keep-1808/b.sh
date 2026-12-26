@@ -1,0 +1,2 @@
+. $S/ci/env.sh; unset RUSTC_WRAPPER
+for w in "$@"; do cd $S/$w; cp $S/keep-1808/zz1808.rs rust/dialog-repository/src/repository/branch/; find rust -name "*.rs" -exec touch {} +; CARGO_TARGET_DIR=$S/t-1704 cargo test --release -p dialog-repository --lib --no-run -j4 > $S/ci/br-$w 2>&1; echo "$w $?"; grep -A9 "^error" $S/ci/br-$w | head -70; cp $(grep -o "/[^ ()]*/dialog_repository-[0-9a-f]*" $S/ci/br-$w | tail -1) $S/zr-$w; done; echo BDONE
