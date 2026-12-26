@@ -158,13 +158,13 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
 #[dialog_common::test]
 async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
     const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
-        (claim (:k/of* any) :app.k/of)";
+        (claim (:k/held* any) :app.k/held)";
     for (word, found) in [("count", ["2"]), ("distinct", ["#{1 5}"])] {
         let gathers =
             format!("{HELD} (concept (?x :k/size {{:n ({word} ?v)}}) (?x :k/on _) (?x :k/m* ?v))");
         for reads in [
             "(select (?x :k/on true) (?x :k/size {:n ?n}))",
-            "(deduce (?x :k/of* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
+            "(deduce (?x :k/held* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
             "(concept (?x :k/two {:n ?n}) (?x :k/on true) (?x :k/size {:n ?n}))",
         ] {
             let refused = check(&Analyzer::new()?, &format!("{gathers} {reads}"));
@@ -179,8 +179,8 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
         for (rule, select) in [
             (String::new(), format!("(select {instead})")),
             (
-                format!("(deduce (?x :k/of* ?n) {instead})"),
-                "(select (?x :k/of* ?n))".into(),
+                format!("(deduce (?x :k/held* ?n) {instead})"),
+                "(select (?x :k/held* ?n))".into(),
             ),
             (
                 format!("(concept (?x :k/two {{:n ?n}}) {instead})"),
