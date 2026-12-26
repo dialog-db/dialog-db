@@ -34,9 +34,11 @@
 //! *quarantines* a rule of the cycle instead
 //! ([`ProgramAnalysis::quarantined`]), and evaluation leaves it out.
 //! A rule that tests for what it concludes closes a cycle by itself, and is
-//! chosen first, whatever else is installed. Else the rule chosen is the one
-//! of the cycle installed last
-//! ([`Installed`]): every read was well defined before it arrived.
+//! chosen first, whatever else is installed. Else the rule chosen is the
+//! first of the cycle, as they were installed
+//! ([`Installed`]), to close it: every read was well defined before it
+//! arrived. A rule of the cycle that it is there without, as one that only
+//! passes along what another concludes, stays, whenever it was installed.
 //! Among rules installed together it is the one inside the cycle
 //! deriving what the cycle's plainest absence test reads (an `unless`,
 //! an optional read or a fold before a decided read), so the test keeps
@@ -268,6 +270,14 @@ pub enum QuarantineReason {
         /// The greater of the two.
         found: Type,
     },
+    /// The rule makes values, and an evaluation of its recursion left it out
+    /// as more rows were made than a read may
+    /// ([`Unsettled`](crate::source::Unsettled)). Other facts may let it
+    /// answer.
+    Unsettled {
+        /// The concepts of the recursion, sorted.
+        cycle: Vec<Entity>,
+    },
 }
 
 impl Quarantine {
@@ -276,7 +286,7 @@ impl Quarantine {
     pub fn tested(&self) -> Option<&Tested> {
         match &self.reason {
             QuarantineReason::Cycle { tested, .. } => tested.as_ref(),
-            QuarantineReason::TypedRecursion { .. } => None,
+            QuarantineReason::TypedRecursion { .. } | QuarantineReason::Unsettled { .. } => None,
         }
     }
 }
@@ -998,6 +1008,9 @@ pub struct ProgramAnalysis {
     /// The attribute concepts some rule derives, by entity: what an
     /// unregistered concept's selecting rule reads through.
     derived: HashSet<Entity>,
+    /// Since when each rule that needs a relation derived is in force, by
+    /// the rule ([`in_force_since`](Self::in_force_since)).
+    waited: HashMap<Entity, Installed>,
 }
 
 /// The shape of a queried concept's dependency closure, as
@@ -1132,6 +1145,11 @@ fn first_installs<'r>(rules: &'r [RuleEdges<'_>]) -> HashMap<&'r Node, &'r Insta
         *earliest = (*earliest).min(&rule.installed);
     }
     first
+}
+
+/// Whether `rule` needs a relation derived.
+fn waits(rule: &RuleEdges<'_>) -> bool {
+    rule.source.is_some_and(|rule| !rule.needs().is_empty())
 }
 
 /// Since which install `rule` is in force: its own, or, where that is
@@ -1413,14 +1431,13 @@ impl Graph {
     fn of(
         rules: &[RuleEdges<'_>],
         selecting: &HashMap<Node, Vec<(Node, Polarity)>>,
-        quarantined: &[Quarantine],
+        set_aside: &HashSet<Entity>,
         concluded: &HashSet<Node>,
     ) -> Self {
         let mut edges: HashMap<Node, Vec<(Node, Polarity)>> = concluded
             .iter()
             .map(|node| (node.clone(), Vec::new()))
             .collect();
-        let set_aside: HashSet<&Entity> = quarantined.iter().map(|aside| &aside.rule).collect();
         for rule in rules {
             if !set_aside.is_empty() && rule.rule().is_some_and(|id| set_aside.contains(id)) {
                 continue;
@@ -1597,8 +1614,7 @@ impl Graph {
             };
             match rule.rule() {
                 Some(id) if rule.installed != Installed::Builtin => {
-                    let waits = rule.source.is_some_and(|rule| !rule.needs().is_empty());
-                    let since = match waits {
+                    let since = match waits(rule) {
                         true => in_force_since(rule, first.get_or_init(|| first_installs(rules))),
                         false => rule.installed.clone(),
                     };
@@ -1813,7 +1829,7 @@ impl Graph {
     /// that reads itself through a negation, an optional read or an
     /// election.
     fn first_unstratified(&self) -> Option<Vec<Node>> {
-        self.reading_themselves()
+        self.reading_themselves(|_| true)
             .next()
             .map(|component| self.members(component))
     }
@@ -1821,15 +1837,16 @@ impl Graph {
     /// Every component that does, each once, by its least node.
     fn unstratified(&self) -> Vec<usize> {
         let mut met = HashSet::new();
-        self.reading_themselves()
+        self.reading_themselves(|_| true)
             .filter(|component| met.insert(*component))
             .collect()
     }
 
-    /// The component of each node, in order, that reads its own through an
-    /// absence test.
-    fn reading_themselves(&self) -> impl Iterator<Item = usize> {
-        self.nodes.iter().filter_map(|node| {
+    /// The component of each node `of` takes, in order, that reads its own
+    /// through an absence test.
+    fn reading_themselves(&self, of: impl Fn(&Node) -> bool) -> impl Iterator<Item = usize> {
+        let nodes = self.nodes.iter().filter(move |node| of(node));
+        nodes.filter_map(|node| {
             let out = self.edges.get(node)?;
             let here = self.component[self.index_of[node]];
             let reads_itself = out.iter().any(|(target, polarity)| {
@@ -1873,7 +1890,7 @@ fn passing(rules: &[RuleEdges<'_>]) -> Vec<(usize, usize)> {
     places.collect()
 }
 
-/// The graph of `rules` without those `quarantined`, each read of `passing`
+/// The graph of `rules` without those `set_aside`, each read of `passing`
 /// judged by the cycle it is on: as one that decides where a rule of the
 /// cycle makes another value of what it reads of it, else as [`Passing`].
 ///
@@ -1884,19 +1901,16 @@ fn judged(
     rules: &mut [RuleEdges<'_>],
     passing: &[(usize, usize)],
     selecting: &HashMap<Node, Vec<(Node, Polarity)>>,
-    quarantined: &[Quarantine],
+    set_aside: &HashSet<Entity>,
     concluded: &HashSet<Node>,
 ) -> Graph {
     for &(rule, edge) in passing {
         rules[rule].edges[edge].1 = Polarity::Passing;
     }
-    let graph = Graph::of(rules, selecting, quarantined, concluded);
+    let graph = Graph::of(rules, selecting, set_aside, concluded);
     let on = |node: &Node| graph.index_of.get(node).map(|at| graph.component[*at]);
     let live = |rule: &RuleEdges<'_>| {
-        quarantined.is_empty()
-            || rule
-                .rule()
-                .is_none_or(|id| !quarantined.iter().any(|aside| aside.rule == *id))
+        set_aside.is_empty() || rule.rule().is_none_or(|id| !set_aside.contains(id))
     };
     let mut on_cycle: Vec<(usize, usize, usize)> = Vec::new();
     for &(at, edge) in passing {
@@ -1933,7 +1947,30 @@ fn judged(
     for (rule, edge, _) in on_cycle {
         rules[rule].edges[edge].1 = Polarity::Electing { decides: true };
     }
-    Graph::of(rules, selecting, quarantined, concluded)
+    Graph::of(rules, selecting, set_aside, concluded)
+}
+
+/// The rules `quarantined` sets aside.
+fn out_of(quarantined: &[Quarantine]) -> HashSet<Entity> {
+    quarantined.iter().map(|aside| aside.rule.clone()).collect()
+}
+
+/// The first rule of `order`, which together make a cycle that does not
+/// settle, to make one with those before it. `unsettled` says whether one is
+/// left without the rules it is given, the last of the order.
+///
+/// A cycle a few rules make is there with more, so it is searched for by
+/// halves: a cycle of many rules is not judged once for each.
+fn closing(order: &[Entity], mut unsettled: impl FnMut(&[Entity]) -> bool) -> Option<Entity> {
+    let (mut settled, mut closed) = (0, order.len());
+    while closed - settled > 1 {
+        let kept = settled + (closed - settled) / 2;
+        match unsettled(&order[kept..]) {
+            true => closed = kept,
+            false => settled = kept,
+        }
+    }
+    order.get(settled).cloned()
 }
 
 /// The edges a program's rules and concepts contribute, before any rule
@@ -2374,7 +2411,7 @@ impl ProgramAnalysis {
                     &mut edges.rules,
                     &passing,
                     &edges.selecting,
-                    &[],
+                    &HashSet::new(),
                     &edges.concluded,
                 );
             }
@@ -2382,7 +2419,12 @@ impl ProgramAnalysis {
                 true => edges,
                 false => edges.stratified(),
             };
-            let graph = Graph::of(&edges.rules, &edges.selecting, &[], &edges.concluded);
+            let graph = Graph::of(
+                &edges.rules,
+                &edges.selecting,
+                &HashSet::new(),
+                &edges.concluded,
+            );
             if edges.has_collections {
                 let folded = edges.entries.on(&graph.recursive());
                 if !folded.is_empty() {
@@ -2428,7 +2470,8 @@ impl ProgramAnalysis {
         // One rule at a time, until no cycle reads a set it is still
         // deriving through a negation, an optional read or an election.
         let graph = loop {
-            let graph = judged(&mut rules, &passing, &selecting, &quarantined, &concluded);
+            let aside = out_of(&quarantined);
+            let graph = judged(&mut rules, &passing, &selecting, &aside, &concluded);
             let Some(cycle) = graph.first_unstratified() else {
                 // No cycle reads itself so; then each relation a cycle
                 // concludes or reads under two types.
@@ -2439,7 +2482,7 @@ impl ProgramAnalysis {
                 // Without them no cycle is typed twice, and there is none
                 // that was not there with them.
                 quarantined.extend(typed);
-                break Graph::of(&rules, &selecting, &quarantined, &concluded);
+                break Graph::of(&rules, &selecting, &out_of(&quarantined), &concluded);
             };
             let members: HashSet<&Node> = cycle.iter().collect();
             let live = |rule: &RuleEdges<'_>| -> Option<Entity> {
@@ -2496,11 +2539,20 @@ impl ProgramAnalysis {
                     &b.owner,
                 ))
             });
-            // The newest rule feeding the cycle: the rules installed before
-            // it evaluated without one. Among rules of one install, the
-            // one the test would lose: its own rule when it derives what
-            // it tests, else the rule deriving what it reads. Then the
-            // greatest identity.
+            // The rule that closes the cycle over the rules feeding it which
+            // were installed before: those evaluated without one. A rule no
+            // cycle needs, as one that only passes along what another
+            // concludes, is not lost with it, wherever it stands in the order.
+            //
+            // It is not any rule whose removal ends the fault. Where an old
+            // rule makes one cycle with a second rule and another with a
+            // third, only the old one is in both, and the install of the
+            // third would set it aside; so the second goes, and then the
+            // third.
+            //
+            // Among rules of one install, the one the test would lose: its
+            // own rule when it derives what it tests, else the rule deriving
+            // what it reads. Then the greatest identity.
             let preferred = |id: &Entity, rule: &RuleEdges<'_>| -> bool {
                 test.as_ref().is_some_and(|test| {
                     let derives = feeding.iter().any(|(owner, rule)| {
@@ -2513,17 +2565,34 @@ impl ProgramAnalysis {
                     }
                 })
             };
-            let chosen = feeding
+            let mut candidates: Vec<&(Entity, &RuleEdges<'_>)> = feeding
                 .iter()
                 .filter(|(id, _)| alone.is_empty() || alone.contains(id))
-                .max_by(|(a, rule_a), (b, rule_b)| {
-                    (&rule_a.installed, preferred(a, rule_a), a).cmp(&(
-                        &rule_b.installed,
-                        preferred(b, rule_b),
-                        b,
-                    ))
-                })
-                .map(|(id, _)| id.clone());
+                .collect();
+            candidates.sort_by(|(a, rule_a), (b, rule_b)| {
+                (&rule_a.installed, preferred(a, rule_a), a).cmp(&(
+                    &rule_b.installed,
+                    preferred(b, rule_b),
+                    b,
+                ))
+            });
+            // A rule held under several concepts is one rule, where the
+            // last of them stands.
+            let mut met = HashSet::with_capacity(candidates.len());
+            let newest_first = candidates.into_iter().rev().map(|(id, _)| id);
+            let mut order: Vec<Entity> =
+                newest_first.filter(|id| met.insert(*id)).cloned().collect();
+            order.reverse();
+            let chosen = match alone.is_empty() {
+                true => closing(&order, |later| {
+                    let aside = aside.iter().chain(later).cloned().collect();
+                    judged(&mut rules, &passing, &selecting, &aside, &concluded)
+                        .reading_themselves(|node| members.contains(node))
+                        .next()
+                        .is_some()
+                }),
+                false => order.last().cloned(),
+            };
             let Some(rule) = chosen else {
                 // A cycle with no rule to set aside: it stays, and its
                 // absence tests are reported.
@@ -2627,6 +2696,15 @@ impl ProgramAnalysis {
             })
             .collect();
 
+        let mut waited = HashMap::new();
+        if rules.iter().any(waits) {
+            let first = first_installs(&rules);
+            for rule in rules.iter().filter(|rule| waits(rule)) {
+                if let Some(id) = rule.rule() {
+                    waited.insert(id.clone(), in_force_since(rule, &first));
+                }
+            }
+        }
         let analysis = ProgramAnalysis {
             edges,
             aliases,
@@ -2634,6 +2712,7 @@ impl ProgramAnalysis {
             component,
             absences,
             quarantined,
+            waited,
             violations,
             // The caller's, which it gives the analysis it keeps.
             derived: HashSet::new(),
@@ -2985,6 +3064,13 @@ impl ProgramAnalysis {
                 (Some(x), Some(y)) => x == y,
                 _ => false,
             }
+    }
+
+    /// Since which install the rule `rule`, installed at `installed`, is in
+    /// force: from then, or from when a rule deriving a relation it needs
+    /// derived was installed, where that is later.
+    pub fn in_force_since<'s>(&'s self, rule: &Entity, installed: &'s Installed) -> &'s Installed {
+        self.waited.get(rule).unwrap_or(installed)
     }
 
     /// Check the queried concept's dependency closure: a closure
@@ -3620,6 +3706,52 @@ mod tests {
             vec![negating.this()],
             "registered last, the negating rule goes"
         );
+    }
+
+    /// Every order of three rules.
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+
+    /// `b := c, unless a` and `a := b` close the cycle, and `a := a` is on it
+    /// and closes nothing: the later of the two is set aside, and the third
+    /// never, also where it is the newest (#1687).
+    #[dialog_common::test]
+    fn it_keeps_a_rule_of_the_cycle_that_does_not_close_it() {
+        let [a, b, c] = ["aaa", "bbb", "ccc"].map(collection);
+        let negating = rule(&b, &[&c], &[&a]);
+        let closing = rule(&a, &[&b], &[]);
+        let passing = rule(&a, &[&a], &[]);
+        for order in ORDERS {
+            let rules = order.map(|at| [&negating, &closing, &passing][at]);
+            let aside: Vec<Entity> = set_aside(&rules).into_iter().map(|it| it.rule).collect();
+            let later = rules.iter().rfind(|rule| **rule != &passing);
+            assert_eq!(aside, vec![later.unwrap().this()], "{order:?}");
+        }
+    }
+
+    /// Two rules each close a cycle with `b := c, unless a`. A rule installed
+    /// later sets aside none installed before it: where the negating rule was
+    /// first it stays, and both others go; else it goes, and both stay.
+    #[dialog_common::test]
+    fn it_sets_aside_no_rule_for_one_installed_after_it() {
+        let [a, b, c, d] = ["aaa", "bbb", "ccc", "ddd"].map(collection);
+        let negating = rule(&b, &[&c], &[&a]);
+        let closing = [rule(&a, &[&b], &[]), rule(&a, &[&b, &d], &[])];
+        for order in ORDERS {
+            let rules = order.map(|at| [&negating, &closing[0], &closing[1]][at]);
+            let aside: BTreeSet<Entity> = set_aside(&rules).into_iter().map(|it| it.rule).collect();
+            let expected = match order[0] {
+                0 => closing.iter().map(DeductiveRule::this).collect(),
+                _ => BTreeSet::from([negating.this()]),
+            };
+            assert_eq!(aside, expected, "{order:?}");
+        }
     }
 
     /// "A quarantine lifts by itself once a rule of the cycle is

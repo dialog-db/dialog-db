@@ -929,8 +929,8 @@ where
         Second: Differential<Key, Value>,
         Value: PartialEq,
     {
-        // It may end with the first window, and is asked again then.
-        let first = first.fuse();
+        // Either may end with the first window, and is asked again then.
+        let (first, second) = (first.fuse(), second.fuse());
         futures_util::pin_mut!(first, second);
         let (mut window, mut late) = (Window::default(), VecDeque::new());
         let begun = AtomicBool::new(false);
@@ -938,9 +938,9 @@ where
             let opening = self.open_window(&mut window, &mut late, first.as_mut(), storage);
             let ahead = async {
                 begun.store(true, Ordering::Relaxed);
-                let mut window = Window::default();
-                self.fill(&mut window, second.as_mut()).await?;
-                self.open_pending(window.changes.iter(), storage).await;
+                let (mut window, mut late) = (Window::default(), VecDeque::new());
+                self.open_window(&mut window, &mut late, second.as_mut(), storage)
+                    .await?;
                 Ok::<_, DialogSearchTreeError>(window)
             };
             futures_util::pin_mut!(opening, ahead);
@@ -960,6 +960,13 @@ where
             }
         };
         let Some(ahead) = ahead else {
+            // What is applied narrows the windows after it, as more nodes are
+            // told apart then: `second` joins the first window while nothing
+            // is.
+            if window.ended {
+                self.extend_window(&mut window, &mut late, second.as_mut(), storage)
+                    .await?;
+            }
             window.ended = false;
             let changes = first.chain(second);
             return self.apply(window, &mut late, pin!(changes), storage).await;
@@ -1061,7 +1068,7 @@ where
         &self,
         window: &mut Window<Key, Value>,
         late: &mut VecDeque<Change<Key, Value>>,
-        mut changes: Pin<&mut Changes>,
+        changes: Pin<&mut Changes>,
         storage: &Env,
     ) -> Result<(), DialogSearchTreeError>
     where
@@ -1071,6 +1078,27 @@ where
         Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
     {
         window.reset();
+        self.extend_window(window, late, changes, storage).await
+    }
+
+    /// Add to `window` from `changes` until it is full or they end, and open
+    /// it for what is added, as [`open_window`](Self::open_window) does for
+    /// the whole.
+    async fn extend_window<Env, Changes>(
+        &self,
+        window: &mut Window<Key, Value>,
+        late: &mut VecDeque<Change<Key, Value>>,
+        mut changes: Pin<&mut Changes>,
+        storage: &Env,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Changes: Stream<Item = Result<Change<Key, Value>, DialogSearchTreeError>>,
+    {
+        window.ended = false;
+        let open = window.changes.len();
         let whole = loop {
             if window.is_full() {
                 break true;
@@ -1085,7 +1113,8 @@ where
             }
         };
         if whole {
-            self.open_pending(window.changes.iter(), storage).await;
+            self.open_pending(window.changes.range(open..), storage)
+                .await;
             return Ok(());
         }
 
@@ -1095,7 +1124,8 @@ where
             self.open_pending(rest.changes.iter(), storage).await;
             Ok::<_, DialogSearchTreeError>(rest)
         };
-        let (rest, ()) = join(rest, self.open_pending(window.changes.iter(), storage)).await;
+        let opening = self.open_pending(window.changes.range(open..), storage);
+        let (rest, ()) = join(rest, opening).await;
         *late = window.join(rest?);
         Ok(())
     }

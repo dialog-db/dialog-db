@@ -31,8 +31,10 @@ use std::fmt::{Formatter, Result as FmtResult};
 ///   matches it, nothing is yielded: that is a value *mismatch*, not
 ///   absence;
 /// - when the row already binds `is` to `Absent`, the row passes
-///   through only if the entity truly has no fact; a fact would
-///   contradict the claimed absence.
+///   through only if this read finds no value either; one it finds
+///   would contradict the claimed absence. A fact of a type the read
+///   does not take is none it finds, there as in a row that binds
+///   nothing (#1777).
 ///
 /// The associative layer stays scalar: the wrapped query's `is` term
 /// carries a plain value kind, and the widening (`T ∪ Nothing`) is
@@ -214,18 +216,11 @@ impl OptionalAttributeQuery {
                 let claimed_absent = is_term.name().is_some_and(|name| base.absent(name));
 
                 if claimed_absent {
-                    // The row claims the value is absent. A fact for
-                    // this entity in the layer read would contradict that
-                    // claim; no fact confirms it and the row passes
-                    // through unchanged.
-                    let probe = DynamicAttributeQuery::new(
-                        selector.query.the().clone(),
-                        selector.query.of().clone(),
-                        Term::blank(),
-                        Term::blank(),
-                        Some(Cardinality::Many),
-                    )
-                    .with_layer(selector.query.layer().clone());
+                    // The row claims the value is absent. A value this
+                    // read finds for the entity in the layer read would
+                    // contradict that claim; none confirms it and the row
+                    // passes through unchanged.
+                    let probe = selector.contradiction(&is_term);
                     let inner: Pin<Box<dyn Selection + 'a>> =
                         probe.evaluate_within(env, base.clone().seed(), descent.clone());
                     let mut found = false;
@@ -277,6 +272,35 @@ impl OptionalAttributeQuery {
                     yield fallback;
                 }
             }
+        }
+    }
+}
+
+impl OptionalAttributeQuery {
+    /// The read that finds a value where one `is` stands for is there to be
+    /// found: of the type `is` is read as, so that a row is held against what
+    /// this read finds and not against every fact of the relation. Of no type,
+    /// any fact is one, and none has to be elected.
+    fn contradiction(&self, is: &Term<Any>) -> DynamicAttributeQuery {
+        let query = &self.query;
+        let (value, cardinality) = match is.kind() {
+            Some(kind) => (
+                Term::<Any>::blank().with_kind(kind.required()),
+                query.cardinality(),
+            ),
+            None => (Term::blank(), Cardinality::Many),
+        };
+        let probe = DynamicAttributeQuery::new(
+            query.the().clone(),
+            query.of().clone(),
+            value,
+            Term::blank(),
+            Some(cardinality),
+        )
+        .with_layer(query.layer().clone());
+        match query.ranking() {
+            Some(pick) if is.kind().is_some() => probe.ranked(pick.clone()),
+            _ => probe,
         }
     }
 }
@@ -543,6 +567,71 @@ mod tests {
             Selection::try_vec(optional_nickname().evaluate(&source, claims_absent_bob.seed()))
                 .await?;
         assert_eq!(results.len(), 1, "no fact confirms the claimed absence");
+        Ok(())
+    }
+
+    /// A fact the read does not take, of another type, is none it finds, so it
+    /// contradicts no claimed absence. A read of any type finds it. A row that
+    /// claims nothing learns the same of the read, whatever facts there are.
+    #[dialog_common::test]
+    async fn it_checks_claimed_absence_against_what_it_reads() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let (named, numbered, both) = (Entity::new()?, Entity::new()?, Entity::new()?);
+        let nickname = |of: &Entity| the!("person/nickname").of(of.clone());
+        branch
+            .transaction()
+            .assert(nickname(&named).is("Ali".to_string()))
+            .assert(nickname(&numbered).is(5u32))
+            .assert(nickname(&both).is("Ali".to_string()))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        branch
+            .transaction()
+            .assert(nickname(&both).is(5u32))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        for (of, is, missing) in [
+            (&named, Term::<String>::var("nickname").into(), Some(false)),
+            (&named, Term::<u32>::var("nickname").into(), Some(true)),
+            (
+                &numbered,
+                Term::<String>::var("nickname").into(),
+                Some(true),
+            ),
+            (&numbered, Term::<u32>::var("nickname").into(), Some(false)),
+            (&numbered, Term::<Any>::var("nickname"), Some(false)),
+            (&both, Term::<String>::var("nickname").into(), None),
+            (&both, Term::<u32>::var("nickname").into(), None),
+            (&both, Term::<Any>::var("nickname"), Some(false)),
+        ] {
+            for cardinality in [Cardinality::One, Cardinality::Many] {
+                let read = OptionalAttributeQuery::new(
+                    Term::from(the!("person/nickname")),
+                    Term::<Entity>::var("person"),
+                    is.clone(),
+                    Term::blank(),
+                    Some(cardinality),
+                );
+                let mut row = Match::new();
+                row.bind(&Term::var("person"), Value::Entity(of.clone()))?;
+                let mut claims = row.clone();
+                claims.bind_absent(&Term::var("nickname"))?;
+                let found: Vec<Match> =
+                    Selection::try_vec(read.clone().evaluate(&source, row.seed())).await?;
+                let absent = found[0].absent("nickname");
+                assert!(missing.is_none_or(|missing| missing == absent), "{read}");
+                let kept: Vec<Match> =
+                    Selection::try_vec(read.clone().evaluate(&source, claims.seed())).await?;
+                assert_eq!(kept.len(), usize::from(absent), "{read}");
+            }
+        }
         Ok(())
     }
 

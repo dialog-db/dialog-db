@@ -1494,6 +1494,10 @@ mod tests {
             lookups.1
         );
         let facts = cost_of(&env, &replica, written("b/name")).await?;
+        // The same with nothing looked up before, the blocks it shares with
+        // the lookups among those it looks for.
+        let (env, replica) = origin.replica().await?;
+        let alone = cost_of(&env, &replica, written("b/name")).await?;
         for ahead in [true, false] {
             let (env, replica) = origin.replica().await?;
             if !ahead {
@@ -1508,9 +1512,10 @@ mod tests {
                  fetching ahead: {ahead}"
             );
             // The scan sets out beside the lookups, and a block both want is
-            // looked for by each.
+            // looked for in the replica by each, or by one where the other
+            // has it already.
             assert!(
-                read.gets <= lookups.0 + facts.gets + 1,
+                read.gets <= lookups.0 + alone.gets,
                 "{} looks for a block, fetching ahead: {ahead}",
                 read.gets
             );

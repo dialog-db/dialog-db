@@ -66,7 +66,7 @@ use dialog_capability::{Capability, Did, Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionRecord, Version};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::WriteScope;
+use dialog_corpus::tree::{Replaced, WriteScope};
 use dialog_corpus::{
     Change, Changes, DialogCorpusError, Entity, Fact, Relation as CorpusRelation, Select, Selector,
     Statement, Update as _, Value,
@@ -85,6 +85,7 @@ use dialog_query::rule::statement::{Reach, on_entity};
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
+use futures_util::future::try_join;
 use futures_util::{StreamExt as _, stream};
 use std::collections::BTreeSet;
 use std::iter::once;
@@ -150,6 +151,8 @@ pub struct TransactionBatch {
     chain: Vec<(Version, RevisionRecord)>,
     /// The chain tip's causal context, for the branch's context memo.
     context: Option<Arc<Context>>,
+    /// What the chain tip replaced, for a link that amends it.
+    replaced: Replaced,
     /// The branch's shared memos, seeded at publish.
     records: Cache<Version, RevisionRecord>,
     contexts: ContextCache,
@@ -650,10 +653,11 @@ impl BatchPublish {
             base_version,
             induction,
             owed,
-            owing,
+            mut owing,
             bases,
             chain,
             context,
+            replaced: _,
             records,
             contexts,
             induced,
@@ -673,6 +677,7 @@ impl BatchPublish {
             declared,
         } = self.batch;
         let tip = snapshot.revision();
+        let alone = take(&mut owing.alone);
         // Where the chain left each layer the rules owe something, known
         // before the layers are settled.
         let owing = owing.after(&tip, |layer| {
@@ -757,6 +762,7 @@ impl BatchPublish {
                 let edition = standing.map(|(edition, _)| edition);
                 owed.record(edition, &tip, owing, env).await?;
             }
+            owed.note(alone, env).await?;
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
             settle()?;
             let wrote = writes(&shares);
@@ -784,7 +790,17 @@ impl BatchPublish {
         // that drops them.
         let dropped = &snapshot.caches().dropped;
         dropped.save::<_, CommitError>(&bases, env).await?;
-        head.publish(tip.clone(), env).await?;
+        // An effect that met no layer is noted before the mark moves. Where
+        // another writer moved the head and the commit is lost, the note says
+        // nothing of a rule nobody holds, and goes once one is installed.
+        let published = async { Ok::<_, CommitError>(head.publish(tip.clone(), env).await?) };
+        match alone.installed.is_empty() {
+            true => published.await?,
+            false => {
+                let noted = owed.note(alone.clone(), env);
+                try_join(published, noted).await?;
+            }
+        }
         settle()?;
         // The memory layers take their shares only now that the primary's
         // commit is published: a refused publish shows in no layer. Each
@@ -821,7 +837,8 @@ impl BatchPublish {
         // first: a crash between the two leaves the watermark, which the
         // next inducing instant catches up from.
         let standing = induction.read(|mark| mark.edition);
-        owed.record(standing, &tip, owing, env).await?;
+        let recorded = owed.record(standing, &tip, owing, env);
+        try_join(recorded, owed.note(alone, env)).await?;
         advance_watermark(&induction, &tip, base, env).await?;
 
         land()?;
@@ -1309,6 +1326,7 @@ impl TransactionCommit<&Branch> {
                 bases: branch.bases().clone(),
                 chain: Vec::new(),
                 context: None,
+                replaced: Replaced::default(),
                 records: branch.records(),
                 contexts: branch.contexts(),
                 induced,
@@ -1332,6 +1350,7 @@ impl TransactionCommit<&Branch> {
                     revision,
                     record,
                     context,
+                    replaced,
                 } = *minted;
                 let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
                 let version = revision.version();
@@ -1350,6 +1369,7 @@ impl TransactionCommit<&Branch> {
                     bases: branch.bases().clone(),
                     chain: vec![(version, record)],
                     context,
+                    replaced,
                     records: branch.records(),
                     contexts: branch.contexts(),
                     induced,
@@ -1415,6 +1435,7 @@ impl TransactionCommit<TransactionBatch> {
             (true, Some((_, record))) => Some(Amended {
                 record: record.clone(),
                 context: batch.context.clone(),
+                replaced: batch.replaced.clone(),
             }),
             _ => None,
         };
@@ -1484,6 +1505,7 @@ impl TransactionCommit<TransactionBatch> {
         };
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
+        batch.owing.alone.extend(owing.alone);
         if batch.stack.is_some() {
             batch.landing = Some(landing(&dispatched, &induced));
         }
@@ -1506,6 +1528,7 @@ impl TransactionCommit<TransactionBatch> {
                 revision,
                 record,
                 context,
+                replaced,
             } = *minted;
             batch.snapshot.advance(&base, revision.clone(), line)?;
             let version = revision.version();
@@ -1528,6 +1551,7 @@ impl TransactionCommit<TransactionBatch> {
             }
             batch.chain.push((version, record));
             batch.context = context;
+            batch.replaced = replaced;
         }
         batch.read_session();
         Ok(batch)

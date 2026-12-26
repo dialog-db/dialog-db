@@ -17,6 +17,8 @@ mod pick_migration;
 mod quarantine;
 #[cfg(test)]
 mod refuse_tests;
+#[cfg(test)]
+mod sized_float_migration;
 pub(crate) use induce::{Reads, induction_ignores, probe_lines};
 mod query;
 mod retractions;
@@ -614,6 +616,7 @@ impl TransactionCommit<&Snapshot> {
                     revision,
                     record,
                     context,
+                    replaced: _,
                 } = *minted;
                 snapshot.advance(&previous, revision.clone(), lineage)?;
                 // Seed the memos once the head has moved: the next

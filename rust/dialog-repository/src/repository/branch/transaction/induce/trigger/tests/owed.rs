@@ -131,6 +131,7 @@ macro_rules! alone {
 }
 
 mod behind;
+mod saved;
 
 fn note(of: &str) -> Result<Changes> {
     write(PRIMARY, "doc/body", of, "b")
@@ -481,10 +482,13 @@ fn copied(to: &str, from: &str, as_: Option<&str>) -> Result<DeductiveRule> {
 
 /// Three rules that may not answer together, stored in a layer: the newest is
 /// set aside. While what the layer received does not read whole, this replica
-/// writes another of them again, which makes that the newest. What the first
-/// derives fires with that commit, and not again once the layer reads: the
-/// rule stood at its new date before the rest arrived.
-async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+/// writes the one between again, which leaves its place and opens nothing, or
+/// retracts it. A rule a commit retracts itself wakes nothing, so neither
+/// fires what the newest derives, then or once the layer reads: this replica
+/// wrote it before the rest arrived. What is written later fires where the
+/// newest answers. Where a peer then retracts the one this replica wrote
+/// again, the newest answers what stood, and that fires.
+async fn own_rules<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
     let repo = test_repo(&operator, &peer).await;
     let closing = copied("x/v", "x/v", None)?;
     let rules = [
@@ -519,14 +523,33 @@ async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
         rows.associate("doc/body".parse()?, of, body, Cardinality::Many);
     }
     let later = mint_apart(&repo, &operator, "rules", rows).await?;
-    let anew = || -> Result<Changes> {
+    let again = || -> Result<Changes> {
         let mut changes = Changes::new();
         closing.clone().assert(&mut changes);
         Ok(changes.into_layer(OTHER.parse()?))
     };
 
+    let gone = || -> Result<Changes> {
+        let mut changes = Changes::new();
+        closing.clone().retract(&mut changes);
+        Ok(changes.into_layer(OTHER.parse()?))
+    };
+
+    // A peer retracts the one between, after all of it.
+    let mut rows = Changes::new();
+    closing.clone().retract(&mut rows);
+    let without = mint_apart(&repo, &operator, "rules", rows).await?;
+
     let mut held = HashSet::new();
-    for name in ["plain", "main"] {
+    for (name, retracted, by_a_peer) in [
+        ("plain-again", false, false),
+        ("main-again", false, false),
+        ("plain-again-then-gone", false, true),
+        ("main-again-then-gone", false, true),
+        ("plain", true, false),
+        ("main", true, false),
+    ] {
+        let reads = name.starts_with("plain");
         let branch = repo.branch(name).open().perform(&operator).await?;
         declare(&branch, &operator).await?;
         let other = LayerDeclaration::new(OTHER.parse()?, LayerType::Branch);
@@ -538,8 +561,11 @@ async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
 
         point_at(&branch, &operator, OTHER, &later).await?;
         let failing = Failing::new(operator.clone());
-        if name == "plain" {
+        if reads {
             stacked!(branch, &operator, note("doc:9")?);
+            // A block a cache holds is not asked for, and which leaf holds
+            // what differs from run to run: the write asks for all it needs.
+            HeldCaches::of(&operator).clear();
         } else {
             let blocks = [Blake3Hash::from(*later.tree.hash())];
             let blocks = reachable_blocks(&operator, branch.of(), blocks).await?;
@@ -548,12 +574,26 @@ async fn redated<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Res
             }
         }
         let through = repo.branch(name).open().perform(&failing).await?;
-        stacked!(through, &failing, anew()?);
+        let change = if retracted { gone()? } else { again()? };
+        stacked!(through, &failing, change);
         held = failing.asked();
-        assert_eq!(failing.failed() > 0, name == "main");
-        assert_eq!(fired(&branch, &operator).await?, [row("doc:1", "a")]);
-        stacked!(branch, &operator, note("doc:10")?);
+        assert_eq!(failing.failed() > 0, !reads, "{name}");
         assert_eq!(fired(&branch, &operator).await?, NONE, "{name}");
+        if by_a_peer {
+            point_at(&branch, &operator, OTHER, &without).await?;
+            stacked!(branch, &operator, note("doc:10")?);
+            let fires = [row("doc:1", "a")];
+            assert_eq!(fired(&branch, &operator).await?, fires, "{name}");
+            stacked!(branch, &operator, note("doc:11")?);
+            assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: once");
+            continue;
+        }
+        stacked!(branch, &operator, note("doc:10")?);
+        assert_eq!(fired(&branch, &operator).await?, NONE, "{name}: later");
+        stacked!(branch, &operator, write(PRIMARY, "x/s", "doc:2", "a")?);
+        let fires = [row("doc:2", "a")];
+        let fires = &fires[usize::from(!retracted)..];
+        assert_eq!(fired(&branch, &operator).await?, fires, "{name}: written");
     }
     Ok(())
 }
@@ -812,9 +852,9 @@ on_both_providers! {
     withdrawn:
         it_owes_a_withdrawn_layer_nothing_on_a_volatile_replica,
         it_owes_a_withdrawn_layer_nothing_on_a_filesystem_replica;
-    redated:
-        it_fires_once_what_a_rule_dated_anew_uncovers_on_a_volatile_replica,
-        it_fires_once_what_a_rule_dated_anew_uncovers_on_a_filesystem_replica;
+    own_rules:
+        it_fires_nothing_for_a_rule_it_wrote_again_or_retracted_itself_on_a_volatile_replica,
+        it_fires_nothing_for_a_rule_it_wrote_again_or_retracted_itself_on_a_filesystem_replica;
     own_writes:
         it_fires_its_own_writes_once_while_owed_on_a_volatile_replica,
         it_fires_its_own_writes_once_while_owed_on_a_filesystem_replica;

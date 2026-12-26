@@ -9,7 +9,7 @@ use dialog_corpus::DialogCorpusError;
 use super::*;
 use crate::CommitError;
 
-const THIRD: &str = "memory:third";
+pub(super) const THIRD: &str = "memory:third";
 const LOG: &str = "memory:log";
 const FILLER: usize = 1500;
 
@@ -19,7 +19,7 @@ mod claims;
 /// adds the title the primary holds to `memory:log`: a firing that reads every
 /// layer, as one that writes into the primary or replaces a value does, fails
 /// its commit while one is away.
-fn effect_on(on: &str) -> Result<Changes> {
+pub(super) fn rule_on(on: &str) -> Result<InductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let seen = json!({
         "the": "log/seen",
@@ -40,16 +40,21 @@ fn effect_on(on: &str) -> Result<Changes> {
             }
         ]
     }))?;
-    let mut changes = Changes::new();
     let label = Label {
         trigger: Some("cmd/done".into()),
     };
-    rule.labeled(label)?.assert(&mut changes);
+    Ok(rule.labeled(label)?)
+}
+
+/// What saves [`rule_on`].
+pub(super) fn effect_on(on: &str) -> Result<Changes> {
+    let mut changes = Changes::new();
+    rule_on(on)?.assert(&mut changes);
     Ok(changes)
 }
 
 /// The branch `name` with its layers and titles for `documents`.
-async fn layered<S: PeerSpace>(
+pub(super) async fn layered<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     name: &str,
@@ -71,7 +76,10 @@ async fn layered<S: PeerSpace>(
 }
 
 /// [`super::fired`], of what the effects wrote into `memory:log`.
-async fn fired<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Result<Vec<String>> {
+pub(super) async fn fired<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
     branch.refresh(operator).await?;
     let stack = branch.stack().perform(operator).await?;
     let rows = seen(&stack, operator, Some(LOG)).await?;
@@ -92,12 +100,12 @@ fn taken(rows: &[String]) -> Result<Changes> {
     Ok(taken)
 }
 
-fn root(minted: &Revision) -> Blake3Hash {
+pub(super) fn root(minted: &Revision) -> Blake3Hash {
     Blake3Hash::from(*minted.tree.hash())
 }
 
 /// Commit through a stack of its own that does not read `blocks`.
-async fn commit_without<S: PeerSpace>(
+pub(super) async fn commit_without<S: PeerSpace>(
     repo: &Repository<Credential>,
     operator: &Peer<S, Session>,
     name: &str,

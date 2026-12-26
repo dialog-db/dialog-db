@@ -495,3 +495,35 @@ operator, plus the rules a review found failing the upgrade
 (`uint < SignedInt(0)`, `uint < Float(0.0)`) and the infinite bounds
 of each kind (`int <= inf`, `float < inf`, `uint? <= inf`, which move,
 and `float >= inf`, `float > inf`, which do not), 111 in all.
+
+# Fixtures of rules over a sized float
+
+`v0.5.0-sized-floats.json` is what 0.5.0 stores for rules that read or
+conclude a `float:32` or a `float:64`, and what it answered from them. For
+each of the two types there are nine cases: a value copied, a join of two
+relations, one concept naming both, a constant, a comparison, a sum, a
+cardinality-many read, an optional field, and a rule over what another
+derives, whose concept is transient. A case holds the facts 0.5.0 wrote in
+`dialog.rule/` and `dialog.concept/` (`installed`), the facts committed after
+(`facts`), the concepts asked for (`ask`, as 0.5.0 spells them) and the rows
+of each (`answers`). It was captured on a checkout of `v0.5.0`, by a test
+that installs each case's rules on a branch, commits its facts and reads
+both back.
+
+# Fixtures of rules typed by the order of their premises
+
+`notation-f678185cd.json` is what `feat/notation-integration` at
+`f678185cd` stores for two deductive rules concluding `x/v`, which that
+revision typed in the order their premises are written (#1718):
+
+- `length-read-as-integer` concludes the length of the text a thing holds
+  under `x/t` where `x/n`, read as an integer, is that number. It was
+  accepted with the read of `x/n` written last, and the body it stored, with
+  the reads first, was refused.
+- `three-by-one-and-a-half` concludes `1 + 2`, times `1.5`, of each thing
+  with a natural under `x/n`. It was accepted in every order and answered
+  nothing.
+
+Each was compiled there from its JSON, and its facts are the instructions
+`Statement::assert` made of it. `../../stored_premise_order_tests.rs` lands
+both as a peer's facts.

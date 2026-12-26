@@ -281,6 +281,16 @@ pub(crate) fn standing(versions: &[Version]) -> Option<(Edition, [u8; 32])> {
         .max()
 }
 
+/// Since when a row of `versions` has held, as
+/// [`FactView::first_standing`](dialog_corpus::FactView::first_standing)
+/// computes it.
+pub(crate) fn first_standing(versions: &[Version]) -> Option<(Edition, [u8; 32])> {
+    versions
+        .iter()
+        .map(|version| (version.edition, make_reference(version.key_bytes())))
+        .min()
+}
+
 /// Every pointer claim `root`, a primary's tree, holds of `layer`: each
 /// `dialog.branch/revision` claim paired with the `dialog.branch/tree`
 /// claim the same commit wrote. A claim of one cell with no partner in
