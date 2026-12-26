@@ -238,3 +238,29 @@ async fn it_elects_each_field_by_its_own_claims() -> Result<()> {
     );
     Ok(())
 }
+
+/// A concept is the same whatever its fields are called, and a stored rule
+/// keeps no name its author gave: what a rule concludes is answered under
+/// the names asked, here each the other's in the rule.
+#[dialog_common::test]
+async fn it_answers_under_the_names_asked_what_a_rule_concludes_under_others() -> Result<()> {
+    let asked = concept(json!({ "left": one("left/value"), "right": one("right/value") }));
+    let ruled = concept(json!({ "left": one("right/value"), "right": one("left/value") }));
+    let number = Value::UnsignedInt;
+    let commits = [vec![
+        (the!("next/value"), "a:1", Value::Entity(entity("a:2"))),
+        (the!("left/value"), "a:2", number(9)),
+        (the!("right/value"), "a:2", number(1)),
+    ]];
+    let expected: Vec<String> = ["a:1", "a:2"]
+        .map(|of| row(of, &[&number(9), &number(1)]))
+        .into();
+    for ruled in [&asked, &ruled] {
+        let rules = vec![following(ruled)?];
+        assert_eq!(
+            answered(&commits, rules, &asked, &["left", "right"]).await?,
+            expected
+        );
+    }
+    Ok(())
+}

@@ -2415,7 +2415,8 @@ async fn it_draws_an_item_once_through_one_value_and_through_many() -> Result<()
 }
 
 /// Two lists beside each other go the same way without knowing of each
-/// other: what only one of them needs filters that one alone.
+/// other: each asks for all that the premises ask of what it shows, also
+/// for what the other shows, and a list inside a row takes that on itself.
 #[dialog_common::test]
 async fn it_reads_for_each_list_only_what_it_needs() -> Result<()> {
     let members = [
@@ -2428,7 +2429,7 @@ async fn it_reads_for_each_list_only_what_it_needs() -> Result<()> {
     let with = |view: &'static str| [members.as_slice(), &[view]].concat();
     finds(
         &with("(?view = [:main {:of ?c} [:div ... #{[:p ?t]}] [:div ... #{[:p ?n]}]])"),
-        r#"<main of="e:0"><div><p>r</p></div><div><p>n1</p><p>n2</p></div></main>"#,
+        r#"<main of="e:0"><div><p>r</p></div><div><p>n1</p></div></main>"#,
     )
     .await?;
     finds(
@@ -2438,7 +2439,7 @@ async fn it_reads_for_each_list_only_what_it_needs() -> Result<()> {
             "(?s :s/tag* ?t)",
             "(?view = [:main [:div ... #{[:p {:of ?s}]}]               [:div ... #{[:p {:of ?s} [:div ... #{[:p ?t]}]]}]])",
         ],
-        r#"<main><div><p of="e:1"></p><p of="e:2"></p></div><div><p of="e:1"><div><p>r</p></div></p><p of="e:2"><div></div></p></div></main>"#,
+        r#"<main><div><p of="e:1"></p></div><div><p of="e:1"><div><p>r</p></div></p><p of="e:2"><div></div></p></div></main>"#,
     )
     .await?;
     finds(
@@ -2586,40 +2587,42 @@ async fn it_reads_the_name_of_what_a_row_shows() -> Result<()> {
     .await
 }
 
-/// A relation between what two lists beside each other show belongs to
-/// neither, whether it is asked for or excluded.
+/// A relation between what two lists beside each other show is asked by
+/// each of them, whether it is asked for or excluded: of the things there
+/// are, those that some topic of the page is so related to.
 #[dialog_common::test]
-async fn it_refuses_a_relation_between_two_lists() -> Result<()> {
-    for relation in ["(?a :s/block* ?b)", "(unless (?a :s/block* ?b))"] {
+async fn it_asks_a_relation_between_two_lists_of_each() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/has* e:1))
+        (assert (page:1 :s/has* e:2)) (assert (page:1 :s/to* e:3)) (assert (page:1 :s/to* e:4))
+        (assert (e:1 :s/block* e:3)) (assert (e:2 :s/block* e:3)) (assert (e:2 :s/block* e:4))"#;
+    for (relation, drawn) in [
+        (
+            "(?a :s/block* ?b)",
+            "<main><div><p>e:1</p><p>e:2</p></div><div><p>e:3</p><p>e:4</p></div></main>",
+        ),
+        (
+            "(unless (?a :s/block* ?b))",
+            "<main><div><p>e:1</p></div><div><p>e:4</p></div></main>",
+        ),
+    ] {
         let body = [
             "(?p :s/title _)",
             "(?p :s/has* ?a)",
             "(?p :s/to* ?b)",
             relation,
-            "(?view = [:main [:div ... #{[:p {:of ?a}]}] [:div ... #{[:p {:of ?b}]}]])",
+            "(?view = [:main [:div ... #{[:p ?a]}] [:div ... #{[:p ?b]}]])",
         ];
-        for first in 0..body.len() {
-            let mut body = body;
-            body.rotate_left(first);
-            let refused = refusal(
-                &[model::DOC],
-                &format!("(view/html (?p :s/view ?view) {})", body.join(" ")),
-            );
-            assert!(
-                matches!(&refused, Error::Shape(ShapeError::Crossed { premise }) if premise.contains("block")),
-                "{refused:?}"
-            );
-        }
+        finds_in(facts, &body, drawn).await?;
     }
     Ok(())
 }
 
 /// What a list holds is the same whether a list beside it shows what its
-/// rows go through or not: an author stands once for each message, whose
-/// links stand inside.
+/// rows go through or not: an author stands once, with the links of all
+/// their messages inside.
 #[dialog_common::test]
 async fn it_draws_a_list_alike_whatever_a_list_beside_it_shows() -> Result<()> {
-    let list = r#"<div><p of="e:3"><div><p of="e:3"></p></div></p><p of="e:3"><div><p of="e:3"></p></div></p></div>"#;
+    let list = r#"<div><p of="e:3"><div><p of="e:3"></p></div></p></div>"#;
     let body = [
         "(?p :s/title _)",
         "(?p :s/has* ?m)",
@@ -3031,8 +3034,9 @@ async fn it_ties_a_list_to_the_row_it_stands_in_whatever_other_lists_show() -> R
     .await
 }
 
-/// The premises between two rows form a ring, so a row can be held from
-/// either side. What the variables are called does not choose the side.
+/// The premises between two rows form a ring, so a row can be found from
+/// either side. It asks for both, and what the variables are called does
+/// not choose one.
 #[dialog_common::test]
 async fn it_draws_a_ring_of_premises_the_same_under_other_names() -> Result<()> {
     let namings = [
@@ -3062,11 +3066,313 @@ async fn it_draws_a_ring_of_premises_the_same_under_other_names() -> Result<()> 
         finds_in(
             r#"(assert (page:1 :s/title "Home")) (assert (e:2 :s/by e:4)) (assert (e:3 :s/by e:2))"#,
             &premises,
-            "<main><div><p><b>e:3</b><div></div></p></div></main>",
+            "<main><div></div></main>",
         )
         .await?;
+        let found = r#"(assert (page:1 :s/title "Home")) (assert (e:2 :s/by e:4)) (assert (e:3 :s/by e:2))
+            (assert (e:5 :s/has* e:3)) (assert (e:5 :s/has* e:6))"#;
+        let drawn = "<main><div><p><b>e:3</b><div></div></p></div></main>";
+        finds_in(found, &premises, drawn).await?;
     }
     Ok(())
+}
+
+/// What the page both has and lists under a key is one message of two. A
+/// list of them reads that entry whatever a list or a count beside it shows
+/// of it: its rows are those it has alone.
+#[dialog_common::test]
+async fn it_keeps_an_entry_that_ties_a_list_whoever_shows_its_key() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home"))
+        (assert (page:1 :s/log {"a" e:1})) (assert (page:1 :s/log {"b" e:2}))
+        (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:3))
+        (assert (e:1 :s/name "n1")) (assert (e:2 :s/name "n2")) (assert (e:3 :s/name "n3"))"#;
+    let one = "<div><p>e:1</p></div>";
+    for (beside, name, drawn) in [
+        ("", "?m", ""),
+        ("[:div ... {?k [:p ?k]}]", "?m", "<div><p>a</p></div>"),
+        ("[:div ... #{[:p ?k ?m]}]", "?m", "<div><p>ae:1</p></div>"),
+        ("[:div ... {?k [:p ?k]}]", "?n", "<div><p>a</p></div>"),
+        ("[:p (count ?k)]", "?m", "<p>1</p>"),
+    ] {
+        let mut premises = vec![
+            "(?p :s/title _)".to_string(),
+            "(?p :s/log {?k ?m})".to_string(),
+            "(?p :s/has* ?m)".to_string(),
+            format!("(?view = [:main [:div ... #{{[:p {name}]}}] {beside}])"),
+        ];
+        if name == "?n" {
+            premises.push("(?m :s/name ?n)".to_string());
+        }
+        let premises: Vec<&str> = premises.iter().map(String::as_str).collect();
+        let first = match name {
+            "?n" => "<div><p>n1</p></div>",
+            _ => one,
+        };
+        finds_in(facts, &premises, &format!("<main>{first}{drawn}</main>")).await?;
+    }
+    let counted = [
+        "(?p :s/title _)",
+        "(?p :s/log {?k ?m})",
+        "(?p :s/has* ?m)",
+        "(?view = [:main [:p (count ?m)] [:div ... {?k [:p ?k]}]])",
+    ];
+    finds_in(facts, &counted, "<main><p>1</p><div><p>a</p></div></main>").await
+}
+
+/// The page has no owner, so nothing it has is its owner's: the list is
+/// empty and the page stands, also with a list of what the owner has inside
+/// the row or beside it. A list inside that shows the owner takes the owner
+/// on itself, and the row stands with that one empty. It makes no difference
+/// whether it shows the owner or their name.
+#[dialog_common::test]
+async fn it_keeps_the_page_whatever_stands_inside_an_empty_list() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home"))
+        (assert (page:1 :s/has* e:1)) (assert (e:1 :s/name "n1"))"#;
+    let own = [
+        "(?p :s/title ?t)",
+        "(?p :s/has* ?m)",
+        "(?m :s/by ?o)",
+        "(?p :s/by ?o)",
+    ];
+    let inside = "[:div ... #{[:p ?m ... #{[:b ?n]}]}]";
+    for (more, view, drawn) in [
+        (&[][..], "[:div ... #{[:p ?m]}]", "<div></div>"),
+        (
+            &[][..],
+            "[:div ... #{[:p ?m ... #{[:b ?o]}]}]",
+            "<div><p>e:1</p></div>",
+        ),
+        (&["(?o :s/name ?n)"], inside, "<div><p>e:1</p></div>"),
+        (
+            &["(?o :s/has* ?c)", "(?c :s/name ?n)"],
+            inside,
+            "<div></div>",
+        ),
+        (
+            &["(?o :s/has* ?c)", "(?c :s/name ?n)"],
+            "[:div ... #{[:p ?m]}] [:div ... #{[:b ?n]}]",
+            "<div></div><div></div>",
+        ),
+    ] {
+        let view = format!("(?view = [:main [:b ?t] {view}])");
+        let mut premises = own.to_vec();
+        premises.extend(more);
+        premises.push(&view);
+        let drawn = format!("<main><b>Home</b>{drawn}</main>");
+        finds_in(facts, &premises, &drawn).await?;
+    }
+    Ok(())
+}
+
+/// Rooms and channels, by the four sentences that say which rows there are
+/// (`design/views/differential-subscriptions.md`, §2): what tells rows apart
+/// is what they show; a list's rows follow from the premises, the page and
+/// the lists around it, and what is written inside its own row; what stands
+/// beside it changes nothing; and what the page or a row determines is asked
+/// by that page or row, unless a list inside shows what it leads to.
+#[dialog_common::test]
+async fn it_draws_the_rows_that_the_four_sentences_say() -> Result<()> {
+    // Two rooms, one with a message; the first is the page's one channel,
+    // which has no members, and nobody's note.
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one e:1))
+        (assert (page:1 :s/has* e:1)) (assert (page:1 :s/has* e:2))
+        (assert (e:1 :s/name "general")) (assert (e:2 :s/name "random"))
+        (assert (e:1 :s/has* e:3)) (assert (e:3 :s/at "hello"))
+        (assert (e:3 :s/by e:4)) (assert (e:4 :s/name "ann")) (assert (e:3 :s/tag* "x"))"#;
+    let rooms = "(?p :s/has* ?c) (?c :s/name ?n) (?c :s/has* ?m) (?m :s/at ?x)";
+    let one = "(?p :s/one ?c) (?c :s/has* ?m) (?c :s/block* ?q)";
+    let row = "(?p :s/has* ?r) (?r :s/has* ?m) (?m :s/by ?o) (?o :s/block* ?q)";
+    for (premises, view, drawn) in [
+        // A page has many rooms and determines none of them.
+        (
+            rooms.to_string(),
+            "[:ul ... #{[:p ?n]}]",
+            "<ul><p>general</p></ul>",
+        ),
+        (
+            rooms.to_string(),
+            "[:ul ... #{[:p ?n ... #{[:b ?x]}]}]",
+            "<ul><p>general<b>hello</b></p><p>random</p></ul>",
+        ),
+        (
+            rooms.to_string(),
+            "[:ul ... #{[:p ?n]}] [:ul ... #{[:b ?x]}]",
+            "<ul><p>general</p></ul><ul><b>hello</b></ul>",
+        ),
+        (
+            rooms.to_string(),
+            "[:ul ... #{[:p ?n]}] [:i (count ?m)]",
+            "<ul><p>general</p></ul><i>1</i>",
+        ),
+        // Its one channel is as the page itself: that it has a member is
+        // asked by the page where nothing shows one, whether the list shows
+        // the messages or their texts, and by the list of members else.
+        (one.to_string(), "[:ul ... #{[:p ?m]}]", ""),
+        (format!("{one} (?m :s/at ?x)"), "[:ul ... #{[:p ?x]}]", ""),
+        (
+            one.to_string(),
+            "[:ul ... #{[:p ?m]}] [:ul ... #{[:b ?q]}]",
+            "<ul><p>e:3</p></ul><ul></ul>",
+        ),
+        (
+            format!("{one} (?m :s/at ?x) (?q :s/name ?n)"),
+            "[:ul ... #{[:p ?x]}] [:ul ... #{[:b ?n]}]",
+            "<ul><p>hello</p></ul><ul></ul>",
+        ),
+        (
+            one.to_string(),
+            "[:ul ... #{[:p ?m]}] [:i (count ?q)]",
+            "<ul><p>e:3</p></ul><i>0</i>",
+        ),
+        (
+            "(?p :s/one ?c) (?c :s/has* ?m) (unless (?c :s/name \"general\"))".to_string(),
+            "[:ul ... #{[:p ?m]}]",
+            "",
+        ),
+        // So is the one author of a message to the message's row.
+        (
+            row.to_string(),
+            "[:ul ... #{[:p ?m [:u ... #{[:b ?o]}]]}]",
+            "<ul><p>e:3<u></u></p></ul>",
+        ),
+        (
+            format!("{row} (?o :s/tag* ?t)"),
+            "[:ul ... #{[:p ?m [:u ... #{[:b ?t]}]]}]",
+            "<ul></ul>",
+        ),
+        (
+            format!("{row} (?o :s/tag* ?t)"),
+            "[:ul ... #{[:p ?m [:u ... #{[:b ?t]}] [:u ... #{[:b ?q]}]]}]",
+            "<ul><p>e:3<u></u><u></u></p></ul>",
+        ),
+    ] {
+        let title = "(?p :s/title _)".to_string();
+        let view = format!("(?view = [:main {view}])");
+        let split = premises.replace(") (", ")\n(");
+        let mut body: Vec<&str> = vec![&title];
+        body.extend(split.lines());
+        body.push(&view);
+        let drawn = match drawn {
+            "" => String::new(),
+            drawn => format!("<main>{drawn}</main>"),
+        };
+        finds_in(facts, &body, &drawn).await?;
+    }
+    Ok(())
+}
+
+/// A second way from the page to what it determines and lists go through is
+/// asked by each of them, one or two, so the page stands with them empty. A
+/// condition on what a list shows is that list's, also where the page counts
+/// its rows.
+#[dialog_common::test]
+async fn it_asks_each_list_every_way_to_what_the_page_determines() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one c:1))
+        (assert (c:1 :s/by a:1)) (assert (a:1 :s/name "ann")) (assert (a:1 :s/by b:1))
+        (assert (c:1 :s/has* m:1)) (assert (c:1 :s/to* t:1))"#;
+    let owned = [facts, "(assert (c:1 :s/inside page:1))"].concat();
+    let messages = "[:div ... #{[:p ?m]}]";
+    let topics = "[:div ... #{[:b ?t]}]";
+    let drawn = ["<div><p>m:1</p></div>", "<div><b>t:1</b></div>"];
+    let premises = [
+        "(?p :s/title _)",
+        "(?p :s/one ?c)",
+        "(?c :s/inside ?p)",
+        "(?c :s/has* ?m)",
+        "(?c :s/to* ?t)",
+    ];
+    let one = format!("(?view = [:main {messages}])");
+    let two = format!("(?view = [:main {messages} {topics}])");
+    for (count, view, empty, drawn) in [
+        (4, &one, "<div></div>", drawn[0].to_string()),
+        (5, &two, "<div></div><div></div>", drawn.concat()),
+    ] {
+        let body = [&premises[..count], &[view]].concat();
+        let drawn = format!("<main>{drawn}</main>");
+        finds_in(facts, &body, &format!("<main>{empty}</main>")).await?;
+        finds_in(&owned, &body, &drawn).await?;
+    }
+    // Nobody is above the owner of who owns the author the list shows.
+    let own = [
+        "(?p :s/title _)",
+        "(?p :s/one ?c)",
+        "(?c :s/by ?a)",
+        "(?a :s/name ?n)",
+        "(?a :s/by ?b)",
+        "(?b :s/has* ?m)",
+        "(?b :s/by _)",
+        "(?m :s/tag* ?t)",
+    ];
+    let list = "[:div ... #{[:p ?n ... #{[:b ?t]}]}]";
+    for (count, drawn) in [("", ""), ("[:i (count ?n)]", "<i>0</i>")] {
+        let view = format!("(?view = [:main {count} {list}])");
+        let drawn = format!("<main>{drawn}<div></div></main>");
+        finds_in(facts, &[&own[..], &[&view]].concat(), &drawn).await?;
+    }
+    Ok(())
+}
+
+/// Two lists inside an author's row go through a message that no row shows,
+/// one to its tags and one to its links. Each asks for both, as it does
+/// alone, and the author stands with neither.
+#[dialog_common::test]
+async fn it_asks_all_of_a_hidden_thing_in_each_list_that_goes_through_it() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home"))
+        (assert (page:1 :s/has* m:1)) (assert (m:1 :s/by a:1)) (assert (m:1 :s/to* t:1))"#;
+    let tagged = r#"(assert (page:1 :s/has* m:2)) (assert (m:2 :s/by a:1))
+        (assert (m:2 :s/to* t:2)) (assert (m:2 :s/tag* "x"))"#;
+    let tagged = [facts, tagged].concat();
+    let body = [
+        "(?p :s/title _)",
+        "(?p :s/has* ?m)",
+        "(?m :s/by ?a)",
+        "(?m :s/tag* ?g)",
+        "(?m :s/to* ?t)",
+        "(?view = [:main ... #{[:p ?a [:u ... #{[:b ?g]}] [:u ... #{[:i ?t]}]]}])",
+    ];
+    finds_in(facts, &body, "<main><p>a:1<u></u><u></u></p></main>").await?;
+    let drawn = "<main><p>a:1<u><b>x</b></u><u><i>t:2</i></u></p></main>";
+    finds_in(&tagged, &body, drawn).await
+}
+
+/// An author stands once with all their messages, from however many
+/// sections, and whatever stands beside: blocks of one of them, or a list of
+/// their notes, of which the other has none.
+#[dialog_common::test]
+async fn it_draws_an_author_once_with_all_their_messages() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home"))
+        (assert (page:1 :s/has* s:1)) (assert (page:1 :s/has* s:2))
+        (assert (s:1 :s/has* m:1)) (assert (s:1 :s/has* m:2)) (assert (s:2 :s/has* m:3))
+        (assert (m:1 :s/by w:1)) (assert (m:2 :s/by w:1)) (assert (m:3 :s/by w:1))
+        (assert (w:1 :s/name "ann"))
+        (assert (m:1 :s/tag* "x")) (assert (m:3 :s/tag* "y"))"#;
+    let body = [
+        "(?p :s/title _)",
+        "(?p :s/has* ?s)",
+        "(?s :s/has* ?m)",
+        "(?m :s/by ?w)",
+        "(?w :s/name ?n)",
+    ];
+    let all = "<ul><li>ann<p>m:1</p><p>m:2</p><p>m:3</p></li></ul>";
+    let list = "[:ul ... #{[:li ?n ... #{[:p ?m]}]}]";
+    let alone = format!("(?view = [:main {list}])");
+    finds_in(
+        facts,
+        &[&body[..], &[&alone]].concat(),
+        &format!("<main>{all}</main>"),
+    )
+    .await?;
+    let beside = format!("(?view = [:main {list} [:ul ... #{{[:b ?s]}}]])");
+    let drawn = format!("<main>{all}<ul><b>s:1</b><b>s:2</b></ul></main>");
+    finds_in(facts, &[&body[..], &[&beside]].concat(), &drawn).await?;
+    let tags = "(?view = [:main ... #{[:li ?n ... #{[:p ?t]}]}])";
+    let drawn = "<main><li>ann<p>x</p><p>y</p></li></main>";
+    finds_in(
+        facts,
+        &[&body[..], &["(?m :s/tag* ?t)", tags]].concat(),
+        drawn,
+    )
+    .await
 }
 
 /// What the page itself asks leaves the page out where it does not hold,
@@ -3221,8 +3527,8 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
             ],
             "<main><div><p><b>e:2</b><div><p>e:3</p></div></p><p><b>e:4</b><div></div></p></div></main>",
         ),
-        // What hangs on a value that the page reads for its one list alone
-        // is asked by that list.
+        // What hangs on a value that the page determines is asked by the page:
+        // its one author has no name.
         (
             r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by e:1)) (assert (e:1 :s/tag* "r"))"#,
             &[
@@ -3232,10 +3538,10 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/tag* ?t)",
                 "(?view = [:main [:div ... #{[:p ?t]}]])",
             ],
-            "<main><div></div></main>",
+            "",
         ),
         // The page comes to a name by itself, and its list by the author who
-        // has it too: the author is the list's, and what hangs on them.
+        // has it too: what hangs on the author is the page's.
         (
             r#"(assert (page:1 :s/title "Home"))
                (assert (page:1 :s/name "n"))
@@ -3253,7 +3559,7 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/tag* ?t)",
                 "(?view = [:main [:b ?n] [:div ... #{[:p ?t]}]])",
             ],
-            "<main><b>n</b><div></div></main>",
+            "",
         ),
         // The same, and the condition is one step off instead of two.
         (
@@ -3271,9 +3577,10 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/tag* ?t)",
                 "(?view = [:main [:b ?n] [:div ... #{[:p ?t]}]])",
             ],
-            "<main><b>n</b><div></div></main>",
+            "",
         ),
-        // The row itself comes to the value that the condition is on.
+        // A condition on what the page determines, that nothing shows, is the
+        // page's: here the row comes to that value itself.
         (
             r#"(assert (page:1 :s/title "Home"))
                (assert (page:1 :s/by e:3))
@@ -3293,9 +3600,9 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?m :s/tag* ?g)",
                 "(?view = [:main [:div ... {?k [:p [:b ?g] [:div ... #{[:p ?t]}]]}]])",
             ],
-            "<main><div></div></main>",
+            "",
         ),
-        // Two lists come to it, each by what it checks.
+        // So it is where two lists come to it, each by what it checks.
         (
             r#"(assert (page:1 :s/title "Home"))
                (assert (page:1 :s/by e:1))
@@ -3312,9 +3619,9 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?b :s/tag* _)",
                 "(?view = [:main [:div ... #{[:p ?k]}] [:div ... #{[:p ?m]}]])",
             ],
-            "<main><div></div><div></div></main>",
+            "",
         ),
-        // A list inside a row comes to it on its way up.
+        // And where a list inside a row comes to it on its way up.
         (
             r#"(assert (page:1 :s/title "Home"))
                (assert (page:1 :s/name "n"))
@@ -3330,10 +3637,10 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/tag* _)",
                 "(?view = [:main [:div ... #{[:p [:b ?n] [:div ... #{[:p ?m]}]]}]])",
             ],
-            "<main><div><p><b>n</b><div></div></p></div></main>",
+            "",
         ),
-        // A list beside shows the one name of what this one shows: it stands
-        // without a name.
+        // A list beside shows the one name of what this one shows: it asks for
+        // the name all the same, as it does alone.
         (
             r#"(assert (page:1 :s/title "Home"))
                (assert (page:1 :s/by e:1))"#,
@@ -3343,7 +3650,7 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/name ?n)",
                 "(?view = [:main [:div ... #{[:p ?a]}] [:div ... #{[:p ?n]}]])",
             ],
-            "<main><div><p>e:1</p></div><div></div></main>",
+            "<main><div></div><div></div></main>",
         ),
         // What hangs on a value that only the list inside goes through is not
         // asked of the row.
@@ -3365,7 +3672,7 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
             ],
             "<main><div><p><b>g</b><div></div></p></div></main>",
         ),
-        // Nor of the page, `unless` too.
+        // But what hangs on what the page determines is, `unless` too.
         (
             r#"(assert (page:1 :s/title "Home"))
                (assert (page:1 :s/by e:1))
@@ -3380,7 +3687,7 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/tag* _)",
                 "(?view = [:main [:div ... #{[:p ?n]}]])",
             ],
-            "<main><div></div></main>",
+            "",
         ),
         // Two messages of one author are one way to them.
         (
@@ -3829,11 +4136,10 @@ async fn it_draws_a_row_of_a_set_once_with_the_set_inside_it() -> Result<()> {
     Ok(())
 }
 
-/// A row that shows an author, with the tags of the message that led there
-/// inside it, stands once for each message, since each has tags of its own
-/// (to confirm). Without the tags it stands once.
+/// A row that shows an author, with the tags of their messages inside it,
+/// stands once: what tells rows apart is what they show.
 #[dialog_common::test]
-async fn it_keeps_a_row_for_each_way_that_a_set_inside_it_goes_through() -> Result<()> {
+async fn it_draws_a_row_once_however_many_ways_a_set_inside_it_goes() -> Result<()> {
     finds(
         &[
             "(?p :s/title _)",
@@ -3843,7 +4149,7 @@ async fn it_keeps_a_row_for_each_way_that_a_set_inside_it_goes_through() -> Resu
             "(?m :s/tag* ?t)",
             "(?view = [:main ... #{[:p ?n [:div ... #{[:b ?t]}]]}])",
         ],
-        "<main><p>n3<div><b>r</b></div></p><p>n3<div></div></p></main>",
+        "<main><p>n3<div><b>r</b></div></p></main>",
     )
     .await
 }
@@ -3868,21 +4174,20 @@ async fn it_counts_an_item_that_two_ways_lead_to_once() -> Result<()> {
 }
 
 /// Two lists of what nothing above them leads to, one of things and one of
-/// their authors: neither is found from the other, so the premise between
-/// them is of neither, and is refused as the one that joins them. Under
+/// their authors: each is found by all that the premises ask of it. Under
 /// something that leads to the things, the authors are found through them.
 #[dialog_common::test]
-async fn it_refuses_a_premise_between_two_lists_that_nothing_leads_to() -> Result<()> {
+async fn it_draws_two_lists_that_nothing_leads_to() -> Result<()> {
     let view = "(?view = [:main [:div ... #{[:p {:of ?m}]}] [:div ... #{[:p {:of ?a} ?n]}]])";
-    let premises = "(?m :s/tag* _) (?m :s/by ?a) (?a :s/name ?n)";
-    let refused = refusal(
-        &[model::DOC],
-        &format!("(view/html (?p :s/view ?view) (?p :s/title _) {premises} {view})"),
-    );
-    assert!(
-        matches!(&refused, Error::Shape(ShapeError::Crossed { premise }) if premise.contains("by")),
-        "{refused:?}"
-    );
+    let loose = [
+        "(?p :s/title _)",
+        "(?m :s/tag* _)",
+        "(?m :s/by ?a)",
+        "(?a :s/name ?n)",
+        view,
+    ];
+    let drawn = r#"<main><div><p of="e:1"></p></div><div><p of="e:3">n3</p></div></main>"#;
+    finds(&loose, drawn).await?;
     finds(
         &[
             "(?p :s/title _)",
