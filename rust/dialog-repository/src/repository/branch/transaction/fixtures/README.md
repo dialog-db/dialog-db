@@ -495,3 +495,21 @@ operator, plus the rules a review found failing the upgrade
 (`uint < SignedInt(0)`, `uint < Float(0.0)`) and the infinite bounds
 of each kind (`int <= inf`, `float < inf`, `uint? <= inf`, which move,
 and `float >= inf`, `float > inf`, which do not), 111 in all.
+
+# Fixtures of rules typed by the order of their premises
+
+`notation-f678185cd.json` is what `feat/notation-integration` at
+`f678185cd` stores for two deductive rules concluding `x/v`, which that
+revision typed in the order their premises are written (#1718):
+
+- `length-read-as-integer` concludes the length of the text a thing holds
+  under `x/t` where `x/n`, read as an integer, is that number. It was
+  accepted with the read of `x/n` written last, and the body it stored, with
+  the reads first, was refused.
+- `three-by-one-and-a-half` concludes `1 + 2`, times `1.5`, of each thing
+  with a natural under `x/n`. It was accepted in every order and answered
+  nothing.
+
+Each was compiled there from its JSON, and its facts are the instructions
+`Statement::assert` made of it. `../../stored_premise_order_tests.rs` lands
+both as a peer's facts.

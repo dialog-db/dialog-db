@@ -89,8 +89,8 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::{fetch_spilled, selector_range};
 use dialog_corpus::{
-    AttributeKey, Changes, Entity, EntityKey, Fact, Key, Overlaid, Selector, Speculation, State,
-    Statement, ValueKey,
+    AttributeKey, Changes, Entity, EntityKey, Fact, Key, LayerIndex, Overlaid, Selector,
+    Speculation, State, Statement, ValueKey,
 };
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_effects::archive::{Get, Put};
@@ -816,16 +816,16 @@ fn touched_by(demand: &Demand, instants: Vec<crate::Instant>) -> Touched {
 /// cell of an attribute read as many-valued is left as the moves
 /// report it: every claim is read, so the moves are the change.
 ///
-/// `beside` says that some layer beside the primary's tree holds facts. A
-/// claim is named here without its layer, so one asserted in a layer may
-/// have stood in another before, and is retracted too: the session takes
-/// the value the primary was read as, and the primary moves on.
+/// A claim is named here without its layer. Where more than one layer holds
+/// claims of a cell, one asserted in a layer may have stood in another
+/// before, and is retracted too: the session takes the value the primary
+/// was read as, and the primary moves on. Where one layer holds them all, a
+/// claim that stood in another is among the raw retractions.
 async fn widened<'a>(
     env: &QueryEnv<'a>,
     asserted: &[Fact],
     retracted: &[Fact],
     elected: &Elected,
-    beside: bool,
 ) -> Result<(Vec<Fact>, Vec<Fact>), EvaluationError> {
     let identity = |fact: &Fact| {
         (
@@ -854,16 +854,20 @@ async fn widened<'a>(
     let mut have_retracted: BTreeSet<_> = retracted.iter().map(identity).collect();
     for (of, the) in cells {
         let selector = Selector::new().the(the).of(of);
-        let claims: Vec<Fact> = Provider::<dialog_corpus::Select<'_>>::execute(env, selector)
-            .await
-            .map_err(|error| EvaluationError::Store(format!("cell read: {error}")))?
-            .map(|row| row.and_then(|view| view.to_owned()))
-            .try_collect()
-            .await
-            .map_err(|error| EvaluationError::Store(format!("cell read: {error}")))?;
-        for claim in claims {
+        let failed = |error| EvaluationError::Store(format!("cell read: {error}"));
+        let claims: Vec<(Fact, LayerIndex)> =
+            Provider::<dialog_corpus::SelectIn<'_>>::execute(env, selector)
+                .await
+                .map_err(failed)?
+                .rows
+                .map(|row| row.and_then(|(view, layer)| Ok((view.to_owned()?, layer))))
+                .try_collect()
+                .await
+                .map_err(failed)?;
+        let several = claims.windows(2).any(|pair| pair[0].1 != pair[1].1);
+        for (claim, _) in claims {
             let key = identity(&claim);
-            if (beside || !raw_asserted.contains(&key)) && have_retracted.insert(key.clone()) {
+            if (several || !raw_asserted.contains(&key)) && have_retracted.insert(key.clone()) {
                 widened_retracted.push(claim.clone());
             }
             if have_asserted.insert(key) {
@@ -1364,15 +1368,6 @@ where
         }
     }
 
-    /// Whether some layer beside the primary's tree holds facts now.
-    fn holds_beside(&self) -> bool {
-        !self.branch.overlay().is_empty()
-            || self.stack.as_ref().is_some_and(|stack| {
-                !stack.durables().sources().is_empty()
-                    || (stack.memories().iter()).any(|(_, memory)| !memory.is_empty())
-            })
-    }
-
     /// The composite as the last evaluation read it: the branch at its
     /// pinned revision under its session overlay rewound to the pinned
     /// sequence, and each memory layer rewound the same way, in the same
@@ -1709,14 +1704,8 @@ where
                 // so the discovery and the fixpoint learn of the readable
                 // change, not the stored one.
                 let elected = elected_attributes(concept, &query_env).await?;
-                let (asserted, retracted) = widened(
-                    &query_env,
-                    asserted,
-                    retracted,
-                    &elected,
-                    self.holds_beside(),
-                )
-                .await?;
+                let (asserted, retracted) =
+                    widened(&query_env, asserted, retracted, &elected).await?;
                 let (asserted, retracted) = (asserted.as_slice(), retracted.as_slice());
                 if rules.recursion().is_some() {
                     // Fixpoint continuation: deletions retract via DRed,
@@ -1787,14 +1776,8 @@ where
                 )
                 .with_demand(self.demand.clone());
                 let elected = elected_attributes_of_body(body, &query_env).await?;
-                let (asserted, retracted) = widened(
-                    &query_env,
-                    asserted,
-                    retracted,
-                    &elected,
-                    self.holds_beside(),
-                )
-                .await?;
+                let (asserted, retracted) =
+                    widened(&query_env, asserted, retracted, &elected).await?;
                 let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
                 let view = || {
                     Some(
