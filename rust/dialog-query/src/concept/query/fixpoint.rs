@@ -1153,6 +1153,9 @@ where
 {
     let root_entity = ProgramAnalysis::node(root);
     let mut members: HashMap<Entity, Member> = HashMap::new();
+    // The spelling of each concept its rows are held under: the first met.
+    let mut named: HashMap<Entity, ConceptDescriptor> =
+        HashMap::from([(root_entity.clone(), root.clone())]);
     let mut queue = vec![root.clone()];
     while let Some(descriptor) = queue.pop() {
         let entity = ProgramAnalysis::node(&descriptor);
@@ -1171,13 +1174,22 @@ where
                 match in_component(premise, analysis, &root_entity)? {
                     Some(query) => {
                         // An occurrence names the concept under the
-                        // premise's spelling; the table holds the
-                        // concept's rows under its canonical one.
-                        let query = match stored {
-                            true => reading_held(query.canonical()),
-                            false => reading_declared(query.canonical()),
-                        };
+                        // premise's spelling; the table holds the rows of
+                        // an attribute concept under its canonical one,
+                        // and those of a concept of several fields, which
+                        // is the same concept whatever its fields are
+                        // called, under the first spelling met. A stored
+                        // rule keeps none of its author's field names.
+                        let query = query.canonical();
                         let target = ProgramAnalysis::node(&query.predicate);
+                        let held = named
+                            .entry(target.clone())
+                            .or_insert_with(|| query.predicate.clone());
+                        let query = query.respelled(held);
+                        let query = match stored {
+                            true => reading_held(query),
+                            false => reading_declared(query),
+                        };
                         own.push(
                             target == entity
                                 && query.predicate.attribute_field().is_some()
