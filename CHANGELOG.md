@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### An effect on a derived relation costs what a commit changed, not what the relation holds
 
-For [#1398](https://github.com/dialog-db/dialog-db/issues/1398).
+[#1837](https://github.com/dialog-db/dialog-db/pull/1837), for [#1398](https://github.com/dialog-db/dialog-db/issues/1398).
 
 An effect whose trigger a rule derives was evaluated over the whole relation,
 before the commit and after it, to find the rows that came to hold. It is
