@@ -557,9 +557,10 @@ fn widened(premise: &Premise) -> [Option<&str>; 3] {
 /// found a fact in, or to none, and the other premise then agrees with
 /// neither. The entity with no fact in the layer asked for is lost, where
 /// the read is there to keep it. So with a cause or whether a fact was
-/// deduced: read first, it chooses among facts the other premise leaves out. A second optional read binds it no better,
-/// and a rule in which nothing else does is refused
-/// ([`unsettled`](crate::rule::unsettled)).
+/// deduced: read first, it chooses among facts the other premise leaves out.
+///
+/// A second optional read binds it no better, and a rule in which nothing
+/// else does is refused ([`unsettled`](crate::rule::unsettled)).
 fn awaits_its_fact(
     premise: &Premise,
     at: usize,

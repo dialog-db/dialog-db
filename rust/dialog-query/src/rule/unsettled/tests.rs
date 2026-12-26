@@ -1,5 +1,6 @@
 use super::*;
 use crate::error::TypeError;
+use crate::negation::Negation;
 use crate::query::Application as _;
 use crate::selection::Selection;
 use crate::session::RuleRegistry;
@@ -157,7 +158,7 @@ fn it_refuses_it_where_another_premise_only_reads_it() {
     };
     let made = Pattern::list([Pattern::from(var::<Any>("layer")), Term::blank().into()]);
     for other in [
-        Premise::Unless(crate::negation::Negation::not(hidden)),
+        Premise::Unless(Negation::not(hidden)),
         Pattern::from(var::<Any>("made")).is(made),
     ] {
         let error = refused(&[named(), nick.clone(), email.clone(), other]);
