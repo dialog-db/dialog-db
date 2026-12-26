@@ -1455,10 +1455,10 @@ impl OverlayTriggers {
                 Change::Assert(..) | Change::AssertThrough(..) => {
                     self.transient.insert(entity.clone());
                 }
-                Change::Retract(_) if holder.is_none() => {
+                Change::Retract(_) | Change::RetractThrough(..) if holder.is_none() => {
                     self.unmarked.insert(entity.clone());
                 }
-                Change::Retract(_) => {}
+                Change::Retract(_) | Change::RetractThrough(..) => {}
             }
         }
     }
@@ -3131,6 +3131,11 @@ async fn emit_matches<'a>(
                 continue;
             }
         };
+        let cells = name_retracted(view, cells, |layer| match layer {
+            None => transient_head,
+            Some(layer) => *layer == control || view.is_channel(layer),
+        })
+        .await?;
         // A cell landing in a channel, as a command's cell naming no layer
         // lands in the loopback, is that channel's data; every other one
         // is judged as a commit would judge it, were it staged.
@@ -3364,6 +3369,38 @@ async fn emit_matches<'a>(
         }
     }
     Ok(())
+}
+
+/// `cells`, with each that retracts a number through a number type as one of
+/// the fact its type reads as the number in the round view, as a commit names
+/// it. One bound for a channel, which `loops` tells, is a row of that
+/// channel and stays as it is.
+async fn name_retracted(
+    view: &QueryEnv<'_>,
+    cells: Vec<WrittenCell>,
+    loops: impl Fn(Option<&Entity>) -> bool,
+) -> Result<Vec<WrittenCell>, CommitError> {
+    let through = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
+        let lens = lens.filter(|lens| lens.compares(is, *cardinality))?;
+        (*polarity == Polarity::Retract && !loops(layer.as_ref())).then_some(lens)
+    };
+    if !cells.iter().any(|cell| through(cell).is_some()) {
+        return Ok(cells);
+    }
+    let mut named = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let Some(lens) = through(&cell) else {
+            named.push(cell);
+            continue;
+        };
+        let (polarity, of, the, is, cardinality, _, layer) = cell;
+        let from = layer.clone().unwrap_or_else(memory_layer);
+        let mut held = super::succession::held_in(view, &from, &the, &of).await?;
+        let change = Change::RetractThrough(is, lens).named(&mut held);
+        let is = change.value().clone();
+        named.push((polarity, of, the, is, cardinality, None, layer));
+    }
+    Ok(named)
 }
 
 /// The write of `fact` under `cardinality` through `lens`, the type its

@@ -390,7 +390,10 @@ impl<L: Line> Transaction<L> {
             if !is_layer(layer) {
                 continue;
             }
-            if !composite.absorb(layer, share, Moment::PENDING) {
+            // One that retracts through a number type is applied once the
+            // read has named the facts it takes.
+            let named = share.cells_retracted_through().is_empty();
+            if !named || !composite.absorb(layer, share, Moment::PENDING) {
                 layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
         }
