@@ -17,6 +17,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::take;
 use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +34,7 @@ use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_query::selection::Standing;
 use dialog_search_tree::{Change as TreeChange, Prefetch};
 use futures_util::TryStreamExt as _;
-use futures_util::future::{Either, join, join_all, select, try_join, try_join_all};
+use futures_util::future::{Either, join, join_all, select, try_join, try_join_all, try_join3};
 
 use super::{Dispatch, DurableLayer, OverlayTriggers, Reads, RuleEnv, foresee, induction_ignores};
 use crate::placement::{
@@ -41,7 +42,7 @@ use crate::placement::{
 };
 use crate::repository::archive::erased;
 use crate::repository::branch::induction::{
-    Asleep, Behind, Debt, Lagging, Outstanding, Owes, Owing, Stand,
+    Asleep, Behind, Debt, Lagging, Mark, Outstanding, Owes, Owing, Stand,
 };
 use crate::repository::branch::upgrade::moved_to;
 use crate::repository::source::{Source, View};
@@ -76,6 +77,9 @@ pub(super) struct Arrivals<'a> {
     pub(super) settled: BTreeSet<Entity>,
     /// What the rules do not run over in this commit.
     pub(super) owing: Outstanding,
+    /// Where the rules stand that run with the others, before this commit:
+    /// `None` where nothing keeps it.
+    pub(super) stand: Option<Stand>,
 }
 
 impl Arrivals<'_> {
@@ -100,11 +104,16 @@ pub(super) type Install = (Entity, Entity, Entity, Standing);
 /// to run: `rows` and `dated` are as those of [`Arrivals`].
 pub(super) struct Turn {
     pub(super) own: Asleep,
+    /// Where they last ran.
+    pub(super) stand: Stand,
     pub(super) rows: Vec<(Entity, Vec<Instruction>)>,
     pub(super) dated: Vec<Install>,
-    /// Where the turn is of rules an upgrade moved: those, and the entities
-    /// they left.
+    /// The rules among them an upgrade moved since, and the entities they
+    /// left.
     pub(super) moved: BTreeSet<Entity>,
+    /// Whether the turn is of rules an upgrade moved, rather than of ones
+    /// that waited for a layer or are of one that did not read.
+    pub(super) upgraded: bool,
 }
 
 /// What entered or left the durable layers.
@@ -226,11 +235,18 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             let (lagging, _) = Box::pin(lag).await?;
             arrivals.owing.behind.push(lagging);
         }
+        arrivals.stand = reads.stacked.then_some(now);
         return Ok(arrivals);
     };
     let still = watermark.tree == head.tree;
     if still && owes.is_empty() && !reads.durables.iter().any(in_part) {
-        return Ok(Arrivals::default());
+        return Ok(Arrivals {
+            stand: reads.stacked.then(|| Stand {
+                at: watermark,
+                owed: Vec::new(),
+            }),
+            ..Arrivals::default()
+        });
     }
     let Owes {
         layers: owed,
@@ -250,10 +266,12 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             })
     };
     if !reads.stacked {
-        let left = |behind| Lagging {
+        // The rules of the primary that wait for a layer do so here too, as
+        // this commit reads none.
+        let left = |behind: Behind| Lagging {
+            asleep: (behind.layer == memory_layer()).then(|| behind.asleep()),
             behind,
             ran: Vec::new(),
-            asleep: None,
         };
         let primary = Box::pin(primary).await?;
         let dated = installs(from_ref(&primary));
@@ -284,13 +302,34 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             ..Arrivals::default()
         });
     }
+    let now = Stand {
+        at: watermark.clone(),
+        owed,
+    };
+    // A layer behind that the stack does not hold any more has no rules.
+    let mut behind: BTreeMap<Entity, Behind> = behind
+        .into_iter()
+        .map(|behind| (behind.layer.clone(), behind))
+        .collect();
+    let waited = behind.remove(&memory_layer());
     let since = Since {
         watermark: (!still).then_some(&watermark.tree),
-        owed: &owed,
+        owed: &now.owed,
     };
     let entered = layers(view, reads, changes, since, &archive, env);
+    // What the rules of the primary that waited run over is read beside what
+    // the others do, so catching up puts none of its reads behind theirs.
+    let resumed = async {
+        match waited {
+            Some(behind) => {
+                let resumed = resumed(view, reads, changes, behind, &now, head, &archive, env);
+                Box::pin(resumed).await.map(Some)
+            }
+            None => Ok(None),
+        }
+    };
     // Boxed, so a commit nothing arrived before does not carry it.
-    let (primary, mut entered) = Box::pin(try_join(primary, entered)).await?;
+    let (primary, mut entered, resumed) = Box::pin(try_join3(primary, entered, resumed)).await?;
     let dated = installs(from_ref(&primary));
     entered.dated.extend(within(&memory_layer(), dated));
     entered.rows.insert(0, (memory_layer(), primary.rows));
@@ -305,12 +344,13 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
             layers: entered.owing,
             ..Outstanding::default()
         },
+        stand: None,
     };
     let own = memory_layer();
     for late in moved {
         let stand = Stand {
             at: watermark.clone(),
-            owed: late.with(&owed),
+            owed: late.with(&now.owed),
         };
         let turned = turn(
             view,
@@ -336,25 +376,22 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
                 beside,
             } => {
                 turn.moved = late.rules.clone();
+                turn.upgraded = true;
                 arrivals.owing.moved.push((late.rules, owing));
                 arrivals.reads_beside(beside);
-                arrivals.turns.push(turn);
+                arrivals.turns.push(*turn);
             }
         }
     }
-    if behind.is_empty() && entered.passed.is_empty() && !reads.durables.iter().any(in_part) {
+    if behind.is_empty()
+        && resumed.is_none()
+        && entered.passed.is_empty()
+        && !reads.durables.iter().any(in_part)
+    {
+        arrivals.stand = Some(now);
         return Ok(arrivals);
     }
 
-    // A layer behind that the stack does not hold any more has no rules.
-    let mut behind: BTreeMap<Entity, Behind> = behind
-        .into_iter()
-        .map(|behind| (behind.layer.clone(), behind))
-        .collect();
-    let now = Stand {
-        at: watermark,
-        owed,
-    };
     let mut lags = Vec::new();
     for durable in reads.durables {
         let behind = behind.remove(&durable.layer);
@@ -367,6 +404,10 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
         }
     }
     let mut caught = Vec::new();
+    if let Some((lagging, turns)) = resumed {
+        arrivals.owing.behind.push(lagging);
+        caught.extend(turns);
+    }
     for (lagging, turns) in try_join_all(lags).await? {
         arrivals.owing.behind.push(lagging);
         caught.extend(turns);
@@ -375,8 +416,9 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     caught.sort_by_key(|caught| Reverse(caught.at));
     for Caught { turn, beside, .. } in caught {
         arrivals.reads_beside(beside);
-        arrivals.turns.push(turn);
+        arrivals.turns.push(*turn);
     }
+    arrivals.stand = Some(now);
     Ok(arrivals)
 }
 
@@ -451,7 +493,7 @@ async fn others(
 /// and when they last ran.
 struct Caught {
     at: Edition,
-    turn: Turn,
+    turn: Box<Turn>,
     beside: Vec<(Entity, Vec<Source>)>,
 }
 
@@ -580,6 +622,85 @@ async fn lag<Env: RuleEnv>(
     Ok((lagging, caught))
 }
 
+/// How this commit goes on with the rules of the primary that met a layer
+/// that did not read (`behind`): they wait while one does not, and then run
+/// over what came since they last ran.
+#[allow(clippy::too_many_arguments)]
+async fn resumed<Env: RuleEnv>(
+    view: &View<'_>,
+    reads: Reads<'_>,
+    changes: &Changes,
+    mut behind: Behind,
+    now: &Stand,
+    head: &Revision,
+    archive: &ArchiveScope,
+    env: &Env,
+) -> Result<(Lagging, Vec<Caught>), CommitError> {
+    behind.settle(now);
+    if reads.durables.iter().any(|it| it.blocked.is_some()) {
+        let lagging = Lagging {
+            asleep: Some(behind.asleep()),
+            behind,
+            ran: Vec::new(),
+        };
+        return Ok((lagging, Vec::new()));
+    }
+    let layer = memory_layer();
+    let turns = take(&mut behind.marks).into_iter();
+    let turns = turns.map(async |mark| {
+        let Mark {
+            rules,
+            stand,
+            moved,
+        } = mark;
+        let turn = turn(
+            view, reads, changes, &rules, &stand, &layer, head, archive, env,
+        );
+        let mut turned = turn.await?;
+        if let Turned::Runs { turn, .. } = &mut turned {
+            turn.moved = moved.clone();
+            // What fails here is left to the firing, which reads it.
+            let rows = turn.rows.iter().map(|(layer, rows)| (layer.clone(), rows));
+            let rows = beyond(rows, &[]);
+            if let Ok(lines) = Dispatch::over(view.clone(), reads.composite, env).await {
+                let foreseen = foresee(&lines, reads, changes, rows, Some(&rules), env);
+                let _ = Box::pin(foreseen).await;
+            }
+        }
+        Ok::<_, CommitError>((turned, rules, stand, moved))
+    });
+    let mut ran = Vec::new();
+    let mut caught = Vec::new();
+    // They fire, and a firing reads one thing after another. Where the commit
+    // writes is read beside that, so that the write waits for none of it.
+    let landing = landing(changes, &head.tree, archive, erased(env));
+    let (turns, ()) = join(try_join_all(turns), landing).await;
+    for (turned, rules, stand, moved) in turns? {
+        match turned {
+            Turned::Joins => {}
+            Turned::Waits => behind.mark_moved(rules, stand, moved),
+            Turned::Runs {
+                turn,
+                owing,
+                beside,
+            } => {
+                ran.push((rules, owing));
+                caught.push(Caught {
+                    at: stand.at.edition,
+                    turn,
+                    beside,
+                });
+            }
+        }
+    }
+    let lagging = Lagging {
+        asleep: (!behind.marks.is_empty()).then(|| behind.asleep()),
+        behind,
+        ran,
+    };
+    Ok((lagging, caught))
+}
+
 /// How rules that were behind the others go on.
 enum Turned {
     /// With the others: what came since they ran is not to be told.
@@ -588,7 +709,7 @@ enum Turned {
     Waits,
     /// They run over `turn`, and are left `owing`.
     Runs {
-        turn: Turn,
+        turn: Box<Turn>,
         owing: Vec<Owing>,
         beside: Vec<(Entity, Vec<Source>)>,
     },
@@ -617,35 +738,41 @@ async fn turn<Env: RuleEnv>(
     let still = *then == head.tree;
     let gone = AtomicBool::new(false);
     let before = Noting { store, gone: &gone };
-    let primary = match still {
-        true => Difference::default(),
-        false => match difference(archive, Some(then), &head.tree, &before, store).await {
-            Ok(difference) => difference,
-            Err(error) if gone.load(Ordering::Relaxed) && unreadable_claim(&error) => {
-                tracing::warn!(
-                    %layer,
-                    reason = %read_failure(&error),
-                    "the tree the rules of a layer last ran at is gone: what came since fires none of them"
-                );
-                return Ok(Turned::Joins);
-            }
-            Err(error) => {
-                let locally = difference(archive, Some(then), &head.tree, &local, &local);
-                match judge(error, locally).await? {
-                    Ok(difference) => difference,
-                    Err(why) => {
-                        pass_over(layer, &why);
-                        return Ok(Turned::Waits);
-                    }
-                }
-            }
-        },
-    };
     let since = Since {
         watermark: (!still).then_some(then),
         owed: &stand.owed,
     };
-    let entered = layers(view, reads, changes, since, archive, env).await?;
+    let primary = async {
+        match still {
+            true => Ok(Difference::default()),
+            false => difference(archive, Some(then), &head.tree, &before, store).await,
+        }
+    };
+    // Read together. What the primary says of a tree that is gone comes first.
+    let entered = layers(view, reads, changes, since, archive, env);
+    let (primary, entered) = join(primary, entered).await;
+    let primary = match primary {
+        Ok(difference) => difference,
+        Err(error) if gone.load(Ordering::Relaxed) && unreadable_claim(&error) => {
+            tracing::warn!(
+                layer = %layer,
+                reason = %read_failure(&error),
+                "the tree the rules of a layer last ran at is gone: what came since fires none of them"
+            );
+            return Ok(Turned::Joins);
+        }
+        Err(error) => {
+            let locally = difference(archive, Some(then), &head.tree, &local, &local);
+            match judge(error, locally).await? {
+                Ok(difference) => difference,
+                Err(why) => {
+                    pass_over(layer, &why);
+                    return Ok(Turned::Waits);
+                }
+            }
+        }
+    };
+    let entered = entered?;
     if entered.passed.contains(layer) {
         return Ok(Turned::Waits);
     }
@@ -665,12 +792,14 @@ async fn turn<Env: RuleEnv>(
         rules: Some(rules.clone()),
     };
     Ok(Turned::Runs {
-        turn: Turn {
+        turn: Box::new(Turn {
             own,
+            stand: stand.clone(),
             rows,
             dated,
             moved: BTreeSet::new(),
-        },
+            upgraded: false,
+        }),
         owing: entered.owing,
         beside,
     })
@@ -887,9 +1016,7 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     let mut dated: Vec<Install> = within(&primary, installs(from_ref(&since))).collect();
     let mut rows = vec![(primary.clone(), since.rows)];
     // A rule moved again starts anew.
-    for (late, _) in &mut arrivals.owing.moved {
-        late.retain(|rule| !rules.contains(rule));
-    }
+    arrivals.owing.restart(&primary, &rules);
     for turn in &mut arrivals.turns {
         if let Some(late) = turn
             .own
@@ -923,14 +1050,25 @@ pub(super) async fn upgraded<Env: RuleEnv>(
         Vec::new()
     };
     arrivals.owing.moved.push((rules.clone(), owing));
+    // Of the mark, a turn asks for the tree, and the order among turns.
+    let mark = branch.induction_cell().content();
+    let stand = Stand {
+        at: Revision {
+            tree: at.clone(),
+            ..mark.unwrap_or_else(|| head.clone())
+        },
+        owed: Vec::new(),
+    };
     arrivals.turns.push(Turn {
         own: Asleep {
             layer: primary,
             rules: Some(rules),
         },
+        stand,
         rows,
         dated,
         moved: entities,
+        upgraded: true,
     });
     Ok(())
 }
@@ -1097,7 +1235,7 @@ async fn layers<'a, Env: RuleEnv>(
             });
             let rest = beyond(rest, foreseen);
             if !rest.is_empty() {
-                let _ = Box::pin(foresee(&rules, reads, changes, rest, env)).await;
+                let _ = Box::pin(foresee(&rules, reads, changes, rest, None, env)).await;
             }
         }
         received
@@ -1171,7 +1309,7 @@ async fn ahead<Env: RuleEnv>(
         }
     }
     if !arrived.is_empty() {
-        foresee(rules, reads, changes, arrived.clone(), env).await?;
+        foresee(rules, reads, changes, arrived.clone(), None, env).await?;
     }
     Ok(arrived)
 }

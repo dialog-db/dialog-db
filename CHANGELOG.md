@@ -3530,6 +3530,60 @@ What this changes for you:
 Why: a view draws an entity under two keys once, so its key does not tell two
 rows apart. Where the key is the value asked for, that dropped it.
 
+### A save lands while a layer an effect reads is away, and the effect fires once it reads
+
+[#1782](https://github.com/dialog-db/dialog-db/pull/1782), for [#1598](https://github.com/dialog-db/dialog-db/issues/1598).
+
+An effect that names no layer reads all of them. While one of them did not
+read, as on a replica that is offline and has not fetched it, a save that woke
+such an effect was refused with
+`CommitError::Fact(DialogCorpusError::UnreadLayer { .. })`: one layer of a peer
+that this replica could not read stopped a person from saving.
+
+What this changes for you:
+
+- Such a save lands. The effect does not fire with it. It fires at the first
+  commit through a stack at which every durable layer reads, once, over what
+  came since it last ran.
+- What its rows no longer hold by then does not fire: a fact asserted and
+  retracted while the layer was away wakes nothing, nor does one whose effect
+  was retracted meanwhile, and one written twice wakes it once. Where the layer
+  reads, the effect has fired by then, so an effect that sends something may not
+  send it here.
+- An effect a peer saved, which arrives while the layer is away, waits in the
+  same way, and stops no save. Saving an effect again that is held unchanged
+  installs nothing, so it lands, and an effect that waits goes on waiting. An
+  effect that was so far saved on the branch alone has yet to run over the
+  layers: saving it again through the stack is refused like a new install.
+- An effect that what it writes would wake waits with it. Every other effect
+  fires as usual.
+- A save is still refused with that error, and writes nothing, where no later
+  commit could make up for it: where the effect is woken by a command or by a
+  write into a session layer, or writes into one or sends a command, and where
+  the save itself installs the effect anew or a session layer holds it. So is a
+  later commit of a batch that is the first of the batch to wake it.
+- An effect that names a layer it writes into waits for that layer too, where it
+  was refused with `CommitError::LayerUnread`.
+- A save that itself writes into the layer that does not read is refused as
+  before, with `CommitError::LayerUnread`.
+- Where nothing holds a block of the layer any more, the effects that read it
+  wait for good. `Stack::set_aside` names the layer and why it does not read.
+- New: `Stack::waiting` lists the effects that wait, each with the layer that
+  holds it and the layers it waits for, also in a stack opened again.
+- `UnreadLayer` now comes out by its own variant where a commit's rules met the
+  layer while probing or while settling a cell of one value, which gave
+  `CommitError::Induction` or `CommitError::Succession` with the error as text.
+
+Why: what this replica cannot read should not stop it from writing what it can.
+
+#### Compatibility and migration
+
+- What waits is kept in the local cell `owed`, which this release adds (see
+  "What a durable layer receives fires its effects"). It is not synced, nothing
+  stored is rewritten, and there is nothing to run.
+- An older release does not read the cell: what waits when a replica goes back
+  to one does not fire.
+
 ### Breaking: a concept over a claim a rule about syntax declares reads the same in either order
 
 [#1182](https://github.com/dialog-db/dialog-db/pull/1182) (fixes #1177).
