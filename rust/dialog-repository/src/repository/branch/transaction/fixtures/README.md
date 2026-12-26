@@ -514,3 +514,21 @@ its keys in a `CredentialStore` there, and its space `replica`, whose branch
 
 It holds what no fact on a branch does: the cell in which 0.5.0 kept how far
 its rules had run. `../../upgrade_firing_tests.rs` upgrades it.
+
+# Fixtures of rules typed by the order of their premises
+
+`notation-f678185cd.json` is what `feat/notation-integration` at
+`f678185cd` stores for two deductive rules concluding `x/v`, which that
+revision typed in the order their premises are written (#1718):
+
+- `length-read-as-integer` concludes the length of the text a thing holds
+  under `x/t` where `x/n`, read as an integer, is that number. It was
+  accepted with the read of `x/n` written last, and the body it stored, with
+  the reads first, was refused.
+- `three-by-one-and-a-half` concludes `1 + 2`, times `1.5`, of each thing
+  with a natural under `x/n`. It was accepted in every order and answered
+  nothing.
+
+Each was compiled there from its JSON, and its facts are the instructions
+`Statement::assert` made of it. `../../stored_premise_order_tests.rs` lands
+both as a peer's facts.

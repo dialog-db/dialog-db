@@ -74,6 +74,11 @@ pub use sweep::{SweepConfig, sweep};
 #[cfg(test)]
 mod rule_lookup_tests;
 
+#[cfg(test)]
+mod derived_reads_tests;
+#[cfg(test)]
+mod joined_reads_tests;
+
 /// Held by each test that counts requests while it counts: the counters are
 /// the whole process's, and `cargo test` runs the tests of a crate at once.
 #[cfg(test)]

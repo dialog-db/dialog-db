@@ -49,7 +49,7 @@ use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
     Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
 };
-use crate::rules::graph::{RuleEdit, RuleGraph, may_type_twice};
+use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -66,7 +66,7 @@ use dialog_capability::{Capability, Did, Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::history::{CausalityCache, Context, ContextCache, RevisionRecord, Version};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::tree::WriteScope;
+use dialog_corpus::tree::{Replaced, WriteScope};
 use dialog_corpus::{
     Change, Changes, DialogCorpusError, Entity, Fact, Relation as CorpusRelation, Select, Selector,
     Statement, Update as _, Value,
@@ -148,6 +148,8 @@ pub struct TransactionBatch {
     chain: Vec<(Version, RevisionRecord)>,
     /// The chain tip's causal context, for the branch's context memo.
     context: Option<Arc<Context>>,
+    /// What the chain tip replaced, for a link that amends it.
+    replaced: Replaced,
     /// The branch's shared memos, seeded at publish.
     records: Cache<Version, RevisionRecord>,
     contexts: ContextCache,
@@ -652,6 +654,7 @@ impl BatchPublish {
             bases,
             chain,
             context,
+            replaced: _,
             records,
             contexts,
             induced,
@@ -1278,6 +1281,7 @@ impl TransactionCommit<&Branch> {
                 bases: branch.bases().clone(),
                 chain: Vec::new(),
                 context: None,
+                replaced: Replaced::default(),
                 records: branch.records(),
                 contexts: branch.contexts(),
                 induced,
@@ -1301,6 +1305,7 @@ impl TransactionCommit<&Branch> {
                     revision,
                     record,
                     context,
+                    replaced,
                 } = *minted;
                 let snapshot = Snapshot::staged(branch.subject(), revision.clone(), caches, line);
                 let version = revision.version();
@@ -1319,6 +1324,7 @@ impl TransactionCommit<&Branch> {
                     bases: branch.bases().clone(),
                     chain: vec![(version, record)],
                     context,
+                    replaced,
                     records: branch.records(),
                     contexts: branch.contexts(),
                     induced,
@@ -1384,6 +1390,7 @@ impl TransactionCommit<TransactionBatch> {
             (true, Some((_, record))) => Some(Amended {
                 record: record.clone(),
                 context: batch.context.clone(),
+                replaced: batch.replaced.clone(),
             }),
             _ => None,
         };
@@ -1445,6 +1452,7 @@ impl TransactionCommit<TransactionBatch> {
                 revision,
                 record,
                 context,
+                replaced,
             } = *minted;
             batch.snapshot.advance(&base, revision.clone(), line)?;
             let version = revision.version();
@@ -1467,6 +1475,7 @@ impl TransactionCommit<TransactionBatch> {
             }
             batch.chain.push((version, record));
             batch.context = context;
+            batch.replaced = replaced;
         }
         batch.read_session();
         Ok(batch)
@@ -1999,7 +2008,7 @@ where
         let typed = {
             let rules = refuse_invalid_rules(&changes, &view.rule_cache())?;
             (!rules.is_empty() && !changes.restates()).then(|| {
-                Box::pin(refuse_typed_recursion(
+                Box::pin(refuse_recursion(
                     &composite,
                     shared_metadata(from_ref(&view), &operator),
                     &changes,
@@ -2443,9 +2452,15 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// aside ([`QuarantineReason::TypedRecursion`]), and counts for nothing. A
 /// rule the commit brings that reads would set aside so, for any relation
 /// it concludes, is refused, since its author can act on it here.
-/// Only a commit writing a rule that may be on a cycle of rules typing a
-/// relation twice, or may put a rule in force that is, is analysed
-/// ([`may_type_twice`]).
+///
+/// So is one closing a cycle that makes a value deeper each time round
+/// (`RuleError::Deepens`), which reads would set a rule aside over. Every
+/// other cycle through an absence test is accepted, and a rule of it set
+/// aside.
+///
+/// Only a commit writing a rule that may be on such a cycle, or may put a
+/// rule in force that is, is analysed
+/// ([`may_be_refused`]).
 ///
 /// The rules are read where they are. A replica holding part of them
 /// fetches the rest, and where it cannot fetch one now the commit is not
@@ -2459,7 +2474,7 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// commit.
 ///
 /// [`QuarantineReason::TypedRecursion`]: dialog_query::session::QuarantineReason::TypedRecursion
-async fn refuse_typed_recursion(
+async fn refuse_recursion(
     composite: &Composite,
     metadata: Ephemeral,
     changes: &Staged,
@@ -2495,7 +2510,7 @@ async fn refuse_typed_recursion(
         unchecked();
         return Ok(own);
     };
-    if !may_type_twice(&held, &own) {
+    if !may_be_refused(&held, &own) {
         #[cfg(test)]
         beneath
             .assert_judged(layers(), rules.clone(), &None, true)

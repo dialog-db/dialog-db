@@ -1,6 +1,8 @@
 //! Storage: composes Router (DID routing) and Loader (space load/create).
 
 mod credential_store;
+#[cfg(test)]
+mod first_create_tests;
 mod loader;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod native;

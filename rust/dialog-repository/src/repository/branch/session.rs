@@ -30,7 +30,7 @@ use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
 use dialog_query::selection::Match;
-use dialog_query::session::{ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
+use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
 };
@@ -2928,7 +2928,7 @@ impl<'a> QueryEnv<'a> {
         selector: Selector<Constrained>,
     ) -> Result<Vec<Fact>, DialogCorpusError> {
         Ok(self
-            .select_tree_standing(source, selector)
+            .select_tree_since(source, selector)
             .await?
             .into_iter()
             .map(|(fact, _)| fact)
@@ -3008,9 +3008,10 @@ impl<'a> QueryEnv<'a> {
         (view, unheld)
     }
 
-    /// [`select_tree`](Self::select_tree), each fact with the
-    /// standing of the commit that wrote it.
-    async fn select_tree_standing(
+    /// [`select_tree`](Self::select_tree), each fact with the standing
+    /// of the first commit it has held since: a fact written again while
+    /// it holds is no newer for it ([`FactView::first_standing`]).
+    async fn select_tree_since(
         &self,
         source: &Source,
         selector: Selector<Constrained>,
@@ -3035,7 +3036,7 @@ impl<'a> QueryEnv<'a> {
                 }
                 Err(error) => return Err(error),
             };
-            let standing = Standing::new(row.standing());
+            let standing = Standing::new(row.first_standing());
             facts.push((fact, standing));
         }
         Ok(facts)
@@ -3158,7 +3159,7 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// The committed rule entities under `index` at `key` on `source`,
-    /// each with the standing of the commit indexing it: discovery
+    /// each with the standing of the commit it is indexed since: discovery
     /// alone, no body read. Cached per (key, head); a head move
     /// (commit/pull) re-scans.
     async fn durable_rule_entities(
@@ -3204,7 +3205,7 @@ impl<'a> QueryEnv<'a> {
             }
         }
         let claims = self
-            .select_tree_standing(source, index.selector(key))
+            .select_tree_since(source, index.selector(key))
             .await
             .map_err(|e| EvaluationError::Store(format!("rule index lookup: {e:?}")))?;
         let entities: Vec<(Entity, Installed)> = claims
@@ -4086,8 +4087,10 @@ impl QueryEnv<'_> {
     /// Refuse nothing, or the rule of `rules` that a commit staging
     /// `layers` over the lines of this environment is refused for: one
     /// causing a relation on a cycle of rules to be typed twice
-    /// ([`recursion_caused`](Self::recursion_caused)), or one new here
-    /// that reads would leave out of a cycle typed twice already
+    /// ([`recursion_caused`](Self::recursion_caused)), one closing a cycle
+    /// that makes a value deeper each time round
+    /// ([`deepening_closed`](Self::deepening_closed)), or one new here that
+    /// reads would leave out of a cycle typed twice already
     /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
     /// which writing `rules` may put in force.
@@ -4110,14 +4113,83 @@ impl QueryEnv<'_> {
         // commit writes.
         let cycles = program.typed_cycles();
         let typed_twice = program.roots_of(&cycles);
-        if typed_twice.is_empty() {
+        if !typed_twice.is_empty() {
+            let caused = staged.recursion_caused(&written, &typed_twice, &program);
+            if let Some(caused) = caused.await? {
+                return Ok(Some(caused));
+            }
+        }
+        if let Some(closed) = staged.deepening_closed(&written, &program).await? {
+            return Ok(Some(closed));
+        }
+        match typed_twice.is_empty() {
+            true => Ok(None),
+            false => staged.left_out_at_once(&written, program).await,
+        }
+    }
+
+    /// The rule of `written` over which a rule that puts a value deeper each
+    /// time round is set aside ([`ProgramAnalysis::deepening`]) in `whole`,
+    /// the rules in force once they are committed, if one is: the first,
+    /// taken in the order of their identities, over which one is that the
+    /// rules held leave in force.
+    ///
+    /// Every read would set that rule aside, so nothing that answers is
+    /// refused. A cycle may go through rules held that are aside already, as
+    /// a rule closing one with them would answer no more than they do. What
+    /// is broken without anything written refuses no commit, nor does
+    /// writing a rule of it again.
+    async fn deepening_closed(
+        &self,
+        written: &Written,
+        whole: &Program,
+    ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
+        if whole.deepening().is_empty() {
             return Ok(None);
         }
-        let caused = staged.recursion_caused(&written, &typed_twice, &program);
-        match caused.await? {
-            Some(caused) => Ok(Some(caused)),
-            None => staged.left_out_at_once(&written, program).await,
+        // Walked from all that `whole` holds, as a rule may be reached there
+        // only through one written.
+        let every: Vec<ConceptDescriptor> = whole
+            .entries
+            .iter()
+            .map(|(_, descriptor, _)| descriptor.clone())
+            .collect();
+        let program = async |taken: usize| {
+            let taking = self.clone().judging(written, taken);
+            Box::pin(taking.program_from(&every)).await
+        };
+        let held = program(0).await?.analysis();
+        let left_in = |quarantine: &Quarantine| {
+            let mut aside = held.quarantined().iter();
+            !aside.any(|held| held.rule == quarantine.rule)
+        };
+        let closed = |program: Program| {
+            let deepening = program.deepening();
+            if deepening.is_empty() {
+                return None;
+            }
+            let analysis = program.analysis();
+            let aside = analysis.quarantined().iter();
+            let anew: Vec<&Entity> = aside
+                .filter(|quarantine| left_in(quarantine))
+                .map(|quarantine| &quarantine.rule)
+                .collect();
+            let mut deepening = deepening.into_iter();
+            deepening.find(|found| anew.iter().any(|rule| found.rules.contains(*rule)))
+        };
+        let Some(mut found) = closed(whole.without(&[]).into_owned()) else {
+            return Ok(None);
+        };
+        let (mut least, mut most) = (0, written.0.len());
+        while most - least > 1 {
+            let taken = least + (most - least) / 2;
+            match closed(program(taken).await?) {
+                Some(earlier) => (most, found) = (taken, earlier),
+                None => least = taken,
+            }
         }
+        let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
+        Ok(rule.map(|rule| (rule.this(), RuleError::deepens(rule, found))))
     }
 
     /// The rule of `written` that every read of `program`, the rules in
@@ -5025,8 +5097,9 @@ impl<'a> QueryEnv<'a> {
     /// line's durable layer (committed, head-cached) and session
     /// overlay, the per-query overlay, and the staged layers, the last
     /// three read fresh. Each rule comes with when it was installed: a
-    /// committed rule at the standing of the commit indexing it, any
-    /// other as pending, newer than every commit.
+    /// committed rule at the standing of the commit it is indexed since,
+    /// any other as pending, newer than every commit. One held already and
+    /// written again is no newer for it.
     ///
     /// A rule that is [out of force](Self::out_of_force) for what it needs
     /// derived is set aside, as a rule that does not compile is: reported
@@ -5726,7 +5799,7 @@ impl<'a> QueryEnv<'a> {
     /// What the rules held here lead from and to, as far as the rules `own`
     /// can reach: one graph a line and one a layer holding rules, over
     /// exactly the layers [`rule_key`](Self::rule_key) names, for
-    /// [`may_type_twice`] to be asked about `own` by.
+    /// [`may_be_refused`] to be asked about `own` by.
     ///
     /// A layer is in memory, and its graph is of every rule it holds. A
     /// line's is asked about the names `own` leads from and to, each a
@@ -6494,6 +6567,17 @@ impl Program {
     /// gives each.
     pub(crate) fn typed_cycles(&self) -> Vec<TypedCycle> {
         ProgramAnalysis::typed_cycles(
+            self.entries
+                .iter()
+                .map(|(entity, _, bundle)| (entity, bundle)),
+            &self.derived,
+        )
+    }
+
+    /// The cycles of these rules that by some way round make a value deeper
+    /// ([`ProgramAnalysis::deepening`]).
+    fn deepening(&self) -> Vec<Deepening> {
+        ProgramAnalysis::deepening(
             self.entries
                 .iter()
                 .map(|(entity, _, bundle)| (entity, bundle)),

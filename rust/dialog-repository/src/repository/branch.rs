@@ -205,6 +205,8 @@ mod missed_cycle_tests;
 #[cfg(test)]
 mod named_layer_tests;
 #[cfg(test)]
+pub(crate) mod nested_value_tests;
+#[cfg(test)]
 mod one_relation_twice_tests;
 #[cfg(test)]
 mod optional_field_tests;
@@ -282,6 +284,8 @@ mod storable_rule_tests;
 #[cfg(test)]
 mod stored_pick_tests;
 #[cfg(test)]
+mod stored_premise_order_tests;
+#[cfg(test)]
 mod stratum_succession_tests;
 #[cfg(test)]
 mod stray_entry_tests;
@@ -311,6 +315,8 @@ mod untriggered_effect_tests;
 mod upgrade_firing_tests;
 #[cfg(test)]
 mod variable_relation_tests;
+#[cfg(test)]
+mod whole_cycle_tests;
 
 /// Type alias for the search tree index.
 pub type Index = dialog_corpus::Index;
