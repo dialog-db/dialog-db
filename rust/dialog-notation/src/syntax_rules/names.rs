@@ -40,8 +40,9 @@ use base58::ToBase58;
 use dialog_corpus::{Composite, CompositeKind, Relation, Value};
 use dialog_query::definition::{Claimed, Names};
 
-use super::lower::{self, Read};
+use super::lower::Read;
 use crate::Error;
+use crate::pattern::optional::of_syntax;
 use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_shape};
 use crate::phase::view::HTML;
 use crate::phase::{self, core::Core};
@@ -342,7 +343,7 @@ fn relations_of(fact: &Syntax) -> Vec<String> {
         _ => facts(fact).map(|(relation, _)| relation).collect(),
     };
     (names.into_iter())
-        .filter(|name| name.contains('/') || lower::of_syntax(name))
+        .filter(|name| name.contains('/') || of_syntax(name))
         .map(str::to_string)
         .collect()
 }
@@ -357,7 +358,7 @@ pub(super) fn unclaimed(read: &Read, relations: &Relations) -> Option<Error> {
     }
     let is_claimed = |name: &str| {
         attribute_shape(name)
-            || lower::of_syntax(name)
+            || of_syntax(name)
             || named.defined.contains(name)
             || read.names.iter().any(|claim| claim.name == name)
             || relations.claims(name).iter().any(|claim| !claim.concept)

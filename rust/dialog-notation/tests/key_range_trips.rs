@@ -27,10 +27,6 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
-use tokio::sync::Mutex;
-
-/// Held by each test while it counts: the counts are the process's.
-static REMOTE: Mutex<()> = Mutex::const_new(());
 
 /// The entries of each log, over every layer.
 const ENTRIES: usize = 6_000;
@@ -480,7 +476,7 @@ fn together(name: &str, layers: usize) -> (u64, u64) {
 /// Where they fail too, a read costs more.
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
-    let _counted = REMOTE.lock().await;
+    let _counted = simulation::counting().await;
     let mut over = Vec::new();
     for layers in [1, 3] {
         let (few, many) = (
@@ -512,7 +508,7 @@ async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
 /// Reads every window of each of [`CONTENTS`] once, of the site with the
 /// pages of `:q/log`, and holds the sums to [`together`].
 async fn reads_any_content(layers: usize) -> Result<()> {
-    let _counted = REMOTE.lock().await;
+    let _counted = simulation::counting().await;
     let mut over = Vec::new();
     let mut sums = [(0, 0); WINDOWS.len()];
     for content in CONTENTS {

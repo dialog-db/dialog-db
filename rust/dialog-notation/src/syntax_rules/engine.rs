@@ -4463,7 +4463,7 @@ mod tests {
                 return;
             };
             let relation = operand.items.first().and_then(Syntax::as_label);
-            if relation.is_some_and(lower::of_syntax)
+            if relation.is_some_and(optional::of_syntax)
                 && phase::applied_layer(form).and_then(Syntax::as_label) != Some(lower::LAYER)
             {
                 found.push(form.to_string());
