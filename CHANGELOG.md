@@ -62,6 +62,11 @@ What this changes for you:
   needed next, each then a round trip of its own. It now keeps 2,048 of each
   relation and 8,192 of all. With short names that is about 5.5 MB for one
   query while it runs, and with longer ones more.
+- In a join, the part that finds the rows looks further ahead once more rows
+  were taken from it than the parts after it hold. They said how many they
+  would hold at most, not how many they do, which could keep it at 16. A fifth
+  of 1,000 documents joined with their notes in three layers takes 5 round
+  trips, where it took 8.
 - The answers are the same. Their order may differ: a range read as the whole
   relation gives its rows by entity, not by value. Neither order was promised.
 - Nothing is measured or asked for ahead where no remote is read from.

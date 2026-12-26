@@ -33,6 +33,9 @@ use crate::try_stream;
 /// current probe is awaited.
 pub(crate) const PROBE_LOOKAHEAD: usize = 256;
 
+/// How many rows a premise holds ahead before it knows that its reader reads on.
+const FIRST: usize = 16;
+
 /// How many rows a premise holds ahead of the one being probed where nothing
 /// is fetched on a guess, once its reader has taken `taken` before it and the
 /// evaluation's other premises hold `others`, which they may have taken from
@@ -42,7 +45,6 @@ pub(crate) const PROBE_LOOKAHEAD: usize = 256;
 /// longer read a round trip, and `far` of them once it took a row that no other
 /// premise holds.
 fn held_ahead(taken: usize, others: usize, far: usize) -> usize {
-    const FIRST: usize = 16;
     match taken <= others {
         true => FIRST,
         false => far.max(FIRST),
@@ -262,7 +264,8 @@ where
                     false => held_ahead(self.taken, others, far),
                 };
                 if self.counted {
-                    self.held.hold(hold).await;
+                    let reached = self.window.len() + 1;
+                    self.held.hold(hold.min(reached.max(FIRST))).await;
                 }
                 hold
             }
@@ -317,6 +320,13 @@ where
         while let Some(likelihood) = self.offered
             && self.looks_ahead()
         {
+            // Said before the row is taken, and no sooner: a premise that is
+            // to hold many and finds few at hand would else keep the ones it
+            // takes them from from looking further ahead (see [`held_ahead`]).
+            let reached = self.window.len() + 1;
+            if self.counted && likelihood == Likelihood::Needed && reached > self.held.rows {
+                self.held.hold(reached).await;
+            }
             let candidate = match self.selection.next().await {
                 Some(Ok(candidate)) => candidate,
                 Some(Err(error)) => {
@@ -529,6 +539,31 @@ mod tests {
         );
         while read.next().await.transpose()?.is_some() {}
         assert_eq!(*env.held.lock().expect("no panic"), 16, "it holds none now");
+        Ok(())
+    }
+
+    /// A premise that is to hold many rows and finds few at hand says how many
+    /// it holds, not how many it would: the premise it reads from goes by it.
+    #[dialog_common::test]
+    async fn it_says_how_many_rows_it_holds() -> anyhow::Result<()> {
+        let env = Listening::to(Some(Likelihood::Needed));
+        let held = || *env.held.lock().expect("no panic");
+        let (sender, arriving) = mpsc::unbounded();
+        let send = |count| {
+            for _ in 0..count {
+                sender.unbounded_send(Ok(Match::new())).expect("is read");
+            }
+        };
+        let mut read = Pipelined::new(arriving, &env, probe);
+        send(30);
+        for _ in 0..5 {
+            read.next().await?.expect("a row");
+        }
+        assert_eq!(read.hold, PROBE_LOOKAHEAD, "its reader reads on");
+        assert_eq!(held(), 26, "25 are left, and the next");
+        send(100);
+        read.next().await?.expect("a row");
+        assert_eq!(held(), 125, "124 are left, and the next");
         Ok(())
     }
 
