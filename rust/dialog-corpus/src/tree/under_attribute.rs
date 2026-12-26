@@ -53,10 +53,12 @@ impl Relevance for UnderAttribute {
         let Some(at) = attribute_at(from) else {
             return true;
         };
-        let (value, from) = from.split_at(at);
-        let Some(to) = to.strip_prefix(value) else {
+        // A text that goes on past a zero begins as the one that ends there
+        // does, so `to` is read as a key of its own.
+        if attribute_at(to) != Some(at) || from[..at] != to[..at] {
             return true;
-        };
+        }
+        let (from, to) = (&from[at..], &to[at..]);
         // Past the attribute's last key, or up to its first and no further.
         let past = from > attribute.as_slice() && !from.starts_with(attribute);
         let before = to <= attribute.as_slice();
