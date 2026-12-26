@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a relation named in a macro means what the macro's author claims
 
-`design/macros/template-names.md` argues it.
+[#1858](https://github.com/dialog-db/dialog-db/pull/1858). `design/macros/template-names.md` argues it.
 
 ```clj
 ; one document
