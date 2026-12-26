@@ -127,7 +127,9 @@ A rule about syntax can have more premises, like any rule. A test says what kind
 `unless` narrows a rule so that it leaves a special case to another rule:
 
 ```clj
-(concept (?form :syntax-expansion* `(?t :todo/tag ?k))
+(claim (:todo/tag keyword) :demo.todo/tag)
+
+(concept (?form :syntax-expansion* `(assert (?t :todo/tag ?k)))
   (?form :syntax-form `(app/tagged ?t ?k))
   (unless (?form :syntax-form `(app/tagged ?any :urgent))))
 ```
@@ -158,6 +160,8 @@ A rule or a query can read this. Nobody writes it.
 A variable the pattern binds is replaced by what it bound. Any other variable in an expansion belongs to the expansion, and is new each time the rule is used, so it can never collide with a variable the author wrote.
 
 ```clj
+(claim (:memo/text text) :demo.memo/text)
+
 (concept (?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
   (?form :syntax-form `(app/memo-kind ?name)))
 ```
@@ -173,12 +177,12 @@ That is how one form can stand for several definitions. It is also how a mistake
 Where both are meant, any member who can write to the space says so once, and the warning is gone for those two rules:
 
 ```clj
-(assert (rule:A :syntax-approved-with* rule:B))
+(assert (deduce:1:A :syntax-approved-with* deduce:1:B))
 ```
 
-A form can stand as a premise as well. `(app/tall ?who)` in a query, with two expansions, holds where either of them holds, and `(unless (app/tall ?who))` where neither does.
-
 Say Ana adds a rule and approves it with the one already there, while Ben, offline, does the same with a rule of his own. After they sync, nobody has approved Ana's rule with Ben's, so the warning comes up for both of them. A rule that is edited is a new rule, and is asked about again.
+
+A form can stand as a premise as well. `(app/tall ?who)` in a query, with two expansions, holds where either of them holds, and `(unless (app/tall ?who))` where neither does.
 
 The result never depends on the order rules were written in or arrived in. Two replicas with the same forms and the same rules compile the same records.
 

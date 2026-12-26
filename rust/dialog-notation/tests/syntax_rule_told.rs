@@ -226,7 +226,7 @@ fn the_entity_of_a_rule_does_not_change() -> Result<()> {
             LISTED,
             "deduce:1:EXACSyE1cHLQxp5ysZkCrSTGWttdT6S3wLuNCN5WLofL",
         ),
-        (QUOTED, "rule:FH235FqXuT5P85322mPbviVjuwGUfAR4apuk5UsUL9CL"),
+        (QUOTED, "rule:eWGdTzuufUyoG5hZPfMusEh2pVPQe46P3LatTTrnRZa"),
     ];
     for (rule, entity) in known {
         assert_eq!(told(rule, Eval::Inverted)?.to_string(), entity, "{rule}");
