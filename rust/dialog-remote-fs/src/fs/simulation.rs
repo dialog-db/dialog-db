@@ -39,6 +39,9 @@
 //!   a GET in flight without racing it. Without the feature the GET
 //!   carries no hold code.
 //!
+//! - **Failures** (`fail_gets`, a test facility behind the same feature):
+//!   fails chosen GETs, as a link that drops a request does.
+//!
 //! Shaping can be set programmatically ([`configure`]) or through the
 //! `DIALOG_FS_NETWORK` environment variable (read once, at first use), e.g.:
 //!
@@ -61,7 +64,14 @@ use std::task::Poll;
 use dialog_effects::blob::{BlobError, BlobReader, BlobSink, BlobSource, BlobWriter};
 
 #[cfg(feature = "helpers")]
+mod fail;
+#[cfg(feature = "helpers")]
 mod hold;
+
+#[cfg(feature = "helpers")]
+pub use fail::fail_gets;
+#[cfg(feature = "helpers")]
+pub(crate) use fail::fails as fails_get;
 
 #[cfg(feature = "helpers")]
 pub(crate) use hold::take as take_get_hold;
