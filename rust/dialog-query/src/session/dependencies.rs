@@ -91,9 +91,11 @@ use std::iter;
 use std::sync::Arc;
 use typed_loops::{Added, Twice, TypedLoops};
 
+mod alone;
 mod deepening;
 mod typed_loops;
 
+pub use alone::SelfTest;
 pub use deepening::Deepening;
 
 /// Polarity of a dependency edge: whether the rule body references

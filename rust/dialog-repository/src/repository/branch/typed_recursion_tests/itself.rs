@@ -4,7 +4,9 @@
 //! rule a read makes of it, re-headed onto the concept read, split by
 //! relation or rewritten within a layer, fails the read.
 //!
-//! One that tests for a part of what it concludes answers the rest.
+//! A commit writing one is refused, `RuleError::TestsItself`, and writes
+//! nothing. So is one that tests for a part of what it concludes; a peer's
+//! answers the rest.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -158,6 +160,49 @@ async fn answers_as_held<S: PeerSpace>(
     Ok(())
 }
 
+/// Commit `rule` on `branch`, and expect the commit refused for it, as
+/// testing for `y/a`, and nothing written.
+async fn refused<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    rule: &DeductiveRule,
+    name: &str,
+) -> Result<()> {
+    let before = branch.revision();
+    let committed = install(branch, operator, &[rule]).await;
+    assert!(
+        matches!(
+            &committed,
+            Err(CommitError::InvalidRule {
+                rule: named,
+                reason: RuleError::TestsItself { relation, unless },
+            }) if *named == rule.this() && relation == "y/a" && unless.contains(relation)
+        ),
+        "{name}: {committed:?}"
+    );
+    assert_eq!(branch.revision(), before, "{name}: nothing is written");
+    Ok(())
+}
+
+/// Written here it is refused, with the relation and what its `unless`
+/// reads named, and nothing is written.
+async fn written_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    for stored in [true, false] {
+        let branch = prepared(order, &repo, operator, &format!("written-{stored}"), stored).await?;
+        for (name, rule) in testing_itself(order)? {
+            refused(&branch, operator, &rule, name).await?;
+            answers_as_held(&branch, operator, stored, name).await?;
+            assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
+        }
+    }
+    Ok(())
+}
+
 /// From a peer it is set aside and reported, and every read answers as it
 /// did without it, a commit and a pull later too. It refuses no commit, not
 /// even one writing it again.
@@ -208,10 +253,10 @@ async fn arriving_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// One that tests for part of what it concludes answers the rest, so it is
-/// accepted: `y/c` holds, and `y/a` is what is stored and what another rule
-/// concludes. A read splits such a rule by relation, and its head of `y/a`
-/// tests for that very relation.
+/// One that tests for part of what it concludes is refused where it is
+/// written. A peer's answers the rest: `y/c` holds, and `y/a` is what is
+/// stored and what another rule concludes. A read splits such a rule by
+/// relation, and its head of `y/a` tests for that very relation.
 async fn part_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -223,18 +268,15 @@ async fn part_scenario<S: PeerSpace>(
     for (at, test) in tests.into_iter().enumerate() {
         let rule = unless(order, &concludes, test)?;
         for stored in [true, false] {
-            for arrives in [true, false] {
-                let name = &format!("{at}-{stored}-{arrives}");
-                let branch = prepared(order, &repo, operator, name, stored).await?;
-                match arrives {
-                    true => plant(&branch, operator, &[&rule]).await?,
-                    false => install(&branch, operator, &[&rule]).await?,
-                }
-                answers_as_held(&branch, operator, stored, name).await?;
-                assert_eq!(set_aside(&branch, operator).await?.0, [rule.this()]);
-                let rest = read(&branch, operator, "y/c", Some("text:")).await?;
-                assert_eq!(rest, ["id:alice text:b"], "{name}");
-            }
+            let name = &format!("{at}-{stored}");
+            let branch = prepared(order, &repo, operator, name, stored).await?;
+            refused(&branch, operator, &rule, name).await?;
+            plant(&branch, operator, &[&rule]).await?;
+            answers_as_held(&branch, operator, stored, name).await?;
+            assert_eq!(set_aside(&branch, operator).await?.0, [rule.this()]);
+            let rest = read(&branch, operator, "y/c", Some("text:")).await?;
+            assert_eq!(rest, ["id:alice text:b"], "{name}");
+            install(&branch, operator, &[&rule]).await?;
         }
     }
     Ok(())
@@ -449,8 +491,9 @@ macro_rules! providers {
 }
 
 providers!({
+    it_refuses_a_rule_testing_for_what_it_concludes => written_scenario,
     it_sets_a_peers_rule_testing_for_what_it_concludes_aside => arriving_scenario,
     it_follows_what_a_peers_rule_tests_for => followed_scenario,
-    it_accepts_a_rule_testing_for_part_of_what_it_concludes => part_scenario,
+    it_refuses_a_rule_testing_for_part_of_what_it_concludes_and_answers_a_peers => part_scenario,
     it_accepts_what_no_rule_tests_for_by_itself => accepted_scenario,
 });

@@ -4229,6 +4229,15 @@ impl QueryEnv<'_> {
         Ok(None)
     }
 
+    /// Whether `rule` is held here already, whatever is staged over it: a
+    /// line or a session layer lists it as deriving what it concludes.
+    pub(crate) async fn holds_rule(&self, rule: &DeductiveRule) -> Result<bool, EvaluationError> {
+        let keys: Vec<Entity> = (rule.conclusion().with().iter())
+            .flat_map(|(_, field)| derives_keys(&ConceptDescriptor::of_attribute(field)))
+            .collect();
+        self.lists_under(&rule.this(), &keys).await
+    }
+
     /// Whether a line or a session layer lists `rule` as deriving one of
     /// `keys`, whatever is staged over them. Asked of relations whose
     /// rules were read already, so it reads what is held.

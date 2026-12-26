@@ -47,7 +47,8 @@ use crate::repository::branch::upstream::Bases;
 use crate::repository::fetch::alongside;
 use crate::repository::source::{Caches, Live, View};
 use crate::rules::error::{
-    Held, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares, set_aside_report,
+    Held, RuleError, refuse_invalid_rules, refuse_laid_facts, refuse_reserved_shares,
+    set_aside_report,
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
 use crate::stack::durable::{
@@ -2004,13 +2005,12 @@ where
         let typed = {
             let rules = refuse_invalid_rules(&changes, &view.rule_cache())?;
             (!rules.is_empty() && !changes.restates()).then(|| {
-                Box::pin(refuse_recursion(
-                    &composite,
-                    shared_metadata(from_ref(&view), &operator),
-                    &changes,
-                    rules,
-                    env,
-                ))
+                let (composite, changes) = (&composite, &changes);
+                let metadata = shared_metadata(from_ref(&view), &operator);
+                Box::pin(async move {
+                    refuse_self_test(composite, metadata.clone(), changes, &rules, env).await?;
+                    refuse_recursion(composite, metadata, changes, rules, env).await
+                })
             })
         };
         if let Some(typed) = typed {
@@ -2449,7 +2449,8 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// it concludes, is refused, since its author can act on it here.
 ///
 /// So is one closing a cycle that makes a value deeper each time round
-/// (`RuleError::Deepens`), which reads would set a rule aside over. Every
+/// (`RuleError::Deepens`), which reads would set a rule aside over, and one
+/// testing for what it concludes by itself ([`refuse_self_test`]). Every
 /// other cycle through an absence test is accepted, and a rule of it set
 /// aside.
 ///
@@ -2534,6 +2535,55 @@ async fn refuse_recursion(
         Some((rule, reason)) => Err(CommitError::InvalidRule { rule, reason }),
         None => Ok(own),
     }
+}
+
+/// Refuse a commit writing a rule that tests, under `unless`, for what it
+/// concludes itself (`RuleError::TestsItself`): the first of `rules`, by
+/// identity, that does. What it concludes of that relation answers nothing
+/// beside any other rules, so its author is told rather than left to find it
+/// set aside.
+///
+/// Not one held here already, a peer's or an older release's, which the
+/// commit does not bring: a document saved again is not refused for it. Where
+/// this replica cannot tell for now whether it holds the rule, the commit is
+/// not refused, and its report, where it has one, says the check was not
+/// whole.
+async fn refuse_self_test(
+    composite: &Composite,
+    metadata: Ephemeral,
+    changes: &Staged,
+    rules: &[DeductiveRule],
+    env: &Erased,
+) -> Result<(), CommitError> {
+    let mut refused: Vec<(Entity, &DeductiveRule, RuleError)> = rules
+        .iter()
+        .filter_map(|rule| Some((rule.this(), rule, RuleError::tests_itself(rule)?)))
+        .collect();
+    if refused.is_empty() {
+        return Ok(());
+    }
+    refused.sort_by(|(one, ..), (other, ..)| one.cmp(other));
+    let beneath = QueryEnv::over(composite.clone(), metadata, env);
+    for (entity, rule, reason) in refused {
+        let (view, unheld) = beneath.noting_unheld();
+        match unheld.pass(view.holds_rule(rule).await)? {
+            Some(true) => {}
+            Some(false) => {
+                return Err(CommitError::InvalidRule {
+                    rule: entity,
+                    reason,
+                });
+            }
+            None => {
+                if let Some(report) = changes.report() {
+                    report.record(Entry::RecursionUnchecked {
+                        rules: vec![entity],
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `shares` without each retraction of a fact no layer holds written and

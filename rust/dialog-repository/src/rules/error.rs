@@ -25,7 +25,7 @@ use dialog_corpus::{
 use dialog_query::attribute::The;
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason};
+use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, SelfTest};
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
@@ -160,6 +160,19 @@ pub enum RuleError {
         /// The relations of the cycle, sorted.
         cycle: Vec<Entity>,
     },
+    /// The rule tests, under `unless`, for what it concludes itself, so what
+    /// it concludes of `relation` would take away what it just gave: every
+    /// program sets its head of it aside, whatever other rules it holds
+    /// ([`ProgramAnalysis::tests_itself`](dialog_query::session::ProgramAnalysis::tests_itself)).
+    /// A commit writing one is refused. One a peer wrote is set aside as any
+    /// rule of a cycle is ([`RuleError::Cycle`]), and writing it again
+    /// refuses nothing.
+    TestsItself {
+        /// The relation it concludes and tests for.
+        relation: String,
+        /// The relations its `unless` reads.
+        unless: Vec<String>,
+    },
     /// The rule compiles, and a read went round a cycle through it and
     /// the other rules the branch holds that the program analysis did
     /// not see: the read would have descended without end, so the rule
@@ -259,6 +272,7 @@ impl RuleError {
             RuleError::NeedsUnread { .. } => "needs-unread",
             RuleError::NeedsUnlisted { .. } => "needs-unlisted",
             RuleError::Cycle { .. } => "cycle",
+            RuleError::TestsItself { .. } => "tests-itself",
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::TypedRecursion { .. } => "typed-recursion",
         }
@@ -305,6 +319,13 @@ impl RuleError {
             concept,
             cycle,
         }
+    }
+
+    /// Why `rule`, written, is refused where it tests for what it concludes
+    /// itself, if it does.
+    pub(crate) fn tests_itself(rule: &DeductiveRule) -> Option<Self> {
+        let SelfTest { relation, unless } = ProgramAnalysis::tests_itself(rule)?;
+        Some(RuleError::TestsItself { relation, unless })
     }
 
     /// The relation `rule` concludes that is on `cycle`, or the least it
@@ -497,6 +518,16 @@ impl Display for RuleError {
                 f.write_str(
                     ", and no read answers such a cycle in full: conclude it under another name, or \
                      read it from a relation of another name",
+                )
+            }
+            RuleError::TestsItself { relation, unless } => {
+                write!(
+                    f,
+                    "it concludes {relation} unless what it reads of {} holds, and so tests for \
+                     what it concludes itself: what it says of {relation} never answers. \
+                     Conclude that under another name, or test for a relation the rule does not \
+                     conclude; what else it concludes goes in a rule of its own",
+                    unless.join(" and ")
                 )
             }
             RuleError::ReadsItself { concept, cycle } => {
