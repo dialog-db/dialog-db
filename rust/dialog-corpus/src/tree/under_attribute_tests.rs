@@ -235,3 +235,135 @@ fn it_passes_over_only_what_holds_nothing() -> anyhow::Result<()> {
     assert!(!whole.selects() && whole.may_hold(Some(&ma), Some(&n)));
     Ok(())
 }
+
+/// Review: a value that goes on past a zero byte begins as the one before
+/// the zero does.
+#[dialog_common::test]
+async fn review_a_text_with_a_zero_in_it_is_found() -> anyhow::Result<()> {
+    let mut facts = Vec::new();
+    for number in 0..4_000 {
+        facts.push(fact("n/n", number, Value::String("ab".into()))?);
+        facts.push(fact("z/z", number, Value::String("ab\0d".into()))?);
+    }
+    for number in 0..3 {
+        facts.push(fact("m/m", number, Value::String("ab\0c".into()))?);
+    }
+    let (tree, store) = tree(NUMBER_BAND, vec![facts.into_iter().map(assert).collect()]).await?;
+    let asked = Selector::new()
+        .the("m/m".parse()?)
+        .is_at_least(Value::String("a".into()))
+        .is_less_than(Value::String("b".into()));
+    assert_eq!(scanned(&tree, &store, asked).await?.0.len(), 3);
+    Ok(())
+}
+
+struct Random(u64);
+impl Random {
+    fn below(&mut self, most: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % most as u64) as usize
+    }
+}
+
+/// Review: random trees and ranges, each asked with the attribute named, and
+/// without it and sorted out after, which passes over nothing.
+#[dialog_common::test]
+async fn review_random_ranges() -> anyhow::Result<()> {
+    let attributes = ["a/a", "m/l", "m/m", "m/ma", "m/n", "z/z"];
+    let (mut wrong, mut asked, mut found) = (std::collections::BTreeMap::new(), 0, 0);
+    for seed in 1..=24u64 {
+        let mut random = Random(seed * 7_919);
+        let kind = seed as usize % 4;
+        let value = |random: &mut Random| -> anyhow::Result<Value> {
+            let mut text = |letters: &[char]| -> String {
+                (0..random.below(4))
+                    .map(|_| letters[random.below(letters.len())])
+                    .collect()
+            };
+            Ok(match kind {
+                0 => Value::String(text(&['a', 'b', 'c'])),
+                1 => Value::String(text(&['\0', '\u{1}', 'b'])),
+                2 => Value::Bytes(
+                    text(&['\0', '\u{1}', 'b'])
+                        .bytes()
+                        .map(|b| if b == b'b' { 255 } else { b })
+                        .collect(),
+                ),
+                _ => match random.below(3) {
+                    0 => Value::UnsignedInt(random.below(300) as u128 / 40),
+                    1 => Value::SignedInt(-(random.below(300) as i128 / 40)),
+                    _ => Value::Float(random.below(300) as f64 / 40.0),
+                },
+            })
+        };
+        let mut held = Vec::new();
+        for number in 0..6_000 {
+            // Some attributes hold little.
+            let the = attributes[match random.below(40) {
+                0 => 2,
+                1 => 4,
+                n => [0, 1, 3, 5][n % 4],
+            }];
+            held.push(fact(the, number, value(&mut random)?)?);
+        }
+        let (first, late) = held.split_at(5_700);
+        let batches = vec![
+            first.iter().cloned().map(assert).collect(),
+            late.iter().cloned().map(assert).collect(),
+            first
+                .iter()
+                .step_by(31)
+                .cloned()
+                .map(Instruction::Retract)
+                .collect(),
+        ];
+        let (tree, store) = tree(NUMBER_BAND, batches).await?;
+        for _ in 0..60 {
+            let the = attributes[random.below(6)];
+            let (low, high, form) = (value(&mut random)?, value(&mut random)?, random.below(5));
+            let ranged = |selector: Selector<Constrained>| {
+                let selector = match form {
+                    0 => selector.is_at_least(low.clone()).is_less_than(high.clone()),
+                    1 => selector
+                        .is_greater_than(low.clone())
+                        .is_at_most(high.clone()),
+                    2 => selector.is_at_least(low.clone()),
+                    3 => selector.is_at_most(high.clone()),
+                    _ => selector.is_at_least(low.clone()).is_at_most(high.clone()),
+                };
+                if kind == 3 {
+                    selector.across_numbers()
+                } else {
+                    selector
+                }
+            };
+            let (rows, _) =
+                scanned(&tree, &store, ranged(Selector::new().the(the.parse()?))).await?;
+            let cold = Corpus::at(test_subject(), tree.root().clone());
+            let all: Vec<Fact> = cold
+                .scan_owned(
+                    store.clone(),
+                    spill_cache(),
+                    ranged(Selector::new().the_starting_with("")),
+                )
+                .try_collect()
+                .await?;
+            let all: Vec<Fact> = all
+                .into_iter()
+                .filter(|fact| fact.the.to_string() == the)
+                .collect();
+            asked += 1;
+            found += all.len();
+            if rows != all {
+                let (bad, short) = wrong.entry(kind).or_insert((0, 0));
+                *bad += 1;
+                *short += all.len() - rows.len();
+            }
+        }
+    }
+    eprintln!("ZZ asked {asked} found {found} wrong (kind: (reads, rows lost)) {wrong:?}");
+    assert!(wrong.is_empty());
+    Ok(())
+}
