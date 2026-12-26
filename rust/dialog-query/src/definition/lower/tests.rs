@@ -1137,3 +1137,27 @@ async fn it_compares_what_may_be_absent_in_an_unless() -> anyhow::Result<()> {
     assert_eq!(answers(&form, &facts).await?.len(), 3);
     Ok(())
 }
+
+/// A number concluded into a type that does not have it is refused, tied to
+/// the variable or written in its place.
+#[dialog_common::test]
+fn it_refuses_a_number_its_conclusion_does_not_have() {
+    let one = "(_ claim/one {:the :a/n :of ?0 :is _})";
+    for (held, is) in [
+        ("(?1 = 4.3)", "(integer ?1)"),
+        ("(4.3 = ?1)", "(integer ?1)"),
+        ("(?1 = ?2) (?2 = 4.3)", "(integer ?1)"),
+        ("", "(integer 4.3)"),
+    ] {
+        let error = refused(&concluding(&format!("{one} {held}"), is));
+        assert!(
+            matches!(
+                error,
+                LowerError::Rule(TypeError::TypeInference { .. }) | LowerError::NotHeld(_)
+            ),
+            "{held} {is}: {error:?}"
+        );
+    }
+    // The whole number `4.0` is one.
+    deduced(&concluding(&format!("{one} (?1 = 4.0)"), "(integer ?1)"));
+}
