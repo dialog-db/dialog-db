@@ -16,8 +16,8 @@ const CLAIMS: &str = "\
 (claim (:app/name text) :demo.app/name)
 (claim (:app/nick (option text)) :demo.app/nick)
 (claim (:app/mood (option [:good :bad])) :demo.app/mood)
-(claim (:app/title text) :demo.app/title)
 (claim (:app/pal (option entity)) :demo.app/pal)
+(claim (:app/title text) :demo.app/title)
 (claim (:app/shown text) :demo.app/shown)
 (claim (:app/seen boolean) :demo.app/seen)
 (claim (:app/go {:who entity}) :demo.app/go)";
@@ -106,9 +106,9 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
         "(?p :app/nick (option ?n))",
         "(?p :app/nick (option ?n)) (?p :app/title (option ?t))",
         "(_ :app/nick (option ?n)) (?p :app/name _)",
-        // Two that name only each other, and three.
-        "(?p :app/pal (option ?q)) (?q :app/pal (option ?p))",
-        "(?p :app/pal (option ?q)) (?q :app/pal (option ?r)) (?r :app/pal (option ?p))",
+        // Two that name only each other's subject, and a chain of them.
+        "(?p :app/pal (option ?q)) (?q :app/pal (option ?p)) (?n = 1)",
+        "(?p :app/pal (option ?q)) (?q :app/nick (option ?n))",
     ];
     for premises in alone {
         for (form, text) in forms(premises) {
@@ -133,6 +133,14 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
     )
     .await?;
     assert!(matches!(error, Error::OnlyOptional(..)), "{error}");
+    // One whose own subject is said says its value, in whatever order.
+    for text in [
+        "(select (?p :app/name _) (?p :app/pal (option ?q)) (?q :app/pal (option ?r)))",
+        "(select (?p :app/name _) (?q :app/pal (option ?r)) (?p :app/pal (option ?q)))",
+        "(select (?p :app/name _) (?p :app/pal (option ?q)) (?q :app/pal (option ?p)))",
+    ] {
+        notebook.submit(text).await.context(text)?;
+    }
     // A command says which entity it is of.
     notebook
         .submit(

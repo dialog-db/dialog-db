@@ -23,8 +23,6 @@
 //! Since the premise gives every subject a row, it says nothing of which
 //! subjects there are: another premise has to.
 
-use std::collections::BTreeSet;
-
 use super::claim::{Claim, Relations, Type};
 use super::core::{Core, Kind};
 use super::{fact_parts, listing, member, option, written_type};
@@ -40,13 +38,47 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Option<(usi
 }
 
 /// The refusal of the first of `premises` that reads what may be missing of
-/// a subject nothing else says, with its place among them. `bound` are other
+/// a subject nothing says, with its place among them. `bound` are other
 /// parts of what is asked that give a variable a value. It is asked of
 /// premises that are refused for nothing else, which says more of them.
+///
+/// What says a subject is any other premise that names it. An optional one
+/// says its value, `(?p :app/pal (option ?q))` for `?q`, once its own subject
+/// is said: two that name only each other's say nothing. A subject is asked
+/// for, as by any premise that reads `?q` plainly, so a row with no `?q` is
+/// left out.
 pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Option<(usize, Error)> {
-    let said = said(premises, bound);
-    let mut each = premises.iter().enumerate();
-    each.find_map(|(at, premise)| Some((at, alone(premise, &said)?)))
+    let mut said: Vec<String> = Vec::new();
+    bound.iter().for_each(|node| node.variables(&mut said));
+    let mut left = Vec::new();
+    for (at, premise) in premises.iter().enumerate() {
+        match fact_parts(premise) {
+            Some((Some(subject), _, value)) if option(&value).is_some() => {
+                left.push((at, subject, value));
+            }
+            _ => premise.variables(&mut said),
+        }
+    }
+    loop {
+        let before = left.len();
+        left.retain(|(_, subject, value)| {
+            let unsaid = match subject {
+                Syntax::Variable(name) => !unwritten(name) && !said.contains(name),
+                // `_` is an entity of its own, which nothing else can name.
+                subject => **subject == Syntax::Blank,
+            };
+            if !unsaid {
+                value.variables(&mut said);
+            }
+            unsaid
+        });
+        if left.len() == before {
+            break;
+        }
+    }
+    let (at, subject, _) = left.first()?;
+    let error = Error::OnlyOptional(premises[*at].to_string(), subject.to_string());
+    Some((*at, error))
 }
 
 /// The refusal of `premise` where it reads into a plain variable a relation
@@ -88,56 +120,6 @@ fn unmarked(premise: &Syntax, relations: &Relations) -> Option<Error> {
 /// `claim` and of none that is missing, where there is one.
 fn only_present(claim: &Claim) -> Option<String> {
     claim.value().word().map(str::to_string)
-}
-
-/// The refusal of `premise` where it reads what may be missing of a variable
-/// that is none of `said`.
-fn alone(premise: &Syntax, said: &BTreeSet<String>) -> Option<Error> {
-    let (subject, _, value) = fact_parts(premise)?;
-    option(&value)?;
-    let name = match subject? {
-        Syntax::Variable(name) if !unwritten(name) => name,
-        // `_` is an entity of its own, which nothing else can name.
-        Syntax::Blank => return Some(Error::OnlyOptional(premise.to_string(), "_".into())),
-        _ => return None,
-    };
-    (!said.contains(name)).then(|| Error::OnlyOptional(premise.to_string(), format!("?{name}")))
-}
-
-/// The variables that `premises` and `bound` give a value: those named by
-/// what always holds something, and then those an optional premise reads as
-/// the value of a subject already said, `(?p :app/pal (option ?q))` for `?q`.
-/// A subject is asked for, as by any premise that reads `?q` plainly, so a
-/// row with no `?q` is left out. Two that name only each other say neither.
-fn said(premises: &[&Syntax], bound: &[&Syntax]) -> BTreeSet<String> {
-    let names = |node: &Syntax| {
-        let mut named = Vec::new();
-        node.variables(&mut named);
-        named
-    };
-    let mut said: BTreeSet<String> = bound.iter().flat_map(|node| names(node)).collect();
-    let mut optional = Vec::new();
-    for premise in premises {
-        match fact_parts(premise) {
-            Some((Some(Syntax::Variable(of)), _, value)) if option(&value).is_some() => {
-                optional.push((of.clone(), names(&value)));
-            }
-            _ => said.extend(names(premise)),
-        }
-    }
-    loop {
-        let before = said.len();
-        optional.retain(|(of, named)| {
-            let known = said.contains(of);
-            if known {
-                said.extend(named.iter().cloned());
-            }
-            !known
-        });
-        if said.len() == before {
-            return said;
-        }
-    }
 }
 
 /// The refusal of the first fact `core` writes that gives `(option …)` to
