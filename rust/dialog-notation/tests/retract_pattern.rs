@@ -183,7 +183,7 @@ async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
     ] {
         // Refused at the check, where its author acts on it, not first
         // when a matching fact is stored.
-        let checked = dialog_notation::check(
+        let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!("{CLAIMS} {document}"),
         );

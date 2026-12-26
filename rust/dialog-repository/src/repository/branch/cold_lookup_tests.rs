@@ -58,7 +58,7 @@ const COMMIT_TRIPS: usize = 7;
 /// looking the rows up one by one after that takes 10.
 const LAYERED_TRIPS: usize = 7;
 
-type Env = Counting<Peer<VolatileSpace, Session>>;
+pub(super) type Env = Counting<Peer<VolatileSpace, Session>>;
 
 fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
     Ok(Instruction::Assert(
@@ -153,7 +153,7 @@ fn entity(at: usize) -> String {
 /// A replica at the head of the upstream `write` writes, that holds none of
 /// its blocks, each block it fetches counted, and that fetches nothing on a
 /// guess.
-async fn replica_of(
+pub(super) async fn replica_of(
     write: impl AsyncFnOnce(&Branch, &Peer<VolatileSpace, Session>) -> Result<()>,
 ) -> Result<(Env, Branch)> {
     let seed = Seed::new(1396);

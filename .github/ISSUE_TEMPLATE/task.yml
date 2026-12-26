@@ -1,0 +1,55 @@
+name: Workstream task
+description: One task of a deliverable. Its sections are what the status in the tracking issue is generated from.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Set the deliverable as the issue's milestone. Keep this body current as the work moves: it is the handover.
+        Labels: `uphill` while it is still being figured out, `needs-decision` when it waits on the maintainer, `blocked` when it cannot move, `now` while it holds a WIP slot.
+        Rules: `.claude/rules/workstream.md`.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What is true when this is done, in a sentence or two.
+    validations:
+      required: true
+  - type: textarea
+    id: criterion
+    attributes:
+      label: Criterion
+      description: The acceptance criterion of the milestone this serves, or the requirement or issue it fixes.
+  - type: textarea
+    id: check
+    attributes:
+      label: Acceptance check
+      description: The command or test to run, and the result that passes.
+    validations:
+      required: true
+  - type: textarea
+    id: depends
+    attributes:
+      label: Depends on
+      description: Issues that must be done first, as #N.
+  - type: textarea
+    id: decisions
+    attributes:
+      label: Decisions
+      description: The decisions it rests on, as links to their entries in the design corpus or the requirements.
+  - type: input
+    id: owner
+    attributes:
+      label: Owner
+      description: Who works on it now, and the session id if it is an agent.
+  - type: input
+    id: pr
+    attributes:
+      label: Pull request
+      description: "#N, once the draft is open."
+  - type: textarea
+    id: next
+    attributes:
+      label: Next step
+      description: The very next thing to do. The first line is shown in the tracking issue.
+    validations:
+      required: true
