@@ -4844,6 +4844,40 @@ Why: which numbers are equal does not depend on what else a rule reads.
   to run. A stored rule that joins two such reads no longer answers for a
   number they read differently.
 
+### Breaking: a write in the primitive form is held to the claim of its relation
+
+[#1874](https://github.com/dialog-db/dialog-db/pull/1874), for [#1296](https://github.com/dialog-db/dialog-db/issues/1296).
+
+`(:memory claim-one {:the :xyz.c/t :of c:5 :is 7})` stored a 7 under a relation
+claimed `text`, where `(c:5 :c/t 7)` is refused. A read by the claim did not
+answer it, and a read by `any` answered it alone.
+
+What this changes for you:
+
+- A value that no claim of the relation takes is refused at the check in the
+  primitive form too, in a fact, a rule's head, an effect and a command, and the
+  document writes nothing. Where several claims are of one relation, one that
+  takes the value is enough. An entry of a collection is of the claims of its
+  whole attribute, `:xyz.c.k/a`, and of the collection's, `:xyz.c.k`.
+- A write in the primitive form beside a premise in a relation's own name gets
+  the verdict it gets in its own name. In a rule in the primitive form
+  throughout, a keyword or an entity goes into a listing, as the form does not
+  say which it is.
+- A variable read as any value, `:is ?x`, and written into a typed claim is
+  refused as `Error::Mistyped`. Read it by its type, `:is (text ?x)`. This holds
+  for a write in the relation's own name too, where the premise is in the
+  primitive form.
+- A relation that no claim is written for, and one claimed `any`, take every
+  value as before. So does a `retract`: a value stored against its claim is taken
+  back in the primitive form.
+
+Why: what the check accepts has to be answered by the reads of its relation.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity. A stored rule,
+  yours or a peer's, runs as before; only submitting it again is checked.
+
 ### Breaking: a read of `any` gives a number as it is stored, whatever else reads its variable
 
 [#1754](https://github.com/dialog-db/dialog-db/pull/1754), for [#1081](https://github.com/dialog-db/dialog-db/issues/1081).

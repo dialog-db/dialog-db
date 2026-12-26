@@ -404,11 +404,25 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     }
     // A listed type says which cases it lists, so a write of what it
     // does not list is refused so, before a write of another type.
-    if let Some(refused) = unlisted(&core.assert, &primitive.when, &premises, relations) {
+    let (asserted, retracted) = (
+        claimed_writes(&core.assert, relations),
+        claimed_writes(&core.retract, relations),
+    );
+    if let Some(refused) = unlisted(&asserted, &primitive.when, &premises, relations) {
         return Err(refused);
     }
-    for (written, retracted) in [(&core.assert, false), (&core.retract, true)] {
-        if let Some(refused) = mistyped(written, &core.when, retracted, relations) {
+    for (written, retracted) in [(&asserted, false), (&retracted, true)] {
+        if let Some(refused) = mistyped(written, &premises, retracted, relations, |_| true) {
+            return Err(refused);
+        }
+    }
+    for write in &asserted {
+        if let Some(error) = untyped(write, &premises, relations) {
+            return Err((write.member.written(&[]), error));
+        }
+    }
+    for member in &core.assert {
+        if let Some(refused) = unclaimed_write(member, &primitive.when, &premises, relations)? {
             return Err(refused);
         }
     }
@@ -639,6 +653,317 @@ fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refu
     Err((member.written(&[]), error))
 }
 
+/// A fact a rule writes, with the claim it is held to and the value it
+/// gives as that claim's relation is written, `{key value}` of an entry.
+struct ClaimedWrite<'a> {
+    member: &'a Member,
+    value: Syntax,
+    claim: &'a Claim,
+}
+
+/// Each of `members` written in a relation's own name, with the claim it
+/// fits, where it fits one.
+fn claimed_writes<'a>(members: &'a [Member], relations: &'a Relations) -> Vec<ClaimedWrite<'a>> {
+    members
+        .iter()
+        .filter_map(|member| {
+            let (Some(subject), relation, value) = fact_parts(&member.form)? else {
+                return None;
+            };
+            let claim = relations
+                .fitting(relation.as_label()?, subject, &value, false)
+                .ok()?;
+            Some(ClaimedWrite {
+                member,
+                value,
+                claim,
+            })
+        })
+        .collect()
+}
+
+/// The claims `fact`, a primitive one, is of, each with the value as it
+/// writes it: every claim kept under its attribute, and of the collection it
+/// writes an entry of, each in the order of what they say. A primitive fact
+/// names no claim, so it is of each of them, and an entry is of the claims of
+/// its whole attribute too, whichever way it is written. None where the
+/// relation is a variable, or no claim is written for it: what a concept
+/// infers says nothing of what is stored.
+fn claims_of<'a>(fact: &Fact, relations: &'a Relations) -> Vec<(&'a Claim, Syntax)> {
+    let kept = |attribute: &str, keyed: bool, value: Syntax| {
+        let mut kept = relations.kept_under(attribute);
+        if kept.iter().any(|claim| claim.concept) {
+            return Vec::new();
+        }
+        kept.retain(|claim| matches!(claim.value, Type::Keyed { .. }) == keyed);
+        kept.sort_by_cached_key(|claim| claim.form.to_string());
+        kept.into_iter()
+            .map(|claim| (claim, value.clone()))
+            .collect()
+    };
+    let entry = |key: Syntax| Syntax::Map(vec![(key, fact.is.clone())]);
+    let (attribute, collection) = match &fact.the {
+        super::primitive::The::Attribute(attribute) => {
+            let key = |key: &str| entry(Syntax::Constant(Value::String(key.into())));
+            let collection = attribute.split_once('/');
+            (
+                Some(attribute.clone()),
+                collection.map(|(domain, name)| (domain, key(name))),
+            )
+        }
+        super::primitive::The::Entry { domain, key, .. } => (
+            match key {
+                Syntax::Constant(Value::String(name)) => Some(format!("{domain}/{name}")),
+                _ => None,
+            },
+            Some((domain.as_str(), entry(key.clone()))),
+        ),
+        super::primitive::The::Variable(_) => (None, None),
+    };
+    let mut claims = attribute.map_or_else(Vec::new, |attribute| {
+        kept(&attribute, false, fact.is.clone())
+    });
+    claims.extend(collection.map_or_else(Vec::new, |(domain, entry)| kept(domain, true, entry)));
+    claims
+}
+
+/// Whether a premise of `premises` is written in a relation's own name. A
+/// rule is stored with none, so its author wrote it.
+fn names_a_relation(premises: &[Syntax]) -> bool {
+    premises
+        .iter()
+        .any(|premise| is_fact(premise) && !matches!(Fact::read(premise), Ok(Some(_))))
+}
+
+/// The refusal of `member`, a fact asserted in the primitive form, where no
+/// claim of its relation takes the value, as the same fact in the
+/// relation's own name is refused: a value of another type written out, a
+/// record with a member too many or too few, or a variable the premises bind
+/// to another type. One claim that takes it is enough, since every claim of
+/// the relation reads it.
+///
+/// The primitive form is what a rule is stored as, and it says less than what
+/// its author wrote: a keyword and a case of a listing are both `(entity
+/// ?x)`, and a concept's value has no type. A variable is refused only where
+/// no value it is read as is one the claim takes ([`Mistyped::never`]), or
+/// where it is read as any value ([`untyped`]), so that a rule that is taken is
+/// taken in the form it is stored in. A rule with a premise in a relation's own
+/// name is not in that form: it is refused as with the write in its own name.
+///
+/// [`Mistyped::never`]: crate::Mistyped::never
+///
+/// A fact retracted is not asked: it takes back what is stored, whatever
+/// wrote it ([`Role::Retract`]). A rule a peer wrote does not come here, so
+/// it runs as it did.
+fn unclaimed_write(
+    member: &Member,
+    when: &[Premise],
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Result<Option<Refusal>, Refusal> {
+    let Some(fact) = primitive_fact(member)? else {
+        return Ok(None);
+    };
+    let claims = claims_of(&fact, relations);
+    let refuses: fn(&Error) -> bool = match names_a_relation(premises) {
+        true => |_| true,
+        false => |error| match error {
+            Error::Mistyped(misfit) => misfit.never(),
+            Error::Unlisted(unlisted) => unlisted.never(),
+            _ => true,
+        },
+    };
+    let form = &member.form;
+    let mut refused = Vec::new();
+    for (claim, value) in &claims {
+        let given = without_numbers(value);
+        let misfit = claim
+            .value
+            .misfit(&given)
+            .map(|why| Error::Refused(format!("{form} {why}")))
+            .or_else(|| written(form, &claim.name, &given, claim).err())
+            .map(|error| (member.written(&[]), error));
+        let misfit = misfit.or_else(|| {
+            let write = [ClaimedWrite {
+                member,
+                value: value.clone(),
+                claim,
+            }];
+            unlisted(&write, when, premises, relations)
+                .filter(|(_, error)| refuses(error))
+                .or_else(|| mistyped(&write, premises, false, relations, refuses))
+                .or_else(|| {
+                    let error = untyped(&write[0], premises, relations)?;
+                    Some((member.written(&[]), error))
+                })
+        });
+        match misfit {
+            Some(misfit) => refused.push(misfit),
+            None => return Ok(None),
+        }
+    }
+    if refused.len() > 1 {
+        let listed = claims.iter().map(|(claim, _)| claim.signature()).collect();
+        return Ok(Some((
+            member.written(&[]),
+            Error::Unfitting(form.to_string(), listed),
+        )));
+    }
+    Ok(refused.pop())
+}
+
+/// The refusal of `write` where a variable of it is read by a premise in the
+/// primitive form as any value, `:is ?x`, of a relation that no claim types.
+/// In the relation's own name such a read is narrowed to the type written
+/// ([`narrowed`]), and what is stored keeps it, `(text ?x)`; the primitive
+/// form is taken as it is, so its author writes the type. What a concept
+/// derives is left out: it is stored with no type.
+fn untyped(write: &ClaimedWrite, premises: &[Syntax], relations: &Relations) -> Option<Error> {
+    let mut found = Vec::new();
+    typed_parts(&write.value, &write.claim.value, &mut found);
+    // A record is written whole by a variable too, which no type word says.
+    let mut whole = Vec::new();
+    kinds(&write.value, &write.claim.value, &mut whole);
+    let whole: Vec<(Syntax, Type)> = whole
+        .into_iter()
+        .filter(|(_, kind)| matches!(kind, Type::Record(_)))
+        .map(|(name, kind)| (Syntax::Variable(name), kind.clone()))
+        .collect();
+    found.extend(whole.iter().map(|(part, kind)| (part, kind.clone())));
+    let of_any = |name: &str| {
+        let mut reads = premises
+            .iter()
+            .filter_map(|premise| Fact::read(premise).ok().flatten())
+            .filter(|fact| fact.is == Syntax::Variable(name.into()))
+            .peekable();
+        reads.peek().is_some()
+            && reads.all(|fact| {
+                let super::primitive::The::Attribute(attribute) = &fact.the else {
+                    return false;
+                };
+                relations
+                    .kept_under(attribute)
+                    .iter()
+                    .all(|claim| !claim.concept && claim.value == Type::Any)
+            })
+    };
+    let types = super::view::types_checked(premises, relations, Claim::written);
+    found.into_iter().find_map(|(part, declared)| {
+        let Syntax::Variable(name) = option(part).unwrap_or(part) else {
+            return None;
+        };
+        let typed = !matches!(
+            types.get(name),
+            None | Some(super::view::Bound::Typed(Type::Any))
+        );
+        if typed || !of_any(name) {
+            return None;
+        }
+        Some(Error::Mistyped(Box::new(crate::Mistyped {
+            write: write.member.form.to_string(),
+            variable: format!("?{name}"),
+            declared: declared.form().to_string(),
+            bound: Type::Any.form().to_string(),
+            folds: false,
+            whole: None,
+            given: Some(match declared {
+                Type::Word(word) => format!(
+                    "its premises read ?{name} as any value; read it as `:is ({word} ?{name})`"
+                ),
+                _ => format!(
+                    "its premises read ?{name} as any value; read it by the name of a relation \
+                     claimed `{}`",
+                    declared.form()
+                ),
+            }),
+        })))
+    })
+}
+
+/// `value` with each number written with its type, `(natural 7)`, as a hole
+/// of that type, `(natural _)`: what a claim is asked whether it takes.
+fn without_numbers(value: &Syntax) -> Syntax {
+    match value {
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), without_numbers(value)))
+                .collect(),
+        ),
+        Syntax::Application(operator, operand)
+            if operand.terms.is_empty()
+                && matches!(operand.items.as_slice(), [Syntax::Constant(_)]) =>
+        {
+            match &**operator {
+                Syntax::Reference(word) if crate::primitive::TYPES.contains(&word.as_str()) => {
+                    super::apply(word, vec![Syntax::Blank])
+                }
+                _ => value.clone(),
+            }
+        }
+        value => value.clone(),
+    }
+}
+
+/// What each premise written as a primitive fact reads each variable as:
+/// the type written on it, `(text ?x)`, or, where none is, the one type every
+/// claim of its relation gives it.
+pub(crate) fn primitive_reads(premises: &[Syntax], relations: &Relations) -> Vec<(String, Type)> {
+    fn typed(value: &Syntax, found: &mut Vec<(String, Type)>) {
+        let value = option(value).unwrap_or(value);
+        if let Syntax::Map(entries) = value {
+            entries.iter().for_each(|(_, value)| typed(value, found));
+            return;
+        }
+        if listing(value).is_some() {
+            found.extend(listings(value));
+            return;
+        }
+        if let Some((word, Syntax::Variable(name))) = written_type(value)
+            && word != "any"
+            && let Ok(kind) = Type::read(&Syntax::Reference(word.into()))
+        {
+            found.push((name.clone(), kind));
+        }
+    }
+    let mut read = Vec::new();
+    for premise in premises {
+        let Ok(Some(fact)) = Fact::read(premise) else {
+            continue;
+        };
+        let mut said = Vec::new();
+        typed(&fact.is, &mut said);
+        let mut claimed: Option<Vec<(String, &Type)>> = None;
+        let claims = claims_of(&fact, relations);
+        for (claim, value) in &claims {
+            let mut found = Vec::new();
+            kinds(value, claim.written(), &mut found);
+            claimed = Some(match claimed {
+                None => found,
+                Some(held) => held.into_iter().filter(|of| found.contains(of)).collect(),
+            });
+        }
+        for (name, kind) in claimed.unwrap_or_default() {
+            match said.iter_mut().find(|(typed, _)| *typed == name) {
+                None => said.push((name, kind.clone())),
+                // A keyword, or a case of a listing, is read by the type it
+                // is stored as, `(entity ?x)`: the claim says which it is.
+                Some((_, typed))
+                    if !matches!(typed, Type::Enum(_)) && typed.word() == kind.word() =>
+                {
+                    *typed = kind.clone();
+                }
+                Some(_) => {}
+            }
+        }
+        if let Syntax::Variable(name) = &fact.of {
+            said.push((name.clone(), Type::Word("entity".into())));
+        }
+        read.extend(said);
+    }
+    read
+}
+
 /// The first write of `asserted` (or retracted) whose value, or a
 /// collection's key, is a variable the premises `when` bind to what the
 /// type the write's claim gives it holds none of, `(?m :message/t ?n)`
@@ -655,38 +980,37 @@ fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refu
 /// one that a premise reads as the field's type too goes into it. A type
 /// that is `any`, or not known, refuses nothing.
 fn mistyped(
-    asserted: &[Member],
-    when: &[Member],
+    asserted: &[ClaimedWrite],
+    premises: &[Syntax],
     retracted: bool,
     relations: &Relations,
+    refuses: fn(&Error) -> bool,
 ) -> Option<Refusal> {
-    let premises: Vec<Syntax> = when.iter().map(|member| member.form.clone()).collect();
-    let types = super::view::types_checked(&premises, relations, Claim::written);
-    let read = super::whole::Read::new(&premises, &types, relations);
-    for member in asserted {
-        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
-            continue;
-        };
-        let Some(claim) = relation
-            .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
-        else {
-            continue;
-        };
+    let types = super::view::types_checked(premises, relations, Claim::written);
+    let read = super::whole::Read::new(premises, &types, relations);
+    for ClaimedWrite {
+        member,
+        value,
+        claim,
+    } in asserted
+    {
         let write = member.form.to_string();
-        if let Some(error) = unheld(&write, &value, &claim.value, &types, &premises, relations) {
+        let whole = || super::whole::misfit(&member.form, value, claim, retracted, &read);
+        let refused = unheld(&write, value, &claim.value, &types, premises, relations)
+            .filter(refuses)
+            .or_else(|| whole().map(|misfit| Error::Mistyped(Box::new(misfit))))
+            .filter(refuses);
+        if let Some(error) = refused {
             return Some((member.written(&[]), error));
         }
-        if let Some(misfit) = super::whole::misfit(&member.form, &value, claim, retracted, &read) {
-            return Some((member.written(&[]), Error::Mistyped(Box::new(misfit))));
-        }
         let mut found = Vec::new();
-        typed_parts(&value, &claim.value, &mut found);
+        typed_parts(value, &claim.value, &mut found);
         for (written, declared) in found {
             let Syntax::Variable(name) = option(written).unwrap_or(written) else {
                 continue;
             };
-            if let Some(error) = unsaid(&write, name, &declared, &types, &premises, relations) {
+            let error = unsaid(&write, name, &declared, &types, premises, relations);
+            if let Some(error) = error.filter(refuses) {
                 return Some((member.written(&[]), error));
             }
             // What a select's head folds is matched as the select matches it.
@@ -697,18 +1021,18 @@ fn mistyped(
             let Some(unfit) = types.get(name).and_then(|bound| unfit(&declared, bound)) else {
                 continue;
             };
-            return Some((
-                member.written(&[]),
-                Error::Mistyped(Box::new(crate::Mistyped {
-                    write: member.form.to_string(),
-                    variable: format!("?{name}"),
-                    declared: declared.form().to_string(),
-                    bound: unfit,
-                    folds: false,
-                    whole: None,
-                    given: None,
-                })),
-            ));
+            let error = Error::Mistyped(Box::new(crate::Mistyped {
+                write: member.form.to_string(),
+                variable: format!("?{name}"),
+                declared: declared.form().to_string(),
+                bound: unfit,
+                folds: false,
+                whole: None,
+                given: None,
+            }));
+            if refuses(&error) {
+                return Some((member.written(&[]), error));
+            }
         }
     }
     None
@@ -902,19 +1226,39 @@ fn written_types(core: &Core, sent: &[&Syntax], relations: &Relations) -> Demand
         else {
             continue;
         };
-        let mut found = Vec::new();
-        typed_parts(&value, &claim.value, &mut found);
-        for (part, kind) in found {
-            if let Syntax::Variable(name) = option(part).unwrap_or(part) {
-                demanded
-                    .asked
-                    .entry(name.clone())
-                    .or_default()
-                    .push((kind, write.to_string()));
-            }
+        demanded.ask(write, &value, &claim.value);
+    }
+    // A fact asserted in the primitive form asks what the claim of its
+    // relation does, of a premise written in a relation's own name. Where
+    // several claims are kept, any of them may take the value, so no one type
+    // is asked. A rule primitive throughout is as it is stored, and stays
+    // the rule it is.
+    let when: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
+    let named = names_a_relation(&when);
+    for member in core.assert.iter().filter(|_| named) {
+        let Ok(Some(fact)) = Fact::read(&member.form) else {
+            continue;
+        };
+        if let [(claim, value)] = claims_of(&fact, relations).as_slice() {
+            demanded.ask(&member.form, value, &claim.value);
         }
     }
     demanded
+}
+
+impl Demands {
+    /// `write`, which writes `value` where a value of `kind` stands, asks
+    /// each variable in it to be of the type it stands for.
+    fn ask(&mut self, write: &Syntax, value: &Syntax, kind: &Type) {
+        let mut found = Vec::new();
+        typed_parts(value, kind, &mut found);
+        for (part, kind) in found {
+            if let Syntax::Variable(name) = option(part).unwrap_or(part) {
+                let asked = self.asked.entry(name.clone()).or_default();
+                asked.push((kind, write.to_string()));
+            }
+        }
+    }
 }
 
 /// Into `demanded`, what each variable is demanded to be through the
@@ -2299,7 +2643,7 @@ pub(crate) fn fit(declared: &Type, bound: &super::view::Bound) -> Fit {
 /// variable, or a formula's or a resolver's output, is refused. It
 /// holds of an `induce`'s writes and of what a `deduce` concludes alike.
 fn unlisted(
-    asserted: &[Member],
+    asserted: &[ClaimedWrite],
     when: &[Premise],
     premises: &[Syntax],
     relations: &Relations,
@@ -2419,18 +2763,14 @@ fn unlisted(
             break;
         }
     }
-    for member in asserted {
-        let Some((Some(subject), relation, value)) = fact_parts(&member.form) else {
-            continue;
-        };
-        let Some(claim) = relation
-            .as_label()
-            .and_then(|name| relations.fitting(name, subject, &value, false).ok())
-        else {
-            continue;
-        };
+    for ClaimedWrite {
+        member,
+        value,
+        claim,
+    } in asserted
+    {
         let mut written = Vec::new();
-        kinds(&value, &claim.value, &mut written);
+        kinds(value, &claim.value, &mut written);
         for (variable, kind) in written {
             let Type::Enum(listing) = kind else {
                 continue;
