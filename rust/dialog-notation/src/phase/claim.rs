@@ -361,7 +361,8 @@ impl Type {
     /// variable one of its type, a number one whose kind and size the
     /// type holds ([`number_holds`]); a constant fits by its own type, a
     /// number written out where it is a value of the type with nothing
-    /// lost ([`as_number`]).
+    /// lost ([`as_number`]). A tuple, a list and a map are values of no type a
+    /// word names.
     pub fn misfit(&self, value: &Syntax) -> Option<String> {
         if let Some(inner) = option(value) {
             return self.misfit(inner);
@@ -434,7 +435,9 @@ impl Type {
                     _ => "keyed collection's entry, `{key value}`,",
                 }
             )),
-            (_, Syntax::Map(_)) => Some(format!("{value} where {} stands", self.form())),
+            (_, Syntax::Map(_) | Syntax::Tuple(_)) => {
+                Some(format!("{value} where {} stands", self.form()))
+            }
             (kind, Syntax::Constant(constant)) => {
                 let fits = match (kind, constant) {
                     (Type::Word(word), Value::String(_)) => word == "text",
@@ -454,7 +457,14 @@ impl Type {
                 };
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
-            _ => None,
+            // A quoted form, `'(1 2)`, is the form as data, a value of several
+            // parts, whatever kind of value a list is.
+            (_, quoted) if quoted.applies() == Some(crate::primitive::QUOTE) => {
+                Some(format!("{value} where {} stands", self.form()))
+            }
+            // No value written out: a name, or an application that is
+            // resolved or refused elsewhere.
+            (_, Syntax::Application(..) | Syntax::Reference(_) | Syntax::Said(..)) => None,
         }
     }
 }
