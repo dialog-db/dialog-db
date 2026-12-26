@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::mem;
 
 use thiserror::Error;
 
@@ -499,7 +500,7 @@ fn name_constants(members: &mut [Member], taken: &mut BTreeSet<String>, made: &m
             }
         };
         let variable = Shape::Term(Term::Variable { name, kind: None });
-        let constant = std::mem::replace(shape, variable.clone());
+        let constant = mem::replace(shape, variable.clone());
         made.push(Member::Holds(Premise::Constraint(Constraint {
             left: variable,
             is: Comparison::Equal,
