@@ -7,7 +7,7 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash;
 use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
@@ -471,6 +471,7 @@ const ANSWERED: [&str; 5] = [
 async fn a_layer_not_held<S: PeerSpace>(
     (env, peer): &(Peer<S, Session>, Peer<S>),
     commits: bool,
+    polls_first: bool,
 ) -> Result<()> {
     let away = test_repo(env, peer).await;
     let donor = away.branch("donor").open().perform(env).await?;
@@ -545,22 +546,38 @@ async fn a_layer_not_held<S: PeerSpace>(
         stack.assert(said).perform(env).await?;
     }
     let opened = branch.stack().perform(env).await?;
+    // Each reads for itself: what one finds again is held for the next, so a
+    // poll comes first for one stack and a read for the other.
     for (subscription, the) in subscriptions.iter_mut().zip(ANSWERED) {
-        subscription.poll(env).await?;
+        let said = |by: &str| format!("{the}: {by}, polls first: {polls_first}");
+        let mut held = Vec::new();
+        for polls in [polls_first, !polls_first] {
+            if polls {
+                let polled = subscription.poll(env).await;
+                polled.with_context(|| said("polled"))?;
+                held.push(rows_of(subscription.results()));
+            } else {
+                let answered = read(the).await?;
+                held.push(rows_of(&answered.with_context(|| said("read"))?));
+            }
+        }
         let fresh = opened.query();
         let fresh = fresh.select(report_of(the)?).perform(env).try_vec().await;
-        let fresh = rows_of(&fresh?);
+        let fresh = rows_of(&fresh.with_context(|| said("opened anew"))?);
         assert_eq!(!fresh.is_empty(), REPORTS.contains(&the), "{the}");
-        assert_eq!(rows_of(&read(the).await??), fresh, "{the}: read");
-        assert_eq!(rows_of(subscription.results()), fresh, "{the}: held");
+        assert_eq!(
+            held,
+            [fresh.clone(), fresh],
+            "{the}: polls first: {polls_first}"
+        );
     }
     Ok(())
 }
 
 #[dialog_common::test]
 async fn it_says_a_layer_is_unread_until_its_blocks_arrive() -> Result<()> {
-    for commits in [false, true] {
-        a_layer_not_held(&test_session_with_peer().await, commits).await?;
+    for (commits, polls_first) in [(false, true), (false, false), (true, true), (true, false)] {
+        a_layer_not_held(&test_session_with_peer().await, commits, polls_first).await?;
     }
     Ok(())
 }
@@ -568,9 +585,14 @@ async fn it_says_a_layer_is_unread_until_its_blocks_arrive() -> Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_says_a_layer_is_unread_until_its_blocks_arrive_on_the_filesystem() -> Result<()> {
-    for commits in [false, true] {
+    for (commits, polls_first) in [(false, true), (false, false), (true, true), (true, false)] {
         let root = tempfile::tempdir()?;
-        a_layer_not_held(&filesystem_session_with_peer(root.path()).await?, commits).await?;
+        a_layer_not_held(
+            &filesystem_session_with_peer(root.path()).await?,
+            commits,
+            polls_first,
+        )
+        .await?;
     }
     Ok(())
 }

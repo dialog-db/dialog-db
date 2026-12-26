@@ -1520,6 +1520,11 @@ impl Durables {
         !self.layers.is_empty() && self.pinned.read().at != primary.map(|head| head.tree.clone())
     }
 
+    /// Whether a layer is held as one that does not read.
+    pub(crate) fn is_blocked(&self) -> bool {
+        self.pinned.read().blocked.iter().any(Option::is_some)
+    }
+
     /// The archive the layers' trees live in.
     pub(crate) fn archive(&self) -> ArchiveScope {
         ArchiveScope::new(self.subject.clone())
