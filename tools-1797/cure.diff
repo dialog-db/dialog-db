@@ -1,0 +1,25 @@
+diff --git a/rust/dialog-repository/src/repository/branch/transaction/induce.rs b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+index 4dd9920b6..92b3b40c5 100644
+--- a/rust/dialog-repository/src/repository/branch/transaction/induce.rs
++++ b/rust/dialog-repository/src/repository/branch/transaction/induce.rs
+@@ -3188,13 +3188,13 @@ fn held_as(kind: Option<&Kind>, value: Value) -> Value {
+             .filter(|number| kind.primitive_part().contains(**number));
+         sized(kind) || numbers.count() == 1
+     });
+-    let viewed = match one {
+-        Some(kind) => held(kind),
+-        None => NARROWEST_FIRST
+-            .into_iter()
+-            .find_map(|number| held(&Kind::from(number))),
+-    };
+-    viewed.unwrap_or(value)
++    one.and_then(&held)
++        .or_else(|| {
++            NARROWEST_FIRST
++                .into_iter()
++                .find_map(|number| held(&Kind::from(number)))
++        })
++        .unwrap_or(value)
+ }
+ 
+ /// Whether applying `instruction` would change the view: asserting a
