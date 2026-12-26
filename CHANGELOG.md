@@ -130,7 +130,7 @@ Why: what a replica sets aside is reported, to a standing read too.
 
 ### Breaking: a loop of some entries of a keyed collection says nothing of the others
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for
+[#1950](https://github.com/dialog-db/dialog-db/pull/1950), for
 [#1693](https://github.com/dialog-db/dialog-db/issues/1693).
 
 Rules among the entries of one keyed collection now answer as the same rules
