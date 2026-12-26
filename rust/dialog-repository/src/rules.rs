@@ -663,8 +663,8 @@ const GRAPHS: usize = 2;
 #[derive(Debug, Default)]
 struct RuleCacheInner {
     /// Which rule entities derive an attribute, each with the standing
-    /// of the commit installing it. Keyed by the attribute's `on:` entity
-    /// and tagged with the rules root it was scanned at (see
+    /// of the commit it is installed since. Keyed by the attribute's `on:`
+    /// entity and tagged with the rules root it was scanned at (see
     /// [`RuleCache::rules_root`]), so a commit that changes no rule fact
     /// re-scans nothing, and a pull or a merge does.
     derived: HashMap<Entity, (Root, Vec<(Entity, Installed)>)>,
