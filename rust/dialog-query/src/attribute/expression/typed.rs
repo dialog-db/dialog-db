@@ -144,7 +144,7 @@ where
         let the = desc.the().attribute().expect(STATIC_ATTRIBUTE);
         let attr: A = is.into();
         let value = attr.value().clone().into();
-        update.associate(the, of, value, desc.cardinality());
+        update.associate_through(the, of, value, desc.cardinality(), desc.content_type());
     }
 
     fn retract(self, update: &mut impl Update) {

@@ -6,7 +6,9 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -149,5 +151,55 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// A rule stored before its read was guarded says no case of its target, so
+/// the upgrade of rules has nothing to go by and leaves it, and it answers as
+/// it did. Its source submitted again is a second rule beside it, until the
+/// first is retracted.
+#[dialog_common::test]
+async fn it_leaves_a_rule_stored_unguarded_until_it_is_retracted() -> Result<()> {
+    let rule = "(deduce (?t :out/s* ?v) (?t :c/s ?v))";
+    let sources = "(claim (:c/s [:done :todo]) :xyz.c/s) (claim (:c/other [:done :huge]) :xyz.c/s)";
+    let both = ["(c:1 :out/s* :done)", "(c:2 :out/s* :huge)"];
+    for upgrade in [false, true] {
+        // Under a claim that lists nothing the rule is stored as one written
+        // into the listing was before.
+        let before = format!("{sources} (claim (:out/s* entity) :xyz.out/s)");
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{before} {rule}")).await?;
+        notebook
+            .submit("(assert (c:1 :c/s :done)) (assert (c:2 :c/other :huge))")
+            .await?;
+        let stored = check(&Analyzer::new()?, &format!("{before} {rule}"))
+            .steps()
+            .iter()
+            .find_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this().to_string()),
+                _ => None,
+            })
+            .context("the document holds a rule")?;
+        if upgrade {
+            let upgraded = notebook
+                .branch
+                .upgrade_rules()
+                .perform(&notebook.operator)
+                .await?;
+            assert!(upgraded.reinstalled.is_empty(), "{upgraded:?}");
+        }
+        notebook.reopen(&[sources])?;
+        notebook
+            .submit(&format!(
+                "(claim (:out/s* [:done :todo]) :xyz.out/s) {rule}"
+            ))
+            .await?;
+        let mut rows = notebook.submitted(READ).await?.0;
+        rows.sort();
+        assert_eq!(rows, both, "beside the one stored, upgraded {upgrade}");
+        notebook.submit(&format!("(retract {stored})")).await?;
+        let rows = notebook.submitted(READ).await?.0;
+        assert_eq!(rows, both[..1], "alone, upgraded {upgrade}");
+    }
     Ok(())
 }

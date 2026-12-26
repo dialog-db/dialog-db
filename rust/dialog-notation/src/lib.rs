@@ -341,6 +341,7 @@ impl Error {
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
+            Error::Unclaimed(a) => Error::Unclaimed(a),
             // The premise is shown as written.
             Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
             Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
@@ -385,6 +386,7 @@ impl Error {
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
+            Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
             Error::Bare(form) => Error::Bare(say(&form)),
@@ -395,6 +397,7 @@ impl Error {
             // The key, the read and the handler are shown as written.
             Error::EventKey(key, instead) => Error::EventKey(key, instead),
             Error::EventRead(read, instead) => Error::EventRead(read, instead),
+            Error::Posted(name, claim) => Error::Posted(say(&name), say(&claim)),
             Error::Handler(handler, why) => Error::Handler(handler, why),
             Error::Unbuilt(form, what) => Error::Unbuilt(say(&form), what),
             Error::TypesNoRead(form, instead) => Error::TypesNoRead(say(&form), say(&instead)),
@@ -941,6 +944,19 @@ pub enum Error {
     /// that no `claim` declares.
     #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
     Undeclared(String),
+    /// A relation the template of a macro names and its author claims nowhere:
+    /// what it means where the macro is used would be up to each document.
+    #[error(
+        "the template names {0}, a relation no claim of the macro's author declares: declare it \
+         beside the macro, `{claim}`. To use the relation of whoever uses the macro, take it as a \
+         part of the form",
+        claim = match .0.strip_suffix('!') {
+            // A command is claimed without its `!`, by its fields.
+            Some(command) => format!("(claim ({command} {{:field text}}) :domain.name/name)"),
+            None => declaration(.0),
+        }
+    )]
+    Unclaimed(String),
     /// A premise reads into a plain variable a relation whose claim says,
     /// by `(option …)`, that a subject may have no value of it
     /// ([`phase::optional`]).
@@ -1508,6 +1524,25 @@ pub enum Error {
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
+    /// A command a page posts, in markup a macro wrote, that the document does
+    /// not claim as the author of the macro does, or claims otherwise too, and
+    /// the author's claim.
+    #[error(
+        "the page posts `{0}`, which this document has to claim as the author of the macro does, \
+         and in no other way: what a page posts is read later by the claims of the document. Write \
+         the author's here too, `{1}`. Where this document claims `{0}` as another command, call \
+         that one by another name, or have the macro take the command as a part of its form"
+    )]
+    Posted(String, String),
+    /// A form a macro made, as the rules about it read it, and a short name
+    /// it holds twice: as the macro's author claims it, and as it was given
+    /// or as another author claims it. A rule that reads the name takes
+    /// either, so nothing says which it means in what the rule makes.
+    #[error(
+        "{0} holds `:{1}` as two relations, one that the author of a macro claims and another by \
+         the same name, and a rule about it reads the name: claim one of them by another name"
+    )]
+    TwoMeanings(String, String),
     /// A top-level `assert` or `retract` written with premises, the form
     /// as written: retired once `effect` landed (R58). A top-level write
     /// writes once, and what is written whenever a fact comes to hold is

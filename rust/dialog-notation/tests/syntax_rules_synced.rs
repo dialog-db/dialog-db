@@ -52,6 +52,9 @@ fn trees(texts: &[&str]) -> Result<Vec<Syntax>> {
 /// The claim of the relation `app/do` reaches its result through.
 const CLAIM: &str = "(claim (:app.do/part* any) :app.do.form/part)";
 
+/// What the author of [`GREET`] claims.
+const GREETING: &str = "(claim (:app/greeting text) :demo.app/greeting)";
+
 /// A greeting is the write of a fact, its relation one of the author's.
 const GREET: &str = "(deduce {
   :when   #{(?f :syntax/form `(app/greet ?who ?what))}
@@ -293,7 +296,7 @@ const NAMES: &str = "(claim (:app/greeting text) :demo.app/greeting)
 #[dialog_common::test]
 async fn it_uses_a_form_that_a_document_on_another_replica_defined() -> Result<()> {
     let origin = Origin::new().await?;
-    let defines = [CLAIM, GREET, HAIL].into_iter().chain(DO);
+    let defines = [CLAIM, GREETING, GREET, HAIL].into_iter().chain(DO);
     let defines: Vec<&str> = defines.collect();
     let mut author = Analyzer::new()?;
     let text = defines.join("\n");
@@ -325,9 +328,16 @@ async fn it_uses_a_form_that_a_document_on_another_replica_defined() -> Result<(
         ["person:3 String(\"C\")"]
     );
     // What concluded each form is the rule by the entity it is stored under.
-    let stored: BTreeSet<Entity> = (rules()?.iter())
-        .map(|rule| rule.entity().clone())
-        .collect();
+    let claims = trees(&[CLAIM, GREETING])?;
+    let stored = ([GREET, HAIL].into_iter().chain(DO))
+        .map(|rule| {
+            Ok(
+                dialog_notation::syntax_rules::stored(&tree(rule)?, &claims)?
+                    .entity()
+                    .clone(),
+            )
+        })
+        .collect::<Result<BTreeSet<Entity>>>()?;
     assert!(!checked.origin().is_empty());
     for row in checked.origin() {
         assert!(stored.contains(&row.rule), "{}", row.rule);
@@ -367,6 +377,34 @@ async fn it_writes_the_users_relation_where_the_form_passes_its_name() -> Result
     Ok(())
 }
 
+/// A name the author claims goes with the rule to another replica, which has no
+/// claim of it: a document there that claims the name as another relation, and
+/// one that does not claim it, write the author's.
+#[dialog_common::test]
+async fn it_writes_the_authors_relation_on_another_replica() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Analyzer::new()?;
+    let text = format!("{NAMES}\n{GREET}\n{HAIL}");
+    run(&mut author, &origin.branch, &text, &origin.writer).await?;
+
+    let (reader, branch) = origin.replica().await?;
+    let salute = "(claim (:app/greeting text) :other.app/salute)";
+    for text in [format!("{salute}\n{}", FORMS[0]), FORMS[1].to_string()] {
+        let (checked, _) = run(&mut Analyzer::new()?, &branch, &text, &reader).await?;
+        assert!(
+            checked.diagnostics().is_empty(),
+            "{:?}",
+            checked.diagnostics()
+        );
+    }
+    assert_eq!(
+        held(&branch, "demo.app/greeting", &reader).await?,
+        ["person:1 String(\"hello\")", "person:2 String(\"hail\")"]
+    );
+    assert!(held(&branch, "other.app/salute", &reader).await?.is_empty());
+    Ok(())
+}
+
 /// A document may define a form, use it, and use one stored before it; a rule
 /// it cannot store is refused at its form, and nothing of it is applied.
 #[dialog_common::test]
@@ -377,7 +415,8 @@ async fn it_uses_the_rules_of_the_text_beside_those_stored() -> Result<()> {
         .await?;
     let branch = repository.branch("main").open().perform(&session).await?;
     let mut analyzer = Analyzer::new()?;
-    run(&mut analyzer, &branch, GREET, &session).await?;
+    let greet = format!("{GREETING}\n{GREET}");
+    run(&mut analyzer, &branch, &greet, &session).await?;
     let text = format!("{NAMES}\n{HAIL}\n(app/hail person:2)\n(app/greet person:1 \"hello\")");
     run(&mut analyzer, &branch, &text, &session).await?;
     let greeted = ["person:1 String(\"hello\")", "person:2 String(\"hail\")"];
@@ -539,10 +578,13 @@ async fn it_warns_of_two_stored_rules_until_they_are_approved() -> Result<()> {
 async fn it_names_a_rule_one_way_before_and_after_it_is_stored() -> Result<()> {
     let wave = GREET.replace(":app/greeting ?what", ":app/name ?what");
     let rules = trees(&[GREET, &wave])?;
-    let entities = (rules.iter())
-        .map(|rule| Ok(stored(rule, &[])?.entity().clone()))
+    let claims: Vec<&str> = NAMES.lines().collect();
+    let claims = trees(&claims)?;
+    let rules = (rules.iter())
+        .map(|rule| Ok(stored(rule, &claims)?))
         .collect::<Result<Vec<_>>>()?;
-    assert_eq!(Rules::of(&rules)?.told(), entities);
+    let entities: Vec<Entity> = rules.iter().map(|rule| rule.entity().clone()).collect();
+    assert_eq!(Rules::of(&told(&rules)?)?.told(), entities);
 
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;
@@ -733,7 +775,8 @@ async fn it_looks_up_the_forms_of_a_document_together() -> Result<()> {
 async fn it_asks_a_remote_nothing_for_the_send_of_a_page() -> Result<()> {
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;
-    run(&mut author, &origin.branch, GREET, &origin.writer).await?;
+    let greet = format!("{GREETING}\n{GREET}");
+    run(&mut author, &origin.branch, &greet, &origin.writer).await?;
     let claims = "(claim (:item/rename {:item entity :title text}) :demo.item/rename)";
     for order in Order::ALL {
         let (reader, branch) = origin.replica().await?;
@@ -805,7 +848,7 @@ async fn it_applies_a_document_again_beside_a_newer_rule() -> Result<()> {
     let newer = stored(&tree(&pair("b", "a"))?, &claimed)?;
     let origin = Origin::new().await?;
     let (branch, writer) = (&origin.branch, &origin.writer);
-    let document = format!("{claims}\n{}\n{GREET}", pair("a", "b"));
+    let document = format!("{claims}\n{GREETING}\n{}\n{GREET}", pair("a", "b"));
     let mut author = Analyzer::new()?;
     run(&mut author, branch, &document, writer).await?;
     arrive(branch, newer.entity(), newer.facts(), writer).await?;
@@ -1275,6 +1318,8 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
     let mut author = Analyzer::new()?;
     let defines = [
         CLAIM,
+        GREETING,
+        "(claim (:app/count integer) :demo.app/count)",
         "(claim (:app.tag/one* any) :app.tag.form/one)",
         "(deduce {
           :when   #{(?f :syntax/form `(app/each ?who {?key ?value}))}
@@ -1455,6 +1500,7 @@ async fn it_refuses_a_rule_about_syntax_named_by_no_name() -> Result<()> {
     let before = branch.revision();
     let mut analyzer = Analyzer::new()?;
     let named = GREET.replace("(deduce {", "(deduce { :name 5");
+    let named = format!("{GREETING}\n{named}");
     let checked = check(&analyzer, &branch, &named, &reader).await?;
     let refusals: Vec<_> = checked
         .refusals()
