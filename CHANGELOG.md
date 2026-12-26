@@ -1483,6 +1483,28 @@ and a first start is when two processes most easily meet in it.
   holds can no longer be written to as its peer. Move the directory aside, or
   delete its databases in a browser, and start anew.
 
+### A join over a relation that rules derive looks ahead over its rows
+
+[#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+A read of a relation that a rule derives answered the rows of a join one
+after another and asked for nothing ahead of the row in hand, so a replica
+that holds none of the tree waited for one leaf at a time. It now asks for
+what the next rows will read meanwhile, as a read of a stored relation does.
+
+What this changes for you:
+
+- A cold read that joins relations rules derive takes fewer round trips
+  where the storage fetches ahead: over 5,000 entities 19 in place of 39, and
+  23 in place of 41 over three layers. It fetches the same blocks and
+  answers the same.
+- Read on demand, the same reads take the round trips they took.
+- A read that names its layer fetches ahead from that layer alone. It fetched
+  from every layer of the stack before, a read of a stored relation too.
+
+Why: a rule between a read and what is stored should not make the read wait
+for each leaf in turn.
+
 ### Breaking: a member taken out of a value of `any` is narrowed to where it is written
 
 [#1618](https://github.com/dialog-db/dialog-db/pull/1618), for [#1580](https://github.com/dialog-db/dialog-db/issues/1580).
@@ -1642,28 +1664,6 @@ Why: a buffered write is an entry of the tree like any other.
 - A replica on an older release can still lose facts in such a pull, and the
   loss reaches the replicas that pull it. A group is safe once every replica
   in it is upgraded.
-
-### A join over a relation that rules derive looks ahead over its rows
-
-[#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
-
-A read of a relation that a rule derives answered the rows of a join one
-after another and asked for nothing ahead of the row in hand, so a replica
-that holds none of the tree waited for one leaf at a time. It now asks for
-what the next rows will read meanwhile, as a read of a stored relation does.
-
-What this changes for you:
-
-- A cold read that joins relations rules derive takes fewer round trips
-  where the storage fetches ahead: over 5,000 entities 19 in place of 39, and
-  23 in place of 41 over three layers. It fetches the same blocks and
-  answers the same.
-- Read on demand, the same reads take the round trips they took.
-- A read that names its layer fetches ahead from that layer alone. It fetched
-  from every layer of the stack before, a read of a stored relation too.
-
-Why: a rule between a read and what is stored should not make the read wait
-for each leaf in turn.
 
 ### Breaking: a float has no size
 
