@@ -1845,8 +1845,10 @@ anything else is refused, as before.
 
 What this changes for you:
 
-- The refusal says what to write in its place, `(?s :domain/name* (count ?n))`,
-  or the same with `distinct`, and no longer says that no concept reads it.
+- The refusal says what to write in its place: a concept of what is gathered,
+  `(concept (?s :name/each* ?x) …)`, counted where it is read,
+  `(?s :name/each* (count ?n))`, or the same with `distinct`. It no longer says
+  that no concept reads it.
 
 Why: the refusal was true of most premises and helped with none.
 

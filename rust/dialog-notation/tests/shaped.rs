@@ -154,65 +154,110 @@ async fn it_refuses_a_rule_that_reads_a_shaped_value_for_a_filter() -> Result<()
 
 /// A concept whose head gathers is a shape too, which no premise joins on.
 /// The refusal says what to write in its place, and that is accepted and
-/// answers (#1568).
+/// answers, whether what is gathered is the value of a premise, its
+/// subject, a member of its record or a key of its entries (#1568).
 #[dialog_common::test]
 async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
     const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
-        (claim (:k/held* any) :app.k/held)";
-    for (word, found) in [("count", ["2"]), ("distinct", ["#{1 5}"])] {
-        let gathers =
-            format!("{HELD} (concept (?x :k/size {{:n ({word} ?v)}}) (?x :k/on _) (?x :k/m* ?v))");
-        for reads in [
-            "(select (?x :k/on true) (?x :k/size {:n ?n}))",
-            "(deduce (?x :k/held* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
-            "(concept (?x :k/one* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
-        ] {
-            let refused = check(&Analyzer::new()?, &format!("{gathers} {reads}"));
-            let refusal = refused.refusals().find_map(|said| said.refusal.clone());
-            let instead = format!("`(?s :domain/name* ({word} ?n))`");
-            assert!(
-                matches!(&refusal, Some(Error::Unsupported(why)) if why.contains(&instead)),
-                "{reads}: {refusal:?}"
-            );
-        }
-        let instead = format!("(?x :k/on true) (?x :k/m* ({word} ?n))");
-        for (rule, select) in [
-            (
-                String::new(),
-                format!("(select (?x :k/m* ({word} ?n)) (?x :k/on true))"),
-            ),
-            (
-                format!("(deduce (?x :k/held* ?n) {instead})"),
-                "(select (?x :k/held* ?n))".into(),
-            ),
-            (
-                format!("(concept (?x :k/two {{:n ?n}}) {instead})"),
-                "(select (?x :k/two {:n ?n}))".into(),
-            ),
-            // The other way the refusal names, over the concept itself.
-            (
-                format!(
-                    "{gathers} (concept (?x :k/two {{:n ?n}}) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+        (claim (:k/held* any) :app.k/held) (claim (:k/board entity) :app.k/board)
+        (claim (:k/r* {:n natural :s text}) :app.k/r)
+        (claim (:k/e* {(text _) natural}) :app.k/e)";
+    const FACTS: &str = r#"(assert (x:1 :k/on true)) (assert (x:2 :k/on false))
+        (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5)) (assert (x:2 :k/m* 1))
+        (assert (t:1 :k/board x:1)) (assert (t:2 :k/board x:1)) (assert (t:3 :k/board x:2))
+        (assert (x:1 :k/r* {:n 1 :s "a"})) (assert (x:1 :k/r* {:n 5 :s "a"}))
+        (assert (x:1 :k/e* {"a" 1})) (assert (x:1 :k/e* {"b" 1}))
+        (assert (x:3 :k/on true))"#;
+    for (reads, values) in [
+        ("(?x :k/m* ?v)", ["1", "5"]),
+        ("(?v :k/board ?x)", ["t:1", "t:2"]),
+        ("(?x :k/r* {:n ?v :s _})", ["1", "5"]),
+        ("(?x :k/e* {?v _})", ["\"a\"", "\"b\""]),
+    ] {
+        for word in ["count", "distinct"] {
+            let gathers = format!("(concept (?x :k/size {{:n ({word} ?v)}}) (?x :k/on _) {reads})");
+            for refused in [
+                "(select (?x :k/on true) (?x :k/size {:n ?n}))",
+                "(deduce (?x :k/held* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
+                "(concept (?x :k/one* ?n) (?x :k/on true) (?x :k/size {:n ?n}))",
+            ] {
+                let checked = check(&Analyzer::new()?, &format!("{HELD} {gathers} {refused}"));
+                let refusal = checked.refusals().find_map(|said| said.refusal.clone());
+                let each = "`(concept (?s :name/each* ?x) \u{2026})`";
+                let instead = format!("`(?s :name/each* ({word} ?n))`");
+                assert!(
+                    matches!(&refusal, Some(Error::Unsupported(why))
+                        if why.contains(each) && why.contains(&instead)),
+                    "{refused}: {refusal:?}"
+                );
+            }
+            let each = format!("(concept (?x :k/each* ?v) {reads})");
+            let instead = format!("(?x :k/on true) (?x :k/each* ({word} ?n))");
+            for (rules, select) in [
+                (
+                    each.clone(),
+                    format!("(select (?x :k/each* ({word} ?n)) (?x :k/on true))"),
                 ),
-                "(select (?x :k/two {:n ?n}))".into(),
-            ),
-        ] {
-            let mut notebook = Notebook::open().await?;
-            let rule = rule.trim_start_matches(HELD);
-            notebook.submit(&format!("{HELD} {rule}")).await?;
-            notebook
-                .submit(
-                    "(assert (x:1 :k/on true)) (assert (x:1 :k/m* 1)) (assert (x:1 :k/m* 5))
-                     (assert (x:2 :k/on false)) (assert (x:2 :k/m* 1))",
-                )
-                .await?;
-            let (rows, _) = notebook.submit(&select).await?;
-            assert_eq!(rows.len(), 1, "{rule} {select}: {rows:?}");
-            assert!(
-                rows[0].starts_with("(x:1 ") && found.iter().all(|it| rows[0].contains(it)),
-                "{rule} {select}: {rows:?}"
-            );
+                (
+                    format!("{each} (deduce (?x :k/held* ?n) {instead})"),
+                    "(select (?x :k/held* ?n))".into(),
+                ),
+                // The other way the refusal names, over the concept itself.
+                (
+                    format!(
+                        "{gathers} (concept (?x :k/two {{:n ?n}}) (?x :k/on true) (?x :k/size {{:n ?n}}))"
+                    ),
+                    "(select (?x :k/two {:n ?n}))".into(),
+                ),
+            ] {
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(&format!("{HELD} {rules}")).await?;
+                notebook.submit(FACTS).await?;
+                let (rows, _) = notebook.submit(&select).await?;
+                let of = |subject: &str| rows.iter().find(|row| row.starts_with(subject));
+                assert_eq!(rows.len(), 2, "{rules} {select}: {rows:?}");
+                let (Some(two), Some(none)) = (of("(x:1 "), of("(x:3 ")) else {
+                    panic!("{rules} {select}: {rows:?}");
+                };
+                let (found, empty) = match word {
+                    "count" => (two.contains('2'), none.contains('0')),
+                    _ => (
+                        values.iter().all(|value| two.contains(value)),
+                        none.contains("#{}"),
+                    ),
+                };
+                assert!(found && empty, "{rules} {select}: {rows:?}");
+            }
         }
+    }
+    Ok(())
+}
+
+/// The refusal of a premise on a shape that gathers by several words names
+/// each, since the premise may read any, and one of a shape whose rows alone
+/// gather names none.
+#[dialog_common::test]
+fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
+    const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)";
+    let refusal = |head: &str, premises: &str| -> Result<String> {
+        let text = format!(
+            "{HELD} (concept (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
+        );
+        let checked = check(&Analyzer::new()?, &text);
+        match checked.refusals().find_map(|said| said.refusal.clone()) {
+            Some(Error::Unsupported(why)) => Ok(why),
+            other => anyhow::bail!("{head}: {other:?}"),
+        }
+    };
+    let both = refusal(
+        "{:n (count ?v) :d (distinct ?w)}",
+        "(?x :k/on _) (?x :k/m* ?v) (?x :k/m* ?w)",
+    )?;
+    for word in ["count", "distinct"] {
+        assert!(
+            both.contains(&format!("(?s :name/each* ({word} ?n))")),
+            "{both}"
+        );
     }
     Ok(())
 }
