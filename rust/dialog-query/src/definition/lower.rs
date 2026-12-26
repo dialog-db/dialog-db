@@ -1441,15 +1441,11 @@ fn held(value: &Value) -> Value {
     }
 }
 
-/// The type a constant written says its relation is of.
+/// The type a constant written says its relation is of. A number says none: a
+/// definition says the type of one, `(integer 4)`, where its relation has one.
 fn carried(value: &Value) -> Option<ValueType> {
     match value {
-        Value::String(_)
-        | Value::Boolean(_)
-        | Value::Entity(_)
-        | Value::UnsignedInt(_)
-        | Value::SignedInt(_)
-        | Value::Float(_) => Some(ValueType::from(value)),
+        Value::String(_) | Value::Boolean(_) | Value::Entity(_) => Some(ValueType::from(value)),
         _ => None,
     }
 }

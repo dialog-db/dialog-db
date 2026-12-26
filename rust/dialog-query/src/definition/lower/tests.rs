@@ -1040,3 +1040,22 @@ fn it_lowers_the_number_a_type_has() {
         assert_eq!(refused("", is), none(), "{is}");
     }
 }
+
+/// The relation a number is written to is of the type the definition says, and
+/// of none where it says none.
+#[dialog_common::test]
+fn it_declares_the_type_said_of_a_number_written() {
+    let read = "(_ claim/one {:the :a/n :of ?0 :is _})";
+    for (is, kind) in [
+        ("4", None),
+        ("4.5", None),
+        ("-4", None),
+        ("(integer 4)", Some(ValueType::SignedInt)),
+        ("(natural8 4)", Some(ValueType::U8)),
+        ("\"a\"", Some(ValueType::String)),
+    ] {
+        let rule = deduced(&concluding(read, is));
+        let writes = rule.writes().expect("writes");
+        assert_eq!(writes.assert[0].attribute.content_type(), kind, "{is}");
+    }
+}

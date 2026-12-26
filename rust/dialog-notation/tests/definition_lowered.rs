@@ -122,6 +122,45 @@ fn it_says_the_type_of_a_write_whichever_read_is_first() {
     }
 }
 
+/// A number tied to a variable stands in the variable's place in the canonical
+/// value, so the rule lowered from it is another to the engine. Its definition
+/// is the same one: a number is said to be of a type only where the variable
+/// was, in a read and in a write.
+#[dialog_common::test]
+fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
+    let claims = "(claim (:c/any any) :xyz.c/any) (claim (:c/i integer) :xyz.c/i)
+         (claim (:c/f float) :xyz.c/f) (claim (:c/out any) :xyz.c/out)
+         (claim (:c/outi integer) :xyz.c/outi)";
+    for body in [
+        "(?p :c/out ?n) (?p :c/any ?n) (?n = 1.5)",
+        "(?p :c/out ?n) (?p :c/any ?n) (?n = 1)",
+        "(?p :c/out ?n) (?p :c/any ?n) (?n = -1)",
+        "(?p :c/out ?n) (?p :c/i ?n) (?n = 1)",
+        "(?p :c/out ?n) (?p :c/f ?n) (?n = 1)",
+        "(?p :c/outi ?n) (?p :c/i ?n) (?n = 1)",
+        "(?p :c/out ?n) (?p :c/any ?m) (?n = ?m) (?m = 1)",
+        "(?p :c/out ?n) (?p :c/any ?n) (unless (?p :c/i ?n)) (?n = 1)",
+    ] {
+        let analyzer = Analyzer::new().expect("an analyzer");
+        let checked = check(&analyzer, &format!("{claims} (deduce {body})"));
+        let rule = checked.steps().iter().find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            _ => None,
+        });
+        let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
+        let value = |rule: &DeductiveRule| {
+            let written = Definition::try_from(rule).expect("a definition");
+            written.canonical().expect("a value")
+        };
+        let first = value(&rule);
+        let canonical = Definition::read(&first).expect("a definition");
+        let Ok(Lowered::Deduce(lowered)) = canonical.lower() else {
+            panic!("{body}: {canonical:?}");
+        };
+        assert_eq!(value(&lowered), first, "{body}");
+    }
+}
+
 /// The rule the notation compiles, taken as its definition and lowered, is
 /// that rule, so what a rule is stored as and lowered to does not grow each
 /// time it is read back. A quotient is not among them: the type its operand is
@@ -138,6 +177,9 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
     for body in [
         "(deduce (?p :c/out ?n) (?p :c/n ?n))",
         "(deduce (?p :c/out ?t) (?p :c/n 3) (?p :c/t ?t))",
+        "(deduce (?p :c/out 1) (?p :c/t _))",
+        "(deduce (?p :c/out -4) (?p :c/t _))",
+        "(deduce (?p :c/outs* 1.5) (?p :c/out _))",
         "(deduce (?p :c/out {:n ?n :t ?t}) (?p :c/n ?n) (?p :c/t (option ?t)))",
         "(deduce (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t _)))",
         "(deduce (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t \"a\")))",
