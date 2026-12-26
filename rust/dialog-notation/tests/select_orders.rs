@@ -18,6 +18,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const FACTS: &str = r#"
 (claim (:a/t text) :xyz.a/t)
 (claim (:a/n natural) :xyz.a/n)
+(claim (:a/n8 natural8) :xyz.a/n8)
 (claim (:a/b boolean) :xyz.a/b)
 (claim (:k/r any) :xyz.k/r)
 (claim (:o/v any) :xyz.o/v)
@@ -27,6 +28,7 @@ const FACTS: &str = r#"
 (assert (x:2 :a/t "b"))
 (assert (x:2 :k/r {:m 1 :n 2}))
 (assert (x:3 :a/t "c"))
+(assert (x:3 :k/r {:m 2}))
 (assert (x:3 :a/b true))"#;
 
 /// `premises` in every order.
@@ -97,8 +99,24 @@ async fn it_answers_alike_whichever_fact_a_select_shows() -> Result<()> {
             &["x:1", "x:2", "x:3"],
         ),
         // It is the record it says and no more.
-        (&["(?p :k/r ?h)", "(?h = {:m ?a})"], &["x:1"]),
-        (&["(?p :k/r ?h)", "(?h = {:m ?a ... _})"], &["x:1", "x:2"]),
+        (&["(?p :k/r ?h)", "(?h = {:m ?a})"], &["x:1", "x:3"]),
+        (
+            &["(?p :k/r ?h)", "(?h = {:m ?a ... _})"],
+            &["x:1", "x:2", "x:3"],
+        ),
+        // So it is under `unless`: each record is equal to it or is not.
+        (&["(?p :k/r ?h)", "(unless (?h = {:m 1}))"], &["x:2", "x:3"]),
+        (&["(?p :k/r ?h)", "(unless (?h = {:m _}))"], &["x:2"]),
+        (&["(?p :k/r ?h)", "(unless (?h = {:m 1 ... _}))"], &["x:3"]),
+        // A sized read is a read of its type.
+        (
+            &[
+                "(?p :a/t ?t)",
+                "(?p :a/n8 (option ?v))",
+                "(?p :a/b (option ?v))",
+            ],
+            &["x:1", "x:2"],
+        ),
     ];
     for (premises, expected) in cases {
         let expected: BTreeSet<String> = expected.iter().map(|of| of.to_string()).collect();

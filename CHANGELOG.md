@@ -4486,17 +4486,28 @@ What this changes for you:
 - A select that begins with a premise that is no fact, an `=`, a comparison, a
   type, a formula or an `unless`, is refused with the new `Error::Unshown`, which
   names the fact to write first. It was `Error::Unknown`.
+- So it is under `unless`, in every form: `(unless (?h = {:m 1}))` keeps
+  `{:m 1 :n 2}`, which was neither equal nor unequal.
 - A rule concluding an optional field its body always leaves absent concludes
   nothing for it (`DeductiveRule::heads`). Every read of that field's relation
   failed before, whoever wrote the rule.
+- A rule concluding an optional field no premise names is refused as it
+  compiles, with `TypeError::UnboundVariable`, and at the commit. It was taken,
+  and every read of a relation it concludes then failed. So is any deduction one
+  of whose relations cannot be made of it by itself.
 
 Why: which fact is written first says what a select shows, and never whether it
 is answered.
 
 #### Compatibility and migration
 
-- Nothing is rewritten. A stored rule, or a peer's, that made reads of a relation
-  fail is read now, and needs no change.
+- Nothing is rewritten. A stored rule, or a peer's, of a field always absent made
+  reads of a relation fail, and is read now.
+- One of a field no premise names is set aside, and `dialog.rule/error` says why.
+  What it concludes for its other fields it never answered.
+- A rule with a record on a side of `=` under `unless` has another identity where
+  it is written again. One stored before means what it meant, any record holding
+  what is written: retract it and write it again, or write `... _`.
 
 ### A rule on a cycle reads a concept whatever its fields are called
 

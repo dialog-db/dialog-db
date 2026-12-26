@@ -172,6 +172,13 @@ pub trait Compile: Sized + Into<Rule> {
     /// evaluated.
     fn in_progress(conclusion: ConceptDescriptor, premises: Vec<Premise>) -> Self;
 
+    /// This rule, compiled as one its writer compiles, a commit stores or a
+    /// body decodes to, where every way it is read by can be made of it. A
+    /// rule read as it was written is that by compiling.
+    fn readable(self) -> Result<Self, TypeError> {
+        Ok(self)
+    }
+
     /// Analyze a rule's conclusion and premises into a verified,
     /// plannable rule. The default impl is shared by both kinds;
     /// [`Self::KIND`] parameterizes the one structural check where
@@ -242,7 +249,7 @@ pub(crate) fn compile_writes<T: Compile>(
     writes: Writes,
     premises: Vec<Premise>,
 ) -> Result<T, TypeError> {
-    compile_writes_as::<T>(conclusion, writes, premises, Spelling::Stored)
+    compile_writes_as::<T>(conclusion, writes, premises, Spelling::Stored)?.readable()
 }
 
 /// [`compile_writes`] for a rule the engine rebuilds while it reads (one

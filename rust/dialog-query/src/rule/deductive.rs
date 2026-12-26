@@ -151,6 +151,14 @@ impl Compile for DeductiveRule {
             origin: None,
         }
     }
+
+    /// A deduction is read by its [heads](DeductiveRule::heads), so one
+    /// whose heads cannot be made is refused as it compiles. Read later, it
+    /// would fail whoever reads a relation it concludes.
+    fn readable(self) -> Result<Self, TypeError> {
+        self.heads()?;
+        Ok(self)
+    }
 }
 
 impl DeductiveRule {
