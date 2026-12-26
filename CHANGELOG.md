@@ -539,6 +539,41 @@ What this changes for you:
 Why: the two spellings of the member, with a type and without, answered
 differently, and the one without dropped a condition the author wrote.
 
+### Breaking: a relation of one value elects a record by the types a reader gives its members
+
+[#1816](https://github.com/dialog-db/dialog-db/pull/1816), for [#1310](https://github.com/dialog-db/dialog-db/issues/1310).
+
+`(?x :k/p (text ?v))` has long answered the newest text, whatever was written
+after it. `(?x :k/p {:m (text ?v)})` elected the newest record first and
+answered nothing where its `:m` was no text. Now it answers the newest record
+whose `:m` is a text, in a select, a rule, a pick and a standing query.
+
+What this changes for you:
+
+- A read of a map, a tuple or a list out of a one-valued relation can answer
+  an older record where it answered nothing. It never answers nothing where it
+  answered before.
+- A record without a member the reader types is passed over, unless the member
+  is read under `option`. A member of no type says nothing: `{:m ?v}` elects
+  the newest value, and answers nothing where it has no `:m`.
+- A member written out counts by its type: `{:m "a"}` elects among the records
+  with a text at `:m` and then compares, as `"a"` alone does.
+- A number is read only as the number it is: `{:m (natural ?v)}` passes over
+  a `4.3`.
+- Under `unless` the same holds, so an `unless` over a typed member can find
+  a record it did not find, and drop a row it kept.
+- In Rust, `Refinement::among` holds an `Among`, of which the entities it
+  listed are one case.
+
+Why: whether a value stands alone or in a record should not decide what a
+reader of its type is told.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run. An earlier
+  release over the same facts goes on answering nothing in these cases, so
+  two replicas may differ until both are upgraded.
+
 ### `(keyword ?v)` and `(any ?v)` type a value, and of several claims the one of the type written is read
 
 [#1365](https://github.com/dialog-db/dialog-db/pull/1365), the first part of
@@ -2467,9 +2502,9 @@ What this changes for you:
   group that may write to a directory above it: a directory shared on purpose
   keeps working. The file is given to that group where it is of another.
 - A file everyone may read is left so below a directory everyone may write to,
-  and below directories of two groups, since it cannot be told who shares it. A
-  shared directory without the setgid bit, used under umask 002, is such a
-  case.
+  below one of a group its owner is not in, and below directories of two
+  groups, since it cannot be told who shares it. A shared directory without the
+  setgid bit, used under umask 002, is a case of the last.
 - A program that opens these files as another user needs to share a directory
   so, or to be given the right by hand. One case is a key that root made when
   something was installed, for a service that runs as a user of its own: once
@@ -12516,9 +12551,8 @@ What this changes for you:
   before one is elected, in every premise that reads the variable on the same
   side of an `unless`. A value written out is compared with the one elected
   among the values of its type, as before.
-- On a member of a one-valued record a listing does as `(text ?v)` does there
-  until [#1310](https://github.com/dialog-db/dialog-db/issues/1310): the record
-  is elected first, and one whose member is not listed answers nothing.
+- On a member of a one-valued record a listing does as `(text ?v)` does there:
+  the record is elected among those whose member is listed.
 - A variable read so may be written into a claim that lists every one of its
   cases, also where it is read from an attribute of `any` or `keyword`.
 - A listing no value of the claim fits is refused at the check,

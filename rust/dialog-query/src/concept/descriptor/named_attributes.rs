@@ -386,6 +386,11 @@ impl ConceptFieldDescriptor {
         self.aggregate
     }
 
+    /// Whether a read of this field keeps one of the values an entity has.
+    pub(crate) fn elects(&self) -> bool {
+        self.cardinality() == Cardinality::One || self.pick().is_some()
+    }
+
     /// The aggregator and listed values a read of this field chooses its
     /// claim by, when it declares an aggregator.
     pub fn ranking(&self) -> Option<Ranking> {
