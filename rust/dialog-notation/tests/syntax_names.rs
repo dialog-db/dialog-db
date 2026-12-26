@@ -812,17 +812,15 @@ async fn it_writes_a_number_through_the_type_the_author_claims() -> Result<()> {
     Ok(())
 }
 
-/// A relation of syntax and the word of a form are Dialog's names, which have
-/// no slash and are short for the same ones under `dialog/`: a rule written
-/// with either is one rule. A keyword that is a value is data, as written.
+/// A relation of syntax has a name of Dialog's, with no slash and short for the
+/// same one under `dialog/`: a rule written with either is one rule. A keyword
+/// that is a value is data, as written.
 #[dialog_common::test]
-fn it_takes_a_name_of_dialogs_in_full() -> Result<()> {
+fn it_takes_a_relation_of_syntax_in_full() -> Result<()> {
     let claims = [tree(AUTHOR)?];
     let short = "(concept (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
       (?f :syntax-form `(app/greet ?who ?text)))";
-    let full = short
-        .replace("(concept", "(dialog/concept")
-        .replace(":syntax-", ":dialog/syntax-");
+    let full = short.replace(":syntax-", ":dialog/syntax-");
     assert_eq!(
         stored(&tree(&full)?, &claims)?.entity(),
         stored(&tree(short)?, &claims)?.entity()

@@ -452,10 +452,10 @@ compiler gives it its subject, as the specification of the core forms states.
 
 The section "Forms inside a form" states where such a form is looked for.
 
-An operator without a namespace, such as `concept` or `deduce`, is short for the
-same name under `dialog/` and belongs to Dialog. Only the implementation's own
-rules may be for such an operator, in either spelling. `view/html` is refused in
-the same way until the implementation defines it by rules.
+An operator without a namespace, such as `concept` or `deduce`, belongs to
+Dialog, and so does one under `dialog/`. Only the implementation's own rules may
+be for such an operator. `view/html` is refused in the same way until the
+implementation defines it by rules.
 
 - A source text's rule for an operator without a namespace is refused, with an
   error at the operator.
