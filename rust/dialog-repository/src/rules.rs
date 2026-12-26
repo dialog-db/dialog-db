@@ -1172,6 +1172,8 @@ impl RuleCache {
     /// then held, and by entity otherwise. A commit asks for nothing ahead,
     /// and looks its own rules up by entity: it fetches blocks that hold
     /// bodies too, and reading those bodies by attribute would fetch others.
+    /// So on a branch no read has asked on, a commit reads bodies by entity.
+    /// After such a read it reads them by attribute as well.
     ///
     /// A reader takes the facts [`sources_of`] the rule alone.
     pub(crate) fn bodies_of(&self, rule: &Entity) -> Selector<Constrained> {

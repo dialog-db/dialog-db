@@ -6,7 +6,7 @@ use dialog_capability::Provider;
 use dialog_corpus::{FetchBudget, Speculation};
 use dialog_peer::helpers::Seed;
 use dialog_query::DeductiveRule;
-use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::rule::{DeduceDescriptor, DeductiveRuleDescriptor};
 use serde_json::json;
 
 use super::*;
@@ -16,6 +16,9 @@ use crate::repository::branch::cold_lookup_tests::{REPLICA, replica_of};
 /// About what a space in use holds of either kind.
 const ORDINARY: usize = 135;
 const OTHERS: usize = 30;
+
+/// Entities a recursive rule counts.
+const THINGS: usize = 400;
 
 /// Entities with a fact the ordinary rule reads.
 const ENTITIES: usize = 600;
@@ -136,6 +139,76 @@ async fn it_reads_a_body_from_the_blocks_asked_for_ahead() -> Result<()> {
             rounds.len() <= levels + 2,
             "{order:?}, {levels}: {rounds:?}"
         );
+    }
+    Ok(())
+}
+
+/// The facts a rule reads by entity lie, in a small space, in the block the
+/// rule lies in by entity. Its body is read by attribute, so a read asks for
+/// that block beside the body, and the facts do not wait for it.
+#[dialog_common::test]
+async fn it_asks_for_the_block_of_a_rule_beside_its_body() -> Result<()> {
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let read = |the: &str, is: &str| {
+        json!({
+            "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+            "where": { "of": var("a"), "is": var(is) }
+        })
+    };
+    let count = |when: serde_json::Value| -> Result<DeductiveRule> {
+        let rule: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [{
+                "attribute": { "the": "n/count", "cardinality": "many" },
+                "of": var("a"),
+                "is": var("n")
+            }],
+            "when": when
+        }))?;
+        Ok(rule.compile()?)
+    };
+    let next = json!({
+        "assert": "math/sum",
+        "where": { "of": var("m"), "with": { "natural:": 1 }, "is": var("n") }
+    });
+    let rules = [
+        count(json!([read("n/start", "n")]))?,
+        count(json!([read("n/count", "m"), next, read("n/more", "m")]))?,
+    ];
+    let mut facts: Facts = Vec::new();
+    for person in 0..100 {
+        let of = format!("person:{person}").parse()?;
+        facts.push(("user/name".parse()?, of, text(&format!("{person}"))));
+    }
+    for thing in 0..THINGS {
+        for the in ["n/start", "n/more"] {
+            let of = format!("thing:{thing}").parse()?;
+            facts.push((the.parse()?, of, Value::from(0u128)));
+        }
+    }
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::var("this"));
+    terms.insert("n".into(), Term::var("n"));
+    let predicate = serde_json::from_value(json!({
+        "with": { "n": { "the": "n/count", "cardinality": "many" } }
+    }))?;
+    let asked = ConceptQuery { predicate, terms };
+    for order in Order::ALL {
+        let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, session| {
+            for rule in &rules {
+                commit(upstream, session, rule.clone()).await?;
+            }
+            commit(upstream, session, Recorded(facts.clone())).await?;
+            Ok(())
+        })
+        .await?;
+        let queue = Provider::<Speculation>::execute(&env, ()).await;
+        queue.set_budget(FetchBudget::default());
+        let query = branch.query();
+        let read = query.select(asked.clone()).perform(&env);
+        let (rows, rounds) = env.rounds(order, read.try_collect::<Vec<_>>()).await;
+        assert_eq!(rows?.len(), 2 * THINGS);
+        // Without the request the block comes alone, in a fifth trip.
+        assert_eq!(rounds, [1, 2, 2, 1], "{order:?}");
     }
     Ok(())
 }

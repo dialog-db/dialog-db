@@ -1107,8 +1107,8 @@ pub(crate) struct Ahead {
     ambient: OnceLock<Arc<PreloadQueue>>,
     /// How many blocks the env had fetched when the query began.
     began: OnceLock<u64>,
-    /// The lookups of rows the query holds ([`Likelihood::Needed`]). They
-    /// are the query's own: no other evaluation drives them, and they end
+    /// The lookups of rows the query holds, and of the blocks its rules lie
+    /// in ([`Likelihood::Needed`]). They are the query's own: no other evaluation drives them, and they end
     /// with it. Made for the first of them, as most queries hold none.
     needed: OnceLock<Box<PreloadQueue>>,
     /// How many rows the query's premises hold ahead between them.
@@ -3112,11 +3112,15 @@ impl<'a> QueryEnv<'a> {
         let bodies = source.as_view().rule_cache().bodies_of(rule);
         // Read by attribute, a body no longer brings the block its rule lies
         // in by entity. In a small space the facts the rule reads lie there
-        // too, and a commit of a rule writes there. So this read asks for it
-        // and does not wait. A request is walked down every line, so in a
-        // stack it would fetch from the lines that lack the rule as well.
+        // too, and would wait for it later. So this read asks for it and does
+        // not wait, unless the embedder wants nothing fetched on a guess. A
+        // request is walked down every line, so in a stack it would fetch
+        // from the lines that lack the rule as well.
         let by_entity = source_selector(rule);
-        let alone = self.sources.len() == 1 && self.verdict.is_none();
+        let ambient = self.ahead.ambient.get();
+        let alone = self.sources.len() == 1
+            && self.verdict.is_none()
+            && ambient.is_some_and(|queue| queue.listening());
         if alone && bodies != by_entity {
             let request = PreloadRequest {
                 selector: by_entity,

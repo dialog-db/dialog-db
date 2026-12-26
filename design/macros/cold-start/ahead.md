@@ -89,9 +89,17 @@ in a row in place of two. The rule's body and the facts of `n/more` lie in one
 block of the index by entity. The read of the body used to bring it. Without
 that, the facts waited for it later.
 
-So a read that takes a body by attribute asks for that block too
-(`Likelihood::Needed`: the request ends with the read that made it). The body is
-at hand, so the read goes on while the block arrives. The test passes unchanged.
+So a query that takes a body by attribute asks for that block too
+(`Likelihood::Needed`: the request ends with the evaluation that made it). Where
+the region asked for ahead has arrived, the body is at hand, and the read goes
+on while the block arrives. The test passes unchanged.
+`it_asks_for_the_block_of_a_rule_beside_its_body` holds it on fixed keys: the
+same blocks in four trips, five without the request.
+
+The block is a guess, so nothing is asked where the fetch budget is zero. The
+check of a commit does not ask, nor does a read made to explain a rule. A query
+that ends before the block has arrived drops the request, and a later one asks
+again.
 
 It asks only where the read is of one line. A request is walked down every line
 of a stack, and a read of a chain in a stack of three layers then took 120
