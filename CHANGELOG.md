@@ -69,6 +69,71 @@ under `dialog/`, so a formula added later takes no name of an author's.
   warning, and an approval that names it names nothing. Store it again from its
   text. No release stored one.
 
+### Breaking: a number is written through its claim's type
+
+[#1738](https://github.com/dialog-db/dialog-db/pull/1738), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
+
+A claim's type says how it reads the numbers of its relation: an `integer`
+claim reads a stored `4.3` as `4`. A write now compares through the type too.
+Asserting `4` through that claim over the `4.3` changes nothing, since the
+claim reads `4` there already, and asserting `5` replaces it. An app of
+lower precision that writes back what it read no longer takes away the
+detail another app keeps.
+
+What this changes for you:
+
+- `(assert (?p :p/score 4))` under `(claim (:p/score integer) …)` leaves a
+  stored `4.3`, and records nothing. So do an effect, an `induce`, a typed
+  concept or attribute written from Rust, and a write into any layer. Through
+  `decimal:2` a `4.36` leaves a `4.369`. Release 0.5.0 left the `4.3` too;
+  the builds since [#1120](https://github.com/dialog-db/dialog-db/pull/1120)
+  wrote the `4`.
+- Under a claim of `any` a `4` is the number four and replaces a `4.3`, as it
+  does under `float`. A number written with no declared type, such as
+  `the!("item/size").of(item).is(4)`, is written the same way.
+- A stored effect says the type it writes through, of a written number as of a
+  variable, `:is (integer 4)`, so it writes the same on a replica that has
+  the rule and not the claim. You still write a plain `4`.
+- Rules that retract the `4.3` and write a `4` through `integer` in one round
+  leave the `4`: a write that would have changed nothing takes the place of
+  the number it read, once that number is retracted.
+- `Change` and `Instruction` have a new variant, `AssertThrough(…, type)`, a
+  number asserted under cardinality one through a type. A `match` on either
+  needs an arm for it; `Change::asserted`, `Instruction::asserted` and
+  `Instruction::fact` answer for both kinds of assertion. `Update` has
+  `associate_through` and `associate_through_in`, which are `associate` and
+  `associate_in` where a type implementing it does not say otherwise.
+  `Attribution` has a field `lens`, and `ConceptField` a method `associate`,
+  which a derived concept writes each field with.
+- A rule whose premises read one number as two types, a natural and a float,
+  may write it as either: the number is of both. The engine refused such a
+  write as the narrower type.
+- A rule shown back says the type of a number it writes, `(integer 4)`.
+- An effect that writes a whole number no float is, tied to a variable as in
+  `(?k = 9007199254740993)`, into a `float` field keeps the nearest float,
+  as it does where the number is written in the field itself.
+- A relation of many values, a member of a record, and a retraction compare
+  numbers as they did, by the number stored.
+
+Why: a type says how an attribute sees a relation several apps share. A write
+that changes nothing the writer can see should change nothing for the others.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no fact is stored in a new form.
+- An effect or `induce` that writes a number through a claim of a number type
+  is stored with that type, so it is another rule than the one an earlier
+  release stored for the same document. An effect submitted again under its
+  name replaces the earlier one. An `induce` with no name submitted again
+  stands beside the earlier one, and both fire: retract the earlier one.
+- A rule stored before is not changed. One that writes a variable says no type
+  and still replaces a `4.3` with a `4`. One that writes a number says the
+  type the number was spelled in, `natural` for a `4`, and is compared
+  through that.
+- An older release reads what this one stores, and compares a rule's writes as
+  it did before. The exception is an effect that reads one number as two types
+  and writes the narrower: an older release sets it aside as invalid.
+
 ### A rule registry answers a concept by the names its reader gives
 
 [#1833](https://github.com/dialog-db/dialog-db/pull/1833), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).
@@ -2979,7 +3044,7 @@ What this changes for you:
 - **A tie, `(?v = 1)`,** compares what the read gives `?v` in a select and a `deduce`: over an `integer` claim it holds of a stored `1.5`, which reads as `1`. In a concept it is the `1` written in the read, and finds only the stored `1` (#1281).
 - **Joins of two number types** answer the same in every premise order, with either entity bound, near 2^53 and at the limits of the 64-bit types.
 - **`unless`** leaves out exactly the rows the same read, joined, answers with (#1226).
-- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it. Do not rely on that for a claim of a whole type: by design a `4` written through an `integer` claim over a stored `4.3` is to change nothing, and #1510 brings that back.
+- **A cardinality-one assertion** of a number over a cell holding another number now writes. `(assert (x:3 :a/f 1))` over a stored `1.5` replaces it; before, it was a no-op. Over a cell holding that number in another type it is still a no-op. A cell may hold several numbers: the one a read elects is asked, so a `4` over an elected `4.3` is written though a `4` stands beside it. Do not rely on that for a claim of a whole type: by design a `4` written through an `integer` claim over a stored `4.3` changes nothing, which #1510 brings back.
 - **A live query** follows a number stored under a claim that reads it as another. One over a relation that derives itself kept a row after the fact it rests on was retracted, where that fact held its number in another type than the claim's, a natural `2` under `integer`, and dropped one that rested on two facts when either went (#1299). One asked with a number under `decimal:N` missed each number whose places read as it, a `1.5` for a `1` under `decimal:0`.
 - **A number written under `decimal:N`** in a concept of several fields finds every row that the field alone finds. Some were lost, by how many facts the branch held (#1320).
 - **A concept of fields of cardinality many asked for one number** either merges the scans of its fields or looks the other fields up entity by entity. A number's estimate was often far too high, so numbers that few entities hold were merged as well, also where the look-ups were many times the faster. Up to 20 times as many entities may hold the other fields as the number for a merge, as before. From there it looks them up where what it looks up is held locally. Where that would have to be fetched, it merges until about 256 times as many, since a merge then fetches fewer blocks. Of 10,000 entities, on a replica that holds none of the tree and fetches nothing ahead:

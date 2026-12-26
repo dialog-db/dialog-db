@@ -103,7 +103,7 @@ fn written_bodies(changes: &Changes, entity: &Entity) -> (Vec<Vec<u8>>, Vec<Vec<
         asserted.retain(|held| held != bytes);
         match change {
             Change::Retract(_) => retracted.push(bytes.clone()),
-            Change::Assert(..) => asserted.push(bytes.clone()),
+            Change::Assert(..) | Change::AssertThrough(..) => asserted.push(bytes.clone()),
         }
     }
     (retracted, asserted)
