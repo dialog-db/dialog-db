@@ -1199,7 +1199,6 @@ fn it_builds_a_number_with_the_type_of_its_relation() {
         (Type::U8, four(), "(natural8 4)"),
         (Type::Float, Value::Float(4.5), "(float 4.5)"),
         (Type::String, Value::from("four".to_string()), "\"four\""),
-        (Type::String, four(), "4"),
     ] {
         beside_form(
             vec![amount(kind, number)],
@@ -1262,19 +1261,37 @@ fn it_names_a_number_as_the_variable_tied_to_it() {
     );
 }
 
-/// A number its relation's type does not have is found by no read of it, and
-/// a type without it can't be said in the form.
+/// A constant its relation's type does not have is refused in a read, under
+/// `unless` and in a write, by an error that names both.
 #[dialog_common::test]
-fn it_refuses_a_number_its_relation_does_not_have() {
-    for (kind, number, shown, word) in [
+fn it_refuses_a_constant_its_relation_does_not_have() {
+    let four = || Value::from("four".to_string());
+    for (kind, constant, shown, word) in [
         (Type::UnsignedInt, Value::SignedInt(-4), "-4", "natural"),
         (Type::SignedInt, Value::Float(4.5), "4.5", "integer"),
         (Type::U8, Value::UnsignedInt(300), "300", "natural8"),
+        (Type::UnsignedInt, four(), "\"four\"", "natural"),
+        (Type::String, Value::UnsignedInt(4), "4", "text"),
+        (Type::Entity, four(), "\"four\"", "entity"),
     ] {
+        let wants = Unsayable::NotOfType(shown.into(), word.into());
         assert_eq!(
-            refused(amount(kind, number)),
-            Unsayable::NotOfType(shown.into(), word.into())
+            wants.to_string(),
+            format!("{shown} is not of the type {word}")
         );
+        let read = amount(kind, constant.clone());
+        let Premise::Assert(held) = read.clone() else {
+            panic!("a premise that must hold");
+        };
+        assert_eq!(refused(held.not()), wants);
+        assert_eq!(refused(read), wants);
+        let field = attribute(the!("demo.probe/amount"), Cardinality::One, Some(kind));
+        let write = Write::new(field, var("this"), Term::Constant(constant));
+        let rule = DeductiveRule::deduce(vec![write], vec![named()]).expect("a rule");
+        match Definition::try_from(&rule) {
+            Err(BuildError::Write { why, .. }) => assert_eq!(why, wants),
+            other => panic!("a refusal: {other:?}"),
+        }
     }
 }
 

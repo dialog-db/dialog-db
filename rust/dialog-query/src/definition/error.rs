@@ -332,7 +332,7 @@ pub enum Unsayable {
     #[error("the field `{0}` is declared of one type and left blank under another")]
     TwoTypes(String),
     /// A constant, and a type said of it or of its relation that it is not of.
-    #[error("{0} is not of the type {1}, so it holds of nothing")]
+    #[error("{0} is not of the type {1}")]
     NotOfType(String, String),
     /// An `unless` of what holds in every match.
     #[error("it always holds, so an `unless` of it never does")]

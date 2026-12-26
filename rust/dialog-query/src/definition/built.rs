@@ -13,7 +13,8 @@
 //!   by a premise of the body.
 //!
 //! A number says the type of the relation it is read from or written to, as a
-//! variable there does. A premise that says the type of a constant is left out
+//! variable there does, and a constant that type does not have is refused. A
+//! premise that says the type of a constant is left out
 //! where the constant is of it, as it says nothing.
 //!
 //! What a rule says that the grammar does not have is refused, by a
@@ -885,7 +886,8 @@ fn shape(pattern: &Pattern) -> Said<Shape> {
 /// Say `declared`, the type of the relation, of a term. A read sees the value
 /// through it, so it stands there in place of the type the term carries, which
 /// is given back where it says something else. A number takes it as a variable
-/// does, and is refused where the type does not have it.
+/// does. A constant the type does not have is refused: a read of the relation
+/// finds none, and with the type left unsaid the form would find it.
 fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>> {
     let term = match shape {
         Shape::Term(term) => term,
@@ -895,18 +897,23 @@ fn typed_as(shape: &mut Shape, declared: Option<ValueType>) -> Said<Option<Term>
     let Some(declared) = declared else {
         return Ok(None);
     };
-    if let Term::Constant(value) = term
-        && word::is_number(value)
-        && declared.is_number()
-    {
+    if let Term::Constant(value) = term {
         let kind = type_word(declared)?;
-        if kind.held(value).is_none() {
+        let numbers = word::is_number(value) && declared.is_number();
+        let held = match numbers {
+            true => kind.held(value).is_some(),
+            // A text that names an entity is one where an entity is read.
+            false => inhabits(&declared.into(), &value.clone().conform(declared)),
+        };
+        if !held {
             return Err(Unsayable::NotOfType(shown(value), kind.to_string()));
         }
-        *term = Term::Number {
-            kind,
-            value: value.clone(),
-        };
+        if numbers {
+            *term = Term::Number {
+                kind,
+                value: value.clone(),
+            };
+        }
         return Ok(None);
     }
     let other = term.clone();

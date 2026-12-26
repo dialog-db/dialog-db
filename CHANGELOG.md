@@ -1169,9 +1169,14 @@ What this changes for you:
 
 - `Unsayable::TypedConstant` is gone. A type said of a constant that is of it is
   left out of the form, as it says nothing.
-- A number the type of its relation does not have, and a type said of a constant
-  that is not of it, are refused with `Unsayable::NotOfType`. An `unless` of a
-  type said of a constant that is of it is refused with `Unsayable::Always`.
+- A rule can run and have no form. A constant its relation's type does not have
+  is refused with `Unsayable::NotOfType`, which names both: `-4`, `4.5` or a
+  text for a `natural`, in a read, under `unless` and in a write. The first two
+  had a form until now, and so did the text. The engine still runs such a rule
+  as before: a `natural` field given `4.5` finds the stored `4.5`, given a text
+  finds nothing, and a write of any of them writes it.
+- A type said of a constant that is not of it is refused with `NotOfType` too,
+  and an `unless` of one that is of it with `Unsayable::Always`.
 - No stored rule, identity or answer changes: nothing is stored by this form
   yet.
 
