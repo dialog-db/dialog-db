@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use dialog_corpus::selector::Constrained;
-use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
+use dialog_corpus::{Entity, FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
 use futures_util::future::join;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
@@ -45,6 +45,7 @@ use dialog_common::Blake3Hash as NodeHash;
 use dialog_corpus::tree::selector_range;
 use dialog_search_tree::{DialogSearchTreeError, Traversable as _};
 
+use crate::placement::memory_layer;
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::Erased;
 use crate::repository::branch::session::Ahead;
@@ -97,7 +98,9 @@ const NEEDED_LIMIT: usize = 256;
 /// stream's lifetime. Hints it took and did not finish go back to the
 /// queue when it drops (see the [`Drop`] impl).
 ///
-/// Each job replicates its selector against every source in `sources`:
+/// Each job replicates its selector against every line the read it is a
+/// hint of takes: all of them, or that of the layer the selector names.
+/// So
 /// every block the walk touches lands in the node cache the env holds and,
 /// through the env's hydrating load, the local archive — so the later demand
 /// read is local. Job errors surface as nothing (a preload that fails
@@ -109,7 +112,8 @@ const NEEDED_LIMIT: usize = 256;
 pub(crate) struct Driven<'a, S> {
     inner: S,
     queue: Arc<PreloadQueue>,
-    sources: Vec<Source>,
+    /// The lines hints are walked in, each with the name of its layer.
+    lines: Vec<(Entity, Source)>,
     /// The env's routes, read when the first job starts.
     routes: Option<Routes>,
     env: &'a Erased,
@@ -134,7 +138,7 @@ where
     /// streams each bound their own in-flight work.
     pub(crate) fn new(
         stream: S,
-        sources: Vec<Source>,
+        lines: Vec<(Entity, Source)>,
         env: &'a Erased,
         queue: Arc<PreloadQueue>,
         ahead: Arc<Ahead>,
@@ -147,7 +151,7 @@ where
             inner: stream,
             budget: queue.budget(),
             queue,
-            sources,
+            lines,
             env,
             likely_inflight: 0,
             maybe_inflight: 0,
@@ -182,7 +186,12 @@ where
                 Likelihood::Likely => self.likely_inflight += 1,
                 Likelihood::Maybe => self.maybe_inflight += 1,
             }
-            let sources = self.sources.clone();
+            let sources: Vec<Source> = self
+                .lines
+                .iter()
+                .filter(|(layer, _)| selector.layer().is_none_or(|wanted| wanted == layer))
+                .map(|(_, source)| source.clone())
+                .collect();
             let routes = self
                 .routes
                 .get_or_insert_with(|| Routes::of(self.env))
@@ -1600,7 +1609,7 @@ mod tests {
         let erased: &Erased = &env;
         let mut driver = Driven::new(
             stream::pending::<()>(),
-            vec![Source::from(replica.clone())],
+            vec![(memory_layer(), Source::from(replica.clone()))],
             erased,
             queue.clone(),
             Arc::default(),
@@ -1632,7 +1641,7 @@ mod tests {
 
         let queue = Provider::<Speculation>::execute(&env, ()).await;
         let erased: &Erased = &env;
-        let sources = vec![Source::from(replica.clone())];
+        let sources = vec![(memory_layer(), Source::from(replica.clone()))];
 
         // One poll: the driver takes the hint and starts the walk, whose
         // first read is a fetch of the root from the remote.

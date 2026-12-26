@@ -1573,6 +1573,8 @@ What this changes for you:
   23 in place of 41 over three layers. It fetches the same blocks and
   answers the same.
 - Read on demand, the same reads take the round trips they took.
+- A read that names its layer fetches ahead from that layer alone. It fetched
+  from every layer of the stack before, a read of a stored relation too.
 
 Why: a rule between a read and what is stored should not make the read wait
 for each leaf in turn.

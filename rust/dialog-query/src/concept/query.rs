@@ -1698,7 +1698,7 @@ impl ConceptQuery {
                     // a rule about them reads. An input that names no entity has
                     // nothing to ask for, and is not said to look ahead: the reads
                     // beside this one would look less far for it.
-                    let of_entity = app.written_of_entity();
+                    let of_entity = app.written_of_entity().filter(|_| rules.plans_implicit());
                     let of_entity = move |row: &Match| {
                         let selector = of_entity.as_ref()?.resolved_selector(row).ok()?;
                         selector.entity().is_some().then_some(selector)
@@ -2098,22 +2098,36 @@ impl ConceptQuery {
                 }
     }
 
-    /// The scan of what is written under this attribute concept's relation,
-    /// whatever its value: what a read of one entity reads first. `None` for a
-    /// keyed collection, and where the entity is no variable of an input.
+    /// The scan of what is written under this attribute concept's relation in
+    /// the layer the caller reads, whatever its value: what a read of one
+    /// entity reads first. `None` for a keyed collection, and where the entity
+    /// is no variable of an input.
     fn written_of_entity(&self) -> Option<DynamicAttributeQuery> {
         let (_, field) = self.predicate.attribute_field()?;
         let The::Relation(relation) = field.the() else {
             return None;
         };
         let entity = self.terms.get("this")?.name()?;
-        Some(DynamicAttributeQuery::new(
+        let layer = match field.descriptor().layer() {
+            Some(layer) if by_place(layer) => Term::blank(),
+            Some(layer) => match layer.name().map(|slot| self.terms.get(slot)) {
+                None => layer.clone(),
+                Some(Some(Term::Constant(given))) => Term::Constant(given.clone()),
+                Some(Some(Term::Variable {
+                    name: Some(name), ..
+                })) => Term::var(name.clone()),
+                Some(_) => Term::blank(),
+            },
+            None => Term::blank(),
+        };
+        let written = DynamicAttributeQuery::new(
             Term::Constant(Value::Symbol(relation.clone().into())),
             Term::<Entity>::var(entity),
             Term::blank(),
             Term::blank(),
             Some(field.cardinality()),
-        ))
+        );
+        Some(written.with_layer(layer))
     }
 
     /// Read this attribute concept, which `rules` derive, as an attribute
