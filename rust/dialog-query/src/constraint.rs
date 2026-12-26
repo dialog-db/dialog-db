@@ -120,6 +120,7 @@ impl Constraint {
                 .then_some("this"),
             Constraint::Coalesce(c) => blank(&c.source).then_some("source"),
             Constraint::TypeOf(c) => blank(&c.of).then_some("of"),
+            Constraint::Partition(c) => blank(c.of()).then_some("of"),
             Constraint::StartsWith(c) => blank(&c.of)
                 .then_some("of")
                 .or_else(|| blank(&Term::from(&c.prefix)).then_some("prefix")),

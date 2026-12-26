@@ -26,10 +26,11 @@ did so too. An `induce` or an effect with it wrote nothing.
 What this changes for you:
 
 - A blank is refused on either side of `<`, `<=`, `>` and `>=`, on both sides of
-  `=`, in a type test such as `(natural _)`, as either term of `starts-with`, and
-  as the source of a `coalesce`, asserted or under `unless`. It is
-  `Error::Refused` in the notation. In the Rust API it is `TypeError::BlankInput`,
-  from the compile of a rule and from `PremiseQuery::new`.
+  `=`, in a type test such as `(natural _)`, as either term of `starts-with`, as
+  the source of a `coalesce` and as the `:of` of a `collection/partition`,
+  asserted or under `unless`. It is `Error::Refused` in the notation. In the Rust
+  API it is `TypeError::BlankInput`, from the compile of a rule and from
+  `PremiseQuery::new`.
 - `(?a = _)`, and a `coalesce` whose fallback or result is a blank, run as before.
 
 Why: what a check accepts has to run, and no rule another replica stored may stop

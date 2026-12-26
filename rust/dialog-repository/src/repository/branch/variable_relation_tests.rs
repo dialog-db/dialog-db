@@ -320,6 +320,11 @@ fn blank_inputs() -> Vec<(String, Json)> {
             json!({ "of": blank(), "prefix": "a" }),
         ),
         (
+            "partition",
+            "collection/partition",
+            json!({ "of": blank(), "by": { "natural:": 1 }, "match": blank(), "rest": blank() }),
+        ),
+        (
             "coalesce",
             "coalesce",
             json!({ "source": blank(), "fallback": { "natural:": 3 }, "is": blank() }),

@@ -3,7 +3,8 @@
 //! of what the rule holding it concludes, the stored facts included.
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -25,7 +26,7 @@ const FORMS: [&str; 5] = [
 ];
 
 /// Premises that need a value where a blank stands.
-const BLANK: [&str; 8] = [
+const BLANK: [&str; 9] = [
     "(?a > _)",
     "(_ < ?a)",
     "(_ >= 3)",
@@ -34,6 +35,7 @@ const BLANK: [&str; 8] = [
     "(natural _)",
     "({:source _ :fallback 1} coalesce _)",
     "({:of _ :with 1} math/sum _)",
+    "({:of _ :by [1 _]} collection/partition {:match _ :rest _})",
 ];
 
 fn refusals(text: &str) -> Result<Vec<Error>> {
