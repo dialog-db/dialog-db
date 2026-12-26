@@ -383,6 +383,7 @@ impl Error {
             Error::Unread(attributes) => Error::Unread(attributes),
             Error::Unnamed(key, value) => Error::Unnamed(key, value),
             Error::Untriggerable(on) => Error::Untriggerable(on),
+            Error::TwoMeanings(form, name) => Error::TwoMeanings(say(&form), name),
             Error::Ambiguous(on, attributes) => Error::Ambiguous(on, attributes),
             Error::PremisedWrite(form) => Error::PremisedWrite(say(&form)),
             Error::Bare(form) => Error::Bare(say(&form)),
@@ -1474,6 +1475,15 @@ pub enum Error {
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
+    /// A form a macro made, as the rules about it read it, and a short name
+    /// it holds twice: as the macro's author claims it, and as it was given
+    /// or as another author claims it. A rule that reads the name takes
+    /// either, so nothing says which it means in what the rule makes.
+    #[error(
+        "{0} holds `:{1}` as two relations, one that the author of a macro claims and another by \
+         the same name, and a rule about it reads the name: claim one of them by another name"
+    )]
+    TwoMeanings(String, String),
     /// A top-level `assert` or `retract` written with premises, the form
     /// as written: retired once `effect` landed (R58). A top-level write
     /// writes once, and what is written whenever a fact comes to hold is

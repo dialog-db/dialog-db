@@ -77,7 +77,11 @@ impl TryFrom<&DeductiveRule> for Definition {
             Layer::Unsaid => Ok(layer),
             _ => Err(Unsayable::LayeredConclusion),
         })?;
-        Ok(Definition::Deduce(Deduce { when, assert }))
+        Ok(Definition::Deduce(Deduce {
+            when,
+            assert,
+            names: Default::default(),
+        }))
     }
 }
 

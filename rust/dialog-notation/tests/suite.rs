@@ -354,6 +354,8 @@ mod syntax_either;
 mod syntax_identity;
 #[path = "syntax_keyed.rs"]
 mod syntax_keyed;
+#[path = "syntax_names.rs"]
+mod syntax_names;
 #[path = "syntax_origin.rs"]
 mod syntax_origin;
 #[path = "syntax_rule_told.rs"]

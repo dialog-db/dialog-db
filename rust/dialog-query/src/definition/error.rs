@@ -35,6 +35,8 @@ pub enum Part {
     Rest,
     /// `(count ?0)`.
     Fold,
+    /// What stands under `:names`.
+    Names,
 }
 
 impl fmt::Display for Part {
@@ -60,6 +62,7 @@ impl fmt::Display for Part {
             }
             Part::Key => "a key of a record, a constant that is no composite, or one variable or `_` under a quasiquote",
             Part::Rest => "`...` before the last item, with a variable or `_` after it, or `{?0 ?1}` in a map under a quasiquote",
+            Part::Names => "what the names of a rule mean, `{:app/name #{{:the … :many … :type …}}}`: a map of at least one name, with no `*` and no `!`, to the set of its claims, and left out where there is none",
             Part::Fold => {
                 "a fold of a variable, `(count ?0)`, `(distinct ?0)` or `(list ?0 by ?1)`, and none \
                  in a retraction"

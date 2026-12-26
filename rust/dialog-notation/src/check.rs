@@ -1890,6 +1890,7 @@ mod tests {
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",
             Error::Ambiguous(..) => "ambiguous",
+            Error::TwoMeanings(..) => "two-meanings",
             Error::PremisedWrite(_) => "premised-write",
             Error::Bare(_) => "bare",
             Error::Retired(..) => "retired",

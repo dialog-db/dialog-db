@@ -205,6 +205,7 @@ mod approval;
 mod checked;
 mod engine;
 mod fit;
+mod names;
 mod reading;
 mod record;
 mod spelling;

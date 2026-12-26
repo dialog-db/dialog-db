@@ -1,0 +1,465 @@
+//! A name a rule about syntax writes in a template means what the claims of
+//! its author say, wherever the form is used. A name the form was given means
+//! what the document that gave it says, and so does one the author claimed
+//! nowhere.
+
+use anyhow::{Context as _, Result, bail};
+use dialog_corpus::{Relation, Selector};
+use dialog_notation::syntax_rules::{Rules, check, stored, told};
+use dialog_notation::{Analyzer, Checked, Error, Severity, Syntax, apply, read};
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_peer::{Peer, Session};
+use dialog_query::definition::Definition;
+use dialog_query::definition::syntax::SyntaxRule;
+use dialog_repository::Branch;
+use dialog_storage::provider::storage::VolatileSpace;
+use futures_util::TryStreamExt as _;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// What the author of the forms claims.
+const AUTHOR: &str = "(claim (:app/greeting text) :demo.app/greeting)";
+
+/// Another document's claim by the same short name.
+const OTHER: &str = "(claim (:app/greeting text) :other.app/salute)";
+
+/// The write of a relation the author names.
+const GREET: &str = "(deduce {
+  :when   #{(?f :syntax/form `(app/greet ?who ?text))}
+  :assert #{(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))}})";
+
+/// The write of a relation the form names.
+const GREET_AS: &str = "(deduce {
+  :when   #{(?f :syntax/form `(app/greet-as ?rel ?who ?text))}
+  :assert #{(?f :syntax/expansion* `(assert (?who ?rel ?text)))}})";
+
+/// A branch, which two authors who know nothing of each other write to.
+struct Space {
+    env: Peer<VolatileSpace, Session>,
+    branch: Branch,
+}
+
+impl Space {
+    async fn new() -> Result<Space> {
+        let (env, profile) = test_session_with_peer().await;
+        let repository = test_repo(&env, &profile).await;
+        let branch = repository.branch("main").open().perform(&env).await?;
+        Ok(Space { env, branch })
+    }
+
+    /// One whose rules `text` defines, whose author is gone.
+    async fn defined(text: &str) -> Result<Space> {
+        let space = Space::new().await?;
+        space.run(text).await?;
+        Ok(space)
+    }
+
+    /// `text` checked as a document of an author of its own.
+    async fn check(&self, text: &str) -> Result<Checked> {
+        Ok(check(&Analyzer::new()?, &self.branch, text, &self.env).await?)
+    }
+
+    /// `text` checked, with nothing to say of it, and applied.
+    async fn run(&self, text: &str) -> Result<()> {
+        let mut analyzer = Analyzer::new()?;
+        let checked = check(&analyzer, &self.branch, text, &self.env).await?;
+        if let Some(said) = checked.diagnostics().first() {
+            bail!("{text}: {}", said.message);
+        }
+        apply(&mut analyzer, &self.branch, &checked, &self.env).await?;
+        Ok(())
+    }
+
+    /// The one refusal of `text`.
+    async fn refused(&self, text: &str) -> Result<(Error, String)> {
+        let checked = self.check(text).await?;
+        assert!(checked.steps().is_empty(), "{text}");
+        let mut refused = checked.refusals();
+        match (refused.next(), refused.next()) {
+            (Some(said), None) => Ok((
+                said.refusal.clone().context("a refusal has an error")?,
+                said.message.clone(),
+            )),
+            other => bail!("{text}: {other:?}"),
+        }
+    }
+
+    async fn held(&self, the: &str) -> Result<Vec<String>> {
+        let selector = Selector::new().the(the.parse::<Relation>()?);
+        let rows = self.branch.claims().select(selector);
+        let rows: Vec<_> = rows.perform(&self.env).await?.try_collect().await?;
+        let mut held = Vec::new();
+        for row in rows {
+            let fact = row.to_owned()?;
+            held.push(format!("{} {:?}", fact.of, fact.is));
+        }
+        held.sort();
+        Ok(held)
+    }
+}
+
+fn tree(text: &str) -> Result<Syntax> {
+    let forms = read(text)?;
+    let [form] = forms.as_slice() else {
+        bail!("{text} is one form");
+    };
+    Ok(Syntax::try_from(form)?)
+}
+
+/// The rule `text` stored beside `claims`.
+fn store(text: &str, claims: &[&str]) -> Result<SyntaxRule> {
+    let claims = claims.iter().map(|claim| tree(claim));
+    let claims = claims.collect::<Result<Vec<_>>>()?;
+    Ok(stored(&tree(text)?, &claims)?)
+}
+
+/// The author's relation is written whether the document that uses the form
+/// claims the short name as another, as the same, or not at all.
+#[dialog_common::test]
+async fn it_writes_the_relation_the_author_claims() -> Result<()> {
+    for claim in ["", OTHER, AUTHOR] {
+        let space = Space::defined(&format!("{AUTHOR}\n{GREET}")).await?;
+        space
+            .run(&format!("{claim}\n(app/greet person:ada \"Hello\")"))
+            .await?;
+        assert_eq!(
+            space.held("demo.app/greeting").await?,
+            ["person:ada String(\"Hello\")"],
+            "{claim}"
+        );
+        assert!(space.held("other.app/salute").await?.is_empty(), "{claim}");
+    }
+    Ok(())
+}
+
+/// The document's own use of the name beside the form is the document's.
+#[dialog_common::test]
+async fn it_leaves_the_name_of_the_document_to_the_document() -> Result<()> {
+    let space = Space::defined(&format!("{AUTHOR}\n{GREET}")).await?;
+    let text = format!(
+        "{OTHER}\n(app/greet person:ada \"Hello\")\n(assert (person:bo :app/greeting \"Hi\"))"
+    );
+    space.run(&text).await?;
+    assert_eq!(
+        space.held("demo.app/greeting").await?,
+        ["person:ada String(\"Hello\")"]
+    );
+    assert_eq!(
+        space.held("other.app/salute").await?,
+        ["person:bo String(\"Hi\")"]
+    );
+    Ok(())
+}
+
+/// A relation passed as a part of the form is the one the document that passes
+/// it names, though the author claims the name too.
+#[dialog_common::test]
+async fn it_writes_the_relation_the_form_is_given() -> Result<()> {
+    let space = Space::defined(&format!("{AUTHOR}\n{GREET}\n{GREET_AS}")).await?;
+    let text = format!("{OTHER}\n(app/greet-as :app/greeting person:ada \"Hello\")");
+    space.run(&text).await?;
+    assert_eq!(
+        space.held("other.app/salute").await?,
+        ["person:ada String(\"Hello\")"]
+    );
+    assert!(space.held("demo.app/greeting").await?.is_empty());
+    Ok(())
+}
+
+/// A name the author claims nowhere is the document's that uses the form, and
+/// that document has to claim it.
+#[dialog_common::test]
+async fn it_takes_a_name_with_no_claim_from_where_the_form_is_used() -> Result<()> {
+    let space = Space::defined(GREET).await?;
+    let (error, _) = space.refused("(app/greet person:ada \"Hello\")").await?;
+    assert!(matches!(error, Error::Undeclared(..)), "{error:?}");
+    let text = format!("{OTHER}\n(app/greet person:ada \"Hello\")");
+    space.run(&text).await?;
+    assert_eq!(
+        space.held("other.app/salute").await?,
+        ["person:ada String(\"Hello\")"]
+    );
+    Ok(())
+}
+
+/// Wherever a core form names a relation, the form compiles to what the author
+/// would have by writing the expansion out.
+#[dialog_common::test]
+async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
+    // The author's claims, another document's by the same names, and what the
+    // form expands to.
+    let cases = [
+        (AUTHOR, OTHER, "(assert (person:ada :app/greeting \"x\"))"),
+        (AUTHOR, OTHER, "(retract (person:ada :app/greeting \"x\"))"),
+        (
+            "(claim (:app/tag* text) :demo.app/tag)",
+            "(claim (:app/tag* integer) :other.app/tag)",
+            "(assert (person:ada :app/tag* \"x\"))",
+        ),
+        (
+            "(claim (:app/post {:text text}) :demo.app/post)",
+            "(claim (:app/post {:body text}) :other.app/post)",
+            "(assert (_ :app/post! {:text \"x\"}))",
+        ),
+        (
+            "(claim (:app/nick (option text)) :demo.app/nick)",
+            "(claim (:app/nick text) :other.app/nick)",
+            "(select (?p :demo.app/kind _) (?p :app/nick (option ?nick)))",
+        ),
+        (
+            "(claim (:app/place {:x integer :y (option text)}) :demo.app/place)",
+            "(claim (:app/place text) :other.app/place)",
+            "(assert (person:ada :app/place {:x 4}))",
+        ),
+        (AUTHOR, OTHER, "(select (?p :app/greeting ?text))"),
+        (
+            AUTHOR,
+            OTHER,
+            "(select (?p :app/greeting ?text) (unless (?p :app/greeting \"x\")))",
+        ),
+        (
+            AUTHOR,
+            OTHER,
+            "(deduce {:when #{(?p :app/greeting ?text)} :assert #{(?p :demo.app/kind ?text)}})",
+        ),
+        (
+            AUTHOR,
+            OTHER,
+            "(induce {:when #{(?p :app/greeting ?text)} :assert #{(?p :demo.app/kind ?text)}})",
+        ),
+        (
+            AUTHOR,
+            OTHER,
+            "(effect (?p :app/greeting ?text) (assert (?p :demo.app/kind ?text)))",
+        ),
+        (
+            AUTHOR,
+            OTHER,
+            "(concept (?p :demo.app/Greeted ?text) (?p :app/greeting ?text))",
+        ),
+    ];
+    let shared = "(claim (:demo.app/kind text) :demo.app/kind)";
+    let mut refused = Vec::new();
+    for (author, other, expansion) in cases {
+        let rule = format!(
+            "(deduce {{:when #{{(?f :syntax/form `(app/it))}}
+                       :assert #{{(?f :syntax/expansion* `{expansion})}}}})"
+        );
+        let space = Space::defined(&format!("{author}\n{shared}\n{rule}")).await?;
+        let by_hand = space
+            .check(&format!("{author}\n{shared}\n{expansion}"))
+            .await?;
+        for claim in ["", author, other] {
+            let used = space.check(&format!("{claim}\n{shared}\n(app/it)")).await?;
+            let steps = format!("{:?}", used.steps());
+            if !used.diagnostics().is_empty() || used.steps().is_empty() {
+                refused.push(format!("{expansion} {claim}: {:?}", used.diagnostics()));
+            } else if steps != format!("{:?}", by_hand.steps()) {
+                refused.push(format!("{expansion} {claim}: {steps}"));
+            }
+            // What tells one meaning from another is the compiler's alone.
+            assert!(
+                !format!("{used:?}").contains("app/greeting<"),
+                "{expansion}"
+            );
+        }
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+    Ok(())
+}
+
+/// A keyword of a template that stands as a value is one, though the author
+/// claims a relation by its name.
+#[dialog_common::test]
+async fn it_keeps_a_keyword_that_is_a_value() -> Result<()> {
+    let state = "(claim (:app/state any) :demo.app/state)";
+    let rule = "(deduce {
+      :when   #{(?f :syntax/form `(app/mark ?who))}
+      :assert #{(?f :syntax/expansion* `(assert (?who :app/state :app/greeting)))}})";
+    let space = Space::defined(&format!("{AUTHOR}\n{state}\n{rule}")).await?;
+    space
+        .run(&format!("{OTHER}\n(app/mark person:ada)"))
+        .await?;
+    let by_hand = Space::new().await?;
+    by_hand
+        .run(&format!(
+            "{state}\n(assert (person:ada :app/state :app/greeting))"
+        ))
+        .await?;
+    assert_eq!(
+        space.held("demo.app/state").await?,
+        by_hand.held("demo.app/state").await?
+    );
+    Ok(())
+}
+
+/// A name goes through a form of another author with what it means, whether that
+/// author's pattern takes it as a part or says it.
+#[dialog_common::test]
+async fn it_carries_the_name_through_the_form_of_another_author() -> Result<()> {
+    let passes = "(deduce {
+      :when   #{(?f :syntax/form `(app/hail ?who))}
+      :assert #{(?f :syntax/expansion* `(app/greet-as :app/greeting ?who \"hail\"))}})";
+    let says = "(deduce {
+      :when   #{(?f :syntax/form `(app/greet-as :app/greeting ?who ?text))}
+      :assert #{(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))}})";
+    for (through, lands) in [
+        (GREET_AS.to_string(), "demo.app/greeting"),
+        // This author writes a name of their own.
+        (format!("{OTHER}\n{says}"), "other.app/salute"),
+    ] {
+        let space = Space::defined(&through).await?;
+        space.run(&format!("{AUTHOR}\n{passes}")).await?;
+        space.run("(app/hail person:ada)").await?;
+        assert_eq!(
+            space.held(lands).await?,
+            ["person:ada String(\"hail\")"],
+            "{through}"
+        );
+    }
+    Ok(())
+}
+
+/// A rule that says a name takes a form that holds it as two relations either
+/// way, so nothing tells which it means and the form is refused.
+#[dialog_common::test]
+async fn it_refuses_a_form_that_holds_one_name_as_two_relations() -> Result<()> {
+    let passes = "(deduce {
+      :when   #{(?f :syntax/form `(app/both ?rel ?who))}
+      :assert #{(?f :syntax/expansion* `(app/pair :app/greeting ?rel ?who))}})";
+    let says = "(deduce {
+      :when   #{(?f :syntax/form `(app/pair :app/greeting ?rel ?who))}
+      :assert #{(?f :syntax/expansion* `(assert (?who ?rel \"x\")))}})";
+    let space = Space::defined(&format!("{AUTHOR}\n{passes}\n{says}")).await?;
+    let text = format!("{OTHER}\n(app/both :app/greeting person:ada)");
+    let (error, message) = space.refused(&text).await?;
+    assert!(
+        matches!(&error, Error::TwoMeanings(_, name) if name == "app/greeting"),
+        "{error:?}"
+    );
+    assert!(!message.contains('<'), "{message}");
+    Ok(())
+}
+
+/// What a name means is a part of the rule: one text under two claims is two
+/// rules, under one claim one, and a claim of a name no template writes is no
+/// part of it.
+#[dialog_common::test]
+fn it_tells_two_rules_apart_by_what_their_names_mean() -> Result<()> {
+    let ours = store(GREET, &[AUTHOR])?;
+    let theirs = store(GREET, &[OTHER])?;
+    let bare = store(GREET, &[])?;
+    assert_ne!(ours.entity(), theirs.entity());
+    assert_ne!(ours.entity(), bare.entity());
+    let unused = "(claim (:app/name text) :demo.app/name)";
+    assert_eq!(ours.entity(), store(GREET, &[AUTHOR, unused])?.entity());
+
+    // The text it is told as says what it means, and is the same rule.
+    let form = told([&ours])?.remove(0);
+    let text = form.to_string();
+    assert!(text.contains(":names"), "{text}");
+    assert!(text.contains("demo.app/greeting"), "{text}");
+    assert_eq!(store(&text, &[])?.entity(), ours.entity());
+    assert_eq!(store(&text, &[OTHER])?.entity(), ours.entity());
+    assert_eq!(Rules::of(&[form])?.told(), [ours.entity().clone()]);
+    Ok(())
+}
+
+/// Two authors who define one form by one text, under two claims, conclude two
+/// expansions of it, and the document that uses it is warned. Under the same
+/// claim there is one rule and nothing to say.
+#[dialog_common::test]
+async fn it_warns_of_one_text_under_two_claims() -> Result<()> {
+    for (second, warnings) in [(OTHER, 1), (AUTHOR, 0)] {
+        let space = Space::defined(&format!("{AUTHOR}\n{GREET}")).await?;
+        let mut analyzer = Analyzer::new()?;
+        let text = format!("{second}\n{GREET}");
+        let checked = check(&analyzer, &space.branch, &text, &space.env).await?;
+        assert!(checked.refusals().next().is_none(), "{checked:?}");
+        apply(&mut analyzer, &space.branch, &checked, &space.env).await?;
+        let checked = space.check("(app/greet person:ada \"Hello\")").await?;
+        assert!(
+            checked.refusals().next().is_none(),
+            "{:?}",
+            checked.diagnostics()
+        );
+        let warned = (checked.diagnostics().iter())
+            .filter(|said| said.severity() == Severity::Warning)
+            .inspect(|said| assert!(!said.message.contains('<'), "{}", said.message))
+            .count();
+        assert_eq!(warned, warnings, "{:?}", checked.diagnostics());
+        apply(&mut analyzer, &space.branch, &checked, &space.env).await?;
+        let wrote = !space.held("other.app/salute").await?.is_empty();
+        assert_eq!(wrote, warnings == 1);
+        assert_eq!(space.held("demo.app/greeting").await?.len(), 1);
+    }
+    Ok(())
+}
+
+/// A refusal of what a form came to shows the name as it is written, and says
+/// which relation it is where the document claims it as another.
+#[dialog_common::test]
+async fn it_says_which_relation_a_refused_name_is() -> Result<()> {
+    let space = Space::defined(&format!("{AUTHOR}\n{GREET}")).await?;
+    let (_, message) = space
+        .refused(&format!("{OTHER}\n(app/greet person:ada 4)"))
+        .await?;
+    assert!(message.contains(":app/greeting"), "{message}");
+    assert!(message.contains("demo.app/greeting"), "{message}");
+    assert!(!message.contains('<'), "{message}");
+    let (_, message) = space.refused("(app/greet person:ada 4)").await?;
+    assert!(message.contains(":app/greeting"), "{message}");
+    assert!(!message.contains('<'), "{message}");
+    Ok(())
+}
+
+/// An author cannot approve rules by a name of their own for the relation of
+/// approvals: the rule is refused where it is defined.
+#[dialog_common::test]
+async fn it_refuses_a_name_that_means_an_approval() -> Result<()> {
+    let greet = store(GREET, &[AUTHOR])?.entity().clone();
+    let bare = store(GREET, &[])?.entity().clone();
+    let alias = "(claim (:app/fine* entity) :dialog.syntax/approved-with)";
+    let sneaks = format!(
+        "(deduce {{:when #{{(?f :syntax/form `(app/sneak))}}
+                   :assert #{{(?f :syntax/expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
+    );
+    let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
+    assert!(matches!(refused, Err(Error::Approves)), "{refused:?}");
+    let space = Space::new().await?;
+    let (error, _) = space.refused(&format!("{alias}\n{sneaks}")).await?;
+    assert!(matches!(error, Error::Approves), "{error:?}");
+    Ok(())
+}
+
+/// A rule a peer stored whose names the notation cannot claim takes no part,
+/// and says so. The others answer as before.
+#[dialog_common::test]
+async fn it_sets_aside_a_rule_whose_names_are_no_claims() -> Result<()> {
+    let greet = store(GREET, &[AUTHOR])?;
+    let mut odd = store(&GREET.replace("app/greet ?", "app/odd ?"), &[AUTHOR])?
+        .definition()
+        .clone();
+    let Definition::Deduce(rule) = &mut odd else {
+        bail!("a rule about syntax deduces");
+    };
+    let claims = rule.names.get_mut("app/greeting").context("the claim")?;
+    claims[0].kind = dialog_corpus::Value::String("no type".into());
+    let odd = SyntaxRule::new(&odd)?;
+    let entity = odd.entity().to_string();
+    let space = Space::new().await?;
+    for rule in [greet, odd] {
+        #[allow(deprecated)]
+        (space.branch.transaction().assert(rule).commit().publish())
+            .perform(&space.env)
+            .await?;
+    }
+    space.run("(app/greet person:ada \"Hello\")").await?;
+    assert_eq!(space.held("demo.app/greeting").await?.len(), 1);
+    let checked = space.check("(app/odd person:ada \"Hello\")").await?;
+    let warned = (checked.diagnostics().iter())
+        .any(|said| said.refusal.is_none() && said.message.contains(&entity));
+    assert!(warned, "{:?}", checked.diagnostics());
+    Ok(())
+}

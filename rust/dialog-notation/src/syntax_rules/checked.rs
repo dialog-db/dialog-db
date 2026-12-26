@@ -13,9 +13,10 @@ use dialog_repository::{Branch, SyntaxRules};
 use super::approval::{Approvals, unwritten};
 use super::engine::{EITHER_PREMISE, Either, Expanded, Gathered, Rules};
 use super::lower;
+use super::names::Meanings;
 use super::origin::Origins;
 use super::spelling::Kept;
-use super::stored::{applied, evaluate, stored};
+use super::stored::{applied, evaluate, saying_names, stored_by};
 use crate::check::{self as compiler, check_forms_parsed, check_parsed};
 use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
@@ -114,6 +115,13 @@ pub async fn check_written<E: Reader>(
         return Ok(refused(analyzer, owned, written));
     }
 
+    // Each says what its names mean, as it does where it is stored.
+    let known = relations(analyzer, &trees);
+    let theirs = theirs.iter().map(|tree| match tree.applies() {
+        Some("claim") => Ok(tree.clone()),
+        _ => saying_names(tree, &known),
+    });
+    let theirs = theirs.collect::<Result<Vec<_>, _>>()?;
     let rules = rules_of(&theirs, &from)?;
     let said = left_out(analyzer, &trees, &about);
     if !said.is_empty() {
@@ -130,7 +138,7 @@ pub async fn check_written<E: Reader>(
         analyzer,
         &trees,
         &others,
-        expanded,
+        (&rules, expanded),
         Vec::new(),
         &written,
         By::Whole,
@@ -272,7 +280,15 @@ async fn check_whole<E: Reader>(
     }
     let Parsed { trees, written, .. } = parsed;
     let Expansion { forms, by, said } = expanded;
-    let mut checked = compiled(analyzer, &trees, &others, forms, said, &written, By::Whole);
+    let mut checked = compiled(
+        analyzer,
+        &trees,
+        &others,
+        (&by.0, forms),
+        said,
+        &written,
+        By::Whole,
+    );
     checked.origin = Origins::of(by.0, by.1);
     if checked.refusals().next().is_none() {
         store(&mut checked, own);
@@ -329,7 +345,15 @@ pub async fn check_forms<'a, E: Reader>(
     let mut before = std::mem::take(&mut parsed.diagnostics);
     let Parsed { trees, written, .. } = parsed;
     let (forms, by) = (expanded.forms, expanded.by);
-    let mut checked = compiled(analyzer, &trees, &others, forms, said, &written, By::Form);
+    let mut checked = compiled(
+        analyzer,
+        &trees,
+        &others,
+        (&by.0, forms),
+        said,
+        &written,
+        By::Form,
+    );
     checked.origin = Origins::of(by.0, by.1);
     store(&mut checked, own);
     // What the reader said, and then each refusal in the order of the forms.
@@ -448,12 +472,13 @@ impl Own {
         if !own.refused.is_empty() {
             return own;
         }
+        let known = relations(analyzer, &standing);
         let claims: Vec<Syntax> = standing
             .into_iter()
             .filter(|tree| tree.applies() == Some("claim"))
             .collect();
         for at in about {
-            match stored(&trees[at], &claims) {
+            match stored_by(&trees[at], &claims, &known) {
                 Ok(rule) => own.rules.push((at, rule)),
                 Err(error) => own.refused.push(refusal(at, error)),
             }
@@ -503,7 +528,12 @@ impl Expansion {
         let marked: Vec<_> = (evaluated.by.0.lowered().iter())
             .filter(|rule| !rule.marks.is_empty())
             .collect();
-        let relations = (!marked.is_empty()).then(|| relations(analyzer, trees));
+        let relations = (!marked.is_empty()).then(|| {
+            let mut known = relations(analyzer, trees);
+            let every = evaluated.by.0.meanings().every();
+            every.for_each(|claim| known.declare(claim));
+            known
+        });
         let mut said = Vec::new();
         for (at, rule) in own {
             if let Some(why) = aside(rule.entity()) {
@@ -771,12 +801,13 @@ enum By {
 }
 
 /// What the forms at `others` of `trees` compile to, each come to `expanded`,
-/// with what is already said of the text.
+/// with what is already said of the text. `rules` made what they come to, and
+/// what a name in it means is what the author of the rule that wrote it claims.
 fn compiled(
     analyzer: &Analyzer,
     trees: &[Syntax],
     others: &[usize],
-    expanded: Vec<Result<Expanded, Error>>,
+    (rules, expanded): (&Rules, Vec<Result<Expanded, Error>>),
     mut said: Vec<Diagnostic>,
     written: &Written,
     by: By,
@@ -792,6 +823,15 @@ fn compiled(
         .chain([APPROVED, APPROVED_WITH])
         .map(str::to_string)
         .collect();
+
+    // The names the rules wrote that mean another relation than the text says.
+    let meanings = rules.meanings();
+    let known = (!meanings.is_empty()).then(|| relations(analyzer, trees));
+    let mut used = BTreeSet::new();
+    let mut place_names = |form: &Syntax| match &known {
+        Some(known) => meanings.placed(form, known, &mut used),
+        None => form.clone(),
+    };
 
     // What each form came to, with the form it came of and whether it
     // stands as written.
@@ -825,11 +865,12 @@ fn compiled(
                 let from = made.len();
                 either.extend(expanded.either.into_iter().map(|one| Either {
                     places: one.places.iter().map(|at| from + at).collect(),
+                    read: place_names(&one.read),
                     ..one
                 }));
                 for form in expanded.forms {
                     origin.push((*at, as_written));
-                    made.push(form);
+                    made.push(place_names(&form));
                 }
             }
             Err(error) => said.push(Diagnostic::refused(
@@ -847,6 +888,8 @@ fn compiled(
         trees: made.clone(),
         diagnostics: Vec::new(),
     };
+    let beside = (!used.is_empty()).then(|| analyzer.beside(meanings.claims(&used)));
+    let analyzer = beside.as_ref().unwrap_or(analyzer);
     let mut checked = match by {
         // A refusal refuses the text whole: nothing of it is compiled.
         By::Whole if refused => compiler::check_trees(analyzer, Vec::new()),
@@ -904,8 +947,26 @@ fn compiled(
             said.push(diagnostic);
         }
     }
+    if let Some(known) = &known {
+        for diagnostic in &mut said {
+            told(diagnostic, meanings, known);
+        }
+    }
     checked.diagnostics = said;
     checked
+}
+
+/// `said` as an author is told it: each name as it is written, and not as it
+/// is marked with what `meanings` say.
+fn told(said: &mut Diagnostic, meanings: &Meanings, relations: &Relations) {
+    let message = meanings.told(&said.message, relations);
+    if message == said.message {
+        return;
+    }
+    said.message = message;
+    said.form = said.form.as_ref().map(|form| meanings.shown(form));
+    let tell = |text: &str| meanings.told(text, relations);
+    said.refusal = said.refusal.take().map(|error| error.said(&tell));
 }
 
 /// [`compiled`] of the forms `made`, of which `either` says which are one
