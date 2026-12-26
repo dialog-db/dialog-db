@@ -18,6 +18,7 @@
 //! | `Constraint::StartsWith` | `(?a starts-with "p")` |
 //! | `Constraint::TypeOf` | `(text ?a)` |
 //! | `Constraint::Coalesce` | `({:source ?a :fallback ?b} coalesce ?c)` |
+//! | `Constraint::Partition` | `({:of ?a :by PATTERN} collection/partition {:match ?b :rest ?c})` |
 //! | `Resolver` | `({:of ?n} tree/node {:kind ?k …})` |
 
 use std::collections::BTreeMap;
@@ -29,7 +30,6 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
 use crate::compile::ENGINE_FORMULAS;
-use crate::pattern::REST;
 use crate::syntax::Syntax;
 
 use super::primitive::{Fact, Premise, Selector, The};
@@ -198,6 +198,17 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                 name: "coalesce".into(),
                 right: bare(cell("is")?),
             }]),
+            Constraint::Partition(_) => Ok(vec![Premise::Constraint {
+                left: Syntax::Map(vec![
+                    (Syntax::Reference("of".into()), bare(cell("of")?)),
+                    (Syntax::Reference("by".into()), cell("by")?),
+                ]),
+                name: crate::compile::PARTITION.into(),
+                right: Syntax::Map(vec![
+                    (Syntax::Reference("match".into()), bare(cell("match")?)),
+                    (Syntax::Reference("rest".into()), bare(cell("rest")?)),
+                ]),
+            }]),
         },
         Proposition::Resolver(_) => {
             let name = spelled
@@ -301,7 +312,13 @@ fn keyed(collection: &Map<String, Json>) -> crate::primitive::Keyed {
 /// where the write is made only where the body binds it. A write into a
 /// keyed collection is a write of the entry its key names:
 /// `{:the (:app.list.item "a") …}`.
-pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
+///
+/// A number is shown with the number type the write declares, `(integer 4)`
+/// or `(integer ?x)`, which an effect's write is compared through (#1510).
+/// `spelled_type` says that a number written out bare declares the type it is
+/// spelled in, as in a conclusion and a retraction, so one of that type is
+/// shown bare.
+fn written(write: &dialog_query::rule::Write, spelled_type: bool) -> Result<Fact, Error> {
     let spelled = serde_json::to_value(write).map_err(|error| refused("a write", error))?;
     let attribute = spelled.get("attribute").cloned().unwrap_or_default();
     let the = match (attribute.get("the"), spelled.get("key")) {
@@ -333,6 +350,23 @@ pub fn written(write: &dialog_query::rule::Write) -> Result<Fact, Error> {
             operand.terms.insert("by".into(), term(by)?);
         }
         is = folded;
+    }
+    let declared = write
+        .attribute
+        .content_type()
+        .map(|kind| kind.uri().replace(':', ""))
+        .filter(|word| super::claim::number(word));
+    if let Some(word) = declared {
+        is = match &is {
+            Syntax::Variable(_) => super::apply(&word, vec![is]),
+            Syntax::Constant(number)
+                if number.data_type().is_number()
+                    && !(spelled_type && super::compile::carried(number) == Some(&word)) =>
+            {
+                super::apply(&word, vec![is])
+            }
+            _ => is,
+        };
     }
     let optional = spelled.get("optional").and_then(Json::as_bool) == Some(true);
     Ok(Fact {
@@ -405,8 +439,12 @@ pub fn shown(
         }
         Ok(shown)
     };
-    let assert: Vec<Fact> = assert.iter().map(written).collect::<Result<_, _>>()?;
-    let retract: Vec<Fact> = retract.iter().map(written).collect::<Result<_, _>>()?;
+    let deduces = kind == super::Kind::Deduce;
+    let facts = |writes: &[dialog_query::rule::Write], spelled| -> Result<Vec<Fact>, Error> {
+        writes.iter().map(|write| written(write, spelled)).collect()
+    };
+    let assert = facts(assert, deduces)?;
+    let retract = facts(retract, true)?;
     let writes: Vec<Syntax> = assert.iter().chain(&retract).map(Fact::form).collect();
     let (when, unless) = unaliased(all(when)?, all(unless)?, &writes);
     Ok(super::Definition {
@@ -612,6 +650,9 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
                     return serde_json::from_value(json!({ "assert": "coalesce", "where": cells }))
                         .map_err(|error| refused("the constraint", error));
                 }
+                // Its pattern is spelled where a rule of the notation
+                // is compiled, which reads a record and a list as
+                // patterns.
                 other => return Err(Error::Unsupported(format!("the constraint {other}"))),
             };
             json!({ "assert": engine, "where": { first: value(left)?, second: value(right)? } })
@@ -722,11 +763,11 @@ pub const SHOW_OPEN_MARKER: bool = true;
 /// ([`SHOW_OPEN_MARKER`]), a tuple its items.
 fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
     use dialog_query::Pattern;
-    let rest = |term: Option<&Term<Any>>| -> Result<Vec<Syntax>, Error> {
+    let rest = |term: Option<&Term<Any>>| -> Result<Option<Syntax>, Error> {
         Ok(match term {
-            Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => Vec::new(),
-            Some(term) => vec![Syntax::Reference(REST.into()), leaf(term)?],
-            None => Vec::new(),
+            Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => None,
+            Some(term) => Some(leaf(term)?),
+            None => None,
         })
     };
     match pattern {
@@ -740,9 +781,10 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 };
                 entries.push((key, shape(value)?));
             }
-            let mut rest = rest(map.rest())?;
-            if let (Some(value), Some(word)) = (rest.pop(), rest.pop()) {
-                entries.push((word, value));
+            // Among a map's entries `...` is a key, and what takes the
+            // entries not named its value.
+            if let Some(value) = rest(map.rest())? {
+                entries.push((Syntax::Reference(crate::pattern::REST.into()), value));
             }
             Ok(Syntax::Map(entries))
         }
@@ -752,14 +794,43 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .iter()
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
-            items.extend(rest(list.run())?);
             if !list.is_tuple() {
                 return Err(Error::Unsupported(format!(
                     "the list {pattern}: parentheses are not data without a quote, so a \
                      pattern of a list has no written form"
                 )));
             }
+            // Among a tuple's items `...` and what takes the items
+            // after them are one node.
+            match list.each() {
+                // A run that is a pattern: the pattern after `...`.
+                Some(each) => items.push(crate::pattern::rest(shape(each)?)),
+                None => items.extend(rest(list.run())?.map(crate::pattern::rest)),
+            }
+            // The last items stand after what takes the ones between.
+            for last in list.after() {
+                items.push(shape(last)?);
+            }
             Ok(Syntax::Tuple(items))
+        }
+        // A set of patterns: each part written alone, and each run
+        // after `...`.
+        Pattern::Set(set) => {
+            let mut members = Vec::with_capacity(set.parts().len());
+            for part in set.parts() {
+                let written = shape(part.pattern())?;
+                members.push((
+                    Syntax::Reference(String::new()),
+                    match part.is_run() {
+                        true => crate::pattern::rest(written),
+                        false => written,
+                    },
+                ));
+            }
+            Ok(match members.is_empty() {
+                true => crate::select::empty_set(),
+                false => Syntax::Map(members),
+            })
         }
     }
 }

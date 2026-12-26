@@ -15,12 +15,13 @@ use anyhow::{Context, Result};
 use dialog_html::wire::{WireHost, WireOp};
 use dialog_html::{Binding, Fired, HtmlMount, HtmlNode, StringHost};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::live::Standing;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, check, stage};
+use dialog_notation::{Analyzer, Checked, Step, Syntax, answer, stage};
 use dialog_repository::{Branch, CommitError, Revision, Stack};
 
 /// The claims every case reads, and the document's durable layer,

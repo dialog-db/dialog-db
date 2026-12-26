@@ -184,7 +184,7 @@ impl State {
         // cell written twice. tonk seeds a library's schema into a
         // transaction and then evaluates the document that asserts the
         // same facts, so every cell of a library install arrives twice.
-        if matches!(change, Change::Assert(..))
+        if change.asserted().is_some()
             && let Some((writes, engine)) = self.by_cell.get_mut(&(the.clone(), of.clone()))
             && writes.last().is_some_and(|latest| latest == change)
         {
@@ -215,6 +215,10 @@ impl State {
                 }
                 self.apply(Instruction::Assert(fact(value), *cardinality));
             }
+            Change::AssertThrough(value, lens) => {
+                self.electing.insert(the, of);
+                self.apply(Instruction::AssertThrough(fact(value), *lens));
+            }
             Change::Retract(value) => {
                 self.apply(Instruction::Retract(fact(value)));
             }
@@ -237,7 +241,7 @@ impl State {
             // A write holds its value here and retires nothing: what a
             // cardinality one succeeds is settled against the line when
             // the store is read or committed.
-            Instruction::Assert(fact, _) => {
+            Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => {
                 self.facts.insert(fact);
             }
             Instruction::Retract(fact) => {
@@ -629,6 +633,9 @@ mod tests {
         match instruction {
             Instruction::Assert(f, cardinality) => {
                 changes.associate(f.the, f.of, f.is, cardinality)
+            }
+            Instruction::AssertThrough(f, lens) => {
+                changes.associate_through(f.the, f.of, f.is, Cardinality::One, Some(lens))
             }
             Instruction::Retract(f) => changes.dissociate(f.the, f.of, f.is),
         }

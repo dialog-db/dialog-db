@@ -33,7 +33,7 @@ fn refusals(document: &str) -> Vec<dialog_notation::Error> {
     let analyzer = dialog_notation::Analyzer::new()
         .expect("an analyzer")
         .with_policies(dialog_html::policies());
-    dialog_notation::check(&analyzer, &format!("{CLAIMS}\n{document}"))
+    dialog_notation::compiler::check(&analyzer, &format!("{CLAIMS}\n{document}"))
         .refusals()
         .filter_map(|said| said.refusal.clone())
         .collect()
