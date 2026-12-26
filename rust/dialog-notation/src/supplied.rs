@@ -384,6 +384,7 @@ fn word(error: &Error) -> &str {
         Error::Unchecked(_) => "unchecked",
         Error::Several(..) => "several",
         Error::Together(..) => "together",
+        Error::Unsettled(..) => "unsettled",
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
         Error::Cardinality(..) => "cardinality",

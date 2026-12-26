@@ -534,10 +534,11 @@ impl TypeEnv {
             });
         }
 
+        Self::check_written(premises, head)?;
         Ok(Self {
             tied,
             typed_slots: fit::typed(premises, &by_name),
-            apart: Self::read_apart(premises),
+            apart: Self::read_apart(Self::number_reads(premises, &[])),
             by_name,
             narrowings,
             dead_optionality,
@@ -1161,12 +1162,12 @@ impl TypeEnv {
             .collect()
     }
 
-    /// The variables the positive reads of `premises` read a number of in
-    /// more than one way: one read that may be missing and a member of a
+    /// The ways the positive reads of `premises` read a number of each
+    /// variable, each way once: a read that may be missing and a member of a
     /// record among the reads, and with the reads of a variable those of
-    /// every one an equality ties to it.
-    fn read_apart(premises: &[Premise]) -> HashSet<String> {
-        // The ways the reads of each variable read a number, each way once.
+    /// every one an equality ties to it. The type of a field of `head` is a
+    /// way its variable is read too: what is concluded is read through it.
+    fn number_reads(premises: &[Premise], head: &[(String, Kind)]) -> HashMap<String, Vec<Kind>> {
         let mut read: HashMap<String, Vec<Kind>> = HashMap::new();
         let add = |name: Option<&str>, kind: Option<Kind>, read: &mut HashMap<_, Vec<Kind>>| {
             let way = match kind {
@@ -1181,6 +1182,9 @@ impl TypeEnv {
                 ways.push(way);
             }
         };
+        for (field, kind) in head {
+            add(Some(field), Some(kind.clone()), &mut read);
+        }
         for premise in premises {
             match premise {
                 Premise::Assert(Proposition::Attribute(query)) => {
@@ -1215,12 +1219,6 @@ impl TypeEnv {
                 _ => {}
             }
         }
-        if read
-            .values()
-            .all(|ways| ways.iter().all(|way| !reads_several(way)))
-        {
-            return HashSet::new();
-        }
         let ties: Vec<(&str, &str)> = premises
             .iter()
             .filter_map(|premise| match premise {
@@ -1250,8 +1248,58 @@ impl TypeEnv {
                 break;
             }
         }
-        read.retain(|_, ways| ways.len() > 1);
-        read.into_keys().collect()
+        read
+    }
+
+    /// The variables that `reads` read a number of in more than one way.
+    fn read_apart(mut reads: HashMap<String, Vec<Kind>>) -> HashSet<String> {
+        reads.retain(|_, ways| ways.len() > 1 && ways.iter().any(reads_several));
+        reads.into_keys().collect()
+    }
+
+    /// Refuse a positive equality of a variable with a number written out
+    /// that a read of the variable does not hold: `?x = 1.5` where `?x` is
+    /// read as a natural, or concluded into a natural field, or `?x = 300`
+    /// where it is read as a `natural:8`. The body holds of nothing, whatever
+    /// is stored (#1758). A read under `unless` does not count: a number it
+    /// cannot hold makes it exclude nothing, and the body still holds.
+    fn check_written(premises: &[Premise], head: &[(String, Kind)]) -> Result<(), InferenceError> {
+        let written: Vec<(&str, &Value)> = premises
+            .iter()
+            .filter_map(|premise| {
+                let Premise::Assert(Proposition::Constraint(Constraint::Equality(tie))) = premise
+                else {
+                    return None;
+                };
+                match (&tie.this, &tie.is) {
+                    (Pattern::Term(Term::Constant(value)), Pattern::Term(side))
+                    | (Pattern::Term(side), Pattern::Term(Term::Constant(value)))
+                        if value.data_type().is_number() =>
+                    {
+                        side.name().zip(Some(value))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if written.is_empty() {
+            return Ok(());
+        }
+        let reads = Self::number_reads(premises, head);
+        for (name, value) in written {
+            let ways = reads.get(name).into_iter().flatten();
+            if let Some(way) = ways.clone().find(|way| way.holds_written(value).is_none()) {
+                let written = as_written(value);
+                return Err(InferenceError::Conflict {
+                    variable: name.to_string(),
+                    reason: format!(
+                        "it equals {written} and is read as {way}, which holds no {written}, so the \
+                         premises hold of nothing"
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The variables a premise of `premises` binds in a slot whose
@@ -1729,6 +1777,23 @@ impl TypeEnv {
     }
 }
 
+/// The number `value` as an author writes it, without the type it is spelled
+/// with. A decimal prints as a power of a hundred, so one that a float is
+/// spelled as is printed as that float.
+fn as_written(value: &Value) -> String {
+    if let Value::Decimal(decimal) = value {
+        let spelled = decimal.to_f64().to_string();
+        if spelled.parse().is_ok_and(|read| *decimal == read) {
+            return spelled;
+        }
+    }
+    let written = value.to_utf8();
+    match written.split_once(':') {
+        Some((_, number)) => number.to_string(),
+        None => written,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
@@ -1741,6 +1806,7 @@ mod tests {
     use crate::error::TypeError;
     use crate::formula::Formula;
     use crate::formula::math::Sum;
+    use crate::formula::string::Length;
     use crate::negation::Negation;
     use crate::optional::OptionalAttributeQuery;
     use crate::planner::Planner;
@@ -2475,5 +2541,62 @@ mod tests {
                 "{premises:?}"
             );
         }
+    }
+
+    /// What a formula makes of one type meets a read of its variable by
+    /// value, as two reads do (#1440): a length and an integer or a float
+    /// are a natural, in either order. A text and a length are no value, and
+    /// a read that may be missing meets it in its own number type only.
+    #[dialog_common::test]
+    fn it_meets_a_formulas_result_by_value() -> anyhow::Result<()> {
+        let mut parameters = Parameters::new();
+        parameters.insert("of".to_string(), Term::<Any>::var("w"));
+        parameters.insert("is".to_string(), Term::<Any>::var("x"));
+        let length = Length::apply(parameters)?;
+        let length = Premise::Assert(Proposition::Formula(length.into()));
+        let query = |kind: ValueType| {
+            AttributeQuery::new(
+                Term::from(the!("num/n")),
+                Term::<Entity>::var("p"),
+                Term::<Any>::var("x").with_kind(Kind::from(kind)),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+        };
+        let orders = |read: Premise| {
+            [
+                vec![length.clone(), read.clone()],
+                vec![read, length.clone()],
+            ]
+        };
+        for kind in [
+            ValueType::UnsignedInt,
+            ValueType::SignedInt,
+            ValueType::Float,
+        ] {
+            for premises in orders(query(kind).into()) {
+                let env = TypeEnv::infer(&premises)?;
+                assert_eq!(env.get("x"), Some(&Kind::from(ValueType::UnsignedInt)));
+            }
+        }
+        let optional = OptionalAttributeQuery::new(
+            Term::from(the!("num/n")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::SignedInt)),
+            Term::blank(),
+            Some(Cardinality::One),
+        );
+        for refused in [query(ValueType::String).into(), optional.into()] {
+            for premises in orders(refused) {
+                assert!(
+                    matches!(
+                        TypeEnv::infer(&premises),
+                        Err(InferenceError::Conflict { .. })
+                    ),
+                    "{premises:?}"
+                );
+            }
+        }
+        Ok(())
     }
 }

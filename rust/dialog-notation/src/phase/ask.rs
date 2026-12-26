@@ -205,7 +205,9 @@ fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refus
             operand.items.insert(1 + at, taken.clone());
         }
     }
-    let check_from = usize::from(projected.is_some());
+    // The report of a group is no read of what it reports: the premises bind
+    // that, and are checked as those of a rule are.
+    let check_from = usize::from(projected.is_some() || reports_a_group(&operand.items));
     let checked = &operand.items[check_from..];
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, as in a rule (`super::resolve::resolve`).
@@ -291,7 +293,8 @@ fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refus
             }
         }
     }
-    let mut read = asking.premises(&operand.items, check_from, &Path::new())?;
+    let read_from = usize::from(projected.is_some());
+    let mut read = asking.premises(&operand.items, read_from, &Path::new())?;
     // A select reports its first part. A fact of several relations asked
     // on its own reports each relation and reads them all. A fact
     // reported beside other premises is read too, as every other fact of

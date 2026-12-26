@@ -1845,6 +1845,7 @@ mod tests {
             Error::Clash(..) => "clash",
             Error::Several(..) => "several",
             Error::Together(..) => "together",
+            Error::Unsettled(..) => "unsettled",
             Error::Unsafe(_) => "unsafe",
             Error::Unchecked(_) => "unchecked",
             Error::Cycle(..) => "cycle",
