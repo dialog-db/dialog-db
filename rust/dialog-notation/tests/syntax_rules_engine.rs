@@ -3617,6 +3617,7 @@ async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
         "(?f :my/part* [?one ... _])",
         "(?f :my/part* #{1 ... _})",
         "(?f :my/part* (integer ?n))",
+        "(?f :my/part* (integer _))",
         "(?f :my/part* ?n) (?n = 1)",
         "(unless (?f :my/part* 1))",
     ] {
@@ -3628,6 +3629,15 @@ async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
                 given.err()
             );
         }
+    }
+    // A form after a quote is a tree as well.
+    for passed in ["'(foo 1)", "'sym"] {
+        let rules =
+            rules("(?f :my/part* 1)").replace(":my/part* ?x", &format!(":my/part* {passed}"));
+        assert!(
+            matches!(Rules::read_by(&rules, Eval::Engine), Err(Error::Refused(_))),
+            "{passed}"
+        );
     }
     let quoted = rules("(?f :my/part* ?p) (?p = `1)");
     comes_to(

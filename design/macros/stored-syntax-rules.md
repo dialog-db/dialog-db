@@ -309,9 +309,11 @@ are refused together, and with no part in it, take part as before.
   as `:doc` beside the body. Each is refused by name when the rule is stored.
 - **A comparison with a tree after `'`**, or with a whole map or set. Refused by
   name.
-- **A value after `'` in a relation of the author's own**, `(?f :my/n* '[4 5])`.
-  A stored constant is quoted, so it would be read back as the value `[4 5]`,
-  which it does not equal. Refused by name.
+- **A value after `'` in a relation of the author's own**, `(?f :my/n* '[4 5])`,
+  or in a part of it, `[?x '[4 5]]`; and a form after `'` in a value that names
+  no variable, `['(a 4) 5]`. A stored constant is quoted as a whole, so the one
+  would be read back as the value `[4 5]` and the other as `'[(a 4) 5]`, which
+  they do not equal. Refused by name.
 - **A name.** A macro's `:name` is held to what a name is and then left out, as an
   ordinary rule's is, which `check` warns of there. What names an ordinary rule is
   `@name`, a fact `dialog.meta/name` about it. A macro does not take `@name` yet,
