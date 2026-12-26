@@ -55,7 +55,11 @@ impl WaitingEffects<'_> {
         Env: Provider<Resolve> + ConditionalSync,
     {
         let primary = self.stack.primary();
-        let owed = primary.owed().beside(primary.induction_cell(), env);
+        // A writer that ended before it moved the mark left what waits beside
+        // the head.
+        let head = primary.revision();
+        let owed = primary.owed();
+        let owed = owed.beside(primary.induction_cell(), head.as_ref(), env);
         let Some((_, owes)) = owed.await? else {
             return Ok(Vec::new());
         };

@@ -55,6 +55,7 @@ use dialog_query::{
     Match, Parameters, Standing, Term,
 };
 use futures_util::TryStreamExt;
+use futures_util::future::{try_join, try_join_all};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 
@@ -431,6 +432,117 @@ async fn claims_in(
     Ok(claims)
 }
 
+/// A retraction through a number type, by the layer it is made in, with
+/// whether it takes a fact out.
+pub(crate) type Named = (Entity, Fact, bool);
+
+/// Put in place of each retraction through a number type in `written`, the
+/// writes bound for the primary, and in `shares`, those into layers, the
+/// retraction of the fact it takes ([`Change::RetractThrough`]). A commit
+/// and a read of a transaction do so before anything else reads the writes.
+///
+/// The cells are read together, over the lines of `composite`, and nothing
+/// is read where no write is such a retraction. Returns each, as written.
+pub(crate) async fn name_retracted(
+    composite: &Composite,
+    overlay: &Ephemeral,
+    written: &mut Staged,
+    shares: &mut [(Entity, Changes)],
+    env: &Erased,
+) -> Result<Vec<Named>, CommitError> {
+    let primary = memory_layer();
+    let mut cells: Vec<(Entity, CorpusRelation, Entity)> = written
+        .cells_retracted_through()
+        .into_iter()
+        .map(|(the, of)| (primary.clone(), the, of))
+        .collect();
+    let own = cells.len();
+    for (layer, share) in shares.iter() {
+        let through = share.cells_retracted_through().into_iter();
+        cells.extend(through.map(|(the, of)| (layer.clone(), the, of)));
+    }
+    if cells.is_empty() {
+        return Ok(Vec::new());
+    }
+    let view = QueryEnv::over(composite.clone(), overlay.clone(), env);
+    let reads = cells.iter().map(|(layer, the, of)| {
+        let view = &view;
+        async move {
+            let held = held_in(view, layer, the, of);
+            if *layer == memory_layer() {
+                return held.await;
+            }
+            // The commit then asks whether what it retracts from a layer is
+            // held in any, which these rows answer: read together, that
+            // waits for nothing more.
+            Ok(try_join(held, claims_of(view, the, of)).await?.0)
+        }
+    });
+    let held = try_join_all(reads).await?;
+    let mut named = Vec::with_capacity(cells.len());
+    let mut note =
+        |layer: &Entity, the: &CorpusRelation, of: &Entity, change: &Change, held: &[Value]| {
+            if let Change::RetractThrough(number, _) = change {
+                let gone = change.clone().named(&mut held.to_vec());
+                let takes = held.contains(gone.value());
+                let fact = Fact {
+                    the: the.clone(),
+                    of: of.clone(),
+                    is: number.clone(),
+                };
+                named.push((layer.clone(), fact, takes));
+            }
+        };
+    let mut in_primary = HashMap::new();
+    for (at, ((layer, the, of), held)) in cells.into_iter().zip(held).enumerate() {
+        if at < own {
+            for change in written.cell(&the, &of) {
+                note(&layer, &the, &of, change, &held);
+            }
+            in_primary.insert((the, of), held);
+            continue;
+        }
+        for (_, share) in shares.iter_mut().filter(|(into, _)| *into == layer) {
+            for change in share.cell(None, &the, &of) {
+                note(&layer, &the, &of, change, &held);
+            }
+            share.name_retracted(&the, &of, held.clone());
+        }
+    }
+    written.name_retracted(in_primary);
+    Ok(named)
+}
+
+/// The numbers a retraction from the cell of `the` and `of` in `layer` may
+/// take, the one a read returns last: the ones the layer holds, and of the
+/// primary the ones the session overlay of its line does, which its commit
+/// takes out too, and which stand before every stored one. A session layer
+/// that holds none hides the ones beneath it, so there they are every
+/// layer's.
+pub(crate) async fn held_in(
+    view: &QueryEnv<'_>,
+    layer: &Entity,
+    the: &CorpusRelation,
+    of: &Entity,
+) -> Result<Vec<Value>, CommitError> {
+    let numbers = |claims: Vec<Candidate>| -> Vec<Value> {
+        let numbers = claims
+            .into_iter()
+            .filter(|claim| claim.value.data_type().is_number());
+        let standing = numbers.map(|claim| (claim.value, claim.standing));
+        Cardinality::ordered(standing.collect())
+    };
+    let mut held = numbers(claims_in(view, the, of, Some(layer)).await?);
+    if *layer == memory_layer() {
+        let mut overlaid = view.overlay_numbers(the, of);
+        overlaid.retain(|value| !held.contains(value));
+        held.splice(0..0, overlaid);
+    } else if held.is_empty() && is_session(layer) {
+        held = numbers(claims_of(view, the, of).await?);
+    }
+    Ok(held)
+}
+
 /// The value the cell of `fact` holds in `layer`, as `view` holds it, where
 /// a write of the fact there under cardinality one, through the number type
 /// `lens` if any, would change nothing: a read of it returns the fact's
@@ -703,6 +815,18 @@ impl Cell {
             Change::Retract(value) => {
                 self.live.retain(|claim| claim.value != *value);
                 vec![change.clone()]
+            }
+            // The commit and a read name the fact it takes before they
+            // settle anything (see `name_retracted`): this is what naming
+            // leaves of the same cell.
+            Change::RetractThrough(..) => {
+                let live = self.live.iter();
+                let numbers = live.filter(|claim| claim.value.data_type().is_number());
+                let standing = numbers.map(|claim| (claim.value.clone(), claim.standing.clone()));
+                let mut held = Cardinality::ordered(standing.collect());
+                let named = change.clone().named(&mut held);
+                self.live.retain(|claim| claim.value != *named.value());
+                vec![named]
             }
             Change::Assert(value, Cardinality::One) | Change::AssertThrough(value, _) => {
                 // The claim a read returns, the newest, among the live

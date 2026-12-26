@@ -217,7 +217,8 @@ pub(super) async fn arrivals<'a, Env: RuleEnv>(
     let (Some(branch), Some(head)) = (view.branch(), view.revision()) else {
         return Ok(Arrivals::default());
     };
-    let mark = branch.owed().beside(branch.induction_cell(), env);
+    let owed = branch.owed();
+    let mark = owed.beside(branch.induction_cell(), Some(head), env);
     let Some((watermark, owes)) = mark.await? else {
         // Never induced: adopt the head, fire-forward only.
         let now = Stand {
@@ -878,7 +879,9 @@ pub(super) async fn upgraded<Env: RuleEnv>(
     let archive = ArchiveScope::new(branch.subject());
     let store = erased(env);
     let local = Local(store);
-    let mark = branch.induction_cell().content();
+    // The rules ran up to a head the cell names, wherever the mark stands.
+    let named = branch.owed().goes_on(branch.induction_cell(), head);
+    let mark = branch.induction_cell().content().filter(|_| !named);
     let ran = mark.map_or_else(|| head.tree.clone(), |mark| mark.tree);
     let mut settled = BTreeSet::new();
     let mut settle = |rule: &Entity| {
