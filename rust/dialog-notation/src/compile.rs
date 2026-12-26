@@ -2198,7 +2198,7 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             .map(Json::from)
             .map_err(|_| not("float")),
         Some((other, _)) => Err(not(other)),
-        None if text.contains('.') => text
+        None if text.contains(['.', 'e', 'E']) => text
             .parse::<f64>()
             .map(Json::from)
             .map_err(|_| not("a number")),
@@ -2487,37 +2487,6 @@ fn shape_as(
                 };
                 Pattern::Term(optional_member(word, named.to_string())?)
             }
-            // A number read where a sized float member stands,
-            // `(float32 0.1)`: the stored numbers that read as it, the
-            // engine's pin of the value under the type, as a fact's value
-            // is ([`Scope::fact`]). A pin is bound by nothing else, so the
-            // pattern is taken apart, never built and looked up.
-            Syntax::Application(..) if crate::phase::typed_number(node).is_some() => {
-                let pinned = crate::phase::typed_number(node).and_then(|(word, number)| {
-                    let kind = sized_float(word)?;
-                    let Syntax::Constant(written) = number else {
-                        return None;
-                    };
-                    let read = kind.view(written.clone())?;
-                    kind.pin(&read)
-                });
-                // Where a blank goes by a name of its own, so that a row
-                // can say what stood there, the pin does too.
-                match pinned {
-                    Some(pin) => Pattern::Term(match name(None) {
-                        Variable::Variable {
-                            name: Some(named), ..
-                        } => Variable::<Any>::typed_var(named.to_string(), pin),
-                        _ => Variable::<Any>::blank().with_kind(pin),
-                    }),
-                    None => {
-                        return Err(Error::Refused(format!(
-                            "{node}: no {} reads the number",
-                            node.applies().unwrap_or("type")
-                        )));
-                    }
-                }
-            }
             // A member of a type, `(boolean ?done)` or `(entity _)`: a
             // variable or a blank of the type, which takes only a value
             // the type reads.
@@ -2634,20 +2603,7 @@ fn optional_member(word: &str, name: String) -> Result<Variable<Any>, Error> {
     })
 }
 
-/// The engine's type of `word` where it is a sized float type, `float32`
-/// or `float64`: a type reading every number as its nearest value of the
-/// size. `None` for every other word.
-fn sized_float(word: &str) -> Option<dialog_query::type_system::Type> {
-    if !crate::phase::resolve::sized_float(word) {
-        return None;
-    }
-    let corpus: dialog_query::types::Type =
-        serde_json::from_value(json!(crate::primitive::type_uri(word))).ok()?;
-    Some(dialog_query::type_system::Type::from(corpus))
-}
-
-/// The engine's type of `word` where it is a sized number type, a sized
-/// float ([`sized_float`]) or a sized natural or integer, `natural8` to
+/// The engine's type of `word` where it is a sized number type, `natural8` to
 /// `integer128`: a type reading every number through the size. `None`
 /// for every other word.
 pub(crate) fn sized_number(word: &str) -> Option<dialog_query::type_system::Type> {
@@ -2662,8 +2618,7 @@ pub(crate) fn sized_number(word: &str) -> Option<dialog_query::type_system::Type
 /// A variable named `name`, or a blank where there is none, of the type
 /// `word`: a member of a record pattern that takes only a value the type
 /// reads. Of a sized number type it reads through the size: a record
-/// built of it holds the variable's nearest value of a sized float, and
-/// none of a value past a sized natural's or integer's range, and a
+/// built of it holds none of a value past the size's range, and a
 /// record taken apart binds it to the member's value read so
 /// (`dialog_query::Pattern`).
 fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error> {
@@ -3540,24 +3495,6 @@ impl Scope {
             (Term::Variable(_) | Term::Blank, Some(kind)) => {
                 self.typed(&field.term, kind, &field.only)?
             }
-            // A number read where a sized float stands is the stored
-            // numbers that read as it: the engine's pin of the value under
-            // the type, which scans the interval of them and keeps those.
-            (Term::Number(_), Some(kind)) if crate::phase::resolve::sized_float(kind) => {
-                let corpus: dialog_query::types::Type =
-                    serde_json::from_value(json!(type_uri(kind)))
-                        .map_err(|error| refused("the type", error))?;
-                let kind = dialog_query::type_system::Type::from(corpus);
-                let written = value(&field.term, None)?
-                    .ok_or_else(|| Error::Refused(format!("{:?} is no number", field.term)))?;
-                match kind.view(written.clone()).and_then(|read| kind.pin(&read)) {
-                    Some(pin) => serde_json::to_value(
-                        dialog_query::Term::<dialog_query::types::Any>::blank().with_kind(pin),
-                    )
-                    .map_err(|error| refused("the type", error))?,
-                    None => self.term(&field.term, None)?,
-                }
-            }
             // A record read takes the members it names, and any more,
             // `... _` written or not: a record in a fact pattern is open
             // by default. A record built (`==`, a write, `entity/from`)
@@ -4354,7 +4291,7 @@ fn rule_refused(error: TypeError, read: &Read) -> Error {
 /// The word a document writes a value's type by, `(:integer ?x)`.
 fn type_word(kind: dialog_query::corpus::Type) -> String {
     // The word is the type's entity without its colon: `text:` is
-    // `text`, `float:64` is `float64`.
+    // `text`, `natural:8` is `natural8`.
     let word = kind.uri().replace(':', "");
     match TYPES.contains(&word.as_str()) {
         true => word,

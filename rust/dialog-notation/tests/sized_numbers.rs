@@ -168,7 +168,7 @@ async fn it_leaves_what_it_divides_as_it_is() -> Result<()> {
 #[dialog_common::test]
 async fn it_divides_nothing_by_a_zero() -> Result<()> {
     for divisor in ["0", "0.0", "-0.0"] {
-        for kind in WHOLE.into_iter().chain(["float", "float32"]) {
+        for kind in WHOLE.into_iter().chain(["float"]) {
             let written = format!("({{:of ?x :by {divisor}}} math/quotient ?r)");
             let tied = format!("(?k = {divisor}) ({{:of ?x :by ?k}} math/quotient ?r)");
             let read = "(?p :c/d ?k) ({:of ?x :by ?k} math/quotient ?r)".to_string();
@@ -320,11 +320,11 @@ async fn it_divides_what_a_premise_types() -> Result<()> {
     Ok(())
 }
 
-/// The quotient of a `float32` is a `float32`, in every order of the premises:
+/// The quotient of a `float` is a `float`, in every order of the premises:
 /// `1 / 10` is the nearest to `0.1`. So it is where the operand is another's
 /// quotient, where an `=` passes it on, and where a fact holds the quotient.
 #[dialog_common::test]
-async fn it_gives_a_quotient_the_size_of_what_it_divides() -> Result<()> {
+async fn it_gives_a_quotient_of_floats_in_every_order() -> Result<()> {
     let (x, y) = ("(?p :c/x ?x)", "(?p :c/y ?y)");
     let quotient = "({:of ?x :by ?y} math/quotient ?out)";
     for premises in [
@@ -347,13 +347,13 @@ async fn it_gives_a_quotient_the_size_of_what_it_divides() -> Result<()> {
                 let mut notebook = holding("any", "1").await?;
                 notebook
                     .submit(
-                        "(claim (:c/x float32) :xyz.c/x) (claim (:c/y float32) :xyz.c/y)
-                         (claim (:c/t float32) :xyz.c/t)
+                        "(claim (:c/x float) :xyz.c/x) (claim (:c/y float) :xyz.c/y)
+                         (claim (:c/t float) :xyz.c/t)
                          (assert (t:1 :c/x 1.0)) (assert (t:1 :c/y 10.0)) (assert (t:1 :c/t 0.1))",
                     )
                     .await?;
                 let found = concluded(&mut notebook, &body).await?;
-                assert_eq!(found, ["(t:1 :c/out 0.10000000149011612)"], "{body}");
+                assert_eq!(found, ["(t:1 :c/out 0.1)"], "{body}");
             }
         }
     }

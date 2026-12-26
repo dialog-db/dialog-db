@@ -976,8 +976,6 @@ fn it_holds_a_type_that_has_a_word() {
     }
     for kind in [
         ValueType::DecimalPlaces(271_292),
-        ValueType::F32,
-        ValueType::F64,
         ValueType::Record,
         ValueType::Number,
         ValueType::List,
@@ -1230,6 +1228,9 @@ fn it_reads_a_record_as_all_there_is() {
     let tied = |is: &str| canonical_of(&(fact("_", ":a/b", "{0}", is) + "({1} = 1)"), &names(2, 0));
     assert_eq!(tied("{:k {1}}"), read("{:k 1}"));
     assert_eq!(tied("{:k {1} ... _}"), read("{:k 1 ... _}"));
+    // After a backtick `(option ?0)` is what a form may leave out, which the
+    // number says nothing of where the form does.
+    assert_ne!(tied("`(a {:k (option {1})})"), read("`(a {:k (option 1)})"));
 }
 
 /// `5.0`, `5` and a signed `5` are one number, which a fact stores in one way.

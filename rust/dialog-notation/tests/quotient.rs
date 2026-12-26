@@ -2,8 +2,8 @@
 //! "it probably should be inferred as float even if it's / 2"): `3 / 2`
 //! is `1.5`, a quotient flowing into a natural or an integer field is
 //! `Error::Mistyped` at the check, integer division is `math/floor` of
-//! the quotient, a quotient concluded into a `float32` field is its
-//! nearest `float32`, and a division by an integer zero still answers
+//! the quotient, a quotient concluded into a `float` field is kept as it
+//! is, and a division by an integer zero still answers
 //! nothing (#1042).
 
 #[cfg(target_arch = "wasm32")]
@@ -29,7 +29,7 @@ const CLAIMS: &str = r#"
 (claim (:dst/n natural) :xyz.dst/n)
 (claim (:dst/i integer) :xyz.dst/i)
 (claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f32 float32) :xyz.dst/f32)
+(claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/any any) :xyz.dst/any)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`].
@@ -178,26 +178,30 @@ async fn it_divides_whole_numbers_by_the_floor_of_the_quotient() -> Result<()> {
     Ok(())
 }
 
-/// A quotient concluded into a `float32` field is its nearest `float32`:
-/// `1 / 3` is kept as `0.3333333432674408`, as a pattern of `0.33333334`
-/// finds.
+/// A quotient concluded into a `float` field is kept as the engine makes
+/// it, `1 / 3` as `0.3333333333333333`, which a pattern of it finds and one
+/// of the number next to it does not.
 #[dialog_common::test]
-async fn it_keeps_a_quotient_concluded_into_a_float32_field_as_its_nearest() -> Result<()> {
+async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
     let mut notebook = notebook(&[
-        "(claim (:wide/f float) :xyz.dst/f32)",
-        "(deduce (?p :dst/f32 ?r) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?r))",
+        "(claim (:wide/f float) :xyz.dst/f2)",
+        "(deduce (?p :dst/f2 ?r) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?r))",
         "(assert (e:1 :src/n 1))",
     ])
     .await?;
-    for read in ["(select (?p :dst/f32 ?v))", "(select (?p :wide/f ?v))"] {
+    for read in ["(select (?p :dst/f2 ?v))", "(select (?p :wide/f ?v))"] {
         let (rows, _) = notebook.submit(read).await?;
         assert!(
-            matches!(rows.as_slice(), [row] if row.ends_with(" 0.3333333432674408)")),
+            matches!(rows.as_slice(), [row] if row.ends_with(" 0.3333333333333333)")),
             "{read}: {rows:?}"
         );
     }
-    let (rows, _) = notebook.submit("(select (?p :dst/f32 0.33333334))").await?;
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    for (number, found) in [("0.3333333333333333", 1), ("0.33333333333333337", 0)] {
+        let (rows, _) = notebook
+            .submit(&format!("(select (?p :dst/f2 {number}))"))
+            .await?;
+        assert_eq!(rows.len(), found, "{number}: {rows:?}");
+    }
     Ok(())
 }
 

@@ -29,10 +29,10 @@ const CLAIMS: &str = r#"
 (claim (:src/i integer) :xyz.src/i)
 (claim (:src/f float) :xyz.src/f)
 (claim (:src/g float) :xyz.src/g)
-(claim (:src/f32 float32) :xyz.src/f32)
+(claim (:src/f2 float) :xyz.src/f2)
 (claim (:src/any any) :xyz.src/any)
 (claim (:src/t text) :xyz.src/t)
-(claim (:dst/f32 float32) :xyz.dst/f32)
+(claim (:dst/f2 float) :xyz.dst/f2)
 (claim (:dst/n natural) :xyz.dst/n)
 (claim (:dst/any any) :xyz.dst/any)"#;
 
@@ -159,8 +159,8 @@ async fn partitioned(
 
 /// Arithmetic is computed on what each claim reads, whichever way it is
 /// written and whether it must hold or must not: an `any` holding `0.5`
-/// beside a natural operand is `0.5`, a `float` beside a `float32` is the
-/// `float` it holds, and a result read through a `float32` claim, or as
+/// beside a natural operand is `0.5`, a `float` operand is the number it
+/// holds, and a result read through a `float` claim, or as
 /// `any` holding a natural `5` beside a `5.5` made, is compared with the
 /// number made as one number, as `unless` compares it. So `=` of
 /// infix arithmetic and `!=` of it, and the engine's formula by name and
@@ -169,11 +169,11 @@ async fn partitioned(
 async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<()> {
     let mut notebook = notebook(&[
         "(assert (x:1 :src/n 1)) (assert (x:1 :src/f 1.5)) (assert (x:1 :src/g 2.0)) \
-         (assert (x:1 :src/f32 1.5))",
+         (assert (x:1 :src/f2 1.5))",
         "(assert (x:2 :src/n 0)) (assert (x:2 :src/f 0.1)) (assert (x:2 :src/g 0.05)) \
-         (assert (x:2 :src/f32 0.1))",
+         (assert (x:2 :src/f2 0.1))",
         "(assert (x:3 :src/n 1)) (assert (x:3 :src/f 0.0)) (assert (x:3 :src/g 3.0)) \
-         (assert (x:3 :src/f32 2.0))",
+         (assert (x:3 :src/f2 2.0))",
         "(assert (x:4 :src/g 2.5))",
     ])
     .await?;
@@ -208,6 +208,15 @@ async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<
     let mut wrong = Vec::new();
     // One number type, whichever way it is written.
     for (premises, holds) in [
+        // A result read through another `float` claim.
+        (
+            "(?p :src/g ?x) (?p :src/f2 ?r)",
+            "({:of ?x :with ?x} math/sum ?r)",
+        ),
+        (
+            "(?p :src/g ?x) (?p :src/f2 ?r)",
+            "({:of ?x :times 2} math/product ?r)",
+        ),
         (
             "(?p :src/g ?x) (?p :src/f ?r)",
             "({:of ?x :with ?x} math/sum ?r)",
@@ -217,7 +226,7 @@ async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<
             "({:of ?x :times 2} math/product ?r)",
         ),
         (
-            "(?p :src/f32 ?x) (?p :src/f32 ?r)",
+            "(?p :src/f2 ?x) (?p :src/f2 ?r)",
             "({:of ?x :with ?x} math/sum ?r)",
         ),
     ] {
@@ -241,19 +250,10 @@ async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<
             "(?p :src/any ?x) (?p :src/n ?y) (?p :src/f ?r)",
             "({:of ?x :by ?y} math/modulo ?r)",
         ),
-        // A `float` beside a `float32` operand, of a natural result.
+        // Two `float` operands, of a natural result.
         (
-            "(?p :src/f ?x) (?p :src/f32 ?y) (?p :src/n ?r)",
+            "(?p :src/f ?x) (?p :src/f2 ?y) (?p :src/n ?r)",
             "({:of ?x :subtract ?y} math/difference ?r)",
-        ),
-        // A result read through a `float32` claim.
-        (
-            "(?p :src/g ?x) (?p :src/f32 ?r)",
-            "({:of ?x :with ?x} math/sum ?r)",
-        ),
-        (
-            "(?p :src/g ?x) (?p :src/f32 ?r)",
-            "({:of ?x :times 2} math/product ?r)",
         ),
     ] {
         for form in [holds.to_string(), format!("(unless {holds})")] {
@@ -276,14 +276,14 @@ async fn it_computes_arithmetic_on_what_each_claim_reads_either_way() -> Result<
 /// Two variables read by claims of other types are compared by `=`,
 /// `!=` and `unless` of `=` as the join of the two reads compares them,
 /// through what both claims read: a peer's unrounded `0.1` read as `any`
-/// beside a `float32` read of `0.1`, and an `any` holding a fraction
+/// beside a `float` read of `0.1`, and an `any` holding a fraction
 /// beside a natural, are each in exactly one of `=` and `!=`.
 #[dialog_common::test]
 async fn it_compares_two_variables_read_by_other_claims_as_their_join() -> Result<()> {
     let mut notebook = notebook(&[
-        "(assert (x:1 :src/n 1)) (assert (x:1 :src/f32 0.1))",
-        "(assert (x:2 :src/n 1)) (assert (x:2 :src/f32 0.5))",
-        "(assert (x:3 :src/n 2)) (assert (x:3 :src/f32 1.0))",
+        "(assert (x:1 :src/n 1)) (assert (x:1 :src/f2 0.1))",
+        "(assert (x:2 :src/n 1)) (assert (x:2 :src/f2 0.5))",
+        "(assert (x:3 :src/n 2)) (assert (x:3 :src/f2 1.0))",
     ])
     .await?;
     planted(
@@ -309,8 +309,8 @@ async fn it_compares_two_variables_read_by_other_claims_as_their_join() -> Resul
     .await?;
     let mut wrong = Vec::new();
     for premises in [
-        "(?p :src/any ?x) (?p :src/f32 ?y)",
-        "(?p :src/f32 ?y) (?p :src/any ?x)",
+        "(?p :src/any ?x) (?p :src/f2 ?y)",
+        "(?p :src/f2 ?y) (?p :src/any ?x)",
         "(?p :src/any ?x) (?p :src/n ?y)",
     ] {
         partitioned(
@@ -370,7 +370,7 @@ async fn it_reads_a_whole_number_written_with_a_point_as_the_number() -> Result<
 }
 
 /// A concept's field carries every type the clauses reading it give it:
-/// one read as `any` and `float32` reaches a `float32` field, one read as
+/// one read as `any` and `float` reaches a `float` field, one read as
 /// `any` and `natural` reaches a natural field, and one read as `any` and
 /// `text`, as its claim says, is `Error::Mistyped` into a natural field,
 /// naming the text,
@@ -379,10 +379,10 @@ async fn it_reads_a_whole_number_written_with_a_point_as_the_number() -> Result<
 async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> {
     let mut wrong = Vec::new();
     for document in [
-        "(concept (?p :c/u {:x ?x}) (?p :src/any ?x) (?p :src/f32 ?x)) \
-         (deduce (?q :dst/f32 ?v) (?q :c/u {:x ?v}))",
-        "(concept (?p :c/u {:x ?x}) (?p :src/f32 ?x) (?p :src/any ?x)) \
-         (deduce (?q :dst/f32 ?v) (?q :c/u {:x ?v}))",
+        "(concept (?p :c/u {:x ?x}) (?p :src/any ?x) (?p :src/f2 ?x)) \
+         (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
+        "(concept (?p :c/u {:x ?x}) (?p :src/f2 ?x) (?p :src/any ?x)) \
+         (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
         "(concept (?p :c/m {:x ?x}) (?p :src/any ?x) (?p :src/n ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/m {:x ?v}))",
     ] {
@@ -486,11 +486,9 @@ async fn it_refuses_an_infix_operand_of_no_number_wherever_it_stands() -> Result
 /// read would match the number as its own claim holds it while the join
 /// compares in the type the reads share, so the rows would be wrong. One
 /// number type, and the same tie under `unless` or as `!=` (which
-/// compare through the join), are accepted. A read of a relation claimed
-/// as `any` is a hole the other read fills (#1071): beside a float type,
-/// tied to a number that type holds, it is accepted; beside a natural it
-/// is refused as before, and tied to a number the type does not hold,
-/// `0.1` to a natural, it is refused as matching nothing.
+/// compare through the join), are accepted, and so is a variable read as
+/// `any` beside `float`. One read as `any` beside a natural is refused, and,
+/// tied to a number that is none, `0.1`, as matching nothing.
 #[dialog_common::test]
 async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types() -> Result<()> {
     let mut wrong = Vec::new();
@@ -508,8 +506,8 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         ]
     };
     for reads in [
-        "(?p :src/f ?x) (?p :src/f32 ?x)",
         "(?p :src/n ?x) (?p :src/f ?x)",
+        "(?p :src/f ?x) (?p :src/n ?x)",
     ] {
         for tie in ties {
             for document in forms(reads, tie) {
@@ -524,8 +522,9 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         }
     }
     for reads in [
-        "(?p :src/any ?x) (?p :src/f32 ?x)",
-        "(?p :src/f32 ?x) (?p :src/any ?x)",
+        "(?p :src/f ?x) (?p :src/f2 ?x)",
+        "(?p :src/any ?x) (?p :src/f2 ?x)",
+        "(?p :src/f2 ?x) (?p :src/any ?x)",
     ] {
         for tie in ties {
             for document in forms(reads, tie) {
@@ -558,11 +557,11 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         }
     }
     for document in [
-        "(select (?p :src/f32 ?x) (?x = 0.1))",
-        "(select (?p :src/f32 ?x) (?q :src/f32 ?x) (?x = 0.1))",
-        "(select (?p :src/any ?x) (?p :src/f32 ?x) (unless (?x = 0.1)))",
-        "(select (?p :src/any ?x) (?p :src/f32 ?x) (?x <= 0.1) (?x >= 0.1))",
-        "(select (?p :src/any ?x) (?p :src/f32 ?y) (?x = 0.1))",
+        "(select (?p :src/f2 ?x) (?x = 0.1))",
+        "(select (?p :src/f2 ?x) (?q :src/f2 ?x) (?x = 0.1))",
+        "(select (?p :src/any ?x) (?p :src/f2 ?x) (unless (?x = 0.1)))",
+        "(select (?p :src/any ?x) (?p :src/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
+        "(select (?p :src/any ?x) (?p :src/f2 ?y) (?x = 0.1))",
         "(deduce (?p :dst/any ?x) (?p :src/f ?x) (?p :src/g ?x) (?x = 0.1))",
         "(concept (?p :c/w {:x ?x}) (?p :src/any ?x) (?x = 0.1))",
     ] {
@@ -587,7 +586,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     .await?;
     planted(
         &notebook,
-        "xyz.src/f32",
+        "xyz.src/f2",
         "x:1",
         dialog_query::Value::Float(0.1),
     )
@@ -600,20 +599,21 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
     )
     .await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/any ?x) (?p :src/f ?x) (?p :src/f32 ?x) (?x = 0.1))")
+        .submit("(deduce (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f ?x) (?x = 0.1))")
         .await;
+    let refused = |error: &Error| matches!(error, Error::Unsupported(_) | Error::Refused(_));
     let refused = match &submitted {
         Ok((_, said)) => said
             .iter()
-            .any(|said| matches!(said.refusal, Some(Error::Unsupported(_)))),
-        Err(error) => matches!(error.downcast_ref::<Error>(), Some(Error::Unsupported(_))),
+            .any(|said| said.refusal.as_ref().is_some_and(refused)),
+        Err(error) => error.downcast_ref::<Error>().is_some_and(refused),
     };
     assert!(refused, "{submitted:?}");
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert!(rows.is_empty(), "{rows:?}");
-    // The hole and `float32` tied to `0.1` concludes x:1 (#1071).
+    // Read as `any` and as `float`, it concludes x:1.
     notebook
-        .submit("(deduce (?p :dst/any ?x) (?p :src/any ?x) (?p :src/f32 ?x) (?x = 0.1))")
+        .submit("(deduce (?p :dst/any ?x) (?p :src/any ?x) (?p :src/f2 ?x) (?x = 0.1))")
         .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
     assert_eq!(rows.len(), 1, "{rows:?}");

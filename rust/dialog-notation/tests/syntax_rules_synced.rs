@@ -335,6 +335,38 @@ async fn it_uses_a_form_that_a_document_on_another_replica_defined() -> Result<(
     Ok(())
 }
 
+/// A macro that takes a relation as a part of its form writes the relation the
+/// document that uses it means by that name, though the author's document
+/// claims the same name for another: `:app/greeting` is one relation to the
+/// author of `app/greet-as` and a second one to its user.
+#[dialog_common::test]
+async fn it_writes_the_users_relation_where_the_form_passes_its_name() -> Result<()> {
+    let origin = Origin::new().await?;
+    let mut author = Analyzer::new()?;
+    let defines = "(claim (:app/greeting text) :demo.app/greeting)
+        (concept (?form :syntax/expansion* `(assert (?who ?rel ?text)))
+          (?form :syntax/form `(app/greet-as ?rel ?who ?text)))
+        (app/greet-as :app/greeting person:ada \"by the author\")";
+    let (checked, _) = run(&mut author, &origin.branch, defines, &origin.writer).await?;
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+
+    let (reader, branch) = origin.replica().await?;
+    let mut user = Analyzer::new()?;
+    let uses = "(claim (:app/greeting text) :other.app/salute)
+        (app/greet-as :app/greeting person:bob \"by the user\")";
+    let (checked, _) = run(&mut user, &branch, uses, &reader).await?;
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
+    assert_eq!(
+        held(&branch, "other.app/salute", &reader).await?,
+        ["person:bob String(\"by the user\")"]
+    );
+    assert_eq!(
+        held(&branch, "demo.app/greeting", &reader).await?,
+        ["person:ada String(\"by the author\")"]
+    );
+    Ok(())
+}
+
 /// A document may define a form, use it, and use one stored before it; a rule
 /// it cannot store is refused at its form, and nothing of it is applied.
 #[dialog_common::test]
@@ -1029,6 +1061,93 @@ async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
     let there = there.forms[0].as_ref().map_err(Clone::clone)?;
     assert_eq!(there.forms, here.forms);
     assert_eq!(there.forms, trees(&["(app/out #{1 2})"])?);
+    Ok(())
+}
+
+/// A relation of the author's own holds values, constant ones as well: a rule
+/// that concludes `[4 5]` and one that reads it answer the same once stored.
+#[dialog_common::test]
+async fn it_reads_a_constant_of_an_own_relation_by_a_stored_rule() -> Result<()> {
+    let claims = trees(&["(claim (:my/n* any) :my.app/n)"])?;
+    let concludes = |held: &str| {
+        tree(&format!(
+            "(deduce {{:when   #{{(?f :syntax/form `(app/p ?x))}}
+                      :assert #{{(?f :my/n* {held})}}}})"
+        ))
+    };
+    let reads = |held: &str| {
+        tree(&format!(
+            "(deduce {{:when   #{{(?f :syntax/form `(app/p ?x)) {held}}}
+                      :assert #{{(?f :syntax/expansion* `(app/out))}}}})"
+        ))
+    };
+    let forms = trees(&["(app/p 1)"])?;
+    for (held, read, matches) in [
+        ("[4 5]", "(?f :my/n* [4 5])", true),
+        ("[4 5]", "(?f :my/n* [?y ... _])", true),
+        ("[4 5]", "(?f :my/n* [5 4])", false),
+        ("[4 5]", "(?f :my/n* 4)", false),
+        ("{:a 4}", "(?f :my/n* {:a ?y})", true),
+        ("[\"x\" 4]", "(?f :my/n* [\"x\" ?q]) (?q = 4)", true),
+        ("[?x 4]", "(?f :my/n* [?q ?q]) (?q = 4)", false),
+    ] {
+        let written = [concludes(held)?, reads(read)?];
+        let kept = (written.iter())
+            .map(|rule| Ok(stored(rule, &claims)?))
+            .collect::<Result<Vec<_>>>()?;
+        let (reader, branch) = replica(kept).await?;
+        let there = expand_stored(
+            &forms,
+            &mut branch.syntax_rules(),
+            &Approvals::default(),
+            &reader,
+        )
+        .await?;
+        assert!(there.unread.is_empty(), "{read}: {:?}", there.unread);
+        let all: Vec<Syntax> = claims.iter().cloned().chain(written).collect();
+        let here = Rules::of(&all)?.expand(&forms, &reader).await?;
+        assert_eq!(here[0].is_ok(), matches, "{held}, {read}, written");
+        assert_eq!(there.forms[0].is_ok(), matches, "{held}, {read}, stored");
+    }
+    // Quoted, it is a form and no value, which has no stored form there.
+    for quoted in ["'[4 5]", "'4"] {
+        assert!(
+            matches!(
+                stored(&concludes(quoted)?, &claims),
+                Err(Error::Unsupported(_))
+            ),
+            "{quoted}"
+        );
+    }
+    Ok(())
+}
+
+/// What a rule asks of a key a form may leave out, it asks once stored: a
+/// form without the key gives the variable no value, so `=` never holds.
+#[dialog_common::test]
+async fn it_asks_of_a_key_that_may_be_missing_by_a_stored_rule() -> Result<()> {
+    let forms = trees(&[
+        "(app/p {:b 1})",
+        "(app/p {:b 1 :a 1})",
+        "(app/p {:b 1 :a 2})",
+    ])?;
+    let rule = tree(
+        "(deduce {:when   #{(?f :syntax/form `(app/p {:b ?b :a (option ?a)})) (?a = 1)}
+                  :assert #{(?f :syntax/expansion* `(app/out ?b))}})",
+    )?;
+    let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
+    let there = expand_stored(
+        &forms,
+        &mut branch.syntax_rules(),
+        &Approvals::default(),
+        &reader,
+    )
+    .await?;
+    let here = Rules::of(&[rule])?.expand(&forms, &reader).await?;
+    for (given, by) in [(&there.forms, "stored"), (&here, "written")] {
+        let given: Vec<bool> = given.iter().map(Result::is_ok).collect();
+        assert_eq!(given, [false, true, false], "{by}");
+    }
     Ok(())
 }
 

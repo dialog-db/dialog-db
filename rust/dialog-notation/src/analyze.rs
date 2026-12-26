@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::phase::claim::{Concept, Defined, Derivation, Type};
 use crate::primitive::QUOTE;
-use crate::written::Segment;
+use crate::written::{Path, Segment};
 use crate::{Error, Syntax};
 use dialog_corpus::{Entity, Value};
 
@@ -102,6 +102,19 @@ impl State {
                 refused.insert(
                     at,
                     Diagnostic::refused(Some(tree.clone()), vec![Segment::Item(at)], error.clone()),
+                );
+                continue;
+            }
+            if let Some((path, word)) = sized_float(tree) {
+                let mut way = vec![Segment::Item(at)];
+                way.extend(path);
+                refused.insert(
+                    at,
+                    Diagnostic::refused(
+                        Some(Syntax::Reference(word.clone())),
+                        way,
+                        Error::SizedFloat(word),
+                    ),
                 );
                 continue;
             }
@@ -1671,6 +1684,57 @@ impl Analyzer {
             keep(refused, &diagnostics, &mut skipping, &mut said);
         }
     }
+}
+
+/// The first sized float type written in `tree`, `float32` or `float64`,
+/// with the way to it: `(claim (:a/b float32) …)`, `(float64 ?x)`, or
+/// `(:float32 ?x)`. Data quoted holds no type, and a keyword alone, a case
+/// of an enum, and the name of a record's member are names.
+fn sized_float(tree: &Syntax) -> Option<(Path, String)> {
+    let sized = |word: &str| crate::primitive::SIZED_FLOATS.contains(&word);
+    match tree {
+        Syntax::Reference(word) => sized(word).then(|| (Path::new(), word.clone())),
+        Syntax::Application(operator, operand) => {
+            if tree.applies() == Some("quote") {
+                return None;
+            }
+            if let Some(word) = operator.as_label().filter(|word| sized(word))
+                && operand.items.len() == 1
+            {
+                return Some((vec![Segment::Operator], word.to_string()));
+            }
+            within(Segment::Operator, operator)
+                .or_else(|| {
+                    let mut items = operand.items.iter().enumerate();
+                    items.find_map(|(at, item)| within(Segment::Item(at), item))
+                })
+                .or_else(|| {
+                    let mut terms = operand.terms.iter();
+                    terms.find_map(|(label, term)| within(Segment::Term(label.clone()), term))
+                })
+        }
+        Syntax::Tuple(items) => {
+            let mut items = items.iter().enumerate();
+            items.find_map(|(at, item)| within(Segment::Item(at), item))
+        }
+        Syntax::Map(entries) => entries.iter().enumerate().find_map(|(at, (key, value))| {
+            let key = match key {
+                Syntax::Reference(_) => None,
+                key => within(Segment::Key(at), key),
+            };
+            key.or_else(|| within(Segment::Value(at), value))
+        }),
+        Syntax::Said(form, _) => sized_float(form),
+        Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) => None,
+    }
+}
+
+/// [`sized_float`] of `part`, with the way to it from what holds it at
+/// `segment`.
+fn within(segment: Segment, part: &Syntax) -> Option<(Path, String)> {
+    let (mut path, word) = sized_float(part)?;
+    path.insert(0, segment);
+    Some((path, word))
 }
 
 /// The value of each premise of `tree`, a rule kept on a branch, that reads

@@ -1,7 +1,7 @@
 //! A number that `=` ties to a variable, put in the variable's place.
 
 use super::settle::{premise_of, terms, terms_of};
-use super::word::is_number;
+use super::word::{OPTION, is_number, word};
 use super::{
     Comparison, Constraint, Fact, Formula, Gathered, Items, Kind, Layer, Member, Pick, Premise,
     Shape, Term, The, Write, Written,
@@ -281,10 +281,21 @@ impl Uses {
                 }
                 rest.iter_mut().for_each(|rest| self.every(rest));
             }
+            // What a backtick says may be left out is a list there.
+            Shape::List(items) if may_be_missing(items) => self.every(shape),
             Shape::Tuple(Items { first, rest }) | Shape::List(Items { first, rest }) => {
                 first.iter_mut().for_each(|held| self.shape(held));
                 rest.iter().for_each(|rest| self.open(rest));
             }
         }
     }
+}
+
+/// Whether `items`, of a list under a quasiquote, are what a form may leave
+/// out, `(option ?0)`: read as any other list there.
+fn may_be_missing(items: &Items) -> bool {
+    matches!(
+        items.first.first(),
+        Some(Shape::Term(Term::Constant(opens))) if word(opens) == Some(OPTION)
+    )
 }

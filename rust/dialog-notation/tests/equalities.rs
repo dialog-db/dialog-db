@@ -19,7 +19,7 @@ const CLAIMS: &str = "(claim (:c/any* any) :xyz.c/any)
     (claim (:c/entity* entity) :xyz.c/entity)
     (claim (:c/natural* natural) :xyz.c/natural)
     (claim (:c/float* float) :xyz.c/float)
-    (claim (:c/float32* float32) :xyz.c/single)
+    (claim (:c/integer* integer) :xyz.c/integer)
     (claim (:c/r* {:m any}) :xyz.c/r)
     (claim (:out/v* any) :xyz.out/v)
     (claim (:out/w* any) :xyz.out/w)";
@@ -92,7 +92,7 @@ fn it_is_one_rule_whichever_side_is_written_first() -> Result<()> {
             ("(?t :c/any* ?v)", "?v", "true"),
             ("(?t :c/natural* ?v)", "?v", "1"),
             ("(?t :c/float* ?v)", "?v", "0.5"),
-            ("(?t :c/float32* ?v)", "?v", "0.5"),
+            ("(?t :c/integer* ?v)", "?v", "-1"),
             ("(?t :c/r* {:m ?v})", "?v", "1"),
             ("(?t :c/any* ?v) (?t :c/natural* ?w)", "?v", "?w"),
             ("(?t :c/any* ?v) (?t :c/other* ?w)", "?w", "[?v 1]"),

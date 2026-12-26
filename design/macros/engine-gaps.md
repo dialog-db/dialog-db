@@ -1992,9 +1992,8 @@ lowered.
    holds that list under a key is matched by writing it quoted,
    `{:a '(option x)}` (`phase::under_key`). So a form that holds the quoted
    list itself, `'(option x)`, is not matched by writing it.
-9. A part without `...` that is a number read through a sized type,
-   `(float32 0.1)`, is refused as `VariablePart`. The message does not fit
-   it. Left.
+9. Gone with the sized float types (#1731). Was: `(float32 0.1)` as a part
+   without `...` is refused as `VariablePart`.
 10. F11 of the review: a rule's reference now includes `deduced` of a
     pattern read when it is a constant, so the rule that asks for deduced
     facts and the one that does not are two entities.
