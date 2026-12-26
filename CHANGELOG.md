@@ -2770,6 +2770,40 @@ What this changes for you:
 Why: a rule stored under 0.6 cannot be told what its author meant after
 the fact, so the stored form has to say it before the release.
 
+### Breaking: a rule that tests for what it concludes stops no read
+
+[#1868](https://github.com/dialog-db/dialog-db/pull/1868), for [#1843](https://github.com/dialog-db/dialog-db/issues/1843).
+
+A rule that concludes `d/a` unless `{d/a, s/b}` holds tests for what it
+concludes itself. It was accepted, and from then on every read of `d/a`, and
+every read of `dialog.rule/quarantined`, failed with "negates its own
+conclusion". One such rule from a peer was enough. It is now set aside and
+reported like any other rule on a cycle, and the rest answers.
+
+What this changes for you:
+
+- Reads of a relation such a rule concludes answer what is stored and what the
+  other rules conclude. The rule is listed under `dialog.rule/quarantined`.
+- A rule that concludes `d/a` and `d/b` and tests for `d/a` alone goes on
+  concluding `d/b`. Before, reads of both failed.
+- A read of two relations one rule concludes no longer gives a row from the
+  part of that rule that is set aside. A read of `d/a` alone gave no such value,
+  and a read of `d/a` with `d/b` did, where nothing was stored under either.
+- Such a rule can still be written, and answers nothing. The commit will refuse
+  it with [#1638](https://github.com/dialog-db/dialog-db/issues/1638).
+- `DeductiveRule::covering` returns `Option<DeductiveRule>`, where it returned a
+  `Result` of one: a body that does not compile under the concept read is no
+  shortcut, and no error. `Exact` has a new field, `source`, the identities its
+  rule is installed under.
+
+Why: a rule a peer wrote must not stop a working replica from reading.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes. A replica that holds such a rule reads again
+  once it is upgraded, with nothing to run. Release 0.5.0 fails the same reads
+  while it holds the rule; retracting the rule cures it there.
+
 ### Breaking: an effect fires on the relation in its head alone
 
 [#1361](https://github.com/dialog-db/dialog-db/pull/1361), for [#1339](https://github.com/dialog-db/dialog-db/issues/1339).
