@@ -57,7 +57,7 @@ and what they conclude has to have a place a reader can name.
 
 ### A concept concludes a relation a claim declares
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+[#1962](https://github.com/dialog-db/dialog-db/pull/1962), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
 
 **Breaking:** `(concept (?i :grocery/item {:name ?n}) …)` needs a
 `(claim (:grocery/item {:name text}) :demo.grocery/item)`, in its document,
