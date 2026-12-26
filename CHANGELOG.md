@@ -378,6 +378,26 @@ Why: a name is the reader's, and says which of its fields a value is for.
 
 - Nothing stored or synced changes.
 
+### An `unless` that ties a missing value to a record answers
+
+[#1928](https://github.com/dialog-db/dialog-db/pull/1928), for [#1908](https://github.com/dialog-db/dialog-db/issues/1908).
+
+`(?p :k/q (option ?g)) (unless (?g = {:m 1 ... _}))` was accepted, and every
+read of it failed at the first subject that has no `:k/q`. A missing value is
+no record, so the subject is now kept, as it is by `(unless (?g = 1))`.
+
+What this changes for you:
+
+- A select, a `deduce`, a concept or an `induce` with such an `unless` answers
+  where it failed with `Constraint violation: ?~1 == {…}`. The same holds for a
+  tuple, `(unless (?g = [1 _]))`, and with the sides of the `=` turned round.
+- In Rust, `Equality` over a composite gives no row where the other side is
+  missing. `EvaluationError::ConstraintViolation` is left for an equality
+  neither side of which is decided.
+
+Why: what is accepted has to run, and a peer could write such a rule and break
+the reads of its conclusion on every replica that pulled it.
+
 ### Breaking: rules about syntax are evaluated in one place, and the expander is gone
 
 For [#1461](https://github.com/dialog-db/dialog-db/issues/1461). `design/macros/expander-inventory.md` argues it.
