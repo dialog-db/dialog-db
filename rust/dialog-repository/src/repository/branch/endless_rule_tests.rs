@@ -1495,6 +1495,92 @@ async fn it_limits_what_a_rule_joins_of_what_is_stored() -> Result<()> {
     Ok(())
 }
 
+/// A rule that counts, and goes from one thing two ways to where they meet,
+/// follows one way after the other whatever its relations are called. Taken by
+/// their names, the first step of each way came first for some, every pair was
+/// held, and once those were too many the rule was joined again from its start:
+/// so it read more rows under those names. The same where the rule reads a
+/// count of what is met too, which a premise of it needs.
+#[dialog_common::test]
+async fn it_follows_two_ways_one_after_the_other_whatever_they_are_called() -> Result<()> {
+    const EACH: usize = 20;
+    // A step may hold a sixteenth of what may be joined: each thing of both
+    // ways, and not every pair.
+    let _limits = Limits {
+        joined: 16 * 8 * EACH,
+        ..Limits::RELEASED
+    }
+    .set();
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let letters = ["a", "b", "y", "z"];
+    for beside in [false, true] {
+        let mut found = BTreeSet::new();
+        let mut namings = 0;
+        for at in 0..letters.len().pow(4) {
+            let called = [64, 16, 4, 1].map(|place| letters[at / place % letters.len()]);
+            if called.iter().collect::<BTreeSet<_>>().len() < called.len() {
+                continue;
+            }
+            namings += 1;
+            let [one, two, after_one, after_two] = called.map(|name| format!("s/{name}"));
+            let repo = test_repo(session, &peer).await;
+            let main = repo.branch("main").open().perform(session).await?;
+            let mut facts = Changes::new();
+            number(&mut facts, "n/start", "t:1", 0)?;
+            number(&mut facts, "n/start", "c:0", 0)?;
+            let mut names = |the: &str, of: String, is: String| -> Result<()> {
+                let is = Value::Entity(is.parse()?);
+                facts.associate(the.parse()?, of.parse()?, is, Cardinality::Many);
+                Ok(())
+            };
+            for at in 0..EACH {
+                names(&one, "t:1".into(), format!("a:{at}"))?;
+                names(&two, "t:1".into(), format!("b:{at}"))?;
+                names(&after_one, format!("a:{at}"), format!("c:{at}"))?;
+                let met = if at == 0 { 0 } else { EACH + at };
+                names(&after_two, format!("b:{at}"), format!("c:{met}"))?;
+            }
+            let below = |count: &str, most: u128| {
+                json!({ "assert": "<", "where": {
+                    "of": var(count), "with": { "natural:": most }
+                } })
+            };
+            let mut when = vec![
+                read("n/count", "a", "m"),
+                below("m", 3),
+                more("m", "n"),
+                read(&one, "a", "p"),
+                read(&two, "a", "q"),
+                read(&after_one, "p", "c"),
+                read(&after_two, "q", "c"),
+            ];
+            if beside {
+                when.extend([read("n/count", "c", "k"), below("k", 1)]);
+            }
+            starting()?.assert(&mut facts);
+            counts(when)?.assert(&mut facts);
+            arrive(&main, session, facts).await?;
+            main.refresh(session).await?;
+
+            let mut counting = main.subscribe(asking("n/count", None)?).counting();
+            counting.poll(session).await?;
+            let answered = rows(counting.results());
+            assert_eq!(
+                answered,
+                expected(&[("c:0", 0), ("t:1", 0), ("t:1", 1), ("t:1", 2), ("t:1", 3)]),
+                "{called:?}, {beside}"
+            );
+            found.insert((counting.rows_read(), called));
+        }
+        assert_eq!(namings, 24);
+        let read: BTreeSet<_> = found.iter().map(|(read, _)| read).collect();
+        assert_eq!(read.len(), 1, "{beside}: {found:?}");
+        assert!(read.first().is_some_and(|read| read.is_some()));
+    }
+    Ok(())
+}
+
 /// Two reads of many things about one thing are many pairs, and a rule that
 /// needs none of them, or few, is not refused for them. Which pairs are held
 /// on the way is up to how the rule is joined, which who wrote it cannot see.
@@ -1517,8 +1603,8 @@ async fn it_answers_a_rule_that_reads_two_relations_of_many_things() -> Result<(
             names("s/a", "t:1", format!("a:{at}"))?;
             names("s/b", "t:1", format!("b:{at}"))?;
         }
-        // One pair of them names the same thing. These are read after the two
-        // above, by their names, so every pair is held on the way.
+        // One pair of them names the same thing. Without these two reads
+        // every pair is held on the way.
         for at in 0..60 {
             names("s/z", &format!("a:{at}"), format!("c:{at}"))?;
             names("s/y", &format!("b:{at}"), format!("c:{}", at + 59))?;

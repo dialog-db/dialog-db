@@ -175,11 +175,29 @@ impl Planner {
     /// concludes about `this`, and one that holds no entity there is left
     /// out ([`Conjunction::checks`]).
     pub(crate) fn plan_about(
-        mut self,
+        self,
         scope: &Environment,
         given: Given<'_>,
         concludes: bool,
     ) -> Result<Conjunction, TypeError> {
+        self.plan_in_turn(scope, given, concludes)
+            .map(|(plan, _)| plan)
+    }
+
+    /// The premises in the order a plan runs them where `scope` is bound, each
+    /// by its place among those given.
+    pub(crate) fn turns(self, scope: &Environment) -> Result<Vec<usize>, TypeError> {
+        self.plan_in_turn(scope, Given::Fitting, false)
+            .map(|(_, turns)| turns)
+    }
+
+    /// [`plan_about`](Self::plan_about) with [`turns`](Self::turns).
+    fn plan_in_turn(
+        mut self,
+        scope: &Environment,
+        given: Given<'_>,
+        concludes: bool,
+    ) -> Result<(Conjunction, Vec<usize>), TypeError> {
         #[cfg(test)]
         counted::one();
         // A concept premise that holds a map or a list of
@@ -211,6 +229,7 @@ impl Planner {
             relative,
         };
         let (order, bound) = Order::new(costs, scope).plan()?;
+        let turns = order.iter().map(|taken| taken.index).collect();
         let mut waiting: Vec<Option<Premise>> = premises.into_iter().map(Some).collect();
 
         for Taken {
@@ -261,14 +280,15 @@ impl Planner {
         }
 
         let placed = steps.len() > 1 && steps.iter().filter(|step| step.repeats()).nth(1).is_some();
-        Ok(Conjunction {
+        let plan = Conjunction {
             steps,
             cost,
             binds,
             env,
             checks: fit.finish(concludes),
             placed,
-        })
+        };
+        Ok((plan, turns))
     }
 
     /// The cost of a scan whose value a caller narrows by a range, where
