@@ -30,9 +30,10 @@ use std::fmt::{Formatter, Result as FmtResult};
 /// - when the row already pins `is` to a Present value and no fact
 ///   matches it, nothing is yielded: that is a value *mismatch*, not
 ///   absence;
-/// - when the row already binds `is` to `Absent`, the row passes
-///   through only if this read finds no value either; one it finds
-///   would contradict the claimed absence. A fact of a type the read
+/// - when the row already binds `is` to `Absent`, the row is kept only
+///   if this read finds no value either, and then learns what a row that
+///   says nothing of the value learns; one it finds would contradict
+///   the claimed absence. A fact of a type the read
 ///   does not take is none it finds, there as in a row that binds
 ///   nothing (#1777).
 ///
@@ -213,28 +214,6 @@ impl OptionalAttributeQuery {
                 }
 
                 let is_term = selector.query.is().clone();
-                let claimed_absent = is_term.name().is_some_and(|name| base.absent(name));
-
-                if claimed_absent {
-                    // The row claims the value is absent. A value this
-                    // read finds for the entity in the layer read would
-                    // contradict that claim; none confirms it and the row
-                    // passes through unchanged.
-                    let probe = selector.contradiction(&is_term);
-                    let inner: Pin<Box<dyn Selection + 'a>> =
-                        probe.evaluate_within(env, base.clone().seed(), descent.clone());
-                    let mut found = false;
-                    for await extension in inner {
-                        extension?;
-                        found = true;
-                        break;
-                    }
-                    if !found {
-                        yield base;
-                    }
-                    continue;
-                }
-
                 // A cause or a `deduced:` the row binds is compared with
                 // the fact's, as a value is.
                 let cause_term: Term<Any> = Term::<Any>::from(selector.query.cause());
@@ -244,15 +223,43 @@ impl OptionalAttributeQuery {
                         .into_iter()
                         .any(|term| term.name().is_some() && base.is_present(term));
 
-                let inner: Pin<Box<dyn Selection + 'a>> = selector
-                    .query
-                    .clone()
-                    .evaluate_within(env, base.clone().seed(), descent.clone());
+                // The row claims there is no fact where it holds missing what
+                // this read binds of one: its value, its layer, its cause or
+                // whether it was deduced, as another read that found nothing
+                // leaves them.
+                let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
+                let claimed_absent = [&is_term, &layer_term, &cause_term, &deduced_term]
+                    .into_iter()
+                    .filter_map(Term::name)
+                    .any(|name| base.absent(name));
+
                 let mut produced = false;
-                for await extension in inner {
-                    let extension = extension?;
-                    produced = true;
-                    yield extension;
+                if claimed_absent {
+                    // A value this read finds for the entity in the layer read
+                    // contradicts that claim. Where the row binds what is
+                    // compared, one found contradicts it and none found is a
+                    // mismatch, so nothing is asked.
+                    if compared {
+                        continue;
+                    }
+                    let probe = selector.contradiction(&is_term, &base);
+                    let inner: Pin<Box<dyn Selection + 'a>> =
+                        probe.evaluate_within(env, base.clone().seed(), descent.clone());
+                    for await extension in inner {
+                        extension?;
+                        produced = true;
+                        break;
+                    }
+                } else {
+                    let inner: Pin<Box<dyn Selection + 'a>> = selector
+                        .query
+                        .clone()
+                        .evaluate_within(env, base.clone().seed(), descent.clone());
+                    for await extension in inner {
+                        let extension = extension?;
+                        produced = true;
+                        yield extension;
+                    }
                 }
 
                 // Set-widening: the entity has no such fact, and nothing
@@ -264,7 +271,6 @@ impl OptionalAttributeQuery {
                     fallback.bind_absent(&cause_term)?;
                     // A layer an earlier premise bound is the layer read,
                     // which found nothing there: it stays as it was bound.
-                    let layer_term: Term<Any> = Term::<Any>::from(selector.query.layer());
                     if !fallback.contains(&layer_term) {
                         fallback.bind_absent(&layer_term)?;
                     }
@@ -281,10 +287,19 @@ impl OptionalAttributeQuery {
     /// found: of the type `is` is read as, and of the cause and the `deduced`
     /// this read says, so that a row is held against what this read finds and
     /// not against every fact of the relation. A variable of either stays
-    /// blank, as the row may hold it absent. Of no type, any such fact is one,
-    /// and none has to be elected: a read elects among the facts it asks for.
-    fn contradiction(&self, is: &Term<Any>) -> DynamicAttributeQuery {
+    /// blank: `row` binds it to no value, and may hold it absent. So is a layer
+    /// `row` holds absent, as another read that found nothing leaves it: a value
+    /// in any layer is one this read finds. Of no type,
+    /// any such fact is one, and none has to be elected: a read elects among
+    /// the facts it asks for.
+    fn contradiction(&self, is: &Term<Any>, row: &Match) -> DynamicAttributeQuery {
         let query = &self.query;
+        let layer = match query.layer() {
+            Term::Variable {
+                name: Some(name), ..
+            } if row.absent(name) => Term::blank(),
+            layer => layer.clone(),
+        };
         let (value, cardinality) = match is.kind() {
             Some(kind) => (
                 Term::<Any>::blank().with_kind(kind.required()),
@@ -299,7 +314,7 @@ impl OptionalAttributeQuery {
             said(query.cause()),
             Some(cardinality),
         )
-        .with_layer(query.layer().clone())
+        .with_layer(layer)
         .with_deduced(said(query.deduced()));
         match query.ranking() {
             Some(pick) if is.kind().is_some() => probe.ranked(pick.clone()),
@@ -373,6 +388,23 @@ mod tests {
             Term::blank(),
             Some(Cardinality::One),
         )
+    }
+
+    /// Rules by which the nickname of a person is their handle too.
+    fn handles_are_nicknames() -> anyhow::Result<RuleRegistry> {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": { "value": { "the": "person/nickname" } } },
+            "when": [{
+                "assert": { "with": { "value": { "the": "person/handle" } } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "value" } }
+                }
+            }]
+        }))?;
+        let mut rules = RuleRegistry::new();
+        rules.register(rule.compile()?)?;
+        Ok(rules)
     }
 
     /// The schema declares the left-join contract: hard-required
@@ -669,19 +701,7 @@ mod tests {
             .publish()
             .perform(&operator)
             .await?;
-        // The nickname of a person is their handle too.
-        let rule: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
-            "deduce": { "with": { "value": { "the": "person/nickname" } } },
-            "when": [{
-                "assert": { "with": { "value": { "the": "person/handle" } } },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "value": { "?": { "name": "value" } }
-                }
-            }]
-        }))?;
-        let mut rules = RuleRegistry::new();
-        rules.register(rule.compile()?)?;
+        let rules = handles_are_nicknames()?;
         let source = TestEnv::new(&branch, &operator, rules);
 
         // Every fact has the one cause.
@@ -731,6 +751,125 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 6, "each is found and not found: {seen:?}");
+        Ok(())
+    }
+
+    /// Two reads of one value answer the same whichever runs first, where one
+    /// finds nothing too: a row that claims the value absent learns of the
+    /// other what a row that says nothing learns. Each says a cause, a
+    /// `deduced` and a layer by a constant, a blank or a variable, which an
+    /// earlier premise bound to what a fact has, to what none has, or not.
+    #[dialog_common::test]
+    async fn it_answers_two_reads_the_same_in_either_order() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let [neither, written, deduced, both] = [(); 4].map(|()| Entity::new().expect("an entity"));
+        let nickname = |of: &Entity| the!("person/nickname").of(of.clone()).is("Al".to_string());
+        let handle = |of: &Entity| the!("person/handle").of(of.clone()).is("Ali".to_string());
+        branch
+            .transaction()
+            .assert(nickname(&written))
+            .assert(handle(&deduced))
+            .assert(handle(&both))
+            .assert(nickname(&both))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        let source = TestEnv::new(&branch, &operator, handles_are_nicknames()?);
+
+        let known = Value::Bytes(CAUSE.to_vec());
+        let other = Value::Bytes(vec![1; 32]);
+        let memory: Entity = "memory:".parse()?;
+        let channel: Entity = "channel:".parse()?;
+        let mut reads = Vec::new();
+        for cause in [
+            Term::blank(),
+            Term::var("cause"),
+            Term::Constant(CAUSE.to_vec().into()),
+            Term::Constant(vec![1; 32].into()),
+        ] {
+            for whether in [
+                Term::blank(),
+                Term::var("deduced"),
+                Term::Constant(true.into()),
+                Term::Constant(false.into()),
+            ] {
+                for layer in [
+                    Term::blank(),
+                    Term::var("layer"),
+                    Term::Constant(channel.clone().into()),
+                    Term::Constant(memory.clone().into()),
+                ] {
+                    reads.push(
+                        OptionalAttributeQuery::new(
+                            Term::from(the!("person/nickname")),
+                            Term::<Entity>::var("person"),
+                            Term::<String>::var("nickname").into(),
+                            cause.clone(),
+                            Some(Cardinality::One),
+                        )
+                        .with_deduced(whether.clone())
+                        .with_layer(layer),
+                    );
+                }
+            }
+        }
+        // What the row holds first: nothing, one value, or one of them missing,
+        // as a third read that found nothing leaves it.
+        let starts = [
+            None,
+            Some(("cause", Some(known))),
+            Some(("cause", Some(other))),
+            Some(("deduced", Some(Value::Boolean(true)))),
+            Some(("deduced", Some(Value::Boolean(false)))),
+            Some(("layer", Some(Value::Entity(channel)))),
+            Some(("layer", Some(Value::Entity(memory)))),
+            Some(("nickname", None)),
+            Some(("cause", None)),
+            Some(("deduced", None)),
+            Some(("layer", None)),
+        ];
+        let mut seen = BTreeSet::new();
+        for of in [&neither, &written, &deduced, &both] {
+            for start in &starts {
+                let mut row = Match::new();
+                row.bind(&Term::var("person"), Value::Entity(of.clone()))?;
+                match start {
+                    Some((name, Some(value))) => row.bind(&Term::var(*name), value.clone())?,
+                    Some((name, None)) => row.bind_absent(&Term::var(*name))?,
+                    None => {}
+                }
+                for (at, one) in reads.iter().enumerate() {
+                    for two in &reads[at + 1..] {
+                        let mut answers = Vec::new();
+                        for (first, second) in [(one, two), (two, one)] {
+                            let rows = first.clone().evaluate(&source, row.clone().seed());
+                            let rows = second.clone().evaluate(&source, rows);
+                            let mut told: Vec<String> = Selection::try_vec(rows)
+                                .await?
+                                .iter()
+                                .map(|row| {
+                                    ["nickname", "cause", "deduced", "layer"]
+                                        .map(|name| {
+                                            format!("{:?}", row.lookup(&Term::var(name)).ok())
+                                        })
+                                        .join(" ")
+                                })
+                                .collect();
+                            told.sort();
+                            answers.push(told);
+                        }
+                        assert_eq!(answers[0], answers[1], "{start:?} {one} {two}");
+                        seen.insert(answers[0].len());
+                    }
+                }
+            }
+        }
+        // The person with both a written nickname and a deduced one has a row
+        // of each where `deduced` is a variable.
+        assert_eq!(seen, BTreeSet::from([0, 1, 2]));
         Ok(())
     }
 
