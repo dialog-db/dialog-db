@@ -1161,3 +1161,39 @@ fn it_refuses_a_number_its_conclusion_does_not_have() {
     // The whole number `4.0` is one.
     deduced(&concluding(&format!("{one} (?1 = 4.0)"), "(integer ?1)"));
 }
+
+/// What `coalesce` takes is bound by a premise, so a blank there is refused
+/// as a variable that nothing binds is.
+#[dialog_common::test]
+fn it_refuses_a_coalesce_of_a_blank() {
+    let one = "(_ claim/one {:the :a/n :of ?0 :is ?1})";
+    for taken in [
+        ":source _ :fallback 4",
+        ":source ?3 :fallback 4",
+        ":source ?1 :fallback _",
+        ":source ?1 :fallback ?3",
+    ] {
+        for given in ["_", "?1"] {
+            let held = concluding(&format!("{one} ({{{taken}}} coalesce {given})"), "?1");
+            let error = refused(&held);
+            assert!(
+                matches!(error, LowerError::Rule(TypeError::RequiredBindings { .. })),
+                "{held}: {error:?}"
+            );
+            let held = concluding(
+                &format!("{one} (unless ({{{taken}}} coalesce {given}))"),
+                "?1",
+            );
+            let error = refused(&held);
+            assert!(
+                matches!(error, LowerError::UnboundInUnless(_)),
+                "{held}: {error:?}"
+            );
+        }
+    }
+    // What it gives may be a blank.
+    deduced(&concluding(
+        &format!("{one} ({{:source ?1 :fallback 4}} coalesce _)"),
+        "?1",
+    ));
+}

@@ -475,32 +475,44 @@ fn present(shape: &mut Shape, alone: bool, each: &mut dyn FnMut(&mut Term, bool)
     }
 }
 
-/// Names each blank that an `=` among `members` has for a side, so that it is
-/// lowered, or refused, as a variable named nowhere else is.
+/// Names each blank among `members` that an `=` has for a side or that
+/// `coalesce` takes, so that it is lowered, or refused, as a variable named
+/// nowhere else is.
 fn name_blanks(members: &mut [Member], taken: &mut BTreeSet<String>) {
     let mut at = 0;
-    for member in members {
-        let Member::Holds(Premise::Constraint(Constraint {
-            left,
-            is: Comparison::Equal,
-            right,
-        })) = member
-        else {
-            continue;
+    let mut name = |shape: &mut Shape| {
+        let Shape::Term(Term::Blank { kind }) = shape else {
+            return;
         };
-        for side in [left, right] {
-            let Shape::Term(Term::Blank { kind }) = side else {
-                continue;
-            };
-            let kind = kind.take();
-            let name = loop {
-                at += 1;
-                let name = format!("[{at}]");
-                if taken.insert(name.clone()) {
-                    break name;
+        let kind = kind.take();
+        let name = loop {
+            at += 1;
+            let name = format!("[{at}]");
+            if taken.insert(name.clone()) {
+                break name;
+            }
+        };
+        *shape = Shape::Term(Term::Variable { name, kind });
+    };
+    for member in members {
+        match member {
+            Member::Holds(Premise::Constraint(Constraint {
+                left,
+                is: Comparison::Equal,
+                right,
+            })) => {
+                name(left);
+                name(right);
+            }
+            Member::Holds(Premise::Formula(formula))
+            | Member::Unless(Premise::Formula(formula))
+                if formula.name == "coalesce" =>
+            {
+                if let Shape::Record { entries, .. } = &mut formula.input {
+                    entries.iter_mut().for_each(|(_, held)| name(held));
                 }
-            };
-            *side = Shape::Term(Term::Variable { name, kind });
+            }
+            _ => {}
         }
     }
 }
