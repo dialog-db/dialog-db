@@ -780,27 +780,27 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
 }
 
 /// `constraint` with each number written out on one side of a comparison
-/// or an equality whose other side is a variable `types` reads through a
-/// float ([`Kind::literal_reading`]) taken as the value of that float
-/// nearest it: a `float:32` read compared with `0.1` is compared with
-/// `0.10000000149011612`, and a `float:` read with `9007199254740993`
-/// with `9007199254740992.0`, as each would read the number were it
-/// stored. A value the variable reads is one of the float's, so `=`,
-/// `!=`, `<`, `<=`, `>` and `>=` each ask of that value what they ask of
-/// the literal's nearest. A literal the float has no finite value for is
-/// left as written. Every other constraint, and a side of any other kind,
-/// is left as it is: this is planning's work alone, and a constraint over
-/// a variable of no float reading costs one lookup of its kind.
+/// or an equality whose other side is a variable `types` reads as a float
+/// ([`Kind::reads_floats`]) taken as the float nearest it: a `float:` read
+/// is compared with `9007199254740993` as with `9007199254740992.0`, as
+/// the read would read the number were it stored. A value the variable
+/// reads is a float, so `=`, `!=`, `<`, `<=`, `>` and `>=` each ask of that
+/// value what they ask of the literal's nearest. A literal with no finite
+/// float is left as written. Every other constraint, and a side of any
+/// other kind, is left as it is: this is planning's work alone, and a
+/// constraint over a variable of no float reading costs one lookup of its
+/// kind.
 fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
     let reading = |term: &Term<Any>| {
         term.name()
             .and_then(|name| types.get(name))
-            .and_then(Kind::literal_reading)
+            .is_some_and(Kind::reads_floats)
     };
-    let near = |literal: &mut Term<Any>, reading: Option<ValueType>| {
-        if let (Some(reading), Term::Constant(value)) = (reading, &*literal)
+    let near = |literal: &mut Term<Any>, floats: bool| {
+        if floats
+            && let Term::Constant(value) = &*literal
             && value.data_type().is_number()
-            && let Some(read) = value.clone().viewed_as(reading)
+            && let Some(read) = value.clone().viewed_as(ValueType::Float)
             && matches!(read, Value::Float(float) if float.is_finite())
         {
             *literal = Term::Constant(read);
@@ -989,8 +989,8 @@ pub(crate) fn viewed_inputs(
 /// ([`Kind::sized_view`]) that it derives read through the type: such an
 /// output is derived into a variable of its own, and an equality binds
 /// the rule's variable to it through the type, as a scan's value is
-/// bound, so a sum concluded into a `float:32` field is the `float:32`
-/// nearest it, and one past a `natural:8` field's range concludes
+/// bound, so a quotient concluded into a `natural:8` field is the
+/// whole number below it, and one past a `natural:8` field's range concludes
 /// nothing. A formula's own cells type its terms, so the type cannot
 /// ride on the formula. A formula deriving no such variable is pushed
 /// into `into` as it is, at the cost, at planning alone, of a copy of
@@ -1081,10 +1081,9 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
 /// takes it beside a read that rounds: with every number, each as it is
 /// stored. Read through the other read's type, a stored `4.3` would be the
 /// natural `4`, which it is not. `None` where `own` does not hold every
-/// number as it is, or the variable holds none, or is read through a sized
-/// float, which gives its reading to every read of the variable.
+/// number as it is, or the variable holds none.
 fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
-    (holds_every_number(own) && numbers(inferred).is_some() && inferred.float_view().is_none())
+    (holds_every_number(own) && numbers(inferred).is_some())
         .then(|| inferred.reading_every_number())
 }
 
