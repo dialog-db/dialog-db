@@ -240,12 +240,11 @@ fn computed(term: &Term, when: &mut Vec<Premise>, lifted: &mut usize) -> Term {
 /// (the maintainer, 2026-12-16: refused, a negation of several premises
 /// being for later). Only a rewrite that asks the same is suggested.
 /// Of `_`, the negation holds exactly where no quotient exists: where
-/// the divisor is a whole zero, where the quotient is no number (`0.0 /
-/// 0.0`), and where the dividend holds no number. Of a dividend and a
+/// the divisor is a zero, and where the dividend holds no number. Of a dividend and a
 /// divisor read as naturals or integers that is the divisor `= 0`, and
 /// so it is said. Binding the quotient where it must hold and saying
 /// what must not hold of it is not the same: that binding leaves out
-/// the rows of a whole zero, which `unless` keeps. Of a variable there
+/// the rows of a zero, which `unless` keeps. Of a variable there
 /// is no rewrite to suggest.
 fn unaskable_quotient(by: Option<&Term>, is: Option<&Term>) -> String {
     let divisor = match by {
@@ -253,8 +252,7 @@ fn unaskable_quotient(by: Option<&Term>, is: Option<&Term>) -> String {
         _ => "the divisor".to_string(),
     };
     let lead = "a quotient inside what must not hold by a divisor a premise binds";
-    let why = "Dialog-DB negates one proposition, which cannot say that a whole zero divides \
-               nothing";
+    let why = "Dialog-DB negates one proposition, which cannot say that a zero divides nothing";
     match is {
         Some(Term::Variable(name)) if !crate::syntax::unwritten(name) => format!(
             "{lead}, of a result that is a variable, ?{name}: {why}, and the notation has no \
@@ -262,8 +260,7 @@ fn unaskable_quotient(by: Option<&Term>, is: Option<&Term>) -> String {
         ),
         _ => format!(
             "{lead}, of a result that is `_`: {why}. It holds exactly where no quotient \
-             exists: where {divisor} is a whole zero, where the quotient is no number (`0.0 / \
-             0.0`), or where the dividend holds no number. Of a dividend and a divisor read \
+             exists: where {divisor} is a zero, or where the dividend holds no number. Of a dividend and a divisor read \
              as naturals or integers that is `({divisor} = 0)`"
         ),
     }
@@ -3022,11 +3019,7 @@ impl Scope {
         let mut computed = Map::new();
         for (cell, operand) in cells {
             let operand = match selector {
-                QUOTIENT => {
-                    let whole = Primitive::singleton(dialog_query::types::Type::UnsignedInt)
-                        .union(Primitive::singleton(dialog_query::types::Type::SignedInt));
-                    self.operand(operand, ValueKind::Primitive(Primitive::ANY.without(whole)))?
-                }
+                QUOTIENT => self.operand(operand, ValueKind::Primitive(Primitive::FRACTIONAL))?,
                 _ => operand,
             };
             computed.insert(cell, operand);
@@ -3069,15 +3062,13 @@ impl Scope {
     /// A quotient of `of` by `by` that is `is`, each as written: the
     /// engine's `math/quotient` of the two read as floats
     /// ([`Self::arithmetic`]), where a division by `by` is one at all. A
-    /// natural or an integer zero divides nothing, as the engine's
-    /// quotient of naturals or integers answers nothing of it (#1042),
-    /// and a float zero divides as a float does, into an infinity. A zero
-    /// written out, `0`, `0.0` or `-0.0`, is the number zero, and divides
-    /// nothing.
+    /// zero divides nothing, of whatever type and however it reaches the
+    /// divisor, written out, bound by `=` or read from data.
     ///
     /// Where the quotient must hold, the engine's own quotient of `1` by
     /// `by` as it is read is asked beside it: it answers of every divisor
-    /// but a whole zero, `1.0 / 0.0` being an infinity. Inside what must
+    /// but a zero. The engine's quotient answers nothing of any zero by
+    /// itself, but the premise is part of the rules stored. Inside what must
     /// not hold, which Dialog-DB negates as one proposition, no such
     /// premise can stand beside it: a zero written out makes a quotient
     /// that never holds, and a divisor a premise binds divides as a float
