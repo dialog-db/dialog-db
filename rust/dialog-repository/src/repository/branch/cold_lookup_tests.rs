@@ -10,7 +10,7 @@ use dialog_corpus::{
     Cardinality, Changes, Entity, Fact, FetchBudget, Instruction, Relation as CorpusRelation,
     Speculation, Statement as _, Value,
 };
-use dialog_credentials::Credential;
+use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
@@ -30,8 +30,8 @@ use serde_json::json;
 use crate::helpers::{Counting, Order, connect};
 use crate::layer::held_ahead;
 use crate::{
-    Branch, CommitError, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress,
-    memory_layer,
+    Branch, CommitError, Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _,
+    SiteAddress, memory_layer,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -58,7 +58,7 @@ const COMMIT_TRIPS: usize = 7;
 /// looking the rows up one by one after that takes 10.
 const LAYERED_TRIPS: usize = 7;
 
-type Env = Counting<Peer<VolatileSpace, Session>>;
+pub(super) type Env = Counting<Peer<VolatileSpace, Session>>;
 
 fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
     Ok(Instruction::Assert(
@@ -117,7 +117,7 @@ fn query(cardinality: &str) -> Result<ConceptQuery> {
 
 /// A replica at the head of an upstream holding the entities and the effect.
 async fn cold_replica() -> Result<(Env, Branch)> {
-    replica_of(async |upstream, operator| {
+    replica_of(async |_, upstream, operator| {
         let mut facts = Vec::new();
         for at in 0..ENTITIES {
             let of = entity(at);
@@ -153,8 +153,12 @@ fn entity(at: usize) -> String {
 /// A replica at the head of the upstream `write` writes, that holds none of
 /// its blocks, each block it fetches counted, and that fetches nothing on a
 /// guess.
-async fn replica_of(
-    write: impl AsyncFnOnce(&Branch, &Peer<VolatileSpace, Session>) -> Result<()>,
+pub(super) async fn replica_of(
+    write: impl AsyncFnOnce(
+        &Repository<SignerCredential>,
+        &Branch,
+        &Peer<VolatileSpace, Session>,
+    ) -> Result<()>,
 ) -> Result<(Env, Branch)> {
     let seed = Seed::new(1396);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -179,7 +183,7 @@ async fn replica_of(
     let upstream = repository.branch("main").open().perform(&operator).await?;
     let served = remote.branch("main").open().perform(&operator).await?;
     upstream.set_upstream(served).perform(&operator).await?;
-    write(&upstream, &operator).await?;
+    write(&repository, &upstream, &operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
 
     let (session, peer) = test_session_with_peer().await;
@@ -359,7 +363,7 @@ async fn it_reads_a_relation_of_several_layers_once_for_an_unless() -> Result<()
         }]
     }))?;
     for order in Order::ALL {
-        let (env, branch) = replica_of(async |upstream, operator| {
+        let (env, branch) = replica_of(async |_, upstream, operator| {
             let layers = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?];
             upstream
                 .transact(|mut transaction| {
@@ -423,7 +427,7 @@ async fn it_holds_few_large_rows_of_the_layers_it_reads_on() -> Result<()> {
     // The primary's values are asked for in more than one go, so it is
     // waited for while the others have theirs.
     const FIRST: usize = 40;
-    let (env, branch) = replica_of(async |upstream, operator| {
+    let (env, branch) = replica_of(async |_, upstream, operator| {
         let layers = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?];
         upstream
             .transact(|mut transaction| {
