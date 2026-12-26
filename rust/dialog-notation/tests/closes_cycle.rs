@@ -9,6 +9,8 @@ mod session;
 use session::Notebook;
 
 use anyhow::Result;
+use dialog_notation::{Analyzer, ApplyError, apply, check};
+use dialog_repository::{CommitError, RuleError};
 
 /// Submit `texts` in turn, and expect the last refused for a cycle through
 /// each of `relations`, with `asked` answered as before.
@@ -85,24 +87,57 @@ async fn it_refuses_a_loop_through_one_value_read_at_a_constant() -> Result<()> 
     Ok(())
 }
 
-const NUMBERS: &str = "(claim (:t/base integer) :app.t/base)\n\
-                       (claim (:t/p integer) :app.t/p)\n\
-                       (claim (:t/q* integer) :app.t/q)\n\
+const NUMBERS: &str = "(claim (:t/base natural) :app.t/base)\n\
+                       (claim (:t/p natural) :app.t/p)\n\
+                       (claim (:t/q* natural) :app.t/q)\n\
                        (assert (t:1 :t/base 1))";
 
 /// A read of what the loop concludes if it is there.
 #[dialog_common::test]
 async fn it_refuses_a_loop_through_an_optional_read() -> Result<()> {
-    let one = "(deduce (?t :t/r {:base ?b :q (option ?v)}) \
-               (?t :t/base ?b) (?t :t/p (option ?v)))";
-    let other = "(deduce (?t :t/p ?b) (?t :t/r {:base ?b}))";
-    refused(&[NUMBERS, one, other], ASKED, &["app.t/p"]).await
+    let one = "(deduce (?t :t/q* ?v) (?t :t/base _) (?t :t/p (option ?u)) \
+               ({:source ?u :fallback 0} coalesce ?v))";
+    let other = "(deduce (?t :t/p (count ?v)) (?t :t/q* ?v))";
+    refused(&[NUMBERS, one, other], ASKED, &["app.t/p", "app.t/q"]).await
 }
 
 /// A fold over what the loop concludes.
 #[dialog_common::test]
 async fn it_refuses_a_loop_through_a_fold() -> Result<()> {
-    let one = "(deduce (?t :t/p (max ?v)) (?t :t/q* ?v))";
+    let one = "(deduce (?t :t/p (count ?v)) (?t :t/q* ?v))";
     let other = "(deduce (?t :t/q* ?v) (?t :t/p ?v))";
     refused(&[NUMBERS, one, other], ASKED, &["app.t/p", "app.t/q"]).await
+}
+
+/// The refusal is told with where the rule that closes the loop is written,
+/// so an author who sent several forms knows which one.
+#[dialog_common::test]
+async fn it_says_where_the_rule_is_that_closes_the_loop() -> Result<()> {
+    let book = Notebook::open().await?;
+    let mut analyzer = Analyzer::new()?;
+    let one = "(deduce (?t :t/p true) (?t :t/base true) (unless (?t :t/q true)))";
+    for text in [FLAGS, one] {
+        let checked = check(&analyzer, text);
+        apply(&mut analyzer, &book.branch, &checked, &book.operator).await?;
+    }
+    let text = "(assert (t:2 :t/base true))\n\n  (deduce (?t :t/q true) (?t :t/p ?v))";
+    let checked = check(&analyzer, text);
+    let before = book.branch.revision();
+    let refused = apply(&mut analyzer, &book.branch, &checked, &book.operator)
+        .await
+        .expect_err("it closes a loop");
+    assert!(
+        matches!(
+            &refused,
+            ApplyError::Commit(CommitError::InvalidRule {
+                reason: RuleError::Closes { .. },
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let place = refused.place(&checked).expect("it is written there");
+    assert_eq!((place.start.line, place.start.column), (2, 2));
+    assert_eq!(book.branch.revision(), before, "nothing is written");
+    Ok(())
 }

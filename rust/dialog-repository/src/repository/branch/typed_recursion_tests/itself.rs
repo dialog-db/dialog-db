@@ -315,9 +315,10 @@ async fn part_scenario<S: PeerSpace>(
 }
 
 /// A test of what is written of the relation alone goes round no cycle, and
-/// a cycle through an `unless` that takes two rules is no rule's by itself:
-/// both are accepted. A rule of the second is set aside, and the relation
-/// answers.
+/// is accepted. A cycle through an `unless` that takes two rules is no rule's
+/// by itself, and the commit closing it is refused as that,
+/// `RuleError::Closes`. A rule of one a peer closed is set aside, and the
+/// relation answers.
 async fn accepted_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -348,7 +349,18 @@ async fn accepted_scenario<S: PeerSpace>(
         let tests = unless(order, &a, reads(&[("a", "y/d")]))?;
         let back = copy(order, "y/d", Some("text:"), "y/a", Some("text:"))?;
         install(&branch, operator, &[&back]).await?;
-        install(&branch, operator, &[&tests]).await?;
+        let before = branch.revision();
+        let committed = install(&branch, operator, &[&tests]).await;
+        assert!(
+            matches!(
+                &committed,
+                Err(CommitError::InvalidRule { rule, reason: RuleError::Closes { .. } })
+                    if *rule == tests.this()
+            ),
+            "{name}: {committed:?}"
+        );
+        assert_eq!(branch.revision(), before, "{name}: nothing is written");
+        plant(&branch, operator, &[&tests]).await?;
         assert_eq!(set_aside(&branch, operator).await?.0, [tests.this()]);
         answers_as_held(&branch, operator, held, name).await?;
     }
@@ -363,7 +375,18 @@ async fn accepted_scenario<S: PeerSpace>(
         let tests = unless(order, &concludes, reads(&[("a", "y/d")]))?;
         let back = copy(order, "y/d", Some("text:"), "y/a", Some("text:"))?;
         install(&branch, operator, &[&back]).await?;
-        install(&branch, operator, &[&tests]).await?;
+        let before = branch.revision();
+        let committed = install(&branch, operator, &[&tests]).await;
+        assert!(
+            matches!(
+                &committed,
+                Err(CommitError::InvalidRule { rule, reason: RuleError::Closes { .. } })
+                    if *rule == tests.this()
+            ),
+            "{name}: {committed:?}"
+        );
+        assert_eq!(branch.revision(), before, "{name}: nothing is written");
+        plant(&branch, operator, &[&tests]).await?;
         assert_eq!(set_aside(&branch, operator).await?.0, [tests.this()]);
         answers_as_held(&branch, operator, held, name).await?;
         let rest = read(&branch, operator, "y/c", Some("text:")).await?;

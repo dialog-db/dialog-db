@@ -67,7 +67,9 @@ fn testing(order: Order, absence: Absence, to: &str, tested: &str) -> Result<Ded
 }
 
 /// Whether `committed` is refused for `rule`, closing a cycle through
-/// `cycle` that tests `target` as `absence` says.
+/// `cycle` that tests `target` as `absence` says. A rule that alone tests for
+/// what it concludes under `unless` is refused as that,
+/// `RuleError::TestsItself`.
 fn closes(
     committed: &Result<(), CommitError>,
     rule: &DeductiveRule,
@@ -78,6 +80,15 @@ fn closes(
         .iter()
         .map(|the| on(the))
         .collect::<Result<Vec<_>>>()?;
+    if absence == Absence::Negated && cycle == [target] {
+        return Ok(matches!(
+            committed,
+            Err(CommitError::InvalidRule {
+                rule: named,
+                reason: RuleError::TestsItself { relation, unless },
+            }) if *named == rule.this() && relation == target && unless == &[target]
+        ));
+    }
     let target = on(target)?;
     Ok(matches!(
         committed,
@@ -201,15 +212,15 @@ async fn waiting_scenario<S: PeerSpace>(
             }],
             "when": [
                 reading("x/n", "many", value),
-                reading("q/d", "many", serde_json::json!({ "?": { "name": "d" } }))
-            ],
-            "unless": [reading("x/v", "many", serde_json::json!(7))]
+                reading("q/d", "many", serde_json::json!({ "?": { "name": "d" } })),
+                reading("x/v", "one", serde_json::json!(1))
+            ]
         }))?
         .needing(vec!["q/d".to_string()])?;
     let derives = passing(order, "q/d", "x/s")?;
     let branch = seeded(&repo, operator, "waiting").await?;
     install(&branch, operator, &[&waits]).await?;
-    let round = (&["x/v"][..], (Absence::Negated, "x/v"));
+    let round = (&["x/v"][..], (Absence::Decided, "x/v"));
     refused(&branch, operator, &[&derives], &derives, round, "waiting").await
 }
 

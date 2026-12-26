@@ -4315,7 +4315,9 @@ impl QueryEnv<'_> {
             anew.into_iter()
                 .filter_map(|aside| match &aside.reason {
                     QuarantineReason::Cycle { cycle, tested } => Some((cycle, &aside.rule, tested)),
-                    QuarantineReason::TypedRecursion { .. } => None,
+                    // The rows a read made say that one, and no rule does.
+                    QuarantineReason::TypedRecursion { .. }
+                    | QuarantineReason::Unsettled { .. } => None,
                 })
                 .min_by(|one, other| (one.0, one.1).cmp(&(other.0, other.1)))
                 .map(|(cycle, _, tested)| Closed::Tests(cycle.clone(), tested.clone()))

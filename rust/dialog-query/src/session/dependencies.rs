@@ -947,30 +947,32 @@ impl RuleNames {
     /// Whether a cycle of `rules` may be one through an absence test, over
     /// which the analysis sets a rule aside ([`QuarantineReason::Cycle`]):
     /// `false` only where none of them can make it one. `names` are those on
-    /// it: a rule of the cycle that tests for something else, such as the
-    /// stored state of what it reads, makes it none.
+    /// it, which `on` tells of any name: a rule of the cycle that tests for
+    /// something else, such as the stored state of what it reads, makes it
+    /// none.
     pub fn test_absence<'a>(
         rules: impl IntoIterator<Item = &'a RuleNames>,
-        names: &HashSet<&str>,
+        names: impl IntoIterator<Item = &'a str>,
+        on: impl Fn(&str) -> bool,
     ) -> bool {
         let halves = [NameShape::Symbol, NameShape::Position].map(half_name);
         let collected = |name: &str| {
             let half = name.split_once('/').map(|(_, half)| half);
             half.is_some_and(|half| halves.contains(&half))
         };
-        let opaque = names.iter().copied().any(collected);
+        let opaque = names.into_iter().any(collected);
         let (mut passes, mut makes) = (false, false);
         rules.into_iter().any(|rule| {
             passes |= rule.testing.passes;
             makes |= rule.testing.makes;
-            rule.tests(names) || opaque && rule.testing.opaque || passes && makes
+            rule.tests(&on) || opaque && rule.testing.opaque || passes && makes
         })
     }
 
-    /// Whether it reads one of `names` by a test for absence.
-    fn tests(&self, names: &HashSet<&str>) -> bool {
+    /// Whether it reads a name that is `on` the cycle by a test for absence.
+    fn tests(&self, on: impl Fn(&str) -> bool) -> bool {
         let mut tested = self.names[self.read..].iter();
-        self.testing.folds || tested.any(|(name, _)| names.contains(&**name))
+        self.testing.folds || tested.any(|(name, _)| on(name))
     }
 
     /// Each type the rule, or a concept it reads, gives a name of these:

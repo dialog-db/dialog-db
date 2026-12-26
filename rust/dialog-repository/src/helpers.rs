@@ -1460,7 +1460,7 @@ pub(crate) async fn prune_unreachable<Env: RegistryEnv>(
 pub async fn arrive<Env>(
     branch: &crate::Branch,
     env: &Env,
-    changes: dialog_corpus::Changes,
+    mut changes: dialog_corpus::Changes,
 ) -> Result<crate::Revision, crate::CommitError>
 where
     Env: Provider<BlobImport>
@@ -1484,6 +1484,12 @@ where
         + 'static,
 {
     use futures_util::stream::iter;
+    // What names `memory:` is a fact of the primary, as a commit takes it. A
+    // branch alone holds no other layer to write.
+    for (layer, share) in changes.take_shares() {
+        assert_eq!(layer, crate::memory_layer(), "it arrives in the primary");
+        changes.merge(share);
+    }
     Box::pin(
         branch
             .commit(iter(changes.into_instructions()))

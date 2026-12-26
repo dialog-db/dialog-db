@@ -458,15 +458,11 @@ async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session:
         .await?;
     branch.refresh(&session).await?;
     said("retracted", false).await?;
-    branch
-        .transaction()
-        .assert(rule)
-        .commit()
-        .publish()
-        .perform(&session)
-        .await?;
+    let mut arriving = Changes::new();
+    rule.assert(&mut arriving);
+    dialog_repository::arrive(&branch, &session, arriving).await?;
     branch.refresh(&session).await?;
-    said("asserted again", true).await?;
+    said("arrived again", true).await?;
     Ok(())
 }
 

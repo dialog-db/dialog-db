@@ -257,7 +257,11 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
             Ok((_, told)) => return Ok(Some(told)),
             Err(refused) => refused,
         };
-        if !format!("{refused:#}").contains("closes-cycle: ") {
+        let message = format!("{refused:#}");
+        if !["closes-cycle: ", "tests-itself: "]
+            .iter()
+            .any(|code| message.contains(code))
+        {
             return Err(refused);
         }
         let checked = check(&self.analyzer, text);
