@@ -383,6 +383,14 @@ fn compile_folding<T: Compile>(
     compile_rule_as::<T>(conclusion, premises, reduce, spelling, Some((writes, true)))
 }
 
+/// Whether a deductive rule is stored by its canonical definition: a prototype
+/// that measures #1630, not to land.
+pub fn switched() -> bool {
+    static SWITCHED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("PROBE_1630_SWITCH").is_ok());
+    *SWITCHED
+}
+
 /// When a compiled rule takes its canonical spelling, and whether that
 /// spelling is one a body may store.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -897,7 +905,7 @@ fn compile_rule_as<T: Compile>(
     }
     let mut analysis = analysis;
     analysis.shaped = shaped;
-    if spelling == Spelling::Deferred {
+    if spelling == Spelling::Deferred || (spelling == Spelling::Stored && switched()) {
         analysis.writes = writes.map(Arc::new);
         return Ok(T::from_analysis(analysis));
     }

@@ -95,6 +95,20 @@ struct Named {
     deferred: Option<Arc<Identity>>,
     /// The rule's identity.
     entity: Entity,
+    /// The body, of a rule stored by its canonical definition.
+    body: Option<Vec<u8>>,
+}
+
+/// What names a rule that is stored as `value`.
+fn stored(value: &crate::corpus::Value) -> Named {
+    let crate::corpus::Value::Composite(held) = value else {
+        panic!("a definition is a composite");
+    };
+    Named {
+        deferred: None,
+        entity: identity::entity("rule:", value.reference()),
+        body: Some(held.to_bytes().to_vec()),
+    }
 }
 
 /// Why a rule compiled without its spelling has one: as it compiled it
@@ -696,7 +710,11 @@ impl DeductiveRule {
     /// rule's identity on every read asks this, and leaves such a rule
     /// unkeyed, as a rule the engine writes for itself always was.
     pub fn compiled_identity(&self) -> Option<Entity> {
-        self.analysis.canonical.as_ref()?;
+        if self.analysis.canonical.is_none()
+            && !(crate::rule::switched() && self.identity.get().is_some())
+        {
+            return None;
+        }
         Some(self.identity())
     }
 
@@ -747,6 +765,11 @@ impl DeductiveRule {
     fn named(&self) -> &Named {
         self.identity.get_or_init(|| {
             let analysis = &self.analysis;
+            if crate::rule::switched() && analysis.canonical.is_none() {
+                let definition =
+                    crate::definition::Definition::try_from(self).expect("a definition");
+                return stored(&definition.canonical().expect("a canonical value"));
+            }
             let deferred = match &analysis.canonical {
                 Some(_) => None,
                 None => {
@@ -784,6 +807,7 @@ impl DeductiveRule {
             Named {
                 deferred,
                 entity: identity::entity("rule:", reference),
+                body: None,
             }
         })
     }
@@ -881,6 +905,9 @@ impl DeductiveRule {
     /// reads one relation into two fields. No store holds such a body: a
     /// commit reads every rule body back, and refuses what does not read.
     pub fn encode(&self) -> Vec<u8> {
+        if crate::rule::switched() {
+            return self.named().body.clone().expect("a body");
+        }
         let spelling = self.canonical_spelling();
         if let Some(writes) = &spelling.writes {
             let body = Borrowed::new(
@@ -935,7 +962,26 @@ impl DeductiveRule {
     /// [`decode`](Self::decode), saying which way it failed: the bytes
     /// decode to no descriptor, or the descriptor does not compile.
     pub fn read(bytes: &[u8]) -> Result<Self, body::BodyError> {
+        if crate::rule::switched() {
+            return Self::read_definition(bytes);
+        }
         Self::read_stamped(body::Stamp::of(bytes))
+    }
+
+    /// The rule whose canonical definition `bytes` hold.
+    pub fn read_definition(bytes: &[u8]) -> Result<Self, body::BodyError> {
+        let value = crate::corpus::Composite::from_bytes(bytes)
+            .map(crate::corpus::Value::Composite)
+            .map_err(|error| body::BodyError::Undecodable(error.to_string()))?;
+        let lowered = crate::definition::Definition::read(&value)
+            .map_err(|error| body::BodyError::Undecodable(error.to_string()))?
+            .lower()
+            .map_err(|error| body::BodyError::IllTyped(error.to_string()))?;
+        let crate::definition::Lowered::Deduce(rule) = lowered else {
+            return Err(body::BodyError::Undecodable("an induction".into()));
+        };
+        rule.identity.get_or_init(|| stored(&value));
+        Ok(*rule)
     }
 
     /// [`read`](Self::read) of a body whose [`Stamp`](body::Stamp) the

@@ -562,7 +562,11 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
     if let Some(format) = format.filter(|format| *format > FORMAT) {
         return Err(RuleError::Newer { format });
     }
-    let deductive = match hydrate_deductive(stamp) {
+    let read = match dialog_query::rule::switched() {
+        true => hydrate_definition(bytes),
+        false => hydrate_deductive(stamp),
+    };
+    let deductive = match read {
         Ok(rule) if rule.stored_as(entity) => {
             // A deduction into the reserved namespace would forge what
             // every reader of it sees: it is no rule here, whoever wrote
@@ -1340,6 +1344,11 @@ pub(crate) fn unknown_layer(rule: &Hydrated) -> Option<Entity> {
         }
     });
     unknown
+}
+
+#[tracing::instrument(skip_all, name = "hydrate_rule")]
+fn hydrate_definition(bytes: &[u8]) -> Result<DeductiveRule, BodyError> {
+    DeductiveRule::read_definition(bytes)
 }
 
 /// The deductive rule `bytes` hold, in the `hydrate_rule` span: one per
