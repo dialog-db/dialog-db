@@ -29,7 +29,7 @@ const CLAIMS: &str = r#"(claim (:t/name text) :xyz.t/name)
 /// forged fact under it holds: the select's own steps' conclusions.
 fn reported(document: &str) -> Result<Vec<(String, dialog_corpus::Value)>> {
     let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&analyzer, document);
+    let checked = dialog_notation::compiler::check(&analyzer, document);
     let mut found = Vec::new();
     for step in checked.steps() {
         if let Step::Query(query) = step

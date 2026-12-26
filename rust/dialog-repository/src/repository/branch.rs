@@ -262,6 +262,8 @@ pub(crate) mod rewritten_fact_tests;
 #[cfg(test)]
 mod rule_cause_layer_tests;
 #[cfg(test)]
+mod rule_dispatch_tests;
+#[cfg(test)]
 mod rule_field_identity_tests;
 #[cfg(test)]
 mod rule_fold_tests;
@@ -303,6 +305,8 @@ mod subscribe_number_tests;
 mod subscribe_rule_tests;
 #[cfg(test)]
 mod supplied_tests;
+#[cfg(test)]
+mod syntax_rule_tests;
 #[cfg(test)]
 mod typed_read_tests;
 #[cfg(test)]

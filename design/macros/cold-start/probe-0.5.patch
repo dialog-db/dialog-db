@@ -1,0 +1,105 @@
+diff --git a/rust/dialog-soak/src/first_load_tests.rs b/rust/dialog-soak/src/first_load_tests.rs
+new file mode 100644
+index 000000000..258dbc76f
+--- /dev/null
++++ b/rust/dialog-soak/src/first_load_tests.rs
+@@ -0,0 +1,75 @@
++//! Spike: the first load of a page on a cold replica.
++#![allow(deprecated)]
++use anyhow::{Context as _, Result};
++use dialog_common::helpers::entropy;
++use dialog_query::rule::DeductiveRuleDescriptor;
++use dialog_query::{ConceptConclusion, ConceptQuery, DeductiveRule, Output as _, Parameters, Term, Query};
++use dialog_remote_fs::simulation::{self, NetworkShape};
++use dialog_repository::Download;
++use serde_json::json;
++use crate::scenario::{DEFAULT_SEED, Kind, Scenario, Site, measured};
++
++fn other(at: usize) -> Result<DeductiveRule> {
++    let d: DeductiveRuleDescriptor = serde_json::from_value(json!({
++        "deduce": { "with": { "title": { "the": format!("app.t{at}/title"), "as": "text:" }, "rank": { "the": format!("app.t{at}/rank"), "as": "text:" } } },
++        "when": [{ "assert": { "with": { "title": { "the": format!("raw.t{at}/title"), "as": "text:" }, "rank": { "the": format!("raw.t{at}/rank"), "as": "text:" }, "status": { "the": format!("raw.t{at}/status"), "as": "text:" } } },
++          "where": { "this": { "?": { "name": "this" } }, "title": { "?": { "name": "title" } }, "rank": { "?": { "name": "rank" } }, "status": "open" } }]
++    }))?;
++    Ok(d.compile()?)
++}
++
++#[tokio::test(start_paused = true)]
++async fn first_load() -> Result<()> {
++    let list = |n: &str, d: &str| -> Vec<usize> { std::env::var(n).unwrap_or(d.into()).split(',').map(|v| v.parse().unwrap()).collect() };
++    for entities in list("ENTITIES", "1000,8000") { for others in list("RULES", "135,1500") { for macros in list("MACROS", MACROS) {
++    for net in ["none", "broadband", "mobile"] {
++        let network: Option<NetworkShape> = match net { "none" => None, name => shape(name) };
++        let scenario = Scenario { kind: Kind::Join, entities, commits: 8, members: 5, network, network_label: net.into(),
++            vault_dir: std::env::temp_dir().join("first-load"), seed: DEFAULT_SEED };
++        let _entropy = entropy::seed(scenario.seed);
++        let site = Site::seed(&scenario).await?;
++        let mut t = site.branch.transaction().assert(other(0)?);
++        for at in 1..others { t = t.assert(other(at)?); }
++        t.commit().publish().perform(&site.operator).await?;
++        seed_macros(&site, macros).await?;
++        site.branch.push().perform(&site.operator).await?.context("pushed")?;
++        simulation::configure(network);
++        simulation::lockstep(network.is_none());
++        simulation::reset_tally();
++        let mut phases = Vec::new();
++        for way in WAYS {
++            let (client, operator) = site.mount(&way.replace('+', "-")).await?;
++            client.pull(Download::MinimalRanges).perform(&operator).await?;
++            measured(way, &mut phases, async {
++                before(way, &client, &operator).await?;
++                if way.contains("cards") {
++                    let cards: Vec<crate::join::Card> = client.query().select(Query::<crate::join::Card> { this: Term::var("this"), title: Term::var("title"), status: Term::var("status"), rank: Term::var("rank"), reporter: Term::var("reporter"), created: Term::var("created") }).perform(&operator).try_vec().await?;
++                    anyhow::ensure!(cards.len() == entities);
++                }
++                if way.contains("open") {
++                    let mut terms = Parameters::new();
++                    for n in ["this", "title", "rank"] { terms.insert(n.into(), Term::var(n)); }
++                    let query = ConceptQuery { predicate: crate::join::open_card_descriptor()?, terms };
++                    let rows: Vec<ConceptConclusion> = client.query().select(query).perform(&operator).try_vec().await?;
++                    anyhow::ensure!(!rows.is_empty());
++                }
++                Ok(())
++            }).await?;
++        }
++        simulation::configure(None);
++        simulation::lockstep(false);
++        let _ = std::fs::remove_dir_all(&site.run_dir);
++        for p in phases {
++            println!("%% e{entities} r{others} m{macros} {net:9} {:22} trips {:3} blocks {:4} kB {:6} ms {:6}", p.name, p.round_trips.unwrap(), p.unique_blocks, p.traffic.bytes / 1024, p.virtual_ms);
++        }
++    } } } }
++    Ok(())
++}
++fn shape(name: &str) -> Option<NetworkShape> {
++    Some(NetworkShape::parse(match name { "broadband" => "latency=30ms,auth=50ms,bandwidth=100mbps", _ => "latency=80ms,auth=120ms,bandwidth=20mbps" }).unwrap())
++}
++const MACROS: &str = "0";
++const WAYS: [&str; 2] = ["cards", "open"];
++type Operator = dialog_peer::Peer<dialog_storage::provider::storage::VolatileSpace, dialog_peer::Session>;
++async fn seed_macros(_: &Site, _: usize) -> Result<()> { Ok(()) }
++async fn before(_: &str, _: &dialog_repository::Branch, _: &Operator) -> Result<()> { Ok(()) }
+diff --git a/rust/dialog-soak/src/join.rs b/rust/dialog-soak/src/join.rs
+index d2514433a..40d30276d 100644
+--- a/rust/dialog-soak/src/join.rs
++++ b/rust/dialog-soak/src/join.rs
+@@ -225,7 +225,7 @@ pub(crate) fn meta_facts(members: usize) -> Result<Vec<Instruction>> {
+ /// The concept the seeded rule derives: an open card, title and rank
+ /// projected off the bug entity. No `open/*` fact is ever written, so
+ /// every row exists only through the rule.
+-fn open_card_descriptor() -> Result<ConceptDescriptor> {
++pub(crate) fn open_card_descriptor() -> Result<ConceptDescriptor> {
+     Ok(serde_json::from_value(serde_json::json!({
+         "with": {
+             "title": { "the": "open/title", "as": "text:" },
+diff --git a/rust/dialog-soak/src/lib.rs b/rust/dialog-soak/src/lib.rs
+index 8a80669b5..fc3d23d2b 100644
+--- a/rust/dialog-soak/src/lib.rs
++++ b/rust/dialog-soak/src/lib.rs
+@@ -52,3 +52,6 @@ pub use compare::{Against, Comparison, Row, Verdict, compare_dirs};
+ pub use report::{PhaseReport, Report, TallyRows};
+ pub use scenario::{DEFAULT_SEED, Kind, SEED_VARIABLE, Scenario, Seeding, run};
+ pub use sweep::{SweepConfig, sweep};
++
++#[cfg(test)]
++mod first_load_tests;

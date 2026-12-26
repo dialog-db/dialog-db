@@ -493,6 +493,13 @@ pub(crate) fn reads_a_fold(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> boo
         || fold_beside(tree).is_some()
 }
 
+/// Whether the pattern of the select `tree` gathers the rows of its
+/// premises, `(select (?t :out/m (max ?v)) (?t :c/v* ?v))`.
+#[cfg(feature = "repository")]
+pub(crate) fn folds_rows(tree: &Syntax) -> bool {
+    head_fold(tree).is_some() || fold_beside(tree).is_some()
+}
+
 /// Of a select whose head writes several relations, `(?t :out/m (max
 /// ?v) :c/name ?n)`, its head and a variable one of them folds that a
 /// premise names where it could bind it ([`named_by_a_premise`]): a fold
@@ -1615,7 +1622,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{BINDINGS_ASKED, lift_head};
-    use crate::{Analyzer, Error, check, parse};
+    use crate::check::check;
+    use crate::{Analyzer, Error, parse};
 
     /// A head fold's refusal asks once of each variable whether a premise
     /// binds it, however many premises name it: `?a` below is named by
