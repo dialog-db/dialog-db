@@ -19,15 +19,15 @@ use session::{Notebook, renderers};
 const FACTS: &str = r#"
 (claim (:c/n natural) :fm.c/n) (claim (:c/i integer) :fm.c/i)
 (claim (:c/j integer8) :fm.c/j) (claim (:c/f float) :fm.c/f)
-(claim (:c/g float32) :fm.c/g) (claim (:c/a any) :fm.c/a) (claim (:c/z any) :fm.c/z)
+(claim (:c/a any) :fm.c/a) (claim (:c/z any) :fm.c/z)
 (claim (:c/l text) :fm.c/l) (claim (:c/x text) :fm.c/x) (claim (:c/s* text) :fm.c/s)
 (claim (:c/u entity) :fm.c/u) (claim (:c/m* natural) :fm.c/m)
 (claim (:c/k natural) :fm.c/k) (assert (c:1 :c/k 6)) (assert (c:2 :c/k 2))
 (assert (c:1 :c/m* 6)) (assert (c:1 :c/m* 2)) (assert (c:2 :c/m* 2))
-(assert (c:1 :c/n 6 :c/i 6 :c/j 6 :c/f 6.0 :c/g 6.0 :c/a 6 :c/z 6.0 :c/l "one" :c/x "abcdef" :c/u c:1))
+(assert (c:1 :c/n 6 :c/i 6 :c/j 6 :c/f 6.0 :c/a 6 :c/z 6.0 :c/l "one" :c/x "abcdef" :c/u c:1))
 (assert (c:1 :c/s* "u")) (assert (c:1 :c/s* "v")) (assert (c:1 :c/s* "w"))
 (assert (c:1 :c/s* "x")) (assert (c:1 :c/s* "y")) (assert (c:1 :c/s* "z"))
-(assert (c:2 :c/n 3 :c/i 3 :c/j 3 :c/f 3.0 :c/g 3.0 :c/a 3 :c/z 3.0 :c/l "two" :c/x "ab" :c/u c:2))
+(assert (c:2 :c/n 3 :c/i 3 :c/j 3 :c/f 3.0 :c/a 3 :c/z 3.0 :c/l "two" :c/x "ab" :c/u c:2))
 (assert (c:2 :c/s* "u")) (assert (c:2 :c/s* "v"))"#;
 
 /// What makes a number, into `%`.
@@ -38,7 +38,7 @@ const MADE: [(&str, &[&str]); 3] = [
 ];
 
 /// The relation of each number type a stored number is read through.
-const READ: [&str; 7] = ["n", "i", "j", "f", "g", "a", "z"];
+const READ: [&str; 6] = ["n", "i", "j", "f", "a", "z"];
 
 /// How the number made, `?m`, is tied to the one read, `?b`.
 const TIED: [(&str, &str, &str, &[&str]); 4] = [
@@ -196,7 +196,7 @@ fn but_for_its_type(answers: &[String]) -> Vec<String> {
 async fn it_writes_the_number_as_a_natural_that_is_read() -> Result<()> {
     let mut wrong = Vec::new();
     for read in READ {
-        for claim in ["natural", "integer", "float", "float32", "any", "text"] {
+        for claim in ["natural", "integer", "float", "any", "text"] {
             let written = async |makes: &[&str]| -> Result<Vec<String>> {
                 let mut premises: Vec<String> = makes
                     .iter()

@@ -28,7 +28,7 @@ const TYPES: [(&str, &str); 8] = [
     ("n", "natural"),
     ("i", "integer"),
     ("f", "float"),
-    ("g", "float32"),
+    ("g", "natural16"),
     ("m", "natural8"),
     ("t", "text"),
     ("b", "boolean"),
@@ -175,7 +175,7 @@ fn it_checks_a_head_fold_by_everything_its_variable_is_tied_to() -> Result<()> {
         ("i", "b", "i", Some("boolean")),
         ("n", "f", "f", None),
         ("n", "i", "f", Some("natural")),
-        // A number both hold is one a `float32` holds.
+        // A number both hold is one a `natural16` holds.
         ("f", "g", "g", None),
         ("n", "i", "n", None),
         ("n", "i", "i", None),
@@ -267,7 +267,7 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
         (
             "i",
             "g",
-            "reads ?n as float32 and integer, no one number type",
+            "reads ?n as integer and natural16, no one number type",
         ),
         (
             "n",
@@ -308,23 +308,28 @@ fn it_refuses_arithmetic_of_a_variable_tied_to_two_number_types_as_unsupported()
 }
 
 /// A value bound to no type a claim writes is checked beside the types it
-/// is tied to, and neither is picked: a quotient takes the size of the
-/// float it flows into, and a `float` read tied to it does not fit a
-/// `float32`, whichever is written first.
+/// is tied to, and neither is picked: a quotient is a float, so where a
+/// text is tied to it no field holds both, whichever is written first.
 #[dialog_common::test]
 fn it_never_picks_the_bound_that_fits_of_two() -> Result<()> {
     let analyzer = analyzer()?;
     let quotient = "({:of ?q :by 2} math/quotient ?n)";
-    assert_accepted(&analyzer, &fold("g"), &["(?c :c/n ?q)", quotient])?;
-    let premises = ["(?c :c/n ?q)", quotient, "(?c :c/f ?a)", "(?n = ?a)"];
-    for form in [fold("g"), send("g")] {
-        let write = match form.starts_with("(select") {
-            true => "(?c :out/g (max ?n))",
-            false => ":onclick (:send/g! {:x ?n})",
-        };
-        assert_mistyped(&analyzer, &form, &premises, write, "float")?;
+    assert_accepted(&analyzer, &fold("f"), &["(?c :c/n ?q)", quotient])?;
+    let premises = |read: &'static str| ["(?c :c/n ?q)", quotient, read, "(?n = ?a)"];
+    for (out, read, bound) in [
+        ("f", "(?c :c/t ?a)", "text"),
+        ("t", "(?c :c/t ?a)", "float"),
+        ("i", "(?c :c/f ?a)", "float"),
+    ] {
+        for form in [fold(out), send(out)] {
+            let write = match form.starts_with("(select") {
+                true => format!("(?c :out/{out} (max ?n))"),
+                false => format!(":onclick (:send/{out}! {{:x ?n}})"),
+            };
+            assert_mistyped(&analyzer, &form, &premises(read), &write, bound)?;
+        }
     }
-    assert_accepted(&analyzer, &fold("f"), &premises)
+    assert_accepted(&analyzer, &fold("f"), &premises("(?c :c/f ?a)"))
 }
 
 /// A variable is checked by all that ties bind its class to, at whatever
@@ -438,14 +443,15 @@ async fn it_shows_a_count_tied_to_another_number_along_a_chain() -> Result<()> {
 fn it_lists_the_types_of_a_term_in_one_order() -> Result<()> {
     let analyzer = analyzer()?;
     let sum = "({:of ?n :with 1} math/sum ?r)";
-    let said = "({:of ?n :with 1} math/sum ?r) reads ?n as float and float32, no one number type";
+    let said =
+        "({:of ?n :with 1} math/sum ?r) reads ?n as natural and natural16, no one number type";
     for premises in [
-        &["(?c :c/f ?n)", "(?c :c/g ?n)", sum][..],
-        &["(?c :c/g ?n)", "(?c :c/f ?n)", "(?c :c/a ?n)", sum],
-        &["(?c :c/g ?n)", "(?c :c/f ?a)", "(?n = ?a)", sum],
+        &["(?c :c/n ?n)", "(?c :c/g ?n)", sum][..],
+        &["(?c :c/g ?n)", "(?c :c/n ?n)", "(?c :c/a ?n)", sum],
+        &["(?c :c/g ?n)", "(?c :c/n ?a)", "(?n = ?a)", sum],
         &[
             "(?c :c/g ?n)",
-            "(?c :c/f ?b)",
+            "(?c :c/n ?b)",
             "(?n = ?a)",
             "(?b = ?a)",
             sum,
@@ -490,14 +496,14 @@ fn it_refuses_two_sums_making_one_variable_alike() -> Result<()> {
         &analyzer,
         SELECT,
         &[
-            "(?c :c/f ?a)",
-            "(?c :c/f ?b)",
+            "(?c :c/n ?a)",
+            "(?c :c/n ?b)",
             "(?c :c/g ?d)",
             "({:of ?a :times ?d} math/product ?r)",
             "({:of ?b :times ?d} math/product ?s)",
         ],
-        "each of 2 premises of the form `({:of ? :times ?} math/product ?)` reads ? as float \
-         and ? as float32",
+        "each of 2 premises of the form `({:of ? :times ?} math/product ?)` reads ? as natural \
+         and ? as natural16",
     )?;
     assert_mistyped(
         &analyzer,

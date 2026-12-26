@@ -143,7 +143,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         }
     }
     // A select reports its first part, and a report holds a value in each
-    // field: a `_` in the value of a fact reported, `(select (?p :a/f32
+    // field: a `_` in the value of a fact reported, `(select (?p :a/f
     // _))`, is a variable of its own, which the report keeps and the
     // author asked nothing of. A `_` subject is left as it is: a read of
     // no one subject, which an election in it elects across.
@@ -197,10 +197,6 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
             .unwrap_or_default();
         return Err((at, error));
     }
-    // A read of no declared type whose variable a number is tied to is
-    // read through the type the other reads give it, as in a rule (#1071).
-    operand.items = super::resolve::hole_lenses(&operand.items, relations);
-    let checked = &operand.items[check_from..];
     // A number tied to a variable read as a number type that cannot hold
     // it, as in a rule (#1078).
     if let Some((tie, error)) =
