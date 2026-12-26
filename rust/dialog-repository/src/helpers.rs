@@ -672,8 +672,30 @@ struct Waves {
     answered: Vec<usize>,
     /// The reads issued since the last wave.
     waiting: Vec<Waker>,
+    /// How many effects the wrapped env has yet to answer.
+    unanswered: usize,
     /// Wakes the driver, for a read issued by a task of its own.
     driver: Option<Waker>,
+}
+
+/// An effect the wrapped env has yet to answer, until this is dropped.
+struct Unanswered(Arc<Mutex<Waves>>);
+
+impl Unanswered {
+    fn note(waves: &Arc<Mutex<Waves>>) -> Self {
+        waves.lock().unanswered += 1;
+        Self(Arc::clone(waves))
+    }
+}
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        let mut waves = self.0.lock();
+        waves.unanswered -= 1;
+        if let Some(driver) = &waves.driver {
+            driver.wake_by_ref();
+        }
+    }
 }
 
 /// Notes that work it was handed to can go on.
@@ -845,18 +867,21 @@ impl<P> Counting<P> {
     ///
     /// Every read waits until `work` can go no further without one, and all
     /// that wait are answered together. So the count follows what depends on
-    /// what, never the time a read or a computation takes. Each read stands for
+    /// what, never the time a read or a computation takes. An effect the
+    /// wrapped env has yet to answer is waited for first: a browser signs
+    /// outside the program, and `work` goes on after it with no read. Each read stands for
     /// one of a remote, and says so ([`Routes::ask`]). The rounds of
     /// [`Counting::in_rounds`] are of what goes to a remote alone.
     pub async fn in_waves<F: Future>(&self, work: F) -> (F::Output, Vec<usize>)
     where
         P: dialog_common::Holds,
     {
-        *self.waves.lock() = Waves {
-            held: true,
-            remote: Some(crate::Routes::of(&self.inner)),
-            ..Waves::default()
-        };
+        {
+            let mut waves = self.waves.lock();
+            waves.held = true;
+            waves.remote = Some(crate::Routes::of(&self.inner));
+            waves.answered.clear();
+        }
         let mut work = Box::pin(work);
         let output = poll_fn(|context| {
             let woken = Arc::new(Woken {
@@ -875,6 +900,9 @@ impl<P> Counting<P> {
                 }
                 let waiting = {
                     let mut waves = self.waves.lock();
+                    if waves.unanswered > 0 {
+                        return Poll::Pending;
+                    }
                     let waiting = take(&mut waves.waiting);
                     if !waiting.is_empty() {
                         waves.answered.push(waiting.len());
@@ -889,7 +917,14 @@ impl<P> Counting<P> {
             }
         })
         .await;
-        (output, take(&mut *self.waves.lock()).answered)
+        let mut waves = self.waves.lock();
+        waves.held = false;
+        waves.driver = None;
+        let left = take(&mut waves.waiting);
+        let answered = take(&mut waves.answered);
+        drop(waves);
+        left.into_iter().for_each(Waker::wake);
+        (output, answered)
     }
 
     /// Waits for the wave that answers a read issued now, where reads are
@@ -1055,6 +1090,7 @@ impl<P> Counting<P> {
             &self.reads
         } else {
             let _running = self.gate.begin(None).await;
+            let _unanswered = Unanswered::note(&self.waves);
             return Beside::run(&self.rounds, self.inner.execute(input)).await;
         };
 
@@ -1094,7 +1130,9 @@ impl<P> Counting<P> {
         // the round: the reader may be gone by then, and the block has been
         // fetched and may have been read all the same.
         let answer = async {
+            let unanswered = Unanswered::note(&self.waves);
             let output = self.inner.execute(input).await;
+            drop(unanswered);
             if name == type_name::<crate::Hydrate>()
                 && let Some(Ok(Some(block))) =
                     (&output as &dyn Any).downcast_ref::<<crate::Hydrate as Command>::Output>()
