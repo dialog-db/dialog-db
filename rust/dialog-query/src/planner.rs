@@ -11,8 +11,8 @@ use feasibility::Needs;
 pub(crate) use feasibility::categorize;
 pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
+pub(crate) use plan::field_kind;
 pub use plan::*;
-pub(crate) use plan::{as_stored, field_kind, holds_every_number};
 
 use crate::attribute::query::AttributeQuery;
 use crate::attribute::query::all::pushes_interval;
@@ -61,7 +61,7 @@ pub struct Planner {
     /// The variables the rule reads through a sized number type, never absent,
     /// each with its type: what a formula under `unless` reads its outputs
     /// through ([`Header::viewed`]). Set when the premises are narrowed.
-    floated: Vec<(String, Kind)>,
+    sized: Vec<(String, Kind)>,
 }
 
 impl Planner {
@@ -77,7 +77,7 @@ impl Planner {
             ranged: None,
             proved: None,
             relative: None,
-            floated: Vec::new(),
+            sized: Vec::new(),
         }
     }
 
@@ -414,7 +414,7 @@ impl Planner {
             )
         });
         let outputs = match formulas {
-            true => tied_to_floats(&self.premises, &types),
+            true => tied_to_sized(&self.premises, &types),
             false => None,
         };
         let keys = match &proved {
@@ -452,7 +452,7 @@ impl Planner {
         self.proved = proved;
         self.relative = relative_ranges(&self.premises);
         if formulas {
-            self.floated = outputs
+            self.sized = outputs
                 .as_ref()
                 .unwrap_or(&*types)
                 .iter()
@@ -478,7 +478,7 @@ impl Planner {
             Premise::Assert(Proposition::Formula(formula)) => (formula, true),
             _ => return None,
         };
-        if self.floated.is_empty() {
+        if self.sized.is_empty() {
             return None;
         }
         let cells = formula.cells();
@@ -496,9 +496,9 @@ impl Planner {
                     true => name.strip_suffix(plan::DERIVED)?,
                     false => name,
                 };
-                self.floated
+                self.sized
                     .iter()
-                    .find(|(floated, _)| floated == read)
+                    .find(|(sized, _)| sized == read)
                     .map(|(_, kind)| (name.to_string(), kind.clone()))
             })
             .collect();
@@ -1154,11 +1154,11 @@ fn takes_proved_range(query: &AttributeQuery, proved: &Environment) -> bool {
 /// where it must hold ties to one a sized number type reads typed as that
 /// one is, `None` where there is none: a formula deriving such a variable reads what it
 /// makes through the type ([`plan::viewed_outputs`]), as it does deriving
-/// the variable tied to it, so `?r` read as `float:32` and `(?r == ?q)`
-/// of a quotient `?q` compare the `float:32` nearest the quotient, as the
+/// the variable tied to it, so `?r` read as `natural:8` and `(?r == ?q)`
+/// of a quotient `?q` compare the whole number below the quotient, as the
 /// quotient written into `?r` does.
-fn tied_to_floats(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
-    let floated = |name: &str| {
+fn tied_to_sized(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
+    let sized = |name: &str| {
         types
             .get(name)
             .filter(|kind| kind.sized_view().is_some() && !kind.is_optional())
@@ -1177,7 +1177,7 @@ fn tied_to_floats(premises: &[Premise], types: &TypeEnv) -> Option<TypeEnv> {
         let (Some(this), Some(is)) = (this.name(), is.name()) else {
             continue;
         };
-        match (floated(this), floated(is)) {
+        match (sized(this), sized(is)) {
             (Some(kind), None) => tied.push((is.to_string(), kind.clone())),
             (None, Some(kind)) => tied.push((this.to_string(), kind.clone())),
             _ => {}
@@ -1201,7 +1201,7 @@ impl From<Vec<Premise>> for Planner {
             ranged: None,
             proved: None,
             relative: None,
-            floated: Vec::new(),
+            sized: Vec::new(),
         }
     }
 }

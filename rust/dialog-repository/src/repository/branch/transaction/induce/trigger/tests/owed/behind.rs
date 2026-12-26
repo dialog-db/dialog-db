@@ -276,6 +276,73 @@ async fn moved_on<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Re
     Ok(())
 }
 
+/// An effect saved again unchanged, while its layer is away or as it comes
+/// back, fires once for each fact that stands: a save installs it, and an
+/// effect that is installed runs over what holds. That is what it does where
+/// its layer was never away (`read`). Saved in another layer too, it fires
+/// with that one.
+async fn saved_again<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Result<()> {
+    let repo = test_repo(&operator, &peer).await;
+    let settled = mint_apart(&repo, &operator, "settled", done(&["doc:1"])?).await?;
+    let arrived = mint_apart(&repo, &operator, "settled", done(&["doc:2"])?).await?;
+    for (case, times, while_away, elsewhere) in [
+        ("read", 1, false, false),
+        ("returns", 1, false, false),
+        ("away", 1, true, false),
+        ("twice", 2, true, false),
+        ("elsewhere", 1, false, true),
+    ] {
+        let donor = format!("rule-{case}");
+        let mut rule = mint_apart(&repo, &operator, &donor, effect_on(NOTES)?).await?;
+        let branch = layered(&repo, &operator, case, &["doc:1", "doc:2", "doc:3"]).await?;
+        point_at(&branch, &operator, OTHER, &rule).await?;
+        point(&branch, &operator, &settled).await?;
+        stacked!(branch, &operator, note("doc:5")?);
+        assert_eq!(fired(&branch, &operator).await?, [row("doc:1", "a")]);
+
+        let mut away = vec![(root(&rule), Fault::Away)];
+        point(&branch, &operator, &arrived).await?;
+        if case != "read" {
+            let failed = commit_without(&repo, &operator, case, &away, note("doc:6")?).await?;
+            assert!(failed > 0, "{case}: the commit asked for the layer");
+        }
+        for at in 0..times {
+            let again = mint_apart(&repo, &operator, &donor, effect_on(NOTES)?).await?;
+            assert_ne!(root(&again), root(&rule), "{case}: it was written again");
+            rule = again;
+            point_at(&branch, &operator, OTHER, &rule).await?;
+            if while_away {
+                away.push((root(&rule), Fault::Away));
+                let body = note(&format!("doc:7{at}"))?;
+                commit_without(&repo, &operator, case, &away, body).await?;
+            }
+        }
+        HeldCaches::of(&operator).clear();
+        let branch = repo.branch(case).open().perform(&operator).await?;
+        if elsewhere {
+            stacked!(branch, &operator, effect_on(NOTES)?);
+        }
+        stacked!(branch, &operator, note("doc:8")?);
+        assert_eq!(
+            fired(&branch, &operator).await?,
+            [row("doc:1", "a"), row("doc:2", "a")],
+            "{case}"
+        );
+        for at in 0..2 {
+            stacked!(branch, &operator, note(&format!("doc:2{at}"))?);
+            assert_eq!(fired(&branch, &operator).await?, NONE, "{case}: once");
+        }
+        // It goes on firing on what comes later.
+        stacked!(branch, &operator, write(NOTES, "cmd/done", "doc:3", "a")?);
+        assert_eq!(
+            fired(&branch, &operator).await?,
+            [row("doc:3", "a")],
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
 /// A layer that arrives with an effect and reads but for one block, whichever
 /// that is, fires once on what another received with it. The commit that asks
 /// for the block of the rule's body and finds it away is refused, and nothing
@@ -539,6 +606,9 @@ on_both_providers! {
     moved_on:
         it_fires_no_effect_that_left_or_ran_elsewhere_on_a_volatile_replica,
         it_fires_no_effect_that_left_or_ran_elsewhere_on_a_filesystem_replica;
+    saved_again:
+        it_fires_an_effect_saved_again_while_its_layer_was_away_once_on_a_volatile_replica,
+        it_fires_an_effect_saved_again_while_its_layer_was_away_once_on_a_filesystem_replica;
     in_part:
         it_fires_once_from_a_layer_that_read_in_part_on_a_volatile_replica,
         it_fires_once_from_a_layer_that_read_in_part_on_a_filesystem_replica;
