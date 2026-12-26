@@ -129,25 +129,25 @@ async fn it_refuses_a_declared_wider_number_into_a_sized_field_on_every_path() -
                             (?x = ?z)
                             (?z = ?y)}
                   :assert #{(?p :dst/n8 ?y)}})",
-        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :with 1} math/sum ?y))",
-        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :subtract 1} math/difference ?y))",
-        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math/modulo ?y))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :with 1} math-sum ?y))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :subtract 1} math-difference ?y))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math-modulo ?y))",
         "(deduce (?p :dst/n8 ?y) (?p :src/n8 ?a) (?p :src/n ?x) \
-         ({:of ?a :times ?x} math/product ?y))",
-        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math/quotient ?y))",
+         ({:of ?a :times ?x} math-product ?y))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math-quotient ?y))",
         "(deduce (?p :dst/n8 ?y) (?p :src/n ?n) (?p :src/n ?x) \
-         ({:of ?n :by ?x} math/quotient ?y))",
-        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math/quotient ?q) \
-         ({:of ?q :with 0.5} math/sum ?y))",
+         ({:of ?n :by ?x} math-quotient ?y))",
+        "(deduce (?p :dst/n8 ?y) (?p :src/n ?x) ({:of ?x :by 2} math-quotient ?q) \
+         ({:of ?q :with 0.5} math-sum ?y))",
         "(deduce (?p :dst/n8 ?y) (?p :src/n ?n) (?p :src/f ?x) \
-         ({:of ?n :by 2} math/quotient ?q) ({:of ?q :with ?x} math/sum ?y))",
+         ({:of ?n :by 2} math-quotient ?q) ({:of ?q :with ?x} math-sum ?y))",
         "(deduce (?p :dst/n8 ?x) (?p :src/any ?x) (?p :src/n ?x))",
         "(claim (:c/v {:f natural}) :app.c/v) (concept (?p :c/v {:f ?x}) (?p :src/n ?x)) \
          (deduce (?p :dst/n8 ?y) (?p :c/v {:f ?y}))",
         r#"(view/html (?p :app/page [:button {:onclick (:app/r8! {:r ?y :t "a"})} "go"])
              (?p :src/n ?x) (?y = ?x))"#,
         r#"(induce {:when   #{(?p :src/n ?x)
-                              ({:of ?x :by 2} math/quotient ?y)}
+                              ({:of ?x :by 2} math-quotient ?y)}
                     :assert #{(?p :app/r8! {:r ?y :t "a"})}})"#,
     ];
     let mut wrong = Vec::new();
@@ -197,16 +197,16 @@ async fn it_accepts_an_inferred_float_into_a_float_field() -> Result<()> {
         "(deduce (?p :dst/f2 0.1) (?p :src/n _))",
         "(deduce (?p :dst/f2 ?y) (?p :src/n _) (?y = 0.1))",
         "(deduce (?p :dst/f2 ?y) (?p :src/n _) (?z = 0.1) (?y = ?z))",
-        "(deduce (?p :dst/f2 ?y) (?p :src/f2 ?x) ({:of ?x :with 0.1} math/sum ?y))",
-        "(deduce (?p :dst/f2 ?y) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))",
-        r#"(deduce (?p :x/rec {:a ?y :b "t"}) (?p :src/n ?x) ({:of ?x :by 3} math/quotient ?y))"#,
+        "(deduce (?p :dst/f2 ?y) (?p :src/f2 ?x) ({:of ?x :with 0.1} math-sum ?y))",
+        "(deduce (?p :dst/f2 ?y) (?p :src/n ?x) ({:of ?x :by 3} math-quotient ?y))",
+        r#"(deduce (?p :x/rec {:a ?y :b "t"}) (?p :src/n ?x) ({:of ?x :by 3} math-quotient ?y))"#,
         r#"(induce {:when   #{(?p :src/n ?x)
-                              ({:of 1 :by ?x} math/quotient ?y)}
+                              ({:of 1 :by ?x} math-quotient ?y)}
                     :assert #{(?p :x/keyed {"k" ?y})}})"#,
-        "(deduce (?p :dst/f2 ?y) (?p :src/f2 ?a) ({:of ?a :by 3} math/quotient ?y))",
+        "(deduce (?p :dst/f2 ?y) (?p :src/f2 ?a) ({:of ?a :by 3} math-quotient ?y))",
         "(deduce (?p :dst/f2 ?x) (?p :src/any ?x))",
         "(deduce (?p :dst/f2 ?y) (?p :src/f2 ?a) (?p :src/n ?x) \
-         ({:of ?x :by 3} math/quotient ?q) ({:of ?q :with ?a} math/sum ?y))",
+         ({:of ?x :by 3} math-quotient ?q) ({:of ?q :with ?a} math-sum ?y))",
     ];
     let mut wrong = Vec::new();
     for document in documents {
@@ -226,11 +226,11 @@ async fn it_accepts_an_inferred_float_into_a_float_field() -> Result<()> {
 async fn it_divides_under_unless_as_outside_it() -> Result<()> {
     let mut notebook = notebook(&["(assert (x:1 :src/n 3))"]).await?;
     let (positive, _) = notebook
-        .submit("(select (?p :src/n ?x) ({:of ?x :by 2} math/quotient 1))")
+        .submit("(select (?p :src/n ?x) ({:of ?x :by 2} math-quotient 1))")
         .await?;
     assert!(positive.is_empty(), "3 / 2 is no 1: {positive:?}");
     let (negated, _) = notebook
-        .submit("(select (?p :src/n ?x) (unless ({:of ?x :by 2} math/quotient 1)))")
+        .submit("(select (?p :src/n ?x) (unless ({:of ?x :by 2} math-quotient 1)))")
         .await?;
     assert_eq!(subjects(&negated), ["x:1"], "unless 3 / 2 = 1: {negated:?}");
     Ok(())
@@ -241,7 +241,7 @@ async fn it_divides_under_unless_as_outside_it() -> Result<()> {
 #[dialog_common::test]
 async fn it_divides_nothing_by_a_float_zero() -> Result<()> {
     let mut notebook = notebook(&[
-        "(deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/g ?y) ({:of ?x :by ?y} math/quotient ?r))",
+        "(deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/g ?y) ({:of ?x :by ?y} math-quotient ?r))",
         "(assert (x:1 :src/f 3.5)) (assert (x:1 :src/g 2.0))",
         "(assert (x:2 :src/f 3.5)) (assert (x:2 :src/g 0.0))",
         "(assert (x:3 :src/f 3.5)) (assert (x:3 :src/g -0.0))",
@@ -260,13 +260,13 @@ async fn it_refuses_a_quotient_of_a_subject_or_of_text_written_out() -> Result<(
     let mut wrong = Vec::new();
     for (document, variable) in [
         (
-            "(deduce (?p :dst/f ?r) (?p :src/n _) ({:of ?p :by 2} math/quotient ?r))",
+            "(deduce (?p :dst/f ?r) (?p :src/n _) ({:of ?p :by 2} math-quotient ?r))",
             "?p",
         ),
         (
             // A deduce is closed over its `=` (#1078), so the refusal names
             // what `?t` is tied to (#1147).
-            r#"(deduce (?p :dst/f ?r) (?p :src/n _) (?t = "a") ({:of ?t :by 2} math/quotient ?r))"#,
+            r#"(deduce (?p :dst/f ?r) (?p :src/n _) (?t = "a") ({:of ?t :by 2} math-quotient ?r))"#,
             "\"a\"",
         ),
     ] {
@@ -495,7 +495,7 @@ async fn it_prints_the_identities_of_rules_with_no_float() -> Result<()> {
     for rule in [
         "(deduce (?p :hit/a ?n) (?p :src/n ?n))",
         "(deduce (?p :hit/a 1) (?p :src/n ?n) (?n > 2))",
-        "(deduce (?p :hit/a ?m) (?p :src/n ?n) ({:of ?n :with 1} math/sum ?m))",
+        "(deduce (?p :hit/a ?m) (?p :src/n ?n) ({:of ?n :with 1} math-sum ?m))",
         r#"(deduce (?p :app/title ?t) (?p :src/t ?t) (unless (?p :src/n 3)))"#,
         r#"(induce {:when   #{(?p :src/n ?n)
                               (unless (?n = 4))}
@@ -572,7 +572,7 @@ async fn it_answers_nothing_of_a_division_by_a_zero_written_out() -> Result<()> 
     ] {
         let mut notebook = notebook(&[
             &format!(
-                "(deduce (?p :dst/any ?r) (?p :src/n ?x) ({{:of ?x :by {divisor}}} math/quotient ?r))"
+                "(deduce (?p :dst/any ?r) (?p :src/n ?x) ({{:of ?x :by {divisor}}} math-quotient ?r))"
             ),
             "(assert (x:1 :src/n 3))",
         ])
@@ -593,7 +593,7 @@ async fn it_shows_what_a_quotient_of_a_subject_answers() -> Result<()> {
     let mut notebook = Notebook::open_with(dialog_html::policies()).await?;
     notebook.submit(CLAIMS).await?;
     let submitted = notebook
-        .submit("(deduce (?p :dst/f ?r) (?p :src/n _) ({:of ?p :by 2} math/quotient ?r))")
+        .submit("(deduce (?p :dst/f ?r) (?p :src/n _) ({:of ?p :by 2} math-quotient ?r))")
         .await;
     notebook.submit("(assert (x:1 :src/n 3))").await?;
     let (rows, _) = notebook.submit("(select (?p :dst/f ?v))").await?;

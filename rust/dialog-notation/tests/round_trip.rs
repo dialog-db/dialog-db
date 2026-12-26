@@ -53,7 +53,7 @@ const TOGGLE: &str = "(claim (:grocery/name text) {:the :demo.grocery/name :card
 (claim (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
 (induce {:when    #{(_ :grocery/toggle! {:item ?item})
                     (?item :grocery/done* ?done)
-                    (?done boolean/not ?flipped)}
+                    (?done boolean-not ?flipped)}
          :retract #{(?item :grocery/done* ?done)}
          :assert  #{(?item :grocery/done* ?flipped)}})";
 
@@ -68,7 +68,7 @@ const PAIR: &str = r#"(claim (:pair/left* text) {:the :demo.pair/left :cardinali
 const CLEAR: &str = "(claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
 (claim (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
 (induce {:when    #{(_ :grocery/clear! {:item ?item})}
-         :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item :is _})}})";
+         :retract #{(:memory claim-many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
 const KEYED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
@@ -89,25 +89,25 @@ const FOLDED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :ca
 /// A record read with no `...`, a typed member among them, which is
 /// stored open ([`open_reads`]); and one with `... _`, a member typed and
 /// blank.
-const RECORDS: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/item :of ?item
+const RECORDS: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item :of ?item
                                          :is {:title (text ?title) :done true}})}
-         :assert #{(:memory claim/one {:the :demo.grocery/title :of ?item :is ?title})}})
-(induce {:when   #{(_ claim/many {:the :demo.grocery/item :of ?item
+         :assert #{(:memory claim-one {:the :demo.grocery/title :of ?item :is ?title})}})
+(induce {:when   #{(_ claim-many {:the :demo.grocery/item :of ?item
                                          :is {:title (text ?title) :done (boolean _) ... _}})}
-         :assert #{(:memory claim/one {:the :demo.grocery/name :of ?item :is ?title})}})"#;
+         :assert #{(:memory claim-one {:the :demo.grocery/name :of ?item :is ?title})}})"#;
 
 /// A sized number type wherever a premise says one: a member of a record,
 /// one that may be missing, and a type alone, which must hold or must not.
-const SIZED: &str = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/item :of ?item
+const SIZED: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item :of ?item
                                          :is {:count (natural8 ?count)
                                               :rest (option (integer16 ?rest))}})}
-         :assert #{(:memory claim/one {:the :demo.grocery/pair :of ?item
+         :assert #{(:memory claim-one {:the :demo.grocery/pair :of ?item
                                        :is {:count ?count :rest (option ?rest)}})}})
-(induce {:when   #{(_ claim/many {:the :demo.grocery/count :of ?item :is ?count})
-                   (_ claim/many {:the :demo.grocery/price :of ?item :is ?price})
+(induce {:when   #{(_ claim-many {:the :demo.grocery/count :of ?item :is ?count})
+                   (_ claim-many {:the :demo.grocery/price :of ?item :is ?price})
                    (natural8 ?count)
                    (unless (integer8 ?price))}
-         :assert #{(:memory claim/one {:the :demo.grocery/sum :of ?item :is [?count ?price]})}})"#;
+         :assert #{(:memory claim-one {:the :demo.grocery/sum :of ?item :is [?count ?price]})}})"#;
 
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
@@ -376,7 +376,7 @@ fn blanked(form: &Syntax, once: &[String]) -> Syntax {
 /// The maintainer decided so on 2026-12-07: a record in a fact pattern is
 /// open by default and needs no marker. So `definition` is compared with
 /// `... _` added to every such record that has no `...`, and to nothing
-/// else (a record built, in a write, `entity/from` or `==`, is closed and
+/// else (a record built, in a write, `entity-from` or `==`, is closed and
 /// compared as written).
 fn open_reads(definition: &Definition) -> Definition {
     fn opened(value: &Syntax) -> Syntax {
@@ -570,10 +570,10 @@ fn written_and_stated(form: &str) -> Result<(Vec<String>, Vec<String>, Vec<Step>
 #[dialog_common::test]
 fn it_shows_a_form_with_no_fact_premise_back_as_it_was_written() -> Result<()> {
     for form in [
-        r#"(induce {:assert #{(:memory claim/one {:the :demo.grocery/name :of item:1 :is "milk"})
-                             (:memory claim/many {:the :demo.grocery/done :of item:1 :is false})}})"#,
-        r#"(induce {:retract #{(:memory claim/many {:the :demo.grocery/done :of item:1 :is false})}})"#,
-        r#"(induce {:assert #{(:memory claim/one {:the :demo.grocery/item :of item:1
+        r#"(induce {:assert #{(:memory claim-one {:the :demo.grocery/name :of item:1 :is "milk"})
+                             (:memory claim-many {:the :demo.grocery/done :of item:1 :is false})}})"#,
+        r#"(induce {:retract #{(:memory claim-many {:the :demo.grocery/done :of item:1 :is false})}})"#,
+        r#"(induce {:assert #{(:memory claim-one {:the :demo.grocery/item :of item:1
                                                   :is {:done false :name "milk"}})}})"#,
     ] {
         let (written, shown, steps) = written_and_stated(form)?;
@@ -585,8 +585,8 @@ fn it_shows_a_form_with_no_fact_premise_back_as_it_was_written() -> Result<()> {
         );
         assert_eq!(shown, written, "{form}");
     }
-    let send = r#"(induce {:when   #{({:relation :demo.test/ping :payload {:n "1"}} entity/from ?invocation)}
-                          :assert #{(:channel claim/many {:the :demo.test/ping :of ?invocation :is {:n "1"}})}})"#;
+    let send = r#"(induce {:when   #{({:relation :demo.test/ping :payload {:n "1"}} entity-from ?invocation)}
+                          :assert #{(:channel claim-many {:the :demo.test/ping :of ?invocation :is {:n "1"}})}})"#;
     let (written, shown, steps) = written_and_stated(send)?;
     let [Step::Issue(statement)] = steps.as_slice() else {
         bail!("{send}: {steps:?}");
@@ -611,9 +611,9 @@ fn it_shows_a_form_with_no_fact_premise_back_as_it_was_written() -> Result<()> {
 /// (the `clear` fixture).
 #[dialog_common::test]
 fn it_refuses_a_retraction_of_a_variable_no_premise_binds() -> Result<()> {
-    let form = r#"(induce {:when    #{(:channel claim/many {:the :demo.grocery/clear :of _
+    let form = r#"(induce {:when    #{(:channel claim-many {:the :demo.grocery/clear :of _
                                                        :is {:item (entity ?item) ... _}})}
-                          :retract #{(:memory claim/many {:the :demo.grocery/done :of ?item
+                          :retract #{(:memory claim-many {:the :demo.grocery/done :of ?item
                                                           :is ?gone})}})"#;
     let trees = phase::read(form)?;
     let [tree] = trees.as_slice() else {
@@ -634,9 +634,9 @@ fn it_refuses_a_retraction_of_a_variable_no_premise_binds() -> Result<()> {
 /// fact reads is open.
 #[dialog_common::test]
 fn it_refuses_a_write_of_an_open_record() -> Result<()> {
-    let form = r#"(induce {:when   #{(_ claim/many {:the :demo.grocery/entry :of ?item
+    let form = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/entry :of ?item
                                                     :is {:title ?title}})}
-                          :assert #{(:memory claim/many {:the :demo.grocery/copy :of ?item
+                          :assert #{(:memory claim-many {:the :demo.grocery/copy :of ?item
                                                          :is {:title ?title ... _}})}})"#;
     let trees = phase::read(form)?;
     let [tree] = trees.as_slice() else {

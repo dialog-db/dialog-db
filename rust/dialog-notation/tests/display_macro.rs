@@ -191,16 +191,15 @@ async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Resu
 }
 
 /// A document may write no rule about syntax for a display macro's word,
-/// a host's or `view/html`: the word is under a namespace of
-/// Dialog's own. It is refused at check, and nothing of the document is
-/// kept.
+/// a host's, which its macro expands, or `view/html`, which every host's
+/// does. It is refused at check, and nothing of the document is kept.
 #[dialog_common::test]
 async fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
     for word in ["view/lines", "view/html"] {
         let checked = driven::check(
             &analyzer()?,
             &format!(
-                r#"(deduce {{:when #{{(?f :syntax/form `({word} ?x))}} :assert #{{(?f :syntax/expansion* `(app/frob ?x))}} :name :lines}})"#
+                r#"(deduce {{:when #{{(?f :syntax-form `({word} ?x))}} :assert #{{(?f :syntax-expansion* `(app/frob ?x))}} :name :lines}})"#
             ),
         )
         .await?;
@@ -208,8 +207,13 @@ async fn a_document_writes_no_rule_for_a_display_macros_word() -> Result<()> {
             .refusals()
             .find_map(|diagnostic| diagnostic.refusal.clone());
         assert!(
-            matches!(&refusal, Some(Error::Refused(why))
-                if why.contains(&format!("the operator `{word}`, which is Dialog-DB's own"))),
+            match &refusal {
+                Some(Error::Builtin(taken, _)) => word == "view/lines" && taken == word,
+                Some(Error::Refused(why)) =>
+                    word == "view/html"
+                        && why.contains("the operator `view/html`, which is Dialog-DB's own"),
+                _ => false,
+            },
             "{word}: {refusal:?}"
         );
         assert_eq!(checked.steps().len(), 0);
@@ -340,8 +344,8 @@ const PAGES: &str = r#"
 
 /// A document's rule about syntax that writes a view of the markup it
 /// is given: `(app/page ?p ?t MARKUP)`.
-const PAGE_RULE: &str = r#"(deduce {:when   #{(?f :syntax/form `(app/page ?p ?t ?m))}
-         :assert #{(?f :syntax/expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}
+const PAGE_RULE: &str = r#"(deduce {:when   #{(?f :syntax-form `(app/page ?p ?t ?m))}
+         :assert #{(?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}
          :name   :page})"#;
 
 /// The refusals of `document` checked whole, after [`PAGES`], asserting
@@ -376,14 +380,14 @@ async fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Re
     // One of several forms a rule about syntax concludes (R10, which
     // replaced `(all form…)`), and the same reached through a rule whose
     // form is that rule's use: nested.
-    const BOTH: &str = "(deduce {:when #{(?f :syntax/form `(app/both ?form))}
-                                 :assert #{(?f :syntax/expansion* ?form)
-                                           (?f :syntax/expansion* `(assert (app:main :app/title \"Home\")))}
+    const BOTH: &str = "(deduce {:when #{(?f :syntax-form `(app/both ?form))}
+                                 :assert #{(?f :syntax-expansion* ?form)
+                                           (?f :syntax-expansion* `(assert (app:main :app/title \"Home\")))}
                                  :name :both})";
     let several = |form: &str| format!("{BOTH}\n(app/both {form})");
     let nested = |form: &str| {
         format!(
-            "{BOTH}\n(deduce {{:when #{{(?f :syntax/form `(app/nest ?form))}} :assert #{{(?f :syntax/expansion* `(app/both ?form))}} \
+            "{BOTH}\n(deduce {{:when #{{(?f :syntax-form `(app/nest ?form))}} :assert #{{(?f :syntax-expansion* `(app/both ?form))}} \
              :name :nest}})\n(app/nest {form})"
         )
     };
@@ -426,15 +430,15 @@ async fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Re
 }
 
 /// A rule about syntax that writes a view beside a concept, `:assert
-/// #{(?f :syntax/expansion* `(view/html …)) (?f :syntax/expansion* `(concept …))}`, has every form checked: the view by its
+/// #{(?f :syntax-expansion* `(view/html …)) (?f :syntax-expansion* `(concept …))}`, has every form checked: the view by its
 /// macro, and a handler in the concept, which no display checked, is
 /// refused as `Error::Handler`, and nothing of the document is kept.
 #[dialog_common::test]
 async fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     let refusals = refusals_of(
-        r#"(deduce {:when   #{(?f :syntax/form `(app/pages ?p ?t ?m))}
-                     :assert #{(?f :syntax/expansion* `(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
-                               (?f :syntax/expansion* `(concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}
+        r#"(deduce {:when   #{(?f :syntax-form `(app/pages ?p ?t ?m))}
+                     :assert #{(?f :syntax-expansion* `(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
+                               (?f :syntax-expansion* `(concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}
                      :name   :pages})
            (app/pages ?p ?t [:h1 {:onclick (:app/open! {:page ?p})} ?t])"#,
     ).await?;
@@ -445,9 +449,9 @@ async fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     );
     // The same rule with no handler beside the view is accepted.
     let refusals = refusals_of(
-        r#"(deduce {:when   #{(?f :syntax/form `(app/pages ?p ?t ?m))}
-                     :assert #{(?f :syntax/expansion* `(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
-                               (?f :syntax/expansion* `(concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}
+        r#"(deduce {:when   #{(?f :syntax-form `(app/pages ?p ?t ?m))}
+                     :assert #{(?f :syntax-expansion* `(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
+                               (?f :syntax-expansion* `(concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}
                      :name   :pages})
            (app/pages ?p ?t [:h2 ?t])"#,
     ).await?;
@@ -500,7 +504,7 @@ async fn a_handler_a_rule_about_syntax_writes_into_a_view_draws_and_fires() -> R
 }
 
 /// A rule about syntax that declares a command and writes a view whose
-/// handler posts it, `:assert #{(?f :syntax/expansion* `(claim …)) (?f :syntax/expansion* `(view/html
+/// handler posts it, `:assert #{(?f :syntax-expansion* `(claim …)) (?f :syntax-expansion* `(view/html
 /// …))}`, is accepted: the
 /// command the expansion declares is declared before the macro checks
 /// the handler, and the page draws and fires it.
@@ -511,9 +515,9 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
         .submit(
             r#"(claim (:app/title text) :demo.app/title)
                (claim (:app/page {:html any}) :demo.app/page)
-               (deduce {:when   #{(?f :syntax/form `(app/go-page ?p ?t ?m))}
-                        :assert #{(?f :syntax/expansion* `(claim (:app/go {:page entity}) :demo.app/go))
-                                  (?f :syntax/expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}
+               (deduce {:when   #{(?f :syntax-form `(app/go-page ?p ?t ?m))}
+                        :assert #{(?f :syntax-expansion* `(claim (:app/go {:page entity}) :demo.app/go))
+                                  (?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}
                         :name   :go-page})
                (assert (app:main :app/title "Home"))
                (app/go-page app:main ?t [:h1 {:onclick (:app/go! {:page app:main})} ?t])"#,
@@ -540,8 +544,8 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
     assert!(said.is_empty(), "{said:?}");
     // A command the expansion does not declare is still refused.
     let refusals = refusals_of(
-        r#"(deduce {:when   #{(?f :syntax/form `(app/go-page ?p ?t ?m))}
-                    :assert #{(?f :syntax/expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}
+        r#"(deduce {:when   #{(?f :syntax-form `(app/go-page ?p ?t ?m))}
+                    :assert #{(?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}
                     :name   :go-page})
            (app/go-page app:main ?t [:h1 {:onclick (:app/gone! {:page app:main})} ?t])"#,
     ).await?;
@@ -726,8 +730,8 @@ async fn it_refuses_a_view_whose_head_variable_no_premise_binds_to_markup() -> R
 async fn a_document_may_name_a_rule_anything() -> Result<()> {
     for name in ["command", "concept", "bound", "view/html"] {
         let refusals = refusals_of(&format!(
-            r#"(deduce {{:when #{{(?f :syntax/form `(app/frob ?r ?the))}}
-                        :assert #{{(?f :syntax/expansion* `(claim (?r {{:page entity}}) {{:the ?the}}))}}
+            r#"(deduce {{:when #{{(?f :syntax-form `(app/frob ?r ?the))}}
+                        :assert #{{(?f :syntax-expansion* `(claim (?r {{:page entity}}) {{:the ?the}}))}}
                         :name :{name}}})
                (app/frob :app/go :demo.app/go)"#
         ))
@@ -746,8 +750,8 @@ async fn a_document_may_name_a_rule_anything() -> Result<()> {
 async fn a_claim_a_document_rule_writes_as_a_command_is_a_command() -> Result<()> {
     let document = format!(
         r#"{PAGES}
-           (deduce {{:when #{{(?f :syntax/form `(app/frob ?r ?the))}}
-                     :assert #{{(?f :syntax/expansion* `(claim (?r {{:page entity}}) {{:the ?the}}))}}
+           (deduce {{:when #{{(?f :syntax-form `(app/frob ?r ?the))}}
+                     :assert #{{(?f :syntax-expansion* `(claim (?r {{:page entity}}) {{:the ?the}}))}}
                      :name :frob}})
            (app/frob :app/go :demo.app/go)
            (assert (app:main :app/title "Home"))
@@ -874,8 +878,8 @@ async fn it_types_a_sent_variable_by_what_binds_it_other_than_a_fact() -> Result
         (r#"(?m = "x") (?n = ?m)"#, "text"),
         ("(?n = 5)", "natural"),
         ("(?n = true)", "boolean"),
-        ("(?t text/upper-case ?n)", "text"),
-        ("(?t text/length ?n)", "natural"),
+        ("(?t text-upper-case ?n)", "text"),
+        ("(?t text-length ?n)", "natural"),
     ] {
         let refusals = refusals_of(&format!(
             "(view/html (?p :app/page [:h1 {{:onclick (:app/open! {{:page ?n}})}} ?t]) \
@@ -913,9 +917,9 @@ fn sending(send: &str, binds: &str) -> String {
 }
 
 /// What a handler sends is typed by whatever binds it, as the post
-/// types it: an entity or a keyword written out, the entity `entity/from`
+/// types it: an entity or a keyword written out, the entity `entity-from`
 /// derives, what a count makes, the value an election elects, what
-/// `math/sum` makes, the set `distinct` gathers, and a list written out.
+/// `math-sum` makes, the set `distinct` gathers, and a list written out.
 /// Sent where the command's field holds none of it, each is refused at
 /// check, `Error::Mistyped`, naming what it is bound as, and nothing is
 /// kept (`track-concept.md` C35 item 1, R1): accepted, the page would
@@ -930,7 +934,7 @@ async fn it_types_a_sent_variable_by_every_kind_of_binding() -> Result<()> {
         (natural, "(?n = :foo)", "natural", "keyword"),
         (
             say,
-            "({:relation :demo.app/title :payload ?t} entity/from ?n)",
+            "({:relation :demo.app/title :payload ?t} entity-from ?n)",
             "text",
             "entity",
         ),
@@ -939,7 +943,7 @@ async fn it_types_a_sent_variable_by_every_kind_of_binding() -> Result<()> {
         (say, "(?p :board/num* (min ?n))", "text", "natural"),
         (
             say,
-            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math/sum ?n)",
+            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math-sum ?n)",
             "text",
             "natural",
         ),
@@ -991,8 +995,8 @@ async fn it_types_a_sent_list_or_record_holding_a_variable() -> Result<()> {
 /// A send typed by what binds it is accepted where the command's field
 /// holds it: a count and a sum of naturals sent as a natural, a number
 /// and a length as an integer, a keyword as an entity, the text
-/// `text/like` matched as text, and a set where the field holds any
-/// value. What `math/floor` makes is an integer, as Dialog-DB computes
+/// `text-like` matched as text, and a set where the field holds any
+/// value. What `math-floor` makes is an integer, as Dialog-DB computes
 /// it, and a natural field's annotation disagrees with it: refused,
 /// `Error::Mistyped` (the maintainer, 2026-12-14: "We share one number
 /// band but if two type annotations disagree that should be a compile
@@ -1004,20 +1008,20 @@ async fn it_accepts_a_send_its_field_holds_whatever_binds_it() -> Result<()> {
         ("(:app/n! {:n ?n})", "(?p :board/score* (count ?n))", None),
         (
             "(:app/n! {:n ?n})",
-            "(?p :board/num* (max ?x)) (?x math/floor ?n)",
+            "(?p :board/num* (max ?x)) (?x math-floor ?n)",
             Some(("natural", "integer")),
         ),
         (
             "(:app/n! {:n ?n})",
-            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math/sum ?n)",
+            "(?p :board/num* (max ?x)) ({:of ?x :with 1} math-sum ?n)",
             None,
         ),
         ("(:app/i! {:n ?n})", "(?n = 5)", None),
-        ("(:app/i! {:n ?n})", "(?t text/length ?n)", None),
+        ("(:app/i! {:n ?n})", "(?t text-length ?n)", None),
         ("(:app/open! {:page ?n})", "(?n = :foo)", None),
         (
             "(:app/say! {:t ?n})",
-            r#"({:text ?t :pattern "H*"} text/like ?n)"#,
+            r#"({:text ?t :pattern "H*"} text-like ?n)"#,
             None,
         ),
         ("(:app/a! {:v ?n})", "(?p :board/num* (distinct ?n))", None),
@@ -1045,7 +1049,7 @@ async fn it_keeps_nothing_of_a_view_sending_what_its_field_holds_none_of() -> Re
     for binds in [
         "(?n = x:1)",
         "(?n = :foo)",
-        "({:relation :demo.app/title :payload ?t} entity/from ?n)",
+        "({:relation :demo.app/title :payload ?t} entity-from ?n)",
         "(?p :board/score* (count ?n))",
         "(?p :board/num* (max ?n))",
     ] {
@@ -1133,8 +1137,8 @@ async fn it_suggests_a_claim_of_one_value_for_a_views_relation() -> Result<()> {
 /// the handler inside a view is accepted, and so is its use.
 #[dialog_common::test]
 async fn a_rule_about_syntax_writing_a_handler_is_refused_where_it_is_used() -> Result<()> {
-    let rule = r#"(deduce {:when   #{(?f :syntax/form `(app/panel ?p))}
-                         :assert #{(?f :syntax/expansion* `(concept (?p :app/aside {:html [:h1 {:onclick (:app/open! {:page ?p})} "x"]})
+    let rule = r#"(deduce {:when   #{(?f :syntax-form `(app/panel ?p))}
+                         :assert #{(?f :syntax-expansion* `(concept (?p :app/aside {:html [:h1 {:onclick (:app/open! {:page ?p})} "x"]})
                                                (?p :app/title _)))}
                          :name   :panel})"#;
     let alone = refusals_of(rule).await?;
@@ -1144,8 +1148,8 @@ async fn a_rule_about_syntax_writing_a_handler_is_refused_where_it_is_used() -> 
         matches!(refusals.as_slice(), [(Error::Handler(handler, _), _)] if handler.contains(":onclick")),
         "{refusals:?}"
     );
-    let view = r#"(deduce {:when   #{(?f :syntax/form `(app/panel ?p))}
-                         :assert #{(?f :syntax/expansion* `(view/html (?p :app/aside [:h1 {:onclick (:app/open! {:page ?p})} ?t])
+    let view = r#"(deduce {:when   #{(?f :syntax-form `(app/panel ?p))}
+                         :assert #{(?f :syntax-expansion* `(view/html (?p :app/aside [:h1 {:onclick (:app/open! {:page ?p})} ?t])
                                                (?p :app/title ?t)))}
                          :name   :panel})
                   (app/panel app:main)"#;

@@ -41,8 +41,8 @@ fn claims() -> String {
 fn rules(count: usize) -> String {
     let taken = |word: String, made: String| {
         format!(
-            "(deduce {{:when #{{(?f :syntax/form `({word} ?who ?what))}}
-                       :assert #{{(?f :syntax/expansion* `{made})}}}})\n"
+            "(deduce {{:when #{{(?f :syntax-form `({word} ?who ?what))}}
+                       :assert #{{(?f :syntax-expansion* `{made})}}}})\n"
         )
     };
     let words = (0..count).map(|at| {
@@ -57,8 +57,8 @@ fn rules(count: usize) -> String {
         taken(format!("app/chain{at}"), made)
     });
     // A word with a second shape, which comes to words no document here uses.
-    let spare = "(deduce {:when #{(?f :syntax/form `(app/spare ?who {:a ?what}))}
-           :assert #{(?f :syntax/expansion* `(app/w1 ?who (app/w2 (app/w3 (app/w4 (app/w5 ?what))))))}})\n";
+    let spare = "(deduce {:when #{(?f :syntax-form `(app/spare ?who {:a ?what}))}
+           :assert #{(?f :syntax-expansion* `(app/w1 ?who (app/w2 (app/w3 (app/w4 (app/w5 ?what))))))}})\n";
     let spare = [
         taken("app/spare".into(), "(assert (?who :app/r0 ?what))".into()),
         spare.into(),
