@@ -630,7 +630,12 @@ async fn sets_aside_the_last<S: PeerSpace>(
         rule(write, vec![each(read, "t")])
     };
     // Each program with the sets of its rules that do not stand together.
-    let programs: [(&str, Vec<DeductiveRule>, &[&[usize]]); 3] = [
+    type Program = (
+        &'static str,
+        Vec<DeductiveRule>,
+        &'static [&'static [usize]],
+    );
+    let programs: [Program; 3] = [
         (
             "off the loop",
             vec![

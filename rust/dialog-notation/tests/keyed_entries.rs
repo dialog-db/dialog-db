@@ -826,32 +826,32 @@ async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() ->
 #[dialog_common::test]
 async fn a_live_read_of_entries_moves_with_the_one_elected_beside_a_loop() -> Result<()> {
     let claims = r#"
-(claim (:doc/rank* {text integer}) :xyz.rank)
+(claim (:doc/rank {text any}) :xyz.rank)
 (claim (:doc/up entity) :xyz.doc/up)
 (claim (:by/score* integer) :xyz.by/score)
 (claim (:by/bonus* integer) :xyz.by/bonus)
 "#;
     let rules = [
-        r#"(deduce (?d :doc/rank* {"a" ?n}) (?d :doc/up ?u) (?u :doc/rank* {"a" ?n}))"#,
-        r#"(deduce (?d :doc/rank* {"top" (max ?n)}) (?d :by/score* ?n))"#,
-        r#"(deduce (?d :doc/rank* {"top" ?n}) (?d :by/bonus* ?n))"#,
+        r#"(deduce (?d :doc/rank {"a" ?n}) (?d :doc/up ?u) (?u :doc/rank {"a" ?n}))"#,
+        r#"(deduce (?d :doc/rank {"top" {:at (max ?n)}}) (?d :by/score* ?n))"#,
+        r#"(deduce (?d :doc/rank {"top" {:at ?n}}) (?d :by/bonus* ?n))"#,
     ];
-    let top = |of: &str, is: i32| format!(r#"({of} :doc/rank* {{"top" {is}}})"#);
+    let top = |of: &str, is: i32| format!(r#"({of} :doc/rank {{"top" {{:at {is}}}}})"#);
     let writes = [
         ("(assert (doc:1 :by/score* 3))", Some(3)),
         ("(assert (doc:1 :by/bonus* 7))", Some(7)),
-        (r#"(assert (doc:2 :doc/rank* {"a" 1}))"#, Some(7)),
+        (r#"(assert (doc:2 :doc/rank {"a" 1}))"#, Some(7)),
         ("(assert (doc:1 :doc/up doc:2))", Some(7)),
         ("(assert (doc:1 :by/score* 9))", Some(9)),
-        (r#"(assert (doc:1 :doc/rank* {"top" 8}))"#, Some(9)),
+        (r#"(assert (doc:1 :doc/rank {"top" {:at 8}}))"#, Some(9)),
         ("(retract (doc:1 :by/score* 9))", Some(8)),
-        (r#"(retract (doc:1 :doc/rank* {"top" 8}))"#, Some(7)),
+        (r#"(retract (doc:1 :doc/rank {"top" {:at 8}}))"#, Some(7)),
         ("(retract (doc:1 :by/bonus* 7))", Some(3)),
         ("(retract (doc:1 :by/score* 3))", None),
     ];
     for select in [
-        "(select (?d :doc/rank* {?k ?n}))",
-        r#"(select (?d :doc/rank* {"top" ?n}))"#,
+        "(select (?d :doc/rank {?k ?n}))",
+        r#"(select (?d :doc/rank {"top" ?n}))"#,
     ] {
         let mut notebook = installed(claims, &rules).await?;
         let query = notebook.select(select)?;
