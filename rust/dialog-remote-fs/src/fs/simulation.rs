@@ -42,6 +42,10 @@
 //! - **Failures** (`fail_gets`, a test facility behind the same feature):
 //!   fails chosen GETs, as a link that drops a request does.
 //!
+//! - **Turns** (`counting` and `uncounted`, test facilities behind the same
+//!   feature): keep a test that counts apart from every other of its process
+//!   that uses the transport.
+//!
 //! Shaping can be set programmatically ([`configure`]) or through the
 //! `DIALOG_FS_NETWORK` environment variable (read once, at first use), e.g.:
 //!
@@ -67,6 +71,8 @@ use dialog_effects::blob::{BlobError, BlobReader, BlobSink, BlobSource, BlobWrit
 mod fail;
 #[cfg(feature = "helpers")]
 mod hold;
+#[cfg(feature = "helpers")]
+mod turn;
 
 #[cfg(feature = "helpers")]
 pub use fail::fail_gets;
@@ -77,6 +83,9 @@ pub(crate) use fail::fails as fails_get;
 pub(crate) use hold::take as take_get_hold;
 #[cfg(feature = "helpers")]
 pub use hold::{GetHold, hold_get};
+
+#[cfg(feature = "helpers")]
+pub use turn::{Counting, Uncounted, counting, uncounted};
 
 /// The kinds of remote effect the [`Fs`](crate::Fs) transport serves, as
 /// metering buckets. One bucket per provider impl, so a tally maps directly
