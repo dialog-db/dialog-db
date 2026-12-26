@@ -20,7 +20,7 @@ const CLAIMS: &str = "(claim (:p/w entity) :xyz.p/w)
 /// Two that close a cycle which does not settle, as one counts up from what it
 /// reads, and one that passes `:m/b` along.
 const PASSING: [&str; 3] = [
-    "(deduce (?p :k/a ?u) (?p :p/w ?q) (?q :m/b ?v) ({:of ?v :with 1} math/sum ?u))",
+    "(deduce (?p :k/a ?u) (?p :p/w ?q) (?q :m/b ?v) ({:of ?v :with 1} math-sum ?u))",
     "(deduce (?p :m/b ?v) (?p :p/w ?q) (?q :k/a ?v))",
     "(deduce (?p :m/b ?v) (?p :p/w ?q) (?q :m/b ?v))",
 ];

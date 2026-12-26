@@ -4795,11 +4795,14 @@ impl<'a> QueryEnv<'a> {
         if before.lines.len() != now.lines.len() || before.overlays.len() != now.overlays.len() {
             return false;
         }
-        let lines = (0..self.sources.len()).map(|index| self.line_overlay(index));
-        if !(kept.plain && self.lays_nothing(reads))
-            || lines
-                .zip(&before.overlays)
-                .any(|(overlay, before)| overlay.touched_since(before, reads))
+        // An overlay a poll reads as it stood when the poll began remembers
+        // none of its instants, which the line it was taken of does.
+        let touched = |(index, source): (usize, &Source)| {
+            let (from, to) = (&before.overlays[index], &now.overlays[index]);
+            self.line_overlay(index).touched_since(from, reads)
+                && source.overlay().touched_between(from, to, reads)
+        };
+        if !(kept.plain && self.lays_nothing(reads)) || self.sources.iter().enumerate().any(touched)
         {
             return false;
         }
@@ -4840,13 +4843,14 @@ impl<'a> QueryEnv<'a> {
 
     /// All that this query reads, rules and facts, where that can be named in
     /// full. Not for a query through a stack's layers, or beside staged writes.
+    /// A session overlay read in place of the first line's, as a poll reads
+    /// the one it took when it began, is named by its own revision.
     fn facts_key(&self) -> Option<FactsKey> {
         // A subscription names its one line as no layer.
         let beside = self.layered.as_deref().is_some_and(|layered| {
             !layered.memories.is_empty()
                 || layered.names.iter().any(Option::is_some)
                 || !layered.channels.is_empty()
-                || layered.session.is_some()
                 || !layered.unshared.is_empty()
                 || layered.earlier.is_some()
         });

@@ -3,7 +3,7 @@
 use super::word::{self, word};
 use super::{
     Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items, Kind, Layer,
-    Member, Part, Pick, Premise, ReadError, Shape, Term, The, Write, Written,
+    Member, Names, Part, Pick, Premise, ReadError, Shape, Term, The, Write, Written,
 };
 use crate::corpus::{Entity, Value};
 use dialog_corpus::Relation;
@@ -28,7 +28,7 @@ fn list(value: &Value) -> Option<Vec<Value>> {
 
 /// The struct `value` is, its values under `keys`, in their order. A key it
 /// holds besides them, or one twice, is refused.
-fn fields<const N: usize>(
+pub(super) fn fields<const N: usize>(
     form: &'static str,
     part: Part,
     value: &Value,
@@ -81,13 +81,21 @@ impl Definition {
         };
         match word(opens) {
             Some(DEDUCE) => {
-                let [when, assert] =
-                    fields("a `deduce`", Part::Definition, body, ["when", "assert"])?;
+                let [when, assert, names] = fields(
+                    "a `deduce`",
+                    Part::Definition,
+                    body,
+                    ["when", "assert", "names"],
+                )?;
                 let when = present("a `deduce`", "when", when)?;
                 let assert = present("a `deduce`", "assert", assert)?;
                 Ok(Definition::Deduce(Deduce {
                     when: members(&when)?,
                     assert: writes("a `deduce`", "assert", &assert, false)?,
+                    names: match names {
+                        Some(names) => super::names::read(&names)?,
+                        None => Names::new(),
+                    },
                 }))
             }
             Some(INDUCE) => {
@@ -181,8 +189,7 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             }))
         }
         Some([left, Value::Symbol(name), right]) => {
-            let spelled = name.as_str();
-            let name = spelled.strip_prefix('/').unwrap_or(spelled);
+            let name = name.as_str();
             if let Some(is) = word::comparison(name) {
                 return Ok(Premise::Constraint(Constraint {
                     left: shape(left)?,
@@ -191,15 +198,14 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
                 }));
             }
             if !word::is_formula(name) {
-                return expected(Part::Premise, value);
-            }
-            if spelled != name
-                && name
-                    .split('/')
-                    .next()
-                    .is_some_and(|domain| domain != name && !domain.is_empty())
-            {
-                return Err(ReadError::spelling(value, "its name has no `/` before it"));
+                return match word::is_respelled(name) {
+                    true => Err(ReadError::spelling(
+                        value,
+                        "with its name in full, under `dialog/`: `dialog/math-sum`, `dialog/=`, \
+                         `dialog/claim-one`",
+                    )),
+                    false => expected(Part::Premise, value),
+                };
             }
             Ok(Premise::Formula(Formula {
                 input: shape(left)?,
