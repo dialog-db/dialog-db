@@ -861,6 +861,19 @@ impl Frozen {
         }
     }
 
+    /// What `changes` does to the line, a retraction through a number type
+    /// as one of each fact held here that the type reads as the number.
+    /// Where the line holds none it hides the number itself beneath: a
+    /// commit, which reads what is beneath, names those facts before.
+    fn instructions(&self, mut changes: Changes) -> Vec<Instruction> {
+        for (the, of) in changes.cells_retracted_through() {
+            let rows = self.facts.cell(&of, &the).into_iter();
+            let held = rows.map(|row| row.fact.is).collect();
+            changes.name_retracted(&the, &of, held);
+        }
+        changes.into_instructions()
+    }
+
     /// Mint an instant for a non-empty delta, advancing the sequence
     /// and the chained hash. Returns the instant, or `None` when
     /// nothing readers see changed.
@@ -963,7 +976,7 @@ impl Ephemeral {
         {
             let mut state = line.state.write();
             let mut delta = Delta::unrecorded(Moment::PENDING);
-            for instruction in changes.into_instructions() {
+            for instruction in state.now.instructions(changes) {
                 state.apply(instruction, &mut delta);
             }
             state.mint(delta);
@@ -989,7 +1002,7 @@ impl Ephemeral {
         changes.take_assets();
         let mut state = State::from(self.frozen());
         let mut delta = Delta::unrecorded(written);
-        for instruction in changes.into_instructions() {
+        for instruction in state.now.instructions(changes) {
             state.apply(instruction, &mut delta);
         }
         state.mint(delta);
@@ -1082,7 +1095,7 @@ impl Ephemeral {
     fn land(&self, changes: Changes, written: Moment) -> Option<Instant> {
         let mut state = self.state.write();
         let mut delta = Delta::recorded(written);
-        for instruction in changes.into_instructions() {
+        for instruction in state.now.instructions(changes) {
             state.apply(instruction, &mut delta);
         }
         state.mint(delta)
@@ -1103,7 +1116,7 @@ impl Ephemeral {
         let mut state = self.state.write();
         let mut delta = Delta::recorded(written);
         let mut cells: HashMap<(Relation, Entity), Vec<Fact>> = HashMap::new();
-        for instruction in changes.into_instructions() {
+        for instruction in state.now.instructions(changes) {
             match instruction {
                 Instruction::Assert(fact, Cardinality::Many) => cells
                     .entry((fact.the.clone(), fact.of.clone()))
@@ -1153,7 +1166,7 @@ impl Ephemeral {
         let mut state = self.state.write();
         let settled = state.now.settled.clone();
         let mut delta = Delta::recorded(Moment::next());
-        for instruction in changes.into_instructions() {
+        for instruction in state.now.instructions(changes) {
             state.apply(instruction, &mut delta);
         }
         let instant = state.mint(delta);

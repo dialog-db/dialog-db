@@ -312,19 +312,22 @@ impl Moved {
 pub(super) fn overlay_retractions(changes: &Staged, overlay: &Ephemeral) -> Vec<Fact> {
     let mut retracted = Vec::new();
     for (the, of, change) in changes.log() {
-        let Change::Retract(value) = change else {
-            continue;
-        };
-        let selector = Selector::new()
-            .the(the.clone())
-            .of(of.clone())
-            .is(value.clone());
-        if !overlay.scan(&selector).is_empty() {
-            retracted.push(Fact {
-                the: the.clone(),
-                of: of.clone(),
-                is: value.clone(),
-            });
+        let cell = Selector::new().the(the.clone()).of(of.clone());
+        match change {
+            Change::Retract(value) => {
+                if !overlay.scan(&cell.is(value.clone())).is_empty() {
+                    retracted.push(Fact {
+                        the: the.clone(),
+                        of: of.clone(),
+                        is: value.clone(),
+                    });
+                }
+            }
+            Change::RetractThrough(number, lens) => {
+                let rows = overlay.scan(&cell).into_iter();
+                retracted.extend(rows.filter(|row| row.is.reads_through(number, Some(*lens))));
+            }
+            Change::Assert(..) | Change::AssertThrough(..) => {}
         }
     }
     retracted
@@ -428,7 +431,7 @@ impl TransactionBatch {
                     of: of.clone(),
                     is: is.clone(),
                 }),
-                Change::Retract(_) => None,
+                Change::Retract(_) | Change::RetractThrough(..) => None,
             })
             .collect()
     }
@@ -2063,7 +2066,7 @@ where
     // them below: the declarations they hold are written as machinery.
     let mut written = changes;
     let mut transients = transients;
-    let shares = written.take_shares();
+    let mut shares = written.take_shares();
     let mut asked = tell.map(Asked::new);
     if let Some(asked) = &mut asked {
         let primary = memory_layer();
@@ -2075,6 +2078,22 @@ where
                 asked.wrote(layer, the, of, change);
             }
         }
+    }
+    // A retraction through a type is, from here on, one of each fact the
+    // type reads as its number.
+    let through = Box::pin(succession::name_retracted(
+        &composite,
+        &shared_metadata(from_ref(&view), &operator),
+        &mut written,
+        &mut shares,
+        env,
+    ))
+    .await?;
+    if let Some(asked) = &mut asked {
+        for (layer, fact, held) in through {
+            asked.found(&layer, fact, held);
+        }
+        let primary = memory_layer();
         // The publish takes these out of the overlay.
         for fact in overlay_retractions(&written, view.to_source().overlay()) {
             asked.found(&primary, fact, true);
@@ -2579,7 +2598,7 @@ async fn without_deduced_retractions(
             .iter()
             .filter_map(|(of, the, change)| match change {
                 Change::Retract(is) => Some((of.clone(), the.clone(), is.clone())),
-                Change::Assert(..) | Change::AssertThrough(..) => None,
+                Change::Assert(..) | Change::AssertThrough(..) | Change::RetractThrough(..) => None,
             })
             .collect();
         for (of, the, is) in retracted {

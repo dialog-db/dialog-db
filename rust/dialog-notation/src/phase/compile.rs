@@ -467,20 +467,23 @@ fn rules(
         .iter()
         .map(premise)
         .collect::<Result<Vec<_>, _>>()?;
-    let mut heads = Vec::new();
-    for fact in &definition.assert {
+    // How a number is spelled types no write: one a claim of a number type
+    // writes or retracts stands typed by it, and any other is as it is,
+    // compared with nothing but itself (#1510).
+    let write = |fact: &Fact| -> Result<_, Error> {
         let mut read = head(fact)?;
-        // How a number is spelled types no write: one a claim of a number
-        // type writes stands typed by it, and any other is stored as it
-        // is, compared with nothing but itself (#1510).
         if definition.kind != Kind::Deduce && bare_number(&fact.is) {
             for field in &mut read.fields {
                 field.kind = None;
             }
         }
+        Ok(read)
+    };
+    let mut heads = Vec::new();
+    for fact in &definition.assert {
         heads.push(Written {
             retract: false,
-            read,
+            read: write(fact)?,
         });
     }
     for fact in &definition.retract {
@@ -492,7 +495,7 @@ fn rules(
         }
         heads.push(Written {
             retract: true,
-            read: head(fact)?,
+            read: write(fact)?,
         });
     }
     let kind = match definition.kind {

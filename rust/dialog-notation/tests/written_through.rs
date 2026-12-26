@@ -176,6 +176,100 @@ async fn it_writes_the_number_where_its_round_retracts_what_it_reads() -> Result
     Ok(())
 }
 
+/// An app that reads a stored 4.3 as 4 retracts the 4 it reads, and the 4.3
+/// is gone: that is how it writes a 4 it means (#1510). By an app or a rule,
+/// in one commit or in two. A number the type reads as another stays.
+#[dialog_common::test]
+async fn it_retracts_the_number_its_type_reads() -> Result<()> {
+    let mut wrong = Vec::new();
+    for layer in ["", " :in :session"] {
+        let fact = |of: &str, claim: &str, is: &str| format!("({of} {claim} {is}{layer})");
+        let effect = |at: usize, body: &str| {
+            format!("(effect (_ :p/touch! {{:item ?p :to {at}}}) @name :demo.e/e{at} {body})")
+        };
+        let touch = |at: usize| format!("(:p/touch! {{:item p:1 :to {at}}})");
+        for (claim, number, after, rewritten) in [
+            (":i/score", "4", None, "4"),
+            (":n/score", "4", None, "4"),
+            (":i/score", "5", Some("4.3"), "5"),
+            (":a/score", "4", Some("4.3"), "4"),
+            (":a/score", "4.3", None, "4.3"),
+        ] {
+            let retract = format!("(retract {})", fact("p:1", claim, number));
+            let assert = format!("(assert {})", fact("p:1", claim, number));
+            let retracting = format!("(retract {})", fact("?p", claim, number));
+            let asserting = format!("(assert {})", fact("?p", claim, number));
+            let induce = format!(
+                "(induce {{:when #{{(_ :p/touch! {{:item ?p}})}} :retract #{{{}}} :assert #{{{}}}}})",
+                fact("?p", claim, number),
+                fact("?p", claim, number)
+            );
+            // Two retractions in one round with the write are settled by the
+            // round: a 4.3 also written there stays.
+            let one = Some(rewritten);
+            let ways: Vec<(&str, Vec<String>, Option<&str>)> = vec![
+                ("app, retract", vec![retract.clone()], after),
+                ("app, one text", vec![format!("{retract} {assert}")], one),
+                ("app, two texts", vec![retract, assert], one),
+                (
+                    "effect, retract",
+                    vec![effect(1, &retracting), touch(1)],
+                    after,
+                ),
+                (
+                    "effects, two commits",
+                    vec![
+                        effect(1, &retracting),
+                        effect(2, &asserting),
+                        touch(1),
+                        touch(2),
+                    ],
+                    one,
+                ),
+                (
+                    "effect, one round",
+                    vec![effect(1, &format!("{retracting} {asserting}")), touch(1)],
+                    one,
+                ),
+                ("induce, one round", vec![induce, touch(1)], one),
+            ];
+            for (way, documents, after) in ways {
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(CLAIMS).await?;
+                notebook
+                    .submit(&format!("(assert {})", fact("p:1", ":a/score", "4.3")))
+                    .await?;
+                for document in &documents {
+                    if let Err(error) = notebook.submit(document).await {
+                        wrong.push(format!("{way}: {document}: {error:#}"));
+                    }
+                }
+                let select = format!("(select {})", fact("p:1", ":a/score", "?n"));
+                let found = notebook.submit(&select).await?.0;
+                let right = match after {
+                    None => found.is_empty(),
+                    Some(after) => {
+                        found == [fact("p:1", ":a/score", after)]
+                            || found == [format!("(p:1 :a/score {after})")]
+                    }
+                };
+                if !right {
+                    wrong.push(format!(
+                        "{way}: {number} through {claim}{layer}: {found:?}, not {after:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
 /// Everything `from` holds, on the branch of `into`.
 async fn pull(into: &mut Notebook, from: &Notebook) -> Result<()> {
     into.branch
