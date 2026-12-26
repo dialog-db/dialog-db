@@ -31,8 +31,6 @@ use dialog_varsig::{Did, Principal as _};
 use futures_util::StreamExt as _;
 use std::pin::pin;
 
-use crate::COUNTED;
-
 /// How many entities each relation has, over every layer.
 const SIZE: usize = 6_000;
 
@@ -321,7 +319,7 @@ impl Replica {
 /// the index over the relation.
 #[tokio::test(start_paused = true)]
 async fn few_rows_do_not_fetch_the_relation() -> Result<()> {
-    let _alone = COUNTED.lock().await;
+    let _alone = simulation::counting().await;
     let site = site(1).await?;
     for ahead in [false, true] {
         for asked in [
@@ -347,7 +345,7 @@ async fn few_rows_do_not_fetch_the_relation() -> Result<()> {
 /// trips and not one for each row.
 #[tokio::test(start_paused = true)]
 async fn a_value_bound_by_each_row_is_asked_for_ahead() -> Result<()> {
-    let _alone = COUNTED.lock().await;
+    let _alone = simulation::counting().await;
     let site = site(1).await?;
     for ahead in [false, true] {
         for (from, other) in [(":v/near", ":v/far"), (":v/far", ":v/near")] {
@@ -383,7 +381,7 @@ async fn cold(site: &Site, ahead: bool, asked: &str, rows: usize) -> Result<Cost
 /// and where reads are guessed at, one layer after another.
 #[tokio::test(start_paused = true)]
 async fn a_range_waits_for_no_more_than_the_relation() -> Result<()> {
-    let _alone = COUNTED.lock().await;
+    let _alone = simulation::counting().await;
     for layers in [1, 3] {
         let site = site(layers).await?;
         for ahead in [false, true] {
@@ -425,7 +423,7 @@ async fn a_range_waits_for_no_more_than_the_relation() -> Result<()> {
 /// So it is for one value that many entities have.
 #[tokio::test(start_paused = true)]
 async fn a_value_of_many_waits_for_no_more_than_the_relation() -> Result<()> {
-    let _alone = COUNTED.lock().await;
+    let _alone = simulation::counting().await;
     let site = site(1).await?;
     for ahead in [false, true] {
         let whole = cold(&site, ahead, "(select (?p :v/state ?s))", SIZE).await?;
@@ -446,7 +444,7 @@ async fn a_value_of_many_waits_for_no_more_than_the_relation() -> Result<()> {
 /// to those of the steps after them, however many ask at once.
 #[tokio::test(start_paused = true)]
 async fn a_range_read_with_other_fields_asks_for_them_together() -> Result<()> {
-    let _alone = COUNTED.lock().await;
+    let _alone = simulation::counting().await;
     let site = site(1).await?;
     for ahead in [false, true] {
         for the in [":v/near", ":v/far"] {
@@ -483,7 +481,7 @@ async fn a_range_read_with_other_fields_asks_for_them_together() -> Result<()> {
 /// them, in no more round trips and blocks, alone and with another field.
 #[tokio::test(start_paused = true)]
 async fn what_is_held_of_the_first_rows_misleads_no_read_of_the_rest() -> Result<()> {
-    let _alone = COUNTED.lock().await;
+    let _alone = simulation::counting().await;
     let site = site(1).await?;
     for ahead in [false, true] {
         for fields in ["", "(?p :v/far ?f)"] {
@@ -514,7 +512,7 @@ async fn what_is_held_of_the_first_rows_misleads_no_read_of_the_rest() -> Result
 /// not for one for each block of the range.
 #[tokio::test(start_paused = true)]
 async fn a_wide_range_loses_no_lookup_to_the_fields_beside_it() -> Result<()> {
-    let _alone = COUNTED.lock().await;
+    let _alone = simulation::counting().await;
     let site = site_with(1, &MORE).await?;
     let all = MORE.map(|name| format!("(?p :v/{name} ?{name})"));
     for ahead in [false, true] {
@@ -539,7 +537,7 @@ async fn a_wide_range_loses_no_lookup_to_the_fields_beside_it() -> Result<()> {
 /// hold together, whichever way its rows were found.
 #[tokio::test(start_paused = true)]
 async fn a_range_joins_whichever_way_it_is_read() -> Result<()> {
-    let _alone = COUNTED.lock().await;
+    let _alone = simulation::counting().await;
     let site = site(1).await?;
     for to in [30, SIZE / 2, SIZE - 1] {
         let expected = (0..to)
@@ -563,7 +561,7 @@ async fn a_range_joins_whichever_way_it_is_read() -> Result<()> {
 /// grows past where the choice between them turns.
 #[tokio::test(start_paused = true)]
 async fn a_range_asked_again_fetches_what_was_written() -> Result<()> {
-    let _alone = COUNTED.lock().await;
+    let _alone = simulation::counting().await;
     let site = site(1).await?;
     let upstream = site
         .repository

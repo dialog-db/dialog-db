@@ -16,11 +16,6 @@
 // a program, so they are here once for each file that does.
 #![allow(clippy::duplicate_mod)]
 
-/// Held by a test that counts what the simulated remote is asked, while it
-/// counts: under `cargo test` the counters are one for all tests.
-#[cfg(not(target_arch = "wasm32"))]
-static COUNTED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 #[path = "absent_twice.rs"]
 mod absent_twice;
 #[path = "accepted.rs"]
@@ -125,6 +120,8 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guide_macros.rs"]
+mod guide_macros;
 #[path = "h2_review.rs"]
 mod h2_review;
 #[path = "handlers.rs"]
@@ -399,6 +396,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "unless_missing.rs"]
+mod unless_missing;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
 #[path = "value_range_trips.rs"]

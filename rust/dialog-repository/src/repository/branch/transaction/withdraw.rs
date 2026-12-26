@@ -102,7 +102,7 @@ fn written_bodies(changes: &Changes, entity: &Entity) -> (Vec<Vec<u8>>, Vec<Vec<
         retracted.retain(|held| held != bytes);
         asserted.retain(|held| held != bytes);
         match change {
-            Change::Retract(_) => retracted.push(bytes.clone()),
+            Change::Retract(_) | Change::RetractThrough(..) => retracted.push(bytes.clone()),
             Change::Assert(..) | Change::AssertThrough(..) => asserted.push(bytes.clone()),
         }
     }
@@ -352,7 +352,7 @@ async fn settle_at(
             continue;
         }
         let fact = (the.clone(), change.value().clone());
-        let retracts = matches!(change, Change::Retract(_));
+        let retracts = matches!(change, Change::Retract(_) | Change::RetractThrough(..));
         match written.iter_mut().find(|(held, _)| *held == fact) {
             Some((_, last)) => *last = retracts,
             None => written.push((fact, retracts)),
