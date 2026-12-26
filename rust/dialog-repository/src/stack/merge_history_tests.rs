@@ -1952,3 +1952,186 @@ async fn it_keeps_the_record_of_a_merge_its_writer_dropped_on_the_filesystem() -
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
+
+/// A probe of dialog-db/dialog-db#1906. `a` holds the layer as it wrote it
+/// and pulls its primary alone, which puts `b`'s claim beside its own; it
+/// writes the layer again without repointing the stack. Where `a`'s claim
+/// stays the elected one, the layer "stands" where it did.
+#[dialog_common::test]
+async fn zz_a_write_over_a_claim_the_stack_did_not_see() -> Result<()> {
+    for value in 0..4 {
+        for (ours, theirs) in [(1usize, 1usize), (3, 1), (1, 3)] {
+            for between in [false, true] {
+                let seed = Seed::new(value);
+                let _entropy = seed.entropy();
+                let (operator, profile) = seed.session_with_peer().await;
+                let operator = &operator;
+                let repository = repository(&seed, operator, &profile).await?;
+                let replicas = replicas(operator, &repository, 2).await?;
+                let [a, b] = &replicas[..] else {
+                    unreachable!()
+                };
+                let mut want = vec![];
+                for n in 0..theirs {
+                    b.write(operator, &format!("b{n}")).await?;
+                    want.push(format!("b{n}"));
+                }
+                b.deliver(operator).await?;
+                for n in 0..ours {
+                    a.write(operator, &format!("a{n}")).await?;
+                    want.push(format!("a{n}"));
+                }
+                a.stack
+                    .primary()
+                    .pull(Download::QueriedRanges)
+                    .perform(operator)
+                    .await?;
+                if between {
+                    a.stack
+                        .primary()
+                        .transaction()
+                        .assert(LayerDeclaration::new(
+                            "memory:other".parse()?,
+                            LayerType::Branch,
+                        ))
+                        .commit()
+                        .publish()
+                        .perform(operator)
+                        .await?;
+                }
+                let claims = claims_of(a, operator).await?.len();
+                let first = a.attempt(operator, noted("new", true)).await;
+                if first.is_ok() {
+                    want.push("new".into());
+                }
+                let left = claims_of(a, operator).await?.len();
+                a.sync(operator).await?;
+                a.sync(operator).await?;
+                b.sync(operator).await?;
+                want.sort();
+                let read = a.read(operator).await?;
+                let cold = repository.branch("a").open().perform(operator).await?;
+                let cold = cold.stack().perform(operator).await?;
+                let fresh = self::read(&cold, operator).await?;
+                let peer = b.read(operator).await?;
+                eprintln!(
+                    "ZZ1906 {} seed {value} ours {ours} theirs {theirs} between {between} claims {claims}->{left} landed {} read {read:?} fresh {fresh:?} peer {peer:?} want {want:?} {}",
+                    if read == want && fresh == want {
+                        "same"
+                    } else {
+                        "LOST"
+                    },
+                    first.is_ok(),
+                    first.err().map(|e| e.to_string()).unwrap_or_default(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The same, with an effect on `a` that logs every note of the layer into
+/// the primary: what it logs when the write goes over the claim the stack
+/// did not see, against a stack that was repointed first, and no write.
+#[dialog_common::test]
+async fn zz_an_effect_over_a_claim_the_stack_did_not_see() -> Result<()> {
+    use dialog_query::InductiveRule;
+    use serde_json::json;
+    let var = |name: &str| json!({ "?": { "name": name } });
+    for value in 0..3 {
+        for (ours, theirs) in [(3usize, 1usize), (4, 2), (1, 3)] {
+            for route in ["direct", "repointed", "retry", "none"] {
+                let rule: InductiveRule = serde_json::from_value(json!({
+                    "assert!": { "with": { "saw": { "the": "doc/saw", "as": "text:", "cardinality": "many" } } },
+                    "when": [{
+                        "assert": { "with": { "note": {
+                            "the": "doc/note", "as": "text:", "in": "memory:notes", "cardinality": "many"
+                        } } },
+                        "where": { "this": var("this"), "note": var("saw") }
+                    }]
+                }))?;
+                let seed = Seed::new(value);
+                let _entropy = seed.entropy();
+                let (operator, profile) = seed.session_with_peer().await;
+                let operator = &operator;
+                let repository = repository(&seed, operator, &profile).await?;
+                let replicas = replicas(operator, &repository, 2).await?;
+                let [a, b] = &replicas[..] else {
+                    unreachable!()
+                };
+                let mut installs = Changes::new();
+                rule.assert(&mut installs);
+                a.commit(operator, installs).await?;
+                let mut want = vec![];
+                for n in 0..theirs {
+                    b.write(operator, &format!("b{n}")).await?;
+                    want.push(format!("b{n}"));
+                }
+                b.deliver(operator).await?;
+                for n in 0..ours {
+                    a.write(operator, &format!("a{n}")).await?;
+                    want.push(format!("a{n}"));
+                }
+                a.stack
+                    .primary()
+                    .pull(Download::QueriedRanges)
+                    .perform(operator)
+                    .await?;
+                if route == "repointed" {
+                    a.stack.repoint(operator).await?;
+                }
+                let mut landed = "no write".to_string();
+                if route != "none" {
+                    let mut first = a.attempt(operator, noted("new", true)).await;
+                    landed = format!("{}", first.is_ok());
+                    if route == "retry" && first.is_err() {
+                        first = a.attempt(operator, noted("new", true)).await;
+                        landed += &format!(" then {}", first.is_ok());
+                    }
+                    if first.is_ok() {
+                        want.push("new".into());
+                    }
+                }
+                for _ in 0..2 {
+                    a.sync(operator).await?;
+                    a.deliver(operator).await?;
+                    b.sync(operator).await?;
+                    b.deliver(operator).await?;
+                }
+                a.commit(operator, noted("last", true)).await?;
+                want.push("last".into());
+                want.sort();
+                let query = AttributeQuery::from(
+                    Term::<QueryRelation>::from(QueryRelation::from(
+                        "doc/saw".parse::<Relation>()?,
+                    ))
+                    .of(Term::<Entity>::var("e"))
+                    .is(Term::<String>::var("v")),
+                );
+                let claims: Vec<dialog_query::Claim> = a
+                    .stack
+                    .query()
+                    .select(query)
+                    .perform(operator)
+                    .try_vec()
+                    .await?;
+                let mut saw: Vec<String> = claims
+                    .iter()
+                    .map(|claim| claim.of.to_string().replace("doc:", ""))
+                    .collect();
+                saw.sort();
+                let read = a.read(operator).await?;
+                let peer = b.read(operator).await?;
+                eprintln!(
+                    "ZZEFFECT {} seed {value} ours {ours} theirs {theirs} {route} landed {landed}: saw {saw:?} read {read:?} peer {peer:?} want {want:?}",
+                    if saw == want && read == want {
+                        "same"
+                    } else {
+                        "DIFF"
+                    },
+                );
+            }
+        }
+    }
+    Ok(())
+}
