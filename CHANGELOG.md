@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: what a formula makes is compared by its value, and has no operand's size
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1785](https://github.com/dialog-db/dialog-db/issues/1785) and [#1845](https://github.com/dialog-db/dialog-db/issues/1845).
+[#1883](https://github.com/dialog-db/dialog-db/pull/1883), for [#1785](https://github.com/dialog-db/dialog-db/issues/1785) and [#1845](https://github.com/dialog-db/dialog-db/issues/1845).
 
 What a formula makes is the number it computes. Where another premise binds
 the same variable, the two are compared as numbers. A field of a sized type,
