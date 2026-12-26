@@ -1,3 +1,4 @@
+use crate::concept::query::growth::weight;
 use futures_util::stream::once;
 use std::sync::Arc;
 use std::sync::{LazyLock, OnceLock};
@@ -189,6 +190,13 @@ struct Frame {
     /// shares, so that no row grows to carry it; a frame inherits it from
     /// the frame it extends.
     eager: bool,
+    /// Whether the rows extending this frame are those of a rule on a cycle
+    /// that makes values, which may never end: a value too large or nested
+    /// too deep then ends its recursion ([`growth::outgrown`]), where
+    /// elsewhere the row that would hold one is no row. Held as `eager` is.
+    ///
+    /// [`growth::outgrown`]: crate::concept::query::growth::outgrown
+    bounded: bool,
     /// Whether this frame's bindings are numbers written out where a row
     /// was seeded ([`Match::bind_written`]). Held on the frame, as `eager`
     /// is, so that no binding grows to carry it.
@@ -311,6 +319,37 @@ impl Match {
         }
     }
 
+    /// [`eager`](Self::eager), for a rule whose values are bounded; see
+    /// `Frame::bounded`.
+    pub(crate) fn bounded() -> Self {
+        static BOUNDED: OnceLock<Arc<Frame>> = OnceLock::new();
+        let frame = BOUNDED.get_or_init(|| {
+            Arc::new(Frame {
+                eager: true,
+                bounded: true,
+                ..Frame::default()
+            })
+        });
+        Self {
+            frame: Some(Arc::clone(frame)),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the values made on this row are bounded.
+    #[inline]
+    pub(crate) fn is_bounded(&self) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.bounded)
+    }
+
+    /// The bytes of text and composites the row holds.
+    pub(crate) fn weight(&self) -> usize {
+        let held = self.all_bindings();
+        held.filter_map(|(_, slot)| slot.binding().as_value())
+            .map(weight)
+            .sum()
+    }
+
     /// An empty row for a scope evaluated on behalf of `caller`: it reads
     /// what `caller`'s consumer reads.
     pub(crate) fn for_scope_of(caller: &Match) -> Self {
@@ -341,6 +380,7 @@ impl Match {
             return;
         }
         let eager = self.binds_eagerly();
+        let bounded = self.is_bounded();
         let writes = self.writes();
         let frame = Frame {
             bindings: mem::take(&mut self.bindings),
@@ -348,6 +388,7 @@ impl Match {
             standings: mem::take(&mut self.standings),
             parent: self.frame.take(),
             eager,
+            bounded,
             written: false,
             writes,
         };
@@ -1164,10 +1205,12 @@ impl Match {
             return;
         }
         let eager = self.binds_eagerly();
+        let bounded = self.is_bounded();
         self.frame = Some(Arc::new(Frame {
             bindings,
             parent: self.frame.take(),
             eager,
+            bounded,
             written: true,
             writes: true,
             ..Frame::default()
