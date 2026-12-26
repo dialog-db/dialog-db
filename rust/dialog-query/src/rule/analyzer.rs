@@ -643,10 +643,16 @@ pub(crate) fn analyze_head(
             Some((operand.variable.clone(), declared))
         })
         .collect();
-    let mut types =
-        TypeEnv::infer_for(&premises, &head).map_err(|err| AnalysisError::Inference {
+    let required = |name: &str| {
+        operands
+            .iter()
+            .any(|operand| !operand.optional && operand.variable == name)
+    };
+    let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
+        AnalysisError::Inference {
             reason: err.to_string(),
-        })?;
+        }
+    })?;
 
     // Premises can be written in any order. A producer may establish
     // a tighter bound for an intermediate after its consumer was seen.
