@@ -208,6 +208,30 @@ under `dialog/`, so a formula added later takes no name of an author's.
   warning, and an approval that names it names nothing. Store it again from its
   text. No release stored one.
 
+### A cold read of what the rules report takes a few round trips
+
+[#1902](https://github.com/dialog-db/dialog-db/pull/1902), for [#1822](https://github.com/dialog-db/dialog-db/issues/1822).
+
+`dialog.rule/error`, `dialog.rule/invalid`, `dialog.rule/quarantined`,
+`dialog.rule/dormant` and `dialog.source/invalid` read the layers together.
+The rules of a layer are read whole, once, and not looked up one by one. They
+were read one after another, so a replica that held none of it waited longer with
+each layer and each rule.
+
+What this changes for you:
+
+- A cold read of `dialog.rule/error` over ten layers of 300 rules takes 3
+  round trips, where it took 103, and fetches 53 blocks, where it fetched
+  135. It answers the same rows. The other reports take 1 to 4, whatever the
+  layers.
+
+Why: an application asks whether anything is wrong with its rules as it opens
+a space, which is when the replica holds the least.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### Breaking: a relation named in a macro means what the macro's author claims
 
 [#1858](https://github.com/dialog-db/dialog-db/pull/1858). `design/macros/template-names.md` argues it.
@@ -281,7 +305,10 @@ What this changes for you:
   ahead, and more of them less where a chain of rules answers it among hundreds
   of others. A check of a document whose macros the branch stores takes one
   less, or up to four where macros expand to other macros.
-- A check alone can fetch a few blocks more than the rules it uses.
+- A check alone can fetch a few blocks more than the rules it uses, and waits
+  for them. On a slow network (1.6 Mbps) a first check with no page after it took
+  up to 1.3 s longer. A first page load took no longer there, a check before it
+  included.
 - A commit of a rule on a branch that was read before can take a round trip or
   two more: 5 of 30 did, right after a peer's commit was merged.
 - No API changes.
@@ -1444,8 +1471,8 @@ What this changes for you:
 - `(natural ?n)` times `-1`, or plus `1.5`, is refused in every order,
   `TypeError::TypeInference`, and the reason names the number, its types and
   the type the operand is read as. With the arithmetic written first it was
-  accepted and answered nothing. For `-1`, read `?n` as an integer; a natural
-  and an integer will mix ([#1079](https://github.com/dialog-db/dialog-db/issues/1079)).
+  accepted and answered nothing. The one with `-1` is accepted again since
+  [#1079](https://github.com/dialog-db/dialog-db/issues/1079), and answers.
 - Operands read as a whole number and as a float, `(natural ?n)` plus
   `(float ?f)`, are refused in every order, as release 0.5.0 refuses them.
   They were accepted in some. Read both as floats, or make the float whole
@@ -1454,8 +1481,7 @@ What this changes for you:
 - `(?t text/length ?n) (integer ?n)` is accepted in every order. So is a
   formula whose result is read as another number type than its operands, and
   one of a natural and an integer. Each was accepted in some orders, and
-  answered rightly there. In notation, over declared relations, a mix of
-  number types is refused as before (`Error::Unsupported`).
+  answered rightly there.
 - A difference of naturals read as a natural is accepted by the engine, and
   answers the differences that are naturals. It was refused in every order.
 - Arithmetic of written numbers alone is of their type: `1 + 2` times `1.5`
@@ -3014,6 +3040,59 @@ What this changes for you:
 Why: what a branch says of itself does not depend on whether its commits are
 published at once or link by link.
 
+### Breaking: a natural and an integer are computed together, as integers
+
+[#1870](https://github.com/dialog-db/dialog-db/pull/1870), for [#1079](https://github.com/dialog-db/dialog-db/issues/1079).
+
+Every natural is an integer, so a sum, a difference, a product or a remainder
+of a natural and an integer is one of integers, whatever order the premises
+are written in. The notation refused it, and the engine refused some of it and
+lost rows of the rest.
+
+What this changes for you:
+
+- `(?p :a/n ?n) (?p :a/i ?i) ({:of ?n :with ?i} math-sum ?r)`, with `:a/n` a
+  natural and `:a/i` an integer, is accepted. So is a negative number written
+  beside a natural, `?n` times `-1`, in the formula or tied to a variable of
+  it. What they make is an integer: into a field of a natural it is refused at
+  the check.
+- A natural and what a formula makes are computed as integers where that may be
+  below zero. `?m` plus `?d`, with `?d` the difference of two naturals,
+  answered only the rows whose difference is a natural.
+- A variable that is only equal to another, `?d` of `(?d = ?i)`, is computed
+  with in the type `?i` is read as. Beside a natural it was read as one, so an
+  effect lost the rows where `?i` is below zero.
+- A quotient of a natural by an integer is accepted. It divides as floats, as
+  every quotient does.
+- What is made of numbers written out is of the type of its value. A natural
+  plus `1 - 3` is an integer, and refused into a field of a natural; a
+  `natural8` plus `1 - 3` is refused, as with `-2` written. Both were accepted
+  and answered nothing.
+- The remainder has the sign of the number divided, as it had: `-7` modulo `3`
+  is `-1`.
+- A result past 128 bits, and one of a natural above 2^127 - 1 and an integer,
+  is no row.
+- A whole number and a float are refused still, and so is a sized type beside
+  another type.
+
+Why: `?balance - ?spent` had to be written with both relations declared alike,
+and a rule that lost rows said nothing of it.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no identity changes. A rule of this release
+that computes a natural with a negative number written out is one an older
+release refuses: synced to one, it is set aside there, and answers nothing. A
+stored rule that adds a natural and a difference answers rows it left out.
+
+A stored rule that computes a whole number with a variable equal to a float,
+`?n` plus `?d` with `(?d = ?f)`, answered the rows where the float is whole.
+It is set aside now, as one that reads the float itself is, and answers
+nothing; `math-floor`, `math-round` or `math-truncate` of the float makes it a
+rule again. A stored rule of a `natural8` and a variable equal to another
+number answers rows it left out, and beside a float it computes with the
+fraction: `1` plus `1.5` was `2` and is `2.5`.
+
 ### Breaking: two first starts at once end with one key and one home
 
 [#1726](https://github.com/dialog-db/dialog-db/pull/1726), for [#1681](https://github.com/dialog-db/dialog-db/issues/1681).
@@ -3170,6 +3249,32 @@ them, and what a commit is accepted with has to be read afterwards.
 
 - Nothing a replica stores changes its form, and nothing is rewritten. A
   rule can store rows from a batch that it did not store before.
+
+### An effect fires once for a fact, also where two writers of one replica meet
+
+[#1839](https://github.com/dialog-db/dialog-db/pull/1839), for [#1737](https://github.com/dialog-db/dialog-db/issues/1737).
+
+A commit moves the branch's head first, and then the mark that says how far
+the effects have run. A second handle of the replica, a second tab over one
+store, that committed between the two found the old mark, took the first
+one's facts for ones that had arrived, and fired the effects over them again.
+So did the next commit after a process that ended between the two. A commit
+that wakes a rule now says how far the rules ran before its head stands.
+
+What this changes for you:
+
+- An effect that sets a value no longer puts a second one beside what another
+  tab wrote since, and one that counts no longer counts twice.
+- A commit that wakes a rule writes one small cell more on the replica's own
+  store, beside its blocks and waited for with them. Published as the last of
+  a chain of commits, it writes it after them. A commit that wakes no rule
+  reads and writes what it did, but where a writer before it ended between
+  the head and the mark: it then says so of its own head too. A raw commit
+  or a merge that finds the mark behind moves it up first.
+- What a rule dispatches on a channel is there as soon as the head has moved.
+  It was there once the mark had moved too.
+
+Why: whether an effect runs once must not depend on when another tab writes.
 
 ### A quotient by zero is no number, and a quotient leaves what it divides as it is
 
@@ -4789,6 +4894,33 @@ disagree the rule is a mistake, and its author is told of it.
   in `RulesUpgraded::undecodable`. An older release still reads it and answers
   with the rounded number. To replace it, retract it and write the number or
   the type that was meant.
+
+### Breaking: a claim of one simple value refuses a tuple and a quoted list
+
+[#1899](https://github.com/dialog-db/dialog-db/pull/1899), for [#1887](https://github.com/dialog-db/dialog-db/issues/1887).
+
+With `(claim (:c/v natural) :xyz.c/v)`, `(assert (c:1 :c/v [1 2]))` was
+accepted and stored, and `(select (?e :c/v ?x))` did not answer it. Only a read
+that takes the value apart did, `(?e :c/v [?a ?b])`.
+
+What this changes for you:
+
+- `[1 2]`, `[]`, `'(1 2)` and `'7` are refused at the check where a claim takes a
+  text, a number, a boolean, an entity, a keyword, bytes or a case of a listing,
+  as a map and a set were: in a fact, in what a rule or an effect writes, in a
+  member of a record, and in a read that takes the value apart.
+- The error is `Error::Refused`, or `Error::Unfitting` where the name has
+  several claims and none takes the value. The document writes nothing.
+- A document that reads such values by taking them apart is refused now. Claim
+  the relation `any`, beside the claim it has: that stores and reads them all.
+
+Why: a value the check accepts has to be answered by a read of its relation.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity. A value stored
+  so before is answered by a read of `any`, and can be retracted, and a stored rule runs as
+  it did.
 
 ### Breaking: two reads of one variable each round a number in their own way
 
@@ -17957,6 +18089,13 @@ and names the rule.
   judges the body newer. An embedder runs nothing; code calling
   `try_this`, `try_encode` or `rule_identity_v2`, or matching
   `RuleWithoutIdentity`, changes as above.
+- How far the effects have run
+  ([#1839](https://github.com/dialog-db/dialog-db/pull/1839)): nothing synced
+  changes, nothing is rewritten and nothing has to be run. The mark a replica
+  keeps is where it was, and an older release goes on from it. The cell beside
+  it, which a build of 0.6 may hold, says more now, in the same form. A tab
+  that still runs an older release over the same store fires an effect twice
+  as before.
 - A write through a stack succeeding what a rule in its own layer
   derives: nothing stored is rewritten and no identity moves. A claim a
   build before this one retracted this way stays retracted, and such a
