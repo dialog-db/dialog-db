@@ -52,8 +52,8 @@
 
 use super::affected::{MovedRead, moved_reads, relations_read};
 use super::growth::{
-    Body, Counting, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown, opened,
-    outgrown,
+    Body, Counting, Finds, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown,
+    opened, outgrown,
 };
 use super::nesting::Descent;
 use super::rules::Installed;
@@ -87,6 +87,7 @@ use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::pin::pin;
+use std::slice;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 /// One derived conclusion: operand name to value. Operands resolved
@@ -157,6 +158,9 @@ pub struct Answer {
     /// read finds it where another does not. `None` for a row every read of
     /// the concept finds, as one a rule concludes, which is in no layer.
     pub read: Option<LayersRead>,
+    /// Whether a rule that reads nothing of the recursion gives the row. It
+    /// is there without the recursion, which did not make it.
+    pub(super) given: bool,
     /// The newest standing of each operand's own fact among the row's
     /// derivations, in the order of `row`, for a row of a concept of several
     /// fields: a field stands as its own fact does, not as a newer one
@@ -185,6 +189,7 @@ impl Answer {
             row,
             standing,
             read: None,
+            given: false,
             fields: Vec::new(),
             displaced: BTreeSet::new(),
             held: None,
@@ -240,6 +245,7 @@ impl Answer {
             self.standing = derived.standing;
         }
         self.displaced.extend(derived.displaced);
+        self.given |= derived.given;
     }
 }
 
@@ -347,22 +353,26 @@ type Rows = BTreeMap<Entity, BTreeMap<Vec<u8>, Held>>;
 struct Held {
     first: Answer,
     others: Vec<Answer>,
-    /// Whether a rule that reads nothing of the recursion gives the row. It
-    /// is there without the recursion, which did not make it.
-    given: bool,
 }
 
 impl Held {
-    fn of(first: Answer, given: bool) -> Self {
+    fn of(first: Answer) -> Self {
         Held {
             first,
             others: Vec::new(),
-            given,
         }
     }
 
-    fn iter(&self) -> impl Iterator<Item = &Answer> {
+    fn iter(&self) -> iter::Chain<iter::Once<&Answer>, slice::Iter<'_, Answer>> {
         iter::once(&self.first).chain(&self.others)
+    }
+
+    /// The answer at `index` of [`iter`](Self::iter).
+    fn at(&mut self, index: usize) -> &mut Answer {
+        match index {
+            0 => &mut self.first,
+            index => &mut self.others[index - 1],
+        }
     }
 
     /// The derivation held that is found by the reads that find `answer`.
@@ -540,11 +550,13 @@ impl InMemoryAnswerTable {
                 about.remove(this);
             }
         }
-        if let Some(made) = &mut self.made {
-            made.drops(concept, &held.first.row, held.given);
+        if let Some(made) = &mut self.made
+            && let Some(given) = made.holding(concept, held.iter())
+        {
+            made.drops(concept, &held.first.row, given);
         }
         if let Some(weight) = &mut self.weight
-            && !held.given
+            && weight.finds.holding(concept, held.iter()) == Some(false)
         {
             weight.drops(concept, &held.first.row);
         }
@@ -556,24 +568,45 @@ impl InMemoryAnswerTable {
     }
 
     fn stage(&mut self, concept: &Entity, mut answer: Answer, given: bool) -> bool {
+        answer.given = given;
         let key = row_key(&answer.row);
         let held = self
             .total
             .get_mut(concept)
             .and_then(|rows| rows.get_mut(&key));
-        let new = held.is_none();
-        let known = held.and_then(|held| {
-            if given && !mem::replace(&mut held.given, true) {
-                if let Some(made) = &mut self.made {
+        if let Some(weight) = &mut self.weight {
+            let staged = self.staged.get(concept).and_then(|rows| rows.get(&key));
+            let places = held.as_deref().into_iter().chain(staged);
+            let before = weight
+                .finds
+                .holding(concept, places.clone().flat_map(Held::iter));
+            let after = weight.finds.holding(
+                concept,
+                places.clone().flat_map(Held::iter).chain([&answer]),
+            );
+            let first = places.map(|places| &places.first.row).next();
+            match (before == Some(false), after == Some(false)) {
+                (false, true) => weight.holds(concept, &answer.row),
+                (true, false) => weight.drops(concept, first.unwrap_or(&answer.row)),
+                _ => {}
+            }
+        }
+        let beside = |held: &Answer| held.read == answer.read;
+        let at = held
+            .as_deref()
+            .and_then(|held| held.iter().position(beside));
+        if let Some((held, at)) = held.zip(at) {
+            if given && !held.at(at).given {
+                let made = self.made.as_mut();
+                let made = made.filter(|made| made.holding(concept, held.iter()) == Some(false));
+                held.at(at).given = true;
+                if let Some(made) = made
+                    && made.holding(concept, held.iter()) == Some(true)
+                {
                     made.gives(concept, &held.first.row);
                 }
-                if let Some(weight) = &mut self.weight {
-                    weight.drops(concept, &held.first.row);
-                }
             }
-            held.beside(&answer)
-        });
-        if let Some(known) = known {
+            let known = held.at(at);
             if !known.gains(&answer) {
                 known.displaced.extend(answer.displaced);
                 return false;
@@ -584,23 +617,10 @@ impl InMemoryAnswerTable {
         }
         match self.staged.entry(concept.clone()).or_default().entry(key) {
             Entry::Vacant(row) => {
-                if let Some(weight) = &mut self.weight
-                    && new
-                    && !given
-                {
-                    weight.holds(concept, &answer.row);
-                }
-                row.insert(Held::of(answer, given));
+                row.insert(Held::of(answer));
             }
             Entry::Occupied(mut row) => {
                 let held = row.get_mut();
-                if given
-                    && !mem::replace(&mut held.given, true)
-                    && new
-                    && let Some(weight) = &mut self.weight
-                {
-                    weight.drops(concept, &held.first.row);
-                }
                 match held.beside(&answer) {
                     Some(staged) => {
                         staged.take(answer);
@@ -624,7 +644,9 @@ impl InMemoryAnswerTable {
             let mut made = Made::new(counting(members));
             for (concept, rows) in &self.total {
                 for places in rows.values() {
-                    made.holds(concept, &places.first.row, places.given);
+                    if let Some(given) = made.holding(concept, places.iter()) {
+                        made.holds(concept, &places.first.row, given);
+                    }
                 }
             }
             self.made = Some(made);
@@ -648,14 +670,22 @@ impl InMemoryAnswerTable {
         }
         let mut weight = Weight::new(counting);
         for (concept, rows) in &self.total {
-            for places in rows.values().filter(|places| !places.given) {
-                weight.holds(concept, &places.first.row);
+            for places in rows.values() {
+                if weight.finds.holding(concept, places.iter()) == Some(false) {
+                    weight.holds(concept, &places.first.row);
+                }
             }
         }
         for (concept, rows) in &self.staged {
             for (key, places) in rows {
-                if !places.given && !self.holds(concept, key) {
-                    weight.holds(concept, &places.first.row);
+                let held = self.total.get(concept).and_then(|rows| rows.get(key));
+                let held = held.into_iter().flat_map(Held::iter);
+                let before = weight.finds.holding(concept, held.clone());
+                let after = weight.finds.holding(concept, held.chain(places.iter()));
+                match (before == Some(false), after == Some(false)) {
+                    (false, true) => weight.holds(concept, &places.first.row),
+                    (true, false) => weight.drops(concept, &places.first.row),
+                    _ => {}
                 }
             }
         }
@@ -682,8 +712,13 @@ impl InMemoryAnswerTable {
         let mut weighs = 0;
         for answer in mem::take(derived) {
             let key = row_key(&answer.row);
-            let known =
-                self.holds(concept, &key) || staged.is_some_and(|rows| rows.contains_key(&key));
+            let total = self.total.get(concept).and_then(|rows| rows.get(&key));
+            let staged = staged.and_then(|rows| rows.get(&key));
+            let places = total.into_iter().chain(staged);
+            let known = weight
+                .finds
+                .holding(concept, places.flat_map(Held::iter))
+                .is_some();
             let alike = seen.entry(key).or_default();
             if alike.is_empty() && !known {
                 weighs += weight.of(concept, &answer.row);
@@ -702,16 +737,19 @@ impl InMemoryAnswerTable {
 
     /// Works out which rows count ([`Made::recount`]).
     async fn recount(&mut self, open: &[(Entity, BTreeSet<String>)], turn: &mut Turn) {
+        let every = self.held();
         let Some(made) = &mut self.made else {
             return;
         };
         let mut rows = Vec::new();
         for (concept, held) in &self.total {
             for held in held.values() {
-                rows.push((concept, &held.first.row, held.given));
+                if let Some(given) = made.holding(concept, held.iter()) {
+                    rows.push((concept, &held.first.row, given));
+                }
             }
         }
-        made.recount(&rows, open, turn).await;
+        made.recount(&rows, every, open, turn).await;
     }
 
     /// Drops the table. One that went over a limit holds so many rows that
@@ -818,16 +856,34 @@ impl AnswerTable for InMemoryAnswerTable {
                             let keys = about.entry(this.clone()).or_default();
                             keys.insert(key.clone());
                         }
-                        if let Some(made) = &mut self.made {
-                            made.holds(concept, &raised.first.row, raised.given);
+                        if let Some(made) = &mut self.made
+                            && let Some(given) = made.holding(concept, raised.iter())
+                        {
+                            made.holds(concept, &raised.first.row, given);
                         }
                         row.insert(raised.clone());
                     }
                     Entry::Occupied(mut row) => {
+                        let held = row.get_mut();
+                        let made = self.made.as_mut();
+                        let made = made.map(|made| (made.holding(concept, held.iter()), made));
                         for answer in raised.iter() {
-                            match row.get_mut().beside(answer) {
-                                Some(known) => *known = answer.clone(),
-                                None => row.get_mut().others.push(answer.clone()),
+                            match held.beside(answer) {
+                                Some(known) => {
+                                    let given = known.given || answer.given;
+                                    *known = answer.clone();
+                                    known.given = given;
+                                }
+                                None => held.others.push(answer.clone()),
+                            }
+                        }
+                        if let Some((before, made)) = made {
+                            match (before, made.holding(concept, held.iter())) {
+                                (None, Some(given)) => {
+                                    made.holds(concept, &held.first.row, given);
+                                }
+                                (Some(false), Some(true)) => made.gives(concept, &held.first.row),
+                                _ => {}
                             }
                         }
                     }
@@ -2328,6 +2384,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
         row,
         standing: standing_of(&member.descriptor, matched),
         read: split.read.clone(),
+        given: false,
         displaced: displaced_by(member, split, matched),
         held: None,
         repeats: false,
@@ -2420,7 +2477,28 @@ fn counting(members: &HashMap<Entity, Member>) -> Counting {
     if growing.is_empty() {
         return Counting::default();
     }
-    Counting { growing, joins }
+    Counting {
+        growing,
+        joins,
+        finds: finds(members),
+    }
+}
+
+/// Which answers the premises of `members` find.
+fn finds(members: &HashMap<Entity, Member>) -> Finds {
+    let mut finds = Finds::default();
+    for split in members.values().flat_map(|member| &member.rules) {
+        for (read, layers) in split.occurrences.iter().zip(&split.layers) {
+            let concept = ProgramAnalysis::node(&read.predicate);
+            // Nearly always every answer of a concept is found by all.
+            let apart = |member: &Member| member.rules.iter().any(|split| split.read.is_some());
+            if members.get(&concept).is_some_and(apart) {
+                let reads = finds.0.entry(concept).or_default();
+                reads.insert(layers.clone());
+            }
+        }
+    }
+    finds
 }
 
 /// Run semi-naive delta rounds to convergence: per rule and per
