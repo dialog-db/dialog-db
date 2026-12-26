@@ -662,9 +662,8 @@ fn respell(
             pattern => iter::once(("of".to_string(), write.of.clone()))
                 .chain(
                     pattern
-                        .terms()
+                        .places()
                         .into_iter()
-                        .enumerate()
                         .map(|(place, term)| (format!("is.{place}"), term.clone())),
                 )
                 .collect(),

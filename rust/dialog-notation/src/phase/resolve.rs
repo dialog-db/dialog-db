@@ -188,6 +188,29 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         .map_err(|(at, error)| (at, given.said(error)))
 }
 
+/// [`resolve`] of what an author wrote, which says which of the values it
+/// reads and writes may be missing ([`super::optional`]). A rule the
+/// notation makes for a fold reads what is there, and says nothing of it.
+pub fn resolve_written(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    let premises: Vec<&Syntax> = core.when.iter().map(|member| &member.form).collect();
+    if let Some((at, error)) = super::optional::unsaid(&premises, relations) {
+        return Err((core.when[at].written(&[]), error));
+    }
+    if let Some((at, error)) = super::optional::unfit(core, relations) {
+        return Err((core.assert[at].written(&[Segment::Item(1)]), error));
+    }
+    let core = &super::optional::present(core);
+    let resolved = resolve(core, relations)?;
+    if let Some(error) = super::optional::writes_nothing(core) {
+        return Err((core.assert[0].written(&[]), error));
+    }
+    let keys: Vec<&Syntax> = core.keys.iter().map(|(_, value)| value).collect();
+    match super::optional::unbound(&premises, &keys) {
+        Some((at, error)) => Err((core.when[at].written(&[]), error)),
+        None => Ok(resolved),
+    }
+}
+
 /// [`resolve`], where every fact `core` asserts names its entity.
 fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
     let mut uses = Vec::new();
@@ -533,23 +556,15 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
     (!unread.is_empty()).then_some(Error::Unread(unread))
 }
 
-/// What is refused of the attributes of `form`, a rule about syntax: it
-/// fires on nothing, its `:name` is a keyword, and nothing reads any other
-/// attribute but a `:description` that is text ([`unread`]).
-pub(crate) fn unread_by_syntax(form: &Syntax) -> Option<Refusal> {
-    let core = match Core::read(form) {
-        Ok(core) => core?,
-        Err(refusal) => return Some(refusal),
-    };
-    if let Some(on) = core.key("on") {
-        return Some((Vec::new(), Error::Untriggerable(on.to_string())));
+/// What is refused of the attributes of `core`, a rule about syntax: it
+/// fires on nothing, and nothing reads an attribute but its `:name` and a
+/// `:description` that is text ([`unread`]).
+#[cfg(feature = "repository")]
+pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
+    match core.key("on") {
+        Some(on) => Some(Error::Untriggerable(on.to_string())),
+        None => unread(&core.keys, true),
     }
-    if let Some(name) = core.key("name")
-        && name.as_label().is_none()
-    {
-        return Some((Vec::new(), Error::Unnamed("name".into(), name.to_string())));
-    }
-    unread(&core.keys, true).map(|error| (Vec::new(), error))
 }
 
 /// A deduced fact is in no layer (the maintainer: "inductive rules may;

@@ -18,6 +18,7 @@
 //! | `Constraint::StartsWith` | `(?a starts-with "p")` |
 //! | `Constraint::TypeOf` | `(text ?a)` |
 //! | `Constraint::Coalesce` | `({:source ?a :fallback ?b} coalesce ?c)` |
+//! | `Constraint::Partition` | `({:of ?a :by PATTERN} collection/partition {:match ?b :rest ?c})` |
 //! | `Resolver` | `({:of ?n} tree/node {:kind ?k …})` |
 
 use std::collections::BTreeMap;
@@ -29,7 +30,6 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
 use crate::compile::ENGINE_FORMULAS;
-use crate::pattern::REST;
 use crate::syntax::Syntax;
 
 use super::primitive::{Fact, Premise, Selector, The};
@@ -197,6 +197,17 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
                 ]),
                 name: "coalesce".into(),
                 right: bare(cell("is")?),
+            }]),
+            Constraint::Partition(_) => Ok(vec![Premise::Constraint {
+                left: Syntax::Map(vec![
+                    (Syntax::Reference("of".into()), bare(cell("of")?)),
+                    (Syntax::Reference("by".into()), cell("by")?),
+                ]),
+                name: crate::compile::PARTITION.into(),
+                right: Syntax::Map(vec![
+                    (Syntax::Reference("match".into()), bare(cell("match")?)),
+                    (Syntax::Reference("rest".into()), bare(cell("rest")?)),
+                ]),
             }]),
         },
         Proposition::Resolver(_) => {
@@ -607,6 +618,9 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
                     return serde_json::from_value(json!({ "assert": "coalesce", "where": cells }))
                         .map_err(|error| refused("the constraint", error));
                 }
+                // Its pattern is spelled where a rule of the notation
+                // is compiled, which reads a record and a list as
+                // patterns.
                 other => return Err(Error::Unsupported(format!("the constraint {other}"))),
             };
             json!({ "assert": engine, "where": { first: value(left)?, second: value(right)? } })
@@ -717,11 +731,11 @@ pub const SHOW_OPEN_MARKER: bool = true;
 /// ([`SHOW_OPEN_MARKER`]), a tuple its items.
 fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
     use dialog_query::Pattern;
-    let rest = |term: Option<&Term<Any>>| -> Result<Vec<Syntax>, Error> {
+    let rest = |term: Option<&Term<Any>>| -> Result<Option<Syntax>, Error> {
         Ok(match term {
-            Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => Vec::new(),
-            Some(term) => vec![Syntax::Reference(REST.into()), leaf(term)?],
-            None => Vec::new(),
+            Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => None,
+            Some(term) => Some(leaf(term)?),
+            None => None,
         })
     };
     match pattern {
@@ -735,9 +749,10 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 };
                 entries.push((key, shape(value)?));
             }
-            let mut rest = rest(map.rest())?;
-            if let (Some(value), Some(word)) = (rest.pop(), rest.pop()) {
-                entries.push((word, value));
+            // Among a map's entries `...` is a key, and what takes the
+            // entries not named its value.
+            if let Some(value) = rest(map.rest())? {
+                entries.push((Syntax::Reference(crate::pattern::REST.into()), value));
             }
             Ok(Syntax::Map(entries))
         }
@@ -747,14 +762,43 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .iter()
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
-            items.extend(rest(list.run())?);
             if !list.is_tuple() {
                 return Err(Error::Unsupported(format!(
                     "the list {pattern}: parentheses are not data without a quote, so a \
                      pattern of a list has no written form"
                 )));
             }
+            // Among a tuple's items `...` and what takes the items
+            // after them are one node.
+            match list.each() {
+                // A run that is a pattern: the pattern after `...`.
+                Some(each) => items.push(crate::pattern::rest(shape(each)?)),
+                None => items.extend(rest(list.run())?.map(crate::pattern::rest)),
+            }
+            // The last items stand after what takes the ones between.
+            for last in list.after() {
+                items.push(shape(last)?);
+            }
             Ok(Syntax::Tuple(items))
+        }
+        // A set of patterns: each part written alone, and each run
+        // after `...`.
+        Pattern::Set(set) => {
+            let mut members = Vec::with_capacity(set.parts().len());
+            for part in set.parts() {
+                let written = shape(part.pattern())?;
+                members.push((
+                    Syntax::Reference(String::new()),
+                    match part.is_run() {
+                        true => crate::pattern::rest(written),
+                        false => written,
+                    },
+                ));
+            }
+            Ok(match members.is_empty() {
+                true => crate::select::empty_set(),
+                false => Syntax::Map(members),
+            })
         }
     }
 }

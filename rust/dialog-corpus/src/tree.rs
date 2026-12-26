@@ -1704,7 +1704,7 @@ pub fn selector_range(
 /// where the name of an effect was kept while it was part of the rule: no
 /// rule is stored with one now ([`META_NAME`]), and it is among these so
 /// that one stored so is withdrawn whole.
-pub const RULE_STORAGE: [&str; 8] = [
+pub const RULE_STORAGE: [&str; 9] = [
     "dialog.rule/source",
     "dialog.rule/conclusion",
     "dialog.rule/derives",
@@ -1713,6 +1713,7 @@ pub const RULE_STORAGE: [&str; 8] = [
     "dialog.rule/on",
     "dialog.rule/name",
     "dialog.rule/trigger",
+    "dialog.rule/operator",
 ];
 
 /// Whether `the` is one of the attributes a rule is stored as
@@ -1812,12 +1813,27 @@ pub fn is_engine_written(the: &str) -> bool {
 /// The names under `dialog.` an application still writes, each a
 /// declaration the engine reads rather than machinery it keeps: a
 /// durable memory layer's declaration (`dialog.layer/type`), what a
-/// command ended as (`dialog.command/status`), and what the parts of a
-/// page's path captured (`dialog.site.param/*`). Each is to move to a
+/// command ended as (`dialog.command/status`), that two rules about
+/// syntax may expand one form together ([`APPROVED_WITH`]), and what the
+/// parts of a page's path captured (`dialog.site.param/*`). Each is to move to a
 /// command the engine answers and writes itself (R39, the decision of
 /// 2026-12-19 recorded in `design/notation-handoff/2026-12-19-m1.2-prefixes/`),
 /// at which point it leaves this list.
-const DECLARED: [&str; 2] = ["dialog.layer/type", "dialog.command/status"];
+const DECLARED: [&str; 3] = ["dialog.layer/type", "dialog.command/status", APPROVED_WITH];
+
+/// The attribute a member approves two rules about syntax together by,
+/// `rule:A dialog.syntax/approved-with rule:B`: both may expand one form
+/// and nobody needs to be warned of it. A member writes it, and no rule
+/// does ([`is_withheld_from_rules`]).
+pub const APPROVED_WITH: &str = "dialog.syntax/approved-with";
+
+/// Whether no rule may conclude or write `the`: every attribute an
+/// application may not write ([`is_reserved`]), and the approval of two
+/// rules ([`APPROVED_WITH`]), which is a member's to give. A rule a peer
+/// wrote would else approve itself.
+pub fn is_withheld_from_rules(the: &str) -> bool {
+    is_reserved(the) || the == APPROVED_WITH
+}
 
 /// The domain of [`DECLARED`]'s page parameters.
 const DECLARED_DOMAIN: &str = "dialog.site.param/";

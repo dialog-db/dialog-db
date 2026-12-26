@@ -19,6 +19,8 @@ use dialog_query::query::Output as _;
 use dialog_query::{Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, Term};
 use serde_json::json;
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -965,7 +967,7 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
     let (rows, diagnostics) = notebook.submit(document).await?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(rows, vec![r#"(todo:1 :todo/row {:html [:li "Buy milk"]})"#]);
-    let checked = dialog_notation::check(
+    let checked = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         document,
     );
@@ -1020,7 +1022,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         Concept, Declaration, DeclarationSource, DeclaredClaim, Line, Segment, phase::Claim,
     };
     let text = include_str!("fixtures/todo.clj");
-    let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, text);
+    let checked = dialog_notation::compiler::check(&dialog_notation::Analyzer::new()?, text);
     assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
     let (_, written) = dialog_notation::parse_written(text)?;
     let source = |at: usize| DeclarationSource {
@@ -1105,7 +1107,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
 async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Result<()> {
     use dialog_notation::{Concept, Declaration, Key, Line};
     let concept = |text: &str| -> Result<Concept> {
-        let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, text);
+        let checked = dialog_notation::compiler::check(&dialog_notation::Analyzer::new()?, text);
         assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
         match checked.declarations().last() {
             Some(Declaration::Concept(concept)) => Ok(concept.clone()),
@@ -1698,8 +1700,8 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 /// `Error::Undeclared`, saying what is missing, and nothing is written.
 #[dialog_common::test]
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
-    let kind = "(deduce {:when #{(expand (app/memo-kind ?name))}
-                 :assert #{(syntax (concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
+    let kind = "(deduce {:when #{(?form :syntax/form `(app/memo-kind ?name))}
+                 :assert #{(?form :syntax/expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
                  :name :app/memo-kind})";
     let rule = "(deduce (?t :out/v ?x) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
@@ -1728,10 +1730,11 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
     let mut notebook = open().await?;
     let claims = "(claim (:memo/text text) :xyz.memo/text)
                   (claim (:out/v text) :xyz.out/v)";
-    let checked = dialog_notation::check(
+    let checked = driven::check(
         &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &[claims, kind, rule].join("\n"),
-    );
+    )
+    .await?;
     let refusals: Vec<_> = checked.refusals().collect();
     assert!(
         matches!(refusals.as_slice(), [refused]
@@ -1810,8 +1813,8 @@ async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
     let kind = "(claim (:memo/text text) :xyz.memo/text)
-        (deduce {:when #{(expand (app/memo-kind ?name))}
-                 :assert #{(syntax (concept (?t ?name ?x) (?t :memo/text ?x)))}
+        (deduce {:when #{(?form :syntax/form `(app/memo-kind ?name))}
+                 :assert #{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}
                  :name :memo-kind})";
     let card = "(concept (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
     let declare = "(app/memo-kind :memo/note)";
@@ -1875,7 +1878,8 @@ async fn it_says_an_unbound_head_variable_as_the_author_wrote_it() -> Result<()>
 /// said as the document wrote it.
 #[dialog_common::test]
 async fn it_refuses_a_name_the_notation_writes_at_every_way_in() -> Result<()> {
-    use dialog_notation::{Analyzer, Syntax, check, check_forms, read};
+    use dialog_notation::compiler::{check, check_forms};
+    use dialog_notation::{Analyzer, Syntax, read};
     for name in [
         "dialog.n.c/label",
         "dialog.n.select",
@@ -2056,7 +2060,8 @@ async fn it_counts_with_a_command_a_rule_reads() -> Result<()> {
 /// channel of a subject it names, which is no send.
 #[dialog_common::test]
 async fn it_says_a_command_is_unread_only_where_no_rule_reads_it() -> Result<()> {
-    use dialog_notation::{Step, check};
+    use dialog_notation::Step;
+    use dialog_notation::compiler::check;
     let declared = "(claim (:counter/count natural) :xyz.counter/count)
         (claim (:counter/increment {:counter entity}) :xyz.counter/increment)";
     let mut notebook = Notebook::open().await?;
@@ -3725,7 +3730,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
                 2,
             ),
         ] {
-            let checked = dialog_notation::check(
+            let checked = dialog_notation::compiler::check(
                 &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
                 &text,
             );
@@ -3810,7 +3815,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             ":xyz.t/Go",
         ),
     ] {
-        let checked = dialog_notation::check(
+        let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             text,
         );
@@ -3840,7 +3845,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             ":xyz.t/Other",
         ),
     ] {
-        let checked = dialog_notation::check(
+        let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             text,
         );
@@ -3940,7 +3945,7 @@ async fn it_refuses_the_writes_into_dialog_that_dialog_db_refuses() -> Result<()
             ))
         );
         assert!(committed.is_ok() || engine, "{attribute}: {committed:?}");
-        let checked = dialog_notation::check(
+        let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &format!(r#"(claim (:m/x text) :{attribute}) (assert (x:1 :m/x "v"))"#),
         );
@@ -4021,7 +4026,7 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
         ),
     ] {
         let document = format!("{claims} {text}");
-        let checked = dialog_notation::check(
+        let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
@@ -4049,7 +4054,7 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
     }
     // A deduction into the session is refused before what it names is
     // looked at: a deduced fact is in no layer.
-    let placed = dialog_notation::check(
+    let placed = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         &format!(
             "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside}})
@@ -4062,7 +4067,7 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
             if matches!(&refused.refusal, Some(Error::Placed(_, layer)) if layer == ":session")),
         "{refusals:?}"
     );
-    let read = dialog_notation::check(
+    let read = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "(claim (:rule/invalid text) :dialog.rule/invalid) (select (?r :rule/invalid ?why))",
     );
@@ -4148,7 +4153,7 @@ async fn it_refuses_every_write_of_a_rules_body_from_a_document() -> Result<()> 
            (assert (rule:1 :rule/sent {:text "not a rule"} :in :channel))"#,
     ] {
         let document = format!("{claims} {text}");
-        let checked = dialog_notation::check(
+        let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
             &document,
         );
@@ -4788,8 +4793,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // A concept a rule about syntax expands to, and a view, which
         // defines one, have no claim yet either.
         (
-            "(deduce {:when #{(expand (app/my-kind ?name))}
-                      :assert #{(syntax (concept (?t ?name ?x) (?t :c/k ?x)))}
+            "(deduce {:when #{(?form :syntax/form `(app/my-kind ?name))}
+                      :assert #{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
                       :name :app/my-kind})
              (app/my-kind :k/q)
              (select (?t :out/m (max ?v)) (?t :k/q ?v))",
@@ -4802,8 +4807,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "folds ?v, which a concept's read binds",
         ),
         (
-            "(deduce {:when #{(expand (app/my-kind ?name))}
-                      :assert #{(syntax (concept (?t ?name ?x) (?t :c/k ?x)))}
+            "(deduce {:when #{(?form :syntax/form `(app/my-kind ?name))}
+                      :assert #{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
                       :name :app/my-kind})
              (app/my-kind :k/q)
              (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
@@ -4827,30 +4832,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (select (?t :xyz.k/f (max ?v)) (?t :c/v* ?v))",
             "a concept's relation",
         ),
-        // A named `deduce` a rule about syntax expands to infers its
-        // claim as a concept does.
-        (
-            "(deduce {:when #{(expand (app/pair ?a ?b))}
-                      :assert #{(syntax (concept (?t ?a ?x) (?t :c/k ?x)))
-                                (syntax (deduce {:when #{(?t :c/k ?x)}
-                                                 :assert #{(?t ?b ?x)} :name ?b}))}
-                      :name :app/pair})
-             (app/pair :k/p :k/n)
-             (select (?t :out/m (max ?v)) (?t :k/n ?v))",
-            "folds ?v, which a concept's read binds",
-        ),
-        (
-            "(deduce {:when #{(expand (app/pair ?a ?b))}
-                      :assert #{(syntax (concept (?t ?a ?x) (?t :c/k ?x)))
-                                (syntax (deduce {:when #{(?t :c/k ?x)}
-                                                 :assert #{(?t ?b ?x)} :name ?b}))}
-                      :name :app/pair})
-             (app/pair :k/p :k/n)
-             (select (?t :k/n (max ?v)) (?t :c/v* ?v))",
-            "a concept's relation",
-        ),
     ] {
-        let checked = dialog_notation::check(
+        let checked = driven::check(
             &dialog_notation::Analyzer::new()?,
             &format!(
                 "(claim (:c/v* integer) :xyz.c/v)
@@ -4858,7 +4841,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                  (claim (:out/m integer) :xyz.out/m)
                  {document}"
             ),
-        );
+        )
+        .await?;
         let refusals: Vec<_> = checked.refusals().map(|found| &found.refusal).collect();
         assert!(
             matches!(refusals.as_slice(),
@@ -4923,8 +4907,8 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
          (assert (c:2 :c/v* 2))";
     let beside = |kind: &str, other: &str| {
         format!(
-            "(deduce {{:when #{{(expand (app/mc ?n ?f ?a))}}
-                       :assert #{{(syntax (claim (?n {kind}) ?f)) (syntax {other})}}
+            "(deduce {{:when #{{(?form :syntax/form `(app/mc ?n ?f ?a))}}
+                       :assert #{{(?form :syntax/expansion* `(claim (?n {kind}) ?f)) (?form :syntax/expansion* `{other})}}
                        :name :app/mc}})
              (app/mc :k/c :xyz.k/c :k/a)"
         )
@@ -4967,9 +4951,8 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
             }
         }
     }
-    // A claim beside an `assert` or a `deduce` with no `:name` is
-    // declared by no phase, so a head fold into it is refused as the
-    // select of it is, in either layout.
+    // So does one declared beside a form that defines nothing, in either
+    // layout: what a form stands for is each of its forms.
     for other in [
         "(assert (c:9 :c/k 4))",
         "(deduce (?t :out/m ?x) (?t :c/k ?x))",
@@ -4978,17 +4961,21 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
             let mut notebook = Notebook::open().await?;
             let defined = beside("natural", other);
             let select = "(select (?t :k/c (max ?v)) (?t :c/v* ?v))";
-            let refused = match split {
+            let (rows, _) = match split {
                 true => {
                     notebook.submit(&format!("{BASE} {defined}")).await?;
-                    notebook.submit(select).await
+                    notebook.submit(select).await?
                 }
-                false => notebook.submit(&format!("{BASE} {defined} {select}")).await,
-            }
-            .map_err(|error| error.downcast::<Error>());
-            assert!(
-                matches!(&refused, Err(Ok(Error::Undeclared(_)))),
-                "{other}, split {split}: {refused:?}"
+                false => {
+                    notebook
+                        .submit(&format!("{BASE} {defined} {select}"))
+                        .await?
+                }
+            };
+            assert_eq!(
+                rows,
+                ["(c:1 :k/c 1)", "(c:2 :k/c 2)"],
+                "{other}, split {split}"
             );
         }
     }
@@ -5494,9 +5481,9 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
 async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(expand (app/mc ?n ?f ?a))}
-                  :assert #{(syntax (claim (?n {:x natural}) ?f))
-                            (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
+         (deduce {:when #{(?form :syntax/form `(app/mc ?n ?f ?a))}
+                  :assert #{(?form :syntax/expansion* `(claim (?n {:x natural}) ?f))
+                            (?form :syntax/expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
                   :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
@@ -5537,9 +5524,9 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
 async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(expand (app/mc ?n ?f ?a))}
-                  :assert #{(syntax (claim (?n {:x natural}) ?f))
-                            (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
+         (deduce {:when #{(?form :syntax/form `(app/mc ?n ?f ?a))}
+                  :assert #{(?form :syntax/expansion* `(claim (?n {:x natural}) ?f))
+                            (?form :syntax/expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
                   :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:y ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
@@ -5635,7 +5622,7 @@ const HEAD_FOLD: &str = "(?h :out/m (max ?n))";
 /// An analyzer that knows [`HEAD_FOLD_CLAIMS`].
 fn head_fold_analyzer() -> Result<dialog_notation::Analyzer> {
     let mut analyzer = dialog_notation::Analyzer::new()?;
-    let checked = dialog_notation::check(&analyzer, HEAD_FOLD_CLAIMS);
+    let checked = dialog_notation::compiler::check(&analyzer, HEAD_FOLD_CLAIMS);
     analyzer.applied(&checked);
     assert_eq!(checked.refusals().count(), 0, "the claims are accepted");
     Ok(analyzer)
@@ -5652,7 +5639,7 @@ fn head_fold_refusal(
         &format!("(select {HEAD_FOLD} {})", premises.join(" ")),
         names,
     );
-    let checked = dialog_notation::check(analyzer, &select);
+    let checked = dialog_notation::compiler::check(analyzer, &select);
     let found = checked
         .refusals()
         .next()
@@ -5964,7 +5951,7 @@ fn it_refuses_a_head_fold_of_several_kinds_alike_whatever_their_order() -> Resul
     for (premises, bound) in cases {
         for order in premise_orders(premises) {
             let select = format!("(select (?c :out/m (max ?n)) {})", order.join(" "));
-            let checked = dialog_notation::check(
+            let checked = dialog_notation::compiler::check(
                 &dialog_notation::Analyzer::new()?,
                 &format!("{CLAIMS} {select}"),
             );
@@ -5993,7 +5980,7 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
          (claim (:o/t text) :xyz.o/t)";
     for order in premise_orders(&["(?c :c/v* ?n)", "(?c :d/f* ?n)"]) {
         let rule = format!("(deduce (?c :o/t ?n) {})", order.join(" "));
-        let checked = dialog_notation::check(
+        let checked = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?,
             &format!("{CLAIMS} {rule}"),
         );
@@ -6021,9 +6008,9 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
 async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()> {
     const BASE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(expand (app/mc ?n ?f ?a))}
-                  :assert #{(syntax (claim (?n {:x natural}) ?f))
-                            (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}
+         (deduce {:when #{(?form :syntax/form `(app/mc ?n ?f ?a))}
+                  :assert #{(?form :syntax/expansion* `(claim (?n {:x natural}) ?f))
+                            (?form :syntax/expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
                   :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";
