@@ -3118,7 +3118,9 @@ What this changes for you:
   one may fetch a leaf the replica would have held, and wait a round trip
   longer for it.
 - After such a sync the replica no longer holds the whole layer, so the first
-  read of all of it fetches the rest.
+  read fetches what it needs of the rest: a round trip, whatever the number
+  of layers, and two for a short attribute of 10,000 notes read whole. It
+  waited for nothing before. A live query that is kept waits for none.
 - A sync merges the layers of a stack at once, up to 32 of them, where it
   waited for one after another.
 
