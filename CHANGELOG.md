@@ -4284,6 +4284,31 @@ Why: a concept is its attributes, not what its fields are called.
   different releases may answer such a concept differently until both are
   upgraded.
 
+### Breaking: a claim of one simple value refuses a tuple and a quoted list
+
+[#1899](https://github.com/dialog-db/dialog-db/pull/1899), for [#1887](https://github.com/dialog-db/dialog-db/issues/1887).
+
+With `(claim (:c/v natural) :xyz.c/v)`, `(assert (c:1 :c/v [1 2]))` was
+accepted and stored, and no read by the claim answered it.
+
+What this changes for you:
+
+- `[1 2]`, `[]` and `'(1 2)` are refused at the check where a claim takes a
+  text, a number, a boolean, an entity, a keyword, bytes or a case of a listing,
+  as a map and a set were: in a fact, in what a rule or an effect writes, in a
+  member of a record, and in a read that takes the value apart.
+- The error is `Error::Refused`, or `Error::Unfitting` where the name has
+  several claims and none takes the value. The document writes nothing.
+- To store such a value, claim the relation `any`.
+
+Why: what the check accepts has to be answered by the reads of its relation.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity. A value stored
+  so before is still answered by a read of `any` alone, and a stored rule runs as
+  it did.
+
 ### A rule that compares a `float` read finds a number that rounds to the bound
 
 [#1667](https://github.com/dialog-db/dialog-db/pull/1667), closing #1174.
