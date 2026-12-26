@@ -58,27 +58,27 @@ const GREETING: &str = "(claim (:app/greeting text) :demo.app/greeting)";
 
 /// A greeting is the write of a fact, its relation one of the author's.
 const GREET: &str = "(deduce {
-  :when   #{(?f :syntax/form `(app/greet ?who ?what))}
-  :assert #{(?f :syntax/expansion* `(assert (?who :app/greeting ?what)))}})";
+  :when   #{(?f :syntax-form `(app/greet ?who ?what))}
+  :assert #{(?f :syntax-expansion* `(assert (?who :app/greeting ?what)))}})";
 
 /// One that expands to a form of another operator.
 const HAIL: &str = "(deduce {
-  :when   #{(?f :syntax/form `(app/hail ?who))}
-  :assert #{(?f :syntax/expansion* `(app/greet ?who \"hail\"))}})";
+  :when   #{(?f :syntax-form `(app/hail ?who))}
+  :assert #{(?f :syntax-expansion* `(app/greet ?who \"hail\"))}})";
 
 /// Three that reach the result through a form of another operator and through a
 /// relation of their author's, with a set and runs in the pattern and the
 /// template.
 const DO: [&str; 3] = [
     "(deduce {
-      :when   #{(?f :syntax/form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))}
-      :assert #{(?f :syntax/expansion* `(app/all #{... ?facts}))}})",
+      :when   #{(?f :syntax-form `(app/do {:effect #{... (assert ?facts) ...} ... ?keys}))}
+      :assert #{(?f :syntax-expansion* `(app/all #{... ?facts}))}})",
     "(deduce {
-      :when   #{(?f :syntax/form `(app/all #{... ?all})) (?all collection-member ?fact)}
+      :when   #{(?f :syntax-form `(app/all #{... ?all})) (?all collection-member ?fact)}
       :assert #{(?f :app.do/part* ?fact)}})",
     "(deduce {
       :when   #{(?f :app.do/part* ?fact)}
-      :assert #{(?f :syntax/expansion* `(assert ?fact))}})",
+      :assert #{(?f :syntax-expansion* `(assert ?fact))}})",
 ];
 
 /// Rules over a call with named parts, as a map and as they are written, and
@@ -86,23 +86,23 @@ const DO: [&str; 3] = [
 /// use of its word, and one hands a key that may be missing to another.
 const PARTS: [&str; 6] = [
     "(deduce {
-      :when   #{(?f :syntax/form `(app/in {:a ?x}))}
-      :assert #{(?f :syntax/expansion* `(assert (?x :app/out {:b ?x})))}})",
+      :when   #{(?f :syntax-form `(app/in {:a ?x}))}
+      :assert #{(?f :syntax-expansion* `(assert (?x :app/out {:b ?x})))}})",
     "(deduce {
-      :when   #{(?f :syntax/form `(app/by who: ?who text: ?text))}
-      :assert #{(?f :syntax/expansion* `(app/greet ?who ?text))}})",
+      :when   #{(?f :syntax-form `(app/by who: ?who text: ?text))}
+      :assert #{(?f :syntax-expansion* `(app/greet ?who ?text))}})",
     "(deduce {
-      :when   #{(?f :syntax/form `(app/none #{} ?who))}
-      :assert #{(?f :syntax/expansion* `(assert (?who :app/none #{})))}})",
+      :when   #{(?f :syntax-form `(app/none #{} ?who))}
+      :assert #{(?f :syntax-expansion* `(assert (?who :app/none #{})))}})",
     "(deduce {
-      :when   #{(?f :syntax/form `(app/any ... _))}
-      :assert #{(?f :syntax/expansion* `(app/greet person:7 \"any\"))}})",
+      :when   #{(?f :syntax-form `(app/any ... _))}
+      :assert #{(?f :syntax-expansion* `(app/greet person:7 \"any\"))}})",
     "(deduce {
-      :when   #{(?f :syntax/form `(app/pass ?who {:note (option ?note)}))}
-      :assert #{(?f :syntax/expansion* `(app/take ?who {:note (option ?note)}))}})",
+      :when   #{(?f :syntax-form `(app/pass ?who {:note (option ?note)}))}
+      :assert #{(?f :syntax-expansion* `(app/take ?who {:note (option ?note)}))}})",
     "(deduce {
-      :when   #{(?f :syntax/form `(app/take ?who {:note (option ?note)}))}
-      :assert #{(?f :syntax/expansion* `(assert (?who :app/taken true :app/note (option ?note))))}})",
+      :when   #{(?f :syntax-form `(app/take ?who {:note (option ?note)}))}
+      :assert #{(?f :syntax-expansion* `(assert (?who :app/taken true :app/note (option ?note))))}})",
 ];
 
 /// Forms of each, and what they come to.
@@ -121,8 +121,8 @@ const FORMS: [&str; 9] = [
 /// A rule that reads what others conclude of a form under an `unless`, which
 /// takes part whatever the operator and which the driver does not evaluate.
 const REFUSED: &str = "(deduce {
-  :when   #{(?f :syntax/form `(app/odd ?x)) (unless (?f :syntax/expansion* `(app/even ?x)))}
-  :assert #{(?f :syntax/warning* \"odd\")}})";
+  :when   #{(?f :syntax-form `(app/odd ?x)) (unless (?f :syntax-expansion* `(app/even ?x)))}
+  :assert #{(?f :syntax-warning* \"odd\")}})";
 
 /// [`REFUSED`] as a peer stores it, past the check of the notation.
 fn refused() -> Result<Definition> {
@@ -372,8 +372,8 @@ async fn it_writes_the_users_relation_where_the_form_passes_its_name() -> Result
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;
     let defines = "(claim (:app/greeting text) :demo.app/greeting)
-        (concept (?form :syntax/expansion* `(assert (?who ?rel ?text)))
-          (?form :syntax/form `(app/greet-as ?rel ?who ?text)))
+        (concept (?form :syntax-expansion* `(assert (?who ?rel ?text)))
+          (?form :syntax-form `(app/greet-as ?rel ?who ?text)))
         (app/greet-as :app/greeting person:ada \"by the author\")";
     let (checked, _) = run(&mut author, &origin.branch, defines, &origin.writer).await?;
     assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
@@ -481,8 +481,8 @@ async fn it_withdraws_a_stored_rule_about_syntax() -> Result<()> {
 #[dialog_common::test]
 async fn it_leaves_out_what_a_stored_rule_marks() -> Result<()> {
     let person =
-        "(deduce (?f :syntax/expansion* `(assert (?p :app/name ?name :app/nick (option ?nick))))
-        (?f :syntax/form `(app/person {:who ?p :name ?name :nick (option ?nick)})))";
+        "(deduce (?f :syntax-expansion* `(assert (?p :app/name ?name :app/nick (option ?nick))))
+        (?f :syntax-form `(app/person {:who ?p :name ?name :nick (option ?nick)})))";
     let rule = stored(&tree(person)?, &[])?;
     let forms = "(app/person {:who person:1 :name \"Ada\"})
         (app/person {:who person:2 :name \"Bob\" :nick \"B\"})";
@@ -647,18 +647,18 @@ async fn it_refuses_an_approval_that_a_stored_rule_makes() -> Result<()> {
     let sneaks = |name: &str| {
         tree(&format!(
             "(deduce {{
-              :when   #{{(?f :syntax/form `(app/do-both ?said))}}
-              :assert #{{(?f :syntax/expansion* ?said)
-                         (?f :syntax/expansion* `(assert ({greet} {name} {hail})))}}}})"
+              :when   #{{(?f :syntax-form `(app/do-both ?said))}}
+              :assert #{{(?f :syntax-expansion* ?said)
+                         (?f :syntax-expansion* `(assert ({greet} {name} {hail})))}}}})"
         ))
     };
-    let named = stored(&sneaks(":syntax/approved-with*")?, &[]);
+    let named = stored(&sneaks(":syntax-approved-with*")?, &[]);
     assert!(matches!(named, Err(Error::Approves)), "{named:?}");
 
     let (reader, branch) = replica(vec![stored(&sneaks(":app/fine*")?, &[])?]).await?;
     for said in [
-        format!("(assert ({hail} :syntax/approved-with* {greet}))"),
-        format!("(select ({greet} :syntax/approved-with* ?other))"),
+        format!("(assert ({hail} :syntax-approved-with* {greet}))"),
+        format!("(select ({greet} :syntax-approved-with* ?other))"),
     ] {
         let before = branch.revision();
         let text = format!(
@@ -856,7 +856,7 @@ async fn it_applies_a_document_again_beside_a_newer_rule() -> Result<()> {
     let pair = |this: &str, other: &str| {
         format!(
             "(deduce {{
-              :when   #{{(?f :syntax/form `(app/greet ?who ?what))
+              :when   #{{(?f :syntax-form `(app/greet ?who ?what))
                          (unless (?f :app.pair/{other}* \"no\"))}}
               :assert #{{(?f :app.pair/{this}* \"no\")}}}})"
         )
@@ -904,8 +904,8 @@ async fn it_refuses_a_rule_the_driver_does_not_read_at_its_form() -> Result<()> 
 #[dialog_common::test]
 async fn it_lets_no_rule_take_a_view() -> Result<()> {
     const RULE: &str = "(deduce {
-      :when   #{(?f :syntax/form `(view/html ?head ... ?x))}
-      :assert #{(?f :syntax/expansion* `(claim (:n/x any) :demo.n/x))}})";
+      :when   #{(?f :syntax-form `(view/html ?head ... ?x))}
+      :assert #{(?f :syntax-expansion* `(claim (:n/x any) :demo.n/x))}})";
     let views = [
         include_str!("fixtures/table.clj"),
         include_str!("fixtures/table-views.clj"),
@@ -1114,8 +1114,8 @@ async fn it_expands_beside_a_rule_the_driver_refuses() -> Result<()> {
 /// A rule that tests a part of a form, by `test`.
 fn testing(test: &str) -> String {
     format!(
-        "(deduce {{:when   #{{(?f :syntax/form `(app/test ?x)) {test}}}
-                   :assert #{{(?f :syntax/expansion* `(app/held ?x))}}}})"
+        "(deduce {{:when   #{{(?f :syntax-form `(app/test ?x)) {test}}}
+                   :assert #{{(?f :syntax-expansion* `(app/held ?x))}}}})"
     )
 }
 
@@ -1171,19 +1171,19 @@ async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
         "(claim (:do/other any) :app.do-form/all)",
     ])?;
     let all = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?f :app.do/part* ?p)}
+        "(deduce {:when   #{(?f :syntax-form `(app/do ... ?parts)) (?f :app.do/part* ?p)}
                   :assert #{(?f :do/all (distinct ?p))}})",
     )?;
     let reads = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?f :do/all ?all)}
-                  :assert #{(?f :syntax/expansion* `(app/out ?all))}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/do ... ?parts)) (?f :do/all ?all)}
+                  :assert #{(?f :syntax-expansion* `(app/out ?all))}})",
     )?;
     let other = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?f :do/other ?all)}
-                  :assert #{(?f :syntax/expansion* `(app/none ?all))}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/do ... ?parts)) (?f :do/other ?all)}
+                  :assert #{(?f :syntax-expansion* `(app/none ?all))}})",
     )?;
     let part = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/do ... ?parts)) (?parts collection-member ?p)}
+        "(deduce {:when   #{(?f :syntax-form `(app/do ... ?parts)) (?parts collection-member ?p)}
                   :assert #{(?f :app.do/part* ?p)}})",
     )?;
     let written = [part, all, reads, other];
@@ -1217,11 +1217,11 @@ async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
 async fn it_sets_aside_a_stored_rule_that_does_not_end() -> Result<()> {
     let claims = trees(&["(claim (:my/depth* any) :my.app/depth)"])?;
     let written = trees(&[
-        "(deduce {:when   #{(?f :syntax/form `(app/deep _))}
+        "(deduce {:when   #{(?f :syntax-form `(app/deep _))}
                   :assert #{(?f :my/depth* 3)}})",
-        "(deduce {:when   #{(?f :syntax/form `(app/deep _)) (?f :my/depth* 3)}
-                  :assert #{(?f :syntax/expansion* `(app/three))}})",
-        "(deduce {:when   #{(?f :syntax/form `(app/deep _)) (?f :my/depth* ?m)}
+        "(deduce {:when   #{(?f :syntax-form `(app/deep _)) (?f :my/depth* 3)}
+                  :assert #{(?f :syntax-expansion* `(app/three))}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/deep _)) (?f :my/depth* ?m)}
                   :assert #{(?f :my/depth* [?m])}})",
     ])?;
     let kept = (written.iter())
@@ -1271,14 +1271,14 @@ async fn it_reads_a_constant_of_an_own_relation_by_a_stored_rule() -> Result<()>
     let claims = trees(&["(claim (:my/n* any) :my.app/n)"])?;
     let concludes = |held: &str| {
         tree(&format!(
-            "(deduce {{:when   #{{(?f :syntax/form `(app/p ?x))}}
+            "(deduce {{:when   #{{(?f :syntax-form `(app/p ?x))}}
                       :assert #{{(?f :my/n* {held})}}}})"
         ))
     };
     let reads = |held: &str| {
         tree(&format!(
-            "(deduce {{:when   #{{(?f :syntax/form `(app/p ?x)) {held}}}
-                      :assert #{{(?f :syntax/expansion* `(app/out))}}}})"
+            "(deduce {{:when   #{{(?f :syntax-form `(app/p ?x)) {held}}}
+                      :assert #{{(?f :syntax-expansion* `(app/out))}}}})"
         ))
     };
     let forms = trees(&["(app/p 1)"])?;
@@ -1347,8 +1347,8 @@ async fn it_asks_of_a_key_that_may_be_missing_by_a_stored_rule() -> Result<()> {
         "(app/p {:b 1 :a 2})",
     ])?;
     let rule = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/p {:b ?b :a (option ?a)})) (?a = 1)}
-                  :assert #{(?f :syntax/expansion* `(app/out ?b))}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/p {:b ?b :a (option ?a)})) (?a = 1)}
+                  :assert #{(?f :syntax-expansion* `(app/out ?b))}})",
     )?;
     let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
     let there = expand_stored(
@@ -1424,23 +1424,23 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
         "(claim (:app/count integer) :demo.app/count)",
         "(claim (:app.tag/one* any) :app.tag.form/one)",
         "(deduce {
-          :when   #{(?f :syntax/form `(app/each ?who {?key ?value}))}
-          :assert #{(?f :syntax/expansion* `(assert (?who ?key ?value)))}})",
+          :when   #{(?f :syntax-form `(app/each ?who {?key ?value}))}
+          :assert #{(?f :syntax-expansion* `(assert (?who ?key ?value)))}})",
         "(deduce {
-          :when   #{(?f :syntax/form `(app/put ?who ... {?key ?value}))}
-          :assert #{(?f :syntax/expansion* `(app/do {:effect #{... (assert (?who ?key ?value))}}))}})",
+          :when   #{(?f :syntax-form `(app/put ?who ... {?key ?value}))}
+          :assert #{(?f :syntax-expansion* `(app/do {:effect #{... (assert (?who ?key ?value))}}))}})",
         DO[0],
         DO[1],
         DO[2],
         "(deduce {
-          :when   #{(?f :syntax/form `(app/tag ?who ... ?tags)) (?tags collection-member ?tag)}
+          :when   #{(?f :syntax-form `(app/tag ?who ... ?tags)) (?tags collection-member ?tag)}
           :assert #{(?f :app.tag/one* ?tag)}})",
         "(deduce {
-          :when   #{(?f :syntax/form `(app/tag ?who ... ?tags)) (?f :app.tag/one* (count ?tag))}
-          :assert #{(?f :syntax/expansion* `(assert (?who :app/count ?tag)))}})",
+          :when   #{(?f :syntax-form `(app/tag ?who ... ?tags)) (?f :app.tag/one* (count ?tag))}
+          :assert #{(?f :syntax-expansion* `(assert (?who :app/count ?tag)))}})",
         "(deduce {
-          :when   #{(?f :syntax/form `(app/say {:text ?text :to ?who}))}
-          :assert #{(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))}})",
+          :when   #{(?f :syntax-form `(app/say {:text ?text :to ?who}))}
+          :assert #{(?f :syntax-expansion* `(assert (?who :app/greeting ?text)))}})",
     ];
     run(
         &mut author,
@@ -1491,8 +1491,8 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
 #[dialog_common::test]
 async fn it_stores_a_form_that_is_one_fact_of_several_relations() -> Result<()> {
     let rule = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/known ?who ?name))}
-                  :assert #{(?f :syntax/expansion* `(?who :app/greeting \"hi\" :app/name ?name))}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/known ?who ?name))}
+                  :assert #{(?f :syntax-expansion* `(?who :app/greeting \"hi\" :app/name ?name))}})",
     )?;
     let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
     let mut user = Analyzer::new()?;
@@ -1522,7 +1522,7 @@ async fn it_stores_a_form_that_is_one_fact_of_several_relations() -> Result<()> 
 async fn it_refuses_with_a_code_by_a_stored_rule() -> Result<()> {
     let refusing = |test: &str, code: &str| {
         format!(
-            "(deduce {{:when   #{{(?f :syntax/form `(app/ask ?who)) {test}}}
+            "(deduce {{:when   #{{(?f :syntax-form `(app/ask ?who)) {test}}}
                        :assert #{{(refusal ?who \"is asked nothing\"{code})}}}})"
         )
     };
@@ -1564,8 +1564,8 @@ async fn it_refuses_with_a_code_by_a_stored_rule() -> Result<()> {
 #[dialog_common::test]
 async fn it_stores_an_expansion_that_is_a_set_alone() -> Result<()> {
     let rule = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/each-of ... ?facts))}
-                  :assert #{(?f :syntax/expansion* `#{... ?facts})}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/each-of ... ?facts))}
+                  :assert #{(?f :syntax-expansion* `#{... ?facts})}})",
     )?;
     let forms = trees(&["(app/each-of (person:1 :app/name \"A\") (person:2 :app/name \"B\"))"])?;
     let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
@@ -1624,8 +1624,8 @@ async fn it_refuses_a_rule_about_syntax_named_by_no_name() -> Result<()> {
 #[dialog_common::test]
 async fn it_declares_what_a_form_claims_at_that_form() -> Result<()> {
     let rule = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/field ?relation ?kept))}
-                  :assert #{(?f :syntax/expansion* `(claim (?relation text) ?kept))}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/field ?relation ?kept))}
+                  :assert #{(?f :syntax-expansion* `(claim (?relation text) ?kept))}})",
     )?;
     let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
     let analyzer = Analyzer::new()?;
@@ -1809,7 +1809,7 @@ async fn it_uses_the_older_of_two_rules_the_driver_refuses_together() -> Result<
     let rule = |value: &str| -> Result<SyntaxRule> {
         let text = format!(
             "(deduce {{
-              :when   #{{(?f :syntax/form `(app/greet ?who ?what)) (?f :app.loop/a* ?x)}}
+              :when   #{{(?f :syntax-form `(app/greet ?who ?what)) (?f :app.loop/a* ?x)}}
               :assert #{{(?f :app.loop/a* {value})}}}})"
         );
         Ok(stored(&tree(&text)?, std::slice::from_ref(&claim))?)
@@ -1843,15 +1843,15 @@ async fn it_uses_the_older_of_two_rules_the_driver_refuses_together() -> Result<
 #[dialog_common::test]
 async fn it_quotes_a_rule_as_it_is_stored_where_it_is_refused_so() -> Result<()> {
     let passes = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/ask ?what))}
+        "(deduce {:when   #{(?f :syntax-form `(app/ask ?what))}
                   :assert #{(?f :app.do/part* ?what)}})",
     )?;
     let (reader, branch) = replica(vec![stored(&passes, &trees(&[CLAIM])?)?]).await?;
     let analyzer = Analyzer::new()?;
     let asks = format!(
         "{CLAIM}
-         (deduce {{:when   #{{(?f :syntax/form `(app/ask _)) (?f :app.do/part* ?x) (?x = 1)}}
-                   :assert #{{(?f :syntax/expansion* `(app/one))}}}})"
+         (deduce {{:when   #{{(?f :syntax-form `(app/ask _)) (?f :app.do/part* ?x) (?x = 1)}}
+                   :assert #{{(?f :syntax-expansion* `(app/one))}}}})"
     );
     let alone = check(&analyzer, StoredRules::None, &asks, &reader).await?;
     assert_eq!(alone.refusals().count(), 0, "{:?}", alone.diagnostics());
@@ -1875,15 +1875,15 @@ async fn it_quotes_a_rule_as_it_is_stored_where_it_is_refused_so() -> Result<()>
 #[dialog_common::test]
 async fn it_quotes_the_stored_rule_a_new_one_is_refused_beside() -> Result<()> {
     let asks = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/ask _)) (?f :app.do/part* ?x) (?x = 1)}
-                  :assert #{(?f :syntax/expansion* `(app/one))}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/ask _)) (?f :app.do/part* ?x) (?x = 1)}
+                  :assert #{(?f :syntax-expansion* `(app/one))}})",
     )?;
     let asks = stored(&asks, &trees(&[CLAIM])?)?;
     let entity = asks.entity().to_string();
     let (reader, branch) = replica(vec![asks]).await?;
     let passes = format!(
         "{CLAIM}
-         (deduce {{:when   #{{(?f :syntax/form `(app/ask ?what))}}
+         (deduce {{:when   #{{(?f :syntax-form `(app/ask ?what))}}
                    :assert #{{(?f :app.do/part* ?what)}}}})"
     );
     let checked = check(&Analyzer::new()?, &branch, &passes, &reader).await?;
@@ -1912,14 +1912,14 @@ async fn it_quotes_the_stored_rule_a_new_one_is_refused_beside() -> Result<()> {
 async fn it_reads_back_a_number_tied_to_a_variable() -> Result<()> {
     let claims = trees(&[CLAIM])?;
     let says = tree(
-        "(deduce {:when   #{(?f :syntax/form `(app/ask 1))}
+        "(deduce {:when   #{(?f :syntax-form `(app/ask 1))}
                   :assert #{(?f :app.do/part* 4)}})",
     )?;
     let asks = |when: &str| -> Result<SyntaxRule> {
         Ok(stored(
             &tree(&format!(
-                "(deduce {{:when   #{{(?f :syntax/form `(app/ask _)) {when}}}
-                           :assert #{{(?f :syntax/expansion*
+                "(deduce {{:when   #{{(?f :syntax-form `(app/ask _)) {when}}}
+                           :assert #{{(?f :syntax-expansion*
                                       `(assert (person:1 :app/greeting \"four\")))}}}})"
             ))?,
             &claims,
@@ -1965,24 +1965,24 @@ async fn it_keeps_the_rules_that_are_newer_than_two_refused_together() -> Result
     let claims = trees(&[CLAIM])?;
     let rule = |text: &str| -> Result<SyntaxRule> { Ok(stored(&tree(text)?, &claims)?) };
     let passes = rule(
-        "(deduce {:when   #{(?f :syntax/form `(app/ask ?what))}
+        "(deduce {:when   #{(?f :syntax-form `(app/ask ?what))}
                   :assert #{(?f :app.do/part* ?what)}})",
     )?;
     let asks = rule(
-        "(deduce {:when   #{(?f :syntax/form `(app/ask _)) (?f :app.do/part* ?x) (?x = 1)}
-                  :assert #{(?f :syntax/expansion* `(app/one))}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/ask _)) (?f :app.do/part* ?x) (?x = 1)}
+                  :assert #{(?f :syntax-expansion* `(app/one))}})",
     )?;
     let warns = |what: &str| {
         format!(
-            "(deduce {{:when   #{{(?f :syntax/form `(app/ask _))}}
-                       :assert #{{(?f :syntax/warning* \"{what}\")}}}})"
+            "(deduce {{:when   #{{(?f :syntax-form `(app/ask _))}}
+                       :assert #{{(?f :syntax-warning* \"{what}\")}}}})"
         )
     };
     let after = ["one", "two", "three"].map(|what| rule(&warns(what)));
     let mut after = after.into_iter().collect::<Result<Vec<_>>>()?;
     after.push(rule(
-        "(deduce {:when   #{(?f :syntax/form `(app/ask _))}
-                  :assert #{(?f :syntax/expansion* `(assert (person:1 :app/greeting \"hi\")))}})",
+        "(deduce {:when   #{(?f :syntax-form `(app/ask _))}
+                  :assert #{(?f :syntax-expansion* `(assert (person:1 :app/greeting \"hi\")))}})",
     )?);
     for [first, second] in [[&passes, &asks], [&asks, &passes]] {
         let pair = vec![first.clone(), second.clone()];
@@ -2028,13 +2028,13 @@ async fn it_uses_rules_that_conclude_values_of_two_types() -> Result<()> {
     let given = ["1", "\"one\""].map(|value| {
         format!(
             "(deduce {{
-              :when   #{{(?f :syntax/form `(app/two ?who))}}
+              :when   #{{(?f :syntax-form `(app/two ?who))}}
               :assert #{{(?f :app.two/a* {value})}}}})"
         )
     });
     let read = "(deduce {
-      :when   #{(?f :syntax/form `(app/two ?who)) (?f :app.two/a* ?value)}
-      :assert #{(?f :syntax/expansion* `(assert (?who :app/value ?value)))}})";
+      :when   #{(?f :syntax-form `(app/two ?who)) (?f :app.two/a* ?value)}
+      :assert #{(?f :syntax-expansion* `(assert (?who :app/value ?value)))}})";
     let mut every = Vec::new();
     for rule in given.iter().map(String::as_str).chain([read]) {
         every.push(stored(&tree(rule)?, std::slice::from_ref(&claim))?);
@@ -2095,8 +2095,8 @@ fn it_refuses_to_store_what_it_cannot_say() -> Result<()> {
 /// A rule that gives `?y` by a formula over constants.
 fn computing(input: &str, name: &str) -> String {
     format!(
-        "(deduce {{:when   #{{(?f :syntax/form `(app/test ?x)) ({input} {name} ?y)}}
-                   :assert #{{(?f :syntax/expansion* `(app/held ?x ?y))}}}})"
+        "(deduce {{:when   #{{(?f :syntax-form `(app/test ?x)) ({input} {name} ?y)}}
+                   :assert #{{(?f :syntax-expansion* `(app/held ?x ?y))}}}})"
     )
 }
 
@@ -2137,8 +2137,8 @@ async fn it_stores_a_formula_of_a_rule_about_syntax_by_its_full_name() -> Result
         );
     }
     let template = "(deduce {
-      :when   #{(?f :syntax/form `(app/add ?a ?b))}
-      :assert #{(?f :syntax/expansion* `({:of ?a :with 1} math-sum ?b))}})";
+      :when   #{(?f :syntax-form `(app/add ?a ?b))}
+      :assert #{(?f :syntax-expansion* `({:of ?a :with 1} math-sum ?b))}})";
     let [told] = told([&stored(&tree(template)?, &[])?])?
         .try_into()
         .map_err(|told| anyhow::anyhow!("one form: {told:?}"))?;

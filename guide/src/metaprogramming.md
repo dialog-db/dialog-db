@@ -7,8 +7,8 @@ The [Definitions](./definitions.md) chapter followed one definition down to what
 Ana writes the notes app for her team. She wants to write `(app/greet person:ada "Hello")` in place of the assertion it stands for. She says what the form means with a **rule about syntax**:
 
 ```clj
-(concept (?f :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?f :syntax/form `(app/greet ?who ?text)))
+(concept (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+  (?f :syntax-form `(app/greet ?who ?text)))
 ```
 
 Read it as any rule: where a form `?f` has the shape `(app/greet ?who ?text)`, that form expands to `(assert (?who :app/greeting ?text))`.
@@ -32,12 +32,12 @@ The rule is stored and synced like every other rule. Ben works in the same space
 Reading turns text into forms, and a form is a value like any other. The reader writes each one down as a fact:
 
 ```clj
-(form:F :syntax/form (app/greet person:ada "Hello"))
+(form:F :syntax-form (app/greet person:ada "Hello"))
 ```
 
 The entity `form:F` is the hash of the form, so the same form written in two places is one entity. These facts live in a layer that lasts only while the text is compiled. The text itself is never stored.
 
-That is all a rule about syntax needs. It reads `:syntax/form` like a rule reads any relation, and the query engine runs it. Dialog has no separate machinery for macros.
+That is all a rule about syntax needs. It reads `:syntax-form` like a rule reads any relation, and the query engine runs it. Dialog has no separate machinery for macros.
 
 ## Patterns
 
@@ -69,27 +69,27 @@ Here `?a` holds every asserted fact and `?r` every retracted one, whatever order
 A rule about syntax can have more premises, like any rule. A test says what kind of thing a part is:
 
 ```clj
-(concept (?f :syntax/error* {:at ?text :reason "a greeting is text, not a number"})
-  (?f :syntax/form `(app/greet ?who ?text))
+(concept (?f :syntax-error* {:at ?text :reason "a greeting is text, not a number"})
+  (?f :syntax-form `(app/greet ?who ?text))
   (integer ?text))
 ```
 
 `unless` narrows a rule so that it leaves a special case to another rule:
 
 ```clj
-(concept (?f :syntax/expansion* `(?t :todo/tag ?k))
-  (?f :syntax/form `(app/tagged ?t ?k))
-  (unless (?f :syntax/form `(app/tagged ?any :urgent))))
+(concept (?f :syntax-expansion* `(?t :todo/tag ?k))
+  (?f :syntax-form `(app/tagged ?t ?k))
+  (unless (?f :syntax-form `(app/tagged ?any :urgent))))
 ```
 
 ## What a rule can conclude
 
 | Relation | What it says of the form |
 |---|---|
-| `:syntax/expansion*` | it becomes this form, which is compiled in its place |
-| `:syntax/claim*`, `:syntax/deduction*`, `:syntax/induction*` | it compiles to this core form |
-| `:syntax/error*` | it is refused, with a reason, at the part named by `:at` |
-| `:syntax/warning*` | something is reported, and nothing is refused |
+| `:syntax-expansion*` | it becomes this form, which is compiled in its place |
+| `:syntax-claim*`, `:syntax-deduction*`, `:syntax-induction*` | it compiles to this core form |
+| `:syntax-error*` | it is refused, with a reason, at the part named by `:at` |
+| `:syntax-warning*` | something is reported, and nothing is refused |
 
 A rule may also conclude a relation of its own, which other rules about syntax read. One rule can gather what a form asserts, another what it retracts, and a third can read both and conclude the `induce`. No order is declared anywhere: a rule that reads what another concludes runs after it, as with any two rules.
 
@@ -100,8 +100,8 @@ Expanding repeats until no form has an expansion left.
 A variable the pattern binds is replaced by what it bound. Any other variable in an expansion belongs to the expansion, and is new each time the rule is used, so it can never collide with a variable the author wrote.
 
 ```clj
-(concept (?f :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
-  (?f :syntax/form `(app/memo-kind ?name)))
+(concept (?f :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
+  (?f :syntax-form `(app/memo-kind ?name)))
 ```
 
 `?name` came from the pattern. `?t` and `?x` are the expansion's own. A variable that an expansion names only once is refused, since it joins nothing: it is either a misspelling or a place for `_`.
@@ -130,15 +130,15 @@ The relation becomes a fact about each definition the form gives. No rule about 
 
 ## Who may define what
 
-An operator with a namespace, such as `app/greet`, is open: anyone who can write to the space can add a rule for it. An operator without one, such as `concept`, belongs to Dialog, and is short for the same name under `dialog/`. The names of relations follow the same rule, so yours have a namespace: `:app/greeting`. The `:syntax/` relations are Dialog's too. Only the reader writes `:syntax/form`, and only a rule concludes the others.
+An operator with a namespace, such as `app/greet`, is open: anyone who can write to the space can add a rule for it. An operator without one, such as `concept`, belongs to Dialog, and is short for the same name under `dialog/`. The names of relations follow the same rule, so yours have a namespace: `:app/greeting`. The relations of syntax, such as `:syntax-form`, are Dialog's too. Only the reader writes `:syntax-form`, and only a rule concludes the others.
 
 Dialog defines its own written forms the same way. This is its rule for `concept`, written with the map form of `deduce`, since `concept` cannot define itself:
 
 ```clj
 (deduce
-  {:when   #{(?f :syntax/form `(concept (?subject ?relation ?value) ... ?premises))
+  {:when   #{(?f :syntax-form `(concept (?subject ?relation ?value) ... ?premises))
              (keyword ?relation)}
-   :assert #{(?f :syntax/expansion*
+   :assert #{(?f :syntax-expansion*
                  `(deduce {:when   #{... ?premises}
                            :assert #{(?subject ?relation ?value)}}))}})
 ```

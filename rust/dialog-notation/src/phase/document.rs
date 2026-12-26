@@ -123,7 +123,7 @@ pub(crate) fn reserved(tree: &Syntax) -> Option<(Path, String)> {
 }
 
 /// The relation a rule about syntax reads the form it is about by.
-const FORM: &str = "syntax/form";
+const FORM: &str = "syntax-form";
 
 /// Whether a fact of `tree`, a rule, reads a form as a rule about syntax
 /// does, outside a backtick and a quote.

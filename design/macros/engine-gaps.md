@@ -18,7 +18,7 @@ and the inversion takes:
 
 | # | What | Smallest |
 |---|---|---|
-| 6 | what took the members of a set, read as one value by a premise that is not about its members | ``(?f :syntax/form `(app/s #{... ?all}))`` with `(?other = ?all)` |
+| 6 | what took the members of a set, read as one value by a premise that is not about its members | ``(?f :syntax-form `(app/s #{... ?all}))`` with `(?other = ?all)` |
 | 14 | a part of a set pattern that holds a set, or a map beside other parts of a call | `` `#{... (in #{... ?a}) ... ?rest} `` |
 
 Refused by the engine and in no compared case: an `(option PATTERN)` whose
@@ -130,9 +130,9 @@ the inversion. Where a section above that one speaks of a read that asks
 ## The decision this serves
 
 A rule about syntax is an ordinary rule: a `deduce` that reads a form by
-``(?f :syntax/form `PATTERN)`` and concludes `:syntax/expansion`,
-`:syntax/induction*`, `:syntax/deduction*`, `:syntax/claim*`,
-`:syntax/error*`, `:syntax/warning*` or a relation of its author's own.
+``(?f :syntax-form `PATTERN)`` and concludes `:syntax-expansion`,
+`:syntax-induction*`, `:syntax-deduction*`, `:syntax-claim*`,
+`:syntax-error*`, `:syntax-warning*` or a relation of its author's own.
 What it means is what the engine gives for it. Matching the form before
 the engine is asked (the inversion) is a way to get the same answer
 sooner, as a JIT is, and everything has to work without it. Whatever the
@@ -181,7 +181,7 @@ The test fails where an unlisted part differs and where a listed one no
 longer does.
 
 Not in it yet: `tests/fixtures/core-form.clj` and `core-form-keys.clj` as
-they are written (they are rules of today's expander, `:syntax/expansion*`
+they are written (they are rules of today's expander, `:syntax-expansion*`
 rewrites, which the driver refuses in both ways; their port to rules on
 the engine is in, in both orders, with its 14 forms), and the cases of
 `inner_forms.rs`, `match_bound.rs` and `rule_relations.rs`, which are
@@ -424,7 +424,7 @@ matcher's, for the maintainer.
 
 ### 3. What named members of a set leave, written as parts in order (0 entries, was 1)
 
-- Smallest: ``(deduce (?f :syntax/expansion `(app/list ... ?others)) (?f :syntax/form `(app/pick #{(first ?m) ... ?others})))``.
+- Smallest: ``(deduce (?f :syntax-expansion `(app/list ... ?others)) (?f :syntax-form `(app/pick #{(first ?m) ... ?others})))``.
 - Filled in the fourth piece: what `collection/partition` leaves is read
   by a list pattern over the set's entries, and both ways agree.
 
@@ -436,7 +436,7 @@ matcher's, for the maintainer.
 
 ### 6. A key a form may leave out (3 entries)
 
-- Smallest: ``(?f :syntax/form `(app/opt {:when #{... ?premises} ... ?keys}))`` with `(app/opt {:x 1})`.
+- Smallest: ``(?f :syntax-form `(app/opt {:when #{... ?premises} ... ?keys}))`` with `(app/opt {:x 1})`.
   The lowering writes the rule twice for each such key, so it refuses more
   than three, a key of a form inside the form read, and what took the
   members read by another premise.
@@ -459,7 +459,7 @@ matcher's, for the maintainer.
 
 ### 11. A repeated variable compares by value (1 entry)
 
-- ``(?f :syntax/form `(app/same ?x ?x))`` with `(app/same #{1 2} #{2 1})`.
+- ``(?f :syntax-form `(app/same ?x ?x))`` with `(app/same #{1 2} #{2 1})`.
   Engine: it fits. Inverted: no rule takes it. Here the inversion differs
   from the meaning; see "for the maintainer".
 
@@ -1332,7 +1332,7 @@ Fifth piece, `feat/syntax-origin-relation`, on `30bc2079`.
 Beside each conclusion of a rule about syntax the driver gives a row of
 one relation of the form compiled:
 
-    (?form :syntax/origin* {:concluded ?what :kind ?kind :rule ?rule})
+    (?form :syntax-origin* {:concluded ?what :kind ?kind :rule ?rule})
 
 - `:concluded` is what the rule concluded of the form: the expansion, the
   claim, deduction or induction it stands for, the text of an error or a
@@ -1480,7 +1480,7 @@ The same with `SYNTAX_EVAL=engine`, at `SLICE_COUNTS=100`:
 
 ### Found, and left
 
-- No rule can read `:syntax/origin*` within the round that concludes it:
+- No rule can read `:syntax-origin*` within the round that concludes it:
   the driver holds the rows after it has asked. A rule that reads the
   origin of a form reads it in a later query. Nothing in the brief needs
   the other, and it would need the copy to conclude the public relation,
@@ -1504,7 +1504,7 @@ The same with `SYNTAX_EVAL=engine`, at `SLICE_COUNTS=100`:
   compiling the undecorated rules once.
 - The origin of a conclusion the driver could not read back (a template
   it cannot fill) is not given: the form is refused.
-- The expansion relation is still written `:syntax/expansion`, with no
+- The expansion relation is still written `:syntax-expansion`, with no
   star, as the third piece left it.
 - The review of the fourth piece (`design/macros/reviews/` on
   `review/set-pattern`) finds that the inversion gave a run's members in
@@ -1575,7 +1575,7 @@ section above says otherwise, this one stands.
   evaluated. That is a scan of names, so a second check does not depend on
   it: after the rules are compiled, any rule but a copy the driver made that
   concludes one of those attributes refuses the text (`Rules::of_by`).
-- **F3, reading it.** A rule about syntax reads `:syntax/origin*` with no
+- **F3, reading it.** A rule about syntax reads `:syntax-origin*` with no
   `:in`. A rule that does, and one that reads a relation such a rule
   concludes, is asked in a second query of the round, over what the others
   concluded. Relations are compared by the attribute their claims store
@@ -1603,24 +1603,24 @@ not found.
 
 ### The record has no `:kind`
 
-`(?form :syntax/origin* {:concluded ?what :rule ?rule})` (the maintainer,
+`(?form :syntax-origin* {:concluded ?what :rule ?rule})` (the maintainer,
 2026-12-25: "I'm not sure I like :kind necessarily nor it seems necessary if
 we make ruleset consensual"). By which relation `?what` was concluded is read
 from that relation, so the driver gives those beside the rows, under
 `dialog.syntax/expansion` and the like (`Conclusion::attribute`):
 
-    (?form :syntax/origin* {:concluded ?made :rule ?rule})
-    (?form :syntax/expansion* ?made)
+    (?form :syntax-origin* {:concluded ?made :rule ?rule})
+    (?form :syntax-expansion* ?made)
 
 A premise that reads a conclusion was refused before. It is read as the
-origin is, in the second query, so `(unless (?form :syntax/expansion* _))`
+origin is, in the second query, so `(unless (?form :syntax-expansion* _))`
 gives a form a default, as in the notation's own rewrites. A rule that reads
 any of these sees what the rules that read none of them concluded, and
 nothing another such rule concludes.
 
 ### Every expansion is kept
 
-The relation is written `:syntax/expansion*`. With no star it is refused
+The relation is written `:syntax-expansion*`. With no star it is refused
 where the rule is read. `Rules::outcome` keeps every form some rule
 concluded, by any of the four relations that compile, each once, in the order
 of their text. A written form then goes on along one chain an expansion
@@ -1707,7 +1707,7 @@ its own to say. The warning has no row of origin.
 
 ### Two rules approved together (#1691)
 
-    (assert (rule:A :syntax/approved-with* rule:B))
+    (assert (rule:A :syntax-approved-with* rule:B))
 
 silences the warning for the two rules, at every form and whichever of them
 it names first (the maintainer, 2026-12-25: "Approve by pair"; "declaring two
@@ -1722,7 +1722,7 @@ rules compatible seems enough for now"). It changes nothing a form comes to.
   reads nothing. An approval kept in a session layer is no member's word to
   the others, and does not count.
 - It is one more premise of the last of the five rules, `(unless (?one
-  :syntax/approved-with* ?other))`. The driver gives it each approval both
+  :syntax-approved-with* ?other))`. The driver gives it each approval both
   ways round.
 - No rule says it. A deduction or an effect that would is refused where it is
   written (`Error::Approves`), at the commit, and set aside where a peer's
@@ -1771,7 +1771,7 @@ wrote sets one aside instead, which is the business of the store of rules.
 
 ### Calls taken in this piece, to confirm
 
-1. `:syntax/expansion` with no star is refused [accept it as the only
+1. `:syntax-expansion` with no star is refused [accept it as the only
    expansion, which is the author's choice the maintainer did not take;
    accept it as the same relation, which gives a name with no star several
    values].
@@ -2079,9 +2079,9 @@ nothing. A member is a form, and is taken apart after a backtick.
 ```clj
 (claim (:app/name text) :demo.app/name)
 (claim (:app/nick (option text)) :demo.app/nick)
-(concept (?f :syntax/expansion* `(assert (?p :app/name ?name
+(concept (?f :syntax-expansion* `(assert (?p :app/name ?name
                                              :app/nick (option ?nick))))
-  (?f :syntax/form `(app/person ?p {:name ?name :nick (option ?nick)})))
+  (?f :syntax-form `(app/person ?p {:name ?name :nick (option ?nick)})))
 ```
 
 `(app/person person:ada {:name "Ada"})` asserts a name and no nick. The

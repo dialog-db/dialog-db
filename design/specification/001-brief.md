@@ -10,8 +10,8 @@ Nothing here is taken from a 0.5 form.
 An author defines a new form by writing an ordinary rule. No implementation changes.
 
 ```clj
-(concept (?f :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?f :syntax/form `(app/greet ?who ?text)))
+(concept (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+  (?f :syntax-form `(app/greet ?who ?text)))
 ```
 
 After this, `(app/greet person:ada "Hello")` compiles as
@@ -30,7 +30,7 @@ rule, so a peer can use `app/greet` after the next sync. Dialog's own written fo
 read → expand → resolve → compile → store. **[chapter]**
 
 1. **Read.** Text becomes forms. Each form is a value; the reader writes it as a fact,
-   `(form:F :syntax/form TREE)`, in a layer that lasts only for the compile. `form:F`
+   `(form:F :syntax-form TREE)`, in a layer that lasts only for the compile. `form:F`
    is the hash of the tree, never its position in the text.
 2. **Expand.** Rules about syntax run until no form has an expansion left. What is left
    is `deduce`, `induce` and `claim` in short names.
@@ -46,19 +46,19 @@ read → expand → resolve → compile → store. **[chapter]**
 
 ## 3. What a rule about syntax reads and concludes
 
-It reads `(?f :syntax/form PATTERN)` and concludes one or more of:
+It reads `(?f :syntax-form PATTERN)` and concludes one or more of:
 
 | Relation | Meaning |
 |---|---|
-| `:syntax/expansion*` | the form becomes this form, compiled in its place |
-| `:syntax/claim*`, `:syntax/deduction*`, `:syntax/induction*` | the form compiles to this core form |
-| `:syntax/error*`, `:syntax/warning*` | `{:at ?part :reason "…"}`; an error refuses the form |
+| `:syntax-expansion*` | the form becomes this form, compiled in its place |
+| `:syntax-claim*`, `:syntax-deduction*`, `:syntax-induction*` | the form compiles to this core form |
+| `:syntax-error*`, `:syntax-warning*` | `{:at ?part :reason "…"}`; an error refuses the form |
 | a relation of the author's own | read by other rules about syntax |
 
 - A rule may conclude intermediate relations that other rules read, and order falls out
   of that; nothing declares an order. **[you, 12-23]**
 - These relations are under the reserved `dialog.` prefix. Only the reader writes
-  `:syntax/form`; only a deduction (a `concept`, a `deduce`) concludes the others. **[you, 12-22/23]**
+  `:syntax-form`; only a deduction (a `concept`, a `deduce`) concludes the others. **[you, 12-22/23]**
 - Only Dialog's own rules may be for an operator with no namespace (`concept`). Anyone
   with write access may add a rule for a namespaced operator. **[you, 12-22]**
 
@@ -144,7 +144,7 @@ says more, or other, than this page:
   form can stand where a value stands; what it leaves open is how a form taken as data
   is marked (#1550). Point 1 below narrows to that.
 - `(unless premise)` is written as a member of `:when`, and the guide (at `b3e380bf`)
-  lists it as still open, with whether `:syntax/expansion` is starred: points 6 and 7.
+  lists it as still open, with whether `:syntax-expansion` is starred: points 6 and 7.
 - An `induce` has `:on attribute?`, its trigger. Not in this page before.
 - What a rule derives is in no layer, so the layer of a conclusion is `_`.
 - `selector` is called `pick`; a value has no `(option term)`.
@@ -154,17 +154,17 @@ says more, or other, than this page:
    just like in the view we allow a view tree." A quasi-quoted form is a value. A
    variable in an expansion that no premise binds is the expansion's own and is
    numbered with the rest **[mine, following 12-22]**.
-2. ~~The layer of `:syntax/form`.~~ **Settled 12-25** by your "if they are deductions layer
-   does not matter does it ?": the compiler gives `:syntax/form` for the forms it compiles,
+2. ~~The layer of `:syntax-form`.~~ **Settled 12-25** by your "if they are deductions layer
+   does not matter does it ?": the compiler gives `:syntax-form` for the forms it compiles,
    as a deduction is given, in no layer. A rule reads it with no `:in`, as written in part 1.
    No `:meta`. (I had called `:meta` and withdrew it.)
 3. ~~`:by` on a fact.~~ **Decided 12-25:** "Separate relation". The compiler gives, beside
-   each conclusion, ``(?form :syntax/origin* {:concluded ?expansion :rule ?rule})``; the
+   each conclusion, ``(?form :syntax-origin* {:concluded ?expansion :rule ?rule})``; the
    primitive fact gains no slot. **Confirmed 12-25:** "Right as built", with `:kind` added:
    `{:concluded … :kind … :rule …}`. Later the same day `:kind` went ("not sure I like :kind
    necessarily nor it seems necessary"): `{:concluded … :rule …}`. Your plain relations were compared the same day and
    the built one kept ("I'm ok with your form"): the source of an expansion is
-   `:syntax/expansion` read from its other end.
+   `:syntax-expansion` read from its other end.
 4. **What a version counts.** **[mine]**: the highest version among the constructs a
    definition uses, so adding a construct moves no existing definition.
 5. **`4.3` where the attribute is `integer`.** **[mine]**: refused when the rule is
@@ -179,7 +179,7 @@ says more, or other, than this page:
 6. ~~`:unless`.~~ **Decided 12-25:** "Member of when". `(unless premise)` stands among the
    members of `:when`; the rule has no `:unless` key.
 
-7. **Is `:syntax/expansion` starred?** **Settled 12-25** ("Warning first"): starred, every expansion is kept, and two
+7. **Is `:syntax-expansion` starred?** **Settled 12-25** ("Warning first"): starred, every expansion is kept, and two
    rules giving one form the same kind is a warning (#1692). Consent for a new rule is #1691.
    Was: You said "Starred" on 12-22; the build treats it
    as one value and refuses two that differ.

@@ -961,13 +961,38 @@ fn made<'a>(
             if let Some(note) = note.as_mut() {
                 note.order = order;
             }
-            let application = Syntax::Application(Box::new(operator?), operand);
+            let mut operator = operator?;
+            shorten(&mut operator, &mut operand);
+            let application = Syntax::Application(Box::new(operator), operand);
             match relations.is_empty() {
                 true => application,
                 false => Syntax::Said(Box::new(application), relations),
             }
         }
     })
+}
+
+/// Writes a name of Dialog's short, where it is the word of a form or the
+/// relation of a fact: `dialog/concept` is `concept`, and `:dialog/syntax-form`
+/// is `:syntax-form`. A keyword anywhere else is data, and the name of a formula
+/// is read where the formula is.
+fn shorten(operator: &mut Syntax, operand: &mut Parameters) {
+    let short = |name: &str| {
+        name.strip_prefix(dialog_query::formula::name::NAMESPACE)
+            .map(str::to_string)
+    };
+    if let Syntax::Reference(word) = operator {
+        if let Some(short) = short(word) {
+            *word = short;
+        }
+        return;
+    }
+    for relation in operand.items.iter_mut().step_by(2) {
+        let name = relation.as_label().and_then(short);
+        if let Some(name) = name.filter(|name| name.starts_with("syntax-")) {
+            *relation = crate::phase::keyword(&name);
+        }
+    }
 }
 
 impl TryFrom<&Form> for Syntax {

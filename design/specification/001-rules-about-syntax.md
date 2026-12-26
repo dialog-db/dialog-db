@@ -37,9 +37,9 @@ she writes a rule about syntax that says what the form means:
 
 ```clj
 (deduce
-  (?f :syntax/expansion*
+  (?f :syntax-expansion*
       `(assert (?who :app/greeting ?text)))
-  (?f :syntax/form
+  (?f :syntax-form
       `(app/greet ?who ?text)))
 ```
 
@@ -136,7 +136,7 @@ For example, the reader reads `(app/greet person:ada "Hello")` as this tree:
 The reader gives the database two kinds of facts, in a layer that exists while
 the source text is compiled:
 
-- A form, `(form:F :syntax/form T)`, where `T` is the tree. The entity
+- A form, `(form:F :syntax-form T)`, where `T` is the tree. The entity
   `form:F` is named by the hash of `T` alone. So two places in the text that
   hold the same form give one entity.
 - An occurrence for each place where a top-level form is written:
@@ -169,19 +169,19 @@ reads and concludes: a relation of a form `?f`. Irakli, on 2026-12-23: "I also
 think syntax rules should be regular rules not something made to look like
 them". It concludes one of these:
 
-- `(?f :syntax/expansion* E)` says that the form becomes `E`, a form that is
+- `(?f :syntax-expansion* E)` says that the form becomes `E`, a form that is
   compiled in its place.
-- `(?f :syntax/claim* C)`, `(?f :syntax/deduction* D)` and
-  `(?f :syntax/induction* I)` say what the form compiles to: `C`, `D` or `I`
+- `(?f :syntax-claim* C)`, `(?f :syntax-deduction* D)` and
+  `(?f :syntax-induction* I)` say what the form compiles to: `C`, `D` or `I`
   is a core form of that kind.
 - A relation of the author's own, such as `(?f :app.do/assert* ?fact)`, which
   other rules about syntax read. Irakli, on 2026-12-23: a rule "could deduce
-  syntax/claim, syntax/deduction syntax/induction all having concrete form
+  syntax-claim, syntax-deduction syntax-induction all having concrete form
   that can be then compiled. Syntax rules can produce whatever intermediate
   relations to get there."
-- `(?f :syntax/error* {:at ?part :reason "…"})` refuses the form, at the place
+- `(?f :syntax-error* {:at ?part :reason "…"})` refuses the form, at the place
   where `?part` matched.
-- `(?f :syntax/warning* {:at ?part :reason "…"})` reports something about the
+- `(?f :syntax-warning* {:at ?part :reason "…"})` reports something about the
   form, and refuses nothing.
 
 A rule that reads what another concludes is evaluated after it, as with any
@@ -189,9 +189,9 @@ two rules. No order is declared anywhere.
 
 Open: whether an expansion carries a star. Decided "Starred" on 2026-12-22,
 when an expansion was the only result. The driver that is built takes
-`:syntax/expansion` as one form of a form, and refuses two that differ.
+`:syntax-expansion` as one form of a form, and refuses two that differ.
 
-The premise `(?f :syntax/form P)` matches the pattern `P` against a form's tree.
+The premise `(?f :syntax-form P)` matches the pattern `P` against a form's tree.
 
 ### Patterns and expansions
 
@@ -242,11 +242,11 @@ rule about syntax by this rule:
 
 ```clj
 (deduce
-  (?f :syntax/expansion*
-      `(deduce (?g :syntax/expansion* `?output)
-               (?g :syntax/form `?pattern)
+  (?f :syntax-expansion*
+      `(deduce (?g :syntax-expansion* `?output)
+               (?g :syntax-form `?pattern)
                ... ?premises))
-  (?f :syntax/form `(syntax ?output (source ?pattern) ... ?premises)))
+  (?f :syntax-form `(syntax ?output (source ?pattern) ... ?premises)))
 ```
 
 With it, `(syntax (assert (?who :app/greeting ?text)) (source (app/greet ?who ?text)))`
@@ -266,7 +266,7 @@ A rule about syntax can narrow its match with more premises:
   checks the value.
 - A test of a claim in force.
 - A negated premise, such as `(unless (text ?t))`.
-- A shape that the form does not have, ``(unless (?f :syntax/form `pattern))``.
+- A shape that the form does not have, ``(unless (?f :syntax-form `pattern))``.
   The rule matches no form that this pattern matches. A variable of this
   pattern is its own, and binds nothing in the rule.
 
@@ -276,13 +276,13 @@ for it:
 
 ```clj
 (deduce
-  (?f :syntax/expansion* `(?t :todo/tag ?k))
-  (?f :syntax/form `(app/tagged ?t ?k))
-  (unless (?f :syntax/form `(app/tagged ?any :urgent))))
+  (?f :syntax-expansion* `(?t :todo/tag ?k))
+  (?f :syntax-form `(app/tagged ?t ?k))
+  (unless (?f :syntax-form `(app/tagged ?any :urgent))))
 ```
 
 A rule that concludes an expansion can test that a claim is in force. It must
-not test that a claim is absent, and it must not negate `:syntax/expansion*`.
+not test that a claim is absent, and it must not negate `:syntax-expansion*`.
 Such a rule is refused when it is asserted, with an error at that premise. A
 peer's rule of this kind is set aside and reported, as specification 000
 states.
@@ -302,11 +302,11 @@ This rule turns a `concept` whose relation is written as a keyword into a
 
 ```clj
 (deduce
-  (?f :syntax/expansion*
+  (?f :syntax-expansion*
       `(deduce {:when   #{... ?premises}
                 :assert #{(?s ?r ?v)}
                 :name   ?r}))
-  (?f :syntax/form
+  (?f :syntax-form
       `(concept (?s ?r ?v)
          ... ?premises))
   (keyword ?r))
@@ -350,8 +350,8 @@ has the same name.
 
 ```clj
 (deduce
-  (?f :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
-  (?f :syntax/form `(app/memo-kind ?name)))
+  (?f :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
+  (?f :syntax-form `(app/memo-kind ?name)))
 ```
 
 Here `?name` is what the pattern bound, and `?t` and `?x` are the expansion's
@@ -365,13 +365,13 @@ misspelt, or a part where any value will do, which `_` says:
 ```clj
 ; refused: `?titel` is named once, and the pattern binds `?title`
 (deduce
-  (?f :syntax/expansion* `(?t :todo/title ?titel))
-  (?f :syntax/form `(app/titled ?t ?title)))
+  (?f :syntax-expansion* `(?t :todo/title ?titel))
+  (?f :syntax-form `(app/titled ?t ?title)))
 
 ; any value will do
 (deduce
-  (?f :syntax/expansion* `(?t :todo/due _))
-  (?f :syntax/form `(app/has-due ?t)))
+  (?f :syntax-expansion* `(?t :todo/due _))
+  (?f :syntax-form `(app/has-due ?t)))
 ```
 
 A rule that concludes several expansions counts a variable across all of them,
@@ -418,7 +418,7 @@ while one rule expands a form. It is not fixed once every matching rule runs,
 and the name must then be derived as this section states.
 
 Open: the variable that names the form, `?f` above. Taken to unblock, to
-confirm: it is one variable, the same in `:syntax/form` and in every
+confirm: it is one variable, the same in `:syntax-form` and in every
 conclusion, and the pattern does not bind it. A rule that breaks this is
 refused when it is asserted.
 
@@ -469,15 +469,15 @@ is never refused for being a second.
 
 ### The relations of syntax are reserved
 
-The relations `:syntax/form`, `:syntax/expansion*`, `:syntax/error*` and
-`:syntax/warning*` are claims of Dialog's own domain, `dialog.syntax`. Names
+The relations `:syntax-form`, `:syntax-expansion*`, `:syntax-error*` and
+`:syntax-warning*` are claims of Dialog's own domain, `dialog.syntax`. Names
 with the prefix `dialog.` are reserved, so nothing that an application, a
 library or a peer writes can state a fact of them:
 
-- Only the reader writes `:syntax/form`, into the layer that is dropped when
+- Only the reader writes `:syntax-form`, into the layer that is dropped when
   compilation ends.
-- Only a `deduce` concludes `:syntax/expansion*`, `:syntax/error*` or
-  `:syntax/warning*`. An `assert` of one is refused, and so is any other rule
+- Only a `deduce` concludes `:syntax-expansion*`, `:syntax-error*` or
+  `:syntax-warning*`. An `assert` of one is refused, and so is any other rule
   that would write one. Nothing is stored.
 - A peer's stored fact of one of these relations is set aside and reported, as
   specification 000 states. Expansion never reads it.
@@ -486,7 +486,7 @@ The names of the three relations that a rule concludes carry a star. A starred
 name holds many values of a subject, and an unstarred name holds one, elected.
 Every expansion, error and warning of a form must be seen: two rules that differ are found
 only when both expansions are, and one rule can give several forms.
-`:syntax/form` carries no star, because a form has one tree.
+`:syntax-form` carries no star, because a form has one tree.
 
 What marks a stored rule as a rule about syntax, and what it is found by, is a
 fact under `dialog.` as well, written by Dialog when the rule is stored and
@@ -505,7 +505,7 @@ Open: the reservation as decided refuses a rule's conclusion that names a
 `dialog.` relation. A rule about syntax is such a rule. So these three
 relations are an exception to it, for a `deduce` only.
 
-Open: whether the short spelling `:syntax/expansion*` stands for the full name
+Open: whether the short spelling `:syntax-expansion*` stands for the full name
 `dialog.syntax/expansion*`, or the full name is written.
 
 ### Rules about syntax are stored
@@ -558,8 +558,8 @@ counts like one that is written. For example, one source text can hold both of t
 
 ```clj
 (deduce
-  (?f :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?f :syntax/form `(app/greet ?who ?text)))
+  (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+  (?f :syntax-form `(app/greet ?who ?text)))
 
 (app/greet person:ada "Hello")
 ```
@@ -745,8 +745,8 @@ form of such a word, and is evaluated the same whichever way the word is.
    Decided by Irakli on 2026-12-25, "Warning first" and "Approve by pair", in
    place of the refusal he decided on 2026-12-22 and 2026-12-23. No rule is
    preferred for being newer or for naming more of the form.
-5. An error refuses the form. A `:syntax/error*` of a form, from any match,
-   refuses the form. A `:syntax/warning*` is reported, and refuses nothing.
+5. An error refuses the form. A `:syntax-error*` of a form, from any match,
+   refuses the form. A `:syntax-warning*` is reported, and refuses nothing.
 6. Expansion ends at core forms. An expansion is itself a form, and it is
    expanded in turn. A form that no rule expands must be a core form, or it is
    refused as unmatched.
@@ -779,8 +779,8 @@ of the second list of the algorithm, with every chain one step long.
 ### What two rules are compared by
 
 Two rules are compared by what each concludes of one form, and not by what that
-ends at. Compared are the values of `:syntax/expansion*`, `:syntax/claim*`,
-`:syntax/deduction*` and `:syntax/induction*`, whichever of these relations
+ends at. Compared are the values of `:syntax-expansion*`, `:syntax-claim*`,
+`:syntax-deduction*` and `:syntax-induction*`, whichever of these relations
 each is concluded under. Two rules differ about a form when each concluded such
 a value of it, and one concluded a value that the other did not.
 
@@ -912,7 +912,7 @@ The warning must:
 A member who means both approves them once, for every form:
 
 ```clj
-(assert (rule:A :syntax/approved-with* rule:B))
+(assert (rule:A :syntax-approved-with* rule:B))
 ```
 
 The fact syncs, and holds whichever of the two it names first. It is about the
@@ -947,13 +947,13 @@ when no expansion holds for the form:
 
 ```clj
 (deduce
-  (?f :syntax/error*
+  (?f :syntax-error*
       {:at     ?head
        :reason "is no head of a concept: one relation of one subject, (?t :todo/card {:title ?x})"})
-  (?f :syntax/form
+  (?f :syntax-form
       `(concept ?head
          ... ?_))
-  (unless (?f :syntax/expansion* ?_)))
+  (unless (?f :syntax-expansion* ?_)))
 ```
 
 ### Algorithm
@@ -976,12 +976,12 @@ error that refuses `F`.
    2. If an error was concluded of a form, return the error. Report every
       warning that was concluded of one, and every two rules that differ about
       one and are not approved together.
-   3. For each value of `:syntax/expansion*` of a form, open a chain at that
+   3. For each value of `:syntax-expansion*` of a form, open a chain at that
       value, with the rule added to those of the chain it came from. If the
       chain is then longer than the bound, or the value is a form that the
       chain has been at, return the error for it.
-   4. Add each value of `:syntax/claim*`, `:syntax/deduction*` and
-      `:syntax/induction*` of a form to the result, each equal value once.
+   4. Add each value of `:syntax-claim*`, `:syntax-deduction*` and
+      `:syntax-induction*` of a form to the result, each equal value once.
    5. Where nothing was concluded of a form: if `R` has a rule for its
       operator, return the unmatched error, and otherwise add the form to the
       result.
@@ -1012,8 +1012,8 @@ nothing takes.
 
 ## Diagnostics
 
-An error or a warning of a form is the relation `:syntax/error*` or
-`:syntax/warning*`, with a map of two keys:
+An error or a warning of a form is the relation `:syntax-error*` or
+`:syntax-warning*`, with a map of two keys:
 
 - `:at` holds a variable of the rule's pattern. The diagnostic points at the
   span of text that the variable's node was read from.
@@ -1133,7 +1133,7 @@ Setup: two members each assert a rule for `acme/badge`. The rules expand
 `(acme/badge (?p :app/status ?s))` to different `deduce` forms. Pass: the form
 compiles to both, and one warning names both rules. The text of the warning is
 the same on two replicas that received the rules in opposite orders. After
-`(assert (rule:A :syntax/approved-with* rule:B))` of the two, it is not given.
+`(assert (rule:A :syntax-approved-with* rule:B))` of the two, it is not given.
 
 ### Rules that reach one kind through different operators are both compiled
 
@@ -1365,7 +1365,7 @@ the same rules named.
 Setup: one rule concludes `(?f :app.do/assert* ?fact)` for each
 `(assert ?fact)` inside an `app/do` form. A second concludes the same of each
 `(retract ?fact)`, under `:app.do/retract*`. A third reads both relations and
-concludes one `:syntax/induction*` of the form. Compile an `app/do` form with
+concludes one `:syntax-induction*` of the form. Compile an `app/do` form with
 two asserts and one retract, under every order of the three rules. Pass: every
 run gives the same one `induce`, with both asserts and the retract.
 
@@ -1401,7 +1401,7 @@ Pass: the rule is refused when it is asserted. Nothing is stored.
 ### Compilation leaves its source maps and drops its forms
 
 Setup: compile a source text. Pass: the compiled records and their source maps
-are stored. No `:syntax/form`, occurrence, expansion or diagnostic remains
+are stored. No `:syntax-form`, occurrence, expansion or diagnostic remains
 once compilation ends.
 
 ### Two places that hold one form share its entity

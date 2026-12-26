@@ -1167,12 +1167,12 @@ pub enum Error {
     #[error("{}", dialog_owned(.0))]
     DialogOwned(String),
     /// A rule that names the approval of two rules about syntax,
-    /// `:syntax/approved-with*`, where it would give it: in what it
+    /// `:syntax-approved-with*`, where it would give it: in what it
     /// concludes or writes, or, for a rule about syntax, anywhere. A
     /// member approves two rules, with an `assert` written out.
     #[error(
-        "`:syntax/approved-with*` says that a member approved two rules together, and no rule \
-         says it: write it yourself, `(assert (rule:… :syntax/approved-with* rule:…))`"
+        "`:syntax-approved-with*` says that a member approved two rules together, and no rule \
+         says it: write it yourself, `(assert (rule:… :syntax-approved-with* rule:…))`"
     )]
     Approves,
     /// A write of a relation a concept derives, `(assert (todo:1
@@ -1442,7 +1442,7 @@ pub enum Error {
     #[error("{1}")]
     Builtin(String, String),
     /// A macro word without a namespace defined outside the dialog core,
-    /// `(?f :syntax/form `(toggle …))`: the word, and why. A word without a
+    /// `(?f :syntax-form `(toggle …))`: the word, and why. A word without a
     /// namespace is the core's, the written forms of the notation among them,
     /// and a document's macro carries a namespace, `app/toggle`.
     #[error("{1}")]

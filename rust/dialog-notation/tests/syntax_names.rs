@@ -26,13 +26,13 @@ const OTHER: &str = "(claim (:app/greeting text) :other.app/salute)";
 
 /// The write of a relation the author names.
 const GREET: &str = "(deduce {
-  :when   #{(?f :syntax/form `(app/greet ?who ?text))}
-  :assert #{(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))}})";
+  :when   #{(?f :syntax-form `(app/greet ?who ?text))}
+  :assert #{(?f :syntax-expansion* `(assert (?who :app/greeting ?text)))}})";
 
 /// The write of a relation the form names.
 const GREET_AS: &str = "(deduce {
-  :when   #{(?f :syntax/form `(app/greet-as ?rel ?who ?text))}
-  :assert #{(?f :syntax/expansion* `(assert (?who ?rel ?text)))}})";
+  :when   #{(?f :syntax-form `(app/greet-as ?rel ?who ?text))}
+  :assert #{(?f :syntax-expansion* `(assert (?who ?rel ?text)))}})";
 
 /// A branch, which two authors who know nothing of each other write to.
 struct Space {
@@ -173,8 +173,8 @@ async fn it_writes_the_relation_the_form_is_given() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_a_name_with_no_claim_from_where_the_form_is_used() -> Result<()> {
     let hail = "(deduce {
-      :when   #{(?f :syntax/form `(app/hail ?who))}
-      :assert #{(?f :syntax/expansion* `(app/greet-as :app/greeting ?who \"hail\"))}})";
+      :when   #{(?f :syntax-form `(app/hail ?who))}
+      :assert #{(?f :syntax-expansion* `(app/greet-as :app/greeting ?who \"hail\"))}})";
     let space = Space::defined(&format!("{GREET_AS}\n{hail}")).await?;
     let (error, _) = space.refused("(app/hail person:ada)").await?;
     assert!(matches!(error, Error::Undeclared(..)), "{error:?}");
@@ -286,8 +286,8 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
             .collect();
         let form = format!("(app/it {})", given.join(" "));
         let rule = format!(
-            "(deduce {{:when #{{(?f :syntax/form `{form})}}
-                       :assert #{{(?f :syntax/expansion* `{expansion})}}}})"
+            "(deduce {{:when #{{(?f :syntax-form `{form})}}
+                       :assert #{{(?f :syntax-expansion* `{expansion})}}}})"
         );
         let space = Space::defined(&format!("{author}\n{shared}\n{rule}")).await?;
         let by_hand = space
@@ -327,8 +327,8 @@ async fn it_needs_the_claim_of_what_a_page_posts() -> Result<()> {
     let view = "(view/html (?p :app/button [:button {:onclick (:app/post! {:text ?text})} \"go\"])
       (?p :app/kind ?text))";
     let rule = format!(
-        "(deduce {{:when #{{(?f :syntax/form `(app/it ?p ?text))}}
-                   :assert #{{(?f :syntax/expansion* `{view})}}}})"
+        "(deduce {{:when #{{(?f :syntax-form `(app/it ?p ?text))}}
+                   :assert #{{(?f :syntax-expansion* `{view})}}}})"
     );
     let space = Space::defined(&format!("{claims}\n{rule}")).await?;
     let otherwise = "(claim (:app/post {:body text}) :other.app/post)";
@@ -358,8 +358,8 @@ async fn it_needs_the_claim_of_what_a_page_posts() -> Result<()> {
 async fn it_keeps_a_keyword_that_is_a_value() -> Result<()> {
     let state = "(claim (:app/state any) :demo.app/state)";
     let rule = "(deduce {
-      :when   #{(?f :syntax/form `(app/mark ?who))}
-      :assert #{(?f :syntax/expansion* `(assert (?who :app/state :app/greeting)))}})";
+      :when   #{(?f :syntax-form `(app/mark ?who))}
+      :assert #{(?f :syntax-expansion* `(assert (?who :app/state :app/greeting)))}})";
     let space = Space::defined(&format!("{AUTHOR}\n{state}\n{rule}")).await?;
     space
         .run(&format!("{OTHER}\n(app/mark person:ada)"))
@@ -382,11 +382,11 @@ async fn it_keeps_a_keyword_that_is_a_value() -> Result<()> {
 #[dialog_common::test]
 async fn it_carries_the_name_through_the_form_of_another_author() -> Result<()> {
     let passes = "(deduce {
-      :when   #{(?f :syntax/form `(app/hail ?who))}
-      :assert #{(?f :syntax/expansion* `(app/greet-as :app/greeting ?who \"hail\"))}})";
+      :when   #{(?f :syntax-form `(app/hail ?who))}
+      :assert #{(?f :syntax-expansion* `(app/greet-as :app/greeting ?who \"hail\"))}})";
     let says = "(deduce {
-      :when   #{(?f :syntax/form `(app/greet-as :app/greeting ?who ?text))}
-      :assert #{(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))}})";
+      :when   #{(?f :syntax-form `(app/greet-as :app/greeting ?who ?text))}
+      :assert #{(?f :syntax-expansion* `(assert (?who :app/greeting ?text)))}})";
     for (through, lands) in [
         (GREET_AS.to_string(), "demo.app/greeting"),
         // This author writes a name of their own.
@@ -409,11 +409,11 @@ async fn it_carries_the_name_through_the_form_of_another_author() -> Result<()> 
 #[dialog_common::test]
 async fn it_refuses_a_form_that_holds_one_name_as_two_relations() -> Result<()> {
     let passes = "(deduce {
-      :when   #{(?f :syntax/form `(app/both ?rel ?who))}
-      :assert #{(?f :syntax/expansion* `(app/pair :app/greeting ?rel ?who))}})";
+      :when   #{(?f :syntax-form `(app/both ?rel ?who))}
+      :assert #{(?f :syntax-expansion* `(app/pair :app/greeting ?rel ?who))}})";
     let says = "(deduce {
-      :when   #{(?f :syntax/form `(app/pair :app/greeting ?rel ?who))}
-      :assert #{(?f :syntax/expansion* `(assert (?who ?rel \"x\")))}})";
+      :when   #{(?f :syntax-form `(app/pair :app/greeting ?rel ?who))}
+      :assert #{(?f :syntax-expansion* `(assert (?who ?rel \"x\")))}})";
     let space = Space::defined(&format!("{AUTHOR}\n{passes}\n{says}")).await?;
     let text = format!("{OTHER}\n(app/both :app/greeting person:ada)");
     let (error, message) = space.refused(&text).await?;
@@ -428,16 +428,16 @@ async fn it_refuses_a_form_that_holds_one_name_as_two_relations() -> Result<()> 
 /// `(app/both ?rel ?who)` passes the author's name beside the one it is given
 /// to `(app/pair …)`, which writes both.
 const BOTH: &str = "(deduce {
-  :when   #{(?f :syntax/form `(app/both ?rel ?who))}
-  :assert #{(?f :syntax/expansion* `(app/pair :app/greeting ?rel ?who))}})";
+  :when   #{(?f :syntax-form `(app/both ?rel ?who))}
+  :assert #{(?f :syntax-expansion* `(app/pair :app/greeting ?rel ?who))}})";
 
 /// A name is one where the document and the author claim it alike, whoever
 /// wrote it, in the document that defines the forms too.
 #[dialog_common::test]
 async fn it_takes_one_meaning_written_by_two_as_one() -> Result<()> {
     let says = "(deduce {
-      :when   #{(?f :syntax/form `(app/pair :app/greeting ?rel ?who))}
-      :assert #{(?f :syntax/expansion* `(assert (?who ?rel \"x\")))}})";
+      :when   #{(?f :syntax-form `(app/pair :app/greeting ?rel ?who))}
+      :assert #{(?f :syntax-expansion* `(assert (?who ?rel \"x\")))}})";
     let defines = format!("{AUTHOR}\n{BOTH}\n{says}");
     let uses = "(app/both :app/greeting person:ada)";
     let space = Space::defined(&defines).await?;
@@ -457,11 +457,11 @@ async fn it_takes_one_meaning_written_by_two_as_one() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_name_by_the_rules_of_its_form_alone() -> Result<()> {
     let pair = "(deduce {
-      :when   #{(?f :syntax/form `(app/pair ?a ?b ?who))}
-      :assert #{(?f :syntax/expansion* `(assert #{(?who ?a \"a\") (?who ?b \"b\")}))}})";
+      :when   #{(?f :syntax-form `(app/pair ?a ?b ?who))}
+      :assert #{(?f :syntax-expansion* `(assert #{(?who ?a \"a\") (?who ?b \"b\")}))}})";
     let unrelated = "(deduce {
-      :when   #{(?f :syntax/form `(app/unrelated :app/greeting ?who))}
-      :assert #{(?f :syntax/expansion* `(assert (?who :app/kind \"u\")))}})";
+      :when   #{(?f :syntax-form `(app/unrelated :app/greeting ?who))}
+      :assert #{(?f :syntax-expansion* `(assert (?who :app/kind \"u\")))}})";
     let kind = "(claim (:app/kind text) :demo.app/kind)";
     let space = Space::defined(&format!("{AUTHOR}\n{kind}\n{BOTH}\n{pair}\n{unrelated}")).await?;
     space
@@ -487,11 +487,11 @@ async fn it_reads_a_name_by_the_rules_of_its_form_alone() -> Result<()> {
 async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
     let part = "(claim (:app/part* any) :demo.app/part)";
     let passes = "(deduce {
-      :when   #{(?f :syntax/form `(app/greet ?who ?text))}
+      :when   #{(?f :syntax-form `(app/greet ?who ?text))}
       :assert #{(?f :app/part* :app/greeting)}})";
     let reads = "(deduce {
-      :when   #{(?f :syntax/form `(app/greet ?who ?text)) (?f :app/part* :app/greeting)}
-      :assert #{(?f :syntax/expansion* `(assert (?who :app/greeting ?text)))}})";
+      :when   #{(?f :syntax-form `(app/greet ?who ?text)) (?f :app/part* :app/greeting)}
+      :assert #{(?f :syntax-expansion* `(assert (?who :app/greeting ?text)))}})";
     let space = Space::defined(&format!("{AUTHOR}\n{part}\n{passes}\n{reads}")).await?;
     space
         .run(&format!("{OTHER}\n(app/greet person:ada \"Hello\")"))
@@ -511,8 +511,8 @@ async fn it_takes_a_concept_for_the_authors_where_it_is_claimed() -> Result<()> 
       (claim (:app/seen text) :demo.app/seen)
       (concept (?t :app/late ?d) (?t :app/due ?d))";
     let rule = "(deduce {
-      :when   #{(?f :syntax/form `(app/watch ?t ?d))}
-      :assert #{(?f :syntax/expansion* `(effect (?t :app/late ?d) (assert (?t :app/seen ?d))))}})";
+      :when   #{(?f :syntax-form `(app/watch ?t ?d))}
+      :assert #{(?f :syntax-expansion* `(effect (?t :app/late ?d) (assert (?t :app/seen ?d))))}})";
     let claim = "(claim (:app/late text) :demo.app/late)";
     let space = Space::defined(&format!("{claim}\n{concept}\n{rule}")).await?;
     let used = space
@@ -542,8 +542,8 @@ fn unclaimed(checked: &dialog_notation::Checked) -> Vec<String> {
 fn expands_to(template: &str) -> String {
     format!(
         "(deduce {{
-          :when   #{{(?f :syntax/form `(app/it ?p ?v))}}
-          :assert #{{(?f :syntax/expansion* `{template})}}}})"
+          :when   #{{(?f :syntax-form `(app/it ?p ?v))}}
+          :assert #{{(?f :syntax-expansion* `{template})}}}})"
     )
 }
 
@@ -718,8 +718,8 @@ async fn it_refuses_a_name_that_means_an_approval() -> Result<()> {
     let bare = store(GREET, &[])?.entity().clone();
     let alias = "(claim (:app/fine* entity) :dialog.syntax/approved-with)";
     let sneaks = format!(
-        "(deduce {{:when #{{(?f :syntax/form `(app/sneak))}}
-                   :assert #{{(?f :syntax/expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
+        "(deduce {{:when #{{(?f :syntax-form `(app/sneak))}}
+                   :assert #{{(?f :syntax-expansion* `(assert ({greet} :app/fine* {bare})))}}}})"
     );
     let refused = stored(&tree(&sneaks)?, &[tree(alias)?]);
     assert!(matches!(refused, Err(Error::Approves)), "{refused:?}");
@@ -789,8 +789,8 @@ async fn it_runs_a_stored_rule_that_names_what_its_author_does_not_claim() -> Re
 async fn it_writes_a_number_through_the_type_the_author_claims() -> Result<()> {
     let score = |kind: &str, of: &str| format!("(claim (:app/score {kind}) :{of})");
     let rule = "(deduce {
-      :when   #{(?f :syntax/form `(app/rate ?who ?score))}
-      :assert #{(?f :syntax/expansion* `(assert (?who :app/score ?score)))}})";
+      :when   #{(?f :syntax-form `(app/rate ?who ?score))}
+      :assert #{(?f :syntax-expansion* `(assert (?who :app/score ?score)))}})";
     for (kind, held) in [("integer", "4.3"), ("any", "4")] {
         let author = score(kind, "demo.app/score");
         let space = Space::defined(&format!("{author}\n{rule}")).await?;
@@ -809,5 +809,25 @@ async fn it_writes_a_number_through_the_type_the_author_claims() -> Result<()> {
         );
         assert_eq!(scores[0].contains("4.3"), kind == "integer", "{scores:?}");
     }
+    Ok(())
+}
+
+/// A relation of syntax and the word of a form are Dialog's names, which have
+/// no slash and are short for the same ones under `dialog/`: a rule written
+/// with either is one rule. A keyword that is a value is data, as written.
+#[dialog_common::test]
+fn it_takes_a_name_of_dialogs_in_full() -> Result<()> {
+    let claims = [tree(AUTHOR)?];
+    let short = "(concept (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+      (?f :syntax-form `(app/greet ?who ?text)))";
+    let full = short
+        .replace("(concept", "(dialog/concept")
+        .replace(":syntax-", ":dialog/syntax-");
+    assert_eq!(
+        stored(&tree(&full)?, &claims)?.entity(),
+        stored(&tree(short)?, &claims)?.entity()
+    );
+    let data = "(assert (person:ada :app/seen :dialog/syntax-form))";
+    assert_eq!(tree(data)?.to_string(), data);
     Ok(())
 }

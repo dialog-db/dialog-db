@@ -95,7 +95,7 @@ names is known when the rule is stored, and it stands in the value.
    resolved where the form is used. How, and what was not taken, is in
    `template-names.md`.
 8. **The relations of syntax a rule reads are indexed, the ones it concludes are
-   not. [mine]** A rule that reads `:syntax/expansion` and names no operator is
+   not. [mine]** A rule that reads `:syntax-expansion` and names no operator is
    found by that read alone, so it is looked up with every form.
 9. **A rule is found by operator, then to a fixpoint: [mine]** for each relation
    a rule concludes, the rules that conclude it and the rules that read it; for
@@ -294,7 +294,7 @@ sets that rule aside and warns, and every other rule goes on.
 | `(keyword ?x)`, `(list ?x)`, `(map ?x)` and the rest | a premise of a word and a variable, the word one of nine kinds of node | small |
 | `(?f :app.do/part* (distinct ?p))` | `distinct` and `count` where a premise reads a relation, as they stood in a conclusion. Counted among the folds when a cycle is looked for | small |
 | `` `(?t :todo/done true :todo/rank 1) `` | a set directly under a quasiquote, which is what a fact of several relations is. `` `#{... ?facts} `` with it | small |
-| `(refusal ?part "why" :app/code)` | nothing: it is stored as the fact it is, `(?f :syntax/error* {:at ?part :reason "why" :code :app/code})`. The driver learned the code | small, none of it here |
+| `(refusal ?part "why" :app/code)` | nothing: it is stored as the fact it is, `(?f :syntax-error* {:at ?part :reason "why" :code :app/code})`. The driver learned the code | small, none of it here |
 
 A form that several rules refuse has a code only where all say the same one.
 
@@ -322,5 +322,5 @@ are refused together, and with no part in it, take part as before.
   ordinary rule's is, which `check` warns of there. What names an ordinary rule is
   `@name`, a fact `dialog.meta/name` about it. A macro does not take `@name` yet,
   so a warning tells a stored one by the relation it concludes and its entity.
-- **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
+- **A cycle through `:syntax-expansion*`** is not looked for. The driver refuses a
   rule that reads that relation, so such a rule is set aside alone.
