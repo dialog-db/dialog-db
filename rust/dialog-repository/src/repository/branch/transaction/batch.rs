@@ -39,7 +39,7 @@ use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::induction::{Asleep, Outstanding, OwedCell};
+use crate::repository::branch::induction::{Asleep, Inherited, Outstanding, OwedCell};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -758,7 +758,9 @@ impl BatchPublish {
             let stands = induction.read(|mark| mark.tree.clone());
             if stood == stands || stands.as_ref() != Some(&tip.tree) {
                 let edition = standing.map(|(edition, _)| edition);
-                owed.record(edition, &tip, owing, env).await?;
+                let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+                let inherited = owed.prepare(inherited, &owing, env).await?;
+                owed.record(edition, &tip, owing, inherited, env).await?;
             }
             owed.note(alone, env).await?;
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
@@ -788,6 +790,8 @@ impl BatchPublish {
         // that drops them.
         let dropped = &snapshot.caches().dropped;
         dropped.save::<_, CommitError>(&bases, env).await?;
+        let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+        let inherited = owed.prepare(inherited, &owing, env).await?;
         // An effect that met no layer is noted before the mark moves. Where
         // another writer moved the head and the commit is lost, the note says
         // nothing of a rule nobody holds, and goes once one is installed.
@@ -835,7 +839,7 @@ impl BatchPublish {
         // first: a crash between the two leaves the watermark, which the
         // next inducing instant catches up from.
         let standing = induction.read(|mark| mark.edition);
-        let recorded = owed.record(standing, &tip, owing, env);
+        let recorded = owed.record(standing, &tip, owing, inherited, env);
         try_join(recorded, owed.note(alone, env)).await?;
         advance_watermark(&induction, &tip, base, env).await?;
 
@@ -2196,6 +2200,7 @@ where
             stacked: stack.is_some(),
             asleep,
             declarations: written.declarations(),
+            restates: written.restates(),
         },
         &mut changes,
         transients,

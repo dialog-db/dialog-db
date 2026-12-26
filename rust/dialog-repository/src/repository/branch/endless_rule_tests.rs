@@ -2546,3 +2546,135 @@ async fn it_sets_aside_a_rule_that_asks_of_an_endless_rules_relation_on_the_file
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     asked_scenario(&session, &peer).await
 }
+
+/// A query of every count in `layer`, or in every layer.
+fn asked_in(layer: Option<&str>) -> Result<ConceptQuery> {
+    let mut query = asking("n/count", None)?;
+    let mut field = json!({ "the": "n/count", "cardinality": "many" });
+    if let Some(layer) = layer {
+        field["in"] = json!(layer);
+    }
+    query.predicate = serde_json::from_value(json!({ "with": { "x": field } }))?;
+    Ok(query)
+}
+
+/// A rule that counts up to `n/bound`, and reads the counts `reads` times in
+/// `memory:`.
+fn bounded_in_memory(reads: usize) -> Result<DeductiveRule> {
+    let mut when: Vec<Json> = ["m", "k"][..reads]
+        .iter()
+        .map(|name| {
+            let mut read = read("n/count", "a", name);
+            read["where"]["in"] = json!({ "entity:": "memory:" });
+            read
+        })
+        .collect();
+    when.push(read("n/bound", "a", "most"));
+    when.push(json!({ "assert": "<", "where": { "of": var("m"), "with": var("most") } }));
+    when.push(more("m", "n"));
+    counts(when)
+}
+
+/// The counts of `a:1` in `memory:notes`, asserted or taken back.
+fn noted(counts: impl Iterator<Item = u128>, held: bool) -> Result<Changes> {
+    let mut changes = Changes::new();
+    for count in counts {
+        let (layer, the, of) = ("memory:notes".parse()?, "n/count".parse()?, "a:1".parse()?);
+        let is = Value::UnsignedInt(count);
+        match held {
+            true => changes.associate_in(layer, the, of, is, Cardinality::Many),
+            false => changes.dissociate_in(layer, the, of, is),
+        }
+    }
+    Ok(changes)
+}
+
+/// The counts of `a:1` a stack answers in `layer`.
+async fn asked<S: PeerSpace>(
+    stack: &Stack,
+    session: &Peer<S, Session>,
+    layer: Option<&str>,
+) -> Result<Rows> {
+    let found = stack
+        .query()
+        .select(asked_in(layer)?)
+        .perform(session)
+        .try_vec()
+        .await?;
+    Ok(rows(&found))
+}
+
+/// The counts of `a:1` in `memory:notes` that no premise of a rule reads
+/// decide nothing of it, though a read of every layer finds them: neither do
+/// they make a rule that ends join too many, nor do they stand for counts
+/// that one past the limit made itself. Each way of asking judges alike,
+/// whichever is first, and live as anew.
+#[dialog_common::test]
+async fn it_judges_a_rule_alike_whichever_layers_are_asked() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    let from = SMALL.of_one as u128;
+    // The reads of the rule, its bound, what is noted, and how far it counts.
+    for (reads, most, notes, to) in [
+        (2, 5, 100_000..100_300, 5),
+        (1, from + 40, 2..102, 1),
+        (1, 5, 100_000..100_000 + 2 * from, 5),
+    ] {
+        let count = |is: u128| ("a:1".to_string(), is);
+        let of_rule: Rows = (1..=to).map(count).collect();
+        let mut all = of_rule.clone();
+        all.extend(notes.clone().map(count));
+        let left_out = usize::from(to < most);
+        for first in [None, Some("memory:")] {
+            let said = format!("{reads} reads to {most}, {notes:?} noted, first in {first:?}");
+            let repo = test_repo(&session, &peer).await;
+            let main = repo.branch("main").open().perform(&session).await?;
+            let mut held = installing(&bounded_in_memory(reads)?);
+            LayerDeclaration::new("memory:notes".parse()?, LayerType::Branch).assert(&mut held);
+            number(&mut held, "n/count", "a:1", 1)?;
+            number(&mut held, "n/bound", "a:1", most)?;
+            let transaction = main.transaction().assert(held);
+            transaction.commit().publish().perform(&session).await?;
+            main.refresh(&session).await?;
+            let stack = main.stack().perform(&session).await?;
+
+            // Live, before the notes and as they come and go.
+            let mut live = stack.subscription(asked_in(first)?);
+            let mut seen = Rows::new();
+            for noting in [None, Some(true), Some(false), Some(true)] {
+                if let Some(noting) = noting {
+                    let notes = noted(notes.clone(), noting)?;
+                    stack.assert(notes).perform(&session).await?;
+                }
+                if let Some(next) = live.poll(&session).await? {
+                    for row in rows(&next.retracted) {
+                        seen.remove(&row);
+                    }
+                    seen.extend(rows(&next.asserted));
+                }
+                let whole = match noting {
+                    Some(true) => &all,
+                    _ => &of_rule,
+                };
+                let second = match first {
+                    None => Some("memory:"),
+                    Some(_) => None,
+                };
+                for layer in [first, second] {
+                    let expected = match layer {
+                        None => whole,
+                        Some(_) => &of_rule,
+                    };
+                    let found = asked(&stack, &session, layer).await?;
+                    assert_eq!(found, *expected, "{said}: asked in {layer:?}, {noting:?}");
+                    if layer == first {
+                        assert_eq!(seen, found, "{said}: live, {noting:?}");
+                    }
+                }
+                let out = laid(&stack, &session, "dialog.rule/quarantined").await?;
+                assert_eq!(out.len(), left_out, "{said}: {noting:?}, {out:?}");
+            }
+        }
+    }
+    Ok(())
+}
