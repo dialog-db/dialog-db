@@ -3822,6 +3822,72 @@ Why: a read of one value counted as an absence test whatever the rule did
 with it. Only a rule that acts on the value needs to know which one is
 elected.
 
+### A rule that derives, received again, wakes nothing
+
+[#1684](https://github.com/dialog-db/dialog-db/pull/1684).
+
+When a peer wrote a rule that derives which this replica holds already, and the
+two synced, the rule counted as newly installed here, and fired every effect
+that reads what it derives.
+
+What this changes for you:
+
+- Two replicas that each install one such rule on a branch and then sync fire
+  nothing for it, unless the rule's new place in the order of installs changes
+  which rules are set aside.
+- In a durable layer such a rule still counts as installed when it is received
+  again.
+
+Why: a value a person wrote after an effect fired went back to the effect's own,
+and a count grew by one for each replica. The same for an effect received again
+is [#1804](https://github.com/dialog-db/dialog-db/pull/1804).
+
+### An upgrade fires no rule for moving it
+
+[#1684](https://github.com/dialog-db/dialog-db/pull/1684), for [#1676](https://github.com/dialog-db/dialog-db/issues/1676).
+
+`Branch::upgrade_rules` moves the rules an earlier release stored. A moved
+rule counted as one just installed, so an inductive one fired over all that
+was stored: a value it had written, and a person had then changed, went back
+to the rule's own.
+
+What this changes for you:
+
+- What a person wrote after a rule fired is as they left it after the upgrade.
+- A fact that arrived since the replica last ran its rules, by a pull just
+  before the upgrade, still fires a moved rule, once.
+- A rule you install that the store did not hold still fires over what holds.
+- Call `Branch::upgrade_rules` before your application installs its rules. After
+  it, installing them again at each start fires nothing. A rule installed before
+  it still counts as new and fires over what holds, so an edit made to what it
+  had written is lost
+  ([#1859](https://github.com/dialog-db/dialog-db/issues/1859)). A moved rule that is withdrawn and then comes back is new,
+  and fires over what holds.
+- A peer that pulls an upgraded branch does not fire the moved rules over what
+  it holds either, nor do two replicas that each upgrade and then sync. A rule
+  that was edited after the upgrade is another rule, and fires as one.
+- What is written between opening the store on this release and the upgrade
+  fires a moved rule at the upgrade, once. The rule does nothing until then.
+  So does what a durable layer received meanwhile: at the next commit through
+  a stack that reads the layer.
+- An old rule that a peer on an earlier release installs again after your
+  upgrade is moved again, and does not fire over everything.
+- A rule that came by a pull in its old form after this replica first ran its
+  rules is new here when it is moved, and fires over what holds.
+- A rule an earlier release stored in a durable layer is still not moved, nor
+  reported: one that derives answers nothing until it is written again
+  ([#1702](https://github.com/dialog-db/dialog-db/issues/1702)).
+
+Why: an upgrade moves rules, and nobody asked it to run them.
+
+Compatibility: nothing new is synced. A replica records once for each branch, at
+its first commit, where the rules of an earlier release stopped: one write of a
+local cell, and no round trip. The same cell keeps what a moved rule has yet to
+run over of a durable layer. A store that a build before this one has already
+committed to has no such record, and there a moved rule goes on from the last
+commit. A peer on an older release that pulls an upgraded branch still fires the
+moved rules. What an earlier upgrade wrote back is not undone.
+
 ### Breaking: a rule reading through a constant that names nothing is refused, an integer type takes a natural for an integer, and a rule keeps what it needs written out
 
 [#1244](https://github.com/dialog-db/dialog-db/pull/1244) (fixes #1005,
@@ -4686,7 +4752,8 @@ it goes over one of these limits:
 - 1,000,000 pairs of rows to join, for a rule that reads its own recursion more
   than once. Nor may a rule that makes values have more rows, or 32 MiB of text
   and composites, of what is stored for one value. Two reads of many things
-  that the rule then needs few of, or none, are not counted by their pairs.
+  are counted by their pairs where another read of the recursion picks from
+  them ([#1841](https://github.com/dialog-db/dialog-db/issues/1841)).
 - 32 MiB of text and composites made in all. A value that holds the one before
   it twice doubles at each step, and thirty steps ended the process. Until
   [#1781](https://github.com/dialog-db/dialog-db/issues/1781) such a value can
