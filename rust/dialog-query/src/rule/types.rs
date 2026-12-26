@@ -652,6 +652,21 @@ impl TypeEnv {
         }
     }
 
+    /// The number type `scheme` computes in where `number` is the widest its
+    /// operands are read in: the integers where that is the naturals and a
+    /// whole number that is no natural is written among the operands, as
+    /// `-1` beside a natural (#1079). Every natural is an integer.
+    fn computed(scheme: &Scheme, number: ValueType) -> ValueType {
+        let negative = scheme.literals.iter().any(|literal| {
+            let of = literal.value.admissible();
+            !literal.made && !of.contains(number) && of.contains(ValueType::SignedInt)
+        });
+        match number {
+            ValueType::UnsignedInt if negative => ValueType::SignedInt,
+            number => number,
+        }
+    }
+
     /// Type every variable of `schemes` that nothing else types.
     ///
     /// An operand the premises read in one number type keeps it, as a
@@ -759,7 +774,12 @@ impl TypeEnv {
             })
             .cloned();
         let of = match widest.clone() {
-            Some(kind) => kind,
+            Some(kind) => match Self::number(&kind) {
+                Some(number) if Self::computed(scheme, number) != number => {
+                    Kind::from(Self::computed(scheme, number))
+                }
+                _ => kind,
+            },
             // No operand is of one type yet: a read of the result says
             // which, where the numbers written in may be of it.
             None => scheme
@@ -873,7 +893,10 @@ impl TypeEnv {
                 };
                 let kind = Primitive::singleton(*number);
                 for literal in scheme.literals.iter().filter(|literal| !literal.made) {
-                    if literal.value.admissible().intersect(kind).is_none() {
+                    let of = literal.value.admissible();
+                    let whole = *number == ValueType::UnsignedInt;
+                    if of.intersect(kind).is_none() && !(whole && of.contains(ValueType::SignedInt))
+                    {
                         refusals.push((
                             &literal.slot,
                             format!(
@@ -911,7 +934,10 @@ impl TypeEnv {
                 // the number is of.
                 let of = match kind.sized_view() {
                     Some(_) => kind.primitive_part(),
-                    None => Primitive::singleton(image(literal.signed, *number)),
+                    None => {
+                        let computed = Self::computed(scheme, *number);
+                        Primitive::singleton(image(literal.signed, computed))
+                    }
                 };
                 if literal.value.admissible().intersect(of).is_none() {
                     let whole = literal.value.admissible().contains(ValueType::SignedInt);
@@ -957,9 +983,9 @@ impl TypeEnv {
                 let Some(number) = Self::number(&Self::held(ctx, *var)) else {
                     continue;
                 };
-                let made = widest
-                    .as_ref()
-                    .map(|(_, of, _)| image(scheme.signed.contains(var), *of));
+                let made = widest.as_ref().map(|(_, of, _)| {
+                    image(scheme.signed.contains(var), Self::computed(scheme, *of))
+                });
                 let beside = match scheme.operands.contains(var) {
                     true => read.iter().map(|(_, of, _)| *of).find(|of| *of != number),
                     false => made.filter(|of| *of != number),

@@ -204,6 +204,8 @@ mod model;
 mod mount;
 #[path = "narrowing.rs"]
 mod narrowing;
+#[path = "natural_and_integer.rs"]
+mod natural_and_integer;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]

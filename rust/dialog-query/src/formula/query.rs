@@ -285,7 +285,14 @@ impl FormulaQuery {
             let Ok(literal) = Numeric::try_from(value.clone()) else {
                 continue;
             };
-            let instantiated = literal.adapt(*target)?;
+            // A natural and an integer compute as integers, so `-1` beside a
+            // natural is the integer it is.
+            let instantiated = match target {
+                ValueType::UnsignedInt => literal
+                    .adapt(ValueType::UnsignedInt)
+                    .or_else(|| literal.adapt(ValueType::SignedInt)),
+                target => literal.adapt(*target),
+            }?;
             adapted.push((slot.to_string(), Term::Constant(Value::from(instantiated))));
         }
         for (slot, term) in adapted {
