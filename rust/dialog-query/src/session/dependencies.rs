@@ -2775,8 +2775,8 @@ impl ProgramAnalysis {
     /// concept premise over a concept a field of which `derived` says
     /// some rule derives, or a field of the concept a field of it conforms
     /// to, however deep, or an attribute premise reading a relation, or
-    /// the entries of a keyed collection, `derived` says so of. A rule for which this is `false` is on
-    /// no cycle of rules. Nothing is built to answer it.
+    /// the entries of a keyed collection, `derived` says so of. A rule for
+    /// which this is `false` is on no cycle of rules. Nothing is built to answer it.
     pub fn reads_derived(rule: &DeductiveRule, derived: &dyn Fn(&The) -> bool) -> bool {
         rule.analysis().premises().any(|premise| {
             let read = match premise {

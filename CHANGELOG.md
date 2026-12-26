@@ -4325,6 +4325,47 @@ to, and what is sent is what the `coalesce` gives.
 - Nothing is rewritten. An older build reads the new rule, and a row whose
   value does not fit fails the read there.
 
+### Breaking: a relation and the collection entry under its name are read alike
+
+[#1294](https://github.com/dialog-db/dialog-db/pull/1294), for
+[#1082](https://github.com/dialog-db/dialog-db/issues/1082).
+
+`todo/tag` and the entry `"tag"` of the collection `:todo/meta*` are one
+fact under two names. A read under either name now answers the facts
+written, what the rules concluding the relation derive and what the rules
+concluding the collection derive: at the top, in a rule's body, under
+`unless`, in a subscription and in a rule that fires on a commit. Most
+reads found the rules of the one name they were written with, and nothing
+said that rows were missing.
+
+What this changes for you:
+
+- A read of a collection at a variable key, `(?t :todo/meta* {?k ?v})`, also
+  answers the relations of its domain that rules derive one by one, each
+  under its key. A read of `todo/tag` also answers the entries a rule of the
+  collection concludes under `"tag"`. Counts, sums and `unless` over either
+  see those rows too.
+- A value that rules of both names derive is one row.
+- A rule that fires on `todo/tag` fires where a rule of the collection
+  derives it, and a subscription to either follows the rules of both.
+- A rule can read its own conclusion under the other name: one concluding
+  `todo/tag` from a read of every entry of the collection does. Where it only
+  adds facts it is a recursion and answers. Where the loop goes through an
+  `unless`, or types the relation twice, a rule of it is set aside or refused
+  as on any such loop, and reported under `dialog.rule/quarantined`. So a
+  program that answered can lose a rule: one that reads an entry as an
+  integer and concludes the same relation as a text, for example.
+- A collection with a loop through one entry is still told apart by its
+  entries, so a negation from one entry to another of it sets no rule aside.
+- `rule::statement::Reach` has `filed_under`, which gives the index keys the
+  rules of a relation or a collection lie under, and `of_entries`.
+  `DeductiveRule::facing` gives a rule of one name as a rule of the other.
+- `ProgramAnalysis::reads_derived` asks one question of a relation or a
+  collection, whether a rule derives it, where it asked one of each.
+
+Why: what a read answered depended on which of two names the reader and the
+author of a rule had picked for one fact.
+
 ### Breaking: what an effect is called is a fact beside it, `@name`
 
 [#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
@@ -5929,10 +5970,7 @@ What this changes for you:
   through one entry is still one: a negation through the entry under
   `"c"` sets the newest rule aside, the same rule whichever read meets
   the cycle first, and a recursion through it reaches its fixpoint. A
-  collection one of whose own entries or variable-key rules is on a cycle
-  is analysed whole, as before, so a cycle through a negation from one
-  entry to another of such a collection still sets a rule aside, the same
-  from every read. A recursion of the rules of a relation alone, such as
+  recursion of the rules of a relation alone, such as
   `todo/tag` reading `todo/tag`, neither folds the collection over its
   domain nor sets a rule of it aside, whichever read meets it first.
   Where a relation that is also the entry under its name has rules of
@@ -5940,15 +5978,6 @@ What this changes for you:
   and `todo/meta* {"tag" …}`), a negation through the two is a cycle,
   caught from every read: in an unreleased build no rule was set aside
   and the reads contradicted each other.
-- A read of such a relation, at the top or in a rule's body (also when
-  written `(?t :todo/meta* {"tag" _})`), runs the relation's own rules
-  and the entries written under it, not the entries a collection rule
-  concludes under its name, which a read of the collection
-  (`(select (?t :todo/meta* {"tag" ?v}))`) answers. Likewise a top-level
-  read of a relation with no rules of its own reads the entries written
-  under it alone. Treat a relation and the entry under its name as one
-  only in a rule's body, and only where one kind of rule derives it;
-  this is a known limit.
 - A rule set aside over a cycle the analysis missed is reported
   (`RuleError::ReadsItself`, `dialog.rule/error`, the read's report) with
   the cycle named by the relations it runs through, `xyz.todo/_symbol`,
@@ -6994,6 +7023,14 @@ anything was a silent mistake.
 
 #### Compatibility and migration
 
+- A read of a relation of a collection's domain, or of the collection, may
+  answer more rows than before, from the same stored facts and rules
+  ([#1294](https://github.com/dialog-db/dialog-db/pull/1294)). Nothing is
+  rewritten, and there is nothing to run. A stored rule on a loop that only
+  the two names together close is set aside on upgrade, and listed under
+  `dialog.rule/quarantined`. An older release reads what this one writes, and
+  goes on leaving those rows out, so two replicas of different releases can
+  answer such a read differently.
 - Nothing a replica stores changes, and nothing is rewritten: the
   refusal is made at the check of a document. A rule of this kind that
   a replica already holds, installed by an earlier build or synced from
