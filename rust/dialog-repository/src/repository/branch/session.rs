@@ -811,7 +811,6 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 } else {
                     layer.composite(views, None)
                 };
-                let sources = composite.sources.clone();
                 let query_env = QueryEnv::reporting(composite, overlay, env, reporting);
                 let results = Box::pin(query.perform(&query_env));
                 // The query's own stream drives the env's preload queue:
@@ -820,7 +819,7 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 // env and ending with the stream. See
                 // `crate::repository::fetch`.
                 let queue = Provider::<Speculation>::execute(env, ()).await;
-                let driven = Driven::new(results, sources, env, queue, query_env.ahead());
+                let driven = Driven::new(results, query_env.named_lines(), env, queue, query_env.ahead());
                 for await result in driven {
                     yield result?;
                 }
@@ -1190,10 +1189,15 @@ impl<'a> QueryEnv<'a> {
         let Some(ambient) = ambient.cloned() else {
             return rows.try_collect().await;
         };
-        let sources = self.sources.clone();
-        Driven::new(Box::pin(rows), sources, self.env, ambient, self.ahead())
-            .try_collect()
-            .await
+        Driven::new(
+            Box::pin(rows),
+            self.named_lines(),
+            self.env,
+            ambient,
+            self.ahead(),
+        )
+        .try_collect()
+        .await
     }
 
     /// This environment, whose rows are driven beside the hints of
@@ -1291,6 +1295,14 @@ impl<'a> QueryEnv<'a> {
             Some(Some(layer)) => layer.clone(),
             _ => self.sources[index].as_view().subject().did().this(),
         }
+    }
+
+    /// Every line this environment reads, with the name of its layer.
+    pub(crate) fn named_lines(&self) -> Vec<(Entity, Source)> {
+        let lines = self.sources.iter().enumerate();
+        lines
+            .map(|(index, source)| (self.line_layer(index), source.clone()))
+            .collect()
     }
 
     /// Whether `layer`'s writes are bound for the line at `index`: the

@@ -25,7 +25,9 @@ use std::fmt;
 
 use crate::attribute::The;
 use crate::attribute::layer::by_place;
+use crate::attribute::query::Pipelined;
 use crate::attribute::query::all::{pushes_interval, read_kind};
+use crate::attribute::query::dynamic::DynamicAttributeQuery;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::matching;
@@ -57,7 +59,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map};
 use std::fmt::Display;
 use std::future;
 use std::mem;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::ptr;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -1691,9 +1693,22 @@ impl ConceptQuery {
                     // as every other such input, so it is answered once.
                     let mut unconditional: Option<Vec<Candidate>> = None;
 
+                    // Each input is answered by itself, one after another. What is
+                    // written of the entities of the next ones is asked for
+                    // meanwhile, as a scan does for its rows. The leaves that hold
+                    // it hold what else is written of those entities, which is what
+                    // a rule about them reads. An input that names no entity has
+                    // nothing to ask for, and is not said to look ahead: the reads
+                    // beside this one would look less far for it.
+                    let of_entity = app.written_of_entity().filter(|_| rules.plans_implicit());
+                    let of_entity = move |row: &Match| {
+                        let selector = of_entity.as_ref()?.resolved_selector(row).ok()?;
+                        selector.entity().is_some().then_some(selector)
+                    };
+                    let ahead = of_entity(&first).is_some();
                     let rows = stream::once(async { Ok(first) }).chain(rows);
-                    for await input in rows {
-                        let input = input?;
+                    let mut rows = Pipelined::new(rows, env, of_entity).only_where(ahead);
+                    while let Some(input) = rows.next().await? {
                         let written = written_out(&app.terms, &input);
                         let independent = app
                             .terms
@@ -1800,7 +1815,8 @@ impl ConceptQuery {
                                     // free run, and keeps the rows of the entity
                                     // asked for.
                                     let seeded = entity.as_ref().filter(|_| recall.entity.name().is_some());
-                                    let shared = recall.rows_for_within(seeded, env, &descent).await?;
+                                    let shared = pin!(recall.rows_for_within(seeded, env, &descent));
+                                    let shared = rows.during(shared).await?;
                                     for (index, row) in shared.iter().enumerate() {
                                         let read = |term: &Term<Any>| match row.lookup(term) {
                                             Ok(Binding::Present(value)) => Some(value),
@@ -1877,11 +1893,11 @@ impl ConceptQuery {
                                     let mut scoped = extract_parameters(&input, &seed)
                                         .map_err(|e| EvaluationError::Store(e.to_string()))?;
                                     scoped.share();
-                                    let results: Vec<Match> = conjunction
+                                    let answers = conjunction
                                         .clone()
                                         .evaluate_within(scoped.seed(), env, descent.clone())
-                                        .try_collect()
-                                        .await?;
+                                        .try_collect();
+                                    let results: Vec<Match> = rows.during(pin!(answers)).await?;
                                     // The layer an installed head's write spells,
                                     // looked up once for all its rows.
                                     let write_layer = head
@@ -2079,6 +2095,38 @@ impl ConceptQuery {
                         }
                     }
                 }
+    }
+
+    /// The scan of what is written under this attribute concept's relation in
+    /// the layer the caller reads, whatever its value: what a read of one
+    /// entity reads first. `None` for a keyed collection, and where the entity
+    /// is no variable of an input.
+    fn written_of_entity(&self) -> Option<DynamicAttributeQuery> {
+        let (_, field) = self.predicate.attribute_field()?;
+        let The::Relation(relation) = field.the() else {
+            return None;
+        };
+        let entity = self.terms.get("this")?.name()?;
+        let layer = match field.descriptor().layer() {
+            Some(layer) if by_place(layer) => Term::blank(),
+            Some(layer) => match layer.name().map(|slot| self.terms.get(slot)) {
+                None => layer.clone(),
+                Some(Some(Term::Constant(given))) => Term::Constant(given.clone()),
+                Some(Some(Term::Variable {
+                    name: Some(name), ..
+                })) => Term::var(name.clone()),
+                Some(_) => Term::blank(),
+            },
+            None => Term::blank(),
+        };
+        let written = DynamicAttributeQuery::new(
+            Term::Constant(Value::Symbol(relation.clone().into())),
+            Term::<Entity>::var(entity),
+            Term::blank(),
+            Term::blank(),
+            Some(field.cardinality()),
+        );
+        Some(written.with_layer(layer))
     }
 
     /// Read this attribute concept, which `rules` derive, as an attribute
