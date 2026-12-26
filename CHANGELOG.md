@@ -30,10 +30,11 @@ What this changes for you:
   locally takes about 1 ms, where it took about a second.
 - The relation is still read whole where a commit or a pull brings or
   retracts a rule, where a rule on the way to the trigger reads itself, where
-  a rule reads what another one folds, and where more than 256 documents
+  a rule reads what another one folds or the `max` or `min` of what another
+  one derives, and where more than 256 documents
   changed or are reached, or more than 64 through one of them. Where a changed
   document turns out to be linked from more than 64 others, finding that out
-  takes up to 3 round trips more than before.
+  takes up to 3 round trips more than before, and up to 4 with two effects.
 
 Why: a local write waited for a read of everything an effect watches, offline
 too.

@@ -103,9 +103,16 @@ enum Shape {
     Beneath,
     /// Its own title or the label of a document linked to.
     Cycle,
+    /// Its own title, where no document links to it: a link that moves from
+    /// it to another moves its label, and only the value the link had leads
+    /// to it.
+    BackUnless,
+    /// How many titles the documents have that a document linking to it
+    /// links to, found in the same way.
+    BackOver,
 }
 
-const SHAPES: [Shape; 13] = [
+const SHAPES: [Shape; 15] = [
     Shape::Plain,
     Shape::Join,
     Shape::Unless,
@@ -119,12 +126,17 @@ const SHAPES: [Shape; 13] = [
     Shape::Optional,
     Shape::Beneath,
     Shape::Cycle,
+    Shape::BackUnless,
+    Shape::BackOver,
 ];
 
 impl Shape {
     /// Whether the label is what a fold makes: a number, or a set.
     fn folds(self) -> bool {
-        matches!(self, Shape::Folded(_) | Shape::Optional | Shape::Beneath)
+        matches!(
+            self,
+            Shape::Folded(_) | Shape::Optional | Shape::Beneath | Shape::BackOver
+        )
     }
 }
 
@@ -186,6 +198,19 @@ fn rules(shape: Shape) -> Result<Vec<DeductiveRule>> {
             label(own(), None, None)?,
             label(linked("doc/label"), None, None)?,
         ],
+        Shape::BackUnless => {
+            let mut link = read("doc/link", "from", "this");
+            link["where"]["this"] = json!({ "?": {} });
+            vec![label(own(), Some(link), None)?]
+        }
+        Shape::BackOver => {
+            let when = json!([
+                read("doc/link", "from", "this"),
+                read("doc/link", "from", "to"),
+                read("doc/title", "to", "is")
+            ]);
+            vec![label(when, None, Some("count"))?]
+        }
     })
 }
 
