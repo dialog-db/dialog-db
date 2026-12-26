@@ -3456,6 +3456,24 @@ impl Scope {
         Ok(json!({ "assert": head, "where": terms }))
     }
 
+    /// A side of an equality. A record there is the record it says and no
+    /// more, as in a rule of the primitive forms, so that the equality can
+    /// build it: `(?h = {:a 1})` binds `?h`.
+    fn side(&mut self, term: &Term) -> Result<Json, Error> {
+        match term {
+            Term::Struct(form) if !self.facts && !self.negated => {
+                let pattern = shape(form, false, &mut |name| match name {
+                    Some(name) => Variable::var(self.name(name)),
+                    None => Variable::var(self.fresh()),
+                })?;
+                let place = self.fresh();
+                self.shapes.push((place.clone(), form.clone(), pattern));
+                Ok(variable(&place))
+            }
+            other => self.term(other, None),
+        }
+    }
+
     /// A formula as a premise. `result` is the variable its value goes
     /// to when it stands where a term does; otherwise its `is:` part
     /// says.
@@ -3537,8 +3555,8 @@ impl Scope {
                 Ok(json!({ "assert": "coalesce", "where": cells }))
             }
             "value" | "==" if result.is_none() => {
-                let this = self.term(subject()?, None)?;
-                let is = self.term(formula.at("is").ok_or_else(|| missing("`is:` part"))?, None)?;
+                let this = self.side(subject()?)?;
+                let is = self.side(formula.at("is").ok_or_else(|| missing("`is:` part"))?)?;
                 Ok(json!({ "assert": "==", "where": { "this": this, "is": is } }))
             }
             kind if TYPES.contains(&kind) && result.is_none() => {

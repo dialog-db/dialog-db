@@ -75,7 +75,8 @@ impl DeductiveRule {
     /// A head field declared optional contributes a head only when the
     /// body binds it from a required source: the attribute relation
     /// holds values, never absences, and a rule whose body may leave
-    /// the field absent derives nothing for it. A reducing rule's
+    /// the field absent derives nothing for it, nor does one that always
+    /// leaves it absent. A reducing rule's
     /// reduced field keeps its fold, grouped by the entity alone; its
     /// other fields are derived from the unfolded body, which is what
     /// the fold's grouping already made them.
@@ -114,6 +115,10 @@ impl DeductiveRule {
         let mut heads = Vec::new();
 
         for (name, field) in self.conclusion().with().iter() {
+            let folded = self.reduce().iter().any(|entry| entry.field == name);
+            if field.is_optional() && !folded && self.leaves_absent(name) {
+                continue;
+            }
             let mut map = Rename::new();
             // The body variable named after the head field becomes the
             // attribute concept's value operand; a body variable that
@@ -157,7 +162,7 @@ impl DeductiveRule {
             // body bound one: the relation holds values, never
             // absences, so the value is narrowed to its present
             // shapes, which also drops the rows that lack it.
-            if field.is_optional() && !self.reduce().iter().any(|entry| entry.field == name) {
+            if field.is_optional() && !folded {
                 let present = field
                     .content_type()
                     .map(Kind::from)
@@ -196,6 +201,14 @@ impl DeductiveRule {
         Ok(heads)
     }
 
+    /// Whether the body leaves the variable `name` absent in every row: its
+    /// reads may each be missing and have no type in common, so they meet
+    /// only where all are. A field of it has no value to derive, and asking
+    /// for one is a contradiction a reader of the relation must not meet.
+    fn leaves_absent(&self, name: &str) -> bool {
+        self.analysis().type_of(name) == Some(&Kind::nothing())
+    }
+
     /// The head concluding the write at `at` of this rule's writes: the
     /// rule concluding the write's attribute concept from this rule's
     /// body, its entity renamed `this`, its value `is` and its key
@@ -211,6 +224,12 @@ impl DeductiveRule {
         premises: &[Premise],
         taken: &BTreeSet<String>,
     ) -> Result<Option<Head>, TypeError> {
+        if write.optional
+            && let Some(name) = write.value().name()
+            && self.leaves_absent(name)
+        {
+            return Ok(None);
+        }
         let value = ConceptDescriptor::VALUE.to_string();
         let mut operands: Vec<(String, &Term<Any>)> = vec![
             ("this".to_string(), &write.of),
@@ -358,6 +377,39 @@ mod tests {
             .map(|head| head.field.the().to_string())
             .collect();
         assert_eq!(names, vec!["person/name", "employee/role"]);
+        Ok(())
+    }
+
+    /// `?v`, read as a natural and as a boolean where either may be missing,
+    /// is there in no row: the rule has a head for its text and none for it.
+    #[dialog_common::test]
+    fn it_has_no_head_for_a_field_always_absent() -> anyhow::Result<()> {
+        let read = |the: &str, kind: &str| {
+            serde_json::json!({
+                "assert": { "with": {
+                    "title": { "the": "doc/title", "as": "text:" },
+                    "v": { "the": the, "as": kind, "optional": true }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } },
+                    "v": { "?": { "name": "v" } }
+                }
+            })
+        };
+        let rule: DeductiveRule = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": {
+                "text": { "the": "out/text", "as": "text:" },
+                "v": { "the": "out/v", "as": "text:", "optional": true }
+            } },
+            "when": [read("doc/count", "natural:"), read("doc/done", "boolean:")]
+        }))?;
+        let heads = rule.heads()?;
+        let concluded: Vec<_> = heads
+            .iter()
+            .map(|head| head.field.the().to_string())
+            .collect();
+        assert_eq!(concluded, vec!["out/text"]);
         Ok(())
     }
 

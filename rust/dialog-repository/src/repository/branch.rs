@@ -131,6 +131,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod absent_field_tests;
+#[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
 mod cause_match_tests;

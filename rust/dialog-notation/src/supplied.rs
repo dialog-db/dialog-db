@@ -353,6 +353,7 @@ fn word(error: &Error) -> &str {
         Error::MisplacedSaid(_) => "misplaced-said",
         Error::NameWithin(_) => "name-within",
         Error::Unknown(_) => "unknown",
+        Error::Unshown(..) => "unshown",
         Error::Undeclared(_) => "undeclared",
         Error::Unfitting(..) => "unfitting",
         Error::Forged(_) => "forged",
