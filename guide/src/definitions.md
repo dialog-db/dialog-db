@@ -14,6 +14,7 @@ Here is everything Bob writes for his grocery list:
 (claim (:grocery/name text) :demo.grocery/name)
 (claim (:grocery/done boolean) :demo.grocery/done)
 (claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)
+(claim (:grocery/item {:name text :done boolean}) :demo.grocery/item)
 
 ; Something on the list.
 (concept (?item :grocery/item {:name ?name :done ?done})
@@ -38,11 +39,11 @@ A **claim** gives a relation a short name and says what it holds. `:grocery/done
 
 The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Layers and Commands](./layers.md)).
 
-The **concept** reads an item's name and done flag and derives one record holding both. It needs no claim: what its record holds follows from the claims its premises read.
+The **concept** reads an item's name and done flag and derives one record holding both. The fourth claim is the concept's: a concept concludes a relation, and a claim has to say what that relation is, before the concept or after it. Without one the concept is refused, and the message gives the claim to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
 The **effect** does the work. When a toggle arrives for an item, it reads whether the item is done, and asserts the opposite.
 
-The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a concept whose value is markup, and `view/html` checks that markup while it compiles.
+The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a concept whose value is markup, and `view/html` checks that markup while it compiles. It needs no claim.
 
 Two more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and `(select PATTERN)` asks. An `assert` takes no premises. To find something and then write to it, define an effect and invoke its trigger.
 

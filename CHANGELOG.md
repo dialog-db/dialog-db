@@ -55,6 +55,47 @@ and what they conclude has to have a place a reader can name.
   0.5.0 refuses to commit, runs once it is read. Release 0.5.0 sets such a rule
   aside, `placed`, and answers the rest as before.
 
+### A concept concludes a relation a claim declares
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+**Breaking:** `(concept (?i :grocery/item {:name ?n}) …)` needs a
+`(claim (:grocery/item {:name text}) :demo.grocery/item)`, in its document,
+before the concept or after it, or in one submitted earlier. A view needs none.
+
+What this changes for you:
+
+- A concept whose name no claim declares is refused, `Error::ClaimlessConcept`,
+  code `claimless-concept`. The message gives the claim to write, with the type its body
+  gives the relation.
+- `Error` has the new variant `ClaimlessConcept`.
+- A concept of a narrower type goes into a claim of a wider one, as a `deduce`
+  does: `7` or a natural into `integer`, a listed keyword into `keyword`. It
+  was refused as if there were no claim.
+- A concept named in full, `(concept (?i :demo.grocery/item {:name ?n}) …)`,
+  needs no claim. Its members are of `any` type to the rules that read it: they
+  were of the type its body gave them, so a write of one into a claim of
+  another type is a warning now and not a refusal. One of a single value was
+  taken for an empty record, and a rule that read it was wrongly refused.
+- A read of a relation a rule concludes asks for the stored facts and reads the
+  rule together. They were read one after the other, a round trip or two more
+  on a replica that holds neither.
+
+Why: a concept without a claim inferred one of its own, so whether a relation
+could be written, and what its type was, depended on which of the two was there.
+
+#### Compatibility and migration
+
+- A replica that holds the rule of such a concept opens, and the rule answers
+  as before. It concludes `concept.grocery/item`, and a rule written with a
+  claim concludes the claim's attribute, so the two are two rules. A claim that
+  gives that attribute, `(claim (:grocery/item {…}) :concept.grocery/item)`,
+  keeps the rule the one it was.
+- What an embedder has to do otherwise: add the claims, submit the document again, and
+  retract the earlier rules, of the concepts and of the effects that read them,
+  by their identities. An earlier effect left in place still runs beside the
+  new one.
+
 ### A relation a concept derives is written as any other
 
 [#1894](https://github.com/dialog-db/dialog-db/pull/1894), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
@@ -72,8 +113,7 @@ What this changes for you:
   value answers the newer, the same on every replica.
 - A retract takes back what was written. What the concept concludes stands for
   as long as its premises do.
-- A write of a view's page, and of a concept no claim declares, is refused as
-  before.
+- A write of a view's page is refused as before.
 
 Why: a concept and the `deduce` it stands for are one stored rule, and a write
 beside one was refused where beside the other it was accepted.
