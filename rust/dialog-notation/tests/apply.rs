@@ -451,3 +451,75 @@ async fn it_answers_each_form_apart_so_one_failing_hides_no_other() -> Result<()
     );
     Ok(())
 }
+
+/// Selects are read side by side, more of them here than are read at once,
+/// plain ones and views whose fold is laid while they are read, and the
+/// answers are each form's own, in the order written, with the failure of
+/// the one that fails.
+#[dialog_common::test]
+async fn it_answers_many_forms_each_its_own_in_the_order_written() -> Result<()> {
+    const ASKED: usize = 150;
+    const FAILING: usize = 40;
+    let mut document = Document::open().await?;
+    let mut text = String::from(
+        "(claim (:x/line {:html any}) :xyz.x/line)
+         (view/html (?t :x/line ?line) (?t :m/tag* _) (?t :m/tag* (count ?n)) (?line = [:li ?n]))",
+    );
+    for at in 0..ASKED {
+        text.push_str(&format!(r#" (assert (x:{at} :m/tag* "t{at}"))"#));
+    }
+    for at in 0..ASKED {
+        text.push_str(&match at % 3 {
+            0 => format!(" (select (x:{at} :x/line {{:html ?line}}))"),
+            _ => format!(" (select (x:{at} :m/tag* ?tag))"),
+        });
+    }
+    let mut checked = check(&document.analyzer, &text);
+    assert_eq!(checked.refusals().next(), None);
+    let failing = checked
+        .steps_mut()
+        .iter_mut()
+        .filter_map(|step| match step {
+            dialog_notation::Step::Query(query) => Some(query),
+            _ => None,
+        })
+        .nth(FAILING);
+    let Some(query) = failing else {
+        panic!("fewer queries than {FAILING}");
+    };
+    query.select.terms = dialog_query::Parameters::new();
+    let applied = apply(
+        &mut document.analyzer,
+        &document.branch,
+        &checked,
+        &document.operator,
+    )
+    .await?;
+    let forms: Vec<usize> = applied.answers.forms.iter().map(|form| form.form).collect();
+    assert_eq!(forms, Vec::from_iter(ASKED + 2..2 * ASKED + 2));
+    // Two of every three selects are plain, the second of each three first.
+    let failed = FAILING / 2 * 3 + 1 + FAILING % 2;
+    for (at, form) in applied.answers.forms.iter().enumerate() {
+        if at == failed {
+            assert!(
+                matches!(
+                    &form.answered,
+                    Err(dialog_notation::live::LiveError::Evaluation(_))
+                ),
+                "{at}: {:?}",
+                form.answered
+            );
+            continue;
+        }
+        let Ok(rows) = &form.answered else {
+            panic!("{at}: {:?}", form.answered);
+        };
+        let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        let expected = match at % 3 {
+            0 => format!("(x:{at} :x/line {{:html [:li 1]}})"),
+            _ => format!(r#"(x:{at} :m/tag* "t{at}")"#),
+        };
+        assert_eq!(rows, vec![expected]);
+    }
+    Ok(())
+}
