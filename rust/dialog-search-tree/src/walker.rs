@@ -531,6 +531,7 @@ where
             // bound. Children past it hold only keys past the bound, and so
             // does every buffered op routed to them.
             const MAXIMUM_TREE_DEPTH: usize = 32;
+            let sought = sought.selects().then(|| Box::new(sought));
             let mut path: IndexedPath<Key, Value> = Vec::new();
             let mut next = root;
             loop {
@@ -565,11 +566,11 @@ where
                         None if index.is_empty() => continue,
                         None => index.len() - 1,
                     };
-                    if sought.selects() {
-                        let mut held = may_hold(&sought, &path, index, child_index)?;
+                    if let Some(sought) = &sought {
+                        let mut held = may_hold(&**sought, &path, index, child_index)?;
                         while !held && child_index > 0 {
                             child_index -= 1;
-                            held = may_hold(&sought, &path, index, child_index)?;
+                            held = may_hold(&**sought, &path, index, child_index)?;
                         }
                         if !held {
                             continue;
@@ -701,9 +702,9 @@ where
             let mut entered_range = false;
             let mut warming = FuturesUnordered::new();
             let mut queued = HashSet::new();
-            // What `sought` said of each child, asked once: a node is come
-            // back to for every child the walk reads below it.
-            let mut judged: HashMap<Blake3Hash, bool> = HashMap::new();
+            // Decided once for the walk: most are after every key in their
+            // range, and carry and ask nothing.
+            let mut passing = sought.selects().then(|| Box::new(PassedOver::new(sought)));
 
             'walk: while let Some((node, maybe_index)) = search_path.pop() {
                 let body = node.body();
@@ -726,16 +727,12 @@ where
                         })?;
                         // A child that holds nothing sought is passed over,
                         // and warmed neither.
-                        if sought.selects() {
+                        if let Some(passing) = &mut passing {
                             for at in child_index..visitable {
-                                let hash = index.hash_at(at)?;
-                                if !judged.contains_key(hash) {
-                                    let held = may_hold(&sought, &search_path, index, at)?;
-                                    judged.insert(hash.clone(), held);
-                                }
+                                passing.judge(&search_path, index, at)?;
                             }
                             while child_index < visitable
-                                && judged.get(index.hash_at(child_index)?) == Some(&false)
+                                && passing.passes(index.hash_at(child_index)?)
                             {
                                 child_index += 1;
                             }
@@ -780,7 +777,7 @@ where
                         // the walk reads each sibling as it reaches it.
                         for sibling in (child_index + 1)..visitable {
                             let hash = index.hash_at(sibling)?.clone();
-                            if judged.get(&hash) == Some(&false) {
+                            if passing.as_ref().is_some_and(|it| it.passes(&hash)) {
                                 continue;
                             }
                             if queued.insert(hash.clone()) {
@@ -1295,6 +1292,50 @@ where
             .map(|at| index.link_at(at))
             .collect::<Result<Vec<Link>, _>>()?;
         Ok(NonEmpty::from_vec(owned))
+    }
+}
+
+/// What a walk that is after some of its range's keys passes over.
+struct PassedOver<Sought> {
+    sought: Sought,
+    /// Whether each child asked about may hold one, asked once: a node is come
+    /// back to for every child the walk reads below it.
+    judged: HashMap<Blake3Hash, bool>,
+}
+
+impl<Sought: Relevance> PassedOver<Sought> {
+    fn new(sought: Sought) -> Self {
+        PassedOver {
+            sought,
+            judged: HashMap::new(),
+        }
+    }
+
+    /// Ask about the child of `index` at `at`, `above` the path to it.
+    fn judge<Key, Value>(
+        &mut self,
+        above: &IndexedPath<Key, Value>,
+        index: IndexView<'_, Value>,
+        at: usize,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Key: self::Key,
+        Value: self::Value,
+        Value::Archived: for<'a> CheckBytes<
+            Strategy<Validator<ArchiveValidator<'a>, SharedValidator>, rkyv::rancor::Error>,
+        >,
+    {
+        let hash = index.hash_at(at)?;
+        if !self.judged.contains_key(hash) {
+            let held = may_hold(&self.sought, above, index, at)?;
+            self.judged.insert(hash.clone(), held);
+        }
+        Ok(())
+    }
+
+    /// Whether the child `hash` was found to hold no key sought.
+    fn passes(&self, hash: &Blake3Hash) -> bool {
+        self.judged.get(hash) == Some(&false)
     }
 }
 
