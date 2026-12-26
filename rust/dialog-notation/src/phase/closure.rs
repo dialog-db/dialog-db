@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
+use crate::phase::place::Places;
 use crate::primitive::OPTIONAL;
 use crate::syntax::{Parameters, Syntax};
 
@@ -200,9 +201,6 @@ fn closed_keeping(
     let mut order: Vec<String> = Vec::new();
     head.variables(&mut order);
     let in_head: BTreeSet<String> = order.iter().cloned().collect();
-    for premise in body {
-        premise.variables(&mut order);
-    }
     let layers: BTreeSet<String> = body
         .iter()
         .filter_map(|premise| match premise {
@@ -240,6 +238,18 @@ fn closed_keeping(
             found.into_iter().map(|(name, _)| name).collect()
         })
         .collect();
+    if classes.parent.len() > 1 {
+        // The body's own variables by where they stand in it, so that which
+        // of those tied stands for the others does not follow the order the
+        // premises are written in.
+        let mut own = Vec::new();
+        for premise in body {
+            premise.variables(&mut own);
+        }
+        let places = Places::of(body);
+        own.sort_by_cached_key(|name| places.of_variable(name));
+        order.extend(own);
+    }
     let tied = classes.members(&order);
     fits(&tied, &classes, body)?;
     // What each tied variable becomes.

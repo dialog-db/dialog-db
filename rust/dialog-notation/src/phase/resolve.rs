@@ -75,6 +75,8 @@
 //!
 //! A refusal says the part of the form as written it is about.
 
+use std::cell::LazyCell;
+
 use dialog_corpus::Value;
 
 use crate::Error;
@@ -85,6 +87,7 @@ use crate::written::Segment;
 use super::claim::{Claim, Field, Relations, Type};
 use super::compile::key_name;
 use super::core::{Core, Kind, Member};
+use super::place::Places;
 use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
 use super::{
     Refusal, Refusals, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
@@ -3898,7 +3901,7 @@ pub(crate) fn read_as_disjoint_types(
     // The listings written on each value, which no case may be in all of,
     // and the first read of it in the order the reads are written in, not
     // the premises.
-    let mut listed: std::collections::BTreeMap<String, Vec<(String, String, Type, usize)>> =
+    let mut listed: std::collections::BTreeMap<String, Vec<(Syntax, String, Type, usize)>> =
         Default::default();
     for (at, premise) in premises.iter().enumerate() {
         let members = super::read::split(premise, &Vec::new())
@@ -3908,11 +3911,12 @@ pub(crate) fn read_as_disjoint_types(
                 continue;
             };
             for (name, kind) in listings(&value) {
-                let read = (member.form.to_string(), format!("?{name}"), kind, at);
+                let read = (member.form.clone(), format!("?{name}"), kind, at);
                 listed.entry(find(&root, &name)).or_default().push(read);
             }
         }
     }
+    let places = LazyCell::new(|| Places::of(premises));
     // Each value is refused once.
     let mut refused = Vec::new();
     let mut done: std::collections::BTreeSet<String> = Default::default();
@@ -3921,7 +3925,7 @@ pub(crate) fn read_as_disjoint_types(
         if !matches!(super::claim::common(&kinds), Some(Type::Enum(cases)) if cases.is_empty()) {
             continue;
         }
-        reads.sort_by(|one, other| (&one.0, &one.1).cmp(&(&other.0, &other.1)));
+        reads.sort_by_cached_key(|(read, name, _, _)| (places.of_premise(read), name.clone()));
         let mut said: Vec<String> = kinds
             .iter()
             .filter_map(|kind| super::claim::common(std::slice::from_ref(kind)))
@@ -3930,7 +3934,10 @@ pub(crate) fn read_as_disjoint_types(
         said.sort();
         said.dedup();
         if let Some((read, name, _, at)) = reads.into_iter().next() {
-            refused.push((premises[at].clone(), Error::Disjoint(read, name, said)));
+            refused.push((
+                premises[at].clone(),
+                Error::Disjoint(read.to_string(), name, said),
+            ));
             done.insert(value);
         }
     }
@@ -3962,9 +3969,9 @@ pub(crate) fn read_as_disjoint_types(
     // option is written, `(option ?y)`, `(option (float ?y))` or
     // `(option (option ?y))`; a record's member that may be missing
     // is read as its type and joins as any read does.
-    // The reads are asked in one order however the premises are written, so
-    // the refusal says the same: what a formula makes or a constant is
-    // first, and each premise by its text. The later of two is named first,
+    // The reads are asked in one order however the premises are written and
+    // their variables named, so the refusal says the same: what a formula
+    // makes or a constant is first, and each premise by its place. The later of two is named first,
     // so a read of a type is named before the constant beside it.
     type Asked = (usize, Vec<(String, String, bool)>);
     let mut asked: Vec<Asked> = made
@@ -3974,9 +3981,19 @@ pub(crate) fn read_as_disjoint_types(
     for (at, premise) in premises.iter().enumerate() {
         asked.push((at, typed_reads(&members_of(premise), relations)));
     }
+    // Reads of one type contradict nothing, so a body with no others is not
+    // put in order.
+    let mut words: std::collections::BTreeMap<String, &str> = Default::default();
+    let differ = asked
+        .iter()
+        .flat_map(|(_, reads)| reads)
+        .any(|(name, word, _)| *words.entry(find(&root, name)).or_insert(word) != word.as_str());
+    if !differ {
+        return refused;
+    }
     asked.sort_by_cached_key(|(at, _)| {
         let premise = &premises[*at];
-        (formula_parts(premise).is_none(), premise.to_string())
+        (formula_parts(premise).is_none(), places.of_premise(premise))
     });
     // A value that may be missing in every read, and of no type they all
     // hold, matches where it is missing in every one and nowhere else,
@@ -4199,6 +4216,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
         .map(|premise| Member::at(premise.clone(), Vec::new()))
         .collect();
     let reads = typed_reads(&written, relations);
+    let places = LazyCell::new(|| Places::of(premises));
     let mut refused = Vec::new();
     for (premise, variable, constant, value) in pinned {
         // The variables tied to `variable`.
@@ -4215,11 +4233,16 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
                 }
             }
         }
-        let misread = reads.iter().find(|(name, word, _)| {
-            class.contains(&name.as_str())
-                && super::claim::number(word)
-                && super::claim::as_number(word, &value).is_none()
-        });
+        // Of several such reads, one of the variable itself is said before
+        // one of a variable tied to it, and then by the type.
+        let misread = reads
+            .iter()
+            .filter(|(name, word, _)| {
+                class.contains(&name.as_str())
+                    && super::claim::number(word)
+                    && super::claim::as_number(word, &value).is_none()
+            })
+            .min_by_key(|(name, word, _)| (name != variable, word, places.of_variable(name)));
         if let Some((name, word, _)) = misread {
             let tied = match name == variable {
                 true => String::new(),
@@ -4320,6 +4343,19 @@ fn meet_values(a: u8, b: u8) -> Option<u8> {
     (both != 0).then_some(both)
 }
 
+/// `premise` with a `_` where its author wrote one: what a select asks for
+/// first has its blanks named, so that a row can say what they are.
+fn blanks(premise: &Syntax) -> Syntax {
+    let mut names = Vec::new();
+    premise.variables(&mut names);
+    let named = names
+        .into_iter()
+        .filter(|name| crate::syntax::unwritten(name))
+        .map(|name| (name, Syntax::Blank))
+        .collect();
+    crate::pattern::replaced(premise, &named)
+}
+
 /// What two reads of one value say of it, each by its premise, for
 /// [`disjoint_refused`] and [`optional_across_refused`].
 fn two_reads(
@@ -4330,6 +4366,7 @@ fn two_reads(
     was: &str,
     other: Option<&Syntax>,
 ) -> String {
+    let (premise, other) = (blanks(premise), other.map(blanks));
     match (this == first, other) {
         (true, Some(other)) => {
             format!("{premise} reads ?{this} as {word}, and {other} reads it as {was}")
@@ -4389,7 +4426,8 @@ fn disjoint_refused(
 /// a variable or a concept's member that facts of claims of the number
 /// types `read` read ([`tied_across_number_types`]).
 fn tie_refused(premise: &Syntax, this: &str, constant: &Syntax, read: &[Type]) -> Error {
-    let types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
+    let mut types: Vec<String> = read.iter().map(|kind| kind.form().to_string()).collect();
+    types.sort();
     Error::Unsupported(format!(
         "{premise} ties a number written out to {this}, which facts of claims of two number \
          types read ({}): each read would match {constant} as its own claim holds it, while \
