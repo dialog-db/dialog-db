@@ -390,6 +390,37 @@ async fn a_range_read_with_other_fields_asks_for_them_together() -> Result<()> {
     Ok(())
 }
 
+/// A page that has opened the first few entities, and read their cells, asks
+/// for every entity of their value after it. What it holds says nothing of the
+/// rows after them: they are found the way a page that holds nothing finds
+/// them, in no more round trips and blocks, alone and with another field.
+#[tokio::test(start_paused = true)]
+async fn what_is_held_of_the_first_rows_misleads_no_read_of_the_rest() -> Result<()> {
+    let _alone = COUNTED.lock().await;
+    let site = site(1).await?;
+    for ahead in [false, true] {
+        for fields in ["", "(?p :v/far ?f)"] {
+            let open = format!("(select (?p :v/state \"open\") {fields})");
+            let anew = cold(&site, ahead, &open, SIZE / 2).await?;
+            let replica = Replica::of(&site, ahead).await?;
+            for at in 0..20 {
+                let one = format!("(select ({} :v/state ?s))", entity(at)?);
+                assert_eq!(replica.read(&one).await?.0, 1);
+            }
+            // The index of the values is held too, and the rows of the first.
+            let done = "(select (?p :v/state \"done\") (?p :v/near 1))";
+            assert_eq!(replica.read(done).await?.0, 1);
+            let (rows, cost) = replica.read(&open).await?;
+            assert_eq!(rows, SIZE / 2);
+            assert!(
+                cost.trips <= anew.trips && cost.blocks <= anew.blocks,
+                "{ahead} {open} {cost:?} {anew:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The more fields a wide range is read with, the more lookups wait at once,
 /// here some seven thousand. None that its next rows need is dropped for the
 /// others, so seven fields wait for about as many round trips as two do, and

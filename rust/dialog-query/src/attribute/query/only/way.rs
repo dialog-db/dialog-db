@@ -47,9 +47,14 @@ const FEW: u64 = 8;
 /// is over some two hundred leaves.
 const NODES: usize = 8;
 
-/// How many of a range's first rows are looked at for whether their cells are
-/// at hand.
-const LOOKED_AT: usize = 4;
+/// How many rows of a range are read to see whether their cells are at hand. A
+/// range of more is not judged by them: rows of one value go by entity, so the
+/// first may all have their cells in one block, which was read for another
+/// reason.
+const READ: usize = 256;
+
+/// How many of those rows, spread over them, have their cells looked for.
+const LOOKED_AT: usize = 8;
 
 /// The most cells asked for at once, as many as an evaluation has under way.
 const TOGETHER: u64 = 1024;
@@ -65,7 +70,8 @@ const TOGETHER: u64 = 1024;
 /// [`AttributeQueryAll::followed`]: super::super::all::AttributeQueryAll
 ///
 /// - Where nothing can be fetched, and where the range is at hand with the
-///   cells of its first rows, there is nothing to wait for.
+///   cells of its rows, there is nothing to wait for. That is seen by some of
+///   the cells of a short range, and of a longer one by the whole relation.
 /// - Else the index over the range and the index over the relation are read,
 ///   side by side. The first is what a read of the range begins with, and the
 ///   second what a read of the relation does. It also leads to every cell: a
@@ -106,7 +112,7 @@ where
         return Way::LOCAL;
     };
     if Provider::<AtHand>::execute(env, range.clone()).await
-        && let Some(beside) = cells_at_hand(env, range.clone(), cell).await
+        && let Some(beside) = cells_at_hand(env, range.clone(), relation.as_ref(), cell).await
     {
         return Way::Range { rows: None, beside };
     }
@@ -133,24 +139,37 @@ where
     }
 }
 
-/// Whether the cells of the first rows of `range`, itself at hand, are at hand
-/// beside the relation's others (`Some(true)`), beside what else their
-/// entities have (`Some(false)`), or neither.
+/// Whether the cells of the rows of `range`, itself at hand, are at hand
+/// beside what else their entities have (`Some(false)`), beside the others of
+/// `relation` (`Some(true)`), or neither. Without a `relation` only the first
+/// is asked, as the evaluation reads the rest of each entity too.
 async fn cells_at_hand<'a, Env>(
     env: &'a Env,
     range: Selector<Constrained>,
+    relation: Option<&Selector<Constrained>>,
     cell: impl Fn(&FactView) -> Option<Selector<Constrained>>,
 ) -> Option<bool>
 where
     Env: crate::Scope<'a>,
 {
     let rows = Provider::<Select<'_>>::execute(env, range).await.ok()?;
-    let rows: Vec<_> = rows.take(LOOKED_AT).collect().await;
+    let rows: Vec<_> = rows.take(READ).collect().await;
+    if rows.len() == READ {
+        let relation = relation?.clone();
+        let held = Provider::<AtHand>::execute(env, relation).await;
+        return held.then_some(true);
+    }
+    let step = rows.len().div_ceil(LOOKED_AT).max(1);
     let cells: Vec<_> = rows
         .into_iter()
+        .rev()
+        .step_by(step)
         .filter_map(|row| cell(&row.ok()?))
         .collect();
-    'ways: for beside in [false, true] {
+    let ways = [false, true]
+        .into_iter()
+        .take(1 + usize::from(relation.is_some()));
+    'ways: for beside in ways {
         for cell in &cells {
             let cell = match beside {
                 true => cell.clone().by_attribute(),
