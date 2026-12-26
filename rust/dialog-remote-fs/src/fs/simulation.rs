@@ -42,6 +42,10 @@
 //! - **Failures** (`fail_gets`, a test facility behind the same feature):
 //!   fails chosen GETs, as a link that drops a request does.
 //!
+//! - **Turns** (`counting` and `uncounted`, test facilities behind the same
+//!   feature): keep a test that counts apart from every other of its process
+//!   that uses the transport.
+//!
 //! Shaping can be set programmatically ([`configure`]) or through the
 //! `DIALOG_FS_NETWORK` environment variable (read once, at first use), e.g.:
 //!
@@ -67,6 +71,8 @@ use dialog_effects::blob::{BlobError, BlobReader, BlobSink, BlobSource, BlobWrit
 mod fail;
 #[cfg(feature = "helpers")]
 mod hold;
+#[cfg(any(test, feature = "helpers"))]
+mod turn;
 
 #[cfg(feature = "helpers")]
 pub use fail::fail_gets;
@@ -77,6 +83,9 @@ pub(crate) use fail::fails as fails_get;
 pub(crate) use hold::take as take_get_hold;
 #[cfg(feature = "helpers")]
 pub use hold::{GetHold, hold_get};
+
+#[cfg(feature = "helpers")]
+pub use turn::{Counting, Uncounted, counting, uncounted};
 
 /// The kinds of remote effect the [`Fs`](crate::Fs) transport serves, as
 /// metering buckets. One bucket per provider impl, so a tally maps directly
@@ -998,20 +1007,13 @@ mod shaping {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::shaping::NetworkShape;
+    use super::turn::counting;
     use super::{
         Traffic, begin, configure, lockstep, longest_chain, meter_reader, meter_writer,
         reset_tally, tally,
     };
     use dialog_effects::blob::{BlobError, BlobReader, BlobSink, BlobSource, BlobWriter};
     use std::time::Duration;
-
-    /// The shape, lockstep and tally are process-wide, and the test
-    /// runner runs tests on threads of one process: every test here holds
-    /// this while it changes or reads them.
-    async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
-        static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        SERIAL.lock().await
-    }
 
     /// One request, issued and awaited to completion with no payload.
     async fn request(bucket: Traffic) {
@@ -1024,7 +1026,7 @@ mod tests {
     /// chain is unchanged, since the four were issued together.
     #[tokio::test(start_paused = true)]
     async fn it_caps_connections() {
-        let _serial = serial().await;
+        let _counting = counting().await;
         let shape = NetworkShape {
             latency: Duration::from_millis(10),
             auth_latency: Duration::ZERO,
@@ -1059,7 +1061,7 @@ mod tests {
     /// its request count.
     #[tokio::test]
     async fn it_counts_dependent_requests_as_a_chain() {
-        let _serial = serial().await;
+        let _counting = counting().await;
         reset_tally();
         let start = longest_chain();
 
@@ -1091,7 +1093,7 @@ mod tests {
     /// count as depending on it.
     #[tokio::test(start_paused = true)]
     async fn it_counts_requests_issued_together_as_one_round_in_lockstep() {
-        let _serial = serial().await;
+        let _counting = counting().await;
         configure(None);
         lockstep(true);
         let before = longest_chain();
@@ -1119,7 +1121,7 @@ mod tests {
     /// a round later was under way, and counts as both.
     #[tokio::test(start_paused = true)]
     async fn it_takes_back_a_request_given_up_in_the_instant_it_was_issued() {
-        let _serial = serial().await;
+        let _counting = counting().await;
         configure(None);
         lockstep(true);
         let (chain, before, apart) = (longest_chain(), tally(), super::given_up());
@@ -1158,7 +1160,7 @@ mod tests {
     /// of another.
     #[tokio::test(start_paused = true)]
     async fn it_takes_nothing_back_from_what_came_after_a_reset() {
-        let _serial = serial().await;
+        let _counting = counting().await;
         configure(None);
         for kind in [Traffic::ArchiveGet, Traffic::MemoryResolve] {
             lockstep(true);
@@ -1181,7 +1183,7 @@ mod tests {
     /// nothing.
     #[tokio::test(start_paused = true)]
     async fn it_takes_nothing_back_from_the_phase_after() {
-        let _serial = serial().await;
+        let _counting = counting().await;
         configure(None);
         for (asks, after) in [(0, 0), (1, 0), (2, 0), (2, 1)] {
             lockstep(true);
@@ -1222,14 +1224,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         let later = paused();
         later.block_on(async {
-            let _serial = serial().await;
+            let _counting = counting().await;
             configure(None);
             lockstep(true);
             request(Traffic::ArchiveGet).await;
             lockstep(false);
         });
         let independent = earlier.block_on(async {
-            let _serial = serial().await;
+            let _counting = counting().await;
             configure(None);
             lockstep(true);
             let before = longest_chain();
@@ -1275,7 +1277,7 @@ mod tests {
     /// once, what goes out later counts as dependent.
     #[tokio::test(start_paused = true)]
     async fn it_counts_an_independent_pair_once_and_a_dependent_pair_twice_in_lockstep() {
-        let _serial = serial().await;
+        let _counting = counting().await;
         configure(None);
         lockstep(true);
 
@@ -1300,7 +1302,7 @@ mod tests {
     /// completion is processed first.
     #[tokio::test(start_paused = true)]
     async fn it_counts_rounds_in_lockstep_whatever_order_a_round_completes_in() {
-        let _serial = serial().await;
+        let _counting = counting().await;
         configure(None);
         lockstep(true);
         let before = longest_chain();
@@ -1355,7 +1357,7 @@ mod tests {
     /// the bytes.
     #[tokio::test]
     async fn it_meters_blob_bytes_as_they_stream() {
-        let _serial = serial().await;
+        let _counting = counting().await;
         let before = tally();
         let reader: BlobReader = Box::new(Chunks(vec![vec![1; 100], vec![2; 50]]));
         let slot = begin(Traffic::BlobRead).await.complete(0).await;
