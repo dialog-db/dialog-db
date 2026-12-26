@@ -4295,9 +4295,9 @@ it goes over one of these limits:
   path through a graph that has no cycle.
 - 25,000 values made about one thing.
 - 1,000,000 pairs of rows to join, for a rule that reads its own recursion more
-  than once. No more rows may one row be joined with of what is stored, at any
-  one step of a rule that makes values.
-- 32 MiB of text and composites in the rows of one such step.
+  than once. Nor may a rule that makes values have more rows, or 32 MiB of text
+  and composites, of what is stored for one value. Two reads of many things
+  that the rule then needs few of, or none, are not counted by their pairs.
 - 32 MiB of text and composites made in all. A value that holds the one before
   it twice doubles at each step, and thirty steps ended the process. Until
   [#1781](https://github.com/dialog-db/dialog-db/issues/1781) such a value can

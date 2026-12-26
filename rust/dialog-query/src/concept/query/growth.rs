@@ -37,8 +37,10 @@
 //! The first four are read off the rows, a set the facts and the rules decide.
 //! Neither the order they are read in nor whether the rows were derived at
 //! once or kept up as the facts changed can matter. And all of them only grow
-//! with the rows. What one row is joined with on the way weighs no more than
-//! [`MAX_WEIGHT`] either.
+//! with the rows. What the plan of a rule yields of what is stored for one row
+//! is limited to [`MAX_JOINED`] rows and [`MAX_WEIGHT`] bytes too. What it goes
+//! through on the way is not: that is up to how the rule is joined, which its
+//! author cannot see.
 
 use super::fixpoint::{Row, key_of};
 use super::turn::Turn;
@@ -78,7 +80,8 @@ pub const MAX_MADE_OF_ONE: usize = 25_000;
 /// How many rows the rules of a recursion that read it more than once may
 /// have to join, beyond one for each pair of places, before it is stopped.
 ///
-/// No more may one row be joined with of what is stored, at any one step.
+/// No more may the plan of a rule that makes values yield of what is stored for
+/// one row.
 /// Joining two rows costs some two microseconds. A thing may be counted up to
 /// 999 by a rule that joins every two of its counts.
 pub const MAX_JOINED: usize = 1_000_000;
@@ -98,6 +101,11 @@ pub const MAX_WEIGHT: usize = 32 << 20;
 /// each making its value of the one before twice, would else make one larger
 /// than any memory.
 pub const MAX_WEIGHT_OF_ONE: usize = 32 << 20;
+
+/// A step of a rule holds no more than one part in this many of what the
+/// limits allow in lookups it keeps. They are kept for speed alone, and what a
+/// step holds costs memory: some 50 MB at this many.
+const KEPT: usize = 16;
 
 /// The limits, as a test may set them.
 #[derive(Clone, Copy, Debug)]
@@ -185,6 +193,17 @@ impl Limit {
         }
     }
 
+    /// What one step of a rule may join while its lookups are kept, before
+    /// none is (`Stages::keeping`). No rule is refused for it.
+    pub(super) fn kept() -> Limit {
+        let large = Limit::large();
+        Limit {
+            joined: large.joined / KEPT,
+            weight: large.weight / KEPT,
+            ..large
+        }
+    }
+
     /// What the rules that make values may do together before each is tried
     /// by itself. Where several have no end, each derives every row of the
     /// others again.
@@ -231,6 +250,11 @@ pub(crate) fn outgrown() -> EvaluationError {
         concept: String::new(),
         rounds: 0,
     }
+}
+
+/// Whether `error` is [`outgrown`], and not that of a recursion already named.
+pub(super) fn is_outgrown(error: &EvaluationError) -> bool {
+    matches!(error, EvaluationError::FixpointDivergence { concept, .. } if concept.is_empty())
 }
 
 /// The bytes of text and composites a recursion made.

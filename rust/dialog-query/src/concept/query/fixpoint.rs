@@ -52,7 +52,8 @@
 
 use super::affected::{MovedRead, moved_reads, relations_read};
 use super::growth::{
-    Body, Counting, Growing, Limit, Made, Read, Site, Step, Weight, growing, opened, outgrown,
+    Body, Counting, Growing, Limit, Made, Read, Site, Step, Weight, growing, is_outgrown, opened,
+    outgrown,
 };
 use super::nesting::Descent;
 use super::rules::Installed;
@@ -1709,8 +1710,54 @@ where
 /// first call from a scope settled, with each stage's plan: the order
 /// is the same for every row that starts from that scope, so a later
 /// call replays it without touching the premises.
+///
+/// A lookup that is kept joins one premise at a time and holds every row of
+/// that step, those included that a plan of the premises together never holds.
+/// Which premises make a step is chosen here, and not by who wrote the rule. So
+/// where a rule goes over a limit with lookups kept, it keeps none from there
+/// on, and is refused only where its plans go over one too.
 #[allow(clippy::too_many_arguments)]
 async fn join_rest<'a, Env>(
+    member: &Member,
+    split: &SplitRule,
+    base: Vec<Premise>,
+    siblings: Vec<usize>,
+    held: &mut Siblings<'_, '_>,
+    partials: Vec<Match>,
+    scope: Environment,
+    stages: &mut Stages,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<Vec<Match>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let base = match stages.keeping {
+        false => base,
+        true => {
+            let (siblings, partials, scope) = (siblings.clone(), partials.clone(), scope.clone());
+            let joined = join_stages(
+                member, split, base, siblings, held, partials, scope, stages, env, descent,
+            );
+            match joined.await {
+                Err(error) if is_outgrown(&error) => {
+                    stages.keeping = false;
+                    stages.settled.clear();
+                    split.base.clone()
+                }
+                joined => return joined,
+            }
+        }
+    };
+    join_stages(
+        member, split, base, siblings, held, partials, scope, stages, env, descent,
+    )
+    .await
+}
+
+/// [`join_rest`], with lookups kept or not as `stages` says.
+#[allow(clippy::too_many_arguments)]
+async fn join_stages<'a, Env>(
     member: &Member,
     split: &SplitRule,
     mut base: Vec<Premise>,
@@ -1859,6 +1906,7 @@ struct Stages {
     settled: Vec<Stage>,
     /// Whether to keep the rows of lookups by an entity: a rule of a recursion
     /// that makes values asks for those of the same few again for each made.
+    /// Such a rule is joined from the whole of [`SplitRule::base`].
     keeping: bool,
     /// Whether the rule makes values, which are then bounded.
     makes: bool,
@@ -1898,11 +1946,11 @@ where
     Env: crate::Scope<'a>,
 {
     let mut next = Vec::new();
-    let mut joined = Joined::default();
+    let mut joined = Joined::of(Limit::kept());
     for partial in partials {
         let weight = partial.is_bounded().then(|| partial.weight());
         let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(of) else {
-            next.extend(evaluate_stage(plan, vec![partial], env, descent).await?);
+            next.extend(evaluate_counted(plan, vec![partial], &mut joined, env, descent).await?);
             continue;
         };
         if !held.contains_key(&entity) {
@@ -1930,19 +1978,26 @@ where
 
 /// What one stage joined the rows of a rule that makes values with: all of it
 /// is held until the next stage, and a peer writes the rule and the facts.
-#[derive(Default)]
 struct Joined {
     rows: usize,
     weighs: usize,
+    limit: Limit,
 }
 
 impl Joined {
+    fn of(limit: Limit) -> Self {
+        Joined {
+            rows: 0,
+            weighs: 0,
+            limit,
+        }
+    }
+
     /// Count `row`, joined of one that weighed `before`.
     fn take(&mut self, row: &Match, before: usize) -> Result<(), EvaluationError> {
         self.rows += 1;
         self.weighs += row.weight().saturating_sub(before);
-        let limit = Limit::large();
-        match self.rows > limit.joined || self.weighs > limit.weight {
+        match self.rows > self.limit.joined || self.weighs > self.limit.weight {
             true => Err(outgrown()),
             false => Ok(()),
         }
@@ -1959,8 +2014,22 @@ async fn evaluate_stage<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    let mut joined = Joined::of(Limit::large());
+    evaluate_counted(plan, partials, &mut joined, env, descent).await
+}
+
+/// [`evaluate_stage`], counting what it joins in `joined`.
+async fn evaluate_counted<'a, Env>(
+    plan: &Conjunction,
+    partials: Vec<Match>,
+    joined: &mut Joined,
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<Vec<Match>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
     let mut next = Vec::new();
-    let mut joined = Joined::default();
     for partial in partials {
         let held = partial.is_bounded().then(|| partial.weight());
         let rows = plan
