@@ -16,7 +16,8 @@ use dialog_common::helpers::entropy;
 use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, answer, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, answer};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{

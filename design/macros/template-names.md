@@ -1,0 +1,100 @@
+# What a name in a template means
+
+2026-12-26. Status: worked out, not built. From finding B1 of the review of
+#1776. The maintainer, 06:32Z: "there's no right or wrong here and perhaps it's
+should be possible to express either choice". Read so, his to overturn: a name a
+template writes is its author's (what this note builds), and a macro that is to
+use the name of its user takes the relation as a part of its form,
+`(app/greet-as :app/greeting ?who ?text)`, which works today.
+
+## The question
+
+```clj
+; one author
+(claim (:app/greeting text) :demo.app/greeting)
+(concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
+  (?form :syntax/form `(app/greet ?who ?text)))
+
+; another author, another document
+(claim (:app/greeting text) :other.app/salute)
+(app/greet person:ada "Hello")
+```
+
+As built, the use writes `other.app/salute`: the template keeps the short name
+`:app/greeting`, and the document that uses the macro says what it means. In a
+document with no such claim the use is refused, `Undeclared`.
+
+The other meaning: the names a template writes are the author's, and mean what
+the author's claims say, wherever the macro is used. A name the form passes,
+`(app/set ?who :todo/title "x")`, is the user's, and means what the user's
+document says. It is the rule the guide has for a definition: "Once resolved,
+the choice is part of the rule. A claim that arrives later cannot change it."
+
+It has to be settled before a release stores a macro, since the entity of a
+stored macro is of its value, and every approval names the entity.
+
+## Why the template cannot just be rewritten
+
+Putting the relation in place of the name where the rule is stored is right for
+the name of a relation and wrong for a keyword that is data, and a template does
+not say which one a keyword is:
+
+- `` `(assert (?who :app/state :app/greeting)) ``: the first is a relation and
+  the second is a value, though a claim is called so.
+- `` `(app/set ?who :app/greeting ?text) ``: another macro decides what
+  `:app/greeting` is, and may match on it.
+
+Only the compiler knows, once the form is made of core forms alone.
+
+## What it takes
+
+1. **The rule carries what its names mean.** Beside the template the stored
+   rule keeps one entry for each keyword of its templates that a claim of the
+   author's declares: the name, the relation, one or many, and the type.
+
+   ```clj
+   (deduce {:version "1"
+            :names {:app/greeting {:the :demo.app/greeting :as text}}
+            :when … :assert …})
+   ```
+
+   It is in the value, so it is in the identity: the same template under two
+   claims is two macros, as it means two things. The short name stays in the
+   identity too, since a template may use it as data. The consequence: two
+   authors who write one macro with two short names for one relation still have
+   two entities, and a use of both warns. That part of the review's finding this
+   does not cure, and curing it needs the template to say which keyword is data.
+2. **A name in an expansion knows its rule.** When the driver reads a conclusion
+   back it marks each keyword that came from the template with the rule, and
+   leaves one that came from the form unmarked. The engine builds a template's
+   constant part and a part taken from the form in different places already
+   (`lower/whole.rs`, `template`), so the mark is put on where the template is
+   lowered. It has to pass through a second macro that takes the form apart, and
+   be no part of what two forms are compared by, or a pattern would not fit a
+   form a macro made.
+3. **The compiler asks the mark first.** `Relations::claims(name)`, which 14
+   places of the notation ask, answers from the rule's `:names` for a marked
+   name, and from the document for any other.
+4. **What is shown says the relation.** An error or a printed expansion of a
+   marked name shows the short name, with the relation where the document claims
+   the name for another.
+
+Not needed: storing claims (#1484). The macro carries what it needs, so a
+replica with no claim can use it. What #1484 has to agree on is the shape of an
+entry, `{:the … :as …}` and one or many, so that a claim taken from a macro and
+one taken from the database are one claim. Its stored claim (#1558) is a map of
+the relation in full, one or many, and the type: the same three.
+
+## Size
+
+One to two days of this session's kind of work, most of it in 2: the mark has to
+survive `value()` and `tree()`, being taken apart by a pattern, and the
+comparison of forms. 1 is an addition to the grammar of #1669, before the first
+release that stores a rule, so it moves nobody's entity.
+
+## What it does not do
+
+- A name in a template that no claim of the author declares, such as one a macro
+  makes the claim of, is resolved where it is used, as today.
+- A rule about syntax still finds other macros by their operator, which is a
+  name of the space and not of a document.

@@ -9,7 +9,8 @@ use anyhow::Result;
 use dialog_capability::{Command, Provider, Resume};
 use dialog_common::{ConditionalSend, ConditionalSync, Held, Holds};
 use dialog_effects::memory::MemoryError;
-use dialog_notation::{Analyzer, apply, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, apply};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::CommitError;
 
