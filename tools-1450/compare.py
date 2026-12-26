@@ -20,7 +20,7 @@ def rows(h):
 def load(name):
     d={}
     for l in open(name):
-        if l.startswith('Y '): p=l.rstrip('\n').split(' | '); d[p[0].split()[1]]=p
+        if l.startswith('Y ') and l.endswith('\n'): p=l.rstrip('\n').split(' | '); d[p[0].split()[1]]=p
     return d
 b=load(sys.argv[1]); a=load(sys.argv[2]); C=Counter(); ex=[]
 for k in a:

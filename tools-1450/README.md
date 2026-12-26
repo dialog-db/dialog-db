@@ -17,12 +17,13 @@ The notes to read:
 - `COUNT`: a count is not the number of rows of a list of that one thing.
 - `COUNTPAGE`, `COUNTREST`: a count added to a page makes it come or go, or changes its lists.
 - `BESIDE`: a list of one thing added beside a list changes the rest of the page.
+- `PEEL`: a page with one list taken out has a row, above that list, that it has not with the list in: the list inside took it away.
 - `MISSING`, `EXTRA`, `TWICE`: the page is not the one a simple evaluator expects. It does not know that a row gives a thing up to a list inside it, nor that a row stands once for each hidden thing a list inside hangs on, so `EXTRA` and `TWICE` are mostly right as drawn. `MISSING` is worth reading.
 
-None of `ORDER`, `NAMES`, `SWAP`, `COPY`, `COUNT`, `COUNTPAGE`, `COUNTREST`, `BESIDE` may appear.
+None of `ORDER`, `NAMES`, `SWAP`, `COPY`, `COUNT`, `COUNTPAGE`, `COUNTREST`, `BESIDE` may appear. `PEEL` may where the rule lets two lists inside one row bar each other.
 
 For bodies of your own, one line of facts and then one body a line, blocks parted by an empty line:
 
     ZY_FILE=$PWD/tools-1450/cases.txt cargo test -p dialog-notation --test suite zy_file -- --nocapture
 
-`cases.txt` holds the three faults found at ee1866553. `python3 tools-1450/compare.py here.txt before.txt` compares two runs over the same seeds.
+`cases.txt` holds the faults found at ee1866553 and what is near them, six blocks. `python3 tools-1450/compare.py here.txt before.txt` compares two runs over the same seeds.

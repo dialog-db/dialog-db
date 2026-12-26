@@ -1,8 +1,8 @@
 diff --git a/rust/dialog-notation/tests/view.rs b/rust/dialog-notation/tests/view.rs
-index bdaba679e..03d0d3d8c 100644
+index bdaba679e..bb6fd16a4 100644
 --- a/rust/dialog-notation/tests/view.rs
 +++ b/rust/dialog-notation/tests/view.rs
-@@ -4025,3 +4025,134 @@ async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
+@@ -4025,3 +4025,141 @@ async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
      }
      Ok(())
  }
@@ -120,6 +120,13 @@ index bdaba679e..03d0d3d8c 100644
 +          let (have, _) = got(&base); let (now, _) = got(&g); let dir: String = pick[..pick.len() - 1].iter().map(|i| format!("/{i}")).collect(); let (from, to) = (format!("{dir}/{}", pick.last().unwrap()), format!("{dir}/{n}"));
 +          let under = |k: &String, d: &String| k == d || k.starts_with(&format!("{d}/")); let rest: BTreeMap<_, _> = now.iter().filter(|(k, _)| !under(k, &to)).map(|(k, v)| (k.clone(), v.clone())).collect(); let copied: BTreeMap<_, _> = now.iter().filter(|(k, _)| under(k, &to)).map(|(k, v)| (format!("{from}{}", &k[to.len()..]), v.clone())).collect(); let orig: BTreeMap<_, _> = have.iter().filter(|(k, _)| under(k, &from)).map(|(k, v)| (k.clone(), v.clone())).collect();
 +          if rest != have || copied != orig { notes.push(format!("COPY gives {g} for {t}")); } } }
++      if !bad(&base) { // a list taken out: what is left has no row that was not there with it
++        let mut at: Vec<Vec<usize>> = vec![]; fn alls(x: &Row, p: Vec<usize>, at: &mut Vec<Vec<usize>>) { for (i, k) in x.kids.iter().enumerate() { let mut p = p.clone(); p.push(i); at.push(p.clone()); alls(k, p, at); } } alls(&v.root, vec![], &mut at);
++        for pick in at { let mut c = v.clone(); let last = *pick.last().unwrap(); { let mut row = &mut c.root; for i in &pick[..pick.len() - 1] { row = &mut row.kids[*i]; } row.kids.remove(last); }
++          let (mut b, w) = c.say(&names); b.push(w); let t = b.join(" "); let (g, _) = run(b).await; if bad(&g) { continue }
++          let (have, _) = got(&base); let (less, _) = got(&g); let dir: String = pick[..pick.len() - 1].iter().map(|i| format!("/{i}")).collect(); let e = BTreeSet::new();
++          // the rows that held the list, and every row above them
++          let mut path = dir.clone(); loop { let (x, y) = (have.get(&path).unwrap_or(&e), less.get(&path).unwrap_or(&e)); if y.iter().any(|l| !x.contains(l)) { notes.push(format!("PEEL {path} gives {g} for {t}")); break } match path.rfind('/') { Some(i) => path.truncate(i), None => break } } } }
 +      if let Some(x) = v.root.kids[0].shows.last().copied() { // a count of what the first list shows last, beside it
 +        let (mut b, w) = v.say(&names); b.push(w.replacen("[:main", &format!("[:main [:i (count ?{})]", names[x]), 1)); let t = b.join(" "); let (g, _) = run(b).await;
 +        if bad(&g) { if !bad(&base) { notes.push(format!("COUNT gives {g} for {t}")); } } else if bad(&base) { notes.push(format!("COUNT gives {g} for {t}")); } else if g.is_empty() || base.is_empty() { if g != base { notes.push(format!("COUNTPAGE gives {g} for {t}")); } } else {
