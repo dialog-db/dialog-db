@@ -54,7 +54,7 @@ use crate::{Aggregator, Cardinality};
 use dialog_corpus::Relation;
 use dialog_corpus::position::Position;
 
-const QUOTIENT: &str = "math/quotient";
+pub(super) const QUOTIENT: &str = "math/quotient";
 
 /// The arithmetic whose result is compared with a variable as a number.
 const ARITHMETIC: [&str; 8] = [
@@ -665,9 +665,30 @@ impl Body {
             }
         }
         fits(members)?;
+        body.ties(members);
         body.divides()?;
         body.when.append(&mut body.quotients);
         Ok(body)
+    }
+
+    /// What an equality among `members` ties to a result that a variable only
+    /// passes on is a number as the result is: it is the same rule as one in
+    /// which the formula gives it that variable.
+    fn ties(&mut self, members: &[Member]) {
+        for member in members {
+            if let Member::Holds(Premise::Constraint(Constraint {
+                left: Shape::Term(Term::Variable { name: left, .. }),
+                is: Comparison::Equal,
+                right: Shape::Term(Term::Variable { name: right, .. }),
+            })) = member
+            {
+                for (result, tied) in [(left, right), (right, left)] {
+                    if self.passed.contains(result) && self.numbers.contains(result) {
+                        self.numbers.insert(tied.clone());
+                    }
+                }
+            }
+        }
     }
 
     /// Whether each variable a quotient takes is a number of one type. One read

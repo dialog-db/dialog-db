@@ -1,8 +1,8 @@
 use super::*;
 use crate::attribute::AttributeStatement;
 use crate::corpus::CorpusRelation;
-use crate::definition::TypeWord;
 use crate::definition::tests::{collect, replaced, value};
+use crate::definition::{BuildError, TypeWord, Unsayable};
 use crate::query::{Application as _, Output as _};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
@@ -1242,4 +1242,60 @@ async fn it_reads_a_constant_in_a_cell_as_a_variable_tied_to_it() -> anyhow::Res
         assert_eq!(tied.len(), held, "{tied:?}");
     }
     Ok(())
+}
+
+/// What the engine has beside a quotient or a difference is no part of the
+/// definition: that of the lowered rule is the one it was lowered from. Each
+/// result is tied to what the rule reads by an equality, as a compiled rule
+/// has it: lowering adds one where there is none, to any arithmetic.
+#[dialog_common::test]
+fn it_gives_back_the_definition_of_arithmetic() {
+    let read = "(_ claim/one {:the :a/f :of ?0 :is (float ?1)})
+                (_ claim/one {:the :a/g :of ?0 :is (float ?2)})";
+    for when in [
+        "({:of ?1 :subtract ?2} math/difference ?5) (?3 = ?5)",
+        "({:of ?1 :by ?2} math/quotient ?5) (?3 = ?5)",
+        "({:of ?1 :by 3} math/quotient ?5) (?3 = ?5)",
+        "({:of ?1 :by 0} math/quotient ?5) (?3 = ?5)",
+        // As what stands beside a quotient for the engine.
+        "({:of 1 :by ?2} math/quotient ?5) (?3 = ?5)",
+        // Two by one divisor, and one of another.
+        "({:of ?1 :by ?2} math/quotient ?5) (?3 = ?5) ({:of ?2 :by ?2} math/quotient ?6) (?4 = ?6)",
+        "({:of ?1 :by ?2} math/quotient ?5) (?4 = ?5) ({:of ?4 :by ?1} math/quotient ?6) (?3 = ?6)",
+        // One that must not hold.
+        "({:of ?1 :with ?2} math/sum ?5) (?3 = ?5) (unless ({:of ?1 :by 3} math/quotient ?2))",
+        "({:of ?1 :with ?2} math/sum ?5) (?3 = ?5) (unless ({:of ?1 :by ?2} math/quotient 1.5))",
+        "({:of ?1 :subtract 1} math/difference ?5) (?3 = ?5)
+         (unless ({:of ?1 :subtract ?2} math/difference 1.5))",
+    ] {
+        let form = definition(&concluding(&format!("{read} {when}"), "(float ?3)"));
+        let back = Definition::try_from(&rule(&form)).unwrap_or_else(|why| panic!("{when}: {why}"));
+        assert_eq!(back.canonical(), form.canonical(), "{when}");
+    }
+}
+
+/// The engine's own quotient of two whole numbers is a whole number, which no
+/// quotient of a definition is, so a rule that holds one has none.
+#[dialog_common::test]
+fn it_has_no_definition_of_a_quotient_of_whole_numbers() {
+    let quotient = |kind: &str, by: Json| {
+        spelled(
+            json!([
+                read("a/n", "one", var("?0"), json!({ "?": { "name": "?2", "type": { kind: {} } } })),
+                { "assert": "math/quotient", "where": { "of": var("?2"), "by": by, "is": var("?1") } },
+            ]),
+            json!([]),
+        )
+    };
+    for rule in [
+        quotient("natural", json!(2)),
+        quotient("float", json!(2)),
+        quotient("natural", var("?2")),
+    ] {
+        let why = match Definition::try_from(&rule) {
+            Err(BuildError::Premise { why, .. }) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(why, Unsayable::WholeQuotient), "{why}");
+    }
 }

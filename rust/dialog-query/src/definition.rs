@@ -87,6 +87,7 @@ use std::collections::BTreeSet;
 
 mod built;
 mod canonical;
+mod divided;
 mod error;
 mod lower;
 mod number;
