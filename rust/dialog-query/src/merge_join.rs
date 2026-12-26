@@ -373,6 +373,8 @@ pub(crate) struct Missing {
     pub cause: Term<Any>,
     /// The layer the side is read in.
     pub layer: Term<Any>,
+    /// Whether the side's fact was deduced.
+    pub deduced: Term<Any>,
 }
 
 impl Missing {
@@ -410,12 +412,16 @@ impl Missing {
     }
 
     /// Whether `row` reads `extension`, a row of the side: any, unless it
-    /// binds the side's layer, and then one of that layer.
+    /// binds the side's layer, and then one of that layer. A row that holds
+    /// the layer Absent says there is no such fact, which one of any layer
+    /// contradicts: the two do not combine.
     fn holds(&self, row: &Match, extension: &Match) -> bool {
-        match self.layer.name().filter(|_| row.contains(&self.layer)) {
-            Some(layer) => {
-                row.value_of(layer).is_some() && row.value_of(layer) == extension.value_of(layer)
-            }
+        match self
+            .layer
+            .name()
+            .and_then(|layer| Some((layer, row.value_of(layer)?)))
+        {
+            Some((layer, bound)) => Some(bound) == extension.value_of(layer),
             None => true,
         }
     }
@@ -433,19 +439,19 @@ impl Missing {
     }
 
     /// Binds what the side gives Absent in `row`, for which it holds no
-    /// row. `false` where the row is dropped: it binds the side's value or
-    /// cause Present.
+    /// row. `false` where the row is dropped: it binds the side's value, its
+    /// cause or whether it was deduced Present.
     fn widen(&self, row: &mut Match) -> Result<bool, EvaluationError> {
-        match presence(row, &self.value) {
-            Some(false) => return Ok(true),
-            Some(true) => return Ok(false),
-            None => {}
-        }
-        if presence(row, &self.cause) == Some(true) {
+        let compared = [&self.value, &self.cause, &self.deduced];
+        if compared
+            .iter()
+            .any(|term| presence(row, term) == Some(true))
+        {
             return Ok(false);
         }
-        row.bind_absent(&self.value)?;
-        row.bind_absent(&self.cause)?;
+        for term in compared {
+            row.bind_absent(term)?;
+        }
         if presence(row, &self.layer).is_none() {
             row.bind_absent(&self.layer)?;
         }
@@ -637,17 +643,19 @@ type Side<S, Key> = (Cursor<S, Key>, Missing);
 /// are those of that layer: the probe would have read no other.
 ///
 /// Where a side holds no such row, what happens depends on the side's
-/// value and cause, its `absent` terms, in the row:
+/// value, its cause and whether it was deduced, its `absent` terms, in the
+/// row:
 ///
-/// - the value already Absent (an earlier field claimed it): the row
-///   passes unchanged, as the probe passes a row whose value is claimed
-///   absent and finds no fact;
-/// - either already Present (pinned, as by an earlier field sharing the
+/// - one of them already Present (pinned, as by an earlier field sharing the
 ///   variable): the row is dropped, as a pinned value no fact matches is
 ///   a mismatch and not absence;
 /// - otherwise: every term is bound
 ///   [`Binding::Absent`](crate::Binding::Absent), as the probe's fallback
-///   binds them, and the row passes. A layer the row binds stays as it is.
+///   binds them, and the row passes. One an earlier field claimed Absent
+///   stays so, and a layer the row binds stays as it is.
+///
+/// Where a side holds such a row, a left row that holds one of the terms, or
+/// the layer, Absent is dropped: what the side holds contradicts it.
 ///
 /// `placed` is as [`multi_merge_join_placed`] takes it.
 ///
@@ -1227,6 +1235,7 @@ mod tests {
             value: Term::var(name),
             cause: Term::blank(),
             layer,
+            deduced: Term::blank(),
         }
     }
 

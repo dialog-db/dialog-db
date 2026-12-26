@@ -813,14 +813,19 @@ impl Conjunction {
                 }
 
                 // An optional field merges only when the row leaves its
-                // value, cause and layer free: a pinned or Absent-claimed
-                // one is a check of one entity's fact, which the fold makes.
+                // value, cause and layer free, and what it names of whether
+                // the fact was deduced: a pinned or Absent-claimed one is a
+                // check of one entity's fact, which the fold makes.
                 let free = run.iter().all(|row| {
                     optional.iter().all(|optional| {
                         let query = optional.query();
                         !row.contains(query.is())
                             && !row.contains(&Term::<Any>::from(query.cause()))
                             && !row.contains(&Term::<Any>::from(query.layer()))
+                            && query
+                                .deduced()
+                                .name()
+                                .is_none_or(|name| row.presence(name).is_none())
                     })
                 });
 
@@ -980,6 +985,7 @@ impl Conjunction {
                                 value: query.is().clone(),
                                 cause: Term::<Any>::from(query.cause()),
                                 layer: Term::<Any>::from(query.layer()),
+                                deduced: Term::<Any>::from(query.deduced()),
                             };
                             (side, absent)
                         })
@@ -1240,6 +1246,7 @@ mod tests {
     use dialog_repository::{Branch, Transaction};
     use dialog_storage::provider::storage::VolatileSpace;
     use futures_util::{TryStreamExt, stream};
+    use std::collections::BTreeSet;
 
     /// A two-attribute conjunction over a shared entity is structurally merge
     /// eligible, and the tree-derived balance check picks merge only when
@@ -2417,6 +2424,78 @@ mod tests {
             );
         }
         assert_same(&outcomes, &names);
+        Ok(())
+    }
+
+    /// Two optional fields that name one variable, for the value, the cause,
+    /// the layer or whether the fact was deduced: whichever is read first, the
+    /// left merge yields what the fold does, for a person who has neither,
+    /// one, the other or both.
+    #[dialog_common::test]
+    async fn it_left_merges_optional_fields_sharing_a_variable_as_the_fold_does()
+    -> anyhow::Result<()> {
+        let (operator, branch) = fixture(|mut tx| {
+            for (id, nick, alias) in [
+                ("id:neither", None, None),
+                ("id:nick", Some("Al"), None),
+                ("id:alias", None, Some("Al")),
+                ("id:both", Some("Al"), Some("Al")),
+                ("id:differ", Some("Al"), Some("Ali")),
+            ] {
+                let of: Entity = id.parse().expect("an entity");
+                tx = tx.assert(the!("person/name").of(of.clone()).is(id.to_string()));
+                if let Some(nick) = nick {
+                    tx = tx.assert(the!("person/nick").of(of.clone()).is(nick.to_string()));
+                }
+                if let Some(alias) = alias {
+                    tx = tx.assert(the!("person/alias").of(of).is(alias.to_string()));
+                }
+            }
+            tx
+        })
+        .await?;
+        let env = TestEnv::new(&branch, &operator, RuleRegistry::new());
+
+        // Which of the four a field shares, by its bit; the others it leaves.
+        let field = |the: Relation, own: &str, shares: u8| {
+            let shared = |bit: u8, name: &str| (shares & bit != 0).then(|| name.to_string());
+            let mut read = OptionalAttributeQuery::new(
+                Term::from(the),
+                Term::<Entity>::var("e"),
+                Term::<Any>::var(shared(1, "x").unwrap_or(own.to_string())),
+                shared(2, "cause").map_or(Term::blank(), Term::var),
+                Some(Cardinality::Many),
+            );
+            if let Some(name) = shared(4, "layer") {
+                read = read.with_layer(Term::var(name));
+            }
+            if let Some(name) = shared(8, "deduced") {
+                read = read.with_deduced(Term::var(name));
+            }
+            read
+        };
+        let names = ["e", "x", "one", "two", "cause", "layer", "deduced"];
+        let mut kept = BTreeSet::new();
+        for one in 0..16 {
+            for two in 0..16 {
+                let nick = || field(the!("person/nick"), "one", one);
+                let alias = || field(the!("person/alias"), "two", two);
+                for sides in [[nick(), alias()], [alias(), nick()]] {
+                    let mut premises = vec![required(Term::from(the!("person/name")), "n", "c")];
+                    premises.extend(sides.map(Premise::from));
+                    let outcomes = merge_and_fold(premises, 2, vec![Match::new()], &env).await?;
+                    let told = |rows: &Result<Vec<Match>, EvaluationError>| match rows {
+                        Ok(rows) => shown(rows, &names),
+                        Err(error) => panic!("{one} {two}: {error:?}"),
+                    };
+                    let (merge, fold) = (told(&outcomes.merge), told(&outcomes.fold));
+                    assert_eq!(merge, fold, "{one} {two}");
+                    kept.insert(named(fold).len());
+                }
+            }
+        }
+        // The five people, and fewer where a shared variable leaves some out.
+        assert!(kept.len() > 2 && kept.contains(&5), "{kept:?}");
         Ok(())
     }
 
