@@ -3,8 +3,8 @@
 //! deeper each time, so saving it is refused and says to use another name
 //! (#1563).
 //!
-//! A cycle through an absence test that makes no value deeper is saved, and
-//! a rule of it set aside by every read. That is #1638's.
+//! A cycle through an absence test that makes no value deeper is refused as
+//! one, which `closes_cycle.rs` tests.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -150,41 +150,47 @@ async fn it_takes_the_concept_under_another_name() -> Result<()> {
     Ok(())
 }
 
-/// Two rules that wrap a value and take it out again are saved, and so is
-/// a concept over a relation of many values, which reads no absence.
+/// Two rules that wrap a value and take it out again put it no deeper, nor
+/// does one whose value facts of another relation hold, nor one that does on
+/// another loop than the one that tests for absence. Each closes a cycle
+/// through an absence test, and is refused for that alone. A concept over a
+/// relation of many values reads no absence, and is saved.
 #[dialog_common::test]
-async fn it_saves_what_ran_before() -> Result<()> {
-    let mut book = Notebook::open().await?;
-    for text in [
-        "(claim (:k/a any) :app.k/a)\n(claim (:k/b any) :app.k/b)\n\
-         (claim (:k/s any) :app.k/s)\n(assert (t:1 :k/s 3))\n\
-         (deduce (?t :k/a ?v) (?t :k/s ?v))",
-        "(deduce (?t :k/b {:w ?v}) (?t :k/a ?v))",
-        "(deduce (?t :k/a ?v) (?t :k/b {:w ?v}))",
+async fn it_refuses_as_deepening_only_what_puts_a_value_deeper() -> Result<()> {
+    for texts in [
+        &[
+            "(claim (:k/a any) :app.k/a)\n(claim (:k/b any) :app.k/b)\n\
+             (claim (:k/s any) :app.k/s)\n(assert (t:1 :k/s 3))\n\
+             (deduce (?t :k/a ?v) (?t :k/s ?v))",
+            "(deduce (?t :k/b {:w ?v}) (?t :k/a ?v))",
+            "(deduce (?t :k/a ?v) (?t :k/b {:w ?v}))",
+        ][..],
+        &[
+            CLAIM,
+            "(claim (:k/i integer) :app.k/i)",
+            "(deduce (?t :k/n {:left ?n}) (?t :k/n ?n) (?t :k/i ?n))",
+        ],
+        &[
+            "(claim (:k/s* any) :app.k/s)\n(claim (:k/i integer) :app.k/i)\n\
+             (claim (:k/q any) :app.k/q)",
+            "(deduce (?t :k/s* {:b {:c ?x}}) (?t :k/s* {:a ?x}))",
+            "(deduce (?t :k/i 1) (?t :k/s* _))",
+            "(deduce (?t :k/s* {:z 1}) (?t :k/q ?q) (unless (?t :k/i 1)))",
+        ],
     ] {
-        book.submit(text).await?;
-    }
-    let (rows, _) = book.submit("(select (?t :k/a ?v))").await?;
-    assert_eq!(rows, ["(t:1 :k/a 3)"]);
-
-    // The value is one that facts of another relation hold.
-    let mut book = Notebook::open().await?;
-    book.submit(CLAIM).await?;
-    book.submit("(claim (:k/i integer) :app.k/i)").await?;
-    book.submit("(deduce (?t :k/n {:left ?n}) (?t :k/n ?n) (?t :k/i ?n))")
-        .await?;
-
-    // The rule that puts a value deeper is on a loop that runs, and the
-    // absence is tested on another.
-    let mut book = Notebook::open().await?;
-    for text in [
-        "(claim (:k/s* any) :app.k/s)\n(claim (:k/i integer) :app.k/i)\n\
-         (claim (:k/q any) :app.k/q)",
-        "(deduce (?t :k/s* {:b {:c ?x}}) (?t :k/s* {:a ?x}))",
-        "(deduce (?t :k/i 1) (?t :k/s* _))",
-        "(deduce (?t :k/s* {:z 1}) (?t :k/q ?q) (unless (?t :k/i 1)))",
-    ] {
-        book.submit(text).await?;
+        let (last, before) = texts.split_last().expect("a text");
+        let mut book = Notebook::open().await?;
+        for text in before {
+            book.submit(text).await?;
+        }
+        let refused = book
+            .submitted(last)
+            .await
+            .map_err(|error| format!("{error:#}"));
+        assert!(
+            matches!(&refused, Err(said) if said.contains("closes-cycle: ")),
+            "{last}: {refused:?}"
+        );
     }
 
     let mut book = Notebook::open().await?;

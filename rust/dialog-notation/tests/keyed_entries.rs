@@ -76,7 +76,8 @@ const SEEN: &str = r#"
 "#;
 
 async fn submitted(notebook: &mut Notebook, text: &str) -> Result<()> {
-    let (_, diagnostics) = notebook.submit(text).await?;
+    // As a peer's where the text closes a cycle, which no commit takes.
+    let diagnostics = notebook.lands(text).await?.unwrap_or_default();
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
     Ok(())
 }

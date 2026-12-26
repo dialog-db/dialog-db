@@ -66,11 +66,11 @@ async fn saved(
     one.submit(CLAIMS).await?;
     match whole {
         true => {
-            one.submit(&rules.join("\n")).await?;
+            one.lands(&rules.join("\n")).await?;
         }
         false => {
             for rule in rules {
-                one.submit(rule).await?;
+                one.lands(rule).await?;
             }
         }
     }

@@ -6,7 +6,7 @@ pub mod dependencies;
 pub mod rule_registry;
 pub use dependencies::{
     Absence, AbsenceInCycle, AggregationViolation, Closure, Deepening, Named, Polarity,
-    ProgramAnalysis, Quarantine, QuarantineReason, RuleNames, Tested, TypedCycle,
+    ProgramAnalysis, Quarantine, QuarantineReason, RuleNames, SelfTest, Tested, TypedCycle,
 };
 pub use rule_registry::*;
 

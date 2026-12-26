@@ -303,7 +303,7 @@ async fn outcome(
         for (at, identity) in document.iter().zip(found) {
             held[*at] = identity;
         }
-        notebook.submit(&text).await?;
+        notebook.lands(&text).await?;
     }
     for (definition, identity) in set.iter().zip(&held) {
         let again = identities(&check(&analyzer, definition));

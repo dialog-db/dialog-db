@@ -2,7 +2,8 @@
 //! (`design/macros/design-partial-writes.md`).
 //!
 //! The branch holds a rule this replica leaves out of every read that
-//! reaches it: two rules committed as any are, `xyz.test/p` from
+//! reaches it: two rules as a peer's arrive, since a commit that closes their
+//! loop is refused, `xyz.test/p` from
 //! `xyz.test/base` unless `xyz.test/q`, and `xyz.test/q` from
 //! `xyz.test/p`, which program analysis sets aside as a cycle through
 //! negation when a read assembles them. A write whose read reaches it is
@@ -75,13 +76,10 @@ async fn seeded_rule<E: Writer>(
     let closing = closing.compile()?;
     let left_out = closing.clone();
     for rule in [negating.compile()?, closing] {
-        branch
-            .transaction()
-            .assert(rule)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
+        let mut arriving = Changes::new();
+        rule.assert(&mut arriving);
+        dialog_repository::arrive(branch, session, arriving).await?;
+        branch.refresh(session).await?;
     }
     branch
         .transaction()
@@ -461,15 +459,11 @@ async fn reports_what_a_live_select_left_out<E: Writer>(branch: Branch, session:
         .await?;
     branch.refresh(&session).await?;
     said("retracted", false).await?;
-    branch
-        .transaction()
-        .assert(rule)
-        .commit()
-        .publish()
-        .perform(&session)
-        .await?;
+    let mut arriving = Changes::new();
+    rule.assert(&mut arriving);
+    dialog_repository::arrive(&branch, &session, arriving).await?;
     branch.refresh(&session).await?;
-    said("asserted again", true).await?;
+    said("arrived again", true).await?;
     Ok(())
 }
 

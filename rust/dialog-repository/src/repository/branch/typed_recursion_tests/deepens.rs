@@ -154,10 +154,13 @@ async fn waiting_scenario<S: PeerSpace>(
     refused(&branch, operator, &[&derives], &derives, round, "waiting").await
 }
 
-/// What makes no value deeper all the way round is written: a value put in
-/// a map by one rule and taken out by another, one passed on in the map it
-/// came in, one that comes from another relation, and one that facts bound.
-async fn accepted_scenario<S: PeerSpace>(
+/// What makes no value deeper all the way round is not refused for that: a
+/// value put in a map by one rule and taken out by another, one passed on in
+/// the map it came in, one that comes from another relation, and one that
+/// facts bound. Each that makes another of the one value it reads round the
+/// cycle, or decides on it, is refused for its cycle; the others are written,
+/// none is set aside, and the relation answers.
+async fn level_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
     order: Order,
@@ -195,10 +198,34 @@ async fn accepted_scenario<S: PeerSpace>(
         vec![bounded],
     ];
     for (at, rules) in programs.iter().enumerate() {
-        let branch = seeded(&repo, operator, &format!("accepted-{at}")).await?;
+        let branch = seeded(&repo, operator, &format!("level-{at}")).await?;
         install(&branch, operator, &[&base]).await?;
-        for rule in rules {
+        let (last, before) = rules.split_last().expect("a rule");
+        for rule in before {
             install(&branch, operator, &[rule]).await?;
+        }
+        let committed = install(&branch, operator, &[last]).await;
+        match at {
+            1..=3 => {
+                committed?;
+                // A map for the rules that read one, two deep.
+                let nested = moving(order, ("x/v", 2), ("x/n", 0))?;
+                install(&branch, operator, &[&nested]).await?;
+                let (aside, errors) = set_aside(&branch, operator).await?;
+                assert!(aside.is_empty(), "{at}: {errors:?}");
+                let rows = read(&branch, operator, "x/v", None).await?;
+                // Every value concluded: the one of `x/n`, that one two deep,
+                // and what the rules make of them.
+                assert_eq!(rows.len(), [2, 3, 3][at - 1], "{at}: {rows:?}");
+            }
+            _ => assert!(
+                matches!(
+                    &committed,
+                    Err(CommitError::InvalidRule { rule, reason: RuleError::Closes { .. } })
+                        if *rule == last.this()
+                ),
+                "{at}: {committed:?}"
+            ),
         }
     }
     Ok(())
@@ -343,7 +370,7 @@ macro_rules! providers {
 providers!({
     it_refuses_a_rule_closing_a_cycle_that_deepens => closing_scenario,
     it_refuses_what_brings_a_waiting_rule_into_such_a_cycle => waiting_scenario,
-    it_accepts_a_cycle_that_makes_no_value_deeper => accepted_scenario,
+    it_refuses_no_cycle_as_deepening_that_makes_no_value_deeper => level_scenario,
     it_refuses_the_same_rules_in_every_order => orders_scenario,
     it_sets_a_peers_cycle_that_deepens_aside => arriving_scenario,
 });
