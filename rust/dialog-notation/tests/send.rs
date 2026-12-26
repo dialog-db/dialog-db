@@ -14,9 +14,10 @@
 #![allow(deprecated)]
 
 use anyhow::{Result, anyhow};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::store::Read;
-use dialog_notation::{Analyzer, Checked, Step, answer, apply, check, stage};
+use dialog_notation::{Analyzer, Checked, Step, answer, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::concept::descriptor::ConceptDescriptor;
