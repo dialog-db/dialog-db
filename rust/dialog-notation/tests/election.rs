@@ -2380,7 +2380,7 @@ async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result
     let mut replica = Replica::open(
         r#"(claim (:todo/climb* integer) :app.todo/climb)
 (claim (:todo/placed* {:at integer}) :app.todo/placed)
-(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
 (concept (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))"#,
     )
     .await?;
@@ -2435,7 +2435,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/plain {:html any}) :app.todo/plain)
 (claim (:todo/placed* {:at integer}) :app.todo/placed)
-(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
 (view/html (?t :todo/page [:ul ... #{[:li ?n]}])
   (?t :todo/title _ :in memory:a)
   (?t :todo/climb* ?n))

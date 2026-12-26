@@ -112,6 +112,8 @@ mod float_rereview;
 mod float_ties;
 #[path = "forms.rs"]
 mod forms;
+#[path = "formula_names.rs"]
+mod formula_names;
 #[path = "fresh.rs"]
 mod fresh;
 #[path = "gaps.rs"]
