@@ -5365,9 +5365,8 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
 /// value the concept's record does not hold, does not stop the replica:
 /// it reads the branch again, the concept still answers the row it
 /// derives of another subject, and an unrelated read answers as before.
-/// The same fact of a subject the concept derives a row of hides that
-/// row: `it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`,
-/// a finding not fixed here.
+/// The same fact of a subject the concept derives a row of hides no row
+/// either: `it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject`.
 #[dialog_common::test]
 async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -5403,14 +5402,12 @@ async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result
     Ok(())
 }
 
-/// Finding, not fixed here, pinned as it is (it was so before this check
-/// was added): a fact of a concept's relation a peer wrote for a subject
-/// the concept derives a row of, of a value its record does not hold,
-/// hides that row. Data never breaks a working system: the derived row
-/// should answer, and the peer's fact be set aside and reported. A
-/// read-side change, for the maintainer; a fix flips the assertion.
+/// A fact of a concept's relation a peer wrote for a subject the concept
+/// derives a row of, of a value that is no record of it, does not hide that
+/// row from a reader of the record: the read elects among the values of the
+/// record's shape (#1753). Nothing reports the peer's fact yet.
 #[dialog_common::test]
-async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<()> {
+async fn it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook.submit(HOME).await?;
     let statement = dialog_query::AttributeStatement {
@@ -5431,8 +5428,8 @@ async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<
     let rows = report(&mut notebook, "(select (?t :todo/home {:name ?n}))").await?;
     assert_eq!(
         rows,
-        Vec::<String>::new(),
-        "the finding: the peer's fact hides the only row the concept derives"
+        vec![r#"(todo:1 :todo/home {:name "Tea"})"#],
+        "the peer's fact is no record, and hides none"
     );
     assert_eq!(
         report(&mut notebook, "(select (?t :todo/name ?n))").await?,
@@ -5442,11 +5439,11 @@ async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<
     Ok(())
 }
 
-/// A fact a peer wrote of a concept's relation, hiding the row the
-/// concept derives of its subject
-/// (`it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject`), is
-/// taken away by a primitive retract naming the attribute in full, which
-/// the check lets through, and the row answers again.
+/// A fact a peer wrote of a concept's relation, beside the row the concept
+/// derives of its subject
+/// (`it_answers_a_concepts_row_beside_a_peers_fact_of_its_subject`), is the
+/// newest value to a reader of any, and is taken away by a primitive retract
+/// naming the attribute in full, which the check lets through.
 #[dialog_common::test]
 async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retract() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -5466,8 +5463,11 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
     }
     dialog_repository::arrive(&notebook.branch, &notebook.operator, changes).await?;
     notebook.branch.refresh(&notebook.operator).await?;
-    let select = "(select (?t :todo/home {:name ?n}))";
-    assert_eq!(report(&mut notebook, select).await?, Vec::<String>::new());
+    let select = "(select (?t :todo/home ?v))";
+    assert_eq!(
+        report(&mut notebook, select).await?,
+        vec![r#"(todo:1 :todo/home "written by a peer")"#]
+    );
     notebook
         .submit(
             r#"(induce {:retract #{(:memory claim/one {:the :concept.todo/home :of todo:1 :is "written by a peer"})}})"#,

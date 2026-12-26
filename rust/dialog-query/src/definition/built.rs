@@ -38,7 +38,7 @@ use crate::rule::write::{Polarity, Write as EngineWrite, Writes};
 use crate::rule::{DeductiveRule, InductiveRule};
 use crate::schema::Schema;
 use crate::selective::{Ranking, Selective};
-use crate::type_system::{Primitive, Type as EngineType};
+use crate::type_system::{Among, Primitive, Type as EngineType};
 use crate::types::{Any, Typed};
 use crate::{Cardinality, Parameters, Premise as EnginePremise, Term as EngineTerm};
 use dialog_corpus::Relation;
@@ -796,9 +796,11 @@ fn said(kind: Option<&EngineType>) -> Said<(Option<Kind>, bool)> {
         let word = one.and_then(TypeWord::new).ok_or_else(unsaid)?;
         return Ok((Some(Kind::Type(word)), absent));
     };
-    if let Some(cases) = &refined.among {
-        let cases = Kind::Cases(cases.as_ref().clone());
-        return Ok((Some(cases), absent));
+    match refined.among.as_deref() {
+        Some(Among::Entities(cases)) => return Ok((Some(Kind::Cases(cases.clone())), absent)),
+        // No term is written with a shape: a plan's own.
+        Some(Among::Shapes(_)) => return Err(unsaid()),
+        None => {}
     }
     // A sized number type is every number, seen through it.
     let mut views = refined.views.iter();

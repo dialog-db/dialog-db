@@ -246,7 +246,39 @@ pub struct ConceptNarrowing {
     pub(crate) stored: bool,
 }
 
+/// Whether `kind` is of every value, so that it narrows no read.
+fn reads_any(kind: &Kind) -> bool {
+    matches!(kind, Kind::Primitive(p) if *p == Primitive::ALL || *p == Primitive::ANY)
+}
+
 impl ConceptNarrowing {
+    /// The narrowing that narrows nothing.
+    fn none() -> Self {
+        Self {
+            fields: Vec::new(),
+            exact_fields: Vec::new(),
+            stored: false,
+        }
+    }
+
+    /// `narrowing`, with the value of an attribute of any type narrowed to
+    /// `kind`, the type the caller reads it through ([`lens`]), unless it is
+    /// narrowed already. A constant and a blank of a type narrow nothing at
+    /// plan time, and a stored scan that is not told the type elects a value
+    /// of another one and passes over the value asked for.
+    fn electing(narrowing: Option<Arc<Self>>, kind: &Kind) -> Arc<Self> {
+        let kind = kind.without_interval();
+        let any = reads_any(&kind);
+        let mut narrowing = narrowing.unwrap_or_else(|| Arc::new(Self::none()));
+        let value = ConceptDescriptor::VALUE;
+        if !any && !narrowing.fields.iter().any(|(name, _)| name == value) {
+            Arc::make_mut(&mut narrowing)
+                .fields
+                .push((value.to_string(), kind));
+        }
+        narrowing
+    }
+
     /// Whether `narrowing` reads numbers [as stored](Self::stored).
     fn reads_stored(narrowing: Option<&Self>) -> bool {
         narrowing.is_some_and(|narrowing| narrowing.stored)
@@ -829,6 +861,7 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         if !self.terms.has_shapes() {
+            let narrowing = self.narrowed_to_shapes(narrowing);
             return self.conformed().evaluate_erased(
                 Box::pin(selection),
                 env,
@@ -855,12 +888,14 @@ impl ConceptQuery {
         let (terms, shapes) = self.terms.told_apart();
         let built: Pin<Box<dyn Selection + 'a>> =
             Box::pin(pattern::build(shapes.into(), selection));
-        ConceptQuery {
+        let query = ConceptQuery {
             predicate: self.predicate,
             terms,
-        }
-        .conformed()
-        .evaluate_erased(built, env, true, ranges, narrowing, descent)
+        };
+        let narrowing = query.narrowed_to_shapes(narrowing);
+        query
+            .conformed()
+            .evaluate_erased(built, env, true, ranges, narrowing, descent)
     }
 
     /// Evaluates the application. Where its terms hold a map or a list,
@@ -1117,12 +1152,38 @@ impl ConceptQuery {
                 // consumed, ranked past the values of its cell it
                 // displaced, so it competes as it would had its relation
                 // not been recursive.
+                let mut table = table;
+                let election = app.predicate.attribute_field().map(|(name, field)| {
+                    (name.to_string(), field.content_type(), Election::of(field))
+                });
+                // The type an attribute of any type is read through. A bound
+                // is no part of it: it is checked of the value elected.
+                let lens = match &election {
+                    Some((_, None, election)) if election.elects() => lens(&app.terms)
+                        .map(|kind| kind.without_interval())
+                        .filter(|kind| !reads_any(kind)),
+                    _ => None,
+                };
+                if let Some(kind) = &lens {
+                    let own = rules.implicit();
+                    let predicate = &app.predicate;
+                    table = Box::pin(fixpoint::with_stored_of(
+                        table, predicate, own, kind, env, &descent,
+                    ))
+                    .await?;
+                }
                 let mut table = fixpoint::read_out(table, &app.predicate);
-                if let Some((name, field)) = app.predicate.attribute_field() {
-                    let election = Election::of(field);
-                    if election.elects() {
-                        table = election.elect_component(table, name)?;
+                if let Some((name, _, election)) = &election
+                    && election.elects()
+                {
+                    // What the type does not read is a value of another
+                    // attribute, and is no candidate.
+                    if let Some(lens) = &lens {
+                        table.retain(|answer| {
+                            answer.row.get(name).is_some_and(|value| lens.reads(value))
+                        });
                     }
+                    table = election.elect_component(table, name)?;
                 }
                 match ConceptNarrowing::reads_stored(narrowing.as_deref()) {
                     true => fixpoint::hold(&mut table),
@@ -1661,6 +1722,12 @@ impl ConceptQuery {
                     let election = match app.predicate.attribute_field() {
                         Some((_, field)) => Election::of(field),
                         None => Election::plain(Cardinality::One),
+                    };
+                    let narrowing = match (&lens, &declared) {
+                        (Some(kind), None) if election.elects() => {
+                            Some(ConceptNarrowing::electing(narrowing, kind))
+                        }
+                        _ => narrowing,
                     };
                     let this_term = app.terms.get("this").cloned();
                     let key_operand = entry_key();
@@ -2337,6 +2404,50 @@ impl ConceptQuery {
             stored: true,
         };
         Some((query, Arc::new(narrowing)))
+    }
+
+    /// `narrowing`, with each field of any type that a map, a tuple or a list
+    /// is asked of, written out or of terms, narrowed to the values of its
+    /// shape: the term is that value, or the whole of the pattern, which
+    /// has its type ([`Parameters::told_apart`]).
+    fn narrowed_to_shapes(
+        &self,
+        narrowing: Option<Arc<ConceptNarrowing>>,
+    ) -> Option<Arc<ConceptNarrowing>> {
+        let shaped = |term: &Term<Any>| match term {
+            Term::Constant(Value::Composite(_)) => read_kind(term),
+            Term::Variable {
+                descriptor: Any(Some(kind)),
+                ..
+            } if kind.has_shape() => Some(kind.without_interval()),
+            _ => None,
+        };
+        let mut narrowing = narrowing;
+        for (name, term) in self.terms.iter() {
+            let Some(kind) = shaped(term) else { continue };
+            let Some((_, field)) = self
+                .predicate
+                .with()
+                .iter()
+                .find(|(field, _)| *field == name)
+            else {
+                continue;
+            };
+            if field.content_type().is_some() {
+                continue;
+            }
+            let name = match self.predicate.attribute_field() {
+                Some(_) => ConceptDescriptor::VALUE,
+                None => name,
+            };
+            let narrowing = narrowing.get_or_insert_with(|| Arc::new(ConceptNarrowing::none()));
+            if !narrowing.fields.iter().any(|(known, _)| known == name) {
+                Arc::make_mut(narrowing)
+                    .fields
+                    .push((name.to_string(), kind));
+            }
+        }
+        narrowing
     }
 
     /// Plan-time narrowing for this concept read: undeclared fields narrowed

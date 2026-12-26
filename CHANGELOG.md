@@ -1077,10 +1077,6 @@ What this changes for you:
   :a)`, the value does.
 - To ask whether the value elected among every type is `:a`, read it in a rule
   of its own and compare what that concludes.
-- Not yet so where a rule concludes into the relation read
-  ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)): with `1` and then
-  `"x"` stored in `:k/e` and a `deduce` that concludes `:k/e`, `(?t :k/e ?v) (?v
-  = 1)` holds in a select and not in a rule, an effect or an `induce`.
 - A tie refuses nothing it did not refuse: a constant no value of the
   variable's type equals holds of no row, as before.
 
@@ -1798,7 +1794,7 @@ There is one definition now, and every read asks it:
 What this changes for you:
 
 - **A number written in a read**, `(?p :a/f 1)`, finds the `1` and the `1.0` and not the `1.5`, in a select and in the body of a `deduce`, a rule and a concept alike. A constant given for a concept's member meets the number the concept concluded.
-- **A constant read of a derived field of one value**, `(?p :d/v 1)`, elects among the values of the constant's type in a rule, a concept, an effect and an `induce`, as it did in a select and does over a stored field. Where two rules conclude a `1` and an `"x"` for one entity, those forms found neither before. Where the two values are both stored, and some rule concludes into the field too, those forms still miss the older one ([#1530](https://github.com/dialog-db/dialog-db/issues/1530)).
+- **A constant read of a derived field of one value**, `(?p :d/v 1)`, elects among the values of the constant's type in a rule, a concept, an effect and an `induce`, as it did in a select and does over a stored field. Where two rules conclude a `1` and an `"x"` for one entity, those forms found neither before.
 - **`coalesce`** meets a number another read bound by its value, so a chosen `1.0` meets a natural `1` in every premise order.
 - **A number under a claim that reads it as another.** A peer's `4.3` stored under `integer` is found by the constant `4.3`, not by `4`. A variable still reads it as `4`. A constant the claim's type reads no number as, `-3` under `natural`, answers nothing.
 - **A literal where a `float` stands** is still the float nearest it, in a write, a read, under `unless` and in `(?v = K)` alike, and is met exactly after that: `9007199254740993` is `9007199254740992.0`. A natural 2^53 + 1 that a peer or an older release stored under `float` is therefore found by no literal under that claim, while a variable reads it as 2^53. A decimal `0.10000000000000000001` stored beside a `0.1` is not found by `0.1`.
@@ -5138,6 +5134,90 @@ What this changes for you:
 
 Why: a peer can write any bytes under any entity, and must not be able to
 turn off a rule by it.
+
+### A map, a tuple or a list in a read elects among the values of its shape
+
+[#1850](https://github.com/dialog-db/dialog-db/pull/1850), for
+[#1753](https://github.com/dialog-db/dialog-db/issues/1753).
+
+A field of one value may hold `[4 5]` and, newer, `4`. `(?t :k/e 4)` elects
+among the numbers. `(?t :k/e [4 ?x])` elected among all values, met the `4`, and
+found nothing. Now a shape says what is elected among as a constant does: the
+values that match it once each value written in it is a blank of its type, and
+each variable one of the type it has in the rule.
+
+What this changes for you:
+
+- `[4 5]`, `[4 ?x]`, `{:k 4}` and `(?v = [4 ?x])` pass over a newer value of
+  another kind, of another length, with other keys, or whose members are of
+  other types. It is so in a select, a rule, a concept, an effect, an `induce`
+  and a live query, beside rules that conclude the field, on a cycle of them or
+  not, and for `(unless (?t :k/e ?v))` where `?v` is equal to a shape.
+- A newer value of the same shape still stands and hides the older one: with
+  `[6 5]` newer than `[4 5]`, `[4 ?x]` finds nothing.
+- A type counts: with a newer `[4 "a"]`, `[4 (integer ?x)]` finds the `[4 5]`,
+  as does `[4 ?x]` where another premise makes `?x` an integer. `[4 ?x]` alone
+  elects the `[4 "a"]`.
+- A shape with a rest, `[4 ... ?r]` or `{:k ?x ... _}`, elects among the longer
+  values too. That a variable stands twice, `[?x ?x]`, is no type: a newer
+  `[1 2]` stands and does not match.
+- A member is the number it is: `{:m (natural ?v)}` finds the `{:m 4}` beside a
+  newer `{:m 4.3}`.
+- What a rule writes or ties is as before: a head `[(natural ?a)]` over a
+  stored `4.3` concludes `[4.3]`, though the plain head `(natural ?a)`
+  concludes `4`.
+- Under `unless`, a map or a tuple of a variable that another premise types
+  calls absent only what the read outside `unless` does not find. The plain
+  variable there is still read as of any type (#1851).
+- A fact a peer wrote of a concept's relation, of a value that is no record of
+  the concept, no longer hides the row the concept derives of that subject from
+  a read of the record, `(?t :todo/home {:name ?n})`. A read of any value,
+  `(?t :todo/home ?v)`, still gives the newest of the two, and nothing reports
+  the peer's fact yet.
+- In the Rust API, `Refinement::among` holds an `Among`: the entities of a
+  listing, or shapes.
+
+Why: a read finds the newest value it could be asking for. A value of a shape it
+cannot match is none, and must not make a value that matches unreachable.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and there is nothing to run. Stored rules answer by
+this once this release reads them, so a replica of an older release may derive
+differently until it is upgraded.
+
+### A field a rule concludes into elects among the values of the type asked for
+
+[#1799](https://github.com/dialog-db/dialog-db/pull/1799), for
+[#1530](https://github.com/dialog-db/dialog-db/issues/1530).
+
+A field of one value may hold `1` and then `"x"`, and a read for a number
+answers `1`. Once a rule concluded into the same relation, the read elected
+`"x"` before it looked at the type, and found nothing.
+
+What this changes for you:
+
+- With `1` and then `"x"` stored in `:k/e`, and a `deduce` that concludes
+  `:k/e`, `(?t :k/e ?v) (?v = 1)` and `(?t :k/e 1)` answer `1` in a rule, a
+  concept, an effect and an `induce`, as they do where no rule concludes there.
+  `unless` over such a read no longer holds.
+- The same goes for a written entity or text, and for a blank with a type,
+  `(?t :k/e (integer _))`.
+- So it is where the rules are on a cycle, `(deduce (?x :k/e ?v) (?x :k/up ?y)
+  (?y :k/e ?v))`. The value such a read elects is an answer to that read
+  alone, so it may be one the rules of the cycle conclude nothing from. Two
+  reads on a cycle still differ (#1824): that of a rule on it which itself
+  reads by a type, and one whose own typed variable changes what it concludes.
+- A read of any type, `(?t :k/e ?v)`, elects the newest value of all, as before.
+
+Why: that a rule may conclude a relation should not change what a stored value
+of it answers.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten and there is nothing to run. A stored rule with such
+a read answers by this once it is read by this release, so a replica of an older
+release may derive differently until it is upgraded.
 
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 

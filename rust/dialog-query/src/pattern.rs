@@ -271,6 +271,18 @@ impl Pattern {
         Pattern::List(ListPattern::tuple(items.into_iter().map(Into::into)))
     }
 
+    /// The pattern that holds the members of `composite`, each a constant.
+    /// `None` for a set, whose members no pattern names, and for a map no
+    /// pattern can be written of.
+    pub(crate) fn holding(composite: &Composite) -> Option<Self> {
+        match composite.kind() {
+            CompositeKind::Map => Self::map(composite.entries()).ok(),
+            CompositeKind::Tuple => Some(Self::tuple(composite.items())),
+            CompositeKind::List => Some(Self::list(composite.items())),
+            _ => None,
+        }
+    }
+
     /// The leaf this pattern is, when it is one.
     pub fn as_term(&self) -> Option<&Term<Any>> {
         match self {
@@ -766,7 +778,13 @@ fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
         Term::Constant(constant) => value == constant || value.reads_as(constant),
         Term::Variable { name: None, .. } => term
             .kind()
-            .is_none_or(|kind| kind.admits(value) || kind.view(value.clone()).is_some()),
+            // Only a number is read as another value. What is no number is
+            // asked of the type once: a type may hold a shape whose own
+            // leaves hold others, and twice at each would double with depth.
+            .is_none_or(|kind| {
+                kind.admits(value)
+                    || (value.data_type().is_number() && kind.view(value.clone()).is_some())
+            }),
         variable => row.bind(variable, value.clone()).is_ok(),
     }
 }

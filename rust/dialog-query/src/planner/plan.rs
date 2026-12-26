@@ -21,8 +21,8 @@ use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
 use crate::try_stream;
-use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
+use crate::type_system::{Among, Primitive};
 use crate::types::Any;
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
@@ -746,6 +746,9 @@ pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
                         |(name, kind)| Term::typed_var(name.to_string(), kind),
                     )
             });
+            // A map or a list written in a field is of the shape it has with
+            // the types the rule gives its variables.
+            let terms = terms.of_shapes(|shape| Equality::typed_side(shape.clone(), types));
             Premise::Unless(Negation(Proposition::Concept(ConceptQuery {
                 terms,
                 predicate: query.predicate,
@@ -765,7 +768,10 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
     };
     let membership = own.primitive_part();
     let kept = membership.intersect(tied.primitive_part())?;
-    (kept != membership).then(|| Kind::from(kept))
+    match tied.refinement().and_then(|refined| refined.among.as_ref()) {
+        Some(among) if matches!(among.as_ref(), Among::Shapes(_)) => own.with_shapes(among),
+        _ => (kept != membership).then(|| Kind::from(kept)),
+    }
 }
 
 /// `constraint` with each number written out on one side of a comparison
