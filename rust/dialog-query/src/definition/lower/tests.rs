@@ -1197,3 +1197,49 @@ fn it_refuses_a_coalesce_of_a_blank() {
         "?1",
     ));
 }
+
+/// A constant in a cell of `coalesce`, or a number that a formula gives, is
+/// lowered as the variable tied to it is, and answers the same.
+#[dialog_common::test]
+async fn it_reads_a_constant_in_a_cell_as_a_variable_tied_to_it() -> anyhow::Result<()> {
+    let one = "(_ claim/one {:the :a/n :of ?0 :is ?3})";
+    let facts = [Value::Float(3.5), Value::Float(4.25)];
+    for (tied, placed, given, held) in [
+        (
+            "(4.0 = ?2) ({:source ?2 :fallback 4.0} coalesce ?1)",
+            "({:source 4.0 :fallback 4.0} coalesce ?1)",
+            "?1",
+            2,
+        ),
+        (
+            "(?2 = 5) ({:source ?3 :fallback ?2} coalesce ?1)",
+            "({:source ?3 :fallback 5} coalesce ?1)",
+            "?1",
+            2,
+        ),
+        (
+            "(?2 = 4) (?3 math/truncate ?2)",
+            "(?3 math/truncate 4)",
+            "?3",
+            1,
+        ),
+        (
+            "(?2 = 9007199254740993) (?3 math/truncate ?2)",
+            "(?3 math/truncate 9007199254740993)",
+            "?3",
+            0,
+        ),
+        (
+            "(?2 = 4) (unless (?3 math/truncate ?2))",
+            "(unless (?3 math/truncate 4))",
+            "?3",
+            1,
+        ),
+    ] {
+        let tied = answers(&concluding(&format!("{one} {tied}"), given), &facts).await?;
+        let placed = answers(&concluding(&format!("{one} {placed}"), given), &facts).await?;
+        assert_eq!(tied, placed, "{given}");
+        assert_eq!(tied.len(), held, "{tied:?}");
+    }
+    Ok(())
+}

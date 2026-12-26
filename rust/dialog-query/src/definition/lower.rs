@@ -67,6 +67,9 @@ const ARITHMETIC: [&str; 8] = [
     "math/truncate",
 ];
 
+/// The formulas that give a whole number of any sign, whatever they are given.
+const WHOLE: [&str; 3] = ["math/floor", "math/round", "math/truncate"];
+
 /// The formula that names an entity by a record.
 const ENTITY_FROM: &str = "entity/from";
 
@@ -452,8 +455,12 @@ fn viewed(when: &mut Vec<Member>, writes: &mut [&mut Vec<Write>]) -> Result<(), 
             Written::Each(is) => terms_of(is, &mut |term| view(term, false)),
         }
     }
+    if let Some(refused) = refused {
+        return Err(refused);
+    }
+    name_constants(when, &mut taken, &mut made);
     when.append(&mut made);
-    refused.map_or(Ok(()), Err)
+    Ok(())
 }
 
 /// `each` of the terms of `shape`, with `alone`, but for what may be absent:
@@ -471,6 +478,51 @@ fn present(shape: &mut Shape, alone: bool, each: &mut dyn FnMut(&mut Term, bool)
             for held in &mut items.first {
                 present(held, alone, each);
             }
+        }
+    }
+}
+
+/// Names each constant among `members` that stands in a cell the engine takes
+/// a variable of its value in and not the value itself, the source of a
+/// `coalesce` and the whole number a formula of [`WHOLE`] gives, and says in
+/// `made` what it equals. So `(4.0 = ?0)` beside `({:source ?0 :fallback 4.0}
+/// coalesce ?1)` is lowered with the number in the place of `?0` as it is
+/// without.
+fn name_constants(members: &mut [Member], taken: &mut BTreeSet<String>, made: &mut Vec<Member>) {
+    let mut at = 0;
+    let mut name = |shape: &mut Shape| {
+        let name = loop {
+            at += 1;
+            let name = format!("[{at}]");
+            if taken.insert(name.clone()) {
+                break name;
+            }
+        };
+        let variable = Shape::Term(Term::Variable { name, kind: None });
+        let constant = std::mem::replace(shape, variable.clone());
+        made.push(Member::Holds(Premise::Constraint(Constraint {
+            left: variable,
+            is: Comparison::Equal,
+            right: constant,
+        })));
+    };
+    for member in members {
+        let Premise::Formula(formula) = premise_of(member) else {
+            continue;
+        };
+        let cell = match formula.name.as_str() {
+            "coalesce" => match &mut formula.input {
+                Shape::Record { entries, .. } => entries
+                    .iter_mut()
+                    .find(|(key, _)| matches!(key, Value::String(key) if key == "source"))
+                    .map(|(_, held)| held),
+                _ => None,
+            },
+            whole if WHOLE.contains(&whole) => Some(&mut formula.output),
+            _ => None,
+        };
+        if let Some(cell @ Shape::Term(Term::Constant(_))) = cell {
+            name(cell);
         }
     }
 }
