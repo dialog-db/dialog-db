@@ -188,6 +188,63 @@ async fn it_computes_a_natural_with_an_integer() -> Result<()> {
     Ok(())
 }
 
+/// An effect concludes what a rule and a select of its premises do, where the
+/// integer is computed with through a variable that is only equal to it.
+#[dialog_common::test]
+async fn it_computes_with_what_is_equal_to_an_integer() -> Result<()> {
+    let mut notebook = notebook().await?;
+    let (n, i) = ("(?p :a/n ?n)", "(?p :a/i ?i)");
+    let mut at = 0;
+    let mut wrong = Vec::new();
+    for (premises, made) in [
+        (
+            vec![n, i, "(?d = ?i)", "({:of ?n :with ?d} math/sum ?r)"],
+            4,
+        ),
+        (
+            vec![
+                n,
+                i,
+                "(?i = ?d)",
+                "({:of ?d :subtract ?n} math/difference ?r)",
+            ],
+            -10,
+        ),
+        (
+            vec![
+                n,
+                i,
+                "(?d = ?i)",
+                "(?e = ?d)",
+                "({:of ?n :times ?e} math/product ?r)",
+            ],
+            -21,
+        ),
+    ] {
+        for body in orders(&premises) {
+            at += 1;
+            for (form, rule) in [
+                ("rule", format!("(deduce (?p :made/rule{at} ?r) {body})")),
+                (
+                    "effect",
+                    format!("(induce {{:when #{{{body}}} :assert #{{(?p :made/effect{at} ?r)}}}})"),
+                ),
+            ] {
+                let made_by = format!(":made/{form}{at}");
+                let claim = format!("(claim ({made_by} integer) :xyz.made/{form}{at})");
+                let (_, refusal) = submitted(&mut notebook, &format!("{claim} {rule}")).await?;
+                let read = format!("(select (?p {made_by} {made}))");
+                let (rows, _) = submitted(&mut notebook, &read).await?;
+                if refusal.is_some() || rows.len() != 1 {
+                    wrong.push(format!("{rule}: {refusal:?} {rows:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// What may be rounded, or is no value of the field it is concluded into,
 /// is refused at the check in every order, and nothing is stored: a whole
 /// number with a float, and an integer into a natural.

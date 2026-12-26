@@ -440,6 +440,14 @@ impl TypeEnv {
         // operand waits for its own: `?m + ?d` of a natural `?m` and a
         // difference `?d` is one of integers.
         let made = Self::below_zero(&mut schemes, &equalities.both, &negative);
+        Self::type_tied_operands(
+            &mut ctx,
+            &schemes,
+            &equalities.both,
+            &made,
+            &mut current,
+            &mut narrowings,
+        );
         let mut settle = |ctx: &mut Context, waiting: &[(VarId, VarId)]| {
             Self::settle_schemes(ctx, &schemes, waiting, &mut current, &mut narrowings);
             Self::settle_equalities(
@@ -755,6 +763,99 @@ impl TypeEnv {
         !of.contains(ValueType::UnsignedInt) && of.contains(ValueType::SignedInt)
     }
 
+    /// The one variable that stands for all it is tied to by `equalities`, for
+    /// each variable that is.
+    fn standing(equalities: &[(VarId, VarId)]) -> HashMap<VarId, VarId> {
+        let mut stands: HashMap<VarId, VarId> = HashMap::new();
+        for (a, b) in equalities {
+            let of = |var: &VarId| stands.get(var).copied().unwrap_or(*var);
+            let (kept, other) = (of(a), of(b));
+            stands.insert(*a, kept);
+            stands.insert(*b, kept);
+            for stand in stands.values_mut().filter(|stand| **stand == other) {
+                *stand = kept;
+            }
+        }
+        stands
+    }
+
+    /// Give each operand of `schemes` that no read types the number type of a
+    /// variable that `equalities` tie it to and a read does, before the numbers
+    /// beside it give it theirs: `?d` of `(?d = ?i)` is an integer where `?i`
+    /// is, and `?n + ?d` of a natural `?n` one of integers. An operand that a
+    /// formula makes, one of `waiting`, is of the type it is computed in.
+    ///
+    /// Where the types read share none, the number is one of each, so it is of
+    /// the narrowest.
+    fn type_tied_operands(
+        ctx: &mut Context,
+        schemes: &[Scheme],
+        equalities: &[(VarId, VarId)],
+        waiting: &[(VarId, VarId)],
+        current: &mut HashMap<String, Kind>,
+        narrowings: &mut Vec<Narrowing>,
+    ) {
+        if schemes.is_empty() || equalities.is_empty() {
+            return;
+        }
+        let stands = Self::standing(equalities);
+        let mut names: Vec<(String, VarId)> = ctx
+            .named_vars()
+            .map(|(name, var)| (name.clone(), *var))
+            .collect();
+        names.sort_by(|(a, _), (b, _)| a.cmp(b));
+        // The types read of each variable that stands, in the order of the
+        // names that are.
+        let mut read: HashMap<VarId, Vec<Kind>> = HashMap::new();
+        for (_, var) in &names {
+            let held = Self::held(ctx, *var);
+            if let Some(stand) = stands.get(var)
+                && Self::number(&held).is_some()
+            {
+                read.entry(*stand).or_default().push(held);
+            }
+        }
+        for scheme in schemes {
+            for var in &scheme.operands {
+                let Some(kinds) = stands.get(var).and_then(|stand| read.get(stand)) else {
+                    continue;
+                };
+                if Self::number(&Self::held(ctx, *var)).is_some()
+                    || waiting.iter().any(|(made, _)| made == var)
+                {
+                    continue;
+                }
+                let (first, rest) = kinds.split_first().expect("a type that is read");
+                let shared = rest
+                    .iter()
+                    .try_fold(first.clone(), |held, kind| Self::shared(&held, kind));
+                let narrowest = || {
+                    let rank = |kind: &&Kind| Self::number(kind).map(Self::rank);
+                    kinds.iter().min_by_key(rank).cloned()
+                };
+                let Some(kind) = shared.or_else(narrowest) else {
+                    continue;
+                };
+                // One that can hold no such number is told by the equality.
+                if ctx
+                    .unify_values(&Inferred::Variable(*var), &Inferred::Static(kind))
+                    .is_err()
+                {
+                    continue;
+                }
+                let to = Self::resolve(ctx, *var);
+                for (name, _) in names.iter().filter(|(_, named)| named == var) {
+                    narrowings.push(Narrowing {
+                        variable: name.clone(),
+                        premise: scheme.premise.clone(),
+                        from: current.insert(name.clone(), to.clone()),
+                        to: to.clone(),
+                    });
+                }
+            }
+        }
+    }
+
     /// Say of each operand of `schemes` whether it may be below zero for
     /// what makes it ([`Scheme::below`]), by the formulas that do, the
     /// `equalities` between variables and the ones tied to a `negative`
@@ -768,17 +869,7 @@ impl TypeEnv {
         if schemes.is_empty() {
             return Vec::new();
         }
-        // One variable stands for all that are tied together.
-        let mut stands: HashMap<VarId, VarId> = HashMap::new();
-        for (a, b) in equalities {
-            let of = |var: &VarId| stands.get(var).copied().unwrap_or(*var);
-            let (kept, other) = (of(a), of(b));
-            stands.insert(*a, kept);
-            stands.insert(*b, kept);
-            for stand in stands.values_mut().filter(|stand| **stand == other) {
-                *stand = kept;
-            }
-        }
+        let stands = Self::standing(equalities);
         let of = |var: &VarId| stands.get(var).copied().unwrap_or(*var);
         let mut below: HashMap<VarId, Below> = negative
             .iter()
