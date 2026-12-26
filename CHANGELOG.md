@@ -54,6 +54,9 @@ What this changes for you:
   may write it as either: the number is of both. The engine refused such a
   write as the narrower type.
 - A rule shown back says the type of a number it writes, `(integer 4)`.
+- An effect that writes a whole number no float is, tied to a variable as in
+  `(?k = 9007199254740993)`, into a `float` field keeps the nearest float,
+  as it does where the number is written in the field itself.
 - A relation of many values, a member of a record, and a retraction compare
   numbers as they did, by the number stored.
 
