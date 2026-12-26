@@ -152,6 +152,53 @@ What this changes for you:
 
 Why: what a replica sets aside is reported, to a standing read too.
 
+### Breaking: an effect saved again unchanged is not installed again
+
+[#1804](https://github.com/dialog-db/dialog-db/pull/1804), for [#1762](https://github.com/dialog-db/dialog-db/issues/1762).
+
+An effect that is installed runs once over all that stands. Saving one that was
+installed already, unchanged, counted as installing it, so it fired again on
+everything it had fired on before. It now goes on from where it was.
+
+What this changes for you:
+
+- Saving a whole document again fires its effects on nothing that was there
+  before. The same holds for an effect a peer saves again in the layer that
+  holds it.
+- A new device that pulls an effect together with the facts it fires on, and
+  then saves the effect, fires nothing on them: the save changes nothing.
+- An effect taken back and saved in one commit was never gone for the replica
+  that commits it, and is not installed there. A replica that receives the two
+  sees it taken back and saved anew, and fires it on all that stands, as it
+  does for one that a peer moves from one layer to another. So does the
+  replica that takes it back in one commit and saves it in a later one.
+- To run an effect over everything again, retract it, commit, and save it.
+- An effect that never ran over what stands does so when it is saved:
+  - one whose index row was here without its body;
+  - one that a handle put into a session layer, once it is saved into the
+    primary or a durable layer. Nothing keeps whether a session's effect ran,
+    so one that did fires again there, as it did before. Say a commit saves
+    `on cmd/done` into `session:` and it logs `doc:1`: saved into the primary
+    later, it logs `doc:1` once more. Nothing is lost by it;
+  - one saved into another layer, while the only layer that held it does not
+    read;
+  - one first saved on the branch alone, once it is saved through a stack.
+    It then fires on what the branch alone did not show it, and on nothing
+    else.
+
+Why: an effect that sends or charges did so twice because a document was
+saved, not because anything happened.
+
+#### Compatibility and migration
+
+- Nothing synced changes, and nothing is rewritten. A replica keeps, for
+  itself, the effects it installed on the branch alone and in no stack since.
+  An effect installed so by an older release is in no such list, and fires
+  nothing when it is saved again through a stack.
+- An older release beside this one still fires an effect again when it
+  receives one saved again, so its log may hold what a newer replica's does
+  not.
+
 ### A live query over a keyed collection answers as a fresh one does
 
 [#1772](https://github.com/dialog-db/dialog-db/pull/1772), for [#1765](https://github.com/dialog-db/dialog-db/issues/1765) and [#1766](https://github.com/dialog-db/dialog-db/issues/1766).
@@ -199,6 +246,28 @@ Why: how many rows there are is not part of the question.
 - Nothing stored or synced changes, and there is nothing to run. A rule that
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
+
+### A refusal of tied variables names what you wrote, in one order
+
+[#1805](https://github.com/dialog-db/dialog-db/pull/1805), for [#1251](https://github.com/dialog-db/dialog-db/issues/1251).
+
+[#1752](https://github.com/dialog-db/dialog-db/pull/1752) gave a select whose
+equalities tie its variables one verdict in every order of its premises. The
+words of two refusals still followed the order.
+
+What this changes for you:
+
+- A refusal names a variable the select reports as you wrote it, `?a`, and not
+  `c0`, the name of a column of the report.
+- "is tied to both 1.5 and 5" names every constant the variables are tied to
+  and every one of those variables, in one order: "is tied to 5, 6 and 7" where
+  it named two of the three.
+
+Why: a refusal that names what is not in the document cannot be acted on.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
 
 ### Breaking: a commit reads the cells it writes to together
 
@@ -2309,6 +2378,98 @@ What this changes for you:
 
 Why: an answer that depends on which rule was read first is no answer.
 
+### Breaking: a claim is stored, and a name a document does not claim is looked up
+
+[#1558](https://github.com/dialog-db/dialog-db/pull/1558), for [#1484](https://github.com/dialog-db/dialog-db/issues/1484).
+
+A claim was known to the analyzer that read it and to nothing else, so every
+document had to write the claim of every name it used. Applying a document
+stores its claims now, and `check_on` reads a document against them:
+
+```clj
+; one document
+(claim (:todo/title text) :app.todo/title)
+
+; a later one, on this replica or on another that synced it
+(select (?t :todo/title ?x))
+```
+
+What this changes for you:
+
+- `check_on(&analyzer, &store, text, &env)` and `check_forms_on` are
+  `check` and `check_forms` against a database. Every name the document uses
+  and does not claim is asked for, all together; a document that claims every
+  name it uses reads nothing. `check` and `check_forms` ask nothing, as before.
+- A document's own claim of a name comes first, whatever the database holds.
+- Two claims of a name that a use cannot tell apart are refused,
+  `Error::Contested`, with the claims to choose from: two of one type under
+  different relations, or one relation claimed one value a subject and many.
+  Write the one you mean in the document. Claims of different types stand
+  beside each other, told apart by a use that fits one of them, `(text ?x)`
+  of a claim of `text` and one of `natural`. A use that fits two is refused
+  too, though it writes the type of one: `(text ?x)` where one is of `text`
+  and one of `any`. In one document the claim of that type is taken, as
+  before.
+- **A claim a peer syncs can make a name ambiguous.** That refuses text checked
+  anew that uses the name without claiming it, a document you evaluated before
+  included. No stored rule, open query or stored fact changes. A host that
+  evaluates its own documents at every start should claim in each the names it
+  uses; `Checked::taken` gives, for every name taken from the database, the
+  line to write.
+- What a peer wrote under a name that is no claim is set aside:
+  `Checked::set_aside`, and a warning at the first form that uses the name.
+- `@name` on a claim gives it another short name, and a document may use
+  either. It takes neither a `*` nor a `!`. The claim is stored under it as it is
+  under the first. `@my/tag` on a claim is said of the claim's own entity,
+  `claim:…`, no longer of the attribute's.
+- A retraction by a name with more than one claim is refused too where one of
+  them came from the database, whatever type it writes: a fact of ours could be
+  left standing, and nothing said. Claim the name in the document to say which.
+- Names are looked up where a fact read with no `:in` is, in `:memory`. A claim
+  that another layer alone holds, a session's say, is not used. The overlay of a
+  branch is `:session` to the branch, and to a stack over it, whose session layer
+  is its own, a part of `:memory`, as it is for every fact.
+- A claim is stored under its short name, so one read of the name gives it. An
+  app that writes its claims beside a rule, a write or a read, or describes them,
+  waits no longer than before, and for nothing when it evaluates the document
+  again. A document of claims with nothing said of them and nothing else waits
+  longer than it did, whether the claims are stored already or not: it asks
+  whether they are, and stores them, in fewer round trips than it takes to
+  write one fact. A name that is not claimed is looked up. The first time a
+  replica uses one, a document that makes a rule or an effect of it waits for one
+  round trip more than with the name known, and still for fewer than the same
+  document waited for with its claims. Others wait no more.
+- A document that writes its claims reads the first facts of its selects while it
+  asks whether the claims are stored, so on such a replica 16 claims and 16
+  selects wait for 2 round trips and not 3.
+- Opening a stack reads where the primary points its layers beside which layers
+  it declares, not after, which is one round trip less on a replica that holds
+  neither where the two lie in different blocks. `Transaction::read_ahead` and
+  `StackTransaction::read_ahead` are new: they read what the commit reads
+  whatever it writes, and nothing where an earlier commit left it.
+- `(retract claim:…)` takes a claim back, under every name it has.
+- A claim that is stored is not written again, nor is what is said of it, `@name`,
+  `@my/tag` or the comment above it, so a document of claims and reads makes no
+  revision when it is evaluated again. A description changed and changed back is
+  written, so the last one given is the one read.
+- `Did::Claimed`, `DeclaredClaim::stored` and `Error::Contested` are new.
+  `Claim::refers` gives the entity the claim is stored as.
+- What a concept declares for itself is not stored as a claim. To use a
+  concept by its name in a later document, write a claim of it beside its
+  definition, `(claim (:todo/card* {:title text}) :app.todo/card)`, or define
+  it again there. A claim written later, under another relation, reads nothing.
+
+Why: what a name means belongs with the data it names, where every replica
+reads the same.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A claim is stored
+  when a document that writes it is next applied; until then its name is not
+  found by `check_on`.
+- An older release reads such a database as before, and has no use for the new
+  facts, `dialog.claim/value` on the entity the short name is, `todo/title:`.
+
 ### A cold read or commit ends however few requests the transport carries at once
 
 [#1627](https://github.com/dialog-db/dialog-db/pull/1627), for [#1383](https://github.com/dialog-db/dialog-db/issues/1383).
@@ -2470,98 +2631,6 @@ What this changes for you:
 Why: which layers a deduction cites is data, and one entity's facts,
 which a peer may have written, must not stop a read from answering the
 rest.
-
-### Breaking: a claim is stored, and a name a document does not claim is looked up
-
-[#1558](https://github.com/dialog-db/dialog-db/pull/1558), for [#1484](https://github.com/dialog-db/dialog-db/issues/1484).
-
-A claim was known to the analyzer that read it and to nothing else, so every
-document had to write the claim of every name it used. Applying a document
-stores its claims now, and `check_on` reads a document against them:
-
-```clj
-; one document
-(claim (:todo/title text) :app.todo/title)
-
-; a later one, on this replica or on another that synced it
-(select (?t :todo/title ?x))
-```
-
-What this changes for you:
-
-- `check_on(&analyzer, &store, text, &env)` and `check_forms_on` are
-  `check` and `check_forms` against a database. Every name the document uses
-  and does not claim is asked for, all together; a document that claims every
-  name it uses reads nothing. `check` and `check_forms` ask nothing, as before.
-- A document's own claim of a name comes first, whatever the database holds.
-- Two claims of a name that a use cannot tell apart are refused,
-  `Error::Contested`, with the claims to choose from: two of one type under
-  different relations, or one relation claimed one value a subject and many.
-  Write the one you mean in the document. Claims of different types stand
-  beside each other, told apart by a use that fits one of them, `(text ?x)`
-  of a claim of `text` and one of `natural`. A use that fits two is refused
-  too, though it writes the type of one: `(text ?x)` where one is of `text`
-  and one of `any`. In one document the claim of that type is taken, as
-  before.
-- **A claim a peer syncs can make a name ambiguous.** That refuses text checked
-  anew that uses the name without claiming it, a document you evaluated before
-  included. No stored rule, open query or stored fact changes. A host that
-  evaluates its own documents at every start should claim in each the names it
-  uses; `Checked::taken` gives, for every name taken from the database, the
-  line to write.
-- What a peer wrote under a name that is no claim is set aside:
-  `Checked::set_aside`, and a warning at the first form that uses the name.
-- `@name` on a claim gives it another short name, and a document may use
-  either. It takes neither a `*` nor a `!`. The claim is stored under it as it is
-  under the first. `@my/tag` on a claim is said of the claim's own entity,
-  `claim:…`, no longer of the attribute's.
-- A retraction by a name with more than one claim is refused too where one of
-  them came from the database, whatever type it writes: a fact of ours could be
-  left standing, and nothing said. Claim the name in the document to say which.
-- Names are looked up where a fact read with no `:in` is, in `:memory`. A claim
-  that another layer alone holds, a session's say, is not used. The overlay of a
-  branch is `:session` to the branch, and to a stack over it, whose session layer
-  is its own, a part of `:memory`, as it is for every fact.
-- A claim is stored under its short name, so one read of the name gives it. An
-  app that writes its claims beside a rule, a write or a read, or describes them,
-  waits no longer than before, and for nothing when it evaluates the document
-  again. A document of claims with nothing said of them and nothing else waits
-  longer than it did, whether the claims are stored already or not: it asks
-  whether they are, and stores them, in fewer round trips than it takes to
-  write one fact. A name that is not claimed is looked up. The first time a
-  replica uses one, a document that makes a rule or an effect of it waits for one
-  round trip more than with the name known, and still for fewer than the same
-  document waited for with its claims. Others wait no more.
-- A document that writes its claims reads the first facts of its selects while it
-  asks whether the claims are stored, so on such a replica 16 claims and 16
-  selects wait for 2 round trips and not 3.
-- Opening a stack reads where the primary points its layers beside which layers
-  it declares, not after, which is one round trip less on a replica that holds
-  neither where the two lie in different blocks. `Transaction::read_ahead` and
-  `StackTransaction::read_ahead` are new: they read what the commit reads
-  whatever it writes, and nothing where an earlier commit left it.
-- `(retract claim:…)` takes a claim back, under every name it has.
-- A claim that is stored is not written again, nor is what is said of it, `@name`,
-  `@my/tag` or the comment above it, so a document of claims and reads makes no
-  revision when it is evaluated again. A description changed and changed back is
-  written, so the last one given is the one read.
-- `Did::Claimed`, `DeclaredClaim::stored` and `Error::Contested` are new.
-  `Claim::refers` gives the entity the claim is stored as.
-- What a concept declares for itself is not stored as a claim. To use a
-  concept by its name in a later document, write a claim of it beside its
-  definition, `(claim (:todo/card* {:title text}) :app.todo/card)`, or define
-  it again there. A claim written later, under another relation, reads nothing.
-
-Why: what a name means belongs with the data it names, where every replica
-reads the same.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten and there is nothing to run. A claim is stored
-  when a document that writes it is next applied; until then its name is not
-  found by `check_on`.
-- An older release reads such a database as before, and has no use for the new
-  facts, `dialog.claim/value` on the entity the short name is, `todo/title:`.
 
 ### Breaking: a fold in a named layer folds that layer wherever its definition is read
 
