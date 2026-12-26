@@ -2,9 +2,10 @@
 //! triggers: with a thousand held it reads the blocks it reads with none,
 //! and fetches none.
 //!
-//! The first commit after a pull is the exception: it learns what the
-//! branch's rules watch by a scan that grows with them (#1489), so what
-//! that commit costs is not asserted here.
+//! A commit after a pull that brings an effect is the exception: it asks
+//! which of the bodies held before the effect replaces, by a scan that grows
+//! with them (#1904). Its round trips are bounded here, and its blocks are
+//! not.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use dialog_query::InductiveRule;
 use dialog_query::rule::canonical::Label;
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use futures_util::StreamExt as _;
 use serde_json::json;
@@ -75,8 +77,22 @@ fn effect(at: usize, on: &str) -> Result<InductiveRule> {
 /// pulled it, and the env the pull was counted in.
 async fn cold<S: PeerSpace>(
     holds: Holds,
-    (session, peer): (Peer<S, Session>, Peer<S>),
+    peers: (Peer<S, Session>, Peer<S>),
 ) -> Result<(Branch, Counting<Peer<S, Session>>)> {
+    let (branch, env, _) = cold_beside(holds, peers).await?;
+    Ok((branch, env))
+}
+
+/// [`cold`], with the replica that wrote what it pulled and the session of
+/// that one.
+async fn cold_beside<S: PeerSpace>(
+    holds: Holds,
+    (session, peer): (Peer<S, Session>, Peer<S>),
+) -> Result<(
+    Branch,
+    Counting<Peer<S, Session>>,
+    (Branch, Peer<VolatileSpace, Session>),
+)> {
     let seed = Seed::new(1313);
     let _entropy: entropy::Seeded = seed.entropy();
     let (operator, profile) = seed.session_with_peer().await;
@@ -143,7 +159,7 @@ async fn cold<S: PeerSpace>(
         .perform(&env)
         .await?
         .context("the replica adopts the head")?;
-    Ok((branch, env))
+    Ok((branch, env, (upstream, operator)))
 }
 
 /// What each of three commits of one plain fact read, as blocks read from
@@ -295,5 +311,45 @@ async fn it_reads_two_blocks_ahead_for_an_effect_saved_again() -> Result<()> {
     };
     assert!(ahead <= waits, "{ahead} round trips, not {waits}");
     assert!(brought <= needed + 2, "{brought} blocks, not {needed}");
+    Ok(())
+}
+
+/// The commit after a pull that brings an effect runs it over what stands.
+/// What that looks up is asked for beside the commit, so it takes the same
+/// round trips however many effects the replica holds.
+#[dialog_common::test]
+async fn it_catches_up_with_an_effect_in_three_round_trips() -> Result<()> {
+    for held in [300, 1_000] {
+        let peers = test_session_with_peer().await;
+        let holds = Holds::OwnTriggers(held);
+        let (branch, env, (upstream, operator)) = cold_beside(holds, peers).await?;
+        // The replica commits once, so that it has a mark to catch up from.
+        let ours = [text("plain/name", "id:ours", "ours")?];
+        let first = branch.transaction().integrate(ours.into_iter().collect());
+        first.commit().publish().perform(&env).await?;
+
+        let theirs = upstream
+            .transaction()
+            .assert(effect(50_000, "cmd.other/a")?);
+        theirs.commit().publish().perform(&operator).await?;
+        upstream.push().perform(&operator).await?.context("push")?;
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&env)
+            .await?
+            .context("the effect arrives")?;
+
+        env.reset();
+        let more = [text("plain/name", "id:more", "more")?];
+        let next = branch.transaction().integrate(more.into_iter().collect());
+        let next = next.commit().publish();
+        let (done, rounds) = env.rounds(Order::Together, next.perform(&env)).await;
+        done?;
+        assert!(
+            rounds.len() <= 3,
+            "{} round trips with {held} effects held: {rounds:?}",
+            rounds.len()
+        );
+    }
     Ok(())
 }
