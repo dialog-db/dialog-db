@@ -45,7 +45,7 @@ use crate::placement::{branch_revision_attr, branch_tree_attr, tree_value};
 use crate::stack::durable::{Pointed, elected, pointed};
 use crate::{
     Branch, CommitError, Download, LayerDeclaration, LayerType, PullError, Repository,
-    RepositoryExt as _, Stack, SyncError, TreeReference,
+    RepositoryExt as _, Stack, StackEnv, SyncError, TreeReference,
 };
 
 pub(super) fn notes() -> Entity {
@@ -73,9 +73,9 @@ pub(super) fn noted(id: &str, asserted: bool) -> Changes {
 
 /// The notes a read of `memory:notes` through `stack` finds, by id,
 /// sorted.
-pub(super) async fn read<S: PeerSpace>(
+pub(super) async fn read<Env: StackEnv + 'static>(
     stack: &Stack,
-    operator: &Peer<S, Session>,
+    operator: &Env,
 ) -> Result<Vec<String>> {
     let query = AttributeQuery::from(
         Term::<QueryRelation>::from(QueryRelation::from("doc/note".parse::<Relation>().unwrap()))

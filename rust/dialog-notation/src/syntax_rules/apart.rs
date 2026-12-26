@@ -7,7 +7,7 @@
 //! neither author knew of the other's rule.
 //!
 //! Which pairs are told of is said by rules of Dialog's own over
-//! `:syntax/origin*` and the relations a conclusion is read by
+//! `:syntax-origin*` and the relations a conclusion is read by
 //! ([`RULES`]), evaluated by the engine as any rule is. They are asked
 //! only about a form that two rules concluded different things of, and
 //! are compiled the first time there is one, so a compile with no such
@@ -44,23 +44,23 @@ pub(super) const RULES: &str = r#"
 (claim (:syntax-rule/compiled* any) :syntax.rule/compiled)
 (claim (:syntax-rule/apart* any) :syntax.rule/apart)
 (deduce (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
-  (?form :syntax/origin* {:concluded ?made :rule ?rule} :in :session)
-  (?form :syntax/expansion* ?made :in :session))
+  (?form :syntax-origin* {:concluded ?made :rule ?rule} :in :session)
+  (?form :syntax-expansion* ?made :in :session))
 (deduce (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
-  (?form :syntax/origin* {:concluded ?made :rule ?rule} :in :session)
-  (?form :syntax/claim* ?made :in :session))
+  (?form :syntax-origin* {:concluded ?made :rule ?rule} :in :session)
+  (?form :syntax-claim* ?made :in :session))
 (deduce (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
-  (?form :syntax/origin* {:concluded ?made :rule ?rule} :in :session)
-  (?form :syntax/deduction* ?made :in :session))
+  (?form :syntax-origin* {:concluded ?made :rule ?rule} :in :session)
+  (?form :syntax-deduction* ?made :in :session))
 (deduce (?form :syntax-rule/compiled* {:concluded ?made :rule ?rule})
-  (?form :syntax/origin* {:concluded ?made :rule ?rule} :in :session)
-  (?form :syntax/induction* ?made :in :session))
+  (?form :syntax-origin* {:concluded ?made :rule ?rule} :in :session)
+  (?form :syntax-induction* ?made :in :session))
 (deduce (?form :syntax-rule/apart* {:one ?one :other ?other})
   (?form :syntax-rule/compiled* {:concluded ?made :rule ?one})
   (?form :syntax-rule/compiled* {:concluded ?its :rule ?other})
   (?same = {:concluded ?made :rule ?other})
   (unless (?form :syntax-rule/compiled* ?same))
-  (unless (?one :syntax/approved-with* ?other :in :session)))
+  (unless (?one :syntax-approved-with* ?other :in :session)))
 (select (?form :syntax-rule/apart* ?pair :in ?layer))
 "#;
 

@@ -679,7 +679,7 @@ impl<'a, E: Writer> Session<'a, E> {
     /// The title of `item` one layer holds, read from that layer alone.
     async fn title_in(&mut self, layer: &str, item: &str) -> Result<Vec<String>> {
         self.rows(&format!(
-            "(select ({layer} claim/one {{:the :app.todo/title :of {item} :is ?title}}))"
+            "(select ({layer} claim-one {{:the :app.todo/title :of {item} :is ?title}}))"
         ))
         .await
     }
@@ -764,7 +764,7 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
     at.on_todo(&t, "done", &Typed::default()).await?;
     assert_eq!(
         at.rows(&format!(
-            "(select (:memory claim/one {{:the :app.todo/done :of {t} :is ?done}}))"
+            "(select (:memory claim-one {{:the :app.todo/done :of {t} :is ?done}}))"
         ))
         .await?,
         [format!("(app.todo {t} done: false)")],
@@ -3025,7 +3025,7 @@ async fn it_creates_layers_beside_a_position_that_does_not_parse() -> Result<()>
     Ok(())
 }
 
-/// The names no layer can have (`layer/memory`): empty, which is Base's,
+/// The names no layer can have (`layer-memory`): empty, which is Base's,
 /// with a space, shaped like a path, or holding a `:`.
 const NO_LAYER: [&str; 6] = ["", "my draft", "../x", "a/b", "..", "a:b"];
 
@@ -3273,7 +3273,7 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
         "row b: T once, its title from draft; U appears"
     );
     let done_in = |layer: &str| {
-        format!("(select ({layer} claim/one {{:the :app.todo/done :of {t} :is ?done}}))")
+        format!("(select ({layer} claim-one {{:the :app.todo/done :of {t} :is ?done}}))")
     };
     assert_eq!(
         (

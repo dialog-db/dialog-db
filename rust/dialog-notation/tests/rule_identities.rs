@@ -8,7 +8,7 @@
 //! a rule's identity is of the names it reads and writes. The todo
 //! fixture's two rules that make an entity with `(:id …)` were recorded
 //! again when `(:id …)` came to derive its entity as the engine's
-//! `entity/from` does, from the record of its parts: their bodies hold
+//! `entity-from` does, from the record of its parts: their bodies hold
 //! that derivation. Every fixture's were recorded again when a layer
 //! came to be what its name says: a command's layer is `channel:`, not
 //! `control:`, and a write naming no layer names the primary,
@@ -21,8 +21,8 @@
 //! second deduction, `list:messages` keyed by each message's text
 //! `:message/at`, was restored with the list it fills.
 //! The rules that read or write a command were recorded again when a
-//! command's claim came to hold one value an invocation, `claim/one`, in
-//! place of `claim/many` (C34): the selector a rule reads through is
+//! command's claim came to hold one value an invocation, `claim-one`, in
+//! place of `claim-many` (C34): the selector a rule reads through is
 //! part of its identity. The todo, table and notebook fixtures' were not
 //! recorded again then, when the fixture port that wrote them in the
 //! agreed spelling was merged (`fe3445ef7`), and are now: every rule of
@@ -170,7 +170,7 @@ fn identities(text: &str) -> Result<Vec<String>> {
 /// gives it, but the rules of its views: a view is kept as a shape, and
 /// stores no rule. The grocery list's are those of its item declared
 /// one of each item, `:cardinality :one`, as a view that shows its fields
-/// needs: the rules read and assert `claim/one` of it.
+/// needs: the rules read and assert `claim-one` of it.
 const BEFORE: &[(&str, &[&str])] = &[
     (
         "grocery",

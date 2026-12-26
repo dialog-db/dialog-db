@@ -27,39 +27,39 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const WAYS: [Eval; 2] = [Eval::Inverted, Eval::Engine];
 
 /// The smallest rule: one pattern and one expansion.
-const SMALLEST: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/overdue
-  (?f :syntax/form `(app/overdue ?t)))"#;
+const SMALLEST: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+  (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The smallest rule under another name.
-const SMALLEST_OTHER_NAME: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/late
-  (?f :syntax/form `(app/overdue ?t)))"#;
+const SMALLEST_OTHER_NAME: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/late
+  (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The smallest rule under no name.
-const SMALLEST_NO_NAME: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true))
-  (?f :syntax/form `(app/overdue ?t)))"#;
+const SMALLEST_NO_NAME: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true))
+  (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The smallest rule with other names for its variables.
-const SMALLEST_OTHER_VARIABLES: &str = r#"(deduce (?form :syntax/expansion* `(?todo :todo/overdue true)) :name :app/overdue
-  (?form :syntax/form `(app/overdue ?todo)))"#;
+const SMALLEST_OTHER_VARIABLES: &str = r#"(deduce (?form :syntax-expansion* `(?todo :todo/overdue true)) :name :app/overdue
+  (?form :syntax-form `(app/overdue ?todo)))"#;
 
 /// The smallest rule with no name and other names for its variables.
-const SMALLEST_NO_NAME_OTHER_VARIABLES: &str = r#"(deduce (?form :syntax/expansion* `(?todo :todo/overdue true))
-  (?form :syntax/form `(app/overdue ?todo)))"#;
+const SMALLEST_NO_NAME_OTHER_VARIABLES: &str = r#"(deduce (?form :syntax-expansion* `(?todo :todo/overdue true))
+  (?form :syntax-form `(app/overdue ?todo)))"#;
 
 /// Another rule for the same form: it concludes another expansion.
-const ANOTHER: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/late true)) :name :app/overdue
-  (?f :syntax/form `(app/overdue ?t)))"#;
+const ANOTHER: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/late true)) :name :app/overdue
+  (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The smallest rule with two premises: one that leaves a shape out.
-const NARROWED: &str = r#"(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) :name :app/overdue
-  (?f :syntax/form `(app/overdue ?t))
-  (unless (?f :syntax/form `(app/overdue :never))))"#;
+const NARROWED: &str = r#"(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) :name :app/overdue
+  (?f :syntax-form `(app/overdue ?t))
+  (unless (?f :syntax-form `(app/overdue :never))))"#;
 
 /// The same with its premises in the opposite order, other names for
 /// its variables, and another name.
-const NARROWED_RESPELLED: &str = r#"(deduce (?form :syntax/expansion* `(?todo :todo/overdue true)) :name :app/late
-  (unless (?form :syntax/form `(app/overdue :never)))
-  (?form :syntax/form `(app/overdue ?todo)))"#;
+const NARROWED_RESPELLED: &str = r#"(deduce (?form :syntax-expansion* `(?todo :todo/overdue true)) :name :app/late
+  (unless (?form :syntax-form `(app/overdue :never)))
+  (?form :syntax-form `(app/overdue ?todo)))"#;
 
 /// The claims of the relations the rules with a set and a rest reach
 /// their result through.
@@ -72,55 +72,55 @@ const DO_CLAIMS: &str = r#"
 /// and each one it retracts, a row for each member of the set.
 const DO_PARTS: &str = r#"
 (deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
 (deduce (?f :app.do/retract* ?fact) :name :app.do/retract
-  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
 "#;
 
 /// A rule with a set and a rest: every member of a set, one at a time,
 /// and the rest of the keys of a record.
 const SET: &str = r#"(deduce (?f :app.do/assert* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#;
 
 /// The same under another name, with other names for its variables.
 const SET_RESPELLED: &str = r#"(deduce (?form :app.do/assert* ?asserted) :name :app.do/asserted
-  (?form :syntax/form `(app/do {:effect #{... ?all} ... ?more}))
-  (?all collection/member ?one)
+  (?form :syntax-form `(app/do {:effect #{... ?all} ... ?more}))
+  (?all collection-member ?one)
   (?one = `(assert ?asserted)))"#;
 
 /// The same under no name.
 const SET_NO_NAME: &str = r#"(deduce (?f :app.do/assert* ?fact)
-  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))"#;
 
 /// A rule with a set and a rest and three premises: the rest of a set
 /// written into the set it concludes, the rest of the keys of a record,
 /// and two sets gathered from what other rules conclude.
-const INDUCE: &str = r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+const INDUCE: &str = r#"(deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   :name :app.do/induce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax-form `(app/do {:when #{... ?premises} ... ?keys}))
   (?f :app.do/assert* (distinct ?asserts))
   (?f :app.do/retract* (distinct ?retracts)))"#;
 
 /// The same under another name, with other names for its variables and
 /// its premises in the opposite order.
-const INDUCE_RESPELLED: &str = r#"(deduce (?form :syntax/induction* `(induce {:when #{... ?when} :assert ?a :retract ?r}))
+const INDUCE_RESPELLED: &str = r#"(deduce (?form :syntax-induction* `(induce {:when #{... ?when} :assert ?a :retract ?r}))
   :name :app.do/pull
   (?form :app.do/retract* (distinct ?r))
   (?form :app.do/assert* (distinct ?a))
-  (?form :syntax/form `(app/do {:when #{... ?when} ... ?rest})))"#;
+  (?form :syntax-form `(app/do {:when #{... ?when} ... ?rest})))"#;
 
 /// The same under no name, its premises in a third order.
-const INDUCE_NO_NAME: &str = r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
+const INDUCE_NO_NAME: &str = r#"(deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts :retract ?retracts}))
   (?f :app.do/assert* (distinct ?asserts))
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax-form `(app/do {:when #{... ?premises} ... ?keys}))
   (?f :app.do/retract* (distinct ?retracts)))"#;
 
 /// Retagging, a form the rules with a set and a rest take.
@@ -201,12 +201,12 @@ fn the_smallest_rule_is_one_entity_however_it_is_written() -> Result<()> {
 }
 
 /// A rule with no stored form, for a comparison with a tree after `'`.
-const QUOTED: &str = "(deduce (?f :syntax/expansion* `(app/quoted ?x))
-  (?f :syntax/form `(app/quote ?x)) (?x = '(a 1)))";
+const QUOTED: &str = "(deduce (?f :syntax-expansion* `(app/quoted ?x))
+  (?f :syntax-form `(app/quote ?x)) (?x = '(a 1)))";
 
 /// A rule that tests what kind of node a part is.
-const LISTED: &str = "(deduce (?f :syntax/expansion* `(app/listed ?x))
-  (?f :syntax/form `(app/list ?x)) (list ?x))";
+const LISTED: &str = "(deduce (?f :syntax-expansion* `(app/listed ?x))
+  (?f :syntax-form `(app/list ?x)) (list ?x))";
 
 /// The entity of a rule is a part of what replicas sync: an approval names
 /// two rules by theirs. A change of these is a change of what is stored, and
@@ -216,17 +216,17 @@ fn the_entity_of_a_rule_does_not_change() -> Result<()> {
     let known = [
         (
             SMALLEST,
-            "deduce:1:Asng9YLBy79odBU4DcneuzXbAhnQh92Ei1eTSpX3gzhd",
+            "deduce:1:4ZnBEAkAUQdzyhsgEQ1Zp9b9d6BfkhfMVKgy5YwrRgHg",
         ),
         (
             NARROWED,
-            "deduce:1:GaYLcoWdhBCTU77WF2yL7swPCWeXDACM31t7oVzjipqb",
+            "deduce:1:DTSAP1ZAwaYW1WyyFaqVAjUArekbdzb7PGoZd9QJrwmi",
         ),
         (
             LISTED,
-            "deduce:1:RsXZuYX2FzVtP5GS3hfpxG8CrUryXkuoerypCBuYxe8",
+            "deduce:1:EXACSyE1cHLQxp5ysZkCrSTGWttdT6S3wLuNCN5WLofL",
         ),
-        (QUOTED, "rule:FH235FqXuT5P85322mPbviVjuwGUfAR4apuk5UsUL9CL"),
+        (QUOTED, "rule:eWGdTzuufUyoG5hZPfMusEh2pVPQe46P3LatTTrnRZa"),
     ];
     for (rule, entity) in known {
         assert_eq!(told(rule, Eval::Inverted)?.to_string(), entity, "{rule}");
@@ -249,16 +249,16 @@ fn the_premises_of_a_rule_are_in_no_order() -> Result<()> {
 #[dialog_common::test]
 fn a_rule_with_a_set_and_a_rest_is_one_entity_however_it_is_written() -> Result<()> {
     let retract = r#"(deduce (?f :app.do/retract* ?fact) :name :app.do/assert
-  (?f :syntax/form `(app/do {:effect #{... ?effects} ... ?keys}))
-  (?effects collection/member ?effect)
+  (?f :syntax-form `(app/do {:effect #{... ?effects} ... ?keys}))
+  (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))"#;
     let set = one_entity(DO_CLAIMS, &[SET, SET_RESPELLED, SET_NO_NAME], retract)?;
     assert!(set.to_string().starts_with("deduce:1:"), "{set}");
 
     let before = format!("{DO_CLAIMS}\n{DO_PARTS}");
-    let without = r#"(deduce (?f :syntax/induction* `(induce {:when #{... ?premises} :assert ?asserts}))
+    let without = r#"(deduce (?f :syntax-induction* `(induce {:when #{... ?premises} :assert ?asserts}))
   :name :app.do/induce
-  (?f :syntax/form `(app/do {:when #{... ?premises} ... ?keys}))
+  (?f :syntax-form `(app/do {:when #{... ?premises} ... ?keys}))
   (?f :app.do/assert* (distinct ?asserts)))"#;
     let induce = one_entity(
         &before,
@@ -313,7 +313,7 @@ async fn one_rule_written_more_than_once_is_no_conflict() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_with_no_name_is_said_by_its_relation_and_its_entity() -> Result<()> {
     let entity = told(SMALLEST_NO_NAME, Eval::Engine)?;
-    let said = format!("syntax/expansion*#{}", segment(&entity)?);
+    let said = format!("syntax-expansion*#{}", segment(&entity)?);
     for eval in WAYS {
         for spelling in [SMALLEST_NO_NAME, SMALLEST_NO_NAME_OTHER_VARIABLES] {
             let expanded = expanded(spelling, "(app/overdue ?x)", eval).await??;
@@ -359,7 +359,7 @@ async fn a_warning_names_each_rule_by_its_entity() -> Result<()> {
             format!("{SMALLEST_NO_NAME_OTHER_VARIABLES}\n{ANOTHER}\n{SMALLEST_NO_NAME}"),
             vec![
                 format!("`app/overdue#{another}`"),
-                format!("`syntax/expansion*#{smallest}`"),
+                format!("`syntax-expansion*#{smallest}`"),
             ],
         ),
     ];
@@ -427,14 +427,14 @@ fn orders(parts: &[&str]) -> Vec<String> {
 fn a_set_pattern_is_one_entity_in_every_order_of_its_parts() -> Result<()> {
     let rule = |name: &str, set: &str| {
         format!(
-            "(deduce (?f :syntax/expansion* `(app/parted #{{... ?a}} #{{... ?r}} #{{... ?other}})) \
-             :name {name}\n  (?f :syntax/form `(app/part #{{{set}}})))"
+            "(deduce (?f :syntax-expansion* `(app/parted #{{... ?a}} #{{... ?r}} #{{... ?other}})) \
+             :name {name}\n  (?f :syntax-form `(app/part #{{{set}}})))"
         )
     };
     let respelled = |set: &str| {
         format!(
-            "(deduce (?form :syntax/expansion* `(app/parted #{{... ?asserted}} #{{... ?retracted}} \
-             #{{... ?others}}))\n  (?form :syntax/form `(app/part #{{{set}}})))"
+            "(deduce (?form :syntax-expansion* `(app/parted #{{... ?asserted}} #{{... ?retracted}} \
+             #{{... ?others}}))\n  (?form :syntax-form `(app/part #{{{set}}})))"
         )
     };
     let mut spellings: Vec<String> = orders(&[
@@ -479,8 +479,8 @@ async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Re
             "... ?other",
         ]) {
             let rule = format!(
-                "(deduce (?f :syntax/expansion* `(app/parted #{{... ?a}} #{{... ?r}} #{{... ?other}})) \
-                 :name :app/part\n  (?f :syntax/form `(app/part #{{{set}}})))"
+                "(deduce (?f :syntax-expansion* `(app/parted #{{... ?a}} #{{... ?r}} #{{... ?other}})) \
+                 :name :app/part\n  (?f :syntax-form `(app/part #{{{set}}})))"
             );
             for form in [
                 "(app/part #{(retract 4) :six (assert 3) :first (assert 1) 5 (retract 2)})",
@@ -510,26 +510,26 @@ async fn a_set_pattern_takes_a_form_the_same_in_every_order_of_its_parts() -> Re
 /// is a map one of whose keys a member may leave out
 /// (`design/macros/engine-gaps.md`).
 const PARTED: &str =
-    "(deduce (?f :syntax/expansion* `(app/parted #{... ?t} #{... ?x})) :name :app/parted
-  (?f :syntax/form `(app/part #{... {:the ?t :b (option _)} ... (assert ?x)})))";
+    "(deduce (?f :syntax-expansion* `(app/parted #{... ?t} #{... ?x})) :name :app/parted
+  (?f :syntax-form `(app/part #{... {:the ?t :b (option _)} ... (assert ?x)})))";
 
 /// The same rule with other names for its variables and another name.
 const PARTED_RENAMED: &str =
-    "(deduce (?g :syntax/expansion* `(app/parted #{... ?u} #{... ?y})) :name :app/other
-  (?g :syntax/form `(app/part #{... {:the ?u :b (option _)} ... (assert ?y)})))";
+    "(deduce (?g :syntax-expansion* `(app/parted #{... ?u} #{... ?y})) :name :app/other
+  (?g :syntax-form `(app/part #{... {:the ?u :b (option _)} ... (assert ?y)})))";
 
 /// The same with a shape left out: another rule.
 const PARTED_NARROWED: &str =
-    "(deduce (?f :syntax/expansion* `(app/parted #{... ?t} #{... ?x})) :name :app/parted
-  (?f :syntax/form `(app/part #{... {:the ?t :b (option _)} ... (assert ?x)}))
-  (unless (?f :syntax/form `(app/part :never))))";
+    "(deduce (?f :syntax-expansion* `(app/parted #{... ?t} #{... ?x})) :name :app/parted
+  (?f :syntax-form `(app/part #{... {:the ?t :b (option _)} ... (assert ?x)}))
+  (unless (?f :syntax-form `(app/part :never))))";
 
 /// That one with its premises in the other order, other names for its
 /// variables and no name.
 const PARTED_NARROWED_RESPELLED: &str =
-    "(deduce (?g :syntax/expansion* `(app/parted #{... ?u} #{... ?y}))
-  (unless (?g :syntax/form `(app/part :never)))
-  (?g :syntax/form `(app/part #{... {:the ?u :b (option _)} ... (assert ?y)})))";
+    "(deduce (?g :syntax-expansion* `(app/parted #{... ?u} #{... ?y}))
+  (unless (?g :syntax-form `(app/part :never)))
+  (?g :syntax-form `(app/part #{... {:the ?u :b (option _)} ... (assert ?y)})))";
 
 /// A rule only one way of evaluating can run is told by one entity all
 /// the same, whatever its variables are called and whatever order its
@@ -583,8 +583,8 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
     let rule = |name: &str, the: &str, set: &str| {
         format!(
             "(claim (:{name} any) :{the})
-(deduce (?f :syntax/expansion* `(app/parted #{{... ?t}} #{{... ?x}}))
-  (?f :syntax/form `(app/part {set}))
+(deduce (?f :syntax-expansion* `(app/parted #{{... ?t}} #{{... ?x}}))
+  (?f :syntax-form `(app/part {set}))
   (?f :{name} (distinct ?z)) (?z = '(a 1)))"
         )
     };
@@ -608,8 +608,8 @@ fn a_rule_told_as_written_is_told_by_its_attributes() -> Result<()> {
 /// concept that says nothing of syntax stays a form of the text.
 #[dialog_common::test]
 async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
-    let body = "(?f :syntax/expansion* `(assert (?t :todo/overdue true)))
-  (?f :syntax/form `(app/overdue ?t))";
+    let body = "(?f :syntax-expansion* `(assert (?t :todo/overdue true)))
+  (?f :syntax-form `(app/overdue ?t))";
     let concept = format!("(concept {body})");
     for eval in [Eval::Inverted, Eval::Engine] {
         assert_eq!(
@@ -649,7 +649,7 @@ async fn a_rule_about_syntax_may_be_written_as_a_concept() -> Result<()> {
 /// name of its own is refused with what to write.
 #[dialog_common::test]
 fn a_concept_about_syntax_gives_no_name() -> Result<()> {
-    let text = "(concept (?f :syntax/warning* \"W\") :name :app/w (?f :syntax/form `(a/b ?t)))";
+    let text = "(concept (?f :syntax-warning* \"W\") :name :app/w (?f :syntax-form `(a/b ?t)))";
     for eval in [Eval::Inverted, Eval::Engine] {
         let read = Rules::read_by(text, eval);
         assert!(
@@ -671,7 +671,7 @@ async fn a_rule_over_data_that_holds_a_backtick_is_not_passed_over() -> Result<(
 (claim (:todo/done any) :demo.todo/done)
 (deduce (?t :todo/form* `(a ?d)) (?t :todo/done ?d))";
     let alone = check(&Analyzer::new()?, data);
-    let rule = "(deduce (?f :syntax/warning* \"W\") (?f :syntax/form `(a/b ?t)))";
+    let rule = "(deduce (?f :syntax-warning* \"W\") (?f :syntax-form `(a/b ?t)))";
     let beside = dialog_notation::syntax_rules::check_written(
         &Analyzer::new()?,
         &format!("{data}\n{rule}"),

@@ -12,8 +12,8 @@ use the name of its user takes the relation as a part of its form,
 ```clj
 ; one author
 (claim (:app/greeting text) :demo.app/greeting)
-(concept (?form :syntax/expansion* `(assert (?who :app/greeting ?text)))
-  (?form :syntax/form `(app/greet ?who ?text)))
+(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+  (?form :syntax-form `(app/greet ?who ?text)))
 
 ; another author, another document
 (claim (:app/greeting text) :other.app/salute)

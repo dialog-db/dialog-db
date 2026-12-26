@@ -98,6 +98,60 @@ async fn it_refuses_a_plain_variable_in_every_form() -> Result<()> {
     Ok(())
 }
 
+/// A member of a record that its claim says may be missing is read by the
+/// mark too, in a command as well. A concept no claim is written for is read as it was, since what
+/// it may leave out nobody said.
+#[dialog_common::test]
+async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
+    let mut notebook = notebook().await?;
+    notebook
+        .submit(
+            r#"(claim (:app/card {:name text :nick (option text)}) :demo.app/card)
+             (claim (:app/ask {:who entity :why (option text)}) :demo.app/ask)
+             (assert (person:ada :app/card {:name "Ada"}))
+             (assert (person:bob :app/card {:name "Bob" :nick "B"}))
+             (concept (?p :app/free {:name ?m :nick (option ?n)})
+               (?p :app/name ?m) (?p :app/nick (option ?n)))"#,
+        )
+        .await?;
+    for (form, text) in forms("(?p :app/card {:nick ?n})") {
+        let error = refusal(&mut notebook, &text).await?;
+        assert!(matches!(error, Error::ReadUnmarked(_)), "{form}: {error}");
+        assert_eq!(
+            error.to_string(),
+            "(?p :app/card {:nick ?n}) reads :nick as if it always had a value, and its claim \
+             types it `(option text)`: write `(option ?n)`, which gives a row with the value or \
+             with none, and add the premise `(text ?n)` to keep only the rows with one",
+            "{form}"
+        );
+    }
+    for text in [
+        "(select (?p :app/card {:name _ :nick (text ?n)}))",
+        "(effect (_ :app/ask! {:who ?p :why ?n}) @name :demo/ask (assert (?p :app/shown ?n)))",
+    ] {
+        let error = refusal(&mut notebook, text).await?;
+        assert!(matches!(error, Error::ReadUnmarked(_)), "{text}: {error}");
+    }
+    let ada = r#"(person:ada :app/card {:name "Ada"})"#;
+    let bob = r#"(person:bob :app/card {:name "Bob" :nick "B"})"#;
+    let read = "(?p :app/card {:name ?m :nick (option ?n)})";
+    let (rows, _) = notebook.submit(&format!("(select {read})")).await?;
+    assert_eq!(rows, [ada, bob]);
+    let (rows, _) = notebook
+        .submit(&format!("(select {read} (text ?n))"))
+        .await?;
+    assert_eq!(rows, [bob]);
+    // The record says which entity it is of.
+    let (rows, _) = notebook
+        .submit("(select (?p :app/name _) (?p :app/card {:nick _}))")
+        .await?;
+    assert_eq!(rows, [r#"(person:bob :app/name "Bob")"#]);
+    notebook
+        .submit("(select (?p :app/free {:nick ?n}))")
+        .await?;
+    Ok(())
+}
+
 /// An entity that only optional premises name is refused in every form.
 #[dialog_common::test]
 async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
@@ -283,6 +337,44 @@ async fn a_stored_rule_that_reads_plainly_still_answers() -> Result<()> {
     assert_eq!(other.submit(shown).await?.0, bob);
     let error = refusal(&mut other, rule).await?;
     assert!(matches!(error, Error::ReadUnmarked(_)), "{error}");
+    Ok(())
+}
+
+/// So does one that reads a member of a record plainly.
+#[dialog_common::test]
+async fn a_stored_rule_that_reads_a_member_plainly_still_answers() -> Result<()> {
+    let (mut main, mut other) = Notebook::open_two().await?;
+    let claim = |kind: &str| {
+        format!(
+            "(claim (:app/card {{:name text :nick {kind}}}) :demo.app/card) (claim (:app/shown text) :demo.app/shown)"
+        )
+    };
+    let rule = "(deduce (?p :app/shown ?n) (?p :app/card {:nick ?n}))";
+    let shown = "(select (?p :app/shown ?n))";
+    let bob = [r#"(person:bob :app/shown "B")"#];
+    other.submit(&claim("text")).await?;
+    other
+        .submit(r#"(assert (person:bob :app/card {:name "Bob" :nick "B"}))"#)
+        .await?;
+    other.submit(rule).await?;
+    assert_eq!(other.submit(shown).await?.0, bob);
+
+    main.submit(&claim("(option text)")).await?;
+    main.submit(r#"(assert (person:ada :app/card {:name "Ada"}))"#)
+        .await?;
+    main.branch
+        .set_upstream(&other.branch)
+        .perform(&main.operator)
+        .await?;
+    main.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&main.operator)
+        .await?;
+    main.branch.refresh(&main.operator).await?;
+    assert_eq!(main.submit(shown).await?.0, bob);
+
+    other.submit(&claim("(option text)")).await?;
+    assert_eq!(other.submit(shown).await?.0, bob);
     Ok(())
 }
 
