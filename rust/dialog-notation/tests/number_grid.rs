@@ -922,7 +922,11 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
                     .filter(|(p, q)| meets(&grid.numbers[*p], one, &grid.numbers[*q], other))
                     .collect::<BTreeSet<_>>();
                 let first = format!("(?p :g/{left} ?v)");
-                let second = format!("(?q :{concept}/{right} {{:n ?n :v ?v}})");
+                let member = match concept {
+                    "o" => "(option ?v)",
+                    _ => "?v",
+                };
+                let second = format!("(?q :{concept}/{right} {{:n ?n :v {member}}})");
                 for (body, subject) in [
                     (format!("{first} {second}"), Subject::Left),
                     (format!("{second} {first}"), Subject::Right),
