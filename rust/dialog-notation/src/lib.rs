@@ -344,6 +344,7 @@ impl Error {
             Error::BoundTwice(name, a, b) => Error::BoundTwice(name, say(&a), say(&b)),
             Error::Unsubstituted(name, a, b) => Error::Unsubstituted(name, say(&a), say(&b)),
             Error::Unmarked(head, name) => Error::Unmarked(say(&head), name),
+            Error::Unvalued(comparison, names) => Error::Unvalued(say(&comparison), names),
             Error::Circular(name, through) => {
                 Error::Circular(name, through.iter().map(|part| say(part)).collect())
             }
@@ -1335,6 +1336,18 @@ pub enum Error {
         through = .1.join(" and ")
     )]
     Circular(String, Vec<String>),
+    /// A comparison of variables no premise gives a value, `(?x = ?y)` with
+    /// neither read anywhere: the comparison as written, and the name of
+    /// each such variable in it. An `=` gives a variable the value of what it
+    /// is tied to, a constant or a variable that has one, and no comparison
+    /// gives one otherwise. It is almost always a misspelt name.
+    #[error(
+        "{0} compares {names}, which no premise gives a value: read it in a premise, \
+         `(?e :some/relation ?{first})`, or write the name of a variable one reads",
+        names = .1.iter().map(|name| format!("?{name}")).collect::<Vec<_>>().join(" and "),
+        first = .1.first().map(String::as_str).unwrap_or("x")
+    )]
+    Unvalued(String, Vec<String>),
     /// An effect's trigger, its `:on` as written, that no premise under
     /// its `:when` reads: an effect fires when a fact of its trigger
     /// comes to hold, so it reads it there.

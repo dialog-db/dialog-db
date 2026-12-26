@@ -358,6 +358,8 @@ mod typed_constants;
 mod typed_listings;
 #[path = "unless_number_types.rs"]
 mod unless_number_types;
+#[path = "unvalued_comparisons.rs"]
+mod unvalued_comparisons;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

@@ -854,20 +854,156 @@ fn declare_concept(
     }
 }
 
+/// The premises of `tree`, whose operand is `operand`, as written, each
+/// beside the way to it: those of a select, its first part among them, and
+/// of a definition, an effect and a form a display macro reads, which
+/// `display` says. `None` where it has none.
+fn premises_of<'a>(
+    tree: &Syntax,
+    operand: &'a crate::syntax::Parameters,
+    display: &dyn Fn(&str) -> bool,
+) -> Option<Vec<(Path, &'a Syntax)>> {
+    let from = |start: usize| -> Vec<(Path, &'a Syntax)> {
+        let items = operand.items.iter().enumerate().skip(start);
+        items
+            .map(|(at, part)| (vec![Segment::Item(at)], part))
+            .collect()
+    };
+    let headed = operand.items.first().is_some_and(is_fact);
+    match tree.applies()? {
+        "select" => Some(from(0)),
+        "concept" | "deduce" | "induce" | "assert" | "retract" if headed => Some(from(1)),
+        // An effect's head is a premise, and so is each part of its body but
+        // its attributes and its writes, `(assert …)` and `(retract …)`.
+        EFFECT if headed => {
+            let mut start = 1;
+            while operand
+                .items
+                .get(start)
+                .is_some_and(|key| key.as_label().is_some())
+                && start + 1 < operand.items.len()
+            {
+                start += 2;
+            }
+            let body = from(start).into_iter();
+            let body =
+                body.filter(|(_, part)| !matches!(part.applies(), Some("assert" | "retract")));
+            Some(from(0).into_iter().take(1).chain(body).collect())
+        }
+        // The map form, `(deduce {:when #{…} :assert #{…}})`: the members of
+        // its `:when`.
+        "concept" | "deduce" | "induce" => {
+            let (way, when) = when_at(operand)?;
+            let Syntax::Map(members) = when else {
+                return None;
+            };
+            let members = members.iter().enumerate();
+            Some(
+                members
+                    .map(|(at, (_, member))| (super::joined(&way, [Segment::Value(at)]), member))
+                    .collect(),
+            )
+        }
+        word if display(word) => Some(from(1)),
+        _ => None,
+    }
+}
+
+/// Each comparison among the premises of `tree` that holds a variable they
+/// give no value, `(?x = ?y)` or `(?x < 3)`, at its place
+/// ([`Error::Unvalued`]).
+///
+/// A variable has a value where any premise but a comparison and an `unless`
+/// holds it, or a part of a definition's map that writes nothing does. That
+/// is more than Dialog-DB gives one, which refuses the rest once the form is
+/// compiled. An `=` hands the value on, and one with a list or a record is
+/// taken to give one to all it holds.
+fn unvalued(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Vec<Refusal> {
+    let Some(operand) = tree.operand() else {
+        return Vec::new();
+    };
+    let Some(premises) = premises_of(tree, operand, display) else {
+        return Vec::new();
+    };
+    let simple = |side: &Syntax| matches!(side, Syntax::Variable(_) | Syntax::Constant(_));
+    let compared = |premise: &Syntax| match super::formula_parts(premise) {
+        Some((this, name @ ("=" | "<" | "<=" | ">" | ">="), that)) => {
+            (simple(this) && simple(that)).then_some(name == "=")
+        }
+        _ => None,
+    };
+    if !premises.iter().any(|(_, part)| compared(part).is_some()) {
+        return Vec::new();
+    }
+    let mut valued = Vec::new();
+    for (_, premise) in &premises {
+        if compared(premise).is_none() && premise.applies() != Some("unless") {
+            premise.variables(&mut valued);
+        }
+    }
+    let writes = |key: &str| matches!(key, "when" | "unless" | "assert" | "retract");
+    if let Some(Syntax::Map(entries)) = operand.items.first() {
+        for (key, value) in entries {
+            if !key.as_label().is_some_and(writes) {
+                value.variables(&mut valued);
+            }
+        }
+    }
+    for (key, value) in &operand.terms {
+        if !writes(key) {
+            value.variables(&mut valued);
+        }
+    }
+    let mut valued: BTreeSet<String> = valued.into_iter().collect();
+    let within = |part: &Syntax| {
+        let mut names = Vec::new();
+        part.variables(&mut names);
+        names.into_iter().collect::<BTreeSet<String>>()
+    };
+    loop {
+        let before = valued.len();
+        for (_, premise) in &premises {
+            if compared(premise) != Some(true) {
+                continue;
+            }
+            let constant = super::formula_parts(premise).is_some_and(|(this, _, that)| {
+                [this, that]
+                    .iter()
+                    .any(|side| matches!(side, Syntax::Constant(_)))
+            });
+            let names = within(premise);
+            if constant || names.iter().any(|name| valued.contains(name)) {
+                valued.extend(names);
+            }
+        }
+        if valued.len() == before {
+            break;
+        }
+    }
+    premises
+        .into_iter()
+        .filter(|(_, premise)| compared(premise).is_some())
+        .filter_map(|(way, premise)| {
+            let names: Vec<String> = within(premise).difference(&valued).cloned().collect();
+            let error = || Error::Unvalued(premise.to_string(), names.clone());
+            (!names.is_empty()).then(|| (way, error()))
+        })
+        .collect()
+}
+
 /// The `:when` of a definition written as a map, as its terms,
 /// `(deduce :when #{…} :assert #{…})`, or as a map its first item is,
-/// `(deduce {:when #{…} :assert #{…}})`.
-fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
+/// `(deduce {:when #{…} :assert #{…}})`, beside the way to it.
+fn when_at(operand: &crate::syntax::Parameters) -> Option<(Path, &Syntax)> {
     if let Some(when) = operand.terms.get("when") {
-        return Some(when);
+        return Some((vec![Segment::Term("when".into())], when));
     }
     let Some(Syntax::Map(entries)) = operand.items.first() else {
         return None;
     };
-    entries
-        .iter()
-        .find(|(key, _)| key.as_label() == Some("when"))
-        .map(|(_, when)| when)
+    let when = |(key, _): &(Syntax, Syntax)| key.as_label() == Some("when");
+    let at = entries.iter().position(when)?;
+    Some((vec![Segment::Item(0), Segment::Value(at)], &entries[at].1))
 }
 
 /// Whether `tree` equates a list or a record written out to a variable with
@@ -969,6 +1105,21 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             refused.push((at, (Path::new(), error)));
         }
     }
+    let display = |word: &str| rules.builtin(word).is_some();
+    // A comparison of a variable no premise gives a value, asked of the
+    // premises as written: an equality is closed away later. What is wrong
+    // beside it does not follow from it, as beside a contradiction below.
+    let mut contradicted: Vec<(usize, Refusal)> = Vec::new();
+    for (at, tree) in trees.iter().enumerate() {
+        if Rule::is(tree) || refused.iter().any(|(held, _)| *held == at) {
+            continue;
+        }
+        let unvalued = unvalued(tree, &display).into_iter();
+        contradicted.extend(unvalued.map(|(way, error)| {
+            let way = way_as_written(&written[at], tree, way);
+            (at, (way, error))
+        }));
+    }
     // A read folding in its term reads the relation a rule of its own
     // derives, declared here so what reads it is typed by it. It is
     // lifted before a spread is read, so `{_ (distinct ?b)}` among
@@ -981,7 +1132,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     let mut heads: BTreeMap<usize, (Syntax, (String, String, String))> = BTreeMap::new();
     // What the claims say is read only where a form folds: a document
     // with no fold, nearly every one, copies nothing.
-    let display = |word: &str| rules.builtin(word).is_some();
     let folding = trees
         .iter()
         .any(|tree| super::fold::reads_a_fold(tree, &display));
@@ -1061,8 +1211,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
     // syntax is a template.
     //
     // Equalities that cannot hold together are kept by themselves: what is
-    // wrong with a premise beside them does not follow from them.
-    let mut contradicted: Vec<(usize, Error)> = Vec::new();
+    // wrong with a premise beside them does not follow from them
+    // (`contradicted`).
     for (at, tree) in trees.iter().enumerate() {
         if Rule::is(tree) || refused.iter().any(|(held, _)| *held == at) {
             continue;
@@ -1070,44 +1220,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         let Some(operand) = tree.operand() else {
             continue;
         };
-        let premises: Vec<Syntax> = match tree.applies() {
-            Some("select") => operand.items.clone(),
-            Some("concept" | "deduce" | "induce" | "assert" | "retract")
-                if operand.items.first().is_some_and(is_fact) =>
-            {
-                operand.items.get(1..).unwrap_or_default().to_vec()
-            }
-            // An effect's head is a premise, and so is each part of its
-            // body but its attributes and its writes, `(assert …)` and
-            // `(retract …)`.
-            Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
-                let Some((head, mut rest)) = operand.items.split_first() else {
-                    continue;
-                };
-                while let [key, _, after @ ..] = rest
-                    && key.as_label().is_some()
-                {
-                    rest = after;
-                }
-                std::iter::once(head.clone())
-                    .chain(
-                        rest.iter()
-                            .filter(|part| !matches!(part.applies(), Some("assert" | "retract")))
-                            .cloned(),
-                    )
-                    .collect()
-            }
-            // The map form, `(deduce {:when #{…} :assert #{…}})`: the
-            // members of its `:when`.
-            Some("concept" | "deduce" | "induce") => match when_of(operand) {
-                Some(Syntax::Map(members)) => {
-                    members.iter().map(|(_, member)| member.clone()).collect()
-                }
-                _ => continue,
-            },
-            Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
-            _ => continue,
+        let Some(premises) = premises_of(tree, operand, &display) else {
+            continue;
         };
+        let premises: Vec<Syntax> = premises.into_iter().map(|(_, part)| part.clone()).collect();
         // What an effect or an `induce` reads is not closed, so a constant
         // tied to a variable of another type is refused here.
         let mistyped = || match tree.applies() {
@@ -1117,7 +1233,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         match super::closure::self_held(&premises) {
             Ok(()) => {
                 let errors = mistyped().into_iter().flatten();
-                contradicted.extend(errors.map(|error| (at, error)));
+                contradicted.extend(errors.map(|error| (at, (Path::new(), error))));
             }
             Err(errors) => {
                 refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
@@ -1210,7 +1326,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                 Ok(closed) if holds(&closed) || !holds(tree) => *tree = closed,
                 Ok(_) => {}
                 Err(errors) => {
-                    contradicted.extend(errors.into_iter().map(|error| (at, error)));
+                    let errors = errors.into_iter();
+                    contradicted.extend(errors.map(|error| (at, (Path::new(), error))));
                 }
             }
         }
@@ -1302,11 +1419,11 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             apart.insert(at);
         }
     }
-    for (at, error) in contradicted {
+    for (at, refusal) in contradicted {
         if !phased.refused.contains_key(&at) {
             apart.insert(at);
         }
-        phased.refuse(at, &written[at], (Path::new(), error));
+        phased.refuse(at, &written[at], refusal);
     }
     for (at, tree) in trees.iter().enumerate() {
         // A form whose handlers are refused, or whose equalities cannot

@@ -1808,6 +1808,7 @@ mod tests {
             Error::Unsubstituted(..) => "unsubstituted",
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
+            Error::Unvalued(..) => "unvalued",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
             Error::Unread(_) => "unread",
