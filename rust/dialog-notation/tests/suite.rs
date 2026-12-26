@@ -16,6 +16,8 @@
 // a program, so they are here once for each file that does.
 #![allow(clippy::duplicate_mod)]
 
+#[path = "absent_twice.rs"]
+mod absent_twice;
 #[path = "accepted.rs"]
 mod accepted;
 #[path = "answer_places.rs"]

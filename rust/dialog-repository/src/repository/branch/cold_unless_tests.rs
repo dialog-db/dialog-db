@@ -201,9 +201,9 @@ async fn no_dearer(layers: &[&str], concept: [[[u64; 4]; 2]; 4]) -> Result<()> {
 async fn it_reads_one_negated_fact_in_no_more_trips_than_its_relations() -> Result<()> {
     let before = [
         [[12, 12, 12, 12], [3, 3, 3, 3]],
-        [[19, 19, 31, 8], [6, 6, 12, 5]],
-        [[29, 29, 32, 9], [7, 7, 13, 6]],
-        [[6, 32, 31, 8], [5, 6, 12, 5]],
+        [[18, 18, 30, 7], [5, 5, 11, 4]],
+        [[27, 28, 31, 8], [6, 6, 12, 5]],
+        [[4, 31, 30, 7], [4, 5, 11, 4]],
     ];
     no_dearer(&[], before).await
 }
@@ -213,9 +213,9 @@ async fn it_reads_one_negated_fact_in_no_more_trips_than_its_relations() -> Resu
 async fn it_reads_one_negated_fact_of_a_stack_in_no_more_trips_than_its_relations() -> Result<()> {
     let before = [
         [[11, 11, 11, 11], [4, 4, 4, 4]],
-        [[20, 19, 35, 7], [7, 7, 16, 6]],
-        [[30, 30, 36, 8], [8, 9, 17, 7]],
-        [[6, 33, 35, 7], [4, 8, 16, 6]],
+        [[19, 18, 34, 6], [6, 6, 15, 5]],
+        [[28, 29, 35, 7], [7, 8, 16, 6]],
+        [[4, 32, 34, 6], [3, 7, 15, 5]],
     ];
     no_dearer(&["memory:one", "memory:two"], before).await
 }

@@ -152,6 +152,53 @@ What this changes for you:
 
 Why: what a replica sets aside is reported, to a standing read too.
 
+### Breaking: an effect saved again unchanged is not installed again
+
+[#1804](https://github.com/dialog-db/dialog-db/pull/1804), for [#1762](https://github.com/dialog-db/dialog-db/issues/1762).
+
+An effect that is installed runs once over all that stands. Saving one that was
+installed already, unchanged, counted as installing it, so it fired again on
+everything it had fired on before. It now goes on from where it was.
+
+What this changes for you:
+
+- Saving a whole document again fires its effects on nothing that was there
+  before. The same holds for an effect a peer saves again in the layer that
+  holds it.
+- A new device that pulls an effect together with the facts it fires on, and
+  then saves the effect, fires nothing on them: the save changes nothing.
+- An effect taken back and saved in one commit was never gone for the replica
+  that commits it, and is not installed there. A replica that receives the two
+  sees it taken back and saved anew, and fires it on all that stands, as it
+  does for one that a peer moves from one layer to another. So does the
+  replica that takes it back in one commit and saves it in a later one.
+- To run an effect over everything again, retract it, commit, and save it.
+- An effect that never ran over what stands does so when it is saved:
+  - one whose index row was here without its body;
+  - one that a handle put into a session layer, once it is saved into the
+    primary or a durable layer. Nothing keeps whether a session's effect ran,
+    so one that did fires again there, as it did before. Say a commit saves
+    `on cmd/done` into `session:` and it logs `doc:1`: saved into the primary
+    later, it logs `doc:1` once more. Nothing is lost by it;
+  - one saved into another layer, while the only layer that held it does not
+    read;
+  - one first saved on the branch alone, once it is saved through a stack.
+    It then fires on what the branch alone did not show it, and on nothing
+    else.
+
+Why: an effect that sends or charges did so twice because a document was
+saved, not because anything happened.
+
+#### Compatibility and migration
+
+- Nothing synced changes, and nothing is rewritten. A replica keeps, for
+  itself, the effects it installed on the branch alone and in no stack since.
+  An effect installed so by an older release is in no such list, and fires
+  nothing when it is saved again through a stack.
+- An older release beside this one still fires an effect again when it
+  receives one saved again, so its log may hold what a newer replica's does
+  not.
+
 ### A live query over a keyed collection answers as a fresh one does
 
 [#1772](https://github.com/dialog-db/dialog-db/pull/1772), for [#1765](https://github.com/dialog-db/dialog-db/issues/1765) and [#1766](https://github.com/dialog-db/dialog-db/issues/1766).
@@ -362,6 +409,42 @@ What this changes for you:
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
 
+### Breaking: one fact of several relations under `unless` leaves out what holds all of them
+
+[#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
+
+`(unless (?t :m/a 5 :m/c 3))` is one fact, and leaves out a `?t` that holds
+both. It was read as two, `(unless (?t :m/a 5)) (unless (?t :m/c 3))`, which
+leaves out a `?t` that holds either.
+
+What this changes for you:
+
+- A select, a rule, a concept, an effect and an `induce` with such an `unless`
+  answer more: what holds one of its relations and not all is kept. For the
+  former answer write an `unless` for each.
+- `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
+  as each says something of one relation. The error says to conclude the fact
+  in a rule of its own and to read that under `unless`.
+- Each relation of such a fact is asked for by itself, all at once, so it takes
+  no more round trips than an `unless` for each. A named concept of several
+  required fields under `unless` is read so too: it answers what it did, in a
+  few round trips where it took one for each subject and more.
+- From 16 subjects on such a fact is read in more than one way at a time, and
+  the first to end answers: up to 128 rows of each relation for each subject
+  beside looking the subjects up, and, where the storage is waited for, the
+  relations joined as before.
+- A relation of one value written twice in it with two values is refused,
+  `Error::Refused`, as it could never leave anything out.
+
+Why: a fact means the same wherever it is written, and outside `unless` its
+relations are all to hold.
+
+Compatibility: an `unless` of one relation, and several of them, keep their
+stored form and their identity. A rule of this spelling gets another identity
+when it is written again. No release takes the spelling, but a branch written by
+a pre-release may hold such a rule: it goes on answering as two `unless` until
+it is retracted, so retract it before writing it again.
+
 ### A quotient of a sized whole number is the quotient of the number
 
 [#1710](https://github.com/dialog-db/dialog-db/pull/1710), for [#1701](https://github.com/dialog-db/dialog-db/issues/1701).
@@ -522,41 +605,27 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
-### Breaking: one fact of several relations under `unless` leaves out what holds all of them
+### A field that may be missing is missing for every read of its type
 
-[#1615](https://github.com/dialog-db/dialog-db/pull/1615), for [#1516](https://github.com/dialog-db/dialog-db/issues/1516).
+[#1817](https://github.com/dialog-db/dialog-db/pull/1817) · [#1777](https://github.com/dialog-db/dialog-db/issues/1777)
 
-`(unless (?t :m/a 5 :m/c 3))` is one fact, and leaves out a `?t` that holds
-both. It was read as two, `(unless (?t :m/a 5)) (unless (?t :m/c 3))`, which
-leaves out a `?t` that holds either.
+`(option ?y)` keeps a row without `?y` where the fact is of another type
+than the claim says. A second such read of the same `?y`, beside a concept
+that had read it already, dropped that row: it asked whether there was any
+fact of the relation, and there was one. It now asks for a value it would
+have found itself, as a read of a row that says nothing of `?y` does.
 
 What this changes for you:
 
-- A select, a rule, a concept, an effect and an `induce` with such an `unless`
-  answer more: what holds one of its relations and not all is kept. For the
-  former answer write an `unless` for each.
-- `:in …` and `:deduced false` on such a fact are refused, `Error::Modified`,
-  as each says something of one relation. The error says to conclude the fact
-  in a rule of its own and to read that under `unless`.
-- Each relation of such a fact is asked for by itself, all at once, so it takes
-  no more round trips than an `unless` for each. A named concept of several
-  required fields under `unless` is read so too: it answers what it did, in a
-  few round trips where it took one for each subject and more.
-- From 16 subjects on such a fact is read in more than one way at a time, and
-  the first to end answers: up to 128 rows of each relation for each subject
-  beside looking the subjects up, and, where the storage is waited for, the
-  relations joined as before.
-- A relation of one value written twice in it with two values is refused,
-  `Error::Refused`, as it could never leave anything out.
+- A rule or a select that reads `(option ?y)` twice, once through a concept,
+  answers for an entity whose fact is of another type, as it does with one
+  read. It had no row for it.
+- A second read of any type still finds the fact, so such a row still goes.
+- `OptionalAttributeQuery` on a row whose value is bound absent keeps the
+  row where the only facts are of another type than its `is`.
 
-Why: a fact means the same wherever it is written, and outside `unless` its
-relations are all to hold.
-
-Compatibility: an `unless` of one relation, and several of them, keep their
-stored form and their identity. A rule of this spelling gets another identity
-when it is written again. No release takes the spelling, but a branch written by
-a pre-release may hold such a rule: it goes on answering as two `unless` until
-it is retracted, so retract it before writing it again.
+Why: how often a rule says that a field may be missing decided which
+entities it answered for, and so did the order of its premises.
 
 ### A premise that reads a member of a record holds only where the record has it
 
@@ -1523,6 +1592,26 @@ Why: a buffered write is an entry of the tree like any other.
 - A replica on an older release can still lose facts in such a pull, and the
   loss reaches the replicas that pull it. A group is safe once every replica
   in it is upgraded.
+
+### A join over a relation that rules derive looks ahead over its rows
+
+[#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+A read of a relation that a rule derives answered the rows of a join one
+after another and asked for nothing ahead of the row in hand, so a replica
+that holds none of the tree waited for one leaf at a time. It now asks for
+what the next rows will read meanwhile, as a read of a stored relation does.
+
+What this changes for you:
+
+- A cold read that joins relations rules derive takes fewer round trips
+  where the storage fetches ahead: over 5,000 entities 19 in place of 39, and
+  23 in place of 41 over three layers. It fetches the same blocks and
+  answers the same.
+- Read on demand, the same reads take the round trips they took.
+
+Why: a rule between a read and what is stored should not make the read wait
+for each leaf in turn.
 
 ### Breaking: a float has no size
 
