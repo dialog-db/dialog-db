@@ -1471,7 +1471,7 @@ impl Lowering {
                 None => {
                     return Err(Error::Refused(format!(
                         "{} reads the form {value}, and a pattern is syntax, written after a \
-                         backtick: `(?f :syntax/form `(app/greet ?who ?text))`",
+                         backtick: `(?f :syntax-form `(app/greet ?who ?text))`",
                         member.form
                     )));
                 }
@@ -1654,7 +1654,7 @@ impl Lowering {
         let Some(pattern) = held(value) else {
             return Err(Error::Refused(format!(
                 "{premise} reads the form {value}, and a pattern is syntax, written after a \
-                 backtick: `(unless (?f :syntax/form `(app/greet :world)))`"
+                 backtick: `(unless (?f :syntax-form `(app/greet :world)))`"
             )));
         };
         let mut inside = Vec::new();

@@ -167,8 +167,8 @@ mod tests {
     fn taken(word: &str, made: &str) -> String {
         format!(
             "(deduce {{
-              :when   #{{(?f :syntax/form `({word} ?who ?what))}}
-              :assert #{{(?f :syntax/expansion* `{made})}}}})"
+              :when   #{{(?f :syntax-form `({word} ?who ?what))}}
+              :assert #{{(?f :syntax-expansion* `{made})}}}})"
         )
     }
 
@@ -321,8 +321,8 @@ mod tests {
     #[dialog_common::test]
     async fn it_reads_by_steps_where_a_rule_reads_what_others_conclude() -> Result<()> {
         let warns = "(deduce {
-          :when   #{(?f :syntax/expansion* ?made)}
-          :assert #{(?f :syntax/warning* \"it was expanded\")}})";
+          :when   #{(?f :syntax-expansion* ?made)}
+          :assert #{(?f :syntax-warning* \"it was expanded\")}})";
         let other = greet(":app/name").replace("app/greet ", "app/other ");
         let [one, two] = picks();
         let ([made, ..], way, _) = alike(&[warns, &other, &one, &two], PICK).await?;
@@ -342,8 +342,8 @@ mod tests {
     async fn it_reads_on_where_a_variable_holds_the_operator() -> Result<()> {
         let a = taken("app/a", "(app/each ?what)");
         let each = "(deduce {
-          :when   #{(?f :syntax/form `(app/each (?with ?who ?said)))}
-          :assert #{(?f :syntax/expansion* `(?with ?said ?who))}})";
+          :when   #{(?f :syntax-form `(app/each (?with ?who ?said)))}
+          :assert #{(?f :syntax-expansion* `(?with ?said ?who))}})";
         let hail = greet(":app/greeting").replace("app/greet ?who ?what", "app/hail ?what ?who");
         let text = "(app/a person:1 (app/hail person:2 \"x\"))";
         let ([made, ..], way, _) = alike(&[&a, each, &hail], text).await?;
