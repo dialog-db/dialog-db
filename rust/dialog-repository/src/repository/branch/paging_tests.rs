@@ -491,6 +491,9 @@ impl List {
         when.push(json!({ "assert": ">=", "where": { "of": variable("key"), "with": lower } }));
         when.push(json!({ "assert": "<", "where": { "of": variable("key"), "with": upper } }));
         self.order.apply(&mut when);
+        if SPLIT.load(std::sync::atomic::Ordering::SeqCst) {
+            when = when.into_iter().flat_map(split).collect();
+        }
         let window: DeductiveRuleDescriptor = serde_json::from_value(json!({
             "deduce": self.head(),
             "when": when
@@ -1637,5 +1640,89 @@ async fn it_reads_no_more_late_in_a_long_scroll() -> Result<()> {
     let before = rows_read(&kept)?;
     assert!(kept.poll(&operator).await?.is_none());
     assert_eq!(rows_read(&kept)?, before, "the edit is out of the window");
+    Ok(())
+}
+
+/// Whether each concept premise is written as one premise for each field.
+static SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn split(premise: Json) -> Vec<Json> {
+    let Some(with) = premise["assert"]["with"].as_object() else {
+        return vec![premise];
+    };
+    with.iter()
+        .map(|(name, field)| {
+            let mut bound = json!({ "this": premise["where"]["this"] });
+            bound[name] = premise["where"][name].clone();
+            json!({ "assert": { "with": { name: field } }, "where": bound })
+        })
+        .collect()
+}
+
+/// A probe of #1630, not to land: the rows a window reads and what it fetches
+/// on a cold replica, with its premises as concepts and one for each fact.
+#[dialog_common::test]
+async fn zz_window_probe() -> Result<()> {
+    use crate::repository::branch::cold_lookup_tests::replica_of;
+    for shape in [Shape::Field, Shape::Derived, Shape::Keyed] {
+        for size in [512, 10_000] {
+            for apart in [false, true] {
+                SPLIT.store(apart, std::sync::atomic::Ordering::SeqCst);
+                let constant = window(MODEL, shape, Held::Constant, size).await?.first;
+                let held = window(MODEL, shape, Held::Fact, size).await?;
+                println!(
+                    "ZZ {shape:?} {size} apart={apart}: constant {constant}, facts {}, move {:?}",
+                    held.first,
+                    held.moved.map(|(.., rows)| rows)
+                );
+                for held in [Held::Constant, Held::Fact] {
+                    let list = List {
+                        shape,
+                        model: MODEL.into(),
+                        size,
+                        order: Order::Written,
+                    };
+                    let lower = size / 2;
+                    let (env, branch) = replica_of(async |upstream, operator| {
+                        list.write(upstream, operator).await?;
+                        list.bound(upstream, operator, lower, lower + WIDTH).await?;
+                        let mut transaction = upstream.transaction();
+                        for rule in list.rules(held, lower, lower + WIDTH)? {
+                            transaction = transaction.assert(&rule);
+                        }
+                        transaction.commit().publish().perform(operator).await?;
+                        Ok(())
+                    })
+                    .await?;
+                    let env = env.in_rounds();
+                    let mut subscription = branch.subscribe(list.query()?).counting();
+                    subscription.poll(&env).await?;
+                    let first = (env.round_trips(), env.fetched_blocks());
+                    branch
+                        .transaction()
+                        .assert(fact(
+                            format!("{MODEL}.window/lower"),
+                            &List::window()?,
+                            list.key(lower + 1),
+                        )?)
+                        .assert(fact(
+                            format!("{MODEL}.window/upper"),
+                            &List::window()?,
+                            list.key(lower + WIDTH + 1),
+                        )?)
+                        .commit()
+                        .publish()
+                        .perform(&env)
+                        .await?;
+                    subscription.poll(&env).await?;
+                    println!(
+                        "ZZ   cold {held:?}: first {first:?}, after the move {:?}, rows {:?}",
+                        (env.round_trips(), env.fetched_blocks()),
+                        subscription.rows_read()
+                    );
+                }
+            }
+        }
+    }
     Ok(())
 }
