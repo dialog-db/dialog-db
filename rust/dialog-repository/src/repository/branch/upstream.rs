@@ -468,6 +468,11 @@ impl From<UpstreamBranch> for Upstream {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Bases {
     bases: Vec<Base>,
+    /// What not to believe of the contexts of sync bases (see `twin`): of one
+    /// recorded, and of one a pull is about to move to. An older release
+    /// leaves them out of what it writes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    doubted: Vec<DoubtedBase>,
     /// The records of merges this branch dropped, for its next revisions to
     /// carry (see `dropped::Dropped`). An older release leaves them out of
     /// what it writes.
@@ -483,10 +488,14 @@ struct Base {
     tree: TreeReference,
     version: Version,
     held: Version,
-    /// What not to believe of the revision's context (see `twin`). An older
-    /// release leaves it out of what it writes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    doubts: Option<Doubts>,
+}
+
+/// What not to believe of `target`'s sync base, where that is `tree`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct DoubtedBase {
+    target: Target,
+    tree: TreeReference,
+    doubts: Doubts,
 }
 
 impl Bases {
@@ -531,18 +540,30 @@ impl Bases {
             .map(|base| base.held)
     }
 
-    /// What not to believe of what `target`'s sync base says it has seen, if
-    /// the record is of `tree`.
+    /// What not to believe of what `target`'s sync base says it has seen,
+    /// where that base is `tree`.
     pub(super) fn doubts(&self, target: &Target, tree: &TreeReference) -> Option<&Doubts> {
-        self.bases
+        self.doubted
             .iter()
             .find(|base| base.target == *target && base.tree == *tree)
-            .and_then(|base| base.doubts.as_ref())
+            .map(|base| &base.doubts)
+    }
+
+    /// Record `doubts` of `target`'s sync base where that is `tree`, whether
+    /// it is yet or not. What is recorded of another tree stays.
+    fn doubt(&mut self, target: Target, tree: TreeReference, doubts: Doubts) {
+        self.doubted
+            .retain(|base| base.target != target || base.tree != tree);
+        self.doubted.push(DoubtedBase {
+            target,
+            tree,
+            doubts,
+        });
     }
 
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
     /// held by our head `held`, and that `doubts` are what not to believe of
-    /// it.
+    /// it. What was recorded of its other bases is forgotten.
     pub(super) fn record(
         &mut self,
         target: Target,
@@ -550,19 +571,21 @@ impl Bases {
         (version, doubts): (Version, Option<Doubts>),
         held: Version,
     ) {
+        self.doubted.retain(|base| base.target != target);
+        if let Some(doubts) = doubts {
+            self.doubt(target.clone(), tree.clone(), doubts);
+        }
         match self.bases.iter_mut().find(|base| base.target == target) {
             Some(base) => {
                 base.tree = tree;
                 base.version = version;
                 base.held = held;
-                base.doubts = doubts;
             }
             None => self.bases.push(Base {
                 target,
                 tree,
                 version,
                 held,
-                doubts,
             }),
         }
     }
@@ -584,6 +607,39 @@ impl Bases {
 }
 
 impl Branch {
+    /// Record `doubts` of `target`'s sync base before `tree` becomes it, and
+    /// before our head takes over what that says: were it written after, as
+    /// [`record_base`](Self::record_base) is, a crash between the two would
+    /// leave a base that is believed. One that does not become the base says
+    /// nothing, and the next record of `target` forgets it.
+    pub(super) async fn doubt_base<Env, E>(
+        &self,
+        target: &Target,
+        tree: &TreeReference,
+        doubts: &Doubts,
+        env: &Env,
+    ) -> Result<(), E>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
+        E: From<PublishError> + From<ResolveError>,
+    {
+        loop {
+            let marker = self.bases.checkpoint();
+            let mut bases = self.based();
+            if bases.doubts(target, tree) == Some(doubts) {
+                return Ok(());
+            }
+            bases.doubt(target.clone(), tree.clone(), doubts.clone());
+            match marker.publish(bases, env).await {
+                Ok(_) => return Ok(()),
+                Err(PublishError::VersionMismatch { .. }) => {
+                    self.bases.resolve().perform(env).await?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
     /// held by our head `held`, once the tracking cell records that tree, and
     /// what not to believe of that revision.
