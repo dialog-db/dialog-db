@@ -1721,6 +1721,216 @@ fn it_numbers_as_the_format_says() {
     );
 }
 
+/// One of random rules, by `seed`: up to seven premises and three writes over
+/// five variables. Each place of a premise takes any of the ways the grammar
+/// has to fill it, so many are refused. With `held` every second shape is one
+/// of those.
+fn random_rule(seed: &mut u64, held: &[&str]) -> String {
+    fn one<'a>(seed: &mut u64, of: &[&'a str]) -> &'a str {
+        *seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963);
+        of[((*seed >> 33) % of.len() as u64) as usize]
+    }
+    const VARIABLES: [&str; 5] = ["{0}", "{1}", "{2}", "{3}", "{4}"];
+    fn filled(seed: &mut u64, form: &str) -> String {
+        let mut said = String::new();
+        for part in form.split('?') {
+            if !said.is_empty() {
+                said.push_str(one(seed, &VARIABLES));
+            }
+            said.push_str(part);
+        }
+        said
+    }
+    const SHAPES: [&str; 27] = [
+        "?",
+        "?",
+        "?",
+        "_",
+        "4",
+        "4.0",
+        "\"a\"",
+        "?",
+        "(integer ?)",
+        "(natural8 ?)",
+        "(text _)",
+        "(float 4)",
+        "(integer 4)",
+        "[? ?]",
+        "[? 1]",
+        "[1 2]",
+        "'[1 2]",
+        "{:a ? :b ?}",
+        "{:b [? 1] :a 2}",
+        "{:a ? ... _}",
+        "[? ... ?]",
+        "`(? a 1)",
+        "'(a b)",
+        "(option ?)",
+        "`(? [? 2])",
+        "{:a (option ?)}",
+        "(any ?)",
+    ];
+    const FACT: &str = "(LAYER PICK {:the THE :of ? :is SHAPE})";
+    let fact = |seed: &mut u64, form: &str| {
+        let form = form
+            .replace("LAYER", one(seed, &["_", "_", ":memory", "?"]))
+            .replace(
+                "PICK",
+                one(seed, &["claim/one", "claim/one", "claim/many", "claim/max"]),
+            )
+            .replace(
+                "THE",
+                one(seed, &[":a/b", ":a/b", ":a/c", "{:domain :a :name ?}"]),
+            )
+            .replace(
+                "SHAPE",
+                match held.is_empty() || one(seed, &["1", "22"]).len() == 1 {
+                    true => one(seed, &SHAPES),
+                    false => one(seed, held),
+                },
+            );
+        filled(seed, &form)
+    };
+    let mut said = String::from(" ");
+    for _ in 0..one(seed, &["1", "22", "333", "4444", "55555", "7777777"]).len() {
+        let form = one(
+            seed,
+            &[
+                FACT,
+                FACT,
+                FACT,
+                FACT,
+                "(unless (LAYER PICK {:the THE :of ? :is SHAPE}))",
+                "(LAYER PICK {:the THE :of ? :is SHAPE :deduced ?})",
+                "(? = SHAPE)",
+                "(SHAPE = ?)",
+                "(? < ?)",
+                "(? >= 4)",
+                "(unless (? = ?))",
+                "(unless (? > SHAPE))",
+                "(text ?)",
+                "({:of ? :with ?} math/sum ?)",
+                "(? text/length ?)",
+                "([? ?] = [? ?])",
+            ],
+        );
+        said.push_str(&fact(seed, form));
+        said.push(' ');
+    }
+    let mut writes = String::from(" ");
+    for _ in 0..one(seed, &["1", "1", "22", "333"]).len() {
+        let form = "(LAYER claim/one {:the THE :of ? :is SHAPE})";
+        writes.push_str(&fact(seed, form));
+        writes.push(' ');
+    }
+    match one(seed, &["deduce", "deduce", "induce", "both", "fold"]) {
+        "induce" => format!("(induce {{:when #{{{said}}} :retract #{{{writes}}} :on :a/b}})"),
+        "both" => {
+            format!("(induce {{:when #{{{said}}} :assert #{{{writes}}} :retract #{{{writes}}}}})")
+        }
+        "fold" => {
+            let fold = one(seed, &["(count ?)", "(distinct ?)", "(list ? by ?)"]);
+            let fold = filled(
+                seed,
+                &format!(" (_ claim/one {{:the :c/d :of ? :is {fold}}})"),
+            );
+            format!("(deduce {{:when #{{{said}}} :assert #{{{fold}}}}})")
+        }
+        _ => format!("(deduce {{:when #{{{said}}} :assert #{{{writes}}}}})"),
+    }
+}
+
+/// How many of `count` random rules have a canonical value, and one reference
+/// of the references of them all.
+fn names_of_random_rules(count: usize, held: &[&str]) -> (usize, String) {
+    let mut seed = 7;
+    let mut all = Vec::new();
+    let mut taken = 0;
+    for _ in 0..count {
+        let rule = random_rule(&mut seed, held);
+        let [one, other] = [0, 3].map(|turn| {
+            let mut said = rule.clone();
+            for (at, name) in names(5, turn).iter().enumerate() {
+                said = said.replace(&format!("{{{at}}}"), &format!("?{name}"));
+            }
+            let definition = Definition::read(&value(&said)).ok()?;
+            Some(definition.canonical().ok()?.reference())
+        });
+        assert_eq!(one, other, "{rule}");
+        taken += usize::from(one.is_some());
+        all.extend(one.map_or([0; 32], |reference| *reference.as_bytes()));
+    }
+    (taken, Value::Bytes(all).reference().to_string())
+}
+
+/// The names of the format do not move, over many rules, and over many that
+/// hold sets and tuples in quoted lists.
+#[dialog_common::test]
+fn it_gives_random_rules_the_names_it_gave() {
+    let held = [
+        "`(? #{1 2})",
+        "`(? [1 2])",
+        "`(a {:k #{1 2}} ?)",
+        "`(#{} ... ?)",
+        "`(? #{#{:a} [:a]})",
+        "'(a #{1 2})",
+        "'#{1 2}",
+    ];
+    assert_eq!(
+        [
+            names_of_random_rules(4_000, &[]),
+            names_of_random_rules(2_000, &held),
+        ],
+        [
+            (
+                1_666,
+                "572d009bb12458400ef4f60fcb9183bf0ac82242f92050cc22f19275af372415".into()
+            ),
+            (
+                872,
+                "5b1ecdc2e3026bfbdbf640b1f21b7ae110150179d4371866811e610a7deae797".into()
+            ),
+        ]
+    );
+}
+
+/// A set and a tuple of the same members are two values, also where a variable
+/// stands beside them, so the rules that read them have two names, and the
+/// value of each is the canonical one.
+#[dialog_common::test]
+fn it_tells_a_set_from_a_tuple_beside_a_variable() {
+    for (set, tuple) in [
+        ("`(a #{1 2} ?1)", "`(a [1 2] ?1)"),
+        ("`(a #{} ?1)", "`(a [] ?1)"),
+        ("`(a {:k #{1 2}} ?1)", "`(a {:k [1 2]} ?1)"),
+    ] {
+        let [set, tuple] = [set, tuple].map(|is| {
+            let read = format!("(_ claim/one {{:the :a/b :of ?0 :is {is}}}) (?1 < 9)");
+            let definition = Definition::read(&holding(&read)).expect("a definition");
+            let canonical = definition.canonical().expect("a canonical value");
+            Definition::read_canonical(&canonical).expect("its own canonical value");
+            canonical
+        });
+        assert_ne!(set.reference(), tuple.reference());
+    }
+}
+
+/// A write that a definition holds twice is one.
+#[dialog_common::test]
+fn it_takes_a_write_given_twice_for_one() {
+    let said =
+        holding("(_ claim/one {:the :a/b :of ?0 :is ?1}) (_ claim/one {:the :a/b :of ?1 :is ?0})");
+    let mut definition = Definition::read(&said).expect("a definition");
+    let once = definition.canonical().expect("a canonical value");
+    if let Definition::Deduce(rule) = &mut definition {
+        rule.assert.push(rule.assert[0].clone());
+        rule.when.push(rule.when[0].clone());
+    }
+    assert_eq!(definition.canonical(), Ok(once));
+}
+
 /// The items of `{0}`, named from `from`, each of three tags that differ. With
 /// `linked` no two items are the same either.
 fn tagged(from: usize, items: usize, linked: bool) -> (String, usize) {
@@ -1831,7 +2041,8 @@ fn it_refuses_a_rule_by_any_name_or_by_none() {
             .map(|turn| {
                 let definition = named_by(&premises, &names(count, turn));
                 let value = settle::settled(&definition).unwrap().write().unwrap();
-                let within = canonical::numbered(&value, number::BOUND).is_ok();
+                let within =
+                    canonical::numbered(&mut canonical::opened(&value), number::BOUND).is_ok();
                 (within, definition.canonical())
             })
             .collect();
