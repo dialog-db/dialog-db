@@ -1734,10 +1734,14 @@ What this changes for you:
   remote. Give every machine a key of its own.
 - A backup that has written nothing since it was made is no second writer: it
   pulls and goes on.
+- A head of another writer can claim commits under your key that your key did
+  not sign. Such a pull goes on: it sets the claim aside, keeps and merges the
+  commits you have not pushed, and logs a warning. Before, those commits were
+  dropped without an error.
 - A pull takes no more round trips than it did.
 
 Why: a commit that was reported as written and pushed must not go away without
-an error.
+an error, and a peer must not be able to stop a replica.
 
 #### Compatibility and migration
 
