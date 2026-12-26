@@ -4,12 +4,10 @@
 //! macro is named under a namespace, `app/query`: a macro word without
 //! one is the dialog core's (D2), and is refused at the check.
 //!
-//! A macro word has one definition in force, the clauses one document
-//! writes for it, whatever each clause is named: several clauses of a
-//! word are not refused, and a form is taken by its head word's
-//! definition, whose clauses are its candidates. A refused clause is no
-//! clause, and the word's other clauses are kept. A later document's
-//! definition replaces it whole.
+//! A macro word is defined by the rules that take a form of it, and each has
+//! its say. A refused clause is no clause, and the word's other clauses are
+//! kept. A definition in a later document stands beside the one the branch
+//! stores.
 
 #![allow(deprecated)]
 
@@ -17,8 +15,11 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Checked, Error, check, check_forms};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Checked, Error, Syntax, read};
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -67,8 +68,8 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let document = format!(
         "{CARDS}\
-         (deduce {{:when #{{(expand (app/query ?head ?premise))}}\n\
-                   :assert #{{(syntax (concept ?head ?premise))}}\n\
+         (deduce {{:when #{{(?f :syntax/form `(app/query ?head ?premise))}}\n\
+                   :assert #{{(?f :syntax/expansion* `(concept ?head ?premise))}}\n\
                    :name :app/query}})\n\
          (app/query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))\n\
          (assert (card:a :card/title \"one\"))\n\
@@ -84,79 +85,97 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
 }
 
 /// Every refusal of `text`, checked with nothing installed.
-fn refusals(text: &str) -> Vec<Error> {
-    check(&Analyzer::new().expect("the prelude"), text)
+async fn refusals(text: &str) -> Result<Vec<Error>> {
+    Ok(driven::check(&Analyzer::new()?, text)
+        .await?
         .refusals()
         .filter_map(|refused| refused.refusal.clone())
-        .collect()
+        .collect())
 }
 
 /// A rule about syntax for `word`, named `name`, that asserts `title`
 /// of `card:a`.
 fn titling(word: &str, name: &str, title: &str) -> String {
     format!(
-        "(deduce {{:when #{{(expand ({word}))}}\n\
-                  :assert #{{(syntax (assert (card:a :card/title \"{title}\")))}}\n\
+        "(deduce {{:when #{{(?f :syntax/form `({word}))}}\n\
+                  :assert #{{(?f :syntax/expansion* `(assert (card:a :card/title \"{title}\")))}}\n\
                   :name :{name}}})\n"
     )
 }
 
 /// A bare `query` macro is refused where it is defined, as a word
-/// without a namespace, the core's (D2): its use is then a form nothing
-/// defines, and the document holds nothing of the macro.
+/// without a namespace, the core's (D2), and the document with it.
 #[dialog_common::test]
-fn a_bare_query_macro_is_refused_as_the_cores() {
+async fn a_bare_query_macro_is_refused_as_the_cores() -> Result<()> {
     let refused = refusals(&format!(
         "{CARDS}\
-         (deduce {{:when #{{(expand (query ?head ?premise))}}\n\
-                   :assert #{{(syntax (concept ?head ?premise))}}\n\
+         (deduce {{:when #{{(?f :syntax/form `(query ?head ?premise))}}\n\
+                   :assert #{{(?f :syntax/expansion* `(concept ?head ?premise))}}\n\
                    :name :query}})\n\
          (query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))"
-    ));
+    ))
+    .await?;
     assert!(
-        matches!(refused.first(), Some(Error::Unnamespaced(word, why))
-            if word == "query" && why.contains("`app/query`")),
+        matches!(refused.as_slice(), [Error::Refused(why)]
+            if why.contains("the operator `query`, which is Dialog-DB's own")),
         "{refused:?}"
     );
-    assert!(
-        matches!(refused.as_slice(), [_, Error::Unknown(_)]),
-        "the use reads as a form nothing defines: {refused:?}"
-    );
+    Ok(())
 }
 
-/// A document's rule for a word of the prelude is refused as the core's
-/// word (D2), naming the prelude, not as a second definition: the author
+/// A document's rule for one of Dialog's own words is refused as the core's
+/// word (D2), not as a second definition: the author
 /// wrote one definition, and the cure is a namespace.
 #[dialog_common::test]
-fn a_rule_for_a_word_of_the_prelude_is_refused_as_the_cores() {
-    let refused = refusals(&format!("{CARDS}{}", titling("effect", "mine", "one")));
+async fn a_rule_for_a_word_of_dialogs_is_refused_as_the_cores() -> Result<()> {
+    let refused = refusals(&format!("{CARDS}{}", titling("effect", "mine", "one"))).await?;
     assert!(
-        matches!(refused.as_slice(), [Error::Unnamespaced(word, why)]
-            if word == "effect" && why.contains("a written form of the prelude")),
+        matches!(refused.as_slice(), [Error::Refused(why)]
+            if why.contains("the operator `effect`, which is Dialog-DB's own")),
         "{refused:?}"
     );
+    Ok(())
 }
 
-/// Clauses named apart are the one definition of their word, each a
-/// candidate for its form, not two definitions refused. Which candidate
-/// of an unstarred word takes the form is, for now, the first written
-/// (the interim selection the A2 election in #1127 replaces): written
-/// the other way round, the other one takes it.
+/// The titles `notebook` holds of the card.
+async fn titles(notebook: &mut Notebook) -> Result<Vec<String>> {
+    Ok(notebook
+        .submit("(select (card:a :card/title* ?t))")
+        .await?
+        .0)
+}
+
+/// `titles` as a select answers them.
+fn titled(titles: &[&str]) -> Vec<String> {
+    let row = |title: &&str| format!(r#"(card:a :card/title* "{title}")"#);
+    titles.iter().map(row).collect()
+}
+
+/// The claim and the rules of [`titling`] where a card has many titles, so that
+/// what each rule of a word says is seen.
+fn many(text: &str) -> String {
+    text.replace(":card/title ", ":card/title* ")
+        .replace("(claim (:card/title text)", "(claim (:card/title* text)")
+}
+
+/// Clauses named apart are the rules of their word, and each has its say,
+/// whichever is written first. That two give a form different expansions is
+/// warned of at the form.
 #[dialog_common::test]
-async fn the_clauses_of_a_definition_apply_in_the_order_written() -> Result<()> {
+async fn every_clause_of_a_definition_applies_in_any_order() -> Result<()> {
     for (first, second) in [("one", "two"), ("two", "one")] {
         let mut notebook = Notebook::open().await?;
-        let document = format!(
-            "{CARDS}{}{}(app/title)\n(select (card:a :card/title ?t))",
+        let document = many(&format!(
+            "{CARDS}{}{}(app/title)",
             titling("app/title", "app/first", first),
             titling("app/title", "app/second", second),
-        );
-        let (report, diagnostics) = notebook.submit(&document).await?;
+        ));
+        let (_, diagnostics) = notebook.submit(&document).await?;
         assert!(
-            diagnostics.iter().all(|said| said.refusal.is_none()),
+            matches!(diagnostics.as_slice(), [said] if said.refusal.is_none()),
             "{diagnostics:?}"
         );
-        assert_eq!(report, [format!(r#"(card:a :card/title "{first}")"#)]);
+        assert_eq!(titles(&mut notebook).await?, titled(&["one", "two"]));
     }
     Ok(())
 }
@@ -179,93 +198,69 @@ fn analyzed(checked: &Checked) -> String {
         .join("\n")
 }
 
-/// A later document's definition of a word an earlier document defined
-/// replaces it whole, every clause of it whatever each is named: the use
-/// expands by the new definition alone.
+/// A definition of a word in a later document stands beside the one stored
+/// before it, as two rules of one relation do, until that one is retracted.
 #[dialog_common::test]
-async fn a_later_document_replaces_a_words_definition_whole() -> Result<()> {
+async fn a_later_definition_stands_beside_the_stored_one_until_it_is_retracted() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    notebook
-        .submit(&format!(
-            "{CARDS}{}{}",
-            titling("app/title", "app/first", "one"),
-            titling("app/title", "app/second", "two"),
-        ))
-        .await?;
-    let (report, diagnostics) = notebook
-        .submit(&format!(
-            "{}(app/title)\n(select (card:a :card/title ?t))",
-            titling("app/title", "app/title", "three")
-        ))
-        .await?;
+    let first = many(&titling("app/title", "app/first", "one"));
+    notebook.submit(&many(CARDS)).await?;
+    notebook.submit(&first).await?;
+    let second = many(&titling("app/title", "app/first", "two"));
+    let (_, diagnostics) = notebook.submit(&format!("{second}(app/title)")).await?;
     assert!(
-        diagnostics.iter().all(|said| said.refusal.is_none()),
+        matches!(diagnostics.as_slice(), [said] if said.refusal.is_none()),
         "{diagnostics:?}"
     );
-    assert_eq!(report, [r#"(card:a :card/title "three")"#]);
-    Ok(())
-}
+    assert_eq!(titles(&mut notebook).await?, titled(&["one", "two"]));
 
-/// An author edits a macro: a document checked with one definition, then
-/// checked again edited, is taken, and a use expands by the edit. So
-/// whether the analyzer checks a document whole or form by form.
-#[dialog_common::test]
-fn an_edited_definition_checked_again_replaces_the_one_checked() {
-    let document = |title: &str| {
-        format!(
-            "{CARDS}{}(app/title)",
-            titling("app/title", "app/title", title)
-        )
-    };
-    for whole in [true, false] {
-        let analyzer = Analyzer::new().expect("the prelude");
-        let checking = |text: &str| match whole {
-            true => check(&analyzer, text),
-            false => check_forms(&analyzer, text),
-        };
-        let first = checking(&document("one"));
-        assert_eq!(refused_in(&first), Vec::<Error>::new(), "whole: {whole}");
-        let edited = checking(&document("two"));
-        assert_eq!(refused_in(&edited), Vec::<Error>::new(), "whole: {whole}");
-        let said = analyzed(&edited);
-        assert!(
-            said.contains("\"two\"") && !said.contains("\"one\""),
-            "whole: {whole}: {said}"
-        );
-    }
+    let written = Syntax::try_from(&read(&first)?[0])?;
+    let stored = dialog_notation::syntax_rules::stored(&written, &[])?;
+    notebook
+        .submit(&format!("(retract {})", stored.entity()))
+        .await?;
+    notebook
+        .submit("(retract (card:a :card/title* \"one\")) (retract (card:a :card/title* \"two\"))")
+        .await?;
+    let (_, diagnostics) = notebook.submit("(app/title)").await?;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(titles(&mut notebook).await?, titled(&["two"]));
+    Ok(())
 }
 
 /// A refused document's definitions are not kept: after it, a use of
 /// the word it defined is a form nothing defines.
 #[dialog_common::test]
-fn a_refused_documents_definitions_are_not_kept() {
-    let mut analyzer = Analyzer::new().expect("the prelude");
-    let refused = check(
+async fn a_refused_documents_definitions_are_not_kept() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let refused = driven::check(
         &analyzer,
         &format!(
             "{CARDS}{}(frobnicate 1)",
             titling("app/title", "app/title", "one")
         ),
-    );
+    )
+    .await?;
     analyzer.applied(&refused);
     assert!(
         matches!(refused_in(&refused).as_slice(), [Error::Unknown(_)]),
         "{:?}",
         refused_in(&refused)
     );
-    let used = refused_in(&check(&analyzer, &format!("{CARDS}(app/title)")));
+    let used = refused_in(&driven::check(&analyzer, &format!("{CARDS}(app/title)")).await?);
     assert!(
         matches!(used.as_slice(), [Error::Unknown(form)] if form == "(app/title)"),
         "{used:?}"
     );
+    Ok(())
 }
 
 /// A rule about syntax `word` whose pattern takes one part, the card
 /// it titles `title`, named `name`.
 fn titling_one(word: &str, name: &str, title: &str) -> String {
     format!(
-        "(deduce {{:when #{{(expand ({word} ?c))}}\n\
-                  :assert #{{(syntax (assert (?c :card/title \"{title}\")))}}\n\
+        "(deduce {{:when #{{(?f :syntax/form `({word} ?c))}}\n\
+                  :assert #{{(?f :syntax/expansion* `(assert (?c :card/title \"{title}\")))}}\n\
                   :name :{name}}})\n"
     )
 }
@@ -302,15 +297,15 @@ async fn two_clauses_of_a_word_each_take_the_forms_they_match() -> Result<()> {
 }
 
 /// A refused clause is no clause, and leaves the other clauses of its
-/// word: checked form by form, a word one of whose clauses is refused
+/// word: a word one of whose clauses is refused
 /// (its code has no namespace) has that clause refused alone, and a use
 /// of the word expands by the sound clause. The document mended is then
 /// taken on the same analyzer, and the use still expands by it.
 #[dialog_common::test]
-fn a_refused_clause_leaves_the_other_clauses_of_its_word() {
+async fn a_refused_clause_leaves_the_other_clauses_of_its_word() -> Result<()> {
     let refusing = |code: &str| {
         format!(
-            "(deduce {{:when #{{(expand (app/title ?x))}}\n\
+            "(deduce {{:when #{{(?f :syntax/form `(app/title ?x))}}\n\
                       :assert #{{(refusal ?x \"is not taken\" {code})}}\n\
                       :name :app/title}})\n"
         )
@@ -322,8 +317,8 @@ fn a_refused_clause_leaves_the_other_clauses_of_its_word() {
             refusing(code)
         )
     };
-    let mut analyzer = Analyzer::new().expect("the prelude");
-    let checked = check_forms(&analyzer, &document(":bare"));
+    let mut analyzer = Analyzer::new()?;
+    let checked = driven::check_forms(&analyzer, &document(":bare")).await?;
     analyzer.applied(&checked);
     let refused = refused_in(&checked);
     assert!(
@@ -336,148 +331,57 @@ fn a_refused_clause_leaves_the_other_clauses_of_its_word() {
         "{}",
         analyzed(&checked)
     );
-    let mended = check_forms(&analyzer, &document(":app/untaken"));
+    let mended = driven::check(&analyzer, &document(":app/untaken")).await?;
     assert_eq!(refused_in(&mended), Vec::<Error>::new());
     assert!(
         analyzed(&mended).contains("\"one\""),
         "{}",
         analyzed(&mended)
     );
+    Ok(())
 }
 
-/// However a clause is refused, it is refused alone: a `deduce` that is
+/// However a clause is refused, it is refused alone where a document is
+/// checked form by form: a `deduce` that is
 /// no rule about syntax as written (its `:assert` no set, a key no
-/// keyword), one that writes a name the notation keeps, one refused after
-/// its rules are read (a spelling not built), and one whose `(expand …)`
-/// is written anywhere `:when` is read or further (a set within its set,
-/// a `when:` beside the map, a vector). Checked form by form, the sound
-/// clause beside it is taken, and a use of the word on the same analyzer
-/// expands by it.
+/// keyword), and one that writes a name the notation keeps. The sound
+/// clause beside it is taken, and a use of the word expands by it.
 #[dialog_common::test]
-fn a_clause_is_refused_alone_whatever_refuses_it() {
-    fn refused_for(why: &str) -> impl Fn(&Error) -> bool + '_ {
-        move |error| matches!(error, Error::Refused(said) if said.contains(why))
-    }
-    let reserved = |error: &Error| matches!(error, Error::Reserved(name) if name == "dialog.n/x");
-    let unbuilt = |error: &Error| matches!(error, Error::Unbuilt(part, _) if part == "([1 2] ?x)");
-    type Expected<'a> = &'a dyn Fn(&Error) -> bool;
-    let cases: [(&str, Expected); 7] = [
+async fn a_clause_is_refused_alone_whatever_refuses_it() -> Result<()> {
+    for (bad, expected) in [
         (
-            "(deduce {:when #{(expand (app/title ?x))} :assert (refusal ?x \"no\" :app/no) :name :app/t2})",
-            &refused_for("gives `:assert`"),
+            "(deduce {:when #{(?f :syntax/form `(app/title ?x))} :assert (refusal ?x \"no\" :app/no)})",
+            "gives `:assert`",
         ),
         (
-            "(deduce {:when #{(expand (app/title ?x))} :assert #{(refusal ?x \"no\" :app/no)} \"k\" 1})",
-            &refused_for("a key is a keyword"),
+            "(deduce {:when #{(?f :syntax/form `(app/title ?x))} :assert #{(refusal ?x \"no\" :app/no)} \"k\" 1})",
+            "a key is a keyword",
         ),
         (
-            "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax (assert (card:a :dialog.n/x \"two\")))} :name :app/t2})",
-            &reserved,
+            "(deduce {:when #{(?f :syntax/form `(app/title ?x))} :assert #{(?f :syntax/expansion* `(assert (card:a :dialog.n/x \"two\")))}})",
+            "dialog.n/x",
         ),
-        (
-            "(deduce {:when #{(expand (app/title ?x))} :assert #{(syntax ([1 2] ?x))} :name :app/t2})",
-            &unbuilt,
-        ),
-        (
-            "(deduce {:when #{#{(expand (app/title ?x)) (:keyword ?x)}} :assert #{(refusal ?x \"no\" :bare)} :name :app/t2})",
-            &refused_for("a code without a namespace"),
-        ),
-        (
-            "(deduce {:when #{(expand (app/title ?x))} :assert (refusal ?x \"no\" :app/no) :name :app/t2} when: #{(:keyword ?x)})",
-            &refused_for("gives `:assert`"),
-        ),
-        (
-            "(deduce {:when [(expand (app/title ?x))] :assert #{(syntax ?x)} :name :app/t2})",
-            &refused_for("gives `:when`"),
-        ),
-    ];
-    for (bad, expected) in cases {
-        let mut analyzer = Analyzer::new().expect("the prelude");
-        let checked = check_forms(
-            &analyzer,
-            &format!("{CARDS}{}{bad}\n", titling("app/title", "app/title", "one")),
-        );
-        analyzer.applied(&checked);
+    ] {
+        let checked = driven::check_forms(
+            &Analyzer::new()?,
+            &format!(
+                "{CARDS}{}{bad}\n(app/title)",
+                titling("app/title", "app/title", "one")
+            ),
+        )
+        .await?;
         let refused = refused_in(&checked);
         assert!(
-            matches!(refused.as_slice(), [one] if expected(one)),
+            matches!(refused.as_slice(), [one] if one.to_string().contains(expected)),
             "{bad}: {refused:?}"
         );
-        let used = check_forms(&analyzer, &format!("{CARDS}(app/title)"));
-        assert_eq!(refused_in(&used), Vec::<Error>::new(), "{bad}");
         assert!(
-            analyzed(&used).contains("\"one\""),
+            analyzed(&checked).contains("\"one\""),
             "{bad}: {}",
-            analyzed(&used)
+            analyzed(&checked)
         );
     }
-}
-
-/// A refused clause whose premises expand two words leaves both: each
-/// word's sound clause is taken, and a use of each expands by it.
-#[dialog_common::test]
-fn a_refused_clause_expanding_two_words_leaves_both_defined() {
-    let mut analyzer = Analyzer::new().expect("the prelude");
-    let checked = check_forms(
-        &analyzer,
-        &format!(
-            "{CARDS}{}{}(deduce {{:when #{{(expand (app/aaa ?x)) (expand (app/title ?y))}} \
-             :assert #{{(syntax ?x)}} :name :app/t2}})\n",
-            titling("app/title", "app/title", "one"),
-            titling("app/aaa", "app/aaa", "two"),
-        ),
-    );
-    analyzer.applied(&checked);
-    let refused = refused_in(&checked);
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(why)]
-            if why.contains("one `(expand pattern)` among its premises")),
-        "{refused:?}"
-    );
-    for (word, title) in [("app/title", "one"), ("app/aaa", "two")] {
-        let used = check_forms(&analyzer, &format!("{CARDS}({word})"));
-        analyzer.applied(&used);
-        assert_eq!(refused_in(&used), Vec::<Error>::new(), "{word}");
-        assert!(
-            analyzed(&used).contains(&format!("\"{title}\"")),
-            "{word}: {}",
-            analyzed(&used)
-        );
-    }
-}
-
-/// Checked form by form, a document that defines a word anew with one
-/// clause refused defines the word by its other clauses: they replace
-/// the earlier document's definition, and the document's own use of the
-/// word expands by them.
-#[dialog_common::test]
-fn a_definition_anew_with_a_refused_clause_replaces_the_earlier() {
-    let mut analyzer = Analyzer::new().expect("the prelude");
-    let first = check_forms(
-        &analyzer,
-        &format!("{CARDS}{}", titling("app/title", "app/title", "one")),
-    );
-    analyzer.applied(&first);
-    assert_eq!(refused_in(&first), Vec::<Error>::new());
-    let again = check_forms(
-        &analyzer,
-        &format!(
-            "{CARDS}{}(deduce {{:when #{{(expand (app/title ?x))}} \
-             :assert #{{(refusal ?x \"no\" :bare)}} :name :app/t2}})\n(app/title)",
-            titling("app/title", "app/title", "two")
-        ),
-    );
-    let refused = refused_in(&again);
-    assert!(
-        matches!(refused.as_slice(), [Error::Refused(code)]
-            if code.contains("a code without a namespace")),
-        "{refused:?}"
-    );
-    let said = analyzed(&again);
-    assert!(
-        said.contains("\"two\"") && !said.contains("\"one\""),
-        "{said}"
-    );
+    Ok(())
 }
 
 /// The definition in force written again by a later document is the
@@ -508,8 +412,8 @@ async fn a_starred_word_keeps_every_candidate() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let titled = |name: &str, card: &str| {
         format!(
-            "(deduce {{:when #{{(expand (app/title*))}}\n\
-                      :assert #{{(syntax (assert ({card} :card/title \"{name}\")))}}\n\
+            "(deduce {{:when #{{(?f :syntax/form `(app/title*))}}\n\
+                      :assert #{{(?f :syntax/expansion* `(assert ({card} :card/title \"{name}\")))}}\n\
                       :name :app/{name}}})\n"
         )
     };
