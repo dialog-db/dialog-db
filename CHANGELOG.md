@@ -26,9 +26,12 @@ it kept them. The record now says which value it replaced.
 What this changes for you:
 
 - A merge takes out of a cell what the commit took out of it where it was
-  made, and no other value. The replicas end with one tree.
-- So it does where a commit replaces a value and then retracts the one it put
-  there, and where it retracts a value and writes it again.
+  made, also where the commit replaces a value and then retracts the one it put
+  there, or retracts a value and writes it again.
+- One case is left. Where one commit wrote two values of the same bytes and
+  different types, such as the text `"id:a"` and the entity `id:a`, retracting
+  the one can still take the other out in a merge
+  ([#1834](https://github.com/dialog-db/dialog-db/issues/1834)).
 - A commit that takes out several claims to assert one value records a
   retraction for each of them, so its history shows those retractions too.
 - `EntrySummary::reserved` is 32 for a record that says what it takes out.
@@ -40,6 +43,9 @@ Why: two replicas with the same commits must answer the same.
 - The record of a replacement and its coverage record fill 32 bytes that every
   record has held empty so far, so neither gets longer, and a tree splits where
   it did. Nothing stored is rewritten, and there is nothing to run.
+- What an earlier build of 0.6 stored is read as it was. Such a build reads the
+  records of this one as if they did not say it, so it still loses the other
+  values; do not mix the two.
 - 0.5 refuses the heads of this release already (see the format level, below),
   so it never merges such a record.
 - A record an older release wrote does not say it, and takes out all that the
@@ -3450,8 +3456,9 @@ replica that merged the retraction, and then on the one that had made it.
 
 What this changes for you:
 
-- A retraction takes out the value it retracts, and no other value that the
-  same commit wrote.
+- A retraction takes out the value it retracts, and leaves the other values
+  that the same commit wrote. Two values of the same bytes and different types
+  can still go together, see the entry above.
 - Replacing a value, and retracting one that the same commit writes again, are
   the entry above, "a replacement takes out the value it replaced".
 - A commit that replaces a value and then takes the new one out again, by
