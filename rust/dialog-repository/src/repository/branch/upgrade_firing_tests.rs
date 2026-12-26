@@ -19,8 +19,12 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::canonical::Label;
 use dialog_query::{DeductiveRule, InductiveRule};
+#[cfg(not(target_arch = "wasm32"))]
+use dialog_storage::provider::storage::NativeSpace;
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
@@ -1149,16 +1153,13 @@ async fn it_fires_no_rule_on_what_a_moved_one_derives_on_a_filesystem_branch() -
 /// browser a peer is kept in IndexedDB and OPFS, which no fixture is of.
 #[cfg(not(target_arch = "wasm32"))]
 async fn written_by_the_release_before(
-    root: &std::path::Path,
-) -> Result<(
-    Branch,
-    Peer<dialog_storage::provider::storage::NativeSpace, Session>,
-)> {
+    root: &Path,
+) -> Result<(Branch, Peer<NativeSpace, Session>)> {
     use crate::RepositoryExt as _;
     use dialog_capability::Subject;
     use dialog_effects::storage::{Directory, Location};
     use dialog_peer::helpers::{test_grant, test_state, test_system};
-    use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
+    use dialog_storage::provider::storage::{CredentialStore, Storage};
     use dialog_varsig::Principal as _;
     use ruzstd::decoding::StreamingDecoder;
     use std::collections::BTreeMap;

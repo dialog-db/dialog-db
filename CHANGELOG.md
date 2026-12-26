@@ -3748,6 +3748,65 @@ Why: a value has the type its claim gives it, however it is read.
 - Nothing is rewritten, and no rule has another identity. A rule stored before
   that is refused now runs as it did; written again it is refused.
 
+### A rule received again does not fire over everything
+
+[#1684](https://github.com/dialog-db/dialog-db/pull/1684).
+
+When a peer wrote a rule this replica holds already, and the two synced, the
+rule counted as newly installed here.
+
+What this changes for you:
+
+- Two replicas that each install one rule on a branch and then sync do not
+  fire it again. One saved again in a durable layer still fires over what
+  holds, as before.
+- A rule that derives, received again, no longer fires the rules that read what
+  it derives, unless it changes which rules are set aside.
+- A rule you withdrew and then receive again is new, and fires.
+
+Why: a value a person wrote after the rule fired went back to the rule's own,
+and a count grew by one for each replica.
+
+### An upgrade fires no rule for moving it
+
+[#1684](https://github.com/dialog-db/dialog-db/pull/1684), for [#1676](https://github.com/dialog-db/dialog-db/issues/1676).
+
+`Branch::upgrade_rules` moves the rules an earlier release stored. A moved
+rule counted as one just installed, so an inductive one fired over all that
+was stored: a value it had written, and a person had then changed, went back
+to the rule's own.
+
+What this changes for you:
+
+- What a person wrote after a rule fired is as they left it after the upgrade.
+- A fact that arrived since the replica last ran its rules, by a pull just
+  before the upgrade, still fires a moved rule, once.
+- A rule you install yourself still fires over what holds already.
+- A peer that pulls an upgraded branch does not fire the moved rules over what
+  it holds either, nor do two replicas that each upgrade and then sync. A rule
+  that was edited after the upgrade is another rule, and fires as one.
+- What is written between opening the store on this release and the upgrade
+  fires a moved rule at the upgrade, once. The rule does nothing until then.
+  So does what a durable layer received meanwhile: at the next commit through
+  a stack that reads the layer.
+- An old rule that a peer on an earlier release installs again after your
+  upgrade is moved again, and does not fire over everything.
+- A rule that came by a pull in its old form after this replica first ran its
+  rules is new here when it is moved, and fires over what holds.
+- A rule an earlier release stored in a durable layer is still not moved, nor
+  reported: one that derives answers nothing until it is written again
+  ([#1702](https://github.com/dialog-db/dialog-db/issues/1702)).
+
+Why: an upgrade moves rules, and nobody asked it to run them.
+
+Compatibility: nothing new is synced. A replica records once for each branch, at
+its first commit, where the rules of an earlier release stopped: one write of a
+local cell, and no round trip. The same cell keeps what a moved rule has yet to
+run over of a durable layer. A store that a build before this one has already
+committed to has no such record, and there a moved rule goes on from the last
+commit. A peer on an older release that pulls an upgraded branch still fires the
+moved rules. What an earlier upgrade wrote back is not undone.
+
 ### A form refused late leaves nothing behind for the other forms
 
 [#1648](https://github.com/dialog-db/dialog-db/pull/1648), for [#1569](https://github.com/dialog-db/dialog-db/issues/1569).
@@ -3867,25 +3926,6 @@ kept is said by the fact, not by the kind of claim.
   gave it, so rules reading or writing it in the channel keep their
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
-
-### A rule received again does not fire over everything
-
-[#1684](https://github.com/dialog-db/dialog-db/pull/1684).
-
-When a peer wrote a rule this replica holds already, and the two synced, the
-rule counted as newly installed here.
-
-What this changes for you:
-
-- Two replicas that each install one rule on a branch and then sync do not
-  fire it again. One saved again in a durable layer still fires over what
-  holds, as before.
-- A rule that derives, received again, no longer fires the rules that read what
-  it derives, unless it changes which rules are set aside.
-- A rule you withdrew and then receive again is new, and fires.
-
-Why: a value a person wrote after the rule fired went back to the rule's own,
-and a count grew by one for each replica.
 
 ### A cold read waits for fewer round trips: its scans set out at once
 
@@ -4849,46 +4889,6 @@ What this changes for you:
 
 Why: a peer can write any bytes under any entity, and must not be able to
 turn off a rule by it.
-
-### An upgrade fires no rule for moving it
-
-[#1684](https://github.com/dialog-db/dialog-db/pull/1684), for [#1676](https://github.com/dialog-db/dialog-db/issues/1676).
-
-`Branch::upgrade_rules` moves the rules an earlier release stored. A moved
-rule counted as one just installed, so an inductive one fired over all that
-was stored: a value it had written, and a person had then changed, went back
-to the rule's own.
-
-What this changes for you:
-
-- What a person wrote after a rule fired is as they left it after the upgrade.
-- A fact that arrived since the replica last ran its rules, by a pull just
-  before the upgrade, still fires a moved rule, once.
-- A rule you install yourself still fires over what holds already.
-- A peer that pulls an upgraded branch does not fire the moved rules over what
-  it holds either, nor do two replicas that each upgrade and then sync. A rule
-  that was edited after the upgrade is another rule, and fires as one.
-- What is written between opening the store on this release and the upgrade
-  fires a moved rule at the upgrade, once. The rule does nothing until then.
-  So does what a durable layer received meanwhile: at the next commit through
-  a stack that reads the layer.
-- An old rule that a peer on an earlier release installs again after your
-  upgrade is moved again, and does not fire over everything.
-- A rule that came by a pull in its old form after this replica first ran its
-  rules is new here when it is moved, and fires over what holds.
-- A rule an earlier release stored in a durable layer is still not moved, nor
-  reported: one that derives answers nothing until it is written again
-  ([#1702](https://github.com/dialog-db/dialog-db/issues/1702)).
-
-Why: an upgrade moves rules, and nobody asked it to run them.
-
-Compatibility: nothing new is synced. A replica records once for each branch, at
-its first commit, where the rules of an earlier release stopped: one write of a
-local cell, and no round trip. The same cell keeps what a moved rule has yet to
-run over of a durable layer. A store that a build before this one has already
-committed to has no such record, and there a moved rule goes on from the last
-commit. A peer on an older release that pulls an upgraded branch still fires the
-moved rules. What an earlier upgrade wrote back is not undone.
 
 ### `(:name! …)` is the claim `:name` in the channel, whatever declares it
 
