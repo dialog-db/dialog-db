@@ -424,14 +424,23 @@ enum Way {
     Effect,
 }
 
-/// The round trips of a commit that writes `is` through an `integer` field
-/// into the cells of `writes` entities, each of which holds 4.3 in each of
-/// `layers` layers, into the last of them. What the replica writes of its own
+/// What a commit does to a cell: writes a number through an `integer` field,
+/// retracts one through it, or retracts the 4.3 stored, through no type.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Act {
+    Write(i64),
+    Retract(i64),
+    RetractStored,
+}
+
+/// The round trips of a commit that does `act` to the cells of `writes`
+/// entities, each of which holds 4.3 in each of
+/// `layers` layers, in the last of them. What the replica writes of its own
 /// keys and line lands where those sort, and shares a block with what the
 /// commit reads or does not: a trip more or less, so `replica` seeds them.
 async fn number_trips(
     way: Way,
-    is: i64,
+    act: Act,
     writes: usize,
     layers: usize,
     order: Order,
@@ -443,9 +452,19 @@ async fn number_trips(
         .take(layers)
         .collect();
     let into = layers.last().context("a layer")?.clone();
-    let field = json!({ "with": { "score": {
+    let mut attribute = json!({
         "the": "p/score", "as": "integer:", "cardinality": "one", "in": into.to_string()
-    } } });
+    });
+    let (set, is) = match act {
+        Act::Write(is) => ("assert", json!(is)),
+        Act::Retract(is) => ("retract", json!(is)),
+        Act::RetractStored => {
+            let attribute = attribute.as_object_mut().context("an attribute")?;
+            attribute.remove("as");
+            ("retract", json!(4.3))
+        }
+    };
+    let field = json!({ "with": { "score": attribute } });
     let var = |name: &str| json!({ "?": { "name": name } });
     let effect: InduceDescriptor = serde_json::from_value(json!({
         "when": [
@@ -462,13 +481,7 @@ async fn number_trips(
                 "where": { "this": var("held"), "value": "held" }
             },
         ],
-        "induce": { "assert": [{
-            "attribute": {
-                "the": "p/score", "as": "integer:", "cardinality": "one", "in": into.to_string()
-            },
-            "of": var("held"),
-            "is": is
-        }] }
+        "induce": { set: [{ "attribute": attribute, "of": var("held"), "is": is }] }
     }))?;
     let effect = effect.compile()?;
     let (env, branch) = replica_of(&replica, async |upstream, operator| {
@@ -514,11 +527,16 @@ async fn number_trips(
         Way::Commit => {
             let concept: ConceptDescriptor = serde_json::from_value(field)?;
             for at in 0..writes {
-                let write = concept
-                    .edit(entity(at).parse()?)
-                    .with("score", is)
-                    .build()?;
-                transaction = transaction.assert(write);
+                let write = concept.edit(entity(at).parse()?);
+                let write = match act {
+                    Act::Write(is) | Act::Retract(is) => write.with("score", is),
+                    Act::RetractStored => write.with("score", 4.3),
+                }
+                .build()?;
+                transaction = match act {
+                    Act::Write(_) => transaction.assert(write),
+                    Act::Retract(_) | Act::RetractStored => transaction.retract(write),
+                };
             }
         }
         Way::Effect => {
@@ -555,7 +573,8 @@ async fn it_writes_a_number_through_its_type_in_no_more_trips() -> Result<()> {
     ] {
         for (is, trips) in [(4, held), (5, replaced)] {
             for order in Order::ALL {
-                let rounds = number_trips(way, is, writes, layers, order, REPLICA).await?;
+                let act = Act::Write(is);
+                let rounds = number_trips(way, act, writes, layers, order, REPLICA).await?;
                 assert!(
                     rounds.len() <= trips,
                     "{way:?} of {writes} {is}s in {layers} layers, {order:?}: {} round trips, {rounds:?}",
@@ -564,6 +583,35 @@ async fn it_writes_a_number_through_its_type_in_no_more_trips() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// Taking a 4.3 out as the 4 its type reads takes the round trips that taking
+/// it out as the 4.3 it is does: which fact goes is read where the
+/// retraction reads anyway.
+#[dialog_common::test]
+async fn it_retracts_a_number_through_its_type_in_no_more_trips() -> Result<()> {
+    let mut more = Vec::new();
+    for way in [Way::Commit, Way::Effect] {
+        for (writes, layers) in [(1, 1), (HELD, 1), (1, 3), (HELD, 3)] {
+            for order in Order::ALL {
+                let trips = async |act| -> Result<usize> {
+                    let rounds = number_trips(way, act, writes, layers, order, REPLICA).await?;
+                    Ok(rounds.len())
+                };
+                let (stored, through) = (
+                    trips(Act::RetractStored).await?,
+                    trips(Act::Retract(4)).await?,
+                );
+                if through > stored {
+                    more.push(format!(
+                        "{way:?} of {writes} in {layers} layers, {order:?}: {through} trips, not {stored}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(more.is_empty(), "{}", more.join("\n"));
     Ok(())
 }
 
