@@ -142,6 +142,51 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?f :syntax/form `(app/head ?first ... ?rest)))",
         &["(app/head 1 2 3)", "(app/head 1)"],
     ),
+    // `... _` is anything else a use has, its named parts too. A map is the
+    // named parts where it is all a use has, and a part as any other beside
+    // another.
+    (
+        "rest/anything-else",
+        "(deduce (?f :syntax/expansion* `(app/seen 1)) (?f :syntax/form `(app/any ... _)))
+         (deduce (?f :syntax/expansion* `(app/seen ?x)) (?f :syntax/form `(app/one ?x ... _)))
+         (deduce (?f :syntax/expansion* `(app/seen ?x)) (?f :syntax/form `(app/end ... _ ?x)))
+         (deduce (?f :syntax/expansion* `(app/seen ?a)) (?f :syntax/form `(app/key 1 {:a ?a} ... _)))
+         (deduce (?f :syntax/expansion* `(app/seen ?x)) (?f :syntax/form `(app/in (g ?x ... _))))
+         (deduce (?f :syntax/expansion* `(app/seen ?x)) (?f :syntax/form `(app/closed ?x)))
+         (deduce (?f :syntax/expansion* `(app/none)) (?f :syntax/form `(app/but ... ?x))
+           (unless (?f :syntax/form `(app/but 1 ... _))))",
+        &[
+            "(app/any)",
+            "(app/any 1 2)",
+            "(app/any {:a 1})",
+            "(app/any 1 {:a 1})",
+            "(app/one 1)",
+            "(app/one 1 2 {:a 1})",
+            "(app/one {:a 1})",
+            "(app/end 1 2)",
+            "(app/key 1 {:a 1})",
+            "(app/key 1 {:a 1} 2)",
+            "(app/key 1 {:b 2})",
+            "(app/in (g 1 {:a 1}))",
+            "(app/closed 1)",
+            "(app/closed 1 {:a 1})",
+            "(app/but 1)",
+            "(app/but 2)",
+        ],
+    ),
+    (
+        "rest/anything-else-in-each",
+        "(deduce (?f :syntax/expansion* `(app/seen ... ?x))
+           (?f :syntax/form `(app/each ... (g ?x ... _))))",
+        &["(app/each (g 1 {:a 1}) (g 2))"],
+    ),
+    // `... ?rest` is a list of parts, and named parts are none.
+    (
+        "rest/named-is-no-part",
+        "(deduce (?f :syntax/expansion* `(app/list ... ?rest))
+           (?f :syntax/form `(app/some ... ?rest)))",
+        &["(app/some 1)", "(app/some 1 {:a 1})", "(app/some {:a 1})"],
+    ),
     (
         "rest/part-after",
         "(deduce (?f :syntax/expansion* `(app/list ?last ... ?rest))
@@ -940,6 +985,11 @@ const PAIRS_BY_PATTERN: &str = "13. keyword pairs read from where the pattern sa
 /// such a part is told by more than one.
 const PART_HOLDS_A_MAP: &str = "14. a part of a set that holds a map or a set";
 
+/// `... ?rest` against a use that is all named parts: the inversion's
+/// `?rest` holds them and writes them again, the engine's is a list of
+/// parts, which they are not, so the use does not fit.
+const NAMED_AS_REST: &str = "named parts as `... ?rest`";
+
 /// A rule one way accepts and the other refuses, found by the review of
 /// the set pattern (its F9): `...` inside a pattern written after `...`,
 /// which the notation's matcher does not say and the engine does.
@@ -964,6 +1014,8 @@ const GAPS: &[(&str, &str)] = &[
     ("own/map/each-key-as-a-fact/1", ANY_KEY),
     ("own/parted/map-of-both", PART_HOLDS_A_MAP),
     ("own/accepted/run-inside-a-run", ONE_WAY_ACCEPTS),
+    ("own/rest/anything-else-in-each", ONE_WAY_ACCEPTS),
+    ("own/rest/named-is-no-part/2", NAMED_AS_REST),
     ("own/set/of-a-map-in-parts", ONE_WAY_ACCEPTS),
     (
         "what_a_rule_may_not_mean_is_refused_by_name#10/rules",

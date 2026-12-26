@@ -606,14 +606,15 @@ fn a_key_that_may_be_nothing_is_marked_so() -> Result<()> {
     Ok(())
 }
 
-/// The mark stands only as the value of a key in what is asserted: a part
-/// of a form, a member of a list, what a premise reads and what is taken
+/// The mark stands only as the value of a key, in what is asserted or in
+/// the named parts of an author's form: a part of a form with no key, a member of a list, what a premise reads and what is taken
 /// back have no key that can be left out.
 #[dialog_common::test]
 fn a_mark_with_no_key_to_leave_out_is_refused() -> Result<()> {
     for template in [
         "(app/greet ?p (option ?nick))",
-        "(app/greet {:who ?p :nick (option ?nick)})",
+        "(app/greet {:who (?p :app/nick (option ?nick))})",
+        "(select {:who ?p :nick (option ?nick)})",
         "(assert (?p :app/name ?name :app/nicks [(option ?nick)]))",
         "(assert (?p :app/name ?name) (option ?nick))",
         "(retract (?p :app/name ?name :app/nick (option ?nick)))",
@@ -629,6 +630,61 @@ fn a_mark_with_no_key_to_leave_out_is_refused() -> Result<()> {
             "{template}: {why:?}"
         );
     }
+    Ok(())
+}
+
+/// A macro hands what it may not have been given on to another by the same
+/// mark: the key is left out where there is nothing. Where the other needs
+/// the key, no rule of it fits, and the use is refused.
+#[dialog_common::test]
+async fn what_may_be_missing_is_handed_on_to_another_form() -> Result<()> {
+    comes_to(
+        &rule("{:a ?x :b (option ?y)}", "(app/log ?x {:note (option ?y)})"),
+        &[
+            ("{:a 1 :b 2}", Some("(app/log 1 {:note 2})")),
+            ("{:a 1}", Some("(app/log 1 {})")),
+        ],
+    )
+    .await?;
+    comes_to(
+        &rule(
+            "{:a ?x :b (option ?y)}",
+            "(app/log {:of ?x :note (option ?y)})",
+        ),
+        &[
+            ("{:a 1 :b 2}", Some("(app/log {:of 1 :note 2})")),
+            ("{:a 1}", Some("(app/log {:of 1})")),
+        ],
+    )
+    .await?;
+    let claims = "(claim (:app/name text) :demo.app/name)\n\
+                  (claim (:app/note (option text)) :demo.app/note)\n";
+    let hand = "(deduce (?f :syntax/expansion* `(app/log ?p {:name ?n :note (option ?note)}))\n  \
+                  (?f :syntax/form `(app/person ?p {:name ?n :note (option ?note)})))\n";
+    let takes = |note: &str, writes: &str| {
+        format!(
+            "(deduce (?f :syntax/expansion* `(assert (?p :app/name ?n :app/note {writes})))\n  \
+               (?f :syntax/form `(app/log ?p {{:name ?n :note {note}}})))\n"
+        )
+    };
+    let with = "(app/person person:ada {:name \"Ada\" :note \"first\"})";
+    let without = "(app/person person:bob {:name \"Bob\"})";
+    let optional = takes("(option ?note)", "(option ?note)");
+    let (refused, analyzed) =
+        checked(&format!("{claims}{hand}{optional}{with}\n{without}")).await?;
+    assert!(refused.is_empty(), "{refused:?}");
+    let said = analyzed.join("\n");
+    assert_eq!(said.matches(":the :demo.app/note").count(), 1, "{said}");
+    assert!(said.contains(":of person:ada :is \"first\""), "{said}");
+    assert!(said.contains(":of person:bob :is \"Bob\""), "{said}");
+    let needed = takes("?note", "?note");
+    let (refused, _) = checked(&format!("{claims}{hand}{needed}{with}")).await?;
+    assert!(refused.is_empty(), "{refused:?}");
+    let (refused, _) = checked(&format!("{claims}{hand}{needed}{without}")).await?;
+    assert!(
+        matches!(refused.as_slice(), [why] if why.to_string().contains("app/log")),
+        "{refused:?}"
+    );
     Ok(())
 }
 

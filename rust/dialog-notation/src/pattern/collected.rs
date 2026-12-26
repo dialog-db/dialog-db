@@ -52,6 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use thiserror::Error;
 
+use super::optional::Place;
 use super::{dots, optional, rest_of};
 use crate::syntax::Syntax;
 
@@ -172,8 +173,9 @@ pub enum CollectedError {
     /// key can be left out for it, marked or not.
     #[error(
         "`?{name}` is bound by `{option}` alone, and `{conclusion}` writes it where nothing can \
-         be left out: `(option ?{name})` stands only as the value of a key in what is asserted, \
-         as in `(assert (?p :app/name ?label :app/nick (option ?{name})))`. Write the key of the pattern without `(option …)` in a rule of its own, for the forms \
+         be left out: `(option ?{name})` stands only as the value of a key, in what is asserted, \
+         as in `(assert (?p :app/name ?label :app/nick (option ?{name})))`, or in the named \
+         parts of another form, as in `(app/log ?p {{:nick (option ?{name})}})`. Write the key of the pattern without `(option …)` in a rule of its own, for the forms \
          that have it"
     )]
     NothingLeftOut {
@@ -540,22 +542,22 @@ impl Conclusion<'_> {
 /// Refuse the use the conclusion `whole` makes of a variable that may hold
 /// nothing, those of `may`, with the pattern of the key that binds each: it
 /// is written by the mark `(option ?name)` alone, as the value of a key in
-/// what is asserted.
+/// what is asserted or given to a form of an author's.
 fn left_out(whole: &Syntax, may: &BTreeMap<String, String>) -> Result<(), CollectedError> {
     fn walk(
         node: &Syntax,
         (whole, may, expands): (&Syntax, &BTreeMap<String, String>, bool),
-        asserted: bool,
+        place: Place,
     ) -> Result<(), CollectedError> {
-        for part in optional::parts(node, asserted) {
-            let key = part.key.filter(|_| expands && part.asserted);
+        for part in optional::parts(node, place) {
+            let key = part.key.filter(|_| expands && part.place != Place::Other);
             if key.is_some()
                 && optional::marked(part.node).is_some_and(|name| may.contains_key(name))
             {
                 continue;
             }
             let Syntax::Variable(name) = part.node else {
-                walk(part.node, (whole, may, expands), part.asserted)?;
+                walk(part.node, (whole, may, expands), part.place)?;
                 continue;
             };
             let Some(option) = may.get(name) else {
@@ -579,7 +581,7 @@ fn left_out(whole: &Syntax, may: &BTreeMap<String, String>) -> Result<(), Collec
         }
         Ok(())
     }
-    walk(whole, (whole, may, optional::expands(whole)), false)?;
+    walk(whole, (whole, may, optional::expands(whole)), Place::Other)?;
     // With all of it left out, something is still asserted.
     let least = optional::settled(whole, &|name| may.contains_key(name).then_some(false));
     if optional::asserts_nothing(&least) && !optional::asserts_nothing(whole) {
