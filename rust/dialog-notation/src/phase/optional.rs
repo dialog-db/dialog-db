@@ -8,6 +8,9 @@
 //! (select (?p :app/name ?name) (?p :app/nick (option ?nick)))
 //! ```
 //!
+//! A member of a record that its claim types `(option …)` is read so too,
+//! `(?p :app/card {:name ?name :nick (option ?nick)})`.
+//!
 //! A plain `?nick` there would skip whoever has none and not say so, so it is
 //! refused, naming what to write. So that every place that may give nothing
 //! says so, no claim is needed for the mark: `(option ?x)` reads a relation
@@ -25,7 +28,7 @@
 
 use std::collections::BTreeSet;
 
-use super::claim::{Claim, Relations, Type};
+use super::claim::{Relations, Type};
 use super::core::{Core, Kind};
 use super::{fact_parts, listing, member, option, written_type};
 use crate::Error;
@@ -35,8 +38,11 @@ use crate::syntax::{Syntax, unwritten};
 /// reads what may be missing as if it never were, with its place among them.
 pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Vec<(usize, Error)> {
     let each = premises.iter().enumerate();
-    each.filter_map(|(at, premise)| Some((at, unmarked(premise, relations)?)))
-        .collect()
+    each.flat_map(|(at, premise)| {
+        let refused = unmarked(premise, relations).into_iter();
+        refused.map(move |error| (at, error))
+    })
+    .collect()
 }
 
 /// The refusal of each of `premises` that reads what may be missing of a
@@ -114,49 +120,81 @@ pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Vec<(usize, Er
 }
 
 /// The refusal of `premise` where it reads into a plain variable a relation
-/// claimed `(option …)`.
-fn unmarked(premise: &Syntax, relations: &Relations) -> Option<Error> {
-    let (subject, relation, value) = fact_parts(premise)?;
-    let term = match (listing(&value), written_type(&value)) {
-        (Some((_, term)), _) | (None, Some((_, term))) => term,
-        (None, None) => &value,
+/// claimed `(option …)`, and of each member of a record claimed so.
+fn unmarked(premise: &Syntax, relations: &Relations) -> Vec<Error> {
+    let Some((subject, relation, value)) = fact_parts(premise) else {
+        return Vec::new();
     };
-    // One the notation made is no word of the author's.
-    let Syntax::Variable(name) = term else {
-        return None;
+    let Some(label) = relation.as_label() else {
+        return Vec::new();
     };
-    if unwritten(name) {
-        return None;
-    }
-    let label = relation.as_label()?;
     let subject = subject.unwrap_or(&Syntax::Blank);
-    let claim = relations.fitting(label, subject, &value, false).ok()?;
+    let Ok(claim) = relations.fitting(label, subject, &value, false) else {
+        return Vec::new();
+    };
     // What is sent on the channel is a command, which is there or is not
-    // read at all.
-    if !claim.optional() || claim.in_channel() {
-        return None;
+    // read at all; a member of its record may be missing all the same.
+    if claim.optional() && !claim.in_channel() && plain(&value).is_some() {
+        let refused = refused(premise, label, &value, claim.value());
+        return refused.into_iter().collect();
     }
+    // What a concept no claim is written for may leave out is found from its
+    // definitions, and one that arrives later may leave out more: nobody
+    // said it, and a reader accepted before is accepted after.
+    if claim.concept {
+        return Vec::new();
+    }
+    unmarked_members(premise, &value, claim.value())
+}
+
+/// The refusal of `premise` for each member of the record `written` that it
+/// reads into a plain variable, where `kind` says that the member may be
+/// missing. A member is never a record itself, nor is an entry of a
+/// keyed collection, so there is one level to look at.
+fn unmarked_members(premise: &Syntax, written: &Syntax, kind: &Type) -> Vec<Error> {
+    let (Syntax::Map(entries), Type::Record(members)) = (option(written).unwrap_or(written), kind)
+    else {
+        return Vec::new();
+    };
+    let refused = entries.iter().filter_map(|(key, value)| {
+        let key = member(key)?;
+        let (_, field) = members.iter().find(|(name, _)| name == key)?;
+        let missing = field.optional && plain(value).is_some();
+        missing.then(|| refused(premise, key, value, &field.kind))?
+    });
+    refused.collect()
+}
+
+/// The name of the variable that `value` is, typed or not. One the notation
+/// made is no word of the author's.
+fn plain(value: &Syntax) -> Option<&str> {
+    let term = match (listing(value), written_type(value)) {
+        (Some((_, term)), _) | (None, Some((_, term))) => term,
+        (None, None) => value,
+    };
+    match term {
+        Syntax::Variable(name) if !unwritten(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// The refusal of `premise`, which reads `value` under `key` as if it were
+/// always there, where its claim types it `(option KIND)`.
+fn refused(premise: &Syntax, key: &str, value: &Syntax, kind: &Type) -> Option<Error> {
     Some(Error::ReadUnmarked(Box::new(Unmarked {
         premise: premise.to_string(),
-        relation: format!(":{label}"),
+        relation: format!(":{key}"),
         value: value.to_string(),
-        variable: format!("?{name}"),
-        claim: claim
-            .value_form()
-            .map_or_else(|| claim.form.to_string(), Syntax::to_string),
-        kind: only_present(claim),
+        variable: format!("?{}", plain(value)?),
+        claim: super::apply("option", vec![kind.form()]).to_string(),
+        kind: kind.word().map(str::to_string),
     })))
 }
 
-/// The word of the type premise, `(text ?x)`, that holds of a value of
-/// `claim` and of none that is missing, where there is one.
-fn only_present(claim: &Claim) -> Option<String> {
-    claim.value().word().map(str::to_string)
-}
-
 /// The refusal of each fact `core` writes that gives `(option …)` to what
-/// its claim says always has a value, with its place among those asserted. A relation of many values may have none, whatever its claim
-/// types them. A rule that derives says it of its own conclusion, and is
+/// its claim says always has a value, with its place among those asserted.
+/// A relation of many values may have none, whatever its claim types them. A
+/// rule that derives says it of its own conclusion, and is
 /// none of this.
 pub(crate) fn unfit(core: &Core, relations: &Relations) -> Vec<(usize, Error)> {
     if core.kind == Kind::Deduce {
@@ -258,7 +296,7 @@ pub(crate) fn present(core: &Core) -> Core {
 pub struct Unmarked {
     /// The premise, as written.
     pub premise: String,
-    /// The relation, `:app/nick`.
+    /// The relation or the member of a record, `:app/nick`.
     pub relation: String,
     /// The value, as written.
     pub value: String,

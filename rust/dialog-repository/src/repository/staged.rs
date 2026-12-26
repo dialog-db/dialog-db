@@ -219,7 +219,7 @@ impl State {
                 self.electing.insert(the, of);
                 self.apply(Instruction::AssertThrough(fact(value), *lens));
             }
-            Change::Retract(value) => {
+            Change::Retract(value) | Change::RetractThrough(value, _) => {
                 self.apply(Instruction::Retract(fact(value)));
             }
         }
@@ -325,6 +325,52 @@ impl Staged {
             .rules
             .get_or_init(|| self.0.facts.rules(self.0.retracted.values()))
             .clone()
+    }
+
+    /// The cells bound for the primary that hold a retraction through a
+    /// number type, each once, in order.
+    pub(crate) fn cells_retracted_through(&self) -> Vec<(Relation, Entity)> {
+        let log = self.0.log.iter();
+        let mut cells: Vec<(Relation, Entity)> = log
+            .filter(|(_, _, change)| matches!(change, Change::RetractThrough(..)))
+            .map(|(the, of, _)| (the.clone(), of.clone()))
+            .collect();
+        cells.sort();
+        cells.dedup();
+        cells
+    }
+
+    /// The writes of one cell, in the order the transaction made them.
+    pub(crate) fn cell(&self, the: &Relation, of: &Entity) -> &[Change] {
+        let cell = self.0.by_cell.get(&(the.clone(), of.clone()));
+        cell.map_or(&[], |(writes, _)| writes)
+    }
+
+    /// Put in place of each retraction through a number type the retractions
+    /// of the facts it takes, of `held`, the values each such cell holds, and
+    /// of what the transaction asserts there before it. The store reads and
+    /// commits as if they had been made.
+    pub(crate) fn name_retracted(&mut self, mut held: HashMap<(Relation, Entity), Vec<Value>>) {
+        if held.is_empty() {
+            return;
+        }
+        let mut named = State {
+            assets: self.0.assets.clone(),
+            layer: self.0.layer.clone(),
+            rare: self.0.rare.clone(),
+            ..State::default()
+        };
+        for (the, of, change) in &self.0.log {
+            let cell = (the.clone(), of.clone());
+            let recorded = self.0.by_cell.get(&cell).is_some_and(|(_, engine)| *engine);
+            match held.get_mut(&cell) {
+                Some(held) => {
+                    named.apply_change(the, of, &change.clone().named(held), recorded);
+                }
+                None => named.apply_change(the, of, change, recorded),
+            }
+        }
+        self.0 = Arc::new(named);
     }
 
     /// Every write in the order the transaction made it.

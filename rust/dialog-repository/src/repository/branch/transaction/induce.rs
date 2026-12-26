@@ -98,7 +98,6 @@ use dialog_query::attribute::The;
 use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
-use dialog_query::source::Unplaced;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
@@ -121,7 +120,7 @@ use crate::rules::error::{Derived, Held, set_aside_cell};
 use crate::rules::error::{Hydrated, judge as judge_body};
 use crate::rules::{
     TriggerFootprint, derives_attr, on_attr, own_body, reads_attr, source_attr, source_bodies,
-    source_selector, transient_attr,
+    sources_of, transient_attr,
 };
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
@@ -457,8 +456,6 @@ where
     let mut induced = Changes::new();
     let mut ticks = Vec::new();
     let mut aside: Vec<(Entity, String)> = Vec::new();
-    // The deductions the rounds' reads left out for lying in no one layer.
-    let mut unplaced: BTreeSet<Unplaced> = BTreeSet::new();
     let mut asserted: Vec<Derived> = Vec::new();
     let mut every = Pass {
         own: None,
@@ -577,7 +574,6 @@ where
             induced = Changes::new();
             ticks = Vec::new();
             aside = Vec::new();
-            unplaced.clear();
             asserted = Vec::new();
             round = 0;
             continue;
@@ -1131,9 +1127,6 @@ where
             late.extend(contributed.iter().cloned());
         }
 
-        // What the round's reads left out for lying in no one layer.
-        unplaced.extend(view.unplaced());
-
         // A round is one instant: its rules fire in no order the outcome
         // may depend on, so a claim one rule retracts and another asserts
         // in it is retracted and asserted at once, and holds afterwards
@@ -1196,11 +1189,6 @@ where
     }
 
     aside.extend(unsettled_reasons);
-    // Said of the rule that made them, whichever rules read them.
-    aside.extend(unplaced.into_iter().filter_map(|unplaced| {
-        let rule = unplaced.rule.clone()?;
-        Some((rule.clone(), format!("rule {rule}: {unplaced}")))
-    }));
     owing.installed = installed_rules(changes);
     Ok((induced, ticks, round, aside, asserted, owing))
 }
@@ -1455,10 +1443,10 @@ impl OverlayTriggers {
                 Change::Assert(..) | Change::AssertThrough(..) => {
                     self.transient.insert(entity.clone());
                 }
-                Change::Retract(_) if holder.is_none() => {
+                Change::Retract(_) | Change::RetractThrough(..) if holder.is_none() => {
                     self.unmarked.insert(entity.clone());
                 }
-                Change::Retract(_) => {}
+                Change::Retract(_) | Change::RetractThrough(..) => {}
             }
         }
     }
@@ -2194,8 +2182,9 @@ impl<'a> Dispatch<'a> {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
         }
-        let claims = committed(&self.view, source_selector(entity), env).await?;
-        Ok(source_bodies(claims))
+        let bodies = self.view.rule_cache().bodies_of(entity);
+        let claims = committed(&self.view, bodies, env).await?;
+        Ok(source_bodies(sources_of(entity, claims)))
     }
 }
 
@@ -3130,6 +3119,11 @@ async fn emit_matches<'a>(
                 continue;
             }
         };
+        let cells = name_retracted(view, cells, |layer| match layer {
+            None => transient_head,
+            Some(layer) => *layer == control || view.is_channel(layer),
+        })
+        .await?;
         // A cell landing in a channel, as a command's cell naming no layer
         // lands in the loopback, is that channel's data; every other one
         // is judged as a commit would judge it, were it staged.
@@ -3363,6 +3357,38 @@ async fn emit_matches<'a>(
         }
     }
     Ok(())
+}
+
+/// `cells`, with each that retracts a number through a number type as one of
+/// the fact its type reads as the number in the round view, as a commit names
+/// it. One bound for a channel, which `loops` tells, is a row of that
+/// channel and stays as it is.
+async fn name_retracted(
+    view: &QueryEnv<'_>,
+    cells: Vec<WrittenCell>,
+    loops: impl Fn(Option<&Entity>) -> bool,
+) -> Result<Vec<WrittenCell>, CommitError> {
+    let through = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
+        let lens = lens.filter(|lens| lens.compares(is, *cardinality))?;
+        (*polarity == Polarity::Retract && !loops(layer.as_ref())).then_some(lens)
+    };
+    if !cells.iter().any(|cell| through(cell).is_some()) {
+        return Ok(cells);
+    }
+    let mut named = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let Some(lens) = through(&cell) else {
+            named.push(cell);
+            continue;
+        };
+        let (polarity, of, the, is, cardinality, _, layer) = cell;
+        let from = layer.clone().unwrap_or_else(memory_layer);
+        let mut held = super::succession::held_in(view, &from, &the, &of).await?;
+        let change = Change::RetractThrough(is, lens).named(&mut held);
+        let is = change.value().clone();
+        named.push((polarity, of, the, is, cardinality, None, layer));
+    }
+    Ok(named)
 }
 
 /// The write of `fact` under `cardinality` through `lens`, the type its

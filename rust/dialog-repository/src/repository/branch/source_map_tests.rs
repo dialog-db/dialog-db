@@ -1911,7 +1911,8 @@ async fn it_answers_where_the_names_cannot_be_read_on_a_filesystem_branch() -> R
 /// again under a later one, leave nothing behind: the overlay holds what
 /// it held before, so a later read, a subscription opened after and the
 /// one polled all say the rules in their stored names, whatever the read
-/// itself met on its way.
+/// itself met on its way. A poll meets nothing: it reads the overlay as it
+/// stood when the poll began.
 async fn restored_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1996,7 +1997,9 @@ async fn restored_scenario<S: PeerSpace>(
                 }
             }
         }
-        assert!(at > 2 && met, "a read met the maps: {polled}, {at}");
+        // A query reads the overlay as it stands; a poll as it began.
+        assert!(at > 2, "reads were made: {polled}, {at}");
+        assert_eq!(met, !polled, "a read met the maps: {polled}, {at}");
     }
     assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
     Ok(())

@@ -134,7 +134,7 @@ fn it_says_the_cause_alone() -> Result<()> {
         &[
             "(?c :no/a ?x)",
             "(?c :c/t ?t)",
-            "({:of ?x :with 1} math/sum ?r)",
+            "({:of ?x :with 1} math-sum ?r)",
         ],
         &[":no/a"],
     )?;
@@ -292,8 +292,8 @@ fn it_says_every_value_of_two_types_and_every_mixed_sum() -> Result<()> {
                 );
             }
         }
-        let first = format!("({{:of ?n :with ?f}} math/sum {p})");
-        let second = format!("({{:of ?f :times ?n}} math/product {q})");
+        let first = format!("({{:of ?n :with ?f}} math-sum {p})");
+        let second = format!("({{:of ?f :times ?n}} math-product {q})");
         assert_refused(
             "(select (?c :c/tag ?g) %)",
             &["(?c :c/n ?n)", "(?c :c/f ?f)", &first, &second],
@@ -356,8 +356,8 @@ fn it_says_two_types_made_of_one_variable_once() -> Result<()> {
     let premises = [
         "(?c :c/n ?n)",
         "(?c :c/f ?f)",
-        "({:of ?n :with 1} math/sum ?r)",
-        "({:of ?f :with 1} math/sum ?r)",
+        "({:of ?n :with 1} math-sum ?r)",
+        "({:of ?f :with 1} math-sum ?r)",
     ];
     let mut first = None;
     for order in orders(&premises) {

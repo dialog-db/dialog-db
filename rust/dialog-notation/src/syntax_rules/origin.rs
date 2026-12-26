@@ -1,4 +1,4 @@
-//! A row of `:syntax/origin*`: which rule about syntax concluded what
+//! A row of `:syntax-origin*`: which rule about syntax concluded what
 //! of a form. See [`Origin`].
 
 use std::sync::{Arc, OnceLock};
@@ -10,17 +10,17 @@ use super::lower::{Conclusion, ORIGIN_CONCLUDED, ORIGIN_RULE, READ_ATTRIBUTE};
 use crate::{Error, Syntax, data};
 
 /// The relation the origin of a conclusion is given under, written
-/// `:syntax/origin*`: to a rule about syntax that reads it during the
+/// `:syntax-origin*`: to a rule about syntax that reads it during the
 /// compile, and to a query where a host holds the rows for it
 /// (`Origin::held`). It is under the notation's own namespace, so no
 /// write of an app can name it and no rule concludes it.
 pub const ORIGIN_ATTRIBUTE: &str = READ_ATTRIBUTE;
 
-/// A row of `:syntax/origin*`: about a form that was compiled, what a
+/// A row of `:syntax-origin*`: about a form that was compiled, what a
 /// rule about syntax concluded and which rule it was,
-/// `(?form :syntax/origin* {:concluded ?expansion :rule ?rule})`. By
+/// `(?form :syntax-origin* {:concluded ?expansion :rule ?rule})`. By
 /// which relation it was concluded is said by that relation, which is
-/// given beside the row: `(?form :syntax/expansion* ?expansion)`.
+/// given beside the row: `(?form :syntax-expansion* ?expansion)`.
 ///
 /// A rule cannot conclude it, its entity being of its own form, so the
 /// driver gives it beside each conclusion as it evaluates the rules.

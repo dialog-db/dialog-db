@@ -738,6 +738,27 @@ impl Stack {
         Ok(moved)
     }
 
+    /// The durable layers `head`, a head of the primary, declares, each
+    /// where `head` points it, by name and in the stack's order: what a
+    /// read at `head` reads, wherever another reader of the stack points
+    /// them meanwhile. Reads what [`repoint_at`](Self::repoint_at) reads.
+    pub(crate) async fn durables_at<Env: OpenStackEnv>(
+        &self,
+        head: Option<&crate::Revision>,
+        env: &Env,
+    ) -> Result<Vec<(Entity, Source)>, CommitError> {
+        let durables = self.resolve_at(head, env).await?.durables;
+        let mut pinned = durables.pinned();
+        if !durables.layers().is_empty() && pinned.at != head.map(|head| head.tree.clone()) {
+            (pinned, _) = durables.at(head, crate::erased(env)).await?;
+        }
+        Ok(durables
+            .lines(&pinned)
+            .iter()
+            .map(|line| (line.layer.clone(), line.source()))
+            .collect())
+    }
+
     /// Read again what `head`, a head of the primary, and the primary's
     /// session store declare, when the stack last read either elsewhere,
     /// and build what changed (see [`Layout::resolve`]). A change
@@ -988,6 +1009,9 @@ mod layer_change_tests;
 mod typed_write_tests;
 #[cfg(test)]
 mod written_through_tests;
+
+#[cfg(test)]
+mod one_head_tests;
 
 #[cfg(test)]
 mod tests {
