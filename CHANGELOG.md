@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a rule concludes in the layer its head says
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+[#1918](https://github.com/dialog-db/dialog-db/pull/1918), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
 
 A `deduce` or a `concept` concludes in `:memory`, or in the layer its head
 names: `:in :session`, or any other memory or session layer. A variable makes
