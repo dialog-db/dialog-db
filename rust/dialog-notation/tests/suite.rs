@@ -116,6 +116,8 @@ mod fresh;
 mod gaps;
 #[path = "gathered_keys.rs"]
 mod gathered_keys;
+#[path = "guarded_cases.rs"]
+mod guarded_cases;
 #[path = "h2_review.rs"]
 mod h2_review;
 #[path = "handlers.rs"]
