@@ -1,5 +1,66 @@
 # What the engine cannot say of a rule about syntax yet
 
+## Where it stands (2026-12-26)
+
+**The engine evaluates every rule about syntax.** `Eval::Engine` is the
+default. The inversion, `Eval::Inverted`, is a way to the same answers sooner
+that does not give the same answers yet, so nothing chooses it but a test or
+`SYNTAX_EVAL=inverted`. The maintainer, 2026-12-25: "We can do a slow version
+then optimize, but two expanders aren't the route", and a faster way "should be
+optimization transparent for the users".
+
+`tests/syntax_differential.rs` compares the two on every case and lists each
+difference in `GAPS`. This is the whole of that list, by the number each has
+below.
+
+What the engine refuses, at the check, with "not yet supported on the engine",
+and the inversion takes:
+
+| # | What | Smallest |
+|---|---|---|
+| 6 | what took the members of a set, read as one value by a premise that is not about its members | ``(?f :syntax/form `(app/s #{... ?all}))`` with `(?other = ?all)` |
+| 10 | a quote inside a pattern | `` `(app/m '?x) `` |
+| 14 | a part of a set pattern that holds a set, or a map beside other parts of a call | `` `#{... (in #{... ?a}) ... ?rest} `` |
+
+Refused by the engine and in no compared case: an `(option PATTERN)` whose
+pattern is neither one variable nor all after `...`, for a key of a map or of a
+form inside the form, or more than three of them in one form
+(`(option [?a ?b])`); two entries of a map whose keys are both variables;
+what is left of a map beside such an entry, read elsewhere.
+
+What the engine is right about and the inversion is not:
+
+| # | What |
+|---|---|
+| 9 | a variable for a map key beside other entries, `{:a ?a ?key ?value}` and `{?key ?value ... _}`: the inversion takes it in a map of that entry alone |
+| 13 | keyword pairs are the pairs from the first keyword of a form on, whatever place a pattern names; the inversion counts from where the pattern says |
+| 15 | `...` inside a pattern written after `...`, which the inversion refuses |
+| | a form with a named part the pattern says nothing of fits no pattern of its positional parts; the inversion drops the part |
+
+Difference of words alone: 12, eight rules both ways refuse.
+
+Filled on 2026-12-26, before the switch, since each was a thing an author
+writes and the engine refused it: any number of keys a form may leave out, as
+named parts, in a map and in a form inside (6); a gathered set among the parts
+of a call, a list or a set (7); the keys or the values of keyword pairs apart
+(4); a variable for the key of a map (9); one form beside the parts a template
+writes many times, `... (assert (?who ?key ?value))`; and two sets or maps
+written in two orders, or `1` and `1.0`, as one value in the inversion too (11).
+
+How: an `(option …)` of one variable, or of parts all after `...`, is one rule
+whichever way the form is, by a record field that may be absent and `coalesce`,
+or by parting the entries of a map. A rule for each choice, two to the number of
+keys, stays for the other patterns. Where the engine cannot build a list from
+what a template says, it builds a node that says so (`left-out`, `spread`,
+`beside` in `lower.rs`), and the driver reads that back. No premise or formula
+was added to the engine.
+
+Below is the record of the work, piece by piece, as each was written. Where it
+says that the inversion is the default, or lists a gap this section does not, it
+is of its time.
+
+## The record
+
 Status: result of the work on `feat/syntax-rules-engine-alone`, second
 piece. The port of the core form now runs on the engine alone, in both
 orders, and gives what the inversion gives. 37 of 447 compared parts
