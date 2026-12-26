@@ -536,7 +536,7 @@ async fn never_writing_scenario<S: PeerSpace>(
             )?),
             _ => value.clone(),
         };
-        theirs.associate(the.clone(), of, value, pick.clone());
+        theirs.associate(the.clone(), of, value, *pick);
     }
 
     let branch = seeded(session, peer).await?;
