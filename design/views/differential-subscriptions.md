@@ -194,9 +194,14 @@ say which rows there are:
 4. **What the page, or a row, determines is asked by that page or row, unless
    a list inside it shows what it leads to.** *Determines* is told from the
    claims alone (§3.1): `?c` of `(?p :p/one ?c)` where `:p/one` holds one
-   value, and never of `:p/has*`, whatever is stored. *Shows* is a list inside
-   at any depth, and a count or another fold as well as the thing itself or
-   a text it holds. So over `(?p :p/one ?c) (?c :c/has* ?m) (?c :c/member*
+   value, and never of `:p/has*`, whatever is stored. The entry at a key is
+   determined by the key and whose entry it is, where the claim holds one at
+   each, so a row that shows only the key asks what is said of the entry.
+   *Shows* is a list inside at any depth, and a count or another fold as well
+   as the thing itself or a text it has one of, a name. One of many, a tag or
+   a message, is something the thing has and does not stand for it: a page
+   whose one author has no name, `(?p :p/by ?a) (?a :a/name _)`, is not there,
+   whether its list is of the author's tags or of their messages. So over `(?p :p/one ?c) (?c :c/has* ?m) (?c :c/member*
    ?q)` a page with `... #{[:li ?m]}` is there where the channel has a member,
    as a filter; with `... #{[:li ?q]}` beside it the page stands with the
    messages, and the members are empty. `(unless (?c :c/closed _))` is asked
@@ -205,9 +210,14 @@ say which rows there are:
    One more way to what a list goes through leads to what the list shows, so
    it is the list's and no such filter: with `(?c :c/by ?p)`, a page that its
    channel is not of stands with an empty list of messages, and so does each
-   of two lists.
+   of two lists. What a row determines counts as the row here, so `(?o :o/by
+   ?m) (?o :o/to* ?m)` are both the list's where the row shows a room, `?o` is
+   its owner and the list goes on from `?m`. What ties the row to another
+   thing stays the row's: over `(?p :p/has* ?m) (?m :m/by ?o) (?p :p/by ?o)`
+   the messages are those of the page's author, whatever list inside goes on
+   from `?o`.
 
-Whether a list shows an entity or a text it holds makes no difference to any
+Whether a list shows an entity or a text it has one of makes no difference to any
 of the four (`tests/view.rs`,
 `it_draws_the_rows_that_the_four_sentences_say`; `tests/support/model.rs`
 works the rows out from the facts by the same four). What follows from them,

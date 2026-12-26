@@ -28,6 +28,11 @@
 //! goes through. It stands once, and each list holds what all of its own way
 //! leads to.
 //!
+//! Two premises may lead from what a spread shows to one thing that no row
+//! shows. The row asks that both do where nothing goes on from there. Where
+//! a list inside does, both are that list's: the row stands without, and the
+//! list holds what the thing that both lead to has.
+//!
 //! What the model does not say: what a row is where one value a subject is
 //! missing on the way to a repeat, so `:s/one` and `:s/by` are never
 //! retracted.
@@ -102,6 +107,10 @@ enum Link {
     Inside,
     Log,
     Keyed,
+    /// A set of the keys, that shows nothing of what stands at one. What it
+    /// asks of that, and what a list inside a row has of it, is all the same
+    /// about the one entry at the key.
+    Keys,
     /// What has the author that the row above has.
     Beside,
     /// What anything has.
@@ -137,6 +146,9 @@ struct Spread {
     /// Whether a second way leads to what it shows, and a list of what that
     /// goes through has, where there is one.
     second: Option<Option<Box<Spread>>>,
+    /// Whether two premises lead from what it shows to a thing no row shows,
+    /// and a list of what that has, where there is one.
+    twice: Option<Option<Box<Spread>>>,
 }
 
 /// A random view, and what it draws.
@@ -161,8 +173,9 @@ impl Spread {
             Link::Has,
             Link::Beside,
             Link::Loose,
-        ][rng.below(8)];
-        let hop = rng.below(3) == 0;
+            Link::Keys,
+        ][rng.below(9)];
+        let hop = rng.below(3) == 0 && link != Link::Keys;
         let mut inside = Vec::new();
         if depth < 3 {
             for _ in 0..[0, 1, 1, 2][rng.below(4)] {
@@ -173,9 +186,12 @@ impl Spread {
         let mut show = rng.below(4);
         let between = rng.below(4) == 0 && hop;
         let of_page = link != Link::Beside && rng.below(4) == 0;
-        let key = rng.below(4) == 0 && link == Link::Keyed;
+        let mut key = rng.below(4) == 0 && link == Link::Keyed;
         if show == 0 && !between && !key && (inside.is_empty() || link != Link::Keyed || hop) {
             show = 1 + rng.below(3);
+        }
+        if link == Link::Keys {
+            (show, key) = (0, true);
         }
         let through = hop && !inside.is_empty() && rng.below(4) == 0 && link != Link::Loose;
         let tied = rng.below(3) == 0
@@ -196,6 +212,12 @@ impl Spread {
                     Box::new(Spread::plain(*id))
                 })
             });
+        let twice = (rng.below(3) == 0).then(|| {
+            (rng.below(2) == 0).then(|| {
+                *id += 1;
+                Box::new(Spread::plain(*id))
+            })
+        });
         Spread {
             id: own,
             link,
@@ -213,6 +235,7 @@ impl Spread {
             tied,
             of_page,
             second,
+            twice,
         }
     }
 
@@ -232,6 +255,7 @@ impl Spread {
             of_page: false,
             tied: false,
             second: None,
+            twice: None,
         }
     }
 
@@ -261,7 +285,7 @@ impl Spread {
         let mut premises = vec![match self.link {
             Link::Has => format!("({from} :s/has* {found})"),
             Link::Inside => format!("({found} :s/inside {from})"),
-            Link::Log | Link::Keyed => format!("({from} :s/log {{?k{by} {found}}})"),
+            Link::Log | Link::Keyed | Link::Keys => format!("({from} :s/log {{?k{by} {found}}})"),
             Link::Beside => format!("({from} :s/by ?x{by})"),
             Link::Loose => format!("(?x{by} :s/has* {found})"),
         }];
@@ -312,6 +336,14 @@ impl Spread {
                 row += &format!(" [:div {}]", list.write(&second, body));
             }
         }
+        if let Some(list) = &self.twice {
+            let twice = format!("?q{id}");
+            body.push(format!("({shown} :s/by {twice})"));
+            body.push(format!("({shown} :s/to* {twice})"));
+            if let Some(list) = list {
+                row += &format!(" [:div {}]", list.write(&twice, body));
+            }
+        }
         row += "]";
         match self.link {
             Link::Keyed => format!("... {{?k{by} {row}}}"),
@@ -334,7 +366,7 @@ impl Spread {
                 .filter(|(_, is)| *is == from)
                 .map(|(of, _)| (String::new(), of.clone()))
                 .collect(),
-            Link::Log | Link::Keyed => facts
+            Link::Log | Link::Keyed | Link::Keys => facts
                 .log
                 .iter()
                 .filter(|((of, _), _)| of == from)
@@ -377,6 +409,13 @@ impl Spread {
             .collect()
     }
 
+    /// What both premises lead to from `shown`.
+    fn twices<'f>(&self, facts: &'f Facts, shown: &str) -> Option<&'f str> {
+        let by = facts.by.get(shown)?;
+        let both = facts.to.contains(&(shown.to_string(), by.clone()));
+        both.then_some(by.as_str())
+    }
+
     /// Whether `found`, found from `from`, gives a row, whatever is inside.
     fn gives(&self, facts: &Facts, from: &str, found: &str) -> bool {
         let Some(shown) = self.shown(facts, found) else {
@@ -385,6 +424,7 @@ impl Spread {
         (!self.tied || facts.by.get(found) == facts.by.get(from))
             && (!self.shows.name || facts.name.contains_key(shown))
             && (self.second.is_none() || !self.seconds(facts, from, shown).is_empty())
+            && (self.twice != Some(None) || self.twices(facts, shown).is_some())
     }
 
     /// Whether all its premises hold of `found`, those of the spreads inside
@@ -401,6 +441,12 @@ impl Spread {
                     .seconds(facts, from, shown)
                     .iter()
                     .any(|second| all_hold(&[&**list], facts, second)),
+                _ => true,
+            }
+            && match &self.twice {
+                Some(Some(list)) => self
+                    .twices(facts, shown)
+                    .is_some_and(|twice| all_hold(&[&**list], facts, twice)),
                 _ => true,
             }
     }
@@ -422,11 +468,11 @@ impl Spread {
         // A member under two keys is one row, at its least key.
         found.sort();
         let mut seen = BTreeSet::new();
-        found.retain(|(_, found, _)| seen.insert(found.clone()));
+        found.retain(|(_, found, _)| self.link == Link::Keys || seen.insert(found.clone()));
         let tag = self.tag();
         // What is only on the way to an item does not make it two. An entry's
         // row is the entry's, whatever it shows of it.
-        let kept = self.link == Link::Keyed || self.shows.between;
+        let kept = matches!(self.link, Link::Keyed | Link::Keys) || self.shows.between;
         let mut once = BTreeSet::new();
         let mut rows = Vec::new();
         for (key, is, from) in &found {
@@ -472,6 +518,10 @@ impl Spread {
                 let seconds = self.seconds(facts, from, shown);
                 row += &format!("<div>{}</div>", list.draw(facts, &seconds, &[]));
             }
+            if let Some(Some(list)) = &self.twice {
+                let twice: Vec<&str> = self.twices(facts, shown).into_iter().collect();
+                row += &format!("<div>{}</div>", list.draw(facts, &twice, &[]));
+            }
             rows.push(format!("{row}</{tag}>"));
         }
         if self.link != Link::Keyed {
@@ -509,7 +559,13 @@ fn share(rng: &mut Rng, spreads: &mut [Spread]) {
         second.tied = first.tied;
         first.second = None;
         second.second = None;
+        first.twice = None;
+        second.twice = None;
         second.shows.key &= second.link == Link::Keyed;
+        if second.link == Link::Keys {
+            (second.hop, second.through) = (false, false);
+            second.shows = first.shows;
+        }
         if !second.shows.key && !second.shows.between {
             second.shows.entity |= !second.shows.name;
         }

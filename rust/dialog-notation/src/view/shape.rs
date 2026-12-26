@@ -2192,7 +2192,8 @@ fn wrapper(term: &Syntax) -> Option<(&str, &Syntax, &Parameters)> {
 /// `functional` says the engine elects one value a subject of. A read
 /// `:in` a layer a variable names holds one value a layer, so one of its
 /// subject only once that layer is `fixed`. An entry of a keyed
-/// collection or positional relation holds many.
+/// collection or positional relation holds many, and one at each key where
+/// its claim says so.
 fn one(
     term: &Syntax,
     relation: &str,
@@ -2211,6 +2212,15 @@ fn one(
                         .terms
                         .get("key")
                         .is_some_and(|key| matches!(key, Syntax::Constant(_))) =>
+            {
+                term = held;
+            }
+            // The entry at a key that is fixed is one, by the same claim.
+            "entry"
+                if inner.terms.get("key").is_some_and(|key| {
+                    let key = names(key);
+                    !key.is_empty() && key.iter().all(|name| fixed.contains(name))
+                }) =>
             {
                 term = held;
             }
