@@ -101,7 +101,13 @@ where
 
     /// All children, materialized as owned [`Link`]s in child order.
     pub fn links(&self) -> Result<Vec<Link>, DialogSearchTreeError> {
-        (0..self.len()).map(|at| self.link_at(at)).collect()
+        // Sized up front: collected through a `Result` the vector would grow
+        // from empty, and an index is read this way on every descent.
+        let mut links = Vec::with_capacity(self.len());
+        for at in 0..self.len() {
+            links.push(self.link_at(at)?);
+        }
+        Ok(links)
     }
 
     /// Whether any child's content hash equals `hash`. Compares raw hash
