@@ -1041,8 +1041,7 @@ impl TypeEnv {
     /// is.
     ///
     /// What is only read as a float takes the type of what it reads where the
-    /// two share one, so the quotient of a `float:32` is a `float:32`, and
-    /// gives it none.
+    /// two share one, and gives it none.
     fn settle_equalities(
         ctx: &mut Context,
         equalities: &Ties,

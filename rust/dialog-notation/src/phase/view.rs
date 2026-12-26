@@ -1511,7 +1511,7 @@ fn mixed(
         let mut words = said.into_iter().flatten();
         match (words.next(), words.next()) {
             (Some(word), None) if super::claim::number(word) && read == any => {
-                Read::One(one_word(word))
+                Read::One(word.clone())
             }
             (Some(word), None) if !super::claim::number(word) => Read::Many(vec![word.clone()]),
             (Some(_), _) => read,
