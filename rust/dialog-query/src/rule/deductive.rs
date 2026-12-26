@@ -30,6 +30,7 @@ use crate::planner::fit::Given;
 pub use crate::planner::{Conjunction, Planner};
 pub use crate::premise::Premise;
 use crate::reduce::{Reduce, ReduceEntry, ReduceSpec};
+use crate::rule::analyzer;
 use crate::rule::analyzer::AnalyzedRule;
 use crate::rule::body;
 use crate::rule::canonical::{
@@ -386,6 +387,11 @@ impl DeductiveRule {
                     predicate: ConceptDescriptor::of_attribute(&field),
                 }))
             };
+        let concluded = analyzer::concluded(self.conclusion(), self.writes());
+        let denies = |proposition: &Proposition| {
+            matches!(proposition, Proposition::Concept(query)
+                if concluded.contains(&query.predicate.this()))
+        };
         let mut rewritten = false;
         let mut premises: Vec<Option<Premise>> = Vec::with_capacity(body.len());
         for (at, premise) in body.iter().enumerate() {
@@ -396,8 +402,14 @@ impl DeductiveRule {
                 Premise::Assert(Proposition::OptionalAttribute(query)) => {
                     read(query.query(), true, None).map(Premise::Assert)
                 }
+                // One of a collection the rule concludes entries of stays as
+                // it is: as a read of the collection it would deny what the
+                // rule concludes, whatever keys the two name. The analysis
+                // sets the rule aside where they are one key.
                 Premise::Unless(Negation(Proposition::Attribute(query))) => {
-                    read(query, false, None).map(|concept| Premise::Unless(Negation(concept)))
+                    read(query, false, None)
+                        .filter(|concept| !denies(concept))
+                        .map(|concept| Premise::Unless(Negation(concept)))
                 }
                 _ => None,
             };

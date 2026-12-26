@@ -948,14 +948,7 @@ pub(crate) fn analyze_head(
         // A head of writes concludes each write's relation, and its
         // concept is the one its writes form: negating either is
         // negating what the rule concludes.
-        let mut concluded: Vec<Entity> = vec![conclusion.this()];
-        if let Some(writes) = writes {
-            concluded.extend(
-                writes
-                    .iter()
-                    .map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this()),
-            );
-        }
+        let concluded = concluded(&conclusion, writes);
         for premise in &premises {
             if let Premise::Unless(Negation(Proposition::Concept(query))) = premise
                 && concluded.contains(&query.predicate.this())
@@ -984,6 +977,14 @@ pub(crate) fn analyze_head(
 
 #[cfg(test)]
 mod band;
+
+/// The concepts a rule concludes: `conclusion`, and the attribute concept of
+/// each of `writes`.
+pub(crate) fn concluded(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> Vec<Entity> {
+    let written = writes.into_iter().flat_map(Writes::iter);
+    let written = written.map(|(_, write)| ConceptDescriptor::of_attribute(&write.field()).this());
+    std::iter::once(conclusion.this()).chain(written).collect()
+}
 
 #[cfg(test)]
 mod tests {

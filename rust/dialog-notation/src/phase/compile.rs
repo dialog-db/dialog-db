@@ -303,7 +303,7 @@ fn shaped(
     }
     for premise in &definition.unless {
         let read = match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            Premise::Fact(fact) => engine_absent(fact)?,
             other => engine_premise(other)?,
         };
         premises.push(Syntax::Application(
@@ -468,10 +468,7 @@ fn rules(
     let unless = definition
         .unless
         .iter()
-        .map(&mut apart)
-        .collect::<Vec<_>>()
-        .iter()
-        .map(premise)
+        .map(absent)
         .collect::<Result<Vec<_>, _>>()?;
     let mut heads = Vec::new();
     for fact in &definition.assert {
@@ -569,6 +566,16 @@ fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
     }
 }
 
+/// [`premise`] under `unless` ([`engine_absent`]).
+fn absent(member: &Premise) -> Result<primitive::Premise, Error> {
+    match member {
+        Premise::Fact(fact) => Ok(primitive::Premise::Read(primitive::read(&engine_absent(
+            fact,
+        )?)?)),
+        other => premise(other),
+    }
+}
+
 /// `(:word inner)`.
 fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
     Ok(Syntax::Application(
@@ -655,8 +662,22 @@ pub(crate) fn position(key: &Syntax) -> Option<String> {
 }
 
 /// The fact `fact`, a read or a write, as the engine
-/// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`.
+/// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`. An
+/// entry at any key, `{_ ?x}`, is read at a variable named for its domain,
+/// so that a row can say which.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
+    read_at(fact, |domain| Syntax::Variable(format!("{domain}-key")))
+}
+
+/// `fact` under `unless`, as the engine reads one ([`engine_read`]). What
+/// must not hold binds nothing, so any key, `_`, stays blank.
+pub(crate) fn engine_absent(fact: &Fact) -> Result<Syntax, Error> {
+    read_at(fact, |_| Syntax::Blank)
+}
+
+/// `fact` as the engine reads one, a key left blank as `any` says it of the
+/// collection's domain.
+fn read_at(fact: &Fact, any: impl Fn(&str) -> Syntax) -> Result<Syntax, Error> {
     let (operator, label, key) = match &fact.the {
         The::Attribute(attribute) => {
             let (domain, name) = attribute.split_once('/').ok_or_else(|| {
@@ -674,7 +695,7 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
         The::Entry { domain, key, by } => {
             let key = match (key, by) {
                 (Syntax::Variable(_), _) => key.clone(),
-                (Syntax::Blank, _) => Syntax::Variable(format!("{domain}-key")),
+                (Syntax::Blank, _) => any(domain),
                 (other, Keyed::Position) => {
                     Syntax::Constant(Value::String(position(other).ok_or_else(|| {
                         Error::Unpositioned(fact.form().to_string(), other.to_string())
