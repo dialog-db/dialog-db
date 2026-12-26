@@ -27,7 +27,8 @@ const FACTS: &str = r#"
 (assert (x:2 :a/n 100))
 (assert (x:2 :a/i -7))
 (assert (x:2 :a/f 2.5))
-(assert (x:2 :a/t "2"))"#;
+(assert (x:2 :a/t "2"))
+(assert (x:3 :a/f 1e30))"#;
 
 /// The premises, the one reading `?x` of `?p` first, in every order that
 /// keeps it first (a select reports it) or, where `any`, in every order.
@@ -82,7 +83,7 @@ async fn answered(form: &str, ask: Option<&str>) -> Result<BTreeSet<String>> {
     if let Some(ask) = ask {
         (rows, _) = notebook.submit(ask).await?;
     }
-    Ok(["x:1", "x:2"]
+    Ok(["x:1", "x:2", "x:3"]
         .into_iter()
         .filter(|of| rows.iter().any(|row| row.contains(&format!("({of} "))))
         .map(str::to_string)
@@ -98,8 +99,8 @@ async fn it_answers_a_number_alike_in_every_form() -> Result<()> {
             &["(?p :a/f ?x)", "(?x = 100000000000000000000.0)"],
             &["x:1"],
         ),
-        (&["(?p :a/f ?x)", "(?x < 1e39)"], &["x:1", "x:2"]),
-        (&["(?p :a/f ?x)", "(?x > 1e-46)"], &["x:1", "x:2"]),
+        (&["(?p :a/f ?x)", "(?x < 1e39)"], &["x:1", "x:2", "x:3"]),
+        (&["(?p :a/f ?x)", "(?x > 1e-46)"], &["x:1", "x:2", "x:3"]),
         (&["(?p :a/n ?x)", "(?x = 1e2)"], &["x:2"]),
         (&["(?p :a/i ?x)", "(?x = 1e30)"], &[]),
         (
@@ -124,6 +125,26 @@ async fn it_answers_a_number_alike_in_every_form() -> Result<()> {
             &["x:2"],
         ),
         (&["(?p :a/f ?x)", "(?x math/floor 2.0)"], &["x:2"]),
+        // One past 64 bits is a whole number too.
+        (
+            &["(?p :a/f ?x)", "(?x math/floor ?y)", "(?y = 1.0e30)"],
+            &["x:3"],
+        ),
+        (&["(?p :a/f ?x)", "(?x math/floor 1.0e30)"], &["x:3"]),
+        (&["(?p :a/f ?x)", "(?x math/round 1e20)"], &["x:1"]),
+        (
+            &["(?p :a/f ?x)", "(unless (?x math/floor 1.0e30))"],
+            &["x:1", "x:2"],
+        ),
+        (
+            &[
+                "(?p :a/f ?x)",
+                "(unless (?x math/floor ?y))",
+                "(?y = 1.0e30)",
+            ],
+            &["x:1", "x:2"],
+        ),
+        (&["(?p :a/t ?x)", "(?x text/length 1.0e30)"], &[]),
         (
             &["(?p :a/t ?x)", "(?x text/length ?y)", "(?y = 2.0)"],
             &["x:1"],
@@ -204,6 +225,48 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         (
             &["(?p :a/t ?x)", "(unless (?x text/length ?y))", "(?y = 3.5)"],
             "`3.5` is none",
+        ),
+        // A value of another kind under `unless`, whatever the formula makes.
+        (
+            &[
+                "(?p :a/t ?x)",
+                "(unless (?x text/length ?y))",
+                "(?y = \"HI\")",
+            ],
+            "`\"HI\"` is none",
+        ),
+        (
+            &[
+                "(?p :a/t ?x)",
+                "(unless (?x text/length ?z))",
+                "(?y = ?z)",
+                "(\"HI\" = ?y)",
+            ],
+            "`\"HI\"` is none",
+        ),
+        (
+            &[
+                "(?p :a/t ?x)",
+                "(unless (?x text/upper-case ?y))",
+                "(?y = 1)",
+            ],
+            "`1` is none",
+        ),
+        (
+            &["(?p :a/n ?x)", "(unless (?x text/from ?y))", "(?y = 1)"],
+            "`1` is none",
+        ),
+        (
+            &["(?p :a/t ?x)", "(unless (true boolean/not ?y))", "(?y = 1)"],
+            "`1` is none",
+        ),
+        (
+            &[
+                "(?p :a/i ?x)",
+                "(unless ({:of ?x :with 1} math/sum ?y))",
+                "(?y = \"a\")",
+            ],
+            "`\"a\"` is none",
         ),
         (
             &[
