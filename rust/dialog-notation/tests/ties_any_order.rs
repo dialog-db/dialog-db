@@ -970,10 +970,13 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
             "({:of ?n :by 2} math/quotient ?r)",
         ],
     )?;
-    assert_accepted(
+    // A length is a natural beside a read of `any` too, and no float.
+    assert_mistyped(
         &analyzer,
         "(deduce (?c :out/f ?n) %)",
         &["(?c :c/a ?n)", "(?c :c/t ?a)", "(?a text/length ?n)"],
+        "(?c :out/f ?n)",
+        "natural",
     )
 }
 
