@@ -160,7 +160,7 @@ async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
     ] {
         let mut notebook = declared(claims).await?;
         let text = format!(
-            "(deduce (?f :syntax/expansion* `{template}) (?f :syntax/form `{pattern})) {call}"
+            "(deduce (?f :syntax-expansion* `{template}) (?f :syntax-form `{pattern})) {call}"
         );
         notebook
             .submit(&text)
@@ -176,12 +176,12 @@ async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
 async fn made(pattern: &str, template: &str, call: &str) -> Result<Option<Vec<String>>> {
     let mut notebook = declared("(claim (:app/sum any) :demo.app/sum)").await?;
     for rule in [
-        format!("(deduce (?f :syntax/expansion* `{template}) (?f :syntax/form `{pattern}))"),
-        "(deduce (?f :syntax/expansion* `(assert (:app/sum {:by ?v})))
-                 (?f :syntax/form `(app/put ?v)))"
+        format!("(deduce (?f :syntax-expansion* `{template}) (?f :syntax-form `{pattern}))"),
+        "(deduce (?f :syntax-expansion* `(assert (:app/sum {:by ?v})))
+                 (?f :syntax-form `(app/put ?v)))"
             .to_string(),
-        "(deduce (?f :syntax/expansion* `(assert (:app/sum {:in ?v})))
-                 (?f :syntax/form `(app/take (:app/sum {:of ?v}))))"
+        "(deduce (?f :syntax-expansion* `(assert (:app/sum {:in ?v})))
+                 (?f :syntax-form `(app/take (:app/sum {:of ?v}))))"
             .to_string(),
     ] {
         notebook.submit(&rule).await?;
@@ -250,8 +250,8 @@ async fn it_refuses_a_call_of_one_of_part_that_each_part_is_told_by() -> Result<
         "(app/keep ... (_ {:of ?v}))",
     ] {
         let rule = format!(
-            "(deduce (?f :syntax/expansion* `(assert (:app/sum {{:by 1}})))
-                     (?f :syntax/form `{pattern}))"
+            "(deduce (?f :syntax-expansion* `(assert (:app/sum {{:by 1}})))
+                     (?f :syntax-form `{pattern}))"
         );
         let mut notebook = declared("(claim (:app/sum any) :demo.app/sum)").await?;
         let error = match notebook.submit(&rule).await {
