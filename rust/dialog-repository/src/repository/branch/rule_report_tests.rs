@@ -7,6 +7,10 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::future::{Future as _, pending, poll_fn};
+use std::pin::pin;
+use std::task::Poll;
+
 use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash;
@@ -24,7 +28,7 @@ use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, arrive, reachable_blocks, test_repo};
+use crate::helpers::{Counting, Interposing, Under, arrive, reachable_blocks, test_repo};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
 use crate::{Entry, LayerDeclaration, LayerType, QueryLayer, Report, Revision, Subscription};
 
@@ -756,5 +760,103 @@ async fn it_names_an_unread_layer_beside_a_report_until_its_blocks_arrive_on_the
         let root = tempfile::tempdir()?;
         a_layer_not_held(&filesystem_session_with_peer(root.path()).await?, arrival).await?;
     }
+    Ok(())
+}
+
+/// The blocks of a layer arrive, and the poll that would read it is dropped
+/// inside its `at`-th read of a tree node: the rows and what is said of them
+/// stay as they were, and the next poll answers what a stack opened then
+/// does. Whether the poll came as far as that read.
+async fn a_poll_given_up<S: PeerSpace>(
+    (session, peer): &(Peer<S, Session>, Peer<S>),
+    at: u64,
+) -> Result<bool> {
+    let env = &Interposing::new(session.clone());
+    let away = test_repo(session, peer).await;
+    let donor = away.branch("donor").open().perform(env).await?;
+    arrive(&donor, env, refused_of("notes")?).await?;
+    donor.refresh(env).await?;
+    let with = donor.revision().expect("a revision");
+    let repo = test_repo(session, peer).await;
+    let branch = repo.branch("main").open().perform(env).await?;
+    let notes: Entity = "memory:notes".parse()?;
+    branch
+        .transaction()
+        .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .commit()
+        .publish()
+        .perform(env)
+        .await?;
+    for changes in [refused()?, self::at(&notes, None, &with)] {
+        branch.refresh(env).await?;
+        arrive(&branch, env, changes).await?;
+    }
+    branch.refresh(env).await?;
+
+    let stack = branch.stack().perform(env).await?;
+    let mut subscription = stack.subscription(report_of("dialog.rule/error")?);
+    subscription.poll(env).await?;
+    let before = rows_of(subscription.results());
+    assert_eq!(left_out(subscription.report()), ["memory:notes"], "{at}");
+
+    let index = ArchiveScope::new(Subject::from(repo.did())).index();
+    for bytes in blocks_of(session, &away.did(), &with).await? {
+        index.clone().put(bytes).perform(env).await?;
+    }
+    env.under(Under::NodeRead, at, |_| Box::pin(pending()));
+    {
+        let mut poll = pin!(subscription.poll(env));
+        let ended = poll_fn(|context| match poll.as_mut().poll(context) {
+            Poll::Ready(ended) => Poll::Ready(Some(ended)),
+            Poll::Pending if env.fired() => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        });
+        if let Some(ended) = ended.await {
+            ended?;
+        }
+    }
+    let reached = env.fired();
+    env.disarm();
+    if reached {
+        assert_eq!(rows_of(subscription.results()), before, "{at}: dropped");
+        assert_eq!(
+            left_out(subscription.report()),
+            ["memory:notes"],
+            "{at}: dropped"
+        );
+    }
+    subscription.poll(env).await?;
+    let opened = branch.stack().perform(env).await?;
+    let fresh = opened.query();
+    let fresh = fresh.select(report_of("dialog.rule/error")?).perform(env);
+    let fresh = rows_of(&fresh.try_vec().await?);
+    assert!(fresh.len() > before.len(), "the layer has rows of its own");
+    assert_eq!(rows_of(subscription.results()), fresh, "{at}: polled again");
+    assert!(left_out(subscription.report()).is_empty(), "{at}");
+    Ok(reached)
+}
+
+#[dialog_common::test]
+async fn it_reads_a_layer_that_arrived_after_a_poll_was_given_up() -> Result<()> {
+    let mut at = 1;
+    while a_poll_given_up(&test_session_with_peer().await, at).await? {
+        at += 1;
+    }
+    assert!(at > 1, "the poll reads the layer");
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_layer_that_arrived_after_a_poll_was_given_up_on_the_filesystem() -> Result<()> {
+    let mut at = 1;
+    loop {
+        let root = tempfile::tempdir()?;
+        if !a_poll_given_up(&filesystem_session_with_peer(root.path()).await?, at).await? {
+            break;
+        }
+        at += 1;
+    }
+    assert!(at > 1, "the poll reads the layer");
     Ok(())
 }

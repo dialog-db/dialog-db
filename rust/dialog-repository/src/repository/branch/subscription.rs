@@ -76,7 +76,6 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::mem::take;
 use std::ops::RangeInclusive;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1232,20 +1231,15 @@ where
         // another head, which only a head moved outside the stack leaves.
         self.repoint(env, current.as_ref()).await?;
         let demand = Demand::new().counting_on(&self.demand);
-        // A full evaluation says afresh what it leaves out. One that fails
-        // leaves the rows as they were, and so what is said of them: the next
-        // poll finds by it that a layer reads since.
-        let said = take(&mut self.report);
-        let results = match self.evaluate(env, &demand, &self.query).await {
-            Ok(results) => results,
-            Err(error) => {
-                self.report = said;
-                return Err(error);
-            }
-        };
+        // A full evaluation says afresh what it leaves out. One that fails, or
+        // is dropped before it ends, leaves the rows as they were, and so what
+        // is said of them: the next poll finds by it that a layer reads since.
+        let report = Report::default();
+        let results = self.evaluate(env, &demand, &self.query, &report).await?;
         self.recomputes += 1;
 
         let delta = self.results.replace(results);
+        self.report = report;
         self.demand = demand;
         self.revision = current;
         self.overlay_sequence = sequence;
@@ -1841,7 +1835,7 @@ where
             let this = &*self;
             let mut evaluations = Vec::with_capacity(scoped.len());
             for (_, query) in &scoped {
-                evaluations.push(this.evaluate(env, &demand, query));
+                evaluations.push(this.evaluate(env, &demand, query, &this.report));
             }
             let derived: Vec<Vec<Q::Conclusion>> = stream::iter(evaluations)
                 .buffered(self.window)
@@ -1874,14 +1868,15 @@ where
     }
 
     /// Evaluate the query against the branch, recording every
-    /// demanded range into `demand`. Mirrors the ordinary
-    /// `branch.select(query).perform(env)` path with a
-    /// demand-recording environment.
+    /// demanded range into `demand` and what is left out into `report`.
+    /// Mirrors the ordinary `branch.select(query).perform(env)` path
+    /// with a demand-recording environment.
     fn evaluate<'a, Env>(
         &'a self,
         env: &'a Env,
         demand: &'a Demand,
         query: &'a Q,
+        report: &'a Report,
     ) -> EvaluationFuture<'a, Vec<Q::Conclusion>>
     where
         Env: Provider<BlobRead>
@@ -1914,7 +1909,7 @@ where
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
             let mut query_env: QueryEnv<'a> =
-                QueryEnv::reporting(self.composite(), overlay, env, self.report.clone())
+                QueryEnv::reporting(self.composite(), overlay, env, report.clone())
                     .with_demand(demand.clone());
             // Recursive concept subscriptions retain their fixpoint
             // across polls: a recompute rebuilds into the retained
