@@ -246,6 +246,49 @@ fn it_refuses_a_number_the_claims_type_does_not_hold() {
     }
 }
 
+/// A whole number an `i64` does not hold, up to the greatest `u64`, is found
+/// under `integer`, whose values are wider: by a select, in a keyed entry,
+/// under `unless` and through a rule, as its tied spelling finds it.
+#[dialog_common::test]
+async fn it_finds_an_integer_above_the_greatest_i64() -> Result<()> {
+    for number in [
+        "9223372036854775807",
+        "9223372036854775808",
+        "18446744073709551615",
+    ] {
+        let mut notebook = Notebook::open().await?;
+        for document in [
+            "(claim (:x/t integer) :nb.x/n) (claim (:x/all any) :nb.x/n)
+             (claim (:x/k {text integer}) :nb.k) (claim (:x/kall {text any}) :nb.k)
+             (claim (:x/d integer) :nb.x/d)"
+                .to_string(),
+            format!("(deduce (?p :x/d 1) (?p :x/t {number}))"),
+            format!("(assert (p:9 :x/all {number})) (assert (p:8 :x/all 1))"),
+            format!("(assert (p:9 :x/kall {{\"a\" {number}}}))"),
+        ] {
+            notebook.submit(&document).await?;
+        }
+        for (select, found) in [
+            (format!("(select (?p :x/t {number}))"), "p:9"),
+            (format!("(select (?p :x/t ?v) (?v = {number}))"), "p:9"),
+            (format!("(select (?p :x/k {{\"a\" {number}}}))"), "p:9"),
+            (
+                format!("(select (?p :x/all ?v) (unless (?p :x/t {number})))"),
+                "p:8",
+            ),
+            ("(select (?p :x/d ?v))".to_string(), "p:9"),
+        ] {
+            let (rows, _) = notebook.submit(&select).await.context(select.clone())?;
+            assert_eq!(
+                entities(&rows),
+                BTreeSet::from([found.to_string()]),
+                "{select}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A number tied to a variable that some read reads, and read again under
 /// `unless` by a claim whose type holds no such number, hides nothing: no
 /// `integer` is `4.3`. A `concept` answers it as a `deduce` and a select do

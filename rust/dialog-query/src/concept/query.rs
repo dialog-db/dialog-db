@@ -524,6 +524,10 @@ impl ConceptQuery {
     /// an entity. A constant written bare reads as the first type its
     /// payload fits, so it may name the field's value under another type,
     /// which no claim of the field would match.
+    ///
+    /// A natural past the greatest `i64` stays the natural it is under an
+    /// `integer` field: a stored body holds no integer that wide, and the
+    /// field's type reads the one number either way.
     pub fn conformed(mut self) -> Self {
         let mut conformed = Vec::new();
         for (name, term) in self.terms.iter() {
@@ -541,6 +545,9 @@ impl ConceptQuery {
             };
             if let Some(kind) = kind {
                 let fitted = value.clone().conform(kind);
+                if matches!(fitted, Value::SignedInt(integer) if i64::try_from(integer).is_err()) {
+                    continue;
+                }
                 if &fitted != value || matches!(kind, Type::DecimalPlaces(_)) {
                     conformed.push((name.clone(), fitted));
                 }

@@ -2102,14 +2102,17 @@ fn number(text: &str, kind: Option<&str>) -> Result<Json, Error> {
             })
             .map(Json::from)
             .ok_or_else(|| not("natural")),
-        Some((word, "integer")) => text
-            .parse::<i64>()
-            .ok()
-            .or_else(|| match whole(word)? {
-                Value::SignedInt(integer) => i64::try_from(integer).ok(),
+        // An integer above the greatest `i64` is written as the natural it
+        // is, up to the greatest `u64`: a stored rule holds a signed constant
+        // of 64 bits, and what reads the number says its type.
+        Some((word, "integer")) => whole(word)
+            .and_then(|whole| match whole {
+                Value::SignedInt(integer) => match i64::try_from(integer) {
+                    Ok(integer) => Some(json!({ "integer:": integer })),
+                    Err(_) => u64::try_from(integer).ok().map(Json::from),
+                },
                 _ => None,
             })
-            .map(|number| json!({ "integer:": number }))
             .ok_or_else(|| not("integer")),
         Some((_, "float")) => text
             .parse::<f64>()

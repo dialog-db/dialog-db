@@ -4854,6 +4854,9 @@ What this changes for you:
 - **A member of a record** is not included. `(?p :a/r {:n 4})` finds no record
   that holds a `4.3` where the claim says `integer`: such a record does not fit
   its claim, and a variable in the member does not find it either.
+- **A `count` beside a written number** counts each stored fact read as it: with
+  `4` and `4.3` stored, `(count ?w)` beside `(?p :a/i* 4)` gives 2, where it
+  gave 1.
 - **Cost.** A read under cardinality one waits one round trip more on a new
   replica where a stored number is not the one written: the cell it is in is
   read to see which value wins. Where many are not, each cell is read, as for a
