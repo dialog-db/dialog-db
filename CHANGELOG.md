@@ -14,26 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A refusal of a select reads the same whatever order its premises are in
-
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1251](https://github.com/dialog-db/dialog-db/issues/1251).
-
-[#1752](https://github.com/dialog-db/dialog-db/pull/1752) gave such a select
-one verdict in every order of its premises. The words still followed the order.
-
-What this changes for you:
-
-- A refusal names a variable the select reports as you wrote it, `?a`, and not
-  `c0`, the name of a column of the report.
-- "is tied to both 1.5 and 5" names the two constants, and the variables tied
-  to them, in one order.
-
-Why: a refusal that names what is not in the document cannot be acted on.
-
-#### Compatibility and migration
-
-- Nothing stored or synced changes, and there is nothing to run.
-
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
@@ -183,6 +163,26 @@ Why: how many rows there are is not part of the question.
 - Nothing stored or synced changes, and there is nothing to run. A rule that
   writes what it reads past such an `unless` may have stored rows it should
   not have: they stay until they are retracted.
+
+### A refusal of a select reads the same whatever order its premises are in
+
+[#1805](https://github.com/dialog-db/dialog-db/pull/1805), for [#1251](https://github.com/dialog-db/dialog-db/issues/1251).
+
+[#1752](https://github.com/dialog-db/dialog-db/pull/1752) gave such a select
+one verdict in every order of its premises. The words still followed the order.
+
+What this changes for you:
+
+- A refusal names a variable the select reports as you wrote it, `?a`, and not
+  `c0`, the name of a column of the report.
+- "is tied to both 1.5 and 5" names the two constants, and the variables tied
+  to them, in one order.
+
+Why: a refusal that names what is not in the document cannot be acted on.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
 
 ### Breaking: a commit reads the cells it writes to together
 
