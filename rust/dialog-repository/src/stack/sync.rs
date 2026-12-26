@@ -300,6 +300,7 @@ impl SyncStack<'_> {
                 durables: &every,
                 stacked: true,
                 asleep: &[],
+                restates: false,
                 declarations: &declarations,
             };
             let ahead = async { Box::pin(foretell_dispatch(view.clone(), reads, env)).await };
