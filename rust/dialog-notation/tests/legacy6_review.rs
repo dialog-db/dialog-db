@@ -524,9 +524,8 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
 
 /// C5 (the `=` side 51ca2b2 stopped asserting). A float quotient by a
 /// float divisor a premise binds, `({:of ?x :by ?y} math/quotient ?r)`, still answers
-/// exactly where it must hold, and an infinity of a division by a float
-/// zero is still the infinity it was (the single-type row of what
-/// `it_divides_by_a_float_zero_and_not_by_a_whole_one` dropped).
+/// exactly where it must hold, and a float zero divides nothing, as a
+/// whole one does (#1690).
 #[dialog_common::test]
 async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     let mut notebook = notebook(&[
@@ -557,8 +556,7 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     let found = rows(&mut notebook, "(select (?p :dst/any ?v))")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
-    assert_eq!(subjects(&found), set(&["x:1"]), "{found:?}");
-    assert!(found[0].contains("inf"), "{found:?}");
+    assert!(found.is_empty(), "{found:?}");
     Ok(())
 }
 
