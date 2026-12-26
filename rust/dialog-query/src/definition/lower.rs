@@ -405,6 +405,8 @@ struct Body {
     /// The names of the variables that are numbers wherever they stand: what a
     /// formula of numbers gives, and what a fact is read as a number under.
     numbers: BTreeSet<String>,
+    /// The names of the variables that only pass a result on (see [`passed`]).
+    passed: BTreeSet<String>,
     /// Whether what is being lowered must not hold.
     negated: bool,
 }
@@ -437,6 +439,7 @@ impl Body {
             quotients: Vec::new(),
             divided: BTreeSet::new(),
             numbers: BTreeSet::new(),
+            passed: passed(members),
             negated: false,
         };
         for member in members {
@@ -754,10 +757,12 @@ impl Body {
         cells: Vec<(String, &Shape)>,
     ) -> Result<Proposition, LowerError> {
         let mut parameters = Parameters::new();
+        let mut passes = false;
         for (cell, held) in cells {
             let term = self.operand(held, Place::Number)?;
             if let Shape::Term(Term::Variable { name: variable, .. }) = held {
                 if cell == OUTPUT {
+                    passes = self.passed.contains(variable);
                     self.numbers.insert(variable.clone());
                 } else if name == QUOTIENT {
                     self.divided.insert(variable.clone());
@@ -768,7 +773,10 @@ impl Body {
         if name == QUOTIENT {
             parameters = self.quotient(parameters)?;
         }
+        // The result is compared with what the rest of the rule reads by an
+        // equality, unless the rule has one already.
         if !self.negated
+            && !passes
             && let Some(is) = parameters.get(OUTPUT).cloned()
             && is.name().is_some()
         {
@@ -1390,20 +1398,64 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
         Shape::List(items) => sequence(items, ListPattern::new)?,
         Shape::Optional(inner) => match &**inner {
             // One of a type or none at all, and which is not asked.
-            Shape::Term(Term::Blank { kind: Some(kind) }) => EngineTerm::blank()
-                .with_kind(kind_of(kind)?.optional())
-                .into(),
-            Shape::Term(Term::Variable { name, kind }) => EngineTerm::typed_var(
-                named(name),
-                match kind {
-                    Some(kind) => kind_of(kind)?.optional(),
-                    None => Kind::Primitive(Primitive::ANY),
-                },
-            )
-            .into(),
+            Shape::Term(Term::Blank { kind }) => {
+                EngineTerm::blank().with_kind(may_be_absent(kind)?).into()
+            }
+            Shape::Term(Term::Variable { name, kind }) => {
+                EngineTerm::typed_var(named(name), may_be_absent(kind)?).into()
+            }
             other => return misplaced(Place::Optional, other),
         },
     })
+}
+
+/// The kind of a member that is of `kind`, or of any type, or is not there.
+fn may_be_absent(kind: &Option<Said>) -> Result<Kind, LowerError> {
+    Ok(match kind {
+        Some(kind) => kind_of(kind)?.optional(),
+        None => Kind::Primitive(Primitive::ANY),
+    })
+}
+
+/// The variables of `members` that stand, bare, as the result of one formula
+/// and as a side of equalities that must hold, and in no other premise: the
+/// equalities compare the result with the rest of the rule. A definition made
+/// of a rule that was lowered has one for each result.
+fn passed(members: &[Member]) -> BTreeSet<String> {
+    let bare = |shape: &Shape| match shape {
+        Shape::Term(Term::Variable { name, kind: None }) => Some(name.clone()),
+        _ => None,
+    };
+    let (mut made, mut tied, mut read) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for member in members {
+        match member {
+            Member::Holds(Premise::Formula(formula)) => {
+                formula.input.name(&mut read);
+                match bare(&formula.output) {
+                    Some(name) if made.insert(name.clone()) => {}
+                    _ => formula.output.name(&mut read),
+                }
+            }
+            Member::Holds(Premise::Constraint(
+                constraint @ Constraint {
+                    is: Comparison::Equal,
+                    ..
+                },
+            )) => {
+                for side in [&constraint.left, &constraint.right] {
+                    match bare(side) {
+                        Some(name) => {
+                            tied.insert(name);
+                        }
+                        None => side.name(&mut read),
+                    }
+                }
+            }
+            Member::Holds(premise) | Member::Unless(premise) => premise.name(&mut read),
+        }
+    }
+    made.retain(|name| tied.contains(name) && !read.contains(name));
+    made
 }
 
 /// `term` where the engine reads the type it says.

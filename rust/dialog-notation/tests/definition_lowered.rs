@@ -94,7 +94,9 @@ fn it_lowers_a_member_that_may_be_missing_as_the_notation_does() {
 }
 
 /// The rule the notation compiles, taken as its definition and lowered, is
-/// that rule.
+/// that rule, so what a rule is stored as and lowered to does not grow each
+/// time it is read back. A quotient is not among them: the type its operand is
+/// read through has no word yet (#1665).
 #[dialog_common::test]
 fn it_lowers_the_definition_of_a_rule_to_the_rule() {
     let claims = "(claim (:c/t text) :xyz.c/t) (claim (:c/n natural) :xyz.c/n)
@@ -115,7 +117,7 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(deduce (?p :c/out ?l) (?p :c/t ?t) (?t text/length ?l))",
         "(deduce (?q :c/outs* ?n) (?p :c/n ?n) (?p :c/e ?q))",
         "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math/sum ?m) ({:of ?m :times 2} math/product ?s))",
-        "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :by 2} math/quotient ?s) (?s > 1.0))",
+        "(deduce (?p :c/out ?s) (?p :c/n ?s) ({:of 1 :with 2} math/sum ?s))",
         "(deduce (?p :c/outs* ?n) (?p :c/many* ?n))",
         "(deduce (?p :c/out (count ?n)) (?p :c/many* ?n))",
         "(deduce (?p :c/out [?n ?t]) (?p :c/n ?n) (?p :c/t ?t))",
@@ -130,11 +132,13 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
             continue;
         };
         let written = Definition::try_from(&rule).expect("a definition");
-        let canonical = written.canonical().expect("a value");
-        let canonical = Definition::read(&canonical).expect("a definition");
+        let value = written.canonical().expect("a value");
+        let canonical = Definition::read(&value).expect("a definition");
         match canonical.lower() {
             Ok(Lowered::Deduce(lowered)) => {
-                if lowered.this() != rule.this() {
+                let again = Definition::try_from(lowered.as_ref()).expect("a definition");
+                let same = again.canonical().expect("a value") == value;
+                if lowered.this() != rule.this() || !same {
                     moved.push(format!("{body}\n  {canonical:?}"));
                 }
             }

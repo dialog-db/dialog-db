@@ -856,5 +856,61 @@ fn it_lowers_a_member_that_may_be_absent_and_is_not_named() {
     };
     assert_eq!(of("(natural _)"), of("(natural ?2)"));
     assert_eq!(of("([:done] _)"), of("([:done] ?2)"));
+    assert_eq!(of("_"), of("?2"));
     assert_ne!(of("(natural _)"), of("(integer _)"));
+}
+
+/// A rule reads a record without the member all the same: as the member is
+/// named, as it is left unnamed, and from a definition's canonical value, where
+/// one that nothing else names is not.
+#[dialog_common::test]
+async fn it_answers_for_a_record_without_the_member() -> anyhow::Result<()> {
+    let facts = [value("{:k 1}"), value("{:k 1 :m 2}"), value("{:k 1 :o 3}")];
+    for (rest, found) in [("", 2), (" ... _", 3)] {
+        for (term, typed) in [
+            ("?2", 0),
+            ("_", 0),
+            ("(natural ?2)", 0),
+            ("(natural _)", 0),
+            ("(text _)", 1),
+        ] {
+            let form = definition(&concluding(
+                &format!(
+                    "(_ claim/one {{:the :a/n :of ?0 :is {{:k ?1 :m (option {term}){rest}}}}})"
+                ),
+                "?1",
+            ));
+            let canonical = Definition::read(&form.canonical()?)?;
+            for form in [form, canonical] {
+                let answers = concluded(vec![rule(&form)], &facts).await?;
+                assert_eq!(answers.len(), found - typed, "{term}{rest}: {form:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A result that an `=` already compares gets no other: the rule read back
+/// from what was lowered lowers to the same one. One that another premise
+/// reads, or that is written, does get one.
+#[dialog_common::test]
+fn it_ties_a_result_once() -> anyhow::Result<()> {
+    let read = "(_ claim/one {:the :a/n :of ?0 :is (natural ?1)})";
+    let sum = "({:of ?1 :with 1} math/sum ?2)";
+    let equalities = |when: &str, is: &str| {
+        let rule = deduced(&concluding(when, is));
+        format!("{:?}", rule.analysis().premises)
+            .matches("Equality(Equality")
+            .count()
+    };
+    assert_eq!(equalities(&format!("{read} {sum}"), "?2"), 1);
+    assert_eq!(equalities(&format!("{read} {sum} (?2 = ?3)"), "?3"), 1);
+    let twice = format!("{read} {sum} (?2 = ?3) (_ claim/one {{:the :a/o :of ?0 :is ?2}})");
+    assert_eq!(equalities(&twice, "?3"), 2);
+    for when in [format!("{read} {sum}"), format!("{read} {sum} (?2 = ?3)")] {
+        let first = Definition::try_from(&deduced(&concluding(&when, "?2")))?;
+        let again = Definition::try_from(&rule(&first))?;
+        assert_eq!(first.canonical()?, again.canonical()?);
+    }
+    Ok(())
 }
