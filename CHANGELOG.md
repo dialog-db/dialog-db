@@ -3654,6 +3654,24 @@ kept is said by the fact, not by the kind of claim.
   identities. A document written with `command` no longer checks:
   rewrite each declaration as above.
 
+### A subscription follows the first rule for one entry of a keyed collection
+
+[#1479](https://github.com/dialog-db/dialog-db/pull/1479), for
+[#1276](https://github.com/dialog-db/dialog-db/issues/1276).
+
+A rule reads an entry of a collection, `:setting/theme` of `:user/setting*`,
+through the collection's rules while no rule concludes the entry itself. The
+first such rule changes what it reads, and an open subscription now
+re-evaluates when it arrives, committed here or by a peer.
+
+What this changes for you:
+
+- A subscription answers as a new select does after that rule. It kept the old
+  rows, and no later poll repaired them.
+- A select reads what it read. No read makes another round trip.
+
+Why: a subscription and a select of one query agree after every commit.
+
 ### A cold read waits for fewer round trips: its scans set out at once
 
 [#1650](https://github.com/dialog-db/dialog-db/pull/1650), for [#1607](https://github.com/dialog-db/dialog-db/issues/1607).
@@ -4324,24 +4342,6 @@ to, and what is sent is what the `coalesce` gives.
   retracted.
 - Nothing is rewritten. An older build reads the new rule, and a row whose
   value does not fit fails the read there.
-
-### A subscription follows the first rule for one entry of a keyed collection
-
-[#1479](https://github.com/dialog-db/dialog-db/pull/1479), for
-[#1276](https://github.com/dialog-db/dialog-db/issues/1276).
-
-A rule reads an entry of a collection, `:setting/theme` of `:user/setting*`,
-through the collection's rules while no rule concludes the entry itself. The
-first such rule changes what it reads, and an open subscription now
-re-evaluates when it arrives, committed here or by a peer.
-
-What this changes for you:
-
-- A subscription answers as a new select does after that rule. It kept the old
-  rows, and no later poll repaired them.
-- A select reads what it read. No read makes another round trip.
-
-Why: a subscription and a select of one query agree after every commit.
 
 ### Breaking: what an effect is called is a fact beside it, `@name`
 
