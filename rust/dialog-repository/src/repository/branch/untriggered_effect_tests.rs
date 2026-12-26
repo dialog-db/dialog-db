@@ -224,16 +224,22 @@ async fn it_reads_nothing_for_effects_nobody_triggers_on_a_filesystem_replica() 
     assert_pays_nothing(|| filesystem_session_with_peer(root.path())).await
 }
 
-/// Saving an effect waits for no more round trips to the remote than any
-/// commit does there, however many effects share its trigger and whether the
-/// branch holds it already: the look at whether it does reads the effect's
-/// own rows, where the commit writes them.
+/// Saving an effect the branch holds already waits for no more round trips to
+/// the remote than any commit does there, however many effects share its
+/// trigger: the look at whether it is held reads the effect's own rows, where
+/// the commit writes them. Saving a new one waits for one more: it fires over
+/// what stands, and only its own rows say that it is new. To read what it
+/// fires over before that is known would fetch it for nothing each time an
+/// effect is saved again.
+///
+/// The round trips themselves are bounded too: of a fact, of an effect saved
+/// again, and of a new one.
 #[dialog_common::test]
 async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
-    for holds in [
-        Holds::OneTrigger(3),
-        Holds::OneTrigger(300),
-        Holds::OwnTriggers(300),
+    for (holds, [plain, again, new]) in [
+        (Holds::OneTrigger(3), [2, 2, 3]),
+        (Holds::OneTrigger(300), [3, 3, 4]),
+        (Holds::OwnTriggers(300), [3, 3, 4]),
     ] {
         for order in Order::ALL {
             let trips = async |saved: Option<usize>| -> Result<usize> {
@@ -252,10 +258,14 @@ async fn it_saves_an_effect_in_no_more_round_trips_than_a_fact() -> Result<()> {
                 Ok(rounds.len())
             };
             let fact = trips(None).await?;
-            for (case, at) in [("again", 0), ("new", 9_999)] {
+            assert!(
+                fact <= plain,
+                "{holds:?}, {order:?}: a fact in {fact} round trips"
+            );
+            for (case, at, more, most) in [("again", 0, 0, again), ("new", 9_999, 1, new)] {
                 let effect = trips(Some(at)).await?;
                 assert!(
-                    effect <= fact,
+                    effect <= fact + more && effect <= most,
                     "{holds:?}, {order:?}: saved {case} in {effect} round trips, a fact in {fact}"
                 );
             }
