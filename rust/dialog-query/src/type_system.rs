@@ -1664,6 +1664,34 @@ impl Type {
         }
     }
 
+    /// `written`, a number written out, as a value of this type, where the
+    /// type holds it: a float the float nearest it, and every other type that
+    /// number alone, so a natural holds no `1.5` and a `natural:8` no `300`.
+    /// A type of several number types holds what one of them does. A stored
+    /// `1.5` is another thing: a natural reads it, as `1`.
+    pub(crate) fn holds_written(&self, written: &Value) -> Option<Value> {
+        let read = self.view(written.clone())?;
+        if read.same_number(written) {
+            return Some(read);
+        }
+        // Read through the first number type it lists, the number is another.
+        // A float is last, which holds the one nearest the number.
+        [
+            ValueType::SignedInt,
+            ValueType::UnsignedInt,
+            ValueType::Decimal,
+            ValueType::Float,
+        ]
+        .into_iter()
+        .filter(|number| self.primitive_part().contains(*number))
+        .find_map(|number| {
+            let held = written.clone().viewed_as(number)?;
+            let held = (held.data_type() == number).then_some(held)?;
+            let nearest = number == ValueType::Float || held.same_number(written);
+            (nearest && self.view(held.clone())? == held).then_some(held)
+        })
+    }
+
     /// What this type reads a number as and nothing else of it: its number
     /// types and the sized ones it reads through. `None` where it holds none.
     pub(crate) fn number_reading(&self) -> Option<Type> {
