@@ -30,14 +30,20 @@ What this changes for you:
   commit through a stack at which every durable layer reads, once, over what
   came since it last ran.
 - What its rows no longer hold by then does not fire: a fact asserted and
-  retracted while the layer was away wakes nothing.
+  retracted while the layer was away wakes nothing, nor does one whose effect
+  was retracted meanwhile, and one written twice wakes it once. Where the layer
+  reads, the effect has fired by then, so an effect that sends something may not
+  send it here.
+- An effect a peer saved, which arrives while the layer is away, waits in the
+  same way, and stops no save. Saving an effect again that is held unchanged
+  installs nothing, so it lands, and an effect that waits goes on waiting.
 - An effect that what it writes would wake waits with it. Every other effect
   fires as usual.
 - A save is still refused with that error, and writes nothing, where no later
   commit could make up for it: where the effect is woken by a command or by a
   write into a session layer, or writes into one or sends a command, and where
-  the save itself installs the effect or a session layer holds it. So is a later
-  commit of a batch that is the first of the batch to wake it.
+  the save itself installs the effect anew or a session layer holds it. So is a
+  later commit of a batch that is the first of the batch to wake it.
 - An effect that names a layer it writes into waits for that layer too, where it
   was refused with `CommitError::LayerUnread`.
 - A save that itself writes into the layer that does not read is refused as
@@ -197,6 +203,53 @@ What this changes for you:
 - A read answers as before, and so does a subscription over the primary.
 
 Why: what a replica sets aside is reported, to a standing read too.
+
+### Breaking: an effect saved again unchanged is not installed again
+
+[#1804](https://github.com/dialog-db/dialog-db/pull/1804), for [#1762](https://github.com/dialog-db/dialog-db/issues/1762).
+
+An effect that is installed runs once over all that stands. Saving one that was
+installed already, unchanged, counted as installing it, so it fired again on
+everything it had fired on before. It now goes on from where it was.
+
+What this changes for you:
+
+- Saving a whole document again fires its effects on nothing that was there
+  before. The same holds for an effect a peer saves again in the layer that
+  holds it.
+- A new device that pulls an effect together with the facts it fires on, and
+  then saves the effect, fires nothing on them: the save changes nothing.
+- An effect taken back and saved in one commit was never gone for the replica
+  that commits it, and is not installed there. A replica that receives the two
+  sees it taken back and saved anew, and fires it on all that stands, as it
+  does for one that a peer moves from one layer to another. So does the
+  replica that takes it back in one commit and saves it in a later one.
+- To run an effect over everything again, retract it, commit, and save it.
+- An effect that never ran over what stands does so when it is saved:
+  - one whose index row was here without its body;
+  - one that a handle put into a session layer, once it is saved into the
+    primary or a durable layer. Nothing keeps whether a session's effect ran,
+    so one that did fires again there, as it did before. Say a commit saves
+    `on cmd/done` into `session:` and it logs `doc:1`: saved into the primary
+    later, it logs `doc:1` once more. Nothing is lost by it;
+  - one saved into another layer, while the only layer that held it does not
+    read;
+  - one first saved on the branch alone, once it is saved through a stack.
+    It then fires on what the branch alone did not show it, and on nothing
+    else.
+
+Why: an effect that sends or charges did so twice because a document was
+saved, not because anything happened.
+
+#### Compatibility and migration
+
+- Nothing synced changes, and nothing is rewritten. A replica keeps, for
+  itself, the effects it installed on the branch alone and in no stack since.
+  An effect installed so by an older release is in no such list, and fires
+  nothing when it is saved again through a stack.
+- An older release beside this one still fires an effect again when it
+  receives one saved again, so its log may hold what a newer replica's does
+  not.
 
 ### A live query over a keyed collection answers as a fresh one does
 
