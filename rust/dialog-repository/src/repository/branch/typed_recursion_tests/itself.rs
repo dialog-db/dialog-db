@@ -56,13 +56,13 @@ fn testing_itself(order: Order) -> Result<Vec<(&'static str, DeductiveRule)>> {
     let mut optional = reads(&both);
     optional["assert"]["with"]["a"]["optional"] = json!(true);
     let mut layered = reads(&both);
-    layered["assert"]["with"]["a"]["in"] = json!("session:");
+    layered["assert"]["with"]["a"]["in"] = json!("memory:");
     Ok(vec![
         // The rule of #1843.
         ("among others", unless(order, &a, reads(&both))?),
         ("by its attribute", unless(order, &a, by_attribute())?),
         ("where it is there", unless(order, &a, optional)?),
-        // A read in a layer evaluates the rules within it.
+        // In the layer it concludes in.
         ("in a layer", unless(order, &a, layered)?),
     ])
 }
@@ -264,9 +264,10 @@ async fn part_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// A test of what is written of the relation alone goes round no cycle, and
-/// a cycle through an `unless` that takes two rules is no rule's by itself:
-/// both are accepted. A rule of the second is set aside, and the relation
+/// A test of what is written of the relation alone goes round no cycle, nor
+/// does one of a layer the rule does not conclude in, and a cycle through an
+/// `unless` that takes two rules is no rule's by itself: all are accepted.
+/// The first two answer. A rule of the last is set aside, and the relation
 /// answers.
 async fn accepted_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
@@ -278,18 +279,23 @@ async fn accepted_scenario<S: PeerSpace>(
 
     let mut written = by_attribute();
     written["where"]["deduced"] = json!(false);
-    let rule = unless(order, &a, written)?;
+    let mut elsewhere = reads(&[("a", "y/a"), ("b", "x/b")]);
+    elsewhere["assert"]["with"]["a"]["in"] = json!("session:");
     let held = Held {
         stored: true,
         another: true,
     };
-    let branch = prepared(order, &repo, operator, "written-alone", held).await?;
-    install(&branch, operator, &[&rule]).await?;
-    assert!(set_aside(&branch, operator).await?.0.is_empty());
-    assert_eq!(
-        read(&branch, operator, "y/a", Some("text:")).await?,
-        ["id:alice text:a", "id:alice text:stored", "id:bob text:c"]
-    );
+    for (name, test) in [("written-alone", written), ("another-layer", elsewhere)] {
+        let rule = unless(order, &a, test)?;
+        let branch = prepared(order, &repo, operator, name, held).await?;
+        install(&branch, operator, &[&rule]).await?;
+        assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
+        assert_eq!(
+            read(&branch, operator, "y/a", Some("text:")).await?,
+            ["id:alice text:a", "id:alice text:stored", "id:bob text:c"],
+            "{name}"
+        );
+    }
 
     for held in every_held() {
         let Held { stored, another } = held;
@@ -440,10 +446,9 @@ async fn followed_scenario<S: PeerSpace>(
         let name = format!("without-{another}");
         let without = follows(order, &repo, operator, &name, another, None).await?;
         for (at, answered) in without.iter().enumerate() {
-            // No fact here lies in the session layer, and what a rule
-            // concludes lies in none, so a read binding the layer finds
-            // what is written alone.
-            let found = at != 3 && !(at == 4 && another);
+            // No fact here lies in the session layer and no rule concludes
+            // there: what is written and what is concluded are in memory.
+            let found = at != 3;
             assert_eq!(answered.contains(&carol), found, "{at}: {answered:?}");
         }
         for (at, (what, theirs)) in rules.iter().enumerate() {
