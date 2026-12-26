@@ -1620,6 +1620,13 @@ impl<'a> QueryEnv<'a> {
             .chain(once(&self.overlay))
     }
 
+    /// The numbers the first line's session overlay holds of the cell `the`
+    /// of `of`, the one a read of it returns last.
+    pub(crate) fn overlay_numbers(&self, the: &dialog_corpus::Relation, of: &Entity) -> Vec<Value> {
+        let line = self.sources.first();
+        line.map_or_else(Vec::new, |source| source.overlay().numbers(the, of))
+    }
+
     /// The layers' choosing writes a read of `input` meets, each cell
     /// as the layer's [`ReadSettlement`] leaves it: the settlement the
     /// commit applies, kept per layer and observation and advanced only
