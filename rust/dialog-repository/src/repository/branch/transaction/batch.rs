@@ -2711,14 +2711,15 @@ async fn stands(
     if written(view, the, of, is).await? {
         return Ok(Stands::Written);
     }
+    // No layer holds it, so whatever answers is deduced. The read does not
+    // ask for that: a relation on a cycle of rules cannot say it.
     let read = AttributeQuery::new(
         Term::from(Relation::from(the.clone())),
         Term::from(of.clone()),
         Term::Constant(is.clone()),
         Term::blank(),
         Some(Cardinality::Many),
-    )
-    .with_deduced(Term::from(true));
+    );
     let deduced = Box::pin(Application::perform(read, view).try_vec())
         .await
         .map_err(|error| CommitError::Induction(error.to_string()))?;

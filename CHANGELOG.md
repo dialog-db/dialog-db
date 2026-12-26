@@ -1728,6 +1728,23 @@ and not in another.
 - A rule a development build of 0.6 stored under a sized float answers nothing
   until `Branch::upgrade_rules` is run.
 
+### A fact can be retracted from a layer where rules derive its relation on a cycle
+
+[#1846](https://github.com/dialog-db/dialog-db/pull/1846), for [#1835](https://github.com/dialog-db/dialog-db/issues/1835).
+
+A retraction from the session layer or from another layer failed at the commit
+where rules derive the relation on a cycle and no layer holds the fact.
+
+What this changes for you:
+
+- `(retract (person:alice :x/w 1 :in :session))` is accepted where a cycle of
+  rules derives `:x/w`. It failed with "is derived on a cycle of rules, whose
+  rows keep no layer, cause or whether they were deduced".
+- As for any other relation, it takes back what that layer holds and nothing
+  else: what the rules derive still answers.
+
+Why: what may be retracted should not depend on how a relation is derived.
+
 ### A stack keeps the layers of the head its primary stands at
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1088).
