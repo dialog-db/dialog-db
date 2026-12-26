@@ -5,10 +5,10 @@ use dialog_capability::{Capability, Provider};
 use dialog_credentials::Credential;
 use dialog_credentials::credential::CredentialExport;
 use dialog_effects::credential::prelude::{
-    LoadCredentialExt, LoadSecretExt, RetractCredentialExt, RetractSecretExt, SaveCredentialExt,
-    SaveSecretExt,
+    CreateCredentialExt, LoadCredentialExt, LoadSecretExt, RetractCredentialExt, RetractSecretExt,
+    SaveCredentialExt, SaveSecretExt,
 };
-use dialog_effects::credential::{CredentialError, Load, Retract, Save, Secret};
+use dialog_effects::credential::{Create, CredentialError, Load, Retract, Save, Secret};
 use js_sys::Uint8Array;
 use wasm_bindgen::{JsCast, JsValue};
 
@@ -43,6 +43,42 @@ impl Provider<Load<Credential>> for IndexedDb {
             }
             None => Err(CredentialError::NotFound(idb_key)),
         }
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Create<Credential>> for IndexedDb {
+    async fn execute(&self, input: Capability<Create<Credential>>) -> Result<(), CredentialError> {
+        let idb_key = format!("key/{}", input.address());
+        let export = input
+            .credential()
+            .export()
+            .await
+            .map_err(|e| CredentialError::Storage(e.to_string()))?;
+        let js_val: JsValue = export.into();
+
+        let store = self.store(CREDENTIAL).await?;
+        let key = JsValue::from_str(&idb_key);
+
+        // The browser runs one writing transaction of a store at a time,
+        // whichever tab or worker began it, so nothing is kept between the
+        // look and the save.
+        store
+            .transact(|object_store| async move {
+                let kept = object_store
+                    .get(key.clone())
+                    .await
+                    .map_err(|e| CredentialError::Storage(e.to_string()))?;
+                if kept.is_some() {
+                    return Err(CredentialError::AlreadyExists(idb_key));
+                }
+                object_store
+                    .put(&js_val, Some(&key))
+                    .await
+                    .map_err(|e| CredentialError::Storage(e.to_string()))?;
+                Ok(())
+            })
+            .await
     }
 }
 

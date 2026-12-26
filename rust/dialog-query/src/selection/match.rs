@@ -467,16 +467,22 @@ impl Match {
         }
         // The row's own are asked alone: one its frame holds as new costs
         // an entry here, and what is asked of a row is the newest of all.
-        if let Some(newest) = other.newest()
-            && !self.standings.iter().any(|(_, held)| held >= newest)
-        {
-            self.standings.push((READ.clone(), newest.clone()));
+        if let Some(newest) = other.newest() {
+            self.stand_as_new(newest);
         }
         other.each_standing(|_, standing| {
             if standing.layer.is_some() {
                 self.read_from(standing.layer);
             }
         });
+    }
+
+    /// Stand at least as new as `standing`, held under no variable where
+    /// none the row itself cites is as new.
+    pub(crate) fn stand_as_new(&mut self, standing: &Standing) {
+        if !self.standings.iter().any(|(_, held)| held >= standing) {
+            self.standings.push((READ.clone(), standing.clone()));
+        }
     }
 
     /// Record the standing of the fact cited for `term`.

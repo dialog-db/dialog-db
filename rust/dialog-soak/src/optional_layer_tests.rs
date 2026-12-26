@@ -204,23 +204,23 @@ fn it_reads_an_optional_field_in_a_bound_layer_for_the_cost_of_its_ranges() -> R
     // ahead, and the round trips and requests it takes. A smaller tree
     // arrives whole with the pull, and says nothing of the cost.
     //
-    // The round trips are those these reads took before #1318. Of the requests
-    // each shape is allowed one more than it took then, 11 for 10 in the first
-    // and so on, as #1318 costs every cold read over a stack one (#1607). Take
-    // the one off again once it is cured.
+    // Before #1318 these reads took 6, 16, 11, 11, 22 and 25 round trips on
+    // demand, and 5, 4, 9, 9, 7 and 7 fetching ahead, and one request less in
+    // each shape: 10 for 11 in the first, and so on. That request goes out
+    // beside others, and waits for nothing.
     for (layers, every, pinned, ahead, most) in [
-        (1, false, false, false, (6, 11)),
-        (1, false, true, false, (16, 17)),
-        (3, false, false, false, (11, 23)),
-        (3, true, false, false, (11, 25)),
-        (3, false, true, false, (22, 23)),
-        (3, true, true, false, (25, 26)),
-        (1, false, false, true, (5, 11)),
-        (1, false, true, true, (4, 17)),
-        (3, false, false, true, (9, 23)),
-        (3, true, false, true, (9, 25)),
-        (3, false, true, true, (7, 23)),
-        (3, true, true, true, (7, 26)),
+        (1, false, false, false, (4, 11)),
+        (1, false, true, false, (5, 17)),
+        (3, false, false, false, (7, 23)),
+        (3, true, false, false, (7, 25)),
+        (3, false, true, false, (5, 23)),
+        (3, true, true, false, (7, 26)),
+        (1, false, false, true, (2, 11)),
+        (1, false, true, true, (2, 17)),
+        (3, false, false, true, (5, 23)),
+        (3, true, false, true, (5, 25)),
+        (3, false, true, true, (3, 23)),
+        (3, true, true, true, (3, 26)),
     ] {
         let documents = if pinned { 200 } else { 1000 };
         let rows = documents * if every { layers } else { 1 };

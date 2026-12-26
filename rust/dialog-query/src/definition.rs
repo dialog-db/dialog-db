@@ -24,7 +24,8 @@
 //! shape      ::= term | record | tuple | list | (option shape)
 //! record     ::= {key shape ...} | {key shape ... `...` term}
 //! tuple      ::= [shape ...] | [shape ... `...` term]
-//! list       ::= (quasiquote (item ...))
+//! list       ::= (quasiquote (item ...)) | (quasiquote (item ... `...` item))
+//! item       ::= ?0 | _ | scalar | (item ...) | [item ...] | {key item ...}
 //! term       ::= ?0 | _ | (type ?0) | (type _) | constant
 //! type       ::= text, natural8, decimal, decimal2, … | [entity ...]
 //! constant   ::= scalar | (quote value)
@@ -39,25 +40,29 @@
 //! A list with no quote is always one of the forms above, so a list that is
 //! data stands under a quote. `(quote value)` is `value` whatever it holds:
 //! it is how a composite is a constant, and a symbol that would read as a
-//! variable, a blank or `...`. Under `quasiquote` a list, a tuple and a record
-//! are data with variables in them: `?0` and `_` are a variable and a blank,
-//! and `(unquote term)` is a term as it is written outside, for a typed
-//! variable and for a constant that needs a quote. There is one level: a
-//! `quote` or a `quasiquote` inside is a symbol like any other.
+//! variable, a blank or `...`. Under `quasiquote` all is data but the
+//! variables in it: `?0`, `_` and `...` are a variable, a blank and the rest,
+//! and any other part is what it is, `(text ?0)` a list of two and `quote` a
+//! symbol. So the type of a variable there is said beside it, by the premise
+//! `(text ?0)`, and data that holds one of the three symbols cannot stand
+//! beside a variable.
 //!
 //! A definition is written in one way. `'1` says no more than `1`, nor
 //! `` `[?0] `` than `[?0]`, so [`Definition::read`] refuses the longer one:
 //! what it takes is what [`Definition::write`] gives, and a rule cannot stand
 //! under two values by how its parts are quoted.
 //!
+//! The grammar is to have more: items after a rest, `[?0 ... ?1 ?2]`, a
+//! pattern for each item left, `[... [?0 ?1]]`, and patterns of a set. A value
+//! with one of them is refused as [`ReadError::Newer`].
+//!
 //! # What this does not decide
 //!
 //! A definition read is well formed. Whether its variables are bound, its
 //! types agree and its formulas are known is for what lowers it to the
-//! engine's premises. Which of several spellings of one rule is the canonical
-//! one is not decided here either: `[1]` is a tuple with a constant in it and
-//! `'[1]` a constant, two definitions, and so are two that name a variable
-//! differently.
+//! engine's premises. `[1]`, a tuple with a constant in it, and
+//! `'[1]`, a constant, are two definitions, and so are two that name a variable
+//! differently. [`Definition::canonical`] is the one value of such a rule.
 //!
 //! The members of a set and the entries of a record have no order, though a
 //! `Vec` holds them in one. Two [`Definition`]s are equal where their values
@@ -72,14 +77,19 @@ use crate::corpus::{Entity, Value};
 use dialog_corpus::{Relation, Symbol};
 use std::collections::BTreeSet;
 
+mod built;
+mod canonical;
 mod error;
+mod number;
+mod once;
 mod read;
+mod settle;
 #[cfg(test)]
 mod tests;
 mod word;
 mod write;
 
-pub use error::{Part, ReadError, WriteError};
+pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
 pub use word::TypeWord;
 
 /// A rule in its primitive form. See the [module](self). Two are equal where

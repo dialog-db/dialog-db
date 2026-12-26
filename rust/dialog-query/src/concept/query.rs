@@ -32,8 +32,8 @@ use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
 use crate::recall::evaluations;
 use crate::rule::body;
-use crate::rule::deductive::DeductiveRule;
 use crate::rule::deductive::within::{LAYER, Within};
+use crate::rule::deductive::{DeductiveRule, names_onto};
 use crate::schema::{CONCEPT_OVERHEAD, RANGE_SCAN_COST};
 use crate::selection::{Layers, Selection, Standing};
 use crate::selective::{Ranking, Selective};
@@ -1119,8 +1119,7 @@ impl ConceptQuery {
                 if let Some((name, field)) = app.predicate.attribute_field() {
                     let election = Election::of(field);
                     if election.elects() {
-                        fixpoint::rank_successions(&mut table, name);
-                        table = election.elect_rows(table, name)?;
+                        table = election.elect_component(table, name)?;
                     }
                 }
                 match ConceptNarrowing::reads_stored(narrowing.as_deref()) {
@@ -2878,6 +2877,24 @@ impl ConceptQuery {
             terms,
         }
     }
+
+    /// This query over `target`, the same concept under other field names:
+    /// the terms re-keyed onto its names, each field's onto a field of the
+    /// same attribute. The query itself where the names are already
+    /// `target`'s, or its fields are not the same.
+    pub(crate) fn respelled(self, target: &ConceptDescriptor) -> Self {
+        let Some(names) = names_onto(&self.predicate, target).filter(|names| !names.is_empty())
+        else {
+            return self;
+        };
+        let terms = self
+            .terms
+            .rekeyed(|param| names.get(param).map_or(param, String::as_str).to_string());
+        ConceptQuery {
+            predicate: target.clone(),
+            terms,
+        }
+    }
 }
 
 /// Whether nothing is stored under any of `attributes`, in any layer
@@ -3738,6 +3755,18 @@ fn agrees(
 }
 
 impl Election {
+    /// The candidates `rows` a recursive component holds of an attribute
+    /// concept, ranked by which rewrote which, and elected
+    /// ([`elect_rows`](Self::elect_rows)).
+    fn elect_component(
+        &self,
+        mut rows: Vec<fixpoint::Answer>,
+        field: &str,
+    ) -> Result<Vec<fixpoint::Answer>, EvaluationError> {
+        fixpoint::rank_successions(&mut rows, field);
+        self.elect_rows(rows, field)
+    }
+
     /// The rows a recursive component yields, elected per cell (the
     /// entity, and a keyed collection's key) under this cardinality at the
     /// component's exit. The rows are keyed by the
