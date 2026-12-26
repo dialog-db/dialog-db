@@ -103,7 +103,6 @@ pub(crate) fn named(
     claim: &mut Syntax,
     laid: &mut [Syntax],
     select: Option<&mut Syntax>,
-    relations: &Relations,
 ) -> Result<String, Error> {
     let held_out = |tree: &Syntax| redomained(tree.clone(), fold, HEAD_FOLDED);
     // The claim reads the relation by its short name as well.
@@ -114,11 +113,9 @@ pub(crate) fn named(
             &short(domain),
         )
     };
-    let functional = relations.functional();
     let mut bodies = Vec::new();
     for rule in laid.iter() {
-        let steps =
-            super::compile::compiled_with(&held_out(rule), &Default::default(), &functional);
+        let steps = super::compile::compiled_with(&held_out(rule), &Default::default());
         bodies.extend(steps.into_iter().flatten().filter_map(|step| match step {
             crate::Step::Deduce(rule) => {
                 Some(rule.exact_spelling().unwrap_or_else(|| rule.encode()))
@@ -153,11 +150,10 @@ pub(crate) fn named(
 /// as written ([`relation`]). Gives each domain renamed and what it is
 /// renamed to. A rule that does not compile keeps its name: its form is
 /// refused where it is compiled.
-pub(crate) fn renamed_by_rule(laid: &mut [Syntax], relations: &Relations) -> Vec<(String, String)> {
-    let functional = relations.functional();
+pub(crate) fn renamed_by_rule(laid: &mut [Syntax]) -> Vec<(String, String)> {
     let mut renamed = Vec::new();
     for tree in laid.iter_mut() {
-        let steps = super::compile::compiled_with(tree, &Default::default(), &functional);
+        let steps = super::compile::compiled_with(tree, &Default::default());
         let Some(crate::Step::Deduce(rule)) = steps.ok().and_then(|steps| steps.into_iter().next())
         else {
             continue;

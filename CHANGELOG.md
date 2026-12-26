@@ -14,6 +14,40 @@ says how to cut a release.
 
 ## Unreleased
 
+### One relation may be claimed with a star and without
+
+For [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+```clj
+(claim (:grocery/tag text) :demo.grocery/tag)    ; the one value a read shows
+(claim (:grocery/tag* text) :demo.grocery/tag)   ; every value
+```
+
+Both claims may stand, in either order, in one document or in several.
+
+What this changes for you:
+
+- With `"dairy"` and then `"organic"` held, `(select (item:1 :grocery/tag ?t))`
+  gives `"organic"` and `(select (item:1 :grocery/tag* ?t))` gives both.
+- `(assert (item:1 :grocery/tag "breakfast"))` takes the place of the
+  `"organic"` a read shows and leaves `"dairy"`. With `:grocery/tag*` it adds
+  a value.
+- A name is still used as it is claimed: with only `:grocery/tag*` claimed,
+  `:grocery/tag` is refused (`Error::Misnamed`), and the other way round.
+- The two names may differ by more than the star, `:grocery/tag` and
+  `:grocery/labels*`.
+- A concept, a deduction or a view of one value that reads the starred name is
+  refused (`ShapeError::Undetermined`) though the relation is claimed without a
+  star as well: what is read decides, not what else is claimed.
+
+Why: a stored fact does not say whether its relation holds one value or many,
+and each read and write in a stored rule does. So two claims of one relation do
+not contradict each other: each is a way to read and write it.
+
+#### Compatibility and migration
+
+- Nothing a replica stores or syncs changes, and nothing is rewritten.
+
 ### Breaking: a number is retracted through its claim's type
 
 [#1901](https://github.com/dialog-db/dialog-db/pull/1901), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
@@ -9351,38 +9385,6 @@ anything was a silent mistake.
   a replica already holds, installed by an earlier build or synced from
   a peer, is not checked again by it, and concludes nothing, as before.
   An embedder has nothing to run.
-
-### Two claims of one attribute must agree on its cardinality
-
-[#1025](https://github.com/dialog-db/dialog-db/pull/1025),
-`design/notation-integration.md` (§5, "Claims of one attribute that
-differ in cardinality").
-
-A claim whose attribute another claim already declares with the other
-cardinality, `(claim (:todo/tag text) :app.todo/tag)` and then
-`(claim (:todo/tags* text) :app.todo/tag)`, is refused at check with the
-new `dialog_notation::Error::Uncardinal`, naming both claims. Nothing of
-the document is installed. The same claim written twice, and a claim of
-another attribute, are accepted as before.
-
-What this changes for you:
-
-- New: `dialog_notation::Error::Uncardinal(claim, known)`.
-- A document that declared one attribute both ways is refused; give
-  each name its own attribute.
-
-Why: the engine keeps one cardinality an attribute. With two, a read
-through the unstarred name elected among values written through the
-starred one, and a subscription met two values a subject it had been
-told were one (a debug build panicked there until the assertion was
-removed).
-
-#### Compatibility and migration
-
-- Nothing a replica stores changes, and nothing is rewritten: the
-  refusal is made at the check of a document, against the claims the
-  analyzer has read. Facts a replica holds under an attribute declared
-  both ways are read as before. An embedder has nothing to run.
 
 ### A read elects one value where it is read, `(?t :todo/label* (min ?label))`
 

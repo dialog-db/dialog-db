@@ -2002,32 +2002,6 @@ impl Relations {
         }
     }
 
-    /// The attribute of every claim of cardinality one: a relation a read
-    /// of which the engine elects one value a subject of. An unstarred
-    /// concept's claim is one (it elects one whole candidate across its
-    /// definitions, `design/notation-integration.md`, A1); a claim that
-    /// says `:cardinality :many` is many whatever its name.
-    pub fn functional(&self) -> std::collections::BTreeSet<String> {
-        self.claims
-            .values()
-            .flatten()
-            .filter(|claim| claim.cardinality == Cardinality::One)
-            .map(|claim| claim.the.clone())
-            .collect()
-    }
-
-    /// The claim already declared over `claim`'s attribute with the other
-    /// cardinality, where `claim` is one a document writes: the one a
-    /// concept infers is the notation's own.
-    pub(crate) fn uncardinal(&self, claim: &Claim) -> Option<&Claim> {
-        if claim.concept {
-            return None;
-        }
-        self.claims.values().flatten().find(|known| {
-            !known.concept && known.the == claim.the && known.cardinality != claim.cardinality
-        })
-    }
-
     /// The claims that keep their facts under `attribute`, every short
     /// name's.
     pub(crate) fn kept_under(&self, attribute: &str) -> Vec<&Claim> {

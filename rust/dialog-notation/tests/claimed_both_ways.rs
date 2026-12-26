@@ -1,0 +1,378 @@
+//! One relation claimed both ways, `(claim (:grocery/tag text)
+//! :demo.grocery/tag)` and `(claim (:grocery/tag* text)
+//! :demo.grocery/tag)`: the name with no star reads the one value elected
+//! and a write through it replaces that value, and the starred one reads
+//! every value and a write through it adds one. A name no claim declares is
+//! refused as before, whatever its other spelling is (the maintainer,
+//! 2026-12-26, #1955).
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::compiler::check;
+use dialog_notation::view::shape::ShapeError;
+use dialog_notation::{Analyzer, Error};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// The claim of one value.
+const ONE: &str = "(claim (:grocery/tag text) :demo.grocery/tag)";
+
+/// The claim of many, of the same relation.
+const MANY: &str = "(claim (:grocery/tag* text) :demo.grocery/tag)";
+
+/// Every value of `item:1`, and the one elected.
+const ALL: &str = "(select (item:1 :grocery/tag* ?tag))";
+const SHOWN: &str = "(select (item:1 :grocery/tag ?tag))";
+
+/// A notebook where both claims stand and `item:1` is tagged `"dairy"` and
+/// then `"organic"`.
+async fn tagged() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(&format!("{ONE} {MANY}")).await?;
+    for tag in ["dairy", "organic"] {
+        notebook
+            .submit(&format!(r#"(assert (item:1 :grocery/tag* "{tag}"))"#))
+            .await?;
+    }
+    Ok(notebook)
+}
+
+/// The values the rows of `select` hold, sorted.
+async fn values(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
+    let (rows, _) = notebook.submit(select).await?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| row.split('"').nth(1).map(str::to_string))
+        .collect())
+}
+
+/// The first refusal of `text`.
+fn refusal(text: &str) -> Result<Option<Error>> {
+    Ok(check(&Analyzer::new()?, text)
+        .refusals()
+        .find_map(|diagnostic| diagnostic.refusal.clone()))
+}
+
+/// Both claims are declared in either order, in one document or in two, and
+/// under names that differ by more than the star.
+#[dialog_common::test]
+async fn it_declares_both_in_either_order_and_in_two_documents() -> Result<()> {
+    let tags = "(claim (:grocery/labels* text) :demo.grocery/tag)";
+    for (first, second, many) in [
+        (ONE, MANY, ":grocery/tag*"),
+        (MANY, ONE, ":grocery/tag*"),
+        (ONE, tags, ":grocery/labels*"),
+        (tags, ONE, ":grocery/labels*"),
+    ] {
+        for documents in [
+            vec![format!("{first} {second}")],
+            vec![first.into(), second.into()],
+        ] {
+            let mut notebook = Notebook::open().await?;
+            for document in &documents {
+                let (_, said) = notebook.submit(document).await?;
+                assert!(said.is_empty(), "{document}: {said:?}");
+            }
+            notebook
+                .submit(&format!(r#"(assert (item:1 {many} "dairy"))"#))
+                .await?;
+            notebook
+                .submit(&format!(r#"(assert (item:1 {many} "organic"))"#))
+                .await?;
+            assert_eq!(values(&mut notebook, SHOWN).await?, ["organic"]);
+            assert_eq!(
+                values(&mut notebook, &format!("(select (item:1 {many} ?tag))")).await?,
+                ["dairy", "organic"],
+                "{documents:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// With one of the two declared, the other spelling is refused for a read
+/// and a write alike, naming the one declared.
+#[dialog_common::test]
+fn it_refuses_the_spelling_no_claim_declares() -> Result<()> {
+    for (claim, used, declared) in [
+        (ONE, ":grocery/tag*", ":grocery/tag"),
+        (MANY, ":grocery/tag", ":grocery/tag*"),
+    ] {
+        for form in [
+            format!("(select (item:1 {used} ?tag))"),
+            format!(r#"(assert (item:1 {used} "dairy"))"#),
+            format!(r#"(retract (item:1 {used} "dairy"))"#),
+        ] {
+            let refused = refusal(&format!("{claim} {form}"))?;
+            assert!(
+                matches!(&refused, Some(Error::Misnamed(name, near))
+                    if name == used && near == declared),
+                "{form}: {refused:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A write through the starred name adds a value, and one through the other
+/// takes the place of the one value a read shows, leaving the rest.
+#[dialog_common::test]
+async fn it_adds_through_the_star_and_replaces_the_value_shown_without_it() -> Result<()> {
+    let mut notebook = tagged().await?;
+    notebook
+        .submit(r#"(assert (item:1 :grocery/tag "breakfast"))"#)
+        .await?;
+    assert_eq!(values(&mut notebook, ALL).await?, ["breakfast", "dairy"]);
+    assert_eq!(values(&mut notebook, SHOWN).await?, ["breakfast"]);
+
+    notebook
+        .submit(r#"(assert (item:1 :grocery/tag* "vegan"))"#)
+        .await?;
+    assert_eq!(
+        values(&mut notebook, ALL).await?,
+        ["breakfast", "dairy", "vegan"]
+    );
+    assert_eq!(values(&mut notebook, SHOWN).await?, ["vegan"]);
+    Ok(())
+}
+
+/// A value held already and not shown is shown once it is written through
+/// the name with no star.
+#[dialog_common::test]
+async fn it_shows_a_value_held_already_once_it_is_written_as_the_one() -> Result<()> {
+    let mut notebook = tagged().await?;
+    notebook
+        .submit(r#"(assert (item:1 :grocery/tag "dairy"))"#)
+        .await?;
+    assert_eq!(values(&mut notebook, SHOWN).await?, ["dairy"]);
+    assert_eq!(values(&mut notebook, ALL).await?, ["dairy"]);
+    Ok(())
+}
+
+/// Two writes in one document do what they do in two: each reads what the
+/// one before it left.
+#[dialog_common::test]
+async fn it_writes_through_both_names_in_one_document_as_in_two() -> Result<()> {
+    let plain = r#"(assert (item:1 :grocery/tag "breakfast"))"#;
+    let starred = r#"(assert (item:1 :grocery/tag* "vegan"))"#;
+    for (first, second, all, shown) in [
+        // breakfast takes the place of organic, and vegan is added.
+        (plain, starred, ["breakfast", "dairy", "vegan"], "vegan"),
+        // vegan is added, and breakfast takes its place.
+        (
+            starred,
+            plain,
+            ["breakfast", "dairy", "organic"],
+            "breakfast",
+        ),
+    ] {
+        for documents in [
+            vec![format!("{first} {second}")],
+            vec![first.to_string(), second.to_string()],
+        ] {
+            let mut notebook = tagged().await?;
+            for document in &documents {
+                notebook.submit(document).await?;
+            }
+            assert_eq!(values(&mut notebook, ALL).await?, all, "{documents:?}");
+            assert_eq!(
+                values(&mut notebook, SHOWN).await?,
+                [shown],
+                "{documents:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A retraction through either name takes the value it names, and what is
+/// left is shown.
+#[dialog_common::test]
+async fn it_retracts_a_value_through_either_name() -> Result<()> {
+    for name in [":grocery/tag", ":grocery/tag*"] {
+        let mut notebook = tagged().await?;
+        notebook
+            .submit(&format!(r#"(retract (item:1 {name} "organic"))"#))
+            .await?;
+        assert_eq!(values(&mut notebook, ALL).await?, ["dairy"], "{name}");
+        assert_eq!(values(&mut notebook, SHOWN).await?, ["dairy"], "{name}");
+    }
+    Ok(())
+}
+
+/// What a rule or a view that concludes one value reads is judged by the
+/// name it reads through: many through the starred one, though the relation
+/// is claimed as one as well, and one through the other.
+#[dialog_common::test]
+fn it_judges_a_definition_of_one_value_by_the_name_it_reads_through() -> Result<()> {
+    for claims in [format!("{ONE} {MANY}"), format!("{MANY} {ONE}")] {
+        let claims = format!(
+            "{claims} (claim (:grocery/label text) :demo.grocery/label)
+             (claim (:grocery/ui {{:html any}}) :demo.grocery/ui)"
+        );
+        for (head, tail) in [
+            ("(concept (?i :grocery/card {:tag ?t})", ")"),
+            ("(deduce {:assert #{(?i :grocery/label ?t)} :when #{", "}})"),
+            ("(view/html (?i :grocery/ui ?h) (?h = [:p ?t])", ")"),
+        ] {
+            let definition = |name: &str| format!("{claims} {head} (?i {name} ?t){tail}");
+            let one = refusal(&definition(":grocery/tag"))?;
+            assert!(one.is_none(), "{head}: {one:?}");
+            let many = refusal(&definition(":grocery/tag*"))?;
+            assert!(
+                matches!(&many, Some(Error::Shape(ShapeError::Undetermined(hole))) if hole == "t"),
+                "{head}: {many:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Stored rules read and write the relation by the name each was written
+/// with, and a replica that reads them back with both claims told in the
+/// other order answers the same.
+#[dialog_common::test]
+async fn it_keeps_what_a_stored_rule_reads_and_writes() -> Result<()> {
+    let mut notebook = tagged().await?;
+    let rules = "(claim (:grocery/found* text) :demo.grocery/found)
+         (claim (:grocery/first text) :demo.grocery/first)
+         (claim (:grocery/set {:item entity :tag text}) :demo.grocery/set)
+         (claim (:grocery/add {:item entity :tag text}) :demo.grocery/add)
+         (deduce {:when #{(?i :grocery/tag* ?t)} :assert #{(?i :grocery/found* ?t)}})
+         (deduce {:when #{(?i :grocery/tag ?t)} :assert #{(?i :grocery/first ?t)}})
+         (induce {:when #{(_ :grocery/set! {:item ?i :tag ?t})} :assert #{(?i :grocery/tag ?t)}})
+         (induce {:when #{(_ :grocery/add! {:item ?i :tag ?t})} :assert #{(?i :grocery/tag* ?t)}})";
+    notebook.submit(rules).await?;
+    let found = "(select (item:1 :grocery/found* ?t))";
+    let first = "(select (item:1 :grocery/first ?t))";
+    assert_eq!(values(&mut notebook, found).await?, ["dairy", "organic"]);
+    assert_eq!(values(&mut notebook, first).await?, ["organic"]);
+
+    notebook
+        .submit(r#"(:grocery/set! {:item item:1 :tag "breakfast"})"#)
+        .await?;
+    assert_eq!(values(&mut notebook, found).await?, ["breakfast", "dairy"]);
+    assert_eq!(values(&mut notebook, first).await?, ["breakfast"]);
+    notebook.reopen(&[MANY, ONE, rules])?;
+    notebook
+        .submit(r#"(:grocery/add! {:item item:1 :tag "vegan"})"#)
+        .await?;
+    assert_eq!(
+        values(&mut notebook, found).await?,
+        ["breakfast", "dairy", "vegan"]
+    );
+    assert_eq!(values(&mut notebook, first).await?, ["vegan"]);
+    Ok(())
+}
+
+/// A standing read through each name is told what changed of what it
+/// reads: a value replaced is one row for one through the name with no
+/// star, and a value added beside the one shown is one more through the
+/// starred one.
+#[dialog_common::test]
+async fn it_keeps_a_standing_read_through_each_name() -> Result<()> {
+    let mut notebook = tagged().await?;
+    let one = notebook.select("(select (?i :grocery/tag ?t))")?;
+    let many = notebook.select("(select (?i :grocery/tag* ?t))")?;
+    let mut one = notebook.branch.subscribe(one.select.clone());
+    let mut many = notebook.branch.subscribe(many.select.clone());
+    for (write, shown, held) in [
+        ("", (1, 0), (2, 0)),
+        // organic gives way to breakfast.
+        (
+            r#"(assert (item:1 :grocery/tag "breakfast"))"#,
+            (1, 1),
+            (1, 1),
+        ),
+        // vegan is newest, and beside the others.
+        (r#"(assert (item:1 :grocery/tag* "vegan"))"#, (1, 1), (1, 0)),
+        // dairy was not shown.
+        (
+            r#"(retract (item:1 :grocery/tag* "dairy"))"#,
+            (0, 0),
+            (0, 1),
+        ),
+        // breakfast is shown again.
+        (r#"(retract (item:1 :grocery/tag "vegan"))"#, (1, 1), (0, 1)),
+    ] {
+        notebook.submit(write).await?;
+        for (live, expected, name) in [(&mut one, shown, "one"), (&mut many, held, "many")] {
+            let changed = live
+                .poll(&notebook.operator)
+                .await?
+                .map_or((0, 0), |delta| {
+                    (delta.asserted.len(), delta.retracted.len())
+                });
+            assert_eq!(changed, expected, "{name}: {write}");
+        }
+    }
+    Ok(())
+}
+
+/// Two branches that each replaced the one value apart hold both after a
+/// merge: the starred name reads them, and the other elects one, the same
+/// on either.
+#[dialog_common::test]
+async fn it_reads_values_written_apart_through_both_names() -> Result<()> {
+    let (mut main, mut other) = Notebook::open_two().await?;
+    for (notebook, tag) in [(&mut main, "dairy"), (&mut other, "organic")] {
+        notebook.submit(&format!("{ONE} {MANY}")).await?;
+        notebook
+            .submit(&format!(r#"(assert (item:1 :grocery/tag "{tag}"))"#))
+            .await?;
+    }
+    for (ours, theirs) in [(&main, &other), (&other, &main)] {
+        ours.branch
+            .set_upstream(&theirs.branch)
+            .perform(&ours.operator)
+            .await?;
+        ours.branch
+            .pull(dialog_repository::Download::MinimalRanges)
+            .perform(&ours.operator)
+            .await?;
+    }
+    assert_eq!(values(&mut main, ALL).await?, ["dairy", "organic"]);
+    assert_eq!(values(&mut other, ALL).await?, ["dairy", "organic"]);
+    let shown = values(&mut main, SHOWN).await?;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(values(&mut other, SHOWN).await?, shown);
+    Ok(())
+}
+
+/// What rules conclude of the relation is read as what is stored is: every
+/// value through the starred name and one through the other, whichever name
+/// the rule concludes it through.
+#[dialog_common::test]
+async fn it_reads_what_a_rule_concludes_through_both_names() -> Result<()> {
+    for (name, read, found) in [
+        (":grocery/tag*", ALL, vec!["dairy", "organic"]),
+        (":grocery/tag*", SHOWN, vec!["organic"]),
+        (":grocery/tag", ALL, vec!["organic"]),
+        (":grocery/tag", SHOWN, vec!["organic"]),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        let source = match name {
+            ":grocery/tag" => ":grocery/label",
+            _ => ":grocery/label*",
+        };
+        notebook
+            .submit(&format!(
+                "{ONE} {MANY}
+                 (claim (:grocery/label* text) :demo.grocery/label)
+                 (claim (:grocery/label text) :demo.grocery/label)
+                 (deduce {{:when #{{(?i {source} ?t)}} :assert #{{(?i {name} ?t)}}}})"
+            ))
+            .await?;
+        for tag in ["dairy", "organic"] {
+            notebook
+                .submit(&format!(r#"(assert (item:1 :grocery/label* "{tag}"))"#))
+                .await?;
+        }
+        assert_eq!(values(&mut notebook, read).await?, found, "{name} {read}");
+    }
+    Ok(())
+}

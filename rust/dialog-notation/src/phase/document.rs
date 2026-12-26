@@ -397,21 +397,12 @@ fn declare_with(
     for (at, tree) in trees.iter().enumerate() {
         for tree in claims(tree, words) {
             match Claim::read(&tree) {
-                Ok(claim) => match relations.uncardinal(&claim) {
-                    Some(known) => refused.push((
-                        at,
-                        (
-                            Vec::new(),
-                            Error::Uncardinal(claim.form.to_string(), known.form.to_string()),
-                        ),
-                    )),
-                    None => match relations.supplants(&claim) {
-                        Some(error) => refused.push((at, (Vec::new(), error))),
-                        None => {
-                            declared.push((at, claim.clone()));
-                            relations.declare(claim);
-                        }
-                    },
+                Ok(claim) => match relations.supplants(&claim) {
+                    Some(error) => refused.push((at, (Vec::new(), error))),
+                    None => {
+                        declared.push((at, claim.clone()));
+                        relations.declare(claim);
+                    }
                 },
                 Err(refusal) => refused.push((at, refusal)),
             }
@@ -1326,16 +1317,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     let mut laid: Vec<Syntax> = resolved.into_iter().flatten().collect();
                     if let Some((mut claim, (fold, domain, name))) = heads.remove(&at) {
                         let the = format!("{domain}/{name}");
-                        let named = super::fold::named(
-                            &fold,
-                            &the,
-                            &mut claim,
-                            &mut laid,
-                            asked.as_mut(),
-                            relations,
-                        )
-                        .map_err(|error| (Path::new(), error))
-                        .and_then(|named| Ok((named, Claim::read(&claim)?)));
+                        let named =
+                            super::fold::named(&fold, &the, &mut claim, &mut laid, asked.as_mut())
+                                .map_err(|error| (Path::new(), error))
+                                .and_then(|named| Ok((named, Claim::read(&claim)?)));
                         match named {
                             Ok((named, claim)) => {
                                 relations.declare_transient(claim, named.clone());
@@ -1347,7 +1332,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                             }
                         }
                     } else {
-                        for (read, stored) in super::fold::renamed_by_rule(&mut laid, relations) {
+                        for (read, stored) in super::fold::renamed_by_rule(&mut laid) {
                             relations.store_fold(read, stored);
                         }
                     }

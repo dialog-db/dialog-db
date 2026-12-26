@@ -458,7 +458,6 @@ impl Error {
             Error::EventType(a, b, c) => Error::EventType(a, b, c),
             // A claim and the names a document wrote are shown as written.
             Error::Cardinality(a, b, c) => Error::Cardinality(a, b, c),
-            Error::Uncardinal(a, b) => Error::Uncardinal(a, b),
             Error::Starred(a) => Error::Starred(a),
             Error::CollectionAttribute(a, b, c) => Error::CollectionAttribute(a, b, c),
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
@@ -1240,16 +1239,6 @@ pub enum Error {
     /// any other one. The claim as written, and what to write instead.
     #[error("{0} says `:cardinality {1}`, and its name says otherwise: {2}")]
     Cardinality(String, String, String),
-    /// A claim over an attribute another claim declares with the other
-    /// cardinality: one says a subject holds one value, the other many,
-    /// so a read through either would elect, or not, over the same
-    /// facts. The claim as written, and the one it differs from.
-    #[error(
-        "{0} keeps its facts under the attribute {1} declares with the other cardinality: one \
-         attribute is one value a subject or many, so declare it once, starred where it holds \
-         many, and read it through that claim"
-    )]
-    Uncardinal(String, String),
     /// A write whose value, or a collection's key, is a variable its
     /// premises read as a type of which no value is of the type the
     /// claim gives it: the write as written, the variable, the claim's

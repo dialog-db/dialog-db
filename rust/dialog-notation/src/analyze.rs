@@ -927,15 +927,6 @@ impl Analyzer {
         self.shapes.insert(shaped.name.clone(), shaped.clone());
     }
 
-    /// The relations a read of which holds one value a subject though the
-    /// analyzed form reads it `(:many …)`: every concept and claim of a
-    /// record whose claim is cardinality one, by attribute. A concept's
-    /// claim is unless its name is starred; a claim declared `:many` is
-    /// not, star or not.
-    pub(crate) fn functional(&self) -> std::collections::BTreeSet<String> {
-        self.state.relations.functional()
-    }
-
     /// What each fold a premise reads in an aggregator's place is answered
     /// as by a select reporting it ([`crate::phase::Relations::folded`]).
     pub(crate) fn folded(&self) -> &std::collections::BTreeMap<String, (String, String)> {

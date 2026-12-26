@@ -692,17 +692,6 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
             .is_empty()
     );
     let before = notebook.branch.revision();
-    let mismatch = notebook
-        .submit("(claim (:todo/request* {:text text}) :xyz.todo/add)")
-        .await;
-    assert!(
-        matches!(
-            mismatch.as_ref().map_err(|e| e.downcast_ref::<Error>()),
-            Err(Some(Error::Uncardinal(..)))
-        ),
-        "{mismatch:?}"
-    );
-    assert_eq!(notebook.branch.revision(), before);
     for written in [
         "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
         "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity-from ?t))",

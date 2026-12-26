@@ -42,6 +42,8 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "claimed_both_ways.rs"]
+mod claimed_both_ways;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collection_member.rs"]

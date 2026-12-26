@@ -1151,6 +1151,57 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
     Ok(())
 }
 
+/// A tree that shows a relation claimed both ways reads the value elected
+/// through the name with no star and a row a value through the starred
+/// one, in one subscription: the rows are told apart by the value, though
+/// the relation is claimed as one as well, and a write through either name
+/// changes what each reads.
+#[dialog_common::test]
+async fn a_tree_reads_one_relation_through_both_its_names() -> Result<()> {
+    let one = "(claim (:board/tag text) :app.board/tag)";
+    let many = "(claim (:board/tag* text) :app.board/tag)";
+    for claims in [format!("{one} {many}"), format!("{many} {one}")] {
+        let mut replica = Replica::open(&format!(
+            r#"{claims}
+(claim (:board/tree any) :app.board/tree)
+(deduce (?b :board/tree {{:newest ?n :tags [... #{{{{:tag ?g}}}}]}})
+  (?b :board/tag ?n)
+  (?b :board/tag* ?g))
+(assert (b:1 :board/tag* "x"))"#
+        ))
+        .await?;
+        replica.write(r#"(assert (b:1 :board/tag* "y"))"#).await?;
+        let select = "(select (b:1 :board/tree ?v))";
+        let mut watched = replica.watch(select)?;
+        assert_eq!(watched.identity(), ["g"]);
+        for (write, tree) in [
+            ("", r#"{:newest "y" :tags [{:tag "x"} {:tag "y"}]}"#),
+            (
+                r#"(assert (b:1 :board/tag "z"))"#,
+                r#"{:newest "z" :tags [{:tag "x"} {:tag "z"}]}"#,
+            ),
+            (
+                r#"(assert (b:1 :board/tag* "w"))"#,
+                r#"{:newest "w" :tags [{:tag "w"} {:tag "x"} {:tag "z"}]}"#,
+            ),
+            (
+                r#"(retract (b:1 :board/tag "w"))"#,
+                r#"{:newest "z" :tags [{:tag "x"} {:tag "z"}]}"#,
+            ),
+        ] {
+            replica.write(write).await?;
+            watched.poll(&replica).await?;
+            assert_eq!(watched.value(), tree, "{write}");
+            assert_eq!(
+                replica.rows(select).await?,
+                [format!("(b:1 :board/tree {tree})")],
+                "{write}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A view's relation holds one page a subject: a starred view is refused
 /// at the check, `Error::StarredView` (the maintainer, 2026-12-13). A tree
 /// a subject holds several of is a concept whose head holds it. Unstarred,
