@@ -478,6 +478,49 @@ async fn it_computes_float32_arithmetic_on_operands_read_as_float32() -> Result<
     Ok(())
 }
 
+/// C1/C4. A concept's field made by arithmetic is of the type the
+/// arithmetic makes, and arithmetic of it in another select of that one
+/// type is accepted and answers exactly: a natural sum's field plus one
+/// is a natural, a natural quotient's field plus one a float. Of another
+/// type, it is refused.
+#[dialog_common::test]
+#[ignore = "fails: #1067 (milestone 1.2)"]
+async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Result<()> {
+    let mut notebook = notebook(&[
+        ("xyz.a/n", "x:1", Value::UnsignedInt(3)),
+        ("xyz.r/n", "x:1", Value::UnsignedInt(5)),
+        ("xyz.r/f", "x:1", Value::Float(2.5)),
+        ("xyz.r/f32", "x:1", Value::Float(5.0)),
+    ])
+    .await?;
+    notebook
+        .submit(
+            "(concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math/sum ?r))
+             (concept (?p :c/q {:v ?r}) (?p :a/n ?x) ({:of ?x :by 2} math/quotient ?r))",
+        )
+        .await?;
+    let mut wrong = Vec::new();
+    for read in [
+        "(select (?p :c/s {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math/sum ?w))",
+        "(select (?p :c/q {:v ?v}) (?p :r/f ?w) ({:of ?v :with 1} math/sum ?w))",
+    ] {
+        match answer(&mut notebook, read).await {
+            Ok(found) if found == set(&["x:1"]) => {}
+            other => wrong.push(format!("{read}: {other:?}")),
+        }
+    }
+    for read in [
+        "(select (?p :c/s {:v ?v}) (?p :r/f32 ?w) ({:of ?v :with 1} math/sum ?w))",
+        "(select (?p :c/q {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math/sum ?w))",
+    ] {
+        if answer(&mut notebook, read).await.is_ok() {
+            wrong.push(format!("{read}: accepted"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// C5 (the `=` side 51ca2b2 stopped asserting). A float quotient by a
 /// float divisor a premise binds, `({:of ?x :by ?y} math/quotient ?r)`, still answers
 /// exactly where it must hold, and an infinity of a division by a float
