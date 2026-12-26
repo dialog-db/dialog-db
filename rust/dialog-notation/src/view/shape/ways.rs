@@ -376,6 +376,46 @@ impl<'a> Ways<'a> {
                     own.premises.insert(premise);
                 }
             }
+            // What a part above asks there and not here, since one beside this
+            // shows what it leads to, this part asks itself: where it is about
+            // a thing that this goes through and the rows above do not
+            // determine, and where it is one more way to such a thing.
+            let settled = determined(&had, self.premises, self.functional);
+            loop {
+                let on_ways = names(&own.premises);
+                let mut open = on_ways.clone();
+                open.retain(|name| !settled.contains(name));
+                let bound = own.premises.union(&taken).filter(binding);
+                let bound = names(&bound.copied().collect());
+                let about = |premise: &&usize| {
+                    let read = &self.read[**premise];
+                    let way = self.binds[**premise]
+                        && read
+                            .iter()
+                            .any(|name| on_ways.contains(name) && !had.contains(name))
+                        && read.len() > 1
+                        && read
+                            .iter()
+                            .all(|name| on_ways.contains(name) || had.contains(name));
+                    let hangs = read.iter().any(|name| open.contains(name));
+                    way || hangs
+                        && (self.binds[**premise]
+                            || read.iter().all(|name| {
+                                bound.contains(name)
+                                    || had.contains(name)
+                                    || !self.of.contains_key(name.as_str())
+                            }))
+                };
+                let asked = taken_there.difference(&taken).filter(about);
+                let more: Vec<usize> = asked
+                    .filter(|premise| !own.premises.contains(premise))
+                    .copied()
+                    .collect();
+                if more.is_empty() {
+                    break;
+                }
+                own.premises.extend(more);
+            }
             own.tells
                 .retain(|name| !had.contains(name) || shown[at].contains(name));
             given.push(own);
@@ -787,8 +827,9 @@ impl<'a> Ways<'a> {
             .chain(premises.iter().map(|premise| Stop::Premise(*premise)))
             .collect();
         // What hangs on what the rows above determine is asked there, but
-        // on what this one shows here.
-        let asked_above = settled.iter().filter(|name| !shows.contains(*name));
+        // on what this one shows, or asks something of, here.
+        let mine = |name: &&String| shows.contains(*name) || tells.contains(*name);
+        let asked_above = settled.iter().filter(|name| !mine(name));
         let settled_on = self.stops(&asked_above.cloned().collect());
         let hung: BTreeSet<Stop<'a>> = ways
             .iter()
@@ -1009,8 +1050,8 @@ impl<'a> Ways<'a> {
 
     /// What a condition that no part reads hangs on, `?c` of `(?c :c/open _)`
     /// beside `(?p :p/one ?c)`, where a list goes through that: it is asked
-    /// by the outermost part whose rows determine it, unless one of `shown`
-    /// is what it leads to. Each with its part.
+    /// by the outermost part whose rows determine it, unless one inside shows
+    /// what it leads to. Each with its part.
     fn unasked(
         &self,
         parts: &[Part],
@@ -1056,13 +1097,20 @@ impl<'a> Ways<'a> {
             // A part stands after those above it.
             let asks = (0..parts.len()).find(|at| {
                 let known = self.line(parts, subject, given, *at);
-                let settled = determined(&known, self.premises, self.functional);
-                let inner = |name: &&str| {
-                    let mut inner = within(parts, *at).into_iter();
-                    inner.any(|(part, _)| told[part].contains(*name) || held[part].contains(*name))
+                // What it determines, but by way of what those inside show.
+                let mut inner = BTreeSet::new();
+                for (part, _) in within(parts, *at) {
+                    inner.extend(told[part].iter().chain(&held[part]));
+                }
+                let open = |other: &usize| {
+                    let mut names = self.read[*other].iter();
+                    !names.any(|name| inner.contains(name) && !known.contains(name))
                 };
+                let others = (0..self.premises.len()).filter(open);
+                let others: Vec<Syntax> =
+                    others.map(|other| self.premises[other].clone()).collect();
+                let settled = determined(&known, &others, self.functional);
                 names.iter().all(|name| settled.contains(*name))
-                    && !names.iter().any(inner)
                     && !names.iter().all(|name| known.contains(*name))
             });
             if let Some(at) = asks {

@@ -34,7 +34,6 @@
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::slice;
 
 /// What the model and the tests beside it read.
 pub const DOC: &str = r#"
@@ -396,12 +395,12 @@ impl Spread {
         };
         let inner = if self.through { found } else { shown };
         self.gives(facts, from, found)
-            && all_hold(&self.inside, facts, inner)
+            && all_hold(&self.inside.iter().collect::<Vec<_>>(), facts, inner)
             && match &self.second {
                 Some(Some(list)) => self
                     .seconds(facts, from, shown)
                     .iter()
-                    .any(|second| all_hold(slice::from_ref(&**list), facts, second)),
+                    .any(|second| all_hold(&[&**list], facts, second)),
                 _ => true,
             }
     }
@@ -449,7 +448,7 @@ impl Spread {
             if self.shows.name {
                 row += &format!("<b>{}</b>", facts.name[shown]);
             }
-            let mut along: Vec<&str> = match (self.through, kept) {
+            let along: Vec<&str> = match (self.through, kept) {
                 (false, _) => vec![shown],
                 (true, true) => vec![is],
                 (true, false) => found
@@ -458,10 +457,15 @@ impl Spread {
                     .map(|(_, is, _)| is.as_str())
                     .collect(),
             };
-            if self.through && !kept {
-                along.retain(|along| all_hold(&self.inside, facts, along));
-            }
             for inner in &self.inside {
+                // What is beside it says of a thing no row shows is asked of
+                // it, and what is inside its own rows is not.
+                let mut along = along.clone();
+                if self.through && !kept {
+                    let beside = self.inside.iter().filter(|other| other.by() != inner.by());
+                    let beside: Vec<&Spread> = beside.collect();
+                    along.retain(|along| all_hold(&beside, facts, along));
+                }
                 row += &format!("<div>{}</div>", inner.draw(facts, &along, &self.inside));
             }
             if let Some(Some(list)) = &self.second {
@@ -478,9 +482,11 @@ impl Spread {
 }
 
 /// Whether the premises of all of `spreads` hold from `from`: those that
-/// share a variable, of one thing.
-fn all_hold(spreads: &[Spread], facts: &Facts, from: &str) -> bool {
-    spreads.iter().all(|spread| {
+/// share a variable, of one thing. What nothing above leads to is no
+/// condition of it.
+fn all_hold(spreads: &[&Spread], facts: &Facts, from: &str) -> bool {
+    let mut tied = spreads.iter().filter(|spread| spread.link != Link::Loose);
+    tied.all(|spread| {
         let mut found = spread.found(facts, from).into_iter();
         found.any(|(_, found)| {
             let mut sharing = spreads.iter().filter(|other| other.by() == spread.by());

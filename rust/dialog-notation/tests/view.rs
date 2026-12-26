@@ -3261,6 +3261,80 @@ async fn it_draws_the_rows_that_the_four_sentences_say() -> Result<()> {
     Ok(())
 }
 
+/// A second way from the page to what it determines and lists go through is
+/// asked by each of them, one or two, so the page stands with them empty. A
+/// condition on what a list shows is that list's, also where the page counts
+/// its rows.
+#[dialog_common::test]
+async fn it_asks_each_list_every_way_to_what_the_page_determines() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/one c:1))
+        (assert (c:1 :s/by a:1)) (assert (a:1 :s/name "ann")) (assert (a:1 :s/by b:1))
+        (assert (c:1 :s/has* m:1)) (assert (c:1 :s/to* t:1))"#;
+    let owned = [facts, "(assert (c:1 :s/inside page:1))"].concat();
+    let messages = "[:div ... #{[:p ?m]}]";
+    let topics = "[:div ... #{[:b ?t]}]";
+    let drawn = ["<div><p>m:1</p></div>", "<div><b>t:1</b></div>"];
+    let premises = [
+        "(?p :s/title _)",
+        "(?p :s/one ?c)",
+        "(?c :s/inside ?p)",
+        "(?c :s/has* ?m)",
+        "(?c :s/to* ?t)",
+    ];
+    let one = format!("(?view = [:main {messages}])");
+    let two = format!("(?view = [:main {messages} {topics}])");
+    for (count, view, empty, drawn) in [
+        (4, &one, "<div></div>", drawn[0].to_string()),
+        (5, &two, "<div></div><div></div>", drawn.concat()),
+    ] {
+        let body = [&premises[..count], &[view]].concat();
+        let drawn = format!("<main>{drawn}</main>");
+        finds_in(facts, &body, &format!("<main>{empty}</main>")).await?;
+        finds_in(&owned, &body, &drawn).await?;
+    }
+    // Nobody is above the owner of who owns the author the list shows.
+    let own = [
+        "(?p :s/title _)",
+        "(?p :s/one ?c)",
+        "(?c :s/by ?a)",
+        "(?a :s/name ?n)",
+        "(?a :s/by ?b)",
+        "(?b :s/has* ?m)",
+        "(?b :s/by _)",
+        "(?m :s/tag* ?t)",
+    ];
+    let list = "[:div ... #{[:p ?n ... #{[:b ?t]}]}]";
+    for (count, drawn) in [("", ""), ("[:i (count ?n)]", "<i>0</i>")] {
+        let view = format!("(?view = [:main {count} {list}])");
+        let drawn = format!("<main>{drawn}<div></div></main>");
+        finds_in(facts, &[&own[..], &[&view]].concat(), &drawn).await?;
+    }
+    Ok(())
+}
+
+/// Two lists inside an author's row go through a message that no row shows,
+/// one to its tags and one to its links. Each asks for both, as it does
+/// alone, and the author stands with neither.
+#[dialog_common::test]
+async fn it_asks_all_of_a_hidden_thing_in_each_list_that_goes_through_it() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home"))
+        (assert (page:1 :s/has* m:1)) (assert (m:1 :s/by a:1)) (assert (m:1 :s/to* t:1))"#;
+    let tagged = r#"(assert (page:1 :s/has* m:2)) (assert (m:2 :s/by a:1))
+        (assert (m:2 :s/to* t:2)) (assert (m:2 :s/tag* "x"))"#;
+    let tagged = [facts, tagged].concat();
+    let body = [
+        "(?p :s/title _)",
+        "(?p :s/has* ?m)",
+        "(?m :s/by ?a)",
+        "(?m :s/tag* ?g)",
+        "(?m :s/to* ?t)",
+        "(?view = [:main ... #{[:p ?a [:u ... #{[:b ?g]}] [:u ... #{[:i ?t]}]]}])",
+    ];
+    finds_in(facts, &body, "<main><p>a:1<u></u><u></u></p></main>").await?;
+    let drawn = "<main><p>a:1<u><b>x</b></u><u><i>t:2</i></u></p></main>";
+    finds_in(&tagged, &body, drawn).await
+}
+
 /// An author stands once with all their messages, from however many
 /// sections, and whatever stands beside: blocks of one of them, or a list of
 /// their notes, of which the other has none.
