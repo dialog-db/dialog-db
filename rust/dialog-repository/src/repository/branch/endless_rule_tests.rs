@@ -1495,6 +1495,54 @@ async fn it_limits_what_a_rule_joins_of_what_is_stored() -> Result<()> {
     Ok(())
 }
 
+/// Two reads of many things about one thing are many pairs, and a rule that
+/// needs none of them, or few, is not refused for them. Which pairs are held
+/// on the way is up to how the rule is joined, which who wrote it cannot see.
+#[dialog_common::test]
+async fn it_answers_a_rule_that_reads_two_relations_of_many_things() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    for matched in [false, true] {
+        let repo = test_repo(session, &peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let mut facts = Changes::new();
+        number(&mut facts, "s/holds", "t:1", 1)?;
+        let mut names = |the: &str, of: &str, is: String| -> Result<()> {
+            let is = Value::Entity(is.parse()?);
+            facts.associate(the.parse()?, of.parse()?, is, Cardinality::Many);
+            Ok(())
+        };
+        for at in 0..60 {
+            names("s/a", "t:1", format!("a:{at}"))?;
+            names("s/b", "t:1", format!("b:{at}"))?;
+        }
+        // One pair of them names the same thing. These are read after the two
+        // above, by their names, so every pair is held on the way.
+        for at in 0..60 {
+            names("s/z", &format!("a:{at}"), format!("c:{at}"))?;
+            names("s/y", &format!("b:{at}"), format!("c:{}", at + 59))?;
+        }
+        let mut when = vec![
+            read("s/a", "t", "p"),
+            read("s/b", "t", "q"),
+            json!({ "assert": "<", "where": { "of": var("n"), "with": { "natural:": 3 } } }),
+            more("n", "m"),
+        ];
+        if matched {
+            when.push(read("s/z", "p", "c"));
+            when.push(read("s/y", "q", "c"));
+        }
+        wrapping(var("m"), when)?.assert(&mut facts);
+        arrive(&main, session, facts).await?;
+        main.refresh(session).await?;
+        let counted = [1, 2, 3].map(Value::UnsignedInt);
+        assert_eq!(holding(&main, session).await?, counted, "{matched}");
+        assert_left_out(&main, session, &[]).await?;
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_makes_no_value_too_large_of_rules_that_double_one_another() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
