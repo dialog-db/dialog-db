@@ -1249,6 +1249,27 @@ can be asked.
 
 - Nothing stored or synced changes, and there is nothing to run.
 
+### Two optional reads of one value answer the same whichever runs first
+
+[#1927](https://github.com/dialog-db/dialog-db/pull/1927), for [#1895](https://github.com/dialog-db/dialog-db/issues/1895).
+
+An `OptionalAttributeQuery` that finds nothing says that the value is missing,
+and a second read of the value is held against that. With a variable for its
+`cause`, its `deduced` or its layer, the second read answered otherwise than it
+does when it runs first.
+
+What this changes for you:
+
+- A variable bound by nothing is missing after the second read, as the value
+  is. It stayed unbound.
+- A row that binds the `cause` or `deduced` of the second read to a value is
+  dropped, since no fact matched it. It was kept.
+- Where both reads have one variable for the layer, the second finds a value in
+  any layer, and the row is dropped. It looked in none and the row was kept.
+
+Why: the planner chooses which premise runs first, and that choice must not show
+in an answer.
+
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
 [#1617](https://github.com/dialog-db/dialog-db/pull/1617), for [#1249](https://github.com/dialog-db/dialog-db/issues/1249).
