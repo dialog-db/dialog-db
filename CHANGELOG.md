@@ -2349,9 +2349,9 @@ What this changes for you:
   group that may write to a directory above it: a directory shared on purpose
   keeps working. The file is given to that group where it is of another.
 - A file everyone may read is left so below a directory everyone may write to,
-  and below directories of two groups, since it cannot be told who shares it. A
-  shared directory without the setgid bit, used under umask 002, is such a
-  case.
+  below one of a group its owner is not in, and below directories of two
+  groups, since it cannot be told who shares it. A shared directory without the
+  setgid bit, used under umask 002, is a case of the last.
 - A program that opens these files as another user needs to share a directory
   so, or to be given the right by hand. One case is a key that root made when
   something was installed, for a service that runs as a user of its own: once
@@ -12315,9 +12315,8 @@ What this changes for you:
   before one is elected, in every premise that reads the variable on the same
   side of an `unless`. A value written out is compared with the one elected
   among the values of its type, as before.
-- On a member of a one-valued record a listing does as `(text ?v)` does there
-  until [#1310](https://github.com/dialog-db/dialog-db/issues/1310): the record
-  is elected first, and one whose member is not listed answers nothing.
+- On a member of a one-valued record a listing does as `(text ?v)` does there:
+  the record is elected among those whose member is listed.
 - A variable read so may be written into a claim that lists every one of its
   cases, also where it is read from an attribute of `any` or `keyword`.
 - A listing no value of the claim fits is refused at the check,
