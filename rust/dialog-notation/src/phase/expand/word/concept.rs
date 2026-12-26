@@ -416,8 +416,8 @@ impl Elector {
     /// The read of the elected rank.
     fn read(self) -> &'static str {
         match self {
-            Elector::Max => "claim/max",
-            Elector::Min => "claim/min",
+            Elector::Max => "claim-max",
+            Elector::Min => "claim-min",
         }
     }
 
@@ -501,18 +501,18 @@ impl Election {
     /// Each match of `premises` is a candidate: its rank is kept, many a
     /// subject, and its record under the slot of its subject and rank. The
     /// concept reads the elected rank, and the record at its slot through
-    /// `claim/one`, so equal ranks fall to the ordinary election of one
+    /// `claim-one`, so equal ranks fall to the ordinary election of one
     /// value. With no candidate there is no record.
     ///
     /// ```clj
-    /// (deduce* [(_ claim/many {:the ranks :of ?subject :is ?rank})
-    ///           (_ claim/many {:the records :of ?slot :is record})]
+    /// (deduce* [(_ claim-many {:the ranks :of ?subject :is ?rank})
+    ///           (_ claim-many {:the records :of ?slot :is record})]
     ///   premise…
-    ///   ({:subject ?subject :rank ?rank} entity/from ?slot))
+    ///   ({:subject ?subject :rank ?rank} entity-from ?slot))
     /// (concept (?subject relation record) :key value…
-    ///   (_ claim/max {:the ranks :of ?subject :is ?rank})
-    ///   ({:subject ?subject :rank ?rank} entity/from ?slot)
-    ///   (_ claim/one {:the records :of ?slot :is ?winner})
+    ///   (_ claim-max {:the ranks :of ?subject :is ?rank})
+    ///   ({:subject ?subject :rank ?rank} entity-from ?slot)
+    ///   (_ claim-one {:the records :of ?slot :is ?winner})
     ///   (?winner = record))
     /// ```
     fn forms(
@@ -539,12 +539,12 @@ impl Election {
                 (reference("subject"), subject.clone()),
                 (reference("rank"), self.rank.clone()),
             ]),
-            "entity/from",
+            "entity-from",
             slot.clone(),
         );
         let kept = Syntax::Tuple(vec![
-            of("claim/many", &self.ranks, subject, &self.rank),
-            of("claim/many", &self.records, &slot, &self.record),
+            of("claim-many", &self.ranks, subject, &self.rank),
+            of("claim-many", &self.records, &slot, &self.record),
         ]);
         let candidates = std::iter::once(kept)
             .chain(premises.iter().cloned())
@@ -555,7 +555,7 @@ impl Election {
             .chain([
                 of(self.by.read(), &self.ranks, subject, &self.rank),
                 slotted,
-                of("claim/one", &self.records, &slot, &winner),
+                of("claim-one", &self.records, &slot, &winner),
                 apply_parts(winner.clone(), "=", self.record.clone()),
             ])
             .collect();

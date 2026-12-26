@@ -2179,7 +2179,7 @@ async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result
     let mut replica = Replica::open(
         r#"(claim (:todo/climb* integer) :app.todo/climb)
 (claim (:todo/placed* {:at integer}) :app.todo/placed)
-(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
 (concept (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))"#,
     )
     .await?;
@@ -2238,7 +2238,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (claim (:todo/page {:html any}) :app.todo/page)
 (claim (:todo/plain {:html any}) :app.todo/plain)
 (claim (:todo/placed* {:at integer}) :app.todo/placed)
-(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
 (view/html (?t :todo/page [:ul ... #{[:li ?n]}])
   (?t :todo/title _ :in memory:a)
   (?t :todo/climb* ?n))
@@ -2596,7 +2596,7 @@ async fn a_premise_reading_a_field_a_concept_gathers_in_its_head_is_refused() ->
 /// missing beside a gathered field, `:motto (option ?m)`, is held where
 /// the board has one and left out where it has none, never answered as
 /// `(option …)`; and a read naming fewer fields than the record holds,
-/// `{:all ?a}`, or a member left out, `{:motto ?m}`, answers each board
+/// `{:all ?a}`, or the boards with a motto, `{:motto _}`, answers each board
 /// with what it names, as a read of a concept with no gathered field
 /// does.
 #[dialog_common::test]
@@ -2627,7 +2627,7 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
     );
     assert_eq!(
         replica
-            .rows("(select (?b :board/card {:name ?n :motto ?m}))")
+            .rows("(select (?b :board/card {:name ?n :motto _}))")
             .await?,
         ["(b:1 :board/card {:name \"Home\" :motto \"go\"})"]
     );

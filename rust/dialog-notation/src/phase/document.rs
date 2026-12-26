@@ -147,7 +147,7 @@ fn reads_form(tree: &Syntax) -> bool {
 
 /// What is said of `tree`, a rule about syntax that reached the phases.
 /// The rule engine evaluates it, over a branch, before a form comes here
-/// (`syntax_rules`). What checks forms with no branch, `syntax/analyze`,
+/// (`syntax_rules`). What checks forms with no branch, `syntax-analyze`,
 /// cannot expand by it, and one that a form expands to is not in force for
 /// its own document yet. Both are said, rather than that the relations it
 /// names are undeclared.

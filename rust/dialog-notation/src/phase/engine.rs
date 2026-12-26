@@ -8,7 +8,7 @@
 //!
 //! | engine | primitive |
 //! |---|---|
-//! | `Attribute` | `(layer claim/one {:the … :of … :is …})` |
+//! | `Attribute` | `(layer claim-one {:the … :of … :is …})` |
 //! | `OptionalAttribute` | the same, `:is (option …)` |
 //! | `Concept` | a fact for each field it reads, on the field's attribute |
 //! | `Formula` | `(input name output)` |
@@ -18,8 +18,8 @@
 //! | `Constraint::StartsWith` | `(?a starts-with "p")` |
 //! | `Constraint::TypeOf` | `(text ?a)` |
 //! | `Constraint::Coalesce` | `({:source ?a :fallback ?b} coalesce ?c)` |
-//! | `Constraint::Partition` | `({:of ?a :by PATTERN} collection/partition {:match ?b :rest ?c})` |
-//! | `Resolver` | `({:of ?n} tree/node {:kind ?k …})` |
+//! | `Constraint::Partition` | `({:of ?a :by PATTERN} collection-partition {:match ?b :rest ?c})` |
+//! | `Resolver` | `({:of ?n} tree-node {:kind ?k …})` |
 
 use std::collections::BTreeMap;
 
@@ -29,17 +29,18 @@ use dialog_query::{Proposition, Term};
 use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
-use crate::compile::ENGINE_FORMULAS;
+use crate::compile::{ENGINE_FORMULAS, engine_name};
 use crate::syntax::Syntax;
+use dialog_query::formula::name::{respelled, short_of};
 
 use super::primitive::{Fact, Premise, Selector, The};
 use super::{member, option, typed};
 
 /// The engine's formula that derives an entity from a record.
-const ENTITY_FROM: &str = "entity/from";
+const ENTITY_FROM: &str = "entity-from";
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
-    Error::Refused(format!("{what}: {error}"))
+    Error::Refused(format!("{what}: {}", respelled(&error.to_string())))
 }
 
 /// The engine's spelling of `proposition`, its cells.
@@ -135,14 +136,14 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             let name = spelled
                 .get("assert")
                 .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_string();
+                .map(short_of)
+                .unwrap_or_default();
             let inputs: Vec<(String, Syntax)> = cells
                 .iter()
                 .filter(|(cell, _)| cell.as_str() != "is")
                 .map(|(cell, value)| Ok((cell.clone(), bare(term(value)?))))
                 .collect::<Result<_, Error>>()?;
-            // `entity/from` takes one input, the record it is given.
+            // `entity-from` takes one input, the record it is given.
             let single = name == ENTITY_FROM
                 || ENGINE_FORMULAS
                     .iter()
@@ -214,8 +215,8 @@ pub fn premises(proposition: &Proposition) -> Result<Vec<Premise>, Error> {
             let name = spelled
                 .get("assert")
                 .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_string();
+                .map(short_of)
+                .unwrap_or_default();
             let output = cells
                 .iter()
                 .filter(|(cell, _)| cell.as_str() != "of")
@@ -305,7 +306,7 @@ fn keyed(collection: &Map<String, Json>) -> crate::primitive::Keyed {
 }
 
 /// The fact a rule's write `write` writes, as the primitive forms say
-/// it: `(layer claim/one {:the … :of … :is …})`, its value `(option …)`
+/// it: `(layer claim-one {:the … :of … :is …})`, its value `(option …)`
 /// where the write is made only where the body binds it. A write into a
 /// keyed collection is a write of the entry its key names:
 /// `{:the (:app.list.item "a") …}`.
@@ -621,7 +622,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
                 }
             }
             cells.insert("is".into(), value(output)?);
-            json!({ "assert": name, "where": cells })
+            json!({ "assert": engine_name(name)?, "where": cells })
         }
         Premise::Constraint { left, name, right } => {
             let (engine, first, second) = match name.as_str() {
@@ -673,7 +674,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
                     member(key).ok_or_else(|| Error::Refused(format!("{key} names no cell")))?;
                 cells.insert(cell.to_string(), value(part)?);
             }
-            json!({ "assert": name, "where": cells })
+            json!({ "assert": engine_name(name)?, "where": cells })
         }
     };
     serde_json::from_value(spelled).map_err(|error| refused("the premise", error))

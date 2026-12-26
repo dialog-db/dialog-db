@@ -203,15 +203,15 @@ async fn it_takes_every_spelling_of_where_a_deduction_concludes_but_a_channel() 
             true,
         ),
         (
-            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(session:x claim/one {:the :xyz.mail/body :of ?d :is ?t})}})",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(session:x claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
             true,
         ),
         (
-            "(deduce {:when #{(?d :doc/title ?t) (?d :doc/layer ?l)} :assert #{(?l claim/one {:the :xyz.mail/body :of ?d :is ?t})}})",
+            "(deduce {:when #{(?d :doc/title ?t) (?d :doc/layer ?l)} :assert #{(?l claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
             true,
         ),
         (
-            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(channel:outbox claim/one {:the :xyz.mail/body :of ?d :is ?t})}})",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(channel:outbox claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
             false,
         ),
         (

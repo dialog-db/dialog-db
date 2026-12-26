@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::error::{BuildError, Unsayable, shown};
 use super::{
     Comparison, Constraint, Deduce, Definition, Fact, Fold, Formula, Induce, Items, Kind, Layer,
-    Member, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
+    Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
 };
 use crate::Aggregator;
 use crate::attribute::{self, Keyed, The as Read};
@@ -34,6 +34,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
 use crate::constraint::type_of::{TypeOf, inhabits};
 use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::formula::name::full_of;
 use crate::notation::fold::is_fold;
 use crate::pattern::Pattern;
 use crate::proposition::Proposition;
@@ -87,7 +88,11 @@ impl TryFrom<&DeductiveRule> for Definition {
             }
             layer => Ok(layer),
         })?;
-        Ok(Definition::Deduce(Deduce { when, assert }))
+        Ok(Definition::Deduce(Deduce {
+            when,
+            assert,
+            names: Names::new(),
+        }))
     }
 }
 
@@ -446,7 +451,7 @@ impl Body {
                 }
                 Ok(vec![Premise::Formula(Formula {
                     input: record(input),
-                    name: query.name().to_string(),
+                    name: full_of(query.name()),
                     output: given(output),
                 })])
             }
@@ -1104,7 +1109,7 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
             1 => input.remove(0).1,
             _ => record(input),
         },
-        name: name.to_string(),
+        name: full_of(name),
         output: match answers_is {
             true => output.remove(0).1,
             false => given(output),
@@ -1170,7 +1175,7 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
                     cell("source", &held.source)?,
                     cell("fallback", &held.fallback)?,
                 ]),
-                name: COALESCE.to_string(),
+                name: full_of(COALESCE),
                 output: Shape::Term(bare(&held.is)?),
             })))
         }

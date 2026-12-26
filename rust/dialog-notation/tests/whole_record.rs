@@ -229,13 +229,16 @@ async fn it_takes_what_the_refusal_says_to_write() -> Result<()> {
             .into_iter()
             .skip_while(|part| !part.starts_with('{'))
             .collect();
-        let [of, as_written, claim @ ..] = ways.as_slice() else {
+        let [of, as_written, more @ ..] = ways.as_slice() else {
             panic!("{program}: {said}");
         };
+        let (claim, beside): (Vec<&str>, Vec<&str>) =
+            more.iter().partition(|part| part.starts_with("(claim"));
         let mut by_name = concluded(
             &format!(
-                "{definitions} (deduce (?x :{out} {as_written}) {})",
-                read.replace("?v", of)
+                "{definitions} (deduce (?x :{out} {as_written}) {} {})",
+                read.replace("?v", of),
+                beside.join(" ")
             ),
             out,
         )
@@ -344,10 +347,19 @@ async fn it_refuses_a_required_member_that_may_be_missing() -> Result<()> {
     ] {
         let whole = misfit(&program).await?.whole.expect("a record is written");
         assert!(quoted(&whole).contains(&":b (option natural)"), "{whole}");
-        said.insert(whole);
-        // The claim typed so, and the read without `option`.
+        said.insert(whole.clone());
+        // The claim typed so, the premise beside it, and the read without
+        // `option`, which the claim read lets.
         let taken = program.replace("out/both*", "out/may*");
         assert_eq!(concluded(&taken, "out/may*").await?.len(), 2, "{taken}");
+        let premise = "(natural ?b)";
+        assert!(quoted(&whole).contains(&premise), "{whole}");
+        let taken = program.replace("(?x :in/t ?a)", &format!("(?x :in/t ?a) {premise}"));
+        assert_eq!(
+            concluded(&taken, "out/both*").await?,
+            ["(c:1 :out/both* {:a \"t\" :b 1})"],
+            "{taken}"
+        );
         let taken = program
             .replace("(option ?b)", "?b")
             .replace("(option ?c)", "?c");
