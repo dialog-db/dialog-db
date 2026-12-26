@@ -93,6 +93,35 @@ fn it_lowers_a_member_that_may_be_missing_as_the_notation_does() {
     }
 }
 
+/// A variable that is read at two types and written at one of them has one
+/// definition, whichever read is written first.
+#[dialog_common::test]
+fn it_says_the_type_of_a_write_whichever_read_is_first() {
+    let claims = "(claim (:c/n8 natural8) :xyz.c/n8) (claim (:c/i8 integer8) :xyz.c/i8)";
+    let canonical = |body: &str| {
+        let analyzer = Analyzer::new().expect("an analyzer");
+        let checked = check(&analyzer, &format!("{claims} {body}"));
+        let rule = checked.steps().iter().find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            _ => None,
+        });
+        let rule = rule.unwrap_or_else(|| panic!("{body}: {:?}", checked.diagnostics()));
+        let definition = Definition::try_from(&rule).expect("a definition");
+        definition.canonical().expect("a value")
+    };
+    for write in ["n8", "i8"] {
+        assert_eq!(
+            canonical(&format!(
+                "(deduce (?p :c/{write} ?n) (?p :c/n8 ?n) (?p :c/i8 ?n))"
+            )),
+            canonical(&format!(
+                "(deduce (?p :c/{write} ?n) (?p :c/i8 ?n) (?p :c/n8 ?n))"
+            )),
+            "{write}"
+        );
+    }
+}
+
 /// The rule the notation compiles, taken as its definition and lowered, is
 /// that rule, so what a rule is stored as and lowered to does not grow each
 /// time it is read back. A quotient is not among them: the type its operand is
@@ -102,7 +131,9 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
     let claims = "(claim (:c/t text) :xyz.c/t) (claim (:c/n natural) :xyz.c/n)
          (claim (:c/e entity) :xyz.c/e) (claim (:c/many* natural) {:the :xyz.c/many :cardinality :many})
          (claim (:c/r {:k natural :m (option text)}) :xyz.c/r) (claim (:c/out any) :xyz.c/out)
-         (claim (:c/outs* any) {:the :xyz.c/outs :cardinality :many})";
+         (claim (:c/outs* any) {:the :xyz.c/outs :cardinality :many})
+         (claim (:c/n8 natural8) :xyz.c/n8) (claim (:c/i8 integer8) :xyz.c/i8)
+         (claim (:c/out8 integer8) :xyz.c/out8)";
     let mut moved = Vec::new();
     for body in [
         "(deduce (?p :c/out ?n) (?p :c/n ?n))",
@@ -119,6 +150,8 @@ fn it_lowers_the_definition_of_a_rule_to_the_rule() {
         "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math/sum ?m) ({:of ?m :times 2} math/product ?s))",
         "(deduce (?p :c/out ?s) (?p :c/n ?s) ({:of 1 :with 2} math/sum ?s))",
         "(deduce (?p :c/outs* ?n) (?p :c/many* ?n))",
+        "(deduce (?p :c/out8 ?n) (?p :c/n8 ?n) (?p :c/i8 ?n))",
+        "(deduce (?p :c/out8 ?n) (?p :c/i8 ?n) (?p :c/n8 ?n))",
         "(deduce (?p :c/out (count ?n)) (?p :c/many* ?n))",
         "(deduce (?p :c/out [?n ?t]) (?p :c/n ?n) (?p :c/t ?t))",
     ] {
