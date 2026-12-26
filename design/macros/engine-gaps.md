@@ -59,6 +59,25 @@ what a template says, it builds a node that says so (`left-out`, `spread`,
 `beside` in `lower.rs`, and `terms` in a map), and the driver reads that back. No premise or formula
 was added to the engine.
 
+What stays refused is #1809.
+
+What the default costs, `examples/expander_corpus` in the dev profile, at
+`9f597056e`. Instructions by `valgrind --tool=callgrind`, each step alone; times
+of one run on an unloaded machine.
+
+| Step | Inversion | Engine |
+|---|---|---|
+| a later form, the first of its word, 400 rules | 5.6 M, 3.2 ms | 21.6 M, 3.8 ms |
+| a later form of a word | 1.85 M, 0.59 ms | 6.07 M, 1.0 ms |
+| `app/greet`, one step | 0.09 ms | 0.16 ms |
+| the first check of a document of 20 stored words, 100 rules | 240 M, 36 ms | 629 M, 96 ms |
+| that check again | 66 M, 9 ms | 77 M, 11 ms |
+| a document with no stored word | 2.0 to 2.3 ms | 2.3 to 2.4 ms |
+
+The round trips of a page's first load are of the lookup and not of the
+evaluation: 6 to 11, against 10 to 11 in 0.5
+(`it_loads_a_page_first_in_the_trips_of_0_5`).
+
 Below is the record of the work, piece by piece, as each was written. Where it
 says that the inversion is the default, or lists a gap this section does not, it
 is of its time.
