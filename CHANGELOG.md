@@ -5012,6 +5012,9 @@ What this changes for you:
   aside. The rule for `best.y` stays and answers. It was set aside before.
 - The same goes for rules that read the greatest or least value of an entry,
   and for rules that type a relation of their cycle twice.
+- Rules of one commit have no order between them. Which of them goes follows
+  from what each reads and then from its identity, so one of them may go that
+  would stand with those of its commit that stay.
 - That any of the rules goes is as before: a collection on a cycle is still
   judged as one relation ([#1084](https://github.com/dialog-db/dialog-db/issues/1084)).
 
