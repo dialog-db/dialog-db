@@ -166,6 +166,7 @@ macro_rules! alone {
 
 mod behind;
 mod once;
+mod probe;
 mod saved;
 
 fn note(of: &str) -> Result<Changes> {

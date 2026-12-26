@@ -66,6 +66,9 @@ pub(crate) struct Owed {
 
 #[cfg(test)]
 impl Owed {
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.marks.iter().map(|owed| format!("{:?}", owed.at.edition)).collect()
+    }
     /// Whether anything is owed at a mark it names.
     pub(crate) fn owes(&self) -> bool {
         self.marks.iter().any(|owed| !owed.owes.is_empty())
@@ -714,6 +717,12 @@ impl OwedCell {
             return Ok(());
         }
         match self.beside(mark, Some(head), env).await? {
+            // Another writer has gone on from it.
+            _ if std::env::var("ZZ_CURE").is_ok()
+                && mark.content().is_some_and(|mark| mark.edition > head.edition) =>
+            {
+                return Ok(());
+            }
             Some((at, _)) if at == *head && mark.content().as_ref() != Some(head) => {}
             _ => return Ok(()),
         }
@@ -755,7 +764,7 @@ impl OwedCell {
     }
 
     /// What the cell says is owed at `mark`, where it names it.
-    fn named(&self, mark: &Revision) -> Option<Owes> {
+    pub(crate) fn named(&self, mark: &Revision) -> Option<Owes> {
         let marks = self.0.cell.content()?.marks;
         let named = marks.into_iter().find(|owed| owed.at == *mark);
         named.map(|owed| owed.owes)

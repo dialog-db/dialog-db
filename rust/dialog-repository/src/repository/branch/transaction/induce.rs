@@ -365,6 +365,12 @@ where
         mut owing,
         dated,
     } = arrivals(view, reads, changes, env).await?;
+    if std::env::var("ZZ_CURE").is_ok()
+        && let (Some(branch), Some(head)) = (view.branch(), view.revision())
+    {
+        let behind = branch.induction_cell().read(|mark| mark.tree != head.tree);
+        owing.woke |= behind != Some(false) && branch.owed().named(head).is_some();
+    }
     // The layers whose rules do not run in this commit.
     let asleep = match reads.asleep.is_empty() {
         true => owing.asleep(),
