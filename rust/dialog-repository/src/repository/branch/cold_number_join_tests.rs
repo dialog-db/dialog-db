@@ -54,8 +54,8 @@ fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
     ))
 }
 
-/// What upstream holds: a number a third of the entities share with the one
-/// asked for, one a quarter do, and a text to each. The entities are spread,
+/// What upstream holds: a number that a whole type reads as the one asked for
+/// of every entity, and which a third of them store so, one a quarter do, and a text to each. The entities are spread,
 /// so those of one number stand among the others'.
 fn held() -> Result<Changes> {
     let mut facts = Vec::new();
@@ -85,8 +85,8 @@ type Case = (&'static str, &'static str, usize, u64, u64);
 
 const SHARED: [Case; 4] = [
     ("cell/third", "decimal:0", ENTITIES, ONE, MANY),
-    ("cell/third", "integer:", ENTITIES.div_ceil(3), ONE, MANY),
-    ("cell/third", "natural:", ENTITIES.div_ceil(3), ONE, MANY),
+    ("cell/third", "integer:", ENTITIES, ONE, MANY),
+    ("cell/third", "natural:", ENTITIES, ONE, MANY),
     ("cell/quarter", "integer:", ENTITIES / 4, ONE, MANY),
 ];
 

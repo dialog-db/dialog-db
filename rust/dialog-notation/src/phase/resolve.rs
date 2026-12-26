@@ -3158,8 +3158,19 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                         .unwrap_or(Type::Any);
                     match (rest(key), member_value) {
                         (true, _) => (key.clone(), member_value.clone()),
-                        (false, Syntax::Constant(_)) => {
-                            (key.clone(), nearest(member_value, &field))
+                        // A number read in a member is typed by it, as a
+                        // fact's value is.
+                        (false, Syntax::Constant(constant)) => {
+                            let near = nearest(member_value, &field);
+                            match field.word() {
+                                Some(word)
+                                    if super::claim::number(word)
+                                        && constant.data_type().is_number() =>
+                                {
+                                    (key.clone(), super::apply(word, vec![near]))
+                                }
+                                _ => (key.clone(), near),
+                            }
                         }
                         (false, _) => (key.clone(), annotate(member_value, &field, role)),
                     }
@@ -3172,6 +3183,17 @@ fn annotate(value: &Syntax, kind: &Type, role: Role) -> Syntax {
                 ));
             }
             Syntax::Map(typed)
+        }
+        // A number read where a number type stands is typed by it, as a
+        // variable is: it finds the stored numbers that read as it, where
+        // one of no type finds only the number it is (#1592).
+        (Syntax::Constant(constant), kind) if constant.data_type().is_number() => {
+            match kind.word() {
+                Some(word) if super::claim::number(word) => {
+                    super::apply(word, vec![nearest(value, kind)])
+                }
+                _ => nearest(value, kind),
+            }
         }
         _ => nearest(value, kind),
     }

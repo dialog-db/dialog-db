@@ -5016,6 +5016,62 @@ What this changes for you:
 Why: a value of any size may arrive from a peer, and no value may stop a
 replica from reading.
 
+### Breaking: a number written in a read is seen through the claim's type
+
+[#1802](https://github.com/dialog-db/dialog-db/pull/1802), for
+[#1592](https://github.com/dialog-db/dialog-db/issues/1592) and
+[#1281](https://github.com/dialog-db/dialog-db/issues/1281).
+
+`(?p :a/i 4)` under a claim of `integer` finds every stored number an
+`integer` reads as `4`, a `4.3` among them. It found the `4` and the `4.0`
+only, while `(?p :a/i ?v) (?v = 4)` found the `4.3` as well.
+
+What this changes for you:
+
+- **The two spellings mean one thing**, and are one rule: in a select, a
+  `deduce`, a `concept`, an effect, under `unless`, and in a live query.
+- **Under `any`** nothing changes: a number is found as it is stored.
+- **Under `float`**, `9007199254740993` finds a stored `9007199254740993`,
+  which a `float` reads as the float nearest it. No number written out found
+  it.
+- **A number the type does not hold** is refused where it is written, as
+  before: `4.3` under `integer`, `-4` under `natural`.
+- **A `concept`** that ties a number to what it reads, and reads it again under
+  `unless` by a claim that cannot hold it, is accepted, as in a select and a
+  `deduce`: `(?p :a/any ?v) (unless (?p :a/i ?v)) (?v = 4.3)`. The `unless`
+  hides nothing.
+- **What a concept concludes** of a number tied to a `float` read is the float
+  read, as in a `deduce`: `(concept (?p :k/d {:v ?v}) (?p :a/f ?v) (?v = 9007199254740993))`
+  gives `9007199254740992`, where it gave the number as written.
+- **Rust:** a number given to a concept's field is met by what the field reads:
+  `4` of a field declared `natural:` finds a stored `4.3`, and `4.3` finds
+  nothing.
+- **A member of a record** is not included. `(?p :a/r {:n 4})` finds no record
+  that holds a `4.3` where the claim says `integer`: such a record does not fit
+  its claim, and a variable in the member does not find it either.
+- **A `count` beside a written number** counts each stored fact read as it: with
+  `4` and `4.3` stored, `(count ?w)` beside `(?p :a/i* 4)` gives 2, where it
+  gave 1.
+- **Cost.** A read under cardinality one waits one round trip more on a new
+  replica where a stored number is not the one written: the cell it is in is
+  read to see which value wins. Where many are not, each cell is read, as for a
+  read of as many rows: 1,000 fractions from `4.0` to `4.999` under `integer`
+  are found by `4` in 7 round trips, where 2 found the one `4.0`. A read that
+  finds only whole numbers waits no longer and asks for no more.
+
+Why: a type says how a relation's numbers are seen. That a written `4` and a
+variable that is `4` found different rows was a surprise in every form.
+
+#### Compatibility and migration
+
+- **Facts** are as they were.
+- **A rule stored before** keeps its identity and its meaning: a number in its
+  body finds the numbers that are that number.
+- **The same text submitted again** is another rule, for its body names the
+  type. The older one stays and answers beside it until it is retracted. Under
+  `any` a number written in the read makes the rule it was, and a concept that
+  ties a number by `=` is another rule there too.
+
 ### A concept that reads another concept's optional field keeps the rows without it
 
 [#1364](https://github.com/dialog-db/dialog-db/pull/1364), for [#1262](https://github.com/dialog-db/dialog-db/issues/1262).

@@ -321,14 +321,11 @@ async fn a_constant_matches_by_its_value_in_both_scans() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A numeric constant matches by its value through a concept field too
-/// (see [`lens_cases`]), whether the field is declared `natural:`,
-/// `number:` or left untyped: a constant is the number it is, never read
-/// through the field's type (#1145), so under `natural:` the natural `4`
-/// finds `4` and `4.0` and not the `4.3` the type reads as `4`, which the
-/// float `4.3` finds. The field reads no negative number under
-/// `natural:`, so there the integer `-3` and the float `-3.0` find
-/// nothing.
+/// A numeric constant matches what a concept field reads (#1592). Declared
+/// `number:` or left untyped, the field reads each number as it is (see
+/// [`lens_cases`]). Under `natural:` it reads the stored `4.3` as `4`, so
+/// `4` in any type finds `4`, `4.0` and `4.3`, and the float `4.3` finds
+/// nothing; it reads no negative number, so `-3` finds nothing either.
 #[dialog_common::test]
 async fn a_constant_matches_by_its_value_in_a_concept_field() -> anyhow::Result<()> {
     let (operator, profile) = test_session_with_peer().await;
@@ -340,12 +337,10 @@ async fn a_constant_matches_by_its_value_in_a_concept_field() -> anyhow::Result<
     for declared in [Some("natural:"), Some("number:"), None] {
         let concept = field_concept("score/value", declared, Some("many"));
         for (constant, found) in lens_cases() {
-            let found = if declared == Some("natural:")
-                && constant.clone().viewed_as(Type::UnsignedInt).is_none()
-            {
-                0
-            } else {
-                found
+            let found = match declared {
+                Some("natural:") if constant.same_number(&natural(4)) => 3,
+                Some("natural:") => 0,
+                _ => found,
             };
             assert_eq!(
                 field_matches(&source, &concept, constant.clone()).await?,

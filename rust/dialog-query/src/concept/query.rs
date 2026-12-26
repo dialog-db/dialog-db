@@ -28,7 +28,7 @@ use crate::attribute::layer::by_place;
 use crate::attribute::query::all::{pushes_interval, read_kind};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
-use crate::matching;
+use crate::matching::{self, by_places};
 use crate::pattern::{self, Pattern};
 use crate::planner::{Disjunction, Plan, Ranges, RelativeBound};
 #[cfg(test)]
@@ -74,10 +74,12 @@ use std::task::{Context, Poll};
 fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, EvaluationError> {
     let mut matched = Match::for_scope_of(source);
 
-    // A number written out, a constant here or one the caller's row holds
-    // written, enters the scope written: compared by the number it is
-    // wherever a read in the scope meets it (#1145). It is bound after the
-    // rest, into a frame of its own, which a scope of none never makes.
+    // A number written out enters the scope bound, as one tied to a
+    // variable does: each read in the scope meets it by what its own type
+    // reads (#1592). A decimal written with its places, a constant here or
+    // one the caller's row holds written, enters written: every read meets
+    // it through those places (R69). It is bound after the rest, into a
+    // frame of its own, which a scope of none never makes.
     let mut writes = false;
     let holds = source.writes();
     for (param_name, user_param) in terms.iter() {
@@ -97,9 +99,7 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
                 }
                 matched.bind_param(param_name, source, name)?;
             }
-            Term::Constant(
-                Value::UnsignedInt(_) | Value::SignedInt(_) | Value::Float(_) | Value::Decimal(_),
-            ) => writes = true,
+            Term::Constant(value) if by_places(value) => writes = true,
             Term::Constant(value) => {
                 matched.bind_variable(param_name, None, value.clone())?;
             }
@@ -109,7 +109,7 @@ fn extract_parameters(source: &Match, terms: &Parameters) -> Result<Match, Evalu
     if writes {
         matched.bind_written(terms.iter().filter_map(|(param_name, term)| {
             let value = match term {
-                Term::Constant(value) if value.data_type().is_number() => value.clone(),
+                Term::Constant(value) if by_places(value) => value.clone(),
                 Term::Variable {
                     name: Some(name), ..
                 } if source.written(name) => source.value_of(name)?.clone(),
@@ -146,9 +146,11 @@ fn declared(predicate: &ConceptDescriptor) -> Option<Kind> {
         .map(Kind::from)
 }
 
-/// The number written out that `row`, a caller of a read over `terms`, asks
-/// its attribute for, if any: it is met by the number stored or concluded,
-/// not by what the field's type reads that as ([`matching::Asked`]).
+/// The decimal written with its places that `row`, a caller of a read over
+/// `terms`, asks its attribute for, if any: it is met by the number stored or
+/// concluded, read through those places, not by what the field's type reads
+/// that as ([`matching::Asked`]). Any other number is met by what the type
+/// reads (#1592).
 fn written_out(terms: &Parameters, row: &Match) -> Option<Value> {
     written_as(terms.get(ConceptDescriptor::VALUE)?, row)
 }
@@ -162,7 +164,7 @@ fn written_as(term: &Term<Any>, row: &Match) -> Option<Value> {
         } if row.written(name) => row.value_of(name)?,
         Term::Variable { .. } => return None,
     };
-    value.data_type().is_number().then(|| value.clone())
+    by_places(value).then(|| value.clone())
 }
 
 /// `value` as `kind` reads it, in place, as a scan reads a stored
@@ -524,6 +526,10 @@ impl ConceptQuery {
     /// an entity. A constant written bare reads as the first type its
     /// payload fits, so it may name the field's value under another type,
     /// which no claim of the field would match.
+    ///
+    /// A natural past the greatest `i64` stays the natural it is under an
+    /// `integer` field: a stored body holds no integer that wide, and the
+    /// field's type reads the one number either way.
     pub fn conformed(mut self) -> Self {
         let mut conformed = Vec::new();
         for (name, term) in self.terms.iter() {
@@ -541,6 +547,9 @@ impl ConceptQuery {
             };
             if let Some(kind) = kind {
                 let fitted = value.clone().conform(kind);
+                if matches!(fitted, Value::SignedInt(integer) if i64::try_from(integer).is_err()) {
+                    continue;
+                }
                 if &fitted != value || matches!(kind, Type::DecimalPlaces(_)) {
                     conformed.push((name.clone(), fitted));
                 }
@@ -4069,7 +4078,7 @@ where
     let mut seed = Match::new();
     for group in &reducer.groups {
         if let Some(Term::Constant(value)) = terms.get(group) {
-            if held && value.data_type().is_number() {
+            if held && by_places(value) {
                 seed.bind_written([(group.as_str().into(), value.clone())]);
             } else {
                 seed.bind(&Term::var(group.as_str()), value.clone())?;
