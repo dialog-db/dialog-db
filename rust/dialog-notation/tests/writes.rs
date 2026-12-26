@@ -1912,6 +1912,59 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
     Ok(())
 }
 
+/// A rule kept is warned of at the retraction that leaves it nothing to
+/// conclude, as the same rule written after the retraction is, whether it
+/// reads the concept itself or through another. It is not warned of where a
+/// definition left still fits, nor again at a later retraction.
+#[dialog_common::test]
+async fn it_warns_at_the_retraction_that_leaves_a_kept_rule_nothing() -> Result<()> {
+    let text = "(concept (?x :k/w* ?v) (?x :c/t ?v))";
+    let natural = "(concept (?x :k/w* ?v) (?x :c/n ?v))";
+    let float = "(concept (?x :k/w* ?v) (?x :c/f ?v))";
+    let record = "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))";
+    for write in [
+        "(deduce (?t :out/text* ?v) (?t :k/w* ?v))",
+        "(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))",
+        "(effect (?t :c/t _) @name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
+    ] {
+        let mut analyzer = claimed()?;
+        let gone = retraction(&mut analyzer, text);
+        let other = retraction(&mut analyzer, float);
+        assert!(taken(&mut analyzer, natural));
+        let apart = retraction(&mut analyzer, "(concept (?x :k/apart* ?v) (?x :c/n ?v))");
+        assert!(taken(&mut analyzer, record));
+        let mut after = analyzer.clone();
+        assert!(taken(&mut after, &other));
+        assert!(taken(&mut analyzer, write));
+
+        let fits = check(&analyzer, &other);
+        assert_eq!(warned(fits.diagnostics()), None, "{write}: text still fits");
+        analyzer.applied(&fits);
+        let replaced = check(&analyzer, &format!("{gone} {text}"));
+        assert_eq!(
+            warned(replaced.diagnostics()),
+            None,
+            "{write}: defined again"
+        );
+
+        let checked = check(&analyzer, &gone);
+        assert_eq!(checked.refusals().count(), 0, "{write}");
+        let said = warned(checked.diagnostics());
+        assert!(said.is_some(), "{write}: {:?}", checked.diagnostics());
+        assert!(taken(&mut after, &gone));
+        assert_eq!(
+            said,
+            warned(check(&after, write).diagnostics()),
+            "{write}: as after the retraction"
+        );
+
+        analyzer.applied(&checked);
+        let again = check(&analyzer, &apart);
+        assert_eq!(warned(again.diagnostics()), None, "{write}: said once");
+    }
+    Ok(())
+}
+
 /// A write into a listing refused for a concept no claim is written for
 /// says the claim to write, and the document is taken once each claim said
 /// is written before it, as said: the text, and what the rule concludes.
