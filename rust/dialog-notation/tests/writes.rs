@@ -1987,6 +1987,8 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
         (":c/f", ":out/float*"),
         (":c/t", ":out/text*"),
     ];
+    let numbers = "(claim (:c/i integer) :xyz.c/i) (claim (:out/natural* natural) :xyz.out/natural)
+        (claim (:out/float* float) :xyz.out/float)";
     let mut warned = 0;
     for (gone, _) in types {
         for (left, _) in types.iter().filter(|(left, _)| *left != gone) {
@@ -1999,6 +2001,7 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
                     ),
                 ] {
                     let mut analyzer = claimed()?;
+                    assert!(taken(&mut analyzer, numbers));
                     let retract = retraction(&mut analyzer, &read(gone));
                     assert!(taken(&mut analyzer, &read(left)));
                     let mut after = analyzer.clone();
