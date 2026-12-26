@@ -154,6 +154,7 @@ async fn it_joins_keyed_lines_that_share_a_key_without_crossing() -> Result<()> 
     notebook
         .submit(&format!(
             r#"{PANELS}
+               (claim (:panel/variant* {{:markup text :title text :variant text}}) :xyz.panel/variant)
                (concept (?i :panel/variant* {{:variant ?d :markup ?m :title ?t}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/title {{?d ?t}}))
@@ -187,6 +188,7 @@ async fn it_repeats_an_unkeyed_line_beside_each_keyed_row() -> Result<()> {
     notebook
         .submit(&format!(
             r#"{PANELS}
+               (claim (:panel/owned* {{:markup text :owner text :variant text}}) :xyz.panel/owned)
                (concept (?i :panel/owned* {{:variant ?d :markup ?m :owner ?o}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/owner ?o))
@@ -252,6 +254,7 @@ async fn it_tells_two_rules_for_one_entity_apart_by_their_key() -> Result<()> {
 /// threads the key: a read giving `:key` reads the block at that key,
 /// one leaving it free every block with its key.
 const CARDS: &str = r#"
+    (claim (:nb/card* {:block entity :key any}) :xyz.nb/card)
     (concept (?n :nb/card* {:key ?k :block ?b})
       (?n :nb/block* {?k ?b}))
 "#;
@@ -305,6 +308,7 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
             r#"(claim (:nb/title text) :xyz.nb/title)
                (assert (nb:1 :nb/title "Field notes"))
                (assert (nb:2 :nb/title "Untitled"))
+               (claim (:nb/outline {:blocks any :title text}) :xyz.nb/outline)
                (concept (?n :nb/outline {:title ?t :blocks [... {?k {:key ?k :block ?b}}]})
                  (?n :nb/title ?t)
                  (?n :nb/block* {?k ?b}))"#,
@@ -597,6 +601,7 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
                 .submit(&format!(
                     "(claim (:r/derived* any) :xyz.r/derived)
                      (deduce (?t :r/derived* ?k) (?t :r/key ?k))
+                     (claim (:r/keyed {{:k any}}) :xyz.r/keyed)
                      (concept (?t :r/keyed {{:k ?k}}) (?t :r/key ?k))
                      (assert (t:1 :r/key {bad:?}))
                      (assert (t:2 :r/key {good:?}))

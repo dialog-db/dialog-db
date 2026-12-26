@@ -363,12 +363,14 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     let facts = format!("{CLAIMS}{FACTS}");
     let facts = syntax_rules::check(&analyzer, &branch, &facts, &operator).await?;
     apply(&mut analyzer, &branch, &facts, &operator).await?;
-    // Two values for a relation of one, and a select that no rule answers.
+    // Two values for a relation of one, and a read of that relation, which
+    // its claim still declares.
+    let card = "(claim (:todo/card {:n any}) :demo.todo/card)";
     let two = "(concept (?t :todo/card {:n ?n}) (?t :todo/title _) (app/sized ?t ?n))";
     let uses = "(select (?t :todo/card ?c))";
     let read = "(select (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree}) \
                 (app/over ?t))";
-    let text = format!("{RULES}{over}{two}{uses}{read}{over}");
+    let text = format!("{RULES}{card}{over}{two}{uses}{read}{over}");
     let checked = syntax_rules::check_forms(&analyzer, &branch, &text, &operator).await?;
     let refused: Vec<&Error> = checked
         .refusals()
@@ -377,17 +379,17 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     assert!(
         matches!(
             refused.as_slice(),
-            [Error::Shape(_), _, Error::Unsupported(why)] if why.contains("syntax-read")
+            [Error::Shape(_), Error::Unsupported(why)] if why.contains("syntax-read")
         ),
         "{refused:?}"
     );
-    // The last select repeats the first, which is the one query.
+    // The last select repeats the first, so there are two queries.
     let mut queries = checked.steps().iter().filter_map(|step| match step {
         Step::Query(query) => Some(&**query),
         _ => None,
     });
-    let (Some(query), None) = (queries.next(), queries.next()) else {
-        bail!("one query: {:?}", checked.steps());
+    let (Some(query), Some(_), None) = (queries.next(), queries.next(), queries.next()) else {
+        bail!("two queries: {:?}", checked.steps());
     };
     let mut kept = Live::new(branch.clone()).standing(query)?;
     let answered = kept.poll(&operator).await?.unwrap_or_default();
@@ -454,6 +456,9 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
     let mut analyzer = Analyzer::new()?;
     let earlier = "(claim (:c/base natural) :xyz.c/base)
          (claim (:k/told natural) :xyz.k/told)
+         (claim (:k/other natural) :xyz.k/other)
+         (claim (:c/reader natural) :xyz.c/reader)
+         (claim (:c/two natural) :xyz.c/two)
          (deduce {:when #{(?f :syntax-form `(app/mk ?a))}
                   :assert #{(?f :syntax-expansion* `(claim (:k/made natural) :xyz.k/made))
                             (?f :syntax-expansion* `(concept (?t ?a ?y) (?t :c/base ?y)))}})

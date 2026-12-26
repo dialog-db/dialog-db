@@ -25,6 +25,9 @@ const RULES: &str = r#"
 (claim (:todo/found* any) :demo.todo/found)
 (claim (:todo/poke {:item entity}) :demo.todo/poke)
 (claim (:todo/poked* text) :demo.todo/poked)
+(claim (:todo/ended {:title text}) :demo.todo/ended)
+(claim (:todo/total {:n any}) :demo.todo/total)
+(claim (:todo/card {:v any}) :demo.todo/card)
 (deduce (?f :syntax-expansion* `(?t :todo/done true)) :name :app/done
   (?f :syntax-form `(app/over ?t)))
 (deduce (?f :syntax-expansion* `(?t :todo/dropped true)) :name :app/dropped
@@ -332,7 +335,8 @@ async fn rules_a_branch_stores_mean_either() -> Result<()> {
     ] {
         let mut analyzer = Analyzer::new()?;
         let text = format!(
-            "{claims}(concept (?t :todo/ended {{:title ?title}})
+            "{claims}(claim (:todo/ended {{:title text}}) :demo.todo/ended)
+                     (concept (?t :todo/ended {{:title ?title}})
                (?t :todo/title ?title) {premise})
              (select (?t :todo/ended {{:title ?title}}))"
         );
@@ -438,7 +442,8 @@ async fn one_value_is_not_given_by_two_expansions() -> Result<()> {
 async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     let view = |premise: &str| {
         format!(
-            "{RULES}(concept (?t :todo/page {{:html ?h}}) (?t :todo/title ?x) {premise}
+            "{RULES}(claim (:todo/page {{:html any}}) :demo.todo/page)
+                    (concept (?t :todo/page {{:html ?h}}) (?t :todo/title ?x) {premise}
                (?h = [:p ?x]))"
         )
     };
@@ -468,6 +473,7 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
     // The way round.
     let round = format!(
         "{RULES}(concept (?t :todo/ended {{:title ?x}}) (?t :todo/title ?x) (app/over ?t))
+         (claim (:todo/page {{:html any}}) :demo.todo/page)
          (concept (?t :todo/page {{:html ?h}}) (?t :todo/ended {{:title ?x}}) (?h = [:p ?x]))"
     );
     let checked = syntax_rules::check_written(&analyzer, &round, &operator).await?;

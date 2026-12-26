@@ -61,7 +61,10 @@ async fn it_elects_among_the_values_of_a_written_constants_kind_in_every_form() 
                     format!("(assert (t:1 :c/v {first}))"),
                     format!("(assert (t:1 :c/v {second}))"),
                     format!("(deduce (?t :out/rule* true) {read})"),
-                    format!("(concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {read})"),
+                    format!(
+                        "(claim (:k/v {{:g any}}) :xyz.k/v)
+                             (concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {read})"
+                    ),
                     format!("(effect {read} @name :app/h (assert (?t :out/head* true)))"),
                     format!(
                         "(effect (?t :c/go ?g) @name :app/e {read} (assert (?t :out/effect* true)))"
@@ -156,6 +159,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                     }
                     text += &format!(
                         "(deduce (?t :out/rule{at}* true) {read})
+                         (claim (:k/v{at} {{:t entity}}) :xyz.k/v{at})
                          (concept (?t :k/v{at} {{:t ?t}}) {read})
                          (effect (?t :c/go ?g) @name :app/e{at} {read}
                            (assert (?t :out/effect{at}* true)))

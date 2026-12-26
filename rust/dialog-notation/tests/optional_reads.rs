@@ -220,6 +220,7 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
                         r#"(claim (:a/t text) :xyz.a/t) (claim (:a/n natural) :xyz.a/n)
                            (claim (:a/m natural) :xyz.a/m) (claim (:a/b boolean) :xyz.a/b)
                            (claim (:out/r* text) :xyz.out/r)
+                           (claim (:c/r* {:t text}) :xyz.c/r)
                            (assert (z:1 :a/t "1" :a/n 4 :a/m 4))
                            (assert (z:2 :a/t "2"))
                            (assert (z:3 :a/t "3" :a/n 4))

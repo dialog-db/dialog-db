@@ -26,6 +26,7 @@ const CLAIMS: &str = "(claim (:c/r {:m (option [:done :todo]) :n any}) :xyz.c/r)
     (claim (:out/keyed* {text [:done :todo]}) :xyz.out.keyed)
     (claim (:out/n* natural) :xyz.out/n)
     (claim (:out/any* any) :xyz.out/any)
+    (claim (:k/any any) :demo.k/any)
     (concept (?x :k/any ?v) (?x :c/any ?v))";
 
 /// The error `text` is refused with beside [`CLAIMS`].

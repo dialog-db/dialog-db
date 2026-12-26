@@ -435,6 +435,7 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
          (deduce (?c :cell/bad* ?r) (?c :cell/source ?s) \
            ({:text ?s} syntax-read {:tree ?t}) ({:tree ?t} syntax-expand {:said ?r}))",
         "(assert (x:3 :cell/source \"written\")) \
+         (claim (:cell/place* any) :xyz.cell/place)
          (concept (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read ?n)) \
          (select (?c :cell/place* ?n))",
         "(assert (x:3 :cell/source \"written\")) \

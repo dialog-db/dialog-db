@@ -195,6 +195,7 @@ async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<
         definitions += &format!(
             "(claim (:o/shown{at}* text) :app.out/shown{at})
              (deduce (?d :o/shown{at}* ?n) {body})
+             (claim (:o/held{at}* {{:n text}}) :app.o/held{at})
              (concept (?d :o/held{at}* {{:n ?n}}) {body})\n"
         );
         for select in [

@@ -429,6 +429,7 @@ async fn it_answers_every_float_join_spelling_in_every_premise_order() -> Result
         let def = format!(
             "(claim (:hit{index}/v any) :xyz.hit{index}/v)
              (deduce (?p :hit{index}/v ?v) {body})
+             (claim (:c/hit{index} {{:v float}}) :demo.c/hit{index})
              (concept (?p :c/hit{index} {{:v ?v}}) {body})"
         );
         let (_, said) = nb.submit(&def).await?;

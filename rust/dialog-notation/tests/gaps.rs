@@ -153,8 +153,10 @@ async fn it_reads_unless_over_a_concepts_record_with_a_free_field() -> Result<()
 
 /// Two plain definitions of one unstarred concept, as A1 writes them.
 const IMPORTED: &str = r#"
+    (claim (:doc/card {:title text}) :app.doc/card)
     (concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))"#;
 const EDITED: &str = r#"
+    (claim (:doc/card {:title text}) :app.doc/card)
     (concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))"#;
 const TITLES: &str = r#"
     (claim (:doc/imported-title text) :app.doc/imported-title)
