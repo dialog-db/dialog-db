@@ -470,16 +470,24 @@ impl Match {
 
     /// [`standing`](Self::standing), as the row holds it.
     pub(crate) fn newest(&self) -> Option<&Standing> {
+        self.newest_among().map(|(newest, _)| newest)
+    }
+
+    /// [`newest`](Self::newest), and whether the row holds other standings.
+    #[inline]
+    fn newest_among(&self) -> Option<(&Standing, bool)> {
         let mut newest: Option<&Standing> = None;
+        let mut held = 0;
         self.each_standing(|name, standing| {
+            held += 1;
             // One held under no variable for its layer alone is no fact's.
-            if (standing.is_versioned() || !name.is_empty())
+            if (!name.is_empty() || standing.is_versioned())
                 && newest.is_none_or(|held| held <= standing)
             {
                 newest = Some(standing);
             }
         });
-        newest
+        newest.map(|newest| (newest, held > 1))
     }
 
     /// The layers this row was read from but the primary, each once, itself
@@ -522,13 +530,40 @@ impl Match {
     /// The standing of a value the row derives from `variable`: as new as
     /// the newest fact the row cites, since each contributed to it, and
     /// drawn from the fact that bound the variable, where one did.
+    #[inline]
     pub(crate) fn derived_standing(&self, variable: &str) -> Option<Standing> {
-        let newest = self.newest()?;
+        let (newest, others) = self.newest_among()?;
+        // Of a row citing one fact, as most do, that is the one that bound
+        // the variable too, where one did.
+        if !others {
+            return Some(newest.clone());
+        }
         Some(match self.held_standing(variable) {
             Some(own) if *own.newest < *newest => own.drawn.beside(newest),
             Some(own) => own.standing(),
             None => newest.clone(),
         })
+    }
+
+    /// Stand `variable`, which holds a value the row derives, as
+    /// [`derived_standing`](Self::derived_standing) says, and say it.
+    pub(crate) fn stand_derived(&mut self, variable: &Arc<str>) -> Option<Standing> {
+        let newest = self.newest()?;
+        match self.held_standing(variable) {
+            Some(own) if *own.newest < *newest => {
+                let standing = own.drawn.beside(newest);
+                self.cite_ranked(variable, &standing);
+                Some(standing)
+            }
+            // It stands so already.
+            Some(own) => Some(own.standing()),
+            // None is held under the name, so there is none to rank it by.
+            None => {
+                let standing = newest.clone();
+                self.standings.push((variable.clone(), standing.clone()));
+                Some(standing)
+            }
+        }
     }
 
     /// Adopt what `other`, a result leaving a nested scope, was derived
@@ -580,7 +615,7 @@ impl Match {
     /// was read from the layer the fact lies in. A variable several premises
     /// bind stands as the newest of their facts, so its standing does not
     /// depend on the order they are joined in.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn cite_variable_standing(&mut self, variable: &Arc<str>, standing: Standing) {
         // A row that cites nothing yet, as each of a plain scan's: nothing
         // to rank against, so nothing is looked up.
