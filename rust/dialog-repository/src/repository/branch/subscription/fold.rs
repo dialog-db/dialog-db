@@ -117,7 +117,9 @@ pub struct FoldSubscription<G: Application, Q: Application, I = Subscription<Q>>
     inputs: I,
     /// The group rows that hold, by key.
     held: Rows<G::Conclusion>,
-    /// Every input row, by the key of its group.
+    /// Every input row, by the key of its group. Empty for a fold over
+    /// one query, whose group rows are its inputs (see
+    /// [`joined`](Self::joined)).
     rows: Rows<Q::Conclusion>,
     /// The folded row each group last reported, by key.
     folded: HashMap<Vec<u8>, FoldConclusion>,
@@ -365,9 +367,22 @@ impl<G: Application, Q: Application, I> FoldSubscription<G, Q, I> {
     }
 
     /// The subscription of the fold's inputs query, which can itself
-    /// be a standing fold.
+    /// be a standing fold. Never polled for a fold over one query
+    /// ([`Fold::is_over_one`]): its groups' subscription gives its inputs.
     pub fn inputs(&self) -> &I {
         &self.inputs
+    }
+
+    /// The input rows kept for the group of `key`.
+    fn joined<'k>(&'k self, key: &[u8]) -> impl Iterator<Item = &'k Match> + use<'k, G, Q, I> {
+        let one = self.fold.is_over_one();
+        let groups = self.held.get(key).filter(|_| one);
+        let inputs = self.rows.get(key).filter(|_| !one);
+        groups
+            .into_iter()
+            .flatten()
+            .map(|(_, row)| row)
+            .chain(inputs.into_iter().flatten().map(|(_, row)| row))
     }
 
     /// The folded rows as the last poll left them, one for each group.
@@ -729,7 +744,13 @@ where
                     delta,
                 )?;
             }
-            let polled = self.inputs.poll_input(env).await?;
+            // A fold over one query has what moved among its inputs in
+            // what moved among its groups.
+            let polled = if self.fold.is_over_one() {
+                None
+            } else {
+                self.inputs.poll_input(env).await?
+            };
             if self.levels.is_some() {
                 below.extend(self.inputs.take_lifted());
             }
@@ -814,12 +835,12 @@ where
             let journal = self.journal.remove(key).unwrap_or_default();
             let row = match self.held.get(key) {
                 Some(groups) => {
-                    let inputs = self.rows.get(key).filter(|rows| !rows.is_empty());
+                    let filled = self.joined(key).next().is_some();
                     // A running value keeps a group of one group row with
                     // inputs: one of no inputs is folded over inputs all
                     // absent, and one of two group rows over each.
-                    let one = match (groups.as_slice(), inputs) {
-                        ([(_, group)], Some(_)) => Some(group),
+                    let one = match groups.as_slice() {
+                        [(_, group)] if filled => Some(group),
                         _ => None,
                     };
                     let stepped = match (one, self.running.get_mut(key)) {
@@ -839,9 +860,9 @@ where
                             // its next change, made from its rows, which
                             // gives its row as a fold of them would. Where
                             // none can be made the rows are folded.
-                            let built = match (one, inputs) {
-                                (Some(group), Some(inputs)) if self.runs && self.initialized => {
-                                    build(reduce, group, inputs.iter().map(|(_, row)| row))
+                            let built = match one {
+                                Some(group) if self.runs && self.initialized => {
+                                    build(reduce, group, self.joined(key))
                                 }
                                 _ => None,
                             };
@@ -857,7 +878,7 @@ where
                                 _ => self
                                     .fold
                                     .fold_groups(groups.iter().map(|(_, row)| row), |key| {
-                                        self.rows.get(key).into_iter().flatten().map(|(_, row)| row)
+                                        self.joined(key)
                                     })?
                                     .into_iter()
                                     .next(),

@@ -3777,6 +3777,81 @@ Why: nobody retracted the other value.
 - A value already lost does not come back: assert it again.
 - A replica on an older release still loses the other value, and passes the
   loss on. A group is safe once every replica in it is upgraded.
+### A change that touches every row of a live query is answered the cheaper way
+
+[#1360](https://github.com/dialog-db/dialog-db/issues/1360).
+
+Where every row a subscription holds is derived through one cell, a
+single-valued attribute of an entity its query names, a change to that cell
+touches every row. A window held as facts, which the query joins, is the
+common case. Such a change used to be joined with the rest of the query, to
+find the rows it touched, and each row was then evaluated by a query of its
+own. It can also be answered by evaluating the query once and comparing.
+Which reads less depends on the data, so a poll begins with the way it
+expects to read less, by what each read before, stops it where it reads more
+than that, and turns to the other.
+
+What this changes for you:
+
+- What a subscription answers does not change. A move of a window of 50 over
+  a keyed collection reads 208 rows where it read 1,164, and on a cold
+  replica fetches no more than a fresh read does.
+- One poll can read a few times what the cheaper way reads, while it finds
+  out which that is: most often the first such change, and now and then a
+  later one. A poll that had to fetch is not turned to the other way, so
+  finding out adds no round trip.
+- On a replica that fetches what it reads, a poll fetches what a peer changed
+  where the window was before along with what changed where it is, so that a
+  window that swings between places does not wait for it a level later. One
+  that has gone on to four new places in a row is watched where it was last,
+  and everywhere again from where it comes back.
+- `Subscription::recomputes` counts a poll answered by one evaluation, and
+  `maintenances` does not. A test that asserts either across a window's move
+  sees other numbers.
+- A window whose entity is a variable of the query is maintained as before.
+- `affected_entities` and `affected_by_body` of
+  `dialog_query::concept::query::affected` take one more argument, `weigh`:
+  asked where the changes touch every row, it declines the join by answering
+  true. `|_| false` always joins, as before.
+
+Why: scrolling a list of 10,000 messages took 29 ms a step in the query
+alone, where a frame is 16.7 ms.
+
+### A rule that names the entity it is about joins only until it finds a row
+
+[#1360](https://github.com/dialog-db/dialog-db/issues/1360).
+
+Where a rule fixes its head to one entity by an equality, a change can only
+touch that entity. The rest of the rule was joined with the change in full,
+to find the same entity in every row. The join now stops at its first row.
+
+What this changes for you:
+
+- What a subscription answers does not change, nor how it counts. A move of
+  a window that one named page shows reads its list once, where it read it
+  about five times. A change that reaches nothing the page shows costs the
+  few rows it did.
+
+Why: each fact that changed cost as much as two reads of the whole rule,
+for an entity the rule already names.
+
+### A fold of a query over its own rows evaluates the query once
+
+[#1360](https://github.com/dialog-db/dialog-db/issues/1360).
+
+`Fold::over(query, reduce)` folds a query's rows grouped by those same rows.
+The innermost level of a view is folded so.
+
+What this changes for you:
+
+- A view is drawn, and kept, with one evaluation of its innermost query
+  where there were two. What it draws does not change.
+- `Fold::is_over_one` says that a fold is over one query.
+  `FoldSubscription::inputs` of such a fold is never polled, and its counts
+  stay at zero, so the counts of a level are lower by its own.
+
+Why: the innermost level's groups and the rows they fold are the same query,
+and a subscription kept, and asked, each of them.
 
 ### `(retract (s :a _))` retracts every fact it matches
 

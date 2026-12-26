@@ -740,16 +740,17 @@ async fn costs(view: &str) -> Result<Vec<Vec<Vec<(usize, usize)>>>> {
 /// Each level is maintained, never evaluated again whole: after the first
 /// frame, a commit refolds only the groups it reaches. The title changed
 /// refolds the to-do's group alone, the authors' rows not holding the
-/// title; an author that came refolds its own group alone.
+/// title; an author that came refolds its own group alone. The innermost
+/// level's groups and rows are one query, evaluated once.
 #[dialog_common::test]
 async fn it_maintains_each_level_without_evaluating_it_whole() -> Result<()> {
     let seen = costs(":todo/byline").await?;
     assert_eq!(
         seen,
         [
-            vec![vec![(1, 3), (2, 2)]],
-            vec![vec![(2, 3), (2, 2)]],
-            vec![vec![(2, 3), (3, 2)]],
+            vec![vec![(1, 2), (2, 1)]],
+            vec![vec![(2, 2), (2, 1)]],
+            vec![vec![(2, 2), (3, 1)]],
         ],
         "(groups folded, whole evaluations) per level, after each commit"
     );

@@ -346,6 +346,8 @@ mod tied_constants;
 mod tied_number_types;
 #[path = "ties_any_order.rs"]
 mod ties_any_order;
+#[path = "touched_rows.rs"]
+mod touched_rows;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "type_hole.rs"]
