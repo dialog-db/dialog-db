@@ -2211,7 +2211,6 @@ mod tests {
                 name_shape: None,
                 views: Views::default(),
                 among: None,
-                shapes: None,
                 interval: Some(Box::new(Interval {
                     value_type: Type::String,
                     lower: Some(IntervalBound {
@@ -2261,7 +2260,6 @@ mod tests {
                 name_shape: None,
                 views: Views::default(),
                 among: None,
-                shapes: None,
                 interval: Some(Box::new(Interval {
                     value_type: Type::String,
                     lower: Some(IntervalBound {

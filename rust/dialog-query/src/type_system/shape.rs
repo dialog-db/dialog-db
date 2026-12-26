@@ -7,19 +7,20 @@
 //! shape is passed over before one is elected, and hides none.
 
 use crate::corpus::{Type as ValueType, Value};
+use crate::matching::reads_several;
 use crate::pattern::Pattern;
 use crate::selection::Match;
 use crate::term::Term;
 use crate::type_system::{Primitive, Type};
 use crate::types::Any;
 use merkle_reference::Reference;
+use std::cell::Cell;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
-/// A pattern of blanks, each of the type of what stands there: a value is of
+/// A pattern of leaves, each of the type of what stands there: a value is of
 /// the shape where the pattern takes it apart. What the values are, and
 /// whether two of them are one, is no part of it.
 pub struct ValueShape {
@@ -34,6 +35,7 @@ pub struct ValueShape {
 impl ValueShape {
     /// The shape of `pattern`, each of its variables of the type it declares.
     pub(crate) fn of(pattern: &Pattern) -> Self {
+        let leaves = Cell::new(0);
         Self {
             blanks: pattern.map_terms(&|term| {
                 let kind = match term {
@@ -43,6 +45,13 @@ impl ValueShape {
                     variable => variable.kind().map(|kind| kind.without_interval()),
                 };
                 match kind {
+                    // Within a pattern a variable takes the number its type
+                    // reads and no other, and a blank takes one its type
+                    // reads as another. So such a leaf has a name of its own.
+                    Some(kind) if term.name().is_some() && reads_several(&kind) => {
+                        leaves.set(leaves.get() + 1);
+                        Term::typed_var(format!("leaf{}", leaves.get()), kind)
+                    }
                     Some(kind) => Term::<Any>::blank().with_kind(kind),
                     None => Term::blank(),
                 }
@@ -112,10 +121,6 @@ impl Ord for ValueShape {
     }
 }
 
-/// The shapes a value has, all of them. Shared, since a plan clones its
-/// types with its terms.
-pub type ValueShapes = Arc<BTreeSet<Arc<ValueShape>>>;
-
 #[cfg(test)]
 mod tests {
     #[cfg(target_arch = "wasm32")]
@@ -162,6 +167,21 @@ mod tests {
                 assert_eq!(kind.admits(&value), stands, "{kind} of {value:?}");
             }
         }
+        Ok(())
+    }
+
+    /// A member is the number it is: a natural takes a `4` of a record, and
+    /// no `4.3`, which it reads as a `4` where it stands alone.
+    #[dialog_common::test]
+    fn it_takes_a_number_within_a_shape_as_the_number_it_is() -> anyhow::Result<()> {
+        let natural = Type::from(ValueType::UnsignedInt);
+        let shape = ValueShape::of(&Pattern::tuple([
+            Term::<Any>::typed_var("x", natural.clone()),
+            Term::typed_var("x", natural),
+        ]));
+        assert!(shape.admits(&tuple([number(4), number(5)])?));
+        assert!(!shape.admits(&tuple([number(4), Value::Float(4.3)])?));
+        assert!(!shape.admits(&tuple([number(4), text("a")])?));
         Ok(())
     }
 }

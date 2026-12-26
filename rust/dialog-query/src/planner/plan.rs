@@ -21,8 +21,8 @@ use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
 use crate::try_stream;
-use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
+use crate::type_system::{Among, Primitive};
 use crate::types::Any;
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
@@ -770,12 +770,12 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
     let kept = membership.intersect(tied.primitive_part())?;
     match tied
         .refinement()
-        .and_then(|refined| refined.shapes.as_ref())
+        .and_then(|refined| refined.among.as_deref())
     {
-        Some(shapes) => shapes
+        Some(Among::Shapes(shapes)) => shapes
             .iter()
             .try_fold(own, |kind, shape| kind.with_shape(shape.clone())),
-        None => (kept != membership).then(|| Kind::from(kept)),
+        _ => (kept != membership).then(|| Kind::from(kept)),
     }
 }
 

@@ -73,7 +73,9 @@ use std::sync::Arc;
 use crate::corpus::{Entity, Type as ValueType, Value, decode_value, encode_value_owned};
 use crate::rule::body;
 
-use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinement, Type, Views};
+use super::{
+    Among, ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinement, Type, Views,
+};
 
 /// The wire name for each admissible type, and the `Primitive` bit it
 /// denotes. `option` has no `ValueType`: it is the synthetic absence
@@ -278,7 +280,7 @@ fn encode_refinement(primitive: Primitive, refinement: &Refinement, out: &mut Ma
             .collect();
         out.insert("views".into(), Json::Array(views));
     }
-    if let Some(listed) = &refinement.among {
+    if let Some(Among::Entities(listed)) = refinement.among.as_deref() {
         let listed = listed
             .iter()
             .map(|entity| (entity.to_string(), Json::Object(Map::new())))
@@ -758,7 +760,7 @@ pub fn read(json: &Json) -> Result<Type, WireError> {
                 if listed.is_empty() || !admits(primitive, Primitive::from(ValueType::Entity)) {
                     return Err(WireError::Uninhabited("among"));
                 }
-                refinement.among = Some(Arc::new(listed));
+                refinement.among = Some(Arc::new(Among::Entities(listed)));
             }
             ">=" | ">" | "<=" | "<" => {
                 let bound = bound_value(value).map_err(|reason| WireError::Bound {

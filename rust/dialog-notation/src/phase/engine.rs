@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 
 use dialog_query::constraint::Constraint;
+use dialog_query::type_system::Among;
 use dialog_query::types::Any;
 use dialog_query::{Proposition, Term};
 use serde_json::{Map, Value as Json, json};
@@ -781,8 +782,10 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
     let optional = kind.is_optional();
     // A listing is shown with its cases, in the order the engine holds
     // them; an entity that is no keyword, as a peer may list, as it is.
-    let cases = kind.refinement().and_then(|refined| refined.among.as_ref());
-    if let Some(cases) = cases {
+    let cases = kind
+        .refinement()
+        .and_then(|refined| refined.among.as_deref());
+    if let Some(Among::Entities(cases)) = cases {
         let cases = cases
             .iter()
             .map(|case| Syntax::Constant(dialog_query::Value::Entity(case.clone())))

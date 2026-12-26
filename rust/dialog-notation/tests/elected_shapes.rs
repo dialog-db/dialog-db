@@ -297,6 +297,7 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
         ("{:k 5}", "{:k 5 :j 1}", "{:k ?x}", true),
         ("{:k 5}", "{:k 5 :j 1}", "{:k 5}", true),
     ] {
+        let within = shape.replace("?x", "(integer _)");
         for rule in ["", "(deduce (?x :k/e ?v) (?x :k/x ?v))", CYCLE] {
             let (mut here, mut there) = Notebook::open_two().await?;
             let declared = here
@@ -337,9 +338,12 @@ async fn it_elects_among_the_values_of_a_shape_under_unless() -> Result<()> {
                 .perform(&here.operator)
                 .await?;
             here.branch.refresh(&here.operator).await?;
+            // A select takes the shape written in the negated read itself.
+            let within = format!("(select (?t :c/go ?n) (?t :c/go 1) (unless (?t :k/e {within})))");
             for (select, holds) in [
                 ("(select (t:1 :o/r* ?v))", holds),
                 ("(select (t:1 :o/n* ?v))", !holds),
+                (within.as_str(), !holds),
             ] {
                 let rows = here.submit(select).await?.0;
                 if rows.is_empty() == holds {

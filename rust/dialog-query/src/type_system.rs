@@ -32,7 +32,7 @@ use crate::corpus::{decode_value, encode_value_owned};
 use crate::pattern::Pattern;
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use shape::{ValueShape, ValueShapes};
+use shape::ValueShape;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -506,20 +506,75 @@ pub struct Refinement {
     /// view another in the set nests in is dropped.
     #[serde(default, skip_serializing_if = "Views::is_empty")]
     pub views: Views,
-    /// The entities the value is one of: a listing of cases, written on a
-    /// variable. Checked on each row, so what is not listed is passed over
-    /// before a value is elected, as a value of another type is. The meet
-    /// intersects two listings, and one that admits nothing is no type.
+    /// What the value is one of ([`Among`]): the entities of a listing, or
+    /// the values of a shape. Checked on each row, so what is not among them
+    /// is passed over before a value is elected, as a value of another type
+    /// is.
     ///
     /// No release wrote it in the derived spelling, which does not read it.
     /// Shared, since a plan clones its types with its terms.
     #[serde(skip)]
-    pub among: Option<Arc<BTreeSet<Entity>>>,
-    /// The shapes the value has, all of them: what a rule takes it apart by.
-    /// Checked on each row before a value is elected, as a listing is. It is
-    /// said by the rule's own premises, so it is never written.
-    #[serde(skip)]
-    pub shapes: Option<ValueShapes>,
+    pub among: Option<Arc<Among>>,
+}
+
+/// Which values of its types a refined type holds ([`Refinement::among`]).
+/// No entity has a shape, so a type holds one of the two, behind one pointer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Among {
+    /// The entities listed: a listing of cases, written on a variable. The
+    /// meet intersects two listings, and one that admits nothing is no type.
+    Entities(BTreeSet<Entity>),
+    /// The values of every one of these shapes: what a rule takes them apart
+    /// by. The rule's own premises say it, so it is never written.
+    Shapes(BTreeSet<Arc<ValueShape>>),
+}
+
+impl Among {
+    fn admits(&self, value: &Value) -> bool {
+        match self {
+            Among::Entities(listed) => {
+                matches!(value, Value::Entity(entity) if listed.contains(entity))
+            }
+            Among::Shapes(shapes) => shapes.iter().all(|shape| shape.admits(value)),
+        }
+    }
+
+    /// What is in both: `None` where nothing is.
+    fn meet(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Among::Entities(a), Among::Entities(b)) => {
+                let shared: BTreeSet<Entity> = a.intersection(b).cloned().collect();
+                (!shared.is_empty()).then_some(Among::Entities(shared))
+            }
+            (Among::Shapes(a), Among::Shapes(b)) => {
+                Some(Among::Shapes(a.union(b).cloned().collect()))
+            }
+            _ => None,
+        }
+    }
+
+    /// What holds everything in either: `None` where that is not said.
+    fn join(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Among::Entities(a), Among::Entities(b)) => {
+                Some(Among::Entities(a.union(b).cloned().collect()))
+            }
+            (Among::Shapes(a), Among::Shapes(b)) => {
+                let shared: BTreeSet<_> = a.intersection(b).cloned().collect();
+                (!shared.is_empty()).then_some(Among::Shapes(shared))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether everything in `other` is in this.
+    fn holds(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Among::Entities(a), Among::Entities(b)) => b.is_subset(a),
+            (Among::Shapes(a), Among::Shapes(b)) => a.is_subset(b),
+            _ => false,
+        }
+    }
 }
 
 /// The concepts a value's entity must conform to
@@ -883,7 +938,7 @@ impl Refinement {
     /// A listing-only refinement.
     fn among(listed: BTreeSet<Entity>) -> Refinement {
         Refinement {
-            among: Some(Arc::new(listed)),
+            among: Some(Arc::new(Among::Entities(listed))),
             ..Refinement::default()
         }
     }
@@ -911,7 +966,6 @@ impl Refinement {
             && self.name_shape.is_none()
             && self.views.is_empty()
             && self.among.is_none()
-            && self.shapes.is_none()
     }
 
     /// Meet: the conjunction of both constraints. Two prefixes are
@@ -950,15 +1004,8 @@ impl Refinement {
         };
         let views = Self::narrowest(self.views.iter().chain(other.views.iter()));
         let among = match (&self.among, &other.among) {
-            (Some(a), Some(b)) => {
-                let shared: BTreeSet<Entity> = a.intersection(b).cloned().collect();
-                if shared.is_empty() {
-                    return None;
-                }
-                Some(Arc::new(shared))
-            }
-            (Some(listed), None) | (None, Some(listed)) => Some(listed.clone()),
-            (None, None) => None,
+            (Some(a), Some(b)) => Some(Arc::new(a.meet(b)?)),
+            (a, b) => a.as_ref().or(b.as_ref()).cloned(),
         };
         Some(Refinement {
             prefix,
@@ -967,10 +1014,6 @@ impl Refinement {
             name_shape,
             views,
             among,
-            shapes: match (&self.shapes, &other.shapes) {
-                (Some(a), Some(b)) => Some(Arc::new(a.union(b).cloned().collect())),
-                (a, b) => a.as_ref().or(b.as_ref()).cloned(),
-            },
         })
     }
 
@@ -1023,7 +1066,7 @@ impl Refinement {
             })
         }));
         let among = match (&self.among, &other.among) {
-            (Some(a), Some(b)) => Some(Arc::new(a.union(b).cloned().collect())),
+            (Some(a), Some(b)) => a.join(b).map(Arc::new),
             _ => None,
         };
         let joined = Refinement {
@@ -1033,12 +1076,6 @@ impl Refinement {
             name_shape,
             views,
             among,
-            shapes: match (&self.shapes, &other.shapes) {
-                (Some(a), Some(b)) => Some(a.intersection(b).cloned().collect::<BTreeSet<_>>())
-                    .filter(|shared| !shared.is_empty())
-                    .map(Arc::new),
-                _ => None,
-            },
         };
         if joined.is_empty() {
             None
@@ -1071,18 +1108,12 @@ impl Refinement {
             .iter()
             .all(|mine| other.views.iter().any(|theirs| theirs.nests_in(mine)));
         let among_implied = match (&self.among, &other.among) {
-            (Some(a), Some(b)) => b.is_subset(a),
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        let taken_apart = match (&self.shapes, &other.shapes) {
-            (Some(a), Some(b)) => a.is_subset(b),
+            (Some(a), Some(b)) => a.holds(b),
             (Some(_), None) => false,
             (None, _) => true,
         };
         prefix_implied
             && among_implied
-            && taken_apart
             && interval_implied
             && shape_implied
             && views_implied
@@ -1116,13 +1147,8 @@ impl Refinement {
                 return false;
             }
         }
-        if let Some(listed) = &self.among
-            && !matches!(value, Value::Entity(entity) if listed.contains(entity))
-        {
-            return false;
-        }
-        if let Some(shapes) = &self.shapes
-            && !shapes.iter().all(|shape| shape.admits(value))
+        if let Some(among) = &self.among
+            && !among.admits(value)
         {
             return false;
         }
@@ -1148,22 +1174,27 @@ impl Display for Refinement {
             write!(f, "named-by {shape}")?;
             separate = true;
         }
-        if let Some(listed) = &self.among {
-            if separate {
-                write!(f, " & ")?;
+        match self.among.as_deref() {
+            Some(Among::Entities(listed)) => {
+                if separate {
+                    write!(f, " & ")?;
+                }
+                write!(f, "among")?;
+                for entity in listed {
+                    write!(f, " {entity}")?;
+                }
+                separate = true;
             }
-            write!(f, "among")?;
-            for entity in listed.iter() {
-                write!(f, " {entity}")?;
+            Some(Among::Shapes(shapes)) => {
+                for shape in shapes {
+                    if separate {
+                        write!(f, " & ")?;
+                    }
+                    write!(f, "shaped {shape}")?;
+                    separate = true;
+                }
             }
-            separate = true;
-        }
-        for shape in self.shapes.iter().flat_map(|shapes| shapes.iter()) {
-            if separate {
-                write!(f, " & ")?;
-            }
-            write!(f, "shaped {shape}")?;
-            separate = true;
+            None => {}
         }
         for concept in self.conforms.iter() {
             if separate {
@@ -1585,7 +1616,7 @@ impl Type {
     /// ([`Refinement::among`]).
     pub(crate) fn lists(&self) -> bool {
         self.refinement()
-            .is_some_and(|refined| refined.among.is_some())
+            .is_some_and(|refined| matches!(refined.among.as_deref(), Some(Among::Entities(_))))
     }
 
     /// Constrain this type's values to the entities of `listed`.
@@ -1619,7 +1650,7 @@ impl Type {
             return None;
         }
         let shaped = Refinement {
-            shapes: Some(Arc::new(BTreeSet::from([shape]))),
+            among: Some(Arc::new(Among::Shapes(BTreeSet::from([shape])))),
             ..Refinement::default()
         };
         let refinement = match &self {
@@ -1631,7 +1662,8 @@ impl Type {
 
     /// Whether this type is of the values of a shape ([`ValueShape`]).
     pub(crate) fn has_shape(&self) -> bool {
-        self.refinement().is_some_and(|held| held.shapes.is_some())
+        self.refinement()
+            .is_some_and(|held| matches!(held.among.as_deref(), Some(Among::Shapes(_))))
     }
 
     /// The type of the values of the shape of `pattern`, a map, a tuple or a

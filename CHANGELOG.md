@@ -4778,6 +4778,15 @@ What this changes for you:
 - A shape with a rest, `[4 ... ?r]` or `{:k ?x ... _}`, elects among the longer
   values too. That a variable stands twice, `[?x ?x]`, is no type: a newer
   `[1 2]` stands and does not match.
+- A member is the number it is: `{:m (natural ?v)}` finds the `{:m 4}` beside a
+  newer `{:m 4.3}`.
+- A fact a peer wrote of a concept's relation, of a value that is no record of
+  the concept, no longer hides the row the concept derives of that subject from
+  a read of the record, `(?t :todo/home {:name ?n})`. A read of any value,
+  `(?t :todo/home ?v)`, still gives the newest of the two, and nothing reports
+  the peer's fact yet.
+- In the Rust API, `Refinement::among` holds an `Among`: the entities of a
+  listing, or shapes.
 
 Why: a read finds the newest value it could be asking for. A value of a shape it
 cannot match is none, and must not make a value that matches unreachable.
