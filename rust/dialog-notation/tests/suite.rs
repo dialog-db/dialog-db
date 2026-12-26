@@ -48,6 +48,8 @@ mod closure;
 mod collections;
 #[path = "commands.rs"]
 mod commands;
+#[path = "computed_numbers.rs"]
+mod computed_numbers;
 #[path = "concept_layer.rs"]
 mod concept_layer;
 #[path = "conformance.rs"]
