@@ -734,6 +734,38 @@ What this changes for you:
 Why: a pull with a small change on each side is the common one, and what it
 fetched followed the shape of the tree and not the change.
 
+### Breaking: a peer whose directory was moved or copied opens its own spaces
+
+[#1823](https://github.com/dialog-db/dialog-db/pull/1823), for [#1810](https://github.com/dialog-db/dialog-db/issues/1810).
+
+A peer records each of its spaces with the full path it is stored at. It now
+looks for a recorded space in its own base directory first, takes it from there
+when it is the repository recorded, and looks in the recorded place otherwise.
+
+What this changes for you:
+
+- A peer whose directory was moved, or restored elsewhere, opens its spaces
+  with the identity and the facts they had. They were not found.
+- A copy of a peer's directory opens the spaces in the copy. It opened those of
+  the original while that was there, and wrote into them.
+- `open` on a name creates a space only when nothing is known of the name. When
+  the repository recorded under it is nowhere, it answers the new
+  `StorageError::Missing`, and when its identity does not read, the error of
+  that. It created an empty space under the name where it could. To replace a
+  space that is lost, call `create`.
+- An exhaustive `match` on `StorageError` has to name `Missing`.
+
+Why: a space's identity is what its remotes and its grants are bound to. A new
+one in its place answers from the device and never syncs with the others again.
+
+#### Compatibility and migration
+
+- Nothing stored changes its form, and there is nothing to run. The record of a
+  space found in the base directory is written anew with the path it has there.
+- 0.5.0 gives each space of a moved directory a new identity when it opens it.
+  Such a replica is not repaired: open a moved directory with this release
+  first.
+
 ### Breaking: `unless`, `assert` and `retract` are the core's own forms, and a fact with no subject is given one wherever it is written
 
 [#1248](https://github.com/dialog-db/dialog-db/pull/1248). The milestone "Macros as data", task
