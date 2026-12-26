@@ -235,12 +235,10 @@ async fn it_divides_under_unless_as_outside_it() -> Result<()> {
     Ok(())
 }
 
-/// A division by a float zero read from a `float` field divides as a
-/// float does (the CHANGELOG: division by zero is unchanged, a quotient
-/// by a whole zero answers nothing): `3.0 / 0.0` and `3.0 / -0.0` are
-/// the infinities they were, while a whole zero answers nothing.
+/// A division by a float zero read from a `float` field answers nothing,
+/// `0.0` and `-0.0` alike, as one by a whole zero does (#1690).
 #[dialog_common::test]
-async fn it_divides_by_a_float_zero_as_before() -> Result<()> {
+async fn it_divides_nothing_by_a_float_zero() -> Result<()> {
     let mut notebook = notebook(&[
         "(deduce (?p :dst/any ?r) (?p :src/f ?x) (?p :src/g ?y) ({:of ?x :by ?y} math/quotient ?r))",
         "(assert (x:1 :src/f 3.5)) (assert (x:1 :src/g 2.0))",
@@ -249,7 +247,7 @@ async fn it_divides_by_a_float_zero_as_before() -> Result<()> {
     ])
     .await?;
     let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
-    assert_eq!(subjects(&rows), ["x:1", "x:2", "x:3"], "{rows:?}");
+    assert_eq!(subjects(&rows), ["x:1"], "{rows:?}");
     Ok(())
 }
 
