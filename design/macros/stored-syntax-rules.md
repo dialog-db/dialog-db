@@ -256,6 +256,8 @@ Asked by the review thread. The tests are in
   that". So nothing here waits for it. The programs and numbers are in
   `cold-start/`. Held by `it_loads_a_page_first_in_the_trips_of_0_5`
   (`dialog-soak`), where the load that takes one more is a number of its own.
+  Tried since: `cold-start/ahead.md`, which saves these trips and stores nothing
+  differently.
 - **Round trips of checking a document.** Measured with 300 other rules stored.
   A document whose operators are all Dialog's own: none, held or cold
   (`table.clj` with its views). A form of one operator, held: none. The same on
