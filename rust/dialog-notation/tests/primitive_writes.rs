@@ -1,4 +1,4 @@
-//! A write in the primitive form, `(:memory claim/one {:the … :of … :is …})`,
+//! A write in the primitive form, `(:memory claim-one {:the … :of … :is …})`,
 //! is held to the claim of its relation, as the same write in the relation's
 //! own name is (#1296): what no read by the claim would answer is refused at
 //! the check, and nothing is written.
@@ -40,7 +40,7 @@ fn held() -> String {
 }
 
 fn wrote(the: &str, is: &str) -> String {
-    format!("(assert (:memory claim/one {{:the {the} :of c:1 :is {is}}}))")
+    format!("(assert (:memory claim-one {{:the {the} :of c:1 :is {is}}}))")
 }
 
 /// A rule of `kind` writing `head` where `premise` holds.
@@ -49,7 +49,7 @@ fn rule(kind: &str, premise: &str, head: &str) -> String {
 }
 
 fn premise(the: &str, is: &str) -> String {
-    format!("(:memory claim/one {{:the {the} :of ?e :is {is}}})")
+    format!("(:memory claim-one {{:the {the} :of ?e :is {is}}})")
 }
 
 fn refusals(claims: &str, text: &str) -> Result<Vec<Error>> {
@@ -89,7 +89,7 @@ async fn it_refuses_a_value_the_claim_does_not_take_and_writes_nothing() -> Resu
     let refused: Refused = |error| matches!(error, Error::Refused(_));
     let unfitting: Refused = |error| matches!(error, Error::Unfitting(..));
     let mistyped: Refused = |error| matches!(error, Error::Mistyped(_));
-    let into_text = ":memory claim/one {:the :xyz.c/t :of ?e :is ?x}";
+    let into_text = ":memory claim-one {:the :xyz.c/t :of ?e :is ?x}";
     let cases: Vec<(String, Refused)> = vec![
         (wrote(":xyz.c/t", "7"), refused),
         (wrote(":xyz.c/n", r#""x""#), refused),
@@ -99,7 +99,7 @@ async fn it_refuses_a_value_the_claim_does_not_take_and_writes_nothing() -> Resu
         // Neither claim of the relation takes it.
         (wrote(":xyz.c/two", "true"), unfitting),
         (
-            r#"(assert (:channel claim/one {:the :xyz.c/go :of c:1 :is {:n "x"}}))"#.into(),
+            r#"(assert (:channel claim-one {:the :xyz.c/go :of c:1 :is {:n "x"}}))"#.into(),
             refused,
         ),
         // A rule's variable, by the type its premises read it as.
@@ -127,7 +127,7 @@ async fn it_refuses_a_value_the_claim_does_not_take_and_writes_nothing() -> Resu
             rule(
                 "deduce",
                 "(?e :c/n ?x)",
-                "(_ claim/one {:the :xyz.c/t :of ?e :is ?x})",
+                "(_ claim-one {:the :xyz.c/t :of ?e :is ?x})",
             ),
             mistyped,
         ),
@@ -164,12 +164,67 @@ async fn it_refuses_a_value_the_claim_does_not_take_and_writes_nothing() -> Resu
         );
         // Read by any type, as no claim of the notebook hides it.
         for the in ["t", "n", "any", "r", "two", "e"] {
-            let select = format!("(select (_ claim/one {{:the :xyz.c/{the} :of ?e :is ?x}}))");
+            let select = format!("(select (_ claim-one {{:the :xyz.c/{the} :of ?e :is ?x}}))");
             assert_eq!(
                 rows(&mut notebook, &select).await?,
                 Vec::<String>::new(),
                 "{text}: {select}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// A value of several parts is of no type that holds one thing (#1887): it is
+/// refused in the primitive form as in the relation's own name, as a fact, a
+/// head and an effect, and a claim of `any` takes it in both.
+#[dialog_common::test]
+fn it_refuses_a_value_of_several_parts_where_one_stands() -> Result<()> {
+    for value in ["[1 2]", "[]", "'(1 2)", "{:k 1}", "{}", "#{1 2}", "#{}"] {
+        for kind in [
+            "text",
+            "natural",
+            "boolean",
+            "entity",
+            "keyword",
+            "bytes",
+            "[:lo :hi]",
+            "any",
+        ] {
+            let claims = format!("(claim (:c/go natural) :xyz.c/go)(claim (:c/v {kind}) :xyz.c/v)");
+            let stored = |layer: &str, of: &str| {
+                format!("({layer} claim-one {{:the :xyz.c/v :of {of} :is {value}}})")
+            };
+            let own = |of: &str| format!("({of} :c/v {value})");
+            for (named, primitive) in [
+                (
+                    format!("(assert {})", own("c:1")),
+                    format!("(assert {})", stored(":memory", "c:1")),
+                ),
+                (
+                    rule("deduce", "(?e :c/go _)", &own("?e")),
+                    rule("deduce", "(?e :c/go _)", &stored("_", "?e")),
+                ),
+                (
+                    rule("induce", "(?e :c/go _)", &own("?e")),
+                    rule("induce", "(?e :c/go _)", &stored(":memory", "?e")),
+                ),
+                (
+                    format!("(effect (?e :c/go _) (assert {}))", own("?e")),
+                    format!("(effect (?e :c/go _) (assert {}))", stored(":memory", "?e")),
+                ),
+            ] {
+                for text in [named, primitive] {
+                    let found = refusals(&claims, &text)?;
+                    match kind {
+                        "any" => assert!(found.is_empty(), "{text}: {found:?}"),
+                        _ => assert!(
+                            matches!(found.as_slice(), [Error::Refused(_)]),
+                            "{kind}: {text}: {found:?}"
+                        ),
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -239,13 +294,13 @@ async fn it_writes_what_a_claim_takes() -> Result<()> {
     }
     // A relation no claim names takes any value.
     notebook.submit(&wrote(":xyz.c/none", "7")).await?;
-    let none = "(select (_ claim/one {:the :xyz.c/none :of ?e :is ?x}))";
+    let none = "(select (_ claim-one {:the :xyz.c/none :of ?e :is ?x}))";
     assert_eq!(rows(&mut notebook, none).await?.len(), 1);
     // A variable read as the claim's type is concluded.
     let text = rule(
         "induce",
         &premise(":xyz.c/any", "(text ?x)"),
-        "(:memory claim/one {:the :xyz.c/t :of ?e :is ?x})",
+        "(:memory claim-one {:the :xyz.c/t :of ?e :is ?x})",
     );
     notebook.submit(&text).await?;
     notebook.submit(r#"(assert (c:3 :c/any "y"))"#).await?;
@@ -269,9 +324,9 @@ async fn it_retracts_a_value_the_claim_does_not_take() -> Result<()> {
         .from(&other.branch)
         .perform(&main.operator)
         .await?;
-    let raw = "(select (_ claim/one {:the :xyz.c/t :of ?e :is ?x}))";
+    let raw = "(select (_ claim-one {:the :xyz.c/t :of ?e :is ?x}))";
     assert_eq!(rows(&mut main, raw).await?.len(), 1);
-    main.submit("(retract (:memory claim/one {:the :xyz.c/t :of c:1 :is 7}))")
+    main.submit("(retract (:memory claim-one {:the :xyz.c/t :of c:1 :is 7}))")
         .await?;
     assert_eq!(rows(&mut main, raw).await?, Vec::<String>::new());
     Ok(())
@@ -291,7 +346,7 @@ async fn it_runs_a_peers_rule_that_concludes_against_the_claim() -> Result<()> {
     let text = rule(
         "deduce",
         &premise(":xyz.c/n", "?x"),
-        "(_ claim/one {:the :xyz.c/t :of ?e :is ?x})",
+        "(_ claim-one {:the :xyz.c/t :of ?e :is ?x})",
     );
     assert!(
         matches!(refusals(&held(), &text)?.as_slice(), [Error::Mistyped(_)]),
@@ -305,7 +360,7 @@ async fn it_runs_a_peers_rule_that_concludes_against_the_claim() -> Result<()> {
         .await?;
     let by_claim = "(select (?e :c/t ?x))";
     assert_eq!(rows(&mut main, by_claim).await?, [r#"(c:2 :c/t "x")"#]);
-    let raw = "(select (_ claim/one {:the :xyz.c/t :of ?e :is ?x}))";
+    let raw = "(select (_ claim-one {:the :xyz.c/t :of ?e :is ?x}))";
     assert_eq!(rows(&mut main, raw).await?.len(), 2, "the peer's rule runs");
     main.submit(r#"(assert (c:3 :c/t "y"))"#).await?;
     assert_eq!(
@@ -326,7 +381,7 @@ fn it_takes_the_primitive_form_of_a_rule_it_takes() -> Result<()> {
             rule(
                 "induce",
                 &premise(":xyz.c/any", "(text ?x)"),
-                "(:memory claim/one {:the :xyz.c/t :of ?e :is ?x})",
+                "(:memory claim-one {:the :xyz.c/t :of ?e :is ?x})",
             ),
         ),
         (
@@ -334,7 +389,7 @@ fn it_takes_the_primitive_form_of_a_rule_it_takes() -> Result<()> {
             rule(
                 "induce",
                 &premise(":xyz.c/n", "(natural ?x)"),
-                "(:memory claim/one {:the :xyz.c/any :of ?e :is ?x})",
+                "(:memory claim-one {:the :xyz.c/any :of ?e :is ?x})",
             ),
         ),
     ] {
@@ -396,7 +451,7 @@ fn it_judges_a_write_beside_a_named_read_as_in_the_own_name() -> Result<()> {
         for write in types {
             let claims = format!("(claim (:c/a {read}) :xyz.c/a)(claim (:c/b {write}) :xyz.c/b)");
             for (kind, layer) in [("induce", ":memory"), ("deduce", "_")] {
-                let head = format!("({layer} claim/one {{:the :xyz.c/b :of ?e :is ?x}})");
+                let head = format!("({layer} claim-one {{:the :xyz.c/b :of ?e :is ?x}})");
                 let own = refusals(&claims, &rule(kind, "(?e :c/a ?x)", "(?e :c/b ?x)"))?;
                 let primitive = refusals(&claims, &rule(kind, "(?e :c/a ?x)", &head))?;
                 let said = |errors: &[Error]| -> Vec<_> {
@@ -420,7 +475,7 @@ fn it_judges_a_write_beside_a_named_read_as_in_the_own_name() -> Result<()> {
 /// claim of what is read says that type.
 #[dialog_common::test]
 fn it_refuses_a_primitive_read_of_any_into_every_type() -> Result<()> {
-    let write = "claim/one {:the :xyz.c/b :of ?e :is ?x})";
+    let write = "claim-one {:the :xyz.c/b :of ?e :is ?x})";
     for target in [
         "text",
         "natural",
@@ -435,7 +490,7 @@ fn it_refuses_a_primitive_read_of_any_into_every_type() -> Result<()> {
         for (kind, layer) in [("induce", ":memory"), ("deduce", "_")] {
             let text = rule(
                 kind,
-                "(_ claim/one {:the :xyz.c/a :of ?e :is ?x})",
+                "(_ claim-one {:the :xyz.c/a :of ?e :is ?x})",
                 &format!("({layer} {write}"),
             );
             let claims = |read: &str| {

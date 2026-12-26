@@ -4848,7 +4848,7 @@ Why: which numbers are equal does not depend on what else a rule reads.
 
 [#1874](https://github.com/dialog-db/dialog-db/pull/1874), for [#1296](https://github.com/dialog-db/dialog-db/issues/1296).
 
-`(:memory claim/one {:the :xyz.c/t :of c:5 :is 7})` stored a 7 under a relation
+`(:memory claim-one {:the :xyz.c/t :of c:5 :is 7})` stored a 7 under a relation
 claimed `text`, where `(c:5 :c/t 7)` is refused. A read by the claim did not
 answer it, and a read by `any` answered it alone.
 
