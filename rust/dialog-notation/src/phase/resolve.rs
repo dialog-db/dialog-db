@@ -444,6 +444,7 @@ fn together(
         .collect();
     at_members(tied_across_number_types(&asked, relations))?;
     at_members(tied_to_what_its_read_cannot_hold(&premises, relations))?;
+    at_members(tied_to_what_no_unless_holds(&asked, relations))?;
     at_members(read_as_disjoint_types(&premises, relations))
 }
 
@@ -4163,8 +4164,7 @@ pub(super) fn typed_reads(
 /// equality as written (`closed_deduce`), so it is refused here alike,
 /// never answered through the read's type (#1078), and so is a select,
 /// which keeps a tie to a number its read reads (`closed_select`). A read
-/// under `unless` does not count: a number it cannot hold makes it
-/// exclude nothing, and the body still holds (#1171).
+/// under `unless` is asked by [`tied_to_what_no_unless_holds`].
 pub(crate) fn tied_to_what_its_read_cannot_hold(
     premises: &[Syntax],
     relations: &Relations,
@@ -4232,6 +4232,65 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
                      {word}: `{constant}` is no {word}, so the body holds of nothing"
                 )),
             ));
+        }
+    }
+    refused
+}
+
+/// Each positive `=` among `premises` that ties a variable, directly or
+/// through others, to a constant that a read under `unless` of it cannot
+/// hold: `(unless (?p :a/i ?x)) (?x = 3.5)`. The `unless` never matches and
+/// leaves nothing out, which its author does not mean: it is refused as
+/// `(unless (?p :a/i 3.5))` is, whatever else reads the variable (the
+/// maintainer, 2026-12-22, on #1171). What a peer wrote so runs.
+pub(crate) fn tied_to_what_no_unless_holds(
+    premises: &[Syntax],
+    relations: &Relations,
+) -> Vec<(Syntax, Error)> {
+    let mut negated: Vec<Member> = Vec::new();
+    for premise in premises.iter().filter(|it| it.applies() == Some("unless")) {
+        let items = premise.operand().map(|operand| operand.items.as_slice());
+        for item in items.unwrap_or_default() {
+            negated.extend(members_of(item));
+        }
+    }
+    if negated.is_empty() {
+        return Vec::new();
+    }
+    let root = super::view::tied_classes(premises);
+    let class = |name: &str| super::view::class_of(&root, name);
+    let mut refused: Vec<(Syntax, Error)> = Vec::new();
+    for premise in premises {
+        let Some((this, constant)) = (match formula_parts(premise) {
+            Some((Syntax::Variable(this), "=", constant @ Syntax::Constant(_)))
+            | Some((constant @ Syntax::Constant(_), "=", Syntax::Variable(this))) => {
+                Some((this, constant))
+            }
+            _ => None,
+        }) else {
+            continue;
+        };
+        let held = class(this);
+        // Said by the relation and the constant: a closure may have renamed
+        // the variables, by the order they are tied in.
+        let misread = negated.iter().filter_map(|read| {
+            let (Some(subject), relation, value) = fact_parts(&read.form)? else {
+                return None;
+            };
+            let name = relation.as_label()?;
+            let claim = relations.fitting(name, subject, &value, false).ok()?;
+            let mut names = Vec::new();
+            value.variables(&mut names);
+            let tied = names.into_iter().find(|name| class(name) == held)?;
+            let written = super::compile::substitute(&value, &tied, constant);
+            Some(format!(
+                "`{constant}` is tied to what `:{name}` reads under `unless`, and {}: the \
+                 `unless` would leave nothing out",
+                claim.value.misfit(&written)?
+            ))
+        });
+        if let Some(why) = misread.min() {
+            refused.push((premise.clone(), Error::Refused(why)));
         }
     }
     refused

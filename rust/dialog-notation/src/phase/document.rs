@@ -1224,16 +1224,20 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
             continue;
         };
         let premises: Vec<Syntax> = premises.into_iter().map(|(_, part)| part.clone()).collect();
-        // What an effect or an `induce` reads is not closed, so a constant
-        // tied to a variable of another type is refused here.
-        let mistyped = || match tree.applies() {
-            Some("effect" | "induce") => super::closure::mistyped(&premises).err(),
-            _ => None,
+        // A select, and a `concept` or a `deduce` of one fact, is closed
+        // later, which refuses equalities that cannot hold together. What
+        // every other form reads is not closed, so it is refused here.
+        let closed = match tree.applies() {
+            Some("select") => true,
+            Some("concept" | "deduce") => operand.items.first().is_some_and(is_fact),
+            _ => false,
         };
         match super::closure::self_held(&premises) {
             Ok(()) => {
-                let errors = mistyped().into_iter().flatten();
-                contradicted.extend(errors.map(|error| (at, (Path::new(), error))));
+                if !closed && let Err(errors) = super::closure::contradicted(&premises) {
+                    let errors = errors.into_iter();
+                    contradicted.extend(errors.map(|error| (at, (Path::new(), error))));
+                }
             }
             Err(errors) => {
                 refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));

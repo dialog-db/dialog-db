@@ -1,0 +1,135 @@
+//! A form whose premises no value meets, or whose `unless` leaves nothing
+//! out, is refused where it is written, in every form and every order
+//! (#1849, #1274).
+use anyhow::Result;
+use dialog_notation::{Analyzer, Error, check};
+use std::collections::BTreeSet;
+
+#[path = "support/spellings.rs"]
+mod spellings;
+use spellings::orders;
+
+const CLAIMS: &str = "
+    (claim (:n/f float) :xyz.n/f)
+    (claim (:n/int integer) :xyz.n/int)
+    (claim (:n/nat natural) :xyz.n/nat)
+    (claim (:n/t text) :xyz.n/t)
+    (claim (:n/s [:a :b]) :xyz.n/s)
+    (claim (:out/f* any) :xyz.out/f)";
+
+/// Each form that holds premises, `%` where they stand.
+const FORMS: [&str; 6] = [
+    "(select (?n :n/f ?f) %)",
+    "(deduce (?n :out/f* ?f) (?n :n/f ?f) %)",
+    "(deduce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
+    "(induce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
+    "(concept (?n :it/is {:f ?f}) (?n :n/f ?f) %)",
+    "(effect (?n :n/f ?f) @name :app/effect % (assert (?n :out/f* ?f)))",
+];
+
+/// What the check refuses `document` for.
+fn refused(document: &str) -> Result<Vec<Error>> {
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, CLAIMS);
+    let faults: Vec<_> = claims.refusals().collect();
+    assert!(faults.is_empty(), "{faults:?}");
+    analyzer.applied(&claims);
+    Ok(check(&analyzer, document)
+        .refusals()
+        .filter_map(|said| said.refusal.clone())
+        .collect())
+}
+
+/// Each form over `premises`, in every order, is refused for as many
+/// problems as `whys` has, each `Refused` and holding one of them, in the
+/// same words in every order.
+fn assert_refused(premises: &[&str], whys: &[&str]) -> Result<()> {
+    let mut wrong = Vec::new();
+    for form in FORMS {
+        let mut first: Option<BTreeSet<String>> = None;
+        for order in orders(premises) {
+            let document = form.replace('%', &order.join(" "));
+            let found = refused(&document)?;
+            let said: BTreeSet<String> = found.iter().map(Error::to_string).collect();
+            let each = found.iter().all(|error| matches!(error, Error::Refused(_)))
+                && found.len() == whys.len()
+                && whys
+                    .iter()
+                    .all(|why| said.iter().any(|said| said.contains(why)));
+            if !each || &said != first.get_or_insert(said.clone()) {
+                wrong.push(format!("{document}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Each form over `premises`, in every order, is accepted.
+fn assert_accepted(premises: &[&str]) -> Result<()> {
+    for form in FORMS {
+        for order in orders(premises) {
+            let document = form.replace('%', &order.join(" "));
+            let found = refused(&document)?;
+            assert!(found.is_empty(), "{document}: {found:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Equalities that tie a variable to two values, directly or through
+/// others, are refused, each such variable by itself.
+#[dialog_common::test]
+fn it_refuses_equalities_no_value_meets() -> Result<()> {
+    assert_refused(&["(?y = 1)", "(?y = 2)"], &["?y is tied to both 1 and 2"])?;
+    assert_refused(&["(?y = \"a\")", "(?y = \"b\")"], &["?y is tied to both"])?;
+    assert_refused(
+        &["(?a = 1)", "(?a = ?b)", "(?b = 2)"],
+        &["tied to both 1 and 2"],
+    )?;
+    assert_refused(
+        &["(?a = 1)", "(?a = 2)", "(?b = 3)", "(?b = 4)"],
+        &["?a is tied to both 1 and 2", "?b is tied to both 3 and 4"],
+    )
+}
+
+/// One number written in two ways is one value.
+#[dialog_common::test]
+fn it_accepts_one_number_tied_twice() -> Result<()> {
+    assert_accepted(&["(?y = 1)", "(?y = 1.0)"])
+}
+
+/// An `unless` whose read cannot hold what its variable is tied to never
+/// matches, and is refused as the constant written into the read is.
+#[dialog_common::test]
+fn it_refuses_an_unless_that_leaves_nothing_out() -> Result<()> {
+    for (read, constant, why) in [
+        (":n/int", "3.5", "`3.5` is no integer"),
+        (":n/nat", "-3", "`-3` is no natural"),
+        (":n/nat", "1.5", "`1.5` is no natural"),
+        (":n/nat", "\"u\"", "is no natural"),
+        (":n/t", "3", "`3` is no text"),
+        (":n/s", ":c", "`:c` is no "),
+    ] {
+        let unless = format!("(unless (?n {read} ?k))");
+        let tie = format!("(?k = {constant})");
+        assert_refused(&[&unless, &tie], &[why])?;
+        let tie = format!("(?j = {constant})");
+        assert_refused(&[&unless, "(?j = ?k)", &tie], &[why])?;
+        let written = format!("(unless (?n {read} {constant}))");
+        assert_refused(&[&written], &[why])?;
+    }
+    // Whatever else reads the variable.
+    assert_refused(
+        &["(?n :n/int ?k)", "(unless (?n :n/nat ?k))", "(?k = -3)"],
+        &["`-3` is no natural"],
+    )
+}
+
+/// An `unless` that may match is accepted.
+#[dialog_common::test]
+fn it_accepts_an_unless_that_may_match() -> Result<()> {
+    assert_accepted(&["(unless (?n :n/int ?k))", "(?k = 3)"])?;
+    assert_accepted(&["(unless (?n :n/int ?k))", "(?k = 3.0)"])?;
+    assert_accepted(&["(unless (?n :n/s ?k))", "(?k = :a)"])
+}

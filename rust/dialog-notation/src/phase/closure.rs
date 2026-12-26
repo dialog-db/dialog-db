@@ -678,18 +678,20 @@ pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Vec<Error>> {
     held_by_itself(body, &mut classes, &consumed)
 }
 
-/// Refuses premises, `body`, that tie a variable to a constant the type
-/// written on it does not hold ([`fits`]): the refusal a definition's
-/// closure makes ([`closed`]), made of an effect's, which is not closed.
-/// Premises whose equalities tie a variable to two constants are left to
-/// what refuses them.
-pub(crate) fn mistyped(body: &[Syntax]) -> Result<(), Vec<Error>> {
+/// Refuses premises, `body`, that tie a variable to two constants, or to one
+/// the type written on it does not hold ([`fits`]): the refusals a
+/// definition's closure makes ([`closed`]), made of a form that is not
+/// closed, which would be kept and never hold (#1849).
+pub(crate) fn contradicted(body: &[Syntax]) -> Result<(), Vec<Error>> {
+    let mut found = Vec::new();
+    for premise in body {
+        optional_fields(premise, &mut found);
+    }
+    let optional = optional_only(body, &found);
+    let (mut classes, _) = tie(body, &optional)?;
     if types_asserted(body).is_empty() {
         return Ok(());
     }
-    let Ok((mut classes, _)) = tie(body, &BTreeSet::new()) else {
-        return Ok(());
-    };
     let tied = classes.members(&[]);
     fits(&tied, &classes, body)
 }

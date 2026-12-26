@@ -743,42 +743,32 @@ async fn it_keeps_a_deduce_tie_to_a_number_exact() -> Result<()> {
 }
 
 /// A number tied to a variable read where the body must hold and under
-/// `unless` by a type that cannot hold it is answered, not refused: the
-/// `unless` excludes nothing for that number, so the body holds of each
-/// row its positive read matches. The integers that are no natural `-3`
-/// are x:3, and the floats `3.5` that are no integer are x:4, in the
-/// select and the deduce alike. Whether a number written into such a read
-/// is accepted too is #1171.
+/// `unless` by a type that cannot hold it is refused, as one written into the
+/// read under `unless` is: the `unless` would leave nothing out (the
+/// maintainer, 2026-12-22, on #1171: refused "in every spelling").
 #[dialog_common::test]
-async fn it_answers_a_tie_its_negated_read_cannot_hold() -> Result<()> {
-    let mut wrong = Vec::new();
-    for (at, (body, expected)) in [
-        ("(?p :a/i ?x) (unless (?p :a/n ?x)) (?x = -3)", "x:3"),
-        ("(?p :a/f ?x) (unless (?p :a/i ?x)) (?x = 3.5)", "x:4"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+async fn it_refuses_a_tie_its_negated_read_cannot_hold() -> Result<()> {
+    for body in [
+        "(?p :a/i ?x) (unless (?p :a/n ?x)) (?x = -3)",
+        "(?p :a/f ?x) (unless (?p :a/i ?x)) (?x = 3.5)",
+    ] {
         let mut notebook = notebook(&facts()).await?;
-        let (_, said) = notebook
-            .submit(&format!("(claim (:u{at}/v any) :xyz.u{at}/v)"))
-            .await?;
+        let (_, said) = notebook.submit("(claim (:u/v any) :xyz.u/v)").await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
-        let selected = answered(&mut notebook, &format!("(select {body})")).await?;
-        let document = format!("(deduce (?p :u{at}/v ?x) {body})");
-        match notebook.submit(&document).await {
-            Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
-            other => {
-                wrong.push(format!("{document}: {:?}", other.map(|(_, said)| said)));
-                continue;
-            }
-        }
-        let concluded = answered(&mut notebook, &format!("(select (?p :u{at}/v ?v))")).await?;
-        if selected != set(&[expected]) || concluded != selected {
-            wrong.push(format!("{body}: select {selected:?}, deduce {concluded:?}"));
+        for document in [
+            format!("(select {body})"),
+            format!("(deduce (?p :u/v ?x) {body})"),
+        ] {
+            let refused = notebook.submit(&document).await;
+            assert!(
+                matches!(
+                    refused.as_ref().map_err(|error| error.downcast_ref()),
+                    Err(Some(dialog_notation::Error::Refused(why))) if why.contains("is no ")
+                ),
+                "{document}: {refused:?}"
+            );
         }
     }
-    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     Ok(())
 }
 

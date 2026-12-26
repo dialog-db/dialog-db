@@ -342,8 +342,8 @@ async fn it_elects_by_a_tied_constant_in_a_layer() -> Result<()> {
 }
 
 /// A number tied beside a read of another number type is compared by its
-/// value within `unless`, and through no type's lens: `1.5` is no integer, so
-/// the read of `1` under `unless` never matches it.
+/// value within `unless`, and through no type's lens. `1.5` is no integer, so
+/// a read of an integer under `unless` never matches it, and is refused.
 #[dialog_common::test]
 async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
     for (stored, constant, expected) in [("1", "1", false), ("1", "2", true), ("2", "1", true)] {
@@ -376,6 +376,14 @@ async fn it_reads_a_tied_number_through_no_lens_within_unless() -> Result<()> {
         .submit("(claim (:c/i integer) :xyz.c/i) (assert (t:1 :c/i 1)) (assert (t:1 :c/w 1.5))")
         .await?;
     let body = "(?t :c/w ?v) (?v = 1.5) (unless (?t :c/i ?v))";
-    assert!(holds(&mut notebook, &format!("(select {body})")).await?);
+    let refused = notebook.submit(&format!("(select {body})")).await;
+    assert!(
+        matches!(
+            refused.as_ref().map_err(|error| error.downcast_ref()),
+            Err(Some(dialog_notation::Error::Refused(why)))
+                if why.contains("`1.5` is no integer")
+        ),
+        "{refused:?}"
+    );
     Ok(())
 }
