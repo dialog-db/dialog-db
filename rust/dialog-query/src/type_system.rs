@@ -1674,6 +1674,25 @@ impl Type {
         }
     }
 
+    /// What this type reads a number as and nothing else of it: its number
+    /// types and the sized ones it reads through. `None` where it holds none.
+    pub(crate) fn number_reading(&self) -> Option<Type> {
+        let numbers = self.primitive_part().intersect(Primitive::NUMBERS)?;
+        let views = self.refinement().map(|refinement| &refinement.views);
+        Some(match views.filter(|views| !views.is_empty()) {
+            // A sized type reads a number the same whichever number types it
+            // is met with.
+            Some(views) => Type::Refined(
+                Primitive::NUMBERS,
+                Refinement {
+                    views: *views,
+                    ..Refinement::default()
+                },
+            ),
+            None => Type::Primitive(numbers),
+        })
+    }
+
     /// This type with every number, each read as it is stored: its other
     /// members and refinements stay, and what it reads a number through goes.
     pub(crate) fn reading_every_number(&self) -> Type {

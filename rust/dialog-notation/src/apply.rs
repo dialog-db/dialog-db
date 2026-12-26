@@ -43,7 +43,9 @@ use dialog_effects::authority::Attest;
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::Publish;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt as _};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use dialog_corpus::{Entity, Relation, Statement, Value, ValueDataType, memory_layer};
@@ -61,6 +63,8 @@ use crate::live::{Live, LiveError, Reader};
 use futures_util::future::try_join;
 
 use crate::store::{LeftOut, Read, Rows};
+use crate::view::leveled::{CHAINS_AT_ONCE, Leveled};
+use crate::view::shape::Subscription;
 use crate::written::Segment;
 use crate::{Analyzer, Checked, Declaration, Diagnostic, Error, Step, StoredClaim, Syntax};
 
@@ -939,11 +943,134 @@ pub struct FormAnswer {
     pub left_out: Vec<LeftOut>,
 }
 
+/// How many of a document's queries, selects and views are read at once: a
+/// document may hold any number.
+///
+/// It multiplies with how many lists of one page are ([`CHAINS_AT_ONCE`]):
+/// 64 pages of 16 lists would be 1,024 reads at once. Where a document's
+/// views have more than [`LISTS_AT_ONCE`] lists, each reads fewer of its own
+/// together ([`chains_at_once`]).
+const READS_AT_ONCE: usize = 64;
+
+/// How many lists of all the views read at once are read together. Over six
+/// connections more were no faster: 64 pages of 16 lists take as long 2
+/// lists of each at once as 16.
+const LISTS_AT_ONCE: usize = 128;
+
+/// How many lists of each of `views` are read at once: as many as a view
+/// read alone, unless they have too many together.
+fn chains_at_once<'a>(views: impl Iterator<Item = &'a Subscription>) -> usize {
+    let (views, lists) = views.fold((0, 0), |(views, lists), view| {
+        (views + 1, lists + view.shaped.count())
+    });
+    match lists <= LISTS_AT_ONCE {
+        true => CHAINS_AT_ONCE,
+        false => (LISTS_AT_ONCE / READS_AT_ONCE.min(views)).min(CHAINS_AT_ONCE),
+    }
+}
+
+/// What one step that asks answers, and what its reads left out.
+type Answered = Result<(Vec<Syntax>, Vec<LeftOut>), LiveError>;
+
+/// What `asked`, the step at `step`, answers, `chains` lists of a view read
+/// at once.
+async fn ask<S: Read<E>, E: Reader>(
+    store: &S,
+    live: &Live,
+    step: usize,
+    asked: &Step,
+    chains: usize,
+    env: &E,
+) -> (usize, Answered) {
+    let answered = match asked {
+        Step::Query(query) => rows(store, query, env)
+            .await
+            .map(|read| (read.rows, read.left_out)),
+        Step::Subscribed(view) => match view.leveled(live) {
+            Ok(mut leveled) => view.answer_from(&mut leveled, env, chains).await,
+            Err(error) => Err(error),
+        },
+        _ => Ok((Vec::new(), Vec::new())),
+    };
+    (step, answered)
+}
+
+/// What `view`, the step at `step`, answers through `leveled`, its levels,
+/// `chains` lists of it read at once.
+async fn poll<E: Reader>(
+    step: usize,
+    view: &Subscription,
+    leveled: &mut Leveled,
+    chains: usize,
+    env: &E,
+) -> (usize, Answered) {
+    (step, view.answer_from(leveled, env, chains).await)
+}
+
+/// Whether `error` is of the store or the network, and so may not come again:
+/// not of what the step asks.
+fn may_pass(error: &LiveError) -> bool {
+    matches!(
+        error,
+        LiveError::Evaluation(EvaluationError::Store(_) | EvaluationError::UnreadLayer { .. })
+    )
+}
+
+/// What each of `asks`, steps that ask, answers. None reads what another
+/// answers, so they are read together, a bounded number at once.
+async fn ask_together<'a, S, E>(
+    store: &S,
+    live: &Live,
+    asks: impl Iterator<Item = (usize, &'a Step)> + Clone,
+    env: &E,
+) -> BTreeMap<usize, Answered>
+where
+    S: Read<E> + dialog_common::ConditionalSync,
+    E: Reader,
+{
+    let chains = chains_at_once(asks.clone().filter_map(|(_, asked)| match asked {
+        Step::Subscribed(view) => Some(&**view),
+        _ => None,
+    }));
+    // Those that lay a fold on the session overlay wait for the others:
+    // laying one moves the session, which a view reads again for.
+    let mut plain = Vec::new();
+    let mut laying = Vec::new();
+    for (step, asked) in asks {
+        match asked {
+            Step::Subscribed(view) if !view.shaped.laid.is_empty() => laying.push((step, view)),
+            _ => plain.push(Box::pin(ask(store, live, step, asked, chains, env))),
+        }
+    }
+    let mut read: BTreeMap<usize, Answered> =
+        stream::iter(plain).buffered(READS_AT_ONCE).collect().await;
+    for together in laying.chunks(READS_AT_ONCE) {
+        // Every fold is laid before any view is read, and taken off once
+        // all have been.
+        let mut views = Vec::with_capacity(together.len());
+        for (step, view) in together {
+            match view.leveled(live) {
+                Ok(leveled) => views.push((*step, view, leveled)),
+                Err(error) => {
+                    read.insert(*step, Err(error));
+                }
+            }
+        }
+        let mut polls = Vec::with_capacity(views.len());
+        for (step, view, leveled) in &mut views {
+            polls.push(Box::pin(poll(*step, view, leveled, chains, env)));
+        }
+        read.extend(join_all(polls).await);
+    }
+    read
+}
+
 /// The answers to the queries, selects and views of `checked`, form by
 /// form, read from `store` as it stands: after the caller committed
 /// what [`stage`] staged, what the whole document left. A form that
 /// cannot be answered says why in its own entry, and the forms after it
-/// are answered still.
+/// are answered still. They are read together, a bounded number at once,
+/// and those that fail on the store or the network once more.
 ///
 /// `store` is a [`Branch`] or a [`Stack`](dialog_repository::Stack) over
 /// one. A document staged through a stack is answered through the same
@@ -956,21 +1083,40 @@ where
     E: Reader,
 {
     let live: Live = store.into();
+    let no_names = BTreeMap::new();
+    let asks = || {
+        checked
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| matches!(step, Step::Query(_) | Step::Subscribed(_)))
+    };
+    let mut read = ask_together(store, &live, asks(), env).await;
+    // Steps read together share the request for a block, and so its failure.
+    // Those it failed are read once more, together, so that one request
+    // dropped fails none of them. Once: a link that is down stays down.
+    let failed: BTreeSet<usize> = read
+        .iter()
+        .filter(|(_, answered)| matches!(answered, Err(error) if may_pass(error)))
+        .map(|(step, _)| *step)
+        .collect();
+    if !failed.is_empty() {
+        let again = asks().filter(|(step, _)| failed.contains(step));
+        read.extend(ask_together(store, &live, again, env).await);
+    }
     let mut answers = Answers::default();
-    for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
-        let no_names = BTreeMap::new();
-        let (answered, left_out, names) = match step {
-            Step::Query(query) => match rows(store, query, env).await {
-                Ok(read) => (Ok(read.rows), read.left_out, &query.names),
-                Err(error) => (Err(error), Vec::new(), &query.names),
-            },
-            Step::Subscribed(subscription) => {
-                match subscription.answer_reported(&live, env).await {
-                    Ok((rows, left_out)) => (Ok(rows), left_out, &no_names),
-                    Err(error) => (Err(error), Vec::new(), &no_names),
-                }
-            }
-            _ => continue,
+    for (step, asked) in asks() {
+        let Some(at) = checked.step_forms.get(step) else {
+            continue;
+        };
+        let (answered, left_out) = match read.remove(&step) {
+            Some(Ok((rows, left_out))) => (Ok(rows), left_out),
+            Some(Err(error)) => (Err(error), Vec::new()),
+            None => continue,
+        };
+        let names = match asked {
+            Step::Query(query) => &query.names,
+            _ => &no_names,
         };
         for left in &left_out {
             let diagnostic = Diagnostic::left_out(
