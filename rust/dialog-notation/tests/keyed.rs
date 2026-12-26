@@ -589,7 +589,7 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
             "(?t :r/key ?k)",
             "(?t :r/derived* ?k)",
             "(?t :r/keyed {:k ?k})",
-            "(?t :r/key ?m) ({:first ?m :second \"\"} text/concatenate ?k)",
+            "(?t :r/key ?m) ({:first ?m :second \"\"} text-concatenate ?k)",
         ] {
             let mut notebook = Notebook::open().await?;
             notebook.submit(LISTS).await?;

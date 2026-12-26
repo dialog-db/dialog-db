@@ -1300,23 +1300,46 @@ impl Ephemeral {
         before: &EphemeralRevision,
         relations: &BTreeSet<Relation>,
     ) -> bool {
-        let state = self.state.read();
-        if state.now.revision() == *before {
+        self.touched_between(before, &self.revision(), relations)
+    }
+
+    /// [`touched_since`](Self::touched_since), of what the instants after
+    /// `before` up to `after` changed and none that followed: also `true`
+    /// where `after` is no revision this line remembers.
+    pub(crate) fn touched_between(
+        &self,
+        before: &EphemeralRevision,
+        after: &EphemeralRevision,
+        relations: &BTreeSet<Relation>,
+    ) -> bool {
+        if before == after {
             return false;
         }
+        let state = self.state.read();
         let started = EphemeralRevision {
             sequence: 0,
             hash: Blake3Hash::from([0; 32]),
         };
+        let at = |instant: &Instant, revision: &EphemeralRevision| {
+            instant.sequence == revision.sequence && instant.hash == revision.hash
+        };
         let mut log = state.log.iter();
         // The instants after `before`, which the log holds or began with.
         let known = (*before == started && log.clone().next().is_some_and(|at| at.sequence == 1))
-            || log.any(|at| at.sequence == before.sequence && at.hash == before.hash);
-        !known
-            || log.any(|instant| {
-                let moved = instant.asserted.iter().chain(&instant.retracted);
-                moved.into_iter().any(|fact| relations.contains(&fact.the))
-            })
+            || log.any(|instant| at(instant, before));
+        if !known {
+            return true;
+        }
+        for instant in log {
+            let mut moved = instant.asserted.iter().chain(&instant.retracted);
+            if moved.any(|fact| relations.contains(&fact.the)) {
+                return true;
+            }
+            if at(instant, after) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Sort keys of every fact this line hides beneath it, keyed under
@@ -1382,6 +1405,18 @@ impl Ephemeral {
 /// The reads of a line, answered from the state they read: the live
 /// line reads its current one, under its lock, and a [`Frozen`] value
 /// the one it was taken at. See the matching methods of [`Ephemeral`].
+impl From<Frozen> for Ephemeral {
+    /// A line of its own that stands as `line` did, at its revision and
+    /// with none of its instants: a write into the line `line` was taken of
+    /// never reaches it.
+    fn from(line: Frozen) -> Self {
+        Self {
+            state: Arc::new(RwLock::new(State::from(line))),
+            guarded: false,
+        }
+    }
+}
+
 impl Frozen {
     /// The line's identity as of this value.
     pub fn revision(&self) -> EphemeralRevision {
