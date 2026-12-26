@@ -6,6 +6,10 @@ use dialog_corpus::DialogCorpusError;
 use super::behind::{LOG, commit_without, root};
 use super::*;
 use crate::{CommitError, WaitingEffect};
+#[allow(unused_imports)]
+use crate::helpers::arrive;
+#[allow(unused_imports)]
+use dialog_corpus::Statement as _;
 
 const CHANNEL: &str = "channel:";
 const SESSION: &str = "session:";
@@ -311,4 +315,81 @@ on_both_providers! {
     refuses:
         it_refuses_what_no_later_commit_would_find_on_a_volatile_replica,
         it_refuses_what_no_later_commit_would_find_on_a_filesystem_replica;
+}
+
+fn zz_change(op: &str) -> Result<Changes> {
+    let mut changes = Changes::new();
+    match op.trim_start_matches('P') {
+        "S1" => done(&["doc:1"])?.assert(&mut changes),
+        "S2" => done(&["doc:2"])?.assert(&mut changes),
+        "G1" => gone("doc:1")?.assert(&mut changes),
+        "E-" => effect(None, None)?.retract(&mut changes),
+        "E+" => effect(None, None)?.assert(&mut changes),
+        "N" => note("doc:9")?.assert(&mut changes),
+        _ => unreachable!(),
+    }
+    Ok(changes)
+}
+
+#[dialog_common::test]
+async fn zz_sequences() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let minted = mint_apart(&repo, &operator, "rows", note("doc:30")?).await?;
+    let ops = ["S1", "S2", "G1", "E-", "E+", "N", "PS1", "PG1", "PE-", "PE+"];
+    let mut scripts: Vec<Vec<&str>> = Vec::new();
+    for a in ops {
+        scripts.push(vec![a]);
+        for b in ops {
+            scripts.push(vec![a, b]);
+            for c in ops {
+                scripts.push(vec![a, b, c]);
+            }
+        }
+    }
+    let (mut same, mut total) = (0, 0);
+    for (at, script) in scripts.iter().enumerate() {
+        let mut ends = Vec::new();
+        for away in [false, true] {
+            let name = format!("z{at}-{away}");
+            let branch = holding(&repo, &operator, &name, vec![effect(None, None)?], &minted).await?;
+            let blocks: Vec<_> = if away { vec![(root(&minted), Fault::Away)] } else { vec![] };
+            let mut refused = Vec::new();
+            for op in script {
+                branch.refresh(&operator).await?;
+                let changes = zz_change(op)?;
+                if op.starts_with('P') {
+                    arrive(&branch, &operator, changes).await?;
+                    continue;
+                }
+                let before = branch.revision();
+                if let Err(error) = commit_without(&repo, &operator, &name, &blocks, changes).await {
+                    branch.refresh(&operator).await?;
+                    assert_eq!(before, branch.revision(), "{script:?} wrote on a refusal");
+                    refused.push(format!("{op}: {}", error.to_string().chars().take(40).collect::<String>()));
+                }
+            }
+            let waits = waiting(&repo, &operator, &name, &blocks).await?;
+            let waits = waits.iter().filter(|it| it.effect.is_some()).count();
+            HeldCaches::of(&operator).clear();
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            let early = fired(&branch, &operator).await?;
+            let [one, two] = after(&branch, &operator).await?;
+            let left = waiting(&repo, &operator, &name, &[]).await?.len();
+            ends.push((early, one, two, refused, waits, left));
+        }
+        total += 1;
+        let all = |end: &(Vec<String>, Vec<String>, Vec<String>, Vec<String>, usize, usize)| {
+            let mut rows = [end.0.clone(), end.1.clone(), end.2.clone()].concat();
+            rows.sort();
+            rows
+        };
+        if all(&ends[0]) == all(&ends[1]) && ends[1].3.is_empty() && ends[1].2.is_empty() && ends[1].5 == 0 {
+            same += 1;
+        } else {
+            println!("ZZ {script:?}\n   read {:?}\n   away {:?}", ends[0], ends[1]);
+        }
+    }
+    println!("ZZ same {same} of {total}");
+    Ok(())
 }
