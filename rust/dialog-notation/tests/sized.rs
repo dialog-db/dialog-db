@@ -1,8 +1,8 @@
-//! A sized type word, `:float64`, `:natural8`, `:integer128`, names
-//! the engine's sized type: an attribute claimed `float64` is
-//! the attribute the engine reads from the descriptor
-//! `{"as": "float:64"}`, with the same identity. The unsized words,
-//! `:float`, `:natural`, `:integer`, stay the engine's unsized types.
+//! A sized type word, `:natural8`, `:integer128`, names the engine's sized
+//! type: an attribute claimed `natural8` is the attribute the engine reads
+//! from the descriptor `{"as": "natural:8"}`, with the same identity. The
+//! unsized words, `:float`, `:natural`, `:integer`, stay the engine's
+//! unsized types, and a float has no sized one.
 
 #![allow(deprecated)]
 
@@ -18,7 +18,7 @@ mod session;
 use session::Notebook;
 
 /// The word each sized type is written with, and the type's entity.
-const SIZED: [(&str, &str); 12] = [
+const SIZED: [(&str, &str); 10] = [
     ("natural8", "natural:8"),
     ("natural16", "natural:16"),
     ("natural32", "natural:32"),
@@ -29,8 +29,6 @@ const SIZED: [(&str, &str); 12] = [
     ("integer32", "integer:32"),
     ("integer64", "integer:64"),
     ("integer128", "integer:128"),
-    ("float32", "float:32"),
-    ("float64", "float:64"),
 ];
 
 /// The descriptor of the claim declaring `:reading/size` with type `{word}`.
@@ -98,8 +96,8 @@ fn it_keeps_an_unsized_word_the_unsized_type() {
 #[dialog_common::test]
 fn it_tells_a_sized_attribute_from_its_unsized_one() {
     assert_ne!(
-        declared("float64").reference(),
-        declared("float").reference()
+        declared("natural8").reference(),
+        declared("natural").reference()
     );
 }
 
@@ -117,16 +115,114 @@ fn it_refuses_a_size_the_engine_has_no_type_for() {
     );
 }
 
+/// A float has no size: `float32` and `float64` are refused wherever a type
+/// is written, each as the word it is and at the way to it, and nothing of
+/// the document is kept.
+#[dialog_common::test]
+async fn it_refuses_a_sized_float_wherever_a_type_is_written() -> Result<()> {
+    let known = "(claim (:reading/any any) :xyz.reading/any)";
+    let program = |word: &str, form: &str| format!("{known}\n{}\n", form.replace("SIZED", word));
+    for word in ["float32", "float64"] {
+        for form in [
+            "(claim (:reading/size SIZED) :xyz.reading/size)",
+            "(claim (:reading/size* SIZED) :xyz.reading/size)",
+            "(claim (:reading/both {:size SIZED :unit text}) :xyz.reading/both)",
+            "(claim (:reading/both {:size (option SIZED)}) :xyz.reading/both)",
+            "(claim (:reading/named {text SIZED}) :xyz.reading.named)",
+            "(select (?r :reading/any (SIZED ?v)))",
+            "(select (?r :reading/any (:SIZED ?v)))",
+            "(select (?r :reading/any (SIZED 0.1)))",
+            "(select (?r :reading/any {:size (SIZED ?v)}))",
+            "(select (?r :reading/any ?v) (unless (?r :reading/any (SIZED _))))",
+            "(deduce (?r :reading/any ?v) (?r :reading/any (SIZED ?v)))",
+            "(concept (?r :reading/item {:size (SIZED ?v)}) (?r :reading/any ?v))",
+            "(induce {:when #{(?r :reading/any (SIZED ?v))} :assert #{(?r :reading/any 1)}})",
+        ] {
+            let text = program(word, form);
+            let checked = check(&Analyzer::new().expect("the prelude"), &text);
+            let refused: Vec<_> = checked
+                .refusals()
+                .filter_map(|said| Some((said.refusal.as_ref()?, said.span?)))
+                .collect();
+            let [(dialog_notation::Error::SizedFloat(said), span)] = refused.as_slice() else {
+                panic!("{form} of {word}: {:?}", checked.diagnostics());
+            };
+            assert_eq!(said, word, "{form}");
+            let at = span.text(&text).map(|at| at.trim_start_matches(':'));
+            assert_eq!(at, Some(word), "{form}: {span:?}");
+            assert!(checked.steps().is_empty(), "{form}");
+            let mut notebook = Notebook::open().await?;
+            let submitted = notebook.submit(&text).await;
+            assert!(
+                matches!(
+                    submitted
+                        .as_ref()
+                        .map_err(|error| error.downcast_ref::<dialog_notation::Error>()),
+                    Err(Some(dialog_notation::Error::SizedFloat(said))) if said == word
+                ),
+                "{form}: {submitted:?}"
+            );
+            // The claim beside it is not kept either.
+            let read = notebook.submit("(select (?r :reading/any ?v))").await;
+            assert!(
+                matches!(
+                    read.as_ref()
+                        .map_err(|error| error.downcast_ref::<dialog_notation::Error>()),
+                    Err(Some(dialog_notation::Error::Undeclared(_)))
+                ),
+                "{form}: {read:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The words are names where no type is: a case of an enum, a member of a
+/// record and a text are kept and read back.
+#[dialog_common::test]
+async fn it_keeps_the_words_of_the_sized_floats_as_names() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"
+            (claim (:format/kind [:float32 :float64]) :xyz.format/kind)
+            (claim (:format/widths {:float32 natural}) :xyz.format/widths)
+            (claim (:format/label text) :xyz.format/label)
+            (assert (format:a :format/kind :float32))
+            (assert (format:a :format/widths {:float32 4}))
+            (assert (format:a :format/label "float64"))
+            "#,
+        )
+        .await?;
+    for (read, row) in [
+        (
+            "(select (?f :format/kind ?k))",
+            "(format:a :format/kind :float32)",
+        ),
+        (
+            "(select (?f :format/widths {:float32 ?n}))",
+            "(format:a :format/widths {:float32 4})",
+        ),
+        (
+            "(select (?f :format/label ?l))",
+            r#"(format:a :format/label "float64")"#,
+        ),
+    ] {
+        assert_eq!(notebook.submit(read).await?.0, vec![row], "{read}");
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_reads_back_what_it_writes_under_a_sized_type() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
             r#"
-            (claim (:reading/size float64) :xyz.reading/size)
+            (claim (:reading/size natural8) :xyz.reading/size)
             (concept (?r :reading/item {:size ?size})
               (?r :reading/size ?size))
-            (assert (reading:a :reading/size 2.5))
+            (assert (reading:a :reading/size 25))
             "#,
         )
         .await?;
@@ -135,7 +231,7 @@ async fn it_reads_back_what_it_writes_under_a_sized_type() -> Result<()> {
             .submit("(select (?r :reading/item {:size ?size}))")
             .await?
             .0,
-        vec!["(reading:a :reading/item {:size 2.5})"]
+        vec!["(reading:a :reading/item {:size 25})"]
     );
     Ok(())
 }

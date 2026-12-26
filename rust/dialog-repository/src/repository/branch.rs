@@ -169,6 +169,8 @@ mod entity_column_tests;
 #[cfg(test)]
 mod equality_sides_tests;
 #[cfg(test)]
+mod first_entry_rule_tests;
+#[cfg(test)]
 mod first_fact_tests;
 #[cfg(test)]
 mod format_tests;
