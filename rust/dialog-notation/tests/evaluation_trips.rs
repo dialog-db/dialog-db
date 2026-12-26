@@ -1,0 +1,627 @@
+//! What evaluating a whole document costs a replica that holds none of the
+//! database: the round trips it waits for one after another, from the check
+//! to the answers, with the names it does not claim looked up in the
+//! database and with an analyzer told them before (#1484).
+//!
+//! Native only: the trips are counted on the paused clock of the simulated
+//! remote, which the browser has none of. `claimed_names_cost.rs` holds the
+//! fetches on both.
+#![cfg(not(target_arch = "wasm32"))]
+// Seeds with the one-shot commit.
+#![allow(deprecated)]
+
+use anyhow::{Context as _, Result};
+use dialog_capability::Provider;
+use dialog_common::helpers::entropy;
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_notation::{Analyzer, answer, apply, check, check_on, stage};
+use dialog_peer::helpers::{Seed, unique_name};
+use dialog_remote_fs::{FsAddress, simulation};
+use dialog_repository::{
+    Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress, contact,
+};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::Principal as _;
+
+use crate::claimed_names_cost::REMOTE;
+
+/// How many claims the database holds.
+const HELD: usize = 400;
+
+/// How many facts it holds of each claim: enough beside the claims that
+/// storing them leaves the tree as deep as it was.
+const FACTS: usize = 20;
+
+/// How many concepts it holds, each a rule: enough that the rules, and the
+/// index that finds them, are blocks of their own.
+const RULES: std::ops::Range<usize> = 8..308;
+
+/// A document that uses four names.
+const RULE_AND_EFFECT: &str = "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
+     (claim (:k400/loud text) :app.k400/loud)
+     (effect (?t :k99/v ?x) (?t :k200/v ?y) (assert (?t :k300/v ?x)))
+     (assert (id:99-3 :k99/v \"new\")) (select (id:7-3 :k400/loud ?x))";
+
+/// Where a document's names come from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Names {
+    /// Looked up in the database.
+    Stored,
+    /// Told the analyzer by an earlier document.
+    Told,
+}
+
+/// The stacks measured, by how many layers each has, and whether the replica
+/// may fetch ahead of what it reads.
+const OVER: [(usize, bool); 3] = [(1, false), (1, true), (3, false)];
+
+/// What the replica read before the document measured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Before {
+    /// Nothing: it holds no block of the tree.
+    Nothing,
+    /// The names the document uses, looked up for another document.
+    Names,
+    /// Nothing, of a space the document was evaluated in elsewhere.
+    Evaluated,
+    /// The document itself, evaluated here.
+    Again,
+}
+
+/// The round trips the document waited for one after another, and the
+/// requests. A request made ahead that nothing waits for is no trip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cost {
+    trips: u128,
+    requests: u64,
+}
+
+fn claim(at: usize) -> String {
+    format!("(claim (:k{at}/v text) :app.k{at}/v)\n")
+}
+
+fn uses(at: usize) -> String {
+    format!("(assert (new:{at} :k{at}/v \"new\")) (select (id:{at}-3 :k{at}/v ?x))\n")
+}
+
+fn reads(at: usize) -> String {
+    format!("(select (id:{at}-3 :k{at}/v ?x))\n")
+}
+
+/// A select of every fact of a relation, which is read by the relation's
+/// name in full.
+fn all_of(at: usize) -> String {
+    format!("(select (?t :k{at}/v ?x))\n")
+}
+
+/// The documents that claim names the database holds claims of, each beside
+/// the same document without them.
+fn claiming() -> Vec<(&'static str, String, String)> {
+    let names = || (0..16).map(|at| at * 23);
+    let all = |form: fn(usize) -> String| -> (String, String) {
+        (
+            names().map(|at| claim(at) + &form(at)).collect(),
+            names().map(form).collect(),
+        )
+    };
+    let (reads_all, only_reads) = all(reads);
+    let (uses_all, only_uses) = all(uses);
+    vec![
+        ("1 claim, 1 select", claim(7) + &reads(7), reads(7)),
+        ("1 claim, 1 select of all", claim(7) + &all_of(7), all_of(7)),
+        ("16 claims, 16 selects", reads_all, only_reads),
+        (
+            "16 claims, 16 selects of all",
+            names().map(|at| claim(at) + &all_of(at)).collect(),
+            names().map(all_of).collect(),
+        ),
+        (
+            "2 claims, 1 rule",
+            claim(7)
+                + "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
+                   (claim (:k400/loud text) :app.k400/loud)",
+            "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
+             (claim (:k400/loud text) :app.k400/loud)"
+                .to_string(),
+        ),
+        (
+            "claims, rule and effect",
+            [7, 99, 200, 300].map(claim).concat() + RULE_AND_EFFECT,
+            RULE_AND_EFFECT.to_string(),
+        ),
+        ("1 claim, 1 write, 1 select", claim(7) + &uses(7), uses(7)),
+        ("16 claims, 16 writes, 16 selects", uses_all, only_uses),
+        (
+            "1 claim, another name read",
+            claim(7) + &reads(99),
+            reads(99),
+        ),
+    ]
+}
+
+/// The documents measured.
+fn documents() -> Vec<(&'static str, String)> {
+    let names = || (0..16).map(|at| at * 23);
+    vec![
+        (
+            "claims all",
+            names().map(|at| claim(at) + &uses(at)).collect(),
+        ),
+        ("one name", uses(7)),
+        ("one name read", reads(7)),
+        (
+            "one name written",
+            "(assert (new:7 :k7/v \"new\"))".to_string(),
+        ),
+        ("16 names", names().map(uses).collect()),
+        // The name gives the relation, and only that its facts.
+        ("every fact of one name", all_of(7)),
+        ("every fact of 16 names", names().map(all_of).collect()),
+        // The rule is stored where what it says puts it.
+        (
+            "a rule that reads a name",
+            "(deduce (?t :k400/loud ?x) (?t :k7/v ?x))
+             (claim (:k400/loud text) :app.k400/loud)"
+                .to_string(),
+        ),
+        ("rule and effect", RULE_AND_EFFECT.to_string()),
+    ]
+}
+
+/// What evaluating `text` costs a replica that pulled the head and holds no
+/// block of the tree, over a stack of `layers` layers.
+async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Cost> {
+    cost_after(Before::Nothing, text, names, layers, ahead).await
+}
+
+/// What [`cost`] gives, after the replica read what `before` says.
+async fn cost_after(
+    before: Before,
+    text: &str,
+    names: Names,
+    layers: usize,
+    ahead: bool,
+) -> Result<Cost> {
+    simulation::configure(None);
+    let seed = Seed::new(1484);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("trips"))
+        .create()
+        .with_credential(seed.signer("space").await?)
+        .perform(&operator)
+        .await?;
+    let location = Location::new(Directory::Temp, unique_name("trips"));
+    let site = FileSystem::open(&location).await?;
+    repository
+        .did()
+        .credential()
+        .key("self")
+        .save(dialog_credentials::Credential::Signer(
+            repository.credential().clone(),
+        ))
+        .perform(&site)
+        .await?;
+    let address = SiteAddress::Fs(FsAddress::new(location));
+    let origin = contact(seed.signer("origin").await?.did());
+    origin
+        .clone()
+        .add_address(address.clone())
+        .name("origin")
+        .perform(&operator)
+        .await?;
+    let remote = origin
+        .clone()
+        .connect()
+        .repository(repository.did())
+        .open()
+        .perform(&operator)
+        .await?;
+    let upstream = repository.branch("main").open().perform(&operator).await?;
+    let served = remote.branch("main").open().perform(&operator).await?;
+    upstream.set_upstream(served).perform(&operator).await?;
+    let claims: String = (0..HELD).map(claim).collect();
+    let mut held = claims.clone();
+    held.push_str("(assert (id:0 :k0/v \"first\"))");
+    held.extend(
+        RULES.map(|at| format!("(concept (?t :k{at}/card* {{:v ?x}}) (?t :k{at}/v ?x))\n")),
+    );
+    let mut author = Analyzer::new()?;
+    let checked = check(&author, &held);
+    apply(&mut author, &upstream, &checked, &operator).await?;
+    if matches!(before, Before::Evaluated | Before::Again) {
+        upstream.refresh(&operator).await?;
+        let checked = check_on(&author, &upstream, text, &operator).await?;
+        apply(&mut author, &upstream, &checked, &operator).await?;
+        upstream.refresh(&operator).await?;
+    }
+    let mut facts = dialog_corpus::Changes::new();
+    for at in 0..HELD {
+        for of in 0..FACTS {
+            use dialog_corpus::Update as _;
+            facts.record(
+                format!("app.k{at}/v").parse()?,
+                format!("id:{at}-{of}").parse()?,
+                dialog_corpus::Value::String(format!("{at:0>200}")),
+                dialog_corpus::Cardinality::Many,
+            );
+        }
+    }
+    upstream
+        .transaction()
+        .integrate(facts)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    upstream.refresh(&operator).await?;
+    for layer in 1..layers {
+        let layer: dialog_corpus::Entity = format!("memory:l{layer}").parse()?;
+        upstream
+            .transaction()
+            .assert(LayerDeclaration::new(layer.clone(), LayerType::Branch))
+            .commit()
+            .publish()
+            .perform(&operator)
+            .await?;
+        upstream.refresh(&operator).await?;
+        let stack = upstream.stack().perform(&operator).await?;
+        let mut transaction = stack.transaction();
+        for at in 0..HELD {
+            use dialog_corpus::Statement as _;
+            let the: dialog_query::Relation = format!("app.k{at}/v").parse()?;
+            transaction = transaction.assert(
+                the.of(format!("own:{at}").parse::<dialog_corpus::Entity>()?)
+                    .is(format!("{at:0>400}"))
+                    .at(layer.clone()),
+            );
+        }
+        transaction.commit().publish().perform(&operator).await?;
+        upstream.refresh(&operator).await?;
+    }
+    upstream.push().perform(&operator).await?.context("push")?;
+
+    let (session, peer) = Seed::new(1485).session_with_peer().await;
+    peer.access()
+        .save(
+            repository
+                .access()
+                .claim(&repository)
+                .delegate(peer.did())
+                .perform(&operator)
+                .await?,
+        )
+        .perform(&session)
+        .await?;
+    if !ahead {
+        let queue = Provider::<dialog_corpus::Speculation>::execute(&session, ()).await;
+        queue.set_budget(dialog_corpus::FetchBudget::ZERO);
+    }
+    let replica = peer.space("replica").open().perform(&session).await?;
+    origin
+        .clone()
+        .add_address(address)
+        .name("origin")
+        .perform(&session)
+        .await?;
+    let remote = origin
+        .connect()
+        .repository(repository.did())
+        .open()
+        .perform(&session)
+        .await?;
+    let branch = replica.branch("main").open().perform(&session).await?;
+    let tracked = remote.branch("main").open().perform(&session).await?;
+    branch.set_upstream(tracked).perform(&session).await?;
+    branch
+        .pull(Download::MinimalRanges)
+        .perform(&session)
+        .await?
+        .context("the replica adopts the head")?;
+
+    let mut analyzer = Analyzer::new()?;
+    if names == Names::Told {
+        let told = check(&analyzer, &claims);
+        analyzer.applied(&told);
+    }
+    if before == Before::Names {
+        let other: String = (0..16)
+            .map(|at| at * 23)
+            .chain([7, 99, 200, 300])
+            .map(|at| format!("(select (id:{at}-9 :k{at}/v ?x))\n"))
+            .collect();
+        let analyzer = Analyzer::new()?;
+        let checked = match layers {
+            1 => check_on(&analyzer, &branch, &other, &session).await?,
+            _ => {
+                let stack = branch.stack().perform(&session).await?;
+                check_on(&analyzer, &stack, &other, &session).await?
+            }
+        };
+        assert_eq!(checked.refusals().next(), None);
+    }
+    if before == Before::Again {
+        let mut analyzer = Analyzer::new()?;
+        if layers == 1 {
+            let checked = check_on(&analyzer, &branch, text, &session).await?;
+            apply(&mut analyzer, &branch, &checked, &session).await?;
+        } else {
+            let stack = branch.stack().perform(&session).await?;
+            let checked = check_on(&analyzer, &stack, text, &session).await?;
+            let (transaction, _) =
+                stage(stack.transaction(), &analyzer, &checked, &session).await?;
+            transaction.commit().publish().perform(&session).await?;
+            answer(&stack, &checked, &session).await;
+        }
+        branch.refresh(&session).await?;
+    }
+    simulation::lockstep(true);
+    simulation::reset_tally();
+    let started = tokio::time::Instant::now();
+    let tally = simulation::tally();
+    let errors = match layers {
+        1 => {
+            let checked = match names {
+                Names::Stored => check_on(&analyzer, &branch, text, &session).await?,
+                Names::Told => check(&analyzer, text),
+            };
+            assert_eq!(checked.refusals().next(), None);
+            let applied = apply(&mut analyzer, &branch, &checked, &session).await?;
+            applied
+                .answers
+                .forms
+                .into_iter()
+                .filter(|form| form.answered.is_err())
+                .count()
+        }
+        _ => {
+            let stack = branch.stack().perform(&session).await?;
+            let checked = match names {
+                Names::Stored => check_on(&analyzer, &stack, text, &session).await?,
+                Names::Told => check(&analyzer, text),
+            };
+            assert_eq!(checked.refusals().next(), None);
+            let (transaction, _) =
+                stage(stack.transaction(), &analyzer, &checked, &session).await?;
+            transaction.commit().publish().perform(&session).await?;
+            let answers = answer(&stack, &checked, &session).await;
+            answers
+                .forms
+                .into_iter()
+                .filter(|form| form.answered.is_err())
+                .count()
+        }
+    };
+    assert_eq!(errors, 0);
+    let cost = Cost {
+        // In lockstep a round of requests is one millisecond.
+        trips: started.elapsed().as_millis(),
+        requests: simulation::tally().since(&tally).total().0,
+    };
+    simulation::lockstep(false);
+    Ok(cost)
+}
+
+/// The names of a document are looked up beside what its evaluation reads
+/// first, and what is read by the relations they came to is then asked for
+/// together, so most documents wait no more round trips than with an analyzer
+/// told the names. One that makes a rule of a name waits for one more on a
+/// replica that holds nothing yet: the rule is stored under what it says, the
+/// relation included, and the commit waits for what the effects watch and
+/// read, asked for beside it. With the claims written in the document none
+/// does ([`it_asks_for_a_claim_beside_what_the_evaluation_reads`]).
+#[tokio::test(start_paused = true)]
+async fn it_waits_at_most_once_more_for_the_names_of_a_document() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    assert_eq!(
+        dearer(Before::Nothing).await?,
+        [1, 3]
+            .map(|layers| {
+                ["a rule that reads a name", "rule and effect"].map(|name| (layers, name, 1))
+            })
+            .concat()
+    );
+    Ok(())
+}
+
+/// Only the first use of a name on a replica waits for it: where the block
+/// it is in is held, a document waits as long as one told the names.
+#[tokio::test(start_paused = true)]
+async fn it_waits_no_longer_for_names_looked_up_before() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    assert_eq!(dearer(Before::Names).await?, []);
+    Ok(())
+}
+
+/// The documents that wait longer with their names looked up than told, after
+/// what `before` says: over how many layers, which, and how much longer.
+async fn dearer(before: Before) -> Result<Vec<(usize, &'static str, u128)>> {
+    let mut dearer = Vec::new();
+    for (layers, ahead) in OVER {
+        for (name, text) in documents() {
+            let told = cost_after(before, &text, Names::Told, layers, ahead).await?;
+            let stored = cost_after(before, &text, Names::Stored, layers, ahead).await?;
+            // Seen with `--nocapture`.
+            println!(
+                "{before:?}, {layers} layers, ahead {ahead}, {name}: {told:?}, looked up {stored:?}"
+            );
+            if stored.trips > told.trips
+                && !dearer.contains(&(layers, name, stored.trips - told.trips))
+            {
+                dearer.push((layers, name, stored.trips - told.trips));
+            }
+        }
+    }
+    Ok(dearer)
+}
+
+/// A document that claims names the database holds the claims of already
+/// takes no more round trips than the same document without the claims, by
+/// an analyzer told them: a claim that is there is asked for beside what
+/// the document reads, and not written again.
+#[tokio::test(start_paused = true)]
+async fn it_asks_for_a_claim_beside_what_the_evaluation_reads() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    let mut dearer = Vec::new();
+    for (layers, ahead) in OVER {
+        for (name, claims, without) in claiming() {
+            let without = cost(&without, Names::Told, layers, ahead).await?;
+            for names in [Names::Told, Names::Stored] {
+                let with = cost(&claims, names, layers, ahead).await?;
+                // Seen with `--nocapture`.
+                println!(
+                    "{layers} layers, ahead {ahead}, {name}, {names:?}: without {without:?}, \
+                         with {with:?}"
+                );
+                if with.trips > without.trips {
+                    dearer.push((layers, ahead, name, names, with.trips - without.trips));
+                }
+            }
+        }
+    }
+    assert_eq!(dearer, []);
+    Ok(())
+}
+
+/// What is said of a claim.
+const SAYS: &str = "@description \"What it is.\"";
+
+/// A rule, and the claim of what it derives.
+const RULE: &str = "(claim (:k400/loud text) :app.k400/loud)
+                    (deduce (?t :k400/loud ?x) (?t :k500/v ?x))";
+
+/// The documents that write claims, each with the round trips it waits for,
+/// and those it waited for before claims were stored (commit `5a2ca088f`,
+/// over a database made by the same documents, with the names of "the names
+/// held" read as entities): over one layer and over three, each for a replica
+/// that holds nothing, one that holds the names, a new replica of a space the
+/// document was evaluated in, and one that evaluated it itself.
+type Waits = [[u128; 4]; 2];
+fn storing() -> Vec<(&'static str, String, Waits, Waits)> {
+    let new = |said: &str| format!("(claim (:k500/v text) :app.k500/v {said})\n");
+    let was = |said: &str| format!("(claim (:k99/v text) :app.k99/v {said})\n");
+    vec![
+        (
+            "a new claim",
+            new(""),
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[1, 0, 1, 0], [4, 0, 4, 0]],
+        ),
+        (
+            "16 new claims",
+            (500..516)
+                .map(|at| format!("(claim (:k{at}/v text) :app.k{at}/v)\n"))
+                .collect(),
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[1, 0, 1, 0], [4, 0, 4, 0]],
+        ),
+        (
+            "16 stored claims, 16 selects",
+            claiming().swap_remove(2).1,
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
+        ),
+        (
+            "a stored claim",
+            was(""),
+            [[2, 1, 2, 0], [5, 1, 5, 0]],
+            [[1, 0, 1, 0], [4, 0, 4, 0]],
+        ),
+        (
+            "a new claim, described",
+            new(SAYS),
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[6, 5, 6, 0], [8, 4, 8, 0]],
+        ),
+        (
+            "a stored claim, now described",
+            was(SAYS),
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[6, 5, 6, 0], [8, 4, 8, 0]],
+        ),
+        (
+            "a new claim, named and described",
+            new(&format!("@name :other/v {SAYS}")),
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[6, 5, 6, 0], [8, 4, 8, 0]],
+        ),
+        (
+            "a described claim, a write",
+            new(SAYS) + "(assert (new:7 :k500/v \"new\"))",
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[7, 6, 7, 0], [9, 5, 9, 0]],
+        ),
+        (
+            "a described claim, a select",
+            new(SAYS) + &all_of(500),
+            [[3, 2, 2, 0], [6, 2, 5, 0]],
+            [[8, 7, 8, 0], [10, 6, 10, 0]],
+        ),
+        (
+            "described claims, a rule",
+            new(SAYS) + &was(SAYS) + RULE,
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[6, 5, 6, 0], [8, 4, 8, 0]],
+        ),
+        (
+            "claims, a rule",
+            new("") + &was("") + RULE,
+            [[3, 2, 3, 0], [6, 2, 6, 0]],
+            [[6, 5, 5, 0], [8, 4, 7, 0]],
+        ),
+        (
+            "one fact",
+            "(assert (new:7 :k7/v \"new\"))".to_string(),
+            [[6, 4, 5, 0], [9, 4, 8, 0]],
+            [[7, 5, 5, 0], [9, 4, 8, 0]],
+        ),
+    ]
+}
+
+/// What a claim says is asked for beside what the commit reads whatever it
+/// writes, so a document waits no longer than it did before claims were
+/// stored, but for one of claims with nothing said of them and nothing else,
+/// which wrote nothing then. Storing a claim waits no longer than writing one
+/// fact, and a document evaluated here before waits for nothing.
+#[tokio::test(start_paused = true)]
+async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
+    let _alone = REMOTE.lock().await;
+    let mut wrong = Vec::new();
+    let table = storing();
+    let fact = table.last().context("a fact")?.2;
+    for (name, text, waits, waited) in &table {
+        let claims = matches!(*name, "a new claim" | "16 new claims" | "a stored claim");
+        for (at, layers) in [1, 3].into_iter().enumerate() {
+            for (of, before) in [
+                Before::Nothing,
+                Before::Names,
+                Before::Evaluated,
+                Before::Again,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                // The fact is of a name the document does not claim.
+                let names = match *name {
+                    "one fact" => Names::Told,
+                    _ => Names::Stored,
+                };
+                let cost = cost_after(before, text, names, layers, false).await?;
+                // Seen with `--nocapture`.
+                println!("{layers} layers, {before:?}, {name}: {cost:?}");
+                if cost.trips != waits[at][of] {
+                    wrong.push((layers, before, *name, cost.trips, waits[at][of]));
+                }
+                match claims {
+                    true => assert!(waits[at][of] <= fact[at][of], "{name}"),
+                    false => assert!(waits[at][of] <= waited[at][of], "{name}"),
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, []);
+    Ok(())
+}

@@ -2986,6 +2986,9 @@ fn posted(
                 _ => BTreeSet::new(),
             })
             .collect();
+        if let Some(error) = relations.contested(command) {
+            return Err(at(error));
+        }
         if claimed.is_empty() {
             return Err(at(Error::Refused(format!(
                 ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \

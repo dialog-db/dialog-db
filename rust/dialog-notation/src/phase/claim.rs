@@ -721,20 +721,31 @@ impl Claim {
         )
     }
 
-    /// What it is called where a use names it: `claim:` or `concept:`
-    /// and the reference of the form that declared it.
+    /// What it is called where a use names it: the entity a claim is
+    /// stored as ([`StoredClaim`](crate::StoredClaim)), its short name no
+    /// part of it, or, of what a concept declares for itself, which is
+    /// stored as none, `concept:` and the reference of the form that
+    /// declared it.
     pub fn refers(&self) -> String {
-        let kind = match self.concept {
-            true => "concept",
-            false => "claim",
-        };
+        if !self.concept
+            && let Ok(stored) = crate::claimed::StoredClaim::of(self)
+        {
+            return stored.this.to_string();
+        }
         match self.form.reference() {
             Ok(reference) => {
                 use base58::ToBase58;
-                format!("{kind}:{}", reference.as_bytes().to_base58())
+                format!("concept:{}", reference.as_bytes().to_base58())
             }
-            Err(_) => format!("{kind}:{}", self.name),
+            Err(_) => format!("concept:{}", self.name),
         }
+    }
+
+    /// The claim as a document writes it, on one line: `(claim
+    /// (:todo/title text) :app.todo/title)`.
+    pub(crate) fn line(&self) -> String {
+        let head = head(&self.name, &self.value);
+        super::apply("claim", vec![head, super::keyword(&self.the)]).to_string()
     }
 
     /// Its signature, as a refusal names it: `(:grocery/done boolean)`.
@@ -1240,6 +1251,25 @@ impl Claim {
     }
 }
 
+/// Whether writing its type in a use of `value`, which writes none, is
+/// enough to choose any one of `claims`: each is of a type of one word, and
+/// a variable of that type fits no other of them.
+fn told_apart(claims: &[&Claim], value: &Syntax) -> bool {
+    matches!(value, Syntax::Variable(_) | Syntax::Blank)
+        && claims.iter().all(|claim| {
+            let word = match &claim.value {
+                Type::Word(word) => word.as_str(),
+                Type::Keyword => "keyword",
+                _ => return false,
+            };
+            let typed = super::apply(word, vec![Syntax::Variable("x".into())]);
+            let mut fits = claims
+                .iter()
+                .filter(|claim| claim.value.misfit(&typed).is_none());
+            fits.next().is_some() && fits.next().is_none()
+        })
+}
+
 /// The listing of every case `kinds` list, sorted, so neither the order
 /// of `kinds` nor of a listing's cases changes it. `None` where one of
 /// them is no listing.
@@ -1495,6 +1525,20 @@ pub struct Relations {
     /// The entities of the rules held that define each name, the name with
     /// no star: what the refusal of a retract by a name says to retract.
     named: Uncompared<BTreeMap<String, BTreeSet<String>>>,
+    /// The claims taken from a database for the document being read, each
+    /// among [`claims`](Self::claims) unless the document claims the name
+    /// ([`supply`](Self::supply)).
+    supplied: Vec<Claim>,
+    /// Each name, with no star and no `!`, that the claims held and those
+    /// a database gave leave open, with those claims as a document writes
+    /// them: no claim is found by it while the document is read.
+    contested: BTreeMap<String, Vec<String>>,
+}
+
+/// `name` with neither the star of a claim of many values nor the `!` of
+/// the channel: what every use of a claim's short name has in common.
+pub(crate) fn bare(name: &str) -> &str {
+    name.trim_end_matches(['*', '!'])
 }
 
 /// What a document changed of the relations declared: what putting it in
@@ -1669,6 +1713,9 @@ impl Relations {
     /// ([`Error::Concluded`]), so `(:x/y! …)` is the claim in the channel in
     /// either order the two were declared.
     pub(crate) fn declared(&self, name: &str) -> &[Claim] {
+        if self.open(name) {
+            return &[];
+        }
         self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
     }
 
@@ -2086,8 +2133,118 @@ impl Relations {
         &self.folded
     }
 
-    /// The claims of the short name `name`, every signature.
+    /// Take `claims`, what a database holds under `name`, a short name
+    /// with no star, that the document read next uses and does not claim:
+    /// for good, so of relations read for one document. Answers those no claim held
+    /// already is.
+    ///
+    /// They stand beside the claims of the name held already: two of
+    /// different types are two attributes, told apart by a use as ever
+    /// ([`fitting`](Self::fitting)). Two no use can tell apart leave the
+    /// name open, and none is taken ([`crate::Error::Contested`]): of one
+    /// type and different relations, or of one relation, one value a
+    /// subject and many. Which claims those are does not turn on the order
+    /// they are given in, nor on which this analyzer held.
+    #[cfg(feature = "repository")]
+    pub(crate) fn supply(&mut self, name: &str, claims: Vec<Claim>) -> Vec<Claim> {
+        let keys = [name.to_string(), format!("{name}*")];
+        let held = keys.iter().filter_map(|key| self.claims.get(key));
+        let mut all: BTreeMap<String, Claim> = held
+            .flatten()
+            .filter(|claim| !claim.concept)
+            .map(|claim| (claim.refers(), claim.clone()))
+            .collect();
+        let mut fresh = Vec::new();
+        for claim in claims {
+            let entity = claim.refers();
+            if let std::collections::btree_map::Entry::Vacant(entry) = all.entry(entity) {
+                entry.insert(claim.clone());
+                fresh.push(claim);
+            }
+        }
+        // One type is one whatever order its cases and members are in, at
+        // any depth, as the value it is stored as says.
+        let alike = |one: &Type, other: &Type| {
+            one == other
+                || matches!(
+                    (crate::claimed::data(one), crate::claimed::data(other)),
+                    (Ok(one), Ok(other)) if one == other
+                )
+        };
+        let open = all.values().enumerate().any(|(at, one)| {
+            all.values().skip(at + 1).any(|other| {
+                match (one.the == other.the, one.cardinality == other.cardinality) {
+                    (true, false) => true,
+                    (false, true) => alike(&one.value, &other.value),
+                    _ => false,
+                }
+            })
+        });
+        if open {
+            self.contested
+                .insert(name.to_string(), all.values().map(Claim::line).collect());
+            return Vec::new();
+        }
+        for claim in &fresh {
+            let claims = self.claims.entry(claim.name.clone()).or_default();
+            claims.push(claim.clone());
+            self.rechannel_name(&claim.name);
+        }
+        self.supplied.extend(fresh.iter().cloned());
+        fresh
+    }
+
+    /// Have `name` mean what the document being read claims it to: what a
+    /// database says of it is not looked at.
+    pub(crate) fn claim_here(&mut self, name: &str) {
+        self.contested.remove(bare(name));
+        let (of, rest) = std::mem::take(&mut self.supplied)
+            .into_iter()
+            .partition(|claim| bare(&claim.name) == bare(name));
+        self.supplied = rest;
+        let of: Vec<Claim> = of;
+        of.iter().for_each(|claim| self.leave(claim));
+    }
+
+    /// Hold no claim stored as the entity `entity`.
+    pub(crate) fn unclaim(&mut self, entity: &str) {
+        let of: Vec<Claim> = self
+            .claims
+            .values()
+            .flatten()
+            .filter(|claim| claim.refers() == entity)
+            .cloned()
+            .collect();
+        of.iter().for_each(|claim| self.leave(claim));
+    }
+
+    fn leave(&mut self, supplied: &Claim) {
+        if let Some(claims) = self.claims.get_mut(&supplied.name) {
+            claims.retain(|claim| claim != supplied);
+            if claims.is_empty() {
+                self.claims.remove(&supplied.name);
+            }
+        }
+        self.rechannel_name(&supplied.name);
+    }
+
+    fn open(&self, name: &str) -> bool {
+        !self.contested.is_empty() && self.contested.contains_key(bare(name))
+    }
+
+    /// The refusal of a use of `name` where the claims of it leave it open
+    /// ([`supply`](Self::supply)).
+    pub(crate) fn contested(&self, name: &str) -> Option<Error> {
+        let lines = self.contested.get(bare(name))?;
+        Some(Error::Contested(format!(":{name}"), lines.clone()))
+    }
+
+    /// The claims of the short name `name`, every signature: none where
+    /// they leave it open ([`contested`](Self::contested)).
     pub fn claims(&self, name: &str) -> &[Claim] {
+        if self.open(name) {
+            return &[];
+        }
         self.claims
             .get(name)
             .or_else(|| self.channels.get(name))
@@ -2098,8 +2255,12 @@ impl Relations {
     /// The refusal of a use of `name`, which no claim declares: one
     /// naming the declared name it differs from by a trailing `!` or `*`,
     /// `:todo/toggle` where `:todo/toggle!` is declared
-    /// ([`Error::Misnamed`]), or else [`Error::Undeclared`].
+    /// ([`Error::Misnamed`]), or else [`Error::Undeclared`]. One several
+    /// claims leave open is [`Error::Contested`].
     pub fn undeclared(&self, name: &str) -> Error {
+        if let Some(error) = self.contested(name) {
+            return error;
+        }
         let bare = name.trim_end_matches(['!', '*']);
         // A `!` name is near the `!` names first, a starred claim's
         // written `*!` (R46): `:todo/tag!*` for `:todo/tag*!`.
@@ -2138,6 +2299,17 @@ impl Relations {
     /// it fits. The refusal says which
     /// part it is about: `Some(2)` the value, `None` the relation.
     ///
+    /// That choice by type is between claims the author wrote. Where one of
+    /// those the use fits came from the database ([`supply`](Self::supply)),
+    /// none is chosen: a peer may have written it since, and what the
+    /// document reads and writes would change with nothing said. It is
+    /// [`Error::Contested`], unless a type tells the claims apart and only
+    /// has to be written.
+    ///
+    /// A retraction may be of any claim of the name, whatever types it, by
+    /// the next rule. So it is contested wherever one of several came from
+    /// the database.
+    ///
     /// A retraction, `retracts`, of a value the one claim of `name` does
     /// not type is that claim's: what is stored is taken back whatever the
     /// claim says of it now, since it may be what was written before the
@@ -2163,6 +2335,13 @@ impl Relations {
             listed.sort();
             listed
         };
+        if retracts && claims.len() > 1 && claims.iter().any(|claim| self.supplied.contains(claim))
+        {
+            return Err((
+                None,
+                Error::Contested(format!(":{name}"), listed(&claims, &Claim::line)),
+            ));
+        }
         let fits: Vec<&Claim> = claims
             .iter()
             .copied()
@@ -2179,6 +2358,15 @@ impl Relations {
                 None,
                 Error::Unfitting(written, listed(several, &Claim::signature)),
             )),
+            (several, _)
+                if several.iter().any(|claim| self.supplied.contains(claim))
+                    && !told_apart(several, value) =>
+            {
+                Err((
+                    None,
+                    Error::Contested(format!(":{name}"), listed(several, &Claim::line)),
+                ))
+            }
             (several, _) => {
                 // A type written is the claim's of exactly that type:
                 // `(text ?x)` is held by a claim of `any` too.

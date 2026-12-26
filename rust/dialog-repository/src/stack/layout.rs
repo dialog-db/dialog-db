@@ -52,6 +52,7 @@
 //! answered at its own head all the same, with layers of its own.
 
 use std::collections::HashMap;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -61,13 +62,14 @@ use dialog_corpus::{Change, Changes, Entity, Fact, Selector, Value};
 use parking_lot::Mutex;
 use parking_lot::RwLock;
 
-use super::durable::{Durables, Pinned, Pointed, claims, standing};
+use super::durable::{Durables, Pinned, Pointed, begin_pointed, claims, standing};
 use super::registry::Registry;
 use crate::placement::{
     Declarations, Declared, LayerType, Layers, LegacyLayer, SetAsideLayer, buildable, declarations,
     declared, layer_type_attr, memory_layer,
 };
 use crate::{Branch, Channel, CommitError, Ephemeral, Revision, TreeEnv, TreeReference};
+use futures_util::future::{Either, select};
 
 /// What the stack resolved, and where it read it.
 #[derive(Default)]
@@ -302,10 +304,20 @@ impl Layout {
         head: Option<&Revision>,
         store: &dyn TreeEnv,
     ) -> Result<Declarations, CommitError> {
-        match head {
-            Some(head) => committed(&self.durables(), &head.tree, store).await,
-            None => Ok(Declarations::default()),
-        }
+        let Some(head) = head else {
+            return Ok(Declarations::default());
+        };
+        // Where the primary points the layers is read next, once they are
+        // known: its block is fetched beside this one, not after it. A tree
+        // that declares none points at none, and does not wait for that block.
+        let durables = self.durables();
+        let archive = durables.archive();
+        beside(
+            pin!(committed(&durables, &head.tree, store)),
+            pin!(begin_pointed(&archive, &head.tree, store)),
+            |committed| matches!(committed, Ok(declared) if !declared.built.is_empty()),
+        )
+        .await
     }
 
     /// Resolve again where `head`, a head of the primary, and its session
@@ -766,4 +778,44 @@ async fn committed(
         of,
         is,
     })))
+}
+
+/// What `read` answers, with `ahead` running beside it. `ahead` is waited for
+/// where `wanted` says that the answer needs it, and dropped where not.
+async fn beside<T>(
+    read: impl Future<Output = T> + Unpin,
+    ahead: impl Future<Output = ()> + Unpin,
+    wanted: impl FnOnce(&T) -> bool,
+) -> T {
+    match select(read, ahead).await {
+        Either::Left((answer, ahead)) => {
+            if wanted(&answer) {
+                ahead.await;
+            }
+            answer
+        }
+        Either::Right(((), read)) => read.await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::beside;
+    use futures_util::FutureExt as _;
+    use futures_util::future::{pending, ready};
+
+    /// A stack that declares no layers opens where the block that would point
+    /// them is never served, and one that declares some waits for it.
+    #[dialog_common::test]
+    fn it_waits_for_what_is_read_ahead_where_it_is_wanted_alone() {
+        let unwanted = beside(ready(1), pending(), |_| false);
+        assert_eq!(unwanted.now_or_never(), Some(1));
+        let wanted = beside(ready(1), pending(), |_| true);
+        assert_eq!(wanted.now_or_never(), None);
+        let ended = beside(ready(1), ready(()), |_| true);
+        assert_eq!(ended.now_or_never(), Some(1));
+    }
 }

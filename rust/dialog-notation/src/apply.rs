@@ -60,11 +60,13 @@ use dialog_repository::{
 
 use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
+use futures_util::future::try_join;
+
 use crate::store::{LeftOut, Read, Rows};
 use crate::view::leveled::{CHAINS_AT_ONCE, Leveled};
 use crate::view::shape::Subscription;
 use crate::written::Segment;
-use crate::{Analyzer, Checked, Diagnostic, Error, Step, Syntax};
+use crate::{Analyzer, Checked, Declaration, Diagnostic, Error, Step, StoredClaim, Syntax};
 
 /// What a document is applied through: what a [`Reader`] reads through,
 /// and what a commit publishes through.
@@ -348,6 +350,8 @@ pub enum Did {
     /// A fact written about a definition of the form, said on it with a
     /// key of no namespace, `@name :todo/card`.
     Related(crate::Meta),
+    /// A claim stored, under its short name.
+    Claimed(StoredClaim),
     /// Facts retracted: what [`stage`] says of every retraction, and once
     /// the commit has told what it found ([`DocumentReport::told`]), as
     /// [`apply`] has it do, those that were stored in the layer the
@@ -382,7 +386,7 @@ pub enum Did {
     /// A rule, a concept or a query written again: it is the same as the
     /// one the form named here came to, installed once, at that form.
     Repeats(usize),
-    /// A stored rule retracted, by its entity: every fact it was stored
+    /// A stored rule or claim retracted, by its entity: every fact it was stored
     /// as, as stored.
     Uninstalled(Entity),
     /// A rule's retraction that took nothing: no rule is stored under the
@@ -509,8 +513,41 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             report.did.push(Did::Repeats(*earlier));
         }
     }
+    let mut claims: Vec<(usize, &StoredClaim)> = checked
+        .declarations
+        .iter()
+        .zip(&checked.declaration_forms)
+        .filter_map(|(declaration, at)| match declaration {
+            Declaration::Claim(claim) => Some((*at, &*claim.stored)),
+            _ => None,
+        })
+        .collect();
+    claims.sort_by_key(|(at, _)| *at);
+    let standing = crate::names::standing(checked, &transaction, env).await;
+    let mut claims = claims.into_iter().peekable();
+    // The claims up to a form are stored before what the form comes to, so
+    // one retracted and then claimed again stands.
+    let mut claim = |mut transaction: T, until: usize, forms: &mut Vec<FormReport>| {
+        while let Some((at, stored)) = claims.next_if(|(at, _)| *at <= until) {
+            if let Some(report) = forms.get_mut(at)
+                && report.refused.is_none()
+            {
+                report.did.push(Did::Claimed(stored.clone()));
+                // One the store holds is not written again, so a document
+                // of claims that are there and reads makes no revision.
+                if !standing
+                    .claims
+                    .contains(&(stored.this.clone(), stored.name.clone()))
+                {
+                    transaction = transaction.assert(stored.clone());
+                }
+            }
+        }
+        transaction
+    };
     let mut left: Vec<Diagnostic> = Vec::new();
     for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
+        transaction = claim(transaction, *at, &mut forms);
         let mut did = Vec::new();
         transaction = match step {
             Step::Write(write) => {
@@ -550,7 +587,10 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             }
             Step::Relate(meta) => {
                 did.push(Did::Related(meta.clone()));
-                transaction.assert(meta.clone())
+                match standing.said.contains(meta) {
+                    true => transaction,
+                    false => transaction.assert(meta.clone()),
+                }
             }
             Step::Retract(statement) => {
                 did.push(Did::Retracted(statement.clone()));
@@ -587,12 +627,37 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             // Read through the transaction, so a rule installed by a form
             // before it in the document is found too.
             Step::Unrule(rule) => 'step: {
-                let stored = transaction.read(rule_facts(rule), &[], env).await?;
+                // What a claim is stored as is under its names, which the
+                // claim does not say, so every one is read, beside the rest.
+                let claims = async {
+                    match crate::claimed::is_claim(rule) {
+                        true => transaction.read(stored_claims(), &[], env).await,
+                        false => Ok(Rows {
+                            rows: Vec::new(),
+                            left_out: Vec::new(),
+                        }),
+                    }
+                };
+                let (stored, claims) =
+                    try_join(transaction.read(rule_facts(rule), &[], env), claims).await?;
                 let facts: Vec<_> = stored
                     .rows
                     .into_iter()
                     .filter(|claim| goes_with_rule(&claim.the().to_string()))
                     .collect();
+                // A claim goes whole: under every name it is stored under,
+                // with what was said of it.
+                let claimed = claims.rows.into_iter().filter(|claim| {
+                    crate::claimed::entity(&claim.is).is_ok_and(|this| this == *rule)
+                });
+                let claimed: Vec<_> = claimed.collect();
+                if crate::claimed::is_claim(rule) && !(facts.is_empty() && claimed.is_empty()) {
+                    for claim in claimed.into_iter().chain(facts) {
+                        transaction = withdraw(transaction, &claim);
+                    }
+                    did.push(Did::Uninstalled(rule.clone()));
+                    break 'step transaction;
+                }
                 if !facts.iter().any(|claim| {
                         *claim.the()
                             == dialog_query::Relation::from(
@@ -650,6 +715,7 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             report.did.extend(did);
         }
     }
+    transaction = claim(transaction, usize::MAX, &mut forms);
     Ok((
         transaction,
         DocumentReport {
@@ -662,8 +728,8 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
 /// The namespace of the facts a rule is stored as.
 const RULE_FACTS: &str = "dialog.rule/";
 
-/// Whether a fact of `the` about a rule goes when the rule is retracted:
-/// what it is stored as, and what its form said of it under
+/// Whether a fact of `the` about a rule or a claim goes when it is
+/// retracted: what a rule is stored as, and what its form said of it under
 /// `dialog.meta/`, which no document can retract on its own.
 fn goes_with_rule(the: &str) -> bool {
     the.starts_with(RULE_FACTS) || the.starts_with(dialog_corpus::tree::META)
@@ -801,6 +867,17 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
     Ok((transaction, taken))
 }
 
+/// Every claim, under every name.
+fn stored_claims() -> dialog_query::attribute::query::all::AttributeQueryAll {
+    use dialog_query::Term;
+    dialog_query::attribute::query::all::AttributeQueryAll::new(
+        Term::from(dialog_query::the!("dialog.claim/value")),
+        Term::var("of"),
+        Term::var("is"),
+        Term::var("cause"),
+    )
+}
+
 /// Every fact stored under `rule`, whatever its attribute.
 fn rule_facts(rule: &Entity) -> dialog_query::attribute::query::all::AttributeQueryAll {
     use dialog_query::Term;
@@ -832,9 +909,11 @@ fn read(checked: &Checked) -> usize {
                 _ => None,
             });
     let repeated = checked.repeats.iter().map(|(at, _)| *at);
+    let declared = checked.declaration_forms.iter().copied();
     noted
         .chain(refused)
         .chain(repeated)
+        .chain(declared)
         .chain(checked.step_forms.iter().copied())
         .max()
         .map_or(0, |last| last + 1)

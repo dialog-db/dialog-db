@@ -1793,10 +1793,19 @@ pub const META: &str = "dialog.meta/";
 /// may be several definitions'.
 pub const META_NAME: &str = "dialog.meta/name";
 
+/// The attribute a claim is stored as, on the entity its short name is,
+/// `todo/title:`: the relation in full, whether it holds many values, and
+/// the type of a value, as one map. The claim itself is the entity the
+/// map's reference names (`claim:<reference>`), which nothing stores as a
+/// reader works it out. Written as [`META`]'s are: no transaction or rule
+/// names one.
+pub const CLAIM_VALUE: &str = "dialog.claim/value";
+
 /// Whether a statement may write `the` as the engine's own
 /// ([`Update::record`](crate::Update::record)): a rule's storage
 /// ([`RULE_STORAGE`]), a source map ([`SOURCE_STORAGE`]), what is said of
-/// a definition ([`META`]) or one of [`ENGINE_WRITTEN`]. An attribute's
+/// a definition ([`META`]), a claim ([`CLAIM_VALUE`]) or one of
+/// [`ENGINE_WRITTEN`]. An attribute's
 /// declaration ([`ATTRIBUTE_STORAGE`]) is none of them: no statement
 /// writes it, and the engine writes it as machinery alone. A cell of any other
 /// attribute a statement records is the application's, and refused where
@@ -1806,6 +1815,7 @@ pub fn is_engine_written(the: &str) -> bool {
     is_rule_storage(the)
         || is_source_storage(the)
         || the.starts_with(META)
+        || the == CLAIM_VALUE
         || ENGINE_WRITTEN.contains(&the)
 }
 

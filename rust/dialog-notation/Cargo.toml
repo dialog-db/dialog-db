@@ -61,6 +61,11 @@ dialog-peer = { workspace = true, features = ["helpers"] }
 dialog-storage = { workspace = true }
 dialog-repository = { workspace = true, features = ["helpers"] }
 dialog-credentials = { workspace = true }
+# A replica that holds none of what it reads fetches it from here
+# (`tests/claimed_names_cost.rs`).
+dialog-remote-fs = { workspace = true }
+dialog-effects = { workspace = true }
+dialog-varsig = { workspace = true }
 anyhow = { workspace = true }
 futures-util = { workspace = true }
 # A rule's body restamped in an earlier format, as a release before
@@ -80,8 +85,6 @@ dialog-remote-s3 = { workspace = true, features = ["helpers"] }
 # counted (`tests/key_range_trips.rs`, `tests/select_trips.rs`).
 dialog-remote-fs = { workspace = true, features = ["helpers"] }
 dialog-capability = { workspace = true }
-dialog-effects = { workspace = true }
-dialog-varsig = { workspace = true }
 tempfile = { workspace = true }
 # The `layered_todo` example's server listens on a port, natively only:
 # tokio's `net` does not build for wasm.
