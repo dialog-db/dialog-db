@@ -124,6 +124,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod derived_entry_tests;
+#[cfg(test)]
 mod format_tests;
 #[cfg(test)]
 mod isolation_tests;
