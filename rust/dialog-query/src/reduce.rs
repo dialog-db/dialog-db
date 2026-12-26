@@ -204,6 +204,26 @@ impl Aggregator {
         matches!(self, Aggregator::Last | Aggregator::Top)
     }
 
+    /// Whether this fold gives over a value it is given twice what it
+    /// gives over it once: not a `count`, a `sum` or an average, and not
+    /// one that chooses by the standing of a fact, of which two equal
+    /// values can have two.
+    pub fn takes_a_value_once(self) -> bool {
+        match self {
+            Aggregator::CountDistinct
+            | Aggregator::Min
+            | Aggregator::Max
+            | Aggregator::Distinct
+            | Aggregator::List => true,
+            Aggregator::Count
+            | Aggregator::Sum
+            | Aggregator::Avg
+            | Aggregator::DecimalAvg { .. }
+            | Aggregator::Last
+            | Aggregator::Top => false,
+        }
+    }
+
     /// Whether this fold gives a value over a group with no present
     /// input: `count` and `count-distinct` give 0, `sum` 0 and
     /// `distinct` the empty set. `min`, `max`, `avg`, `last` and `top`

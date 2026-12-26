@@ -360,6 +360,21 @@ impl Match {
             .chain(self.frames().flat_map(|frame| frame.bindings.iter()))
     }
 
+    /// What this row binds, in the order of the names, where that is all
+    /// there is to it: `None` for a row that cites a fact or was read from
+    /// a layer, which another row binding the same need not have been.
+    pub(crate) fn uncited(&self) -> Option<Vec<(&str, &Binding)>> {
+        if !self.all_claims().is_empty() || self.layers() != Layers::default() {
+            return None;
+        }
+        let mut bindings: Vec<(&str, &Binding)> = self
+            .all_bindings()
+            .map(|(name, slot)| (name.as_ref(), slot.binding()))
+            .collect();
+        bindings.sort_by_key(|(name, _)| *name);
+        Some(bindings)
+    }
+
     /// Every claim this row cites, innermost first. A name cited again
     /// replaces the earlier citation, so only a name's first occurrence
     /// counts.
