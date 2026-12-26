@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A relation a concept derives is written as any other
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+[#1894](https://github.com/dialog-db/dialog-db/pull/1894), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
 
 A claim gives a relation a name, a type and a place for facts. A concept of the
 same name is a rule that concludes it. So `assert`, `retract` and an effect
