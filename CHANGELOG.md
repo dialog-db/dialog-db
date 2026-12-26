@@ -4492,6 +4492,39 @@ manifest showed with `value_encoding`.
   signed as an older release's, whatever the head's level, so an older
   release verifies it, and a commit writes the blocks it wrote before.
 
+### A composite is built in memory of its size
+
+[#1793](https://github.com/dialog-db/dialog-db/pull/1793), for [#1781](https://github.com/dialog-db/dialog-db/issues/1781).
+
+To put a composite into another one took it apart, down to each scalar, and
+wrote it again: some 60 bytes of memory for each byte of a value of small
+leaves. A rule that doubles a list up to the 32 MiB a rule may build took
+nearly 2 GB. What is nested is read from its own bytes now, once however often
+it is nested, and a build takes a few bytes for each byte written.
+
+What this changes for you:
+
+- `Composite::list`, `tuple`, `set`, `map`, `after`, `preceded_by`, `with`,
+  `without` and `Draft::value` over composites ask for 3 to 9 bytes for each
+  byte of the result, where it was 25 to 36, and take less time: a list doubled
+  up to 24 MB takes a ninth of it.
+- `Composite::from_bytes` reads or refuses bytes in one or two passes over them
+  and builds nothing, at 2 to 11 bytes for each byte read, where bytes that are
+  not canonical, and sets of composites, took 17 to 61. It refuses 0.5 MB whose
+  table has no offsets in 6 ms, where it took 6 seconds, a time that grew with
+  the square of the size.
+- No result changes: the bytes, the order and every reference are as before, and
+  the same bytes are refused. One error can differ: a table whose offsets are not
+  where its scalars are is `Malformed`, as a body already was, and not
+  `NotCanonical`.
+
+Why: a peer can write such a rule and such bytes, and a browser tab may not be
+given so much.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what is written is the same to the byte.
+
 ### Breaking: a fallback is judged only in the rows it is given in
 
 [#1668](https://github.com/dialog-db/dialog-db/pull/1668), for [#1640](https://github.com/dialog-db/dialog-db/issues/1640).
