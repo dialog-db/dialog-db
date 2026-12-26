@@ -108,12 +108,14 @@ async fn it_reads_a_sized_type_alike_wherever_it_is_written() -> Result<()> {
                 "{body}"
             );
         }
-        // In a record, as `t:9` has none to conclude.
+        // In a record, as `t:9` has none to conclude: its record has no `:v`.
         let mut notebook = holding(kind, &stored).await?;
         let option = "(?p :c/r {:m (option ?v)})";
+        let mut read = as_read(|is| format!("{{:v {is}}}"));
+        read.push("(t:9 :c/out {})".into());
         assert_eq!(
             concluded(&mut notebook, "{:v ?v}", option).await?,
-            as_read(|is| format!("{{:v {is}}}")),
+            read,
             "{kind}"
         );
         let (rows, _) = notebook.submit(&format!("(select {option})")).await?;
