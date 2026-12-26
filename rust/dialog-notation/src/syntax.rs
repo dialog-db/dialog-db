@@ -403,6 +403,16 @@ pub fn named(name: &str) -> Named {
     }
 }
 
+/// What the name of a relation of syntax begins with, as an author writes it:
+/// with no slash, as a name of Dialog's is.
+pub const WRITTEN: &str = "syntax-";
+
+/// Whether `relation` is written as a relation of syntax is, `syntax-form`. One
+/// with a slash is the driver's own, `syntax-rule/origin`.
+pub fn of_syntax(relation: &str) -> bool {
+    relation.starts_with(WRITTEN) && !relation.contains('/')
+}
+
 /// The most bytes Dialog-DB keeps a relation in. A tree's names are kept
 /// as relations, and one with no domain is kept under the empty domain,
 /// `/todo`, so a name with no `.` has a byte less.

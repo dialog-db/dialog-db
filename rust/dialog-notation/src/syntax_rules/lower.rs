@@ -83,6 +83,7 @@ use crate::phase::primitive::CONSTRAINTS;
 use crate::phase::{self, Core, Kind};
 use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
+pub use crate::syntax::{WRITTEN, of_syntax};
 use crate::{Error, syntax};
 
 pub(super) mod tested;
@@ -90,16 +91,6 @@ pub mod whole;
 
 /// The relation an author reads the form a rule is about by.
 pub const FORM: &str = "syntax-form";
-
-/// What the name of a relation of syntax begins with, as an author writes it:
-/// with no slash, as a name of Dialog's is.
-pub const WRITTEN: &str = "syntax-";
-
-/// Whether `relation` is written as a relation of syntax is, `syntax-form`. One
-/// with a slash is the driver's own, `syntax-rule/origin`.
-pub fn of_syntax(relation: &str) -> bool {
-    relation.starts_with(WRITTEN) && !relation.contains('/')
-}
 
 /// The layer the facts of a form are held in while the rules are asked
 /// about it: a store in memory, read as the session's own layer.

@@ -25,8 +25,7 @@ use dialog_query::definition::syntax::is_dialog_operator;
 
 use crate::phase;
 use crate::select::{empty_set, is_empty_set, is_set};
-use crate::syntax::{Parameters, Syntax};
-use crate::syntax_rules::lower::of_syntax;
+use crate::syntax::{Parameters, Syntax, of_syntax};
 
 /// The variable a mark `(option ?name)` names.
 pub(crate) fn marked(node: &Syntax) -> Option<&str> {
