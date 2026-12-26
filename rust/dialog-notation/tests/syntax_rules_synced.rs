@@ -81,8 +81,9 @@ const DO: [&str; 3] = [
 ];
 
 /// Rules over a call with named parts, as a map and as they are written, and
-/// over the empty set, each named or empty in the template too.
-const PARTS: [&str; 3] = [
+/// over the empty set, each named or empty in the template too. One takes any
+/// use of its word, and one hands a key that may be missing to another.
+const PARTS: [&str; 6] = [
     "(deduce {
       :when   #{(?f :syntax/form `(app/in {:a ?x}))}
       :assert #{(?f :syntax/expansion* `(assert (?x :app/out {:b ?x})))}})",
@@ -92,16 +93,28 @@ const PARTS: [&str; 3] = [
     "(deduce {
       :when   #{(?f :syntax/form `(app/none #{} ?who))}
       :assert #{(?f :syntax/expansion* `(assert (?who :app/none #{})))}})",
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/any ... _))}
+      :assert #{(?f :syntax/expansion* `(app/greet person:7 \"any\"))}})",
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/pass ?who {:note (option ?note)}))}
+      :assert #{(?f :syntax/expansion* `(app/take ?who {:note (option ?note)}))}})",
+    "(deduce {
+      :when   #{(?f :syntax/form `(app/take ?who {:note (option ?note)}))}
+      :assert #{(?f :syntax/expansion* `(assert (?who :app/taken true :app/note (option ?note))))}})",
 ];
 
 /// Forms of each, and what they come to.
-const FORMS: [&str; 6] = [
+const FORMS: [&str; 9] = [
     "(app/greet person:1 \"hello\")",
     "(app/hail person:2)",
     "(app/do {:effect #{(assert (person:3 :app/name \"C\"))} :why \"so\"})",
     "(app/in {:a person:4})",
     "(app/by text: \"hi\" who: person:5)",
     "(app/none #{} person:6)",
+    "(app/any {:a 1})",
+    "(app/pass person:8 {:note 1})",
+    "(app/pass person:9 {})",
 ];
 
 /// A rule that reads what others conclude of a form under an `unless`, which
@@ -978,6 +991,9 @@ async fn it_expands_a_form_by_the_rules_another_replica_stored() -> Result<()> {
             vec!["(assert (person:4 :app/out {:b person:4}))"],
             vec!["(assert (person:5 :app/greeting \"hi\"))"],
             vec!["(assert (person:6 :app/none #{}))"],
+            vec!["(assert (person:7 :app/greeting \"any\"))"],
+            vec!["(assert (person:8 :app/taken true :app/note 1))"],
+            vec!["(assert (person:9 :app/taken true))"],
         ]
     );
     Ok(())
