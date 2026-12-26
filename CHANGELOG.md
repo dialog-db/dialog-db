@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule registry answers a concept by the names its reader gives
 
-[#NNNN](https://github.com/dialog-db/dialog-db/pull/NNNN), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).
+[#1833](https://github.com/dialog-db/dialog-db/pull/1833), for [#1801](https://github.com/dialog-db/dialog-db/issues/1801).
 
 Two concepts of the same relations are one identity, whatever their fields are
 named. A `RuleRegistry` kept the rules of a concept by that identity, bound to
