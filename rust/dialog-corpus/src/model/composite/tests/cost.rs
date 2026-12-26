@@ -601,6 +601,19 @@ fn it_costs_what_its_bytes_do_at_any_depth() {
     }
 }
 
+/// Bytes whose sequences are without offsets are refused in as many steps as
+/// they have parts: no scalar of the table is stepped to where it is named.
+#[dialog_common::test]
+fn it_refuses_a_long_table_without_offsets_in_steps_of_its_length() {
+    const COUNT: usize = 2_000;
+    let list = Composite::list((0..COUNT).map(|at| natural(at as u128))).unwrap();
+    let odd = list.layout(usize::MAX);
+    let (refused, answer) = counted_steps(|| Composite::from_bytes(&odd));
+    assert_eq!(answer.err(), Some(CompositeError::NotCanonical));
+    assert!(refused >= COUNT, "{refused}");
+    assert!(refused < 10 * COUNT, "{refused}");
+}
+
 /// A value read from JSON is written once, and not again at each level.
 #[dialog_common::test]
 fn it_reads_json_for_what_its_bytes_cost() {
@@ -652,7 +665,7 @@ fn it_looks_at_a_scalar_once_however_often_it_is_named() {
             let odd = composite.layout(1);
             let (refused, answer) = counted_bytes(|| Composite::from_bytes(&odd));
             assert_eq!(answer.err(), Some(CompositeError::NotCanonical));
-            let (read, answer) = counted_bytes(|| Composite::from_bytes_fully(&bytes));
+            let (read, answer) = counted_bytes(|| Composite::from_bytes(&bytes));
             assert!(answer.is_ok_and(|read| read == composite));
             let value = Value::Composite(composite);
             let (nested, _) = counted_bytes(|| Composite::tuple([value]).unwrap());

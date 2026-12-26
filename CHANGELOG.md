@@ -4295,9 +4295,18 @@ What this changes for you:
   `without` and `Draft::value` over composites ask for 3 to 9 bytes for each
   byte of the result, where it was 25 to 36, and take less time: a list doubled
   up to 24 MB takes a ninth of it.
-- No result changes: the bytes, the order and every reference are as before.
+- `Composite::from_bytes` reads or refuses bytes in one or two passes over them
+  and builds nothing, at 2 to 11 bytes for each byte read, where bytes that are
+  not canonical, and sets of composites, took 17 to 61. It refuses 0.5 MB whose
+  table has no offsets in 6 ms, where it took 6 seconds, a time that grew with
+  the square of the size.
+- No result changes: the bytes, the order and every reference are as before, and
+  the same bytes are refused. One error can differ: a table whose offsets are not
+  where its scalars are is `Malformed`, as a body already was, and not
+  `NotCanonical`.
 
-Why: a peer can write such a rule, and a browser tab may not be given so much.
+Why: a peer can write such a rule and such bytes, and a browser tab may not be
+given so much.
 
 #### Compatibility and migration
 

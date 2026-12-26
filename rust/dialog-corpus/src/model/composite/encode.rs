@@ -3,9 +3,9 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::swap;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use super::layout::{LIST, MAP, Parts, SET, Slot, TABLE, TUPLE, head, seq, varint};
 use super::walk::Table;
@@ -17,37 +17,20 @@ use crate::{NUMBER_BAND, Value, ValueDataType, encode_key_value};
 pub(super) const TOKEN_REF: u8 = ValueDataType::ATOM_REFERENCE;
 
 /// A scalar in the bytes a slot holds it in: its type byte and its
-/// order-preserving encoding. A composite can name one scalar many times, so
-/// what is read out of a composite shares the bytes it has there: to name a
-/// scalar costs the same however long it is.
+/// order-preserving encoding.
 #[derive(Clone, Debug)]
-pub(crate) enum Atom {
-    /// One made for a value.
-    Made(Vec<u8>),
-    /// One in the table of the composite whose buffer this is.
-    Held(Arc<[u8]>, Range<usize>),
-}
+pub(crate) struct Atom(Vec<u8>);
 
 impl Atom {
-    /// Its bytes. Each call counts as a look at all of them, so it is made
-    /// once for a scalar and not for each reference to it.
+    /// Its bytes.
     pub(super) fn bytes(&self) -> &[u8] {
-        let bytes = self.slice();
-        looked(bytes.len());
-        bytes
-    }
-
-    fn slice(&self) -> &[u8] {
-        match self {
-            Atom::Made(bytes) => bytes,
-            Atom::Held(buffer, range) => &buffer[range.clone()],
-        }
+        &self.0
     }
 }
 
 impl From<Vec<u8>> for Atom {
     fn from(bytes: Vec<u8>) -> Self {
-        Atom::Made(bytes)
+        Atom(bytes)
     }
 }
 
@@ -129,7 +112,7 @@ impl Node {
             (ValueDataType::Map, node) => matches!(node, Node::Map(_)),
             (ValueDataType::CompositeRecord, Node::Map(entries)) => entries
                 .iter()
-                .all(|(key, _)| key.slice().first() == Some(&ValueDataType::Symbol.byte())),
+                .all(|(key, _)| key.bytes().first() == Some(&ValueDataType::Symbol.byte())),
             (ValueDataType::CompositeRecord, _) => false,
             (ValueDataType::Tuple, node) => matches!(node, Node::Tuple(_)),
             (ValueDataType::List, node) => matches!(node, Node::List(_) | Node::Set(_)),
@@ -156,6 +139,18 @@ pub(super) fn encode(node: &Node, limit: usize) -> Result<Vec<u8>, CompositeErro
     let mut gathered = Gathered::default();
     gathered.node(node);
     gathered.write(node, limit)
+}
+
+/// Whether the composites nested beside each other in `composite`, in a set or
+/// under one key, stand in their order, each once. All else of its bytes is
+/// canonical.
+pub(super) fn in_order(composite: &Composite) -> Result<bool, CompositeError> {
+    let node = Node::Held(composite.clone());
+    let mut gathered = Gathered::default();
+    gathered.node(&node);
+    let mut encoder = gathered.encoder()?;
+    let (root, _) = encoder.hold(&node, false);
+    Ok(encoder.in_order(root as usize, false).is_some())
 }
 
 /// What the parts of a composite name, read before any of them is ordered or
@@ -227,7 +222,7 @@ impl<'a> Gathered<'a> {
     fn node(&mut self, node: &'a Node) -> usize {
         let (words, inner) = match node {
             Node::Slot(atom) => {
-                self.named.push(atom.slice());
+                self.named.push(atom.bytes());
                 return 0;
             }
             Node::Held(composite) => {
@@ -250,7 +245,7 @@ impl<'a> Gathered<'a> {
             }
             Node::Map(entries) => {
                 let values = entries.iter().map(|(key, value)| {
-                    self.named.push(key.slice());
+                    self.named.push(key.bytes());
                     self.node(value)
                 });
                 let inner = values.max();
@@ -308,7 +303,14 @@ impl<'a> Gathered<'a> {
     }
 
     /// Writes `node`, which this was gathered of.
-    fn write(mut self, node: &Node, limit: usize) -> Result<Vec<u8>, CompositeError> {
+    fn write(self, node: &Node, limit: usize) -> Result<Vec<u8>, CompositeError> {
+        let mut encoder = self.encoder()?;
+        let (root, _) = encoder.hold(node, false);
+        encoder.write(root as usize, limit)
+    }
+
+    /// The encoder of what this was gathered of.
+    fn encoder(mut self) -> Result<Encoder<'a>, CompositeError> {
         let (atoms, places) = table(self.named);
         // Each takes two bytes or more to write, and every count, size and
         // offset is at most the length, which is one a `u32` holds.
@@ -324,7 +326,7 @@ impl<'a> Gathered<'a> {
             source.each_atom(|bytes| named.push(place(&places, bytes)));
             source.places = named;
         }
-        let mut encoder = Encoder {
+        Ok(Encoder {
             sequences: Vec::with_capacity(self.sequences),
             items: Vec::with_capacity(self.words),
             ranks: vec![0; atoms.len()],
@@ -335,9 +337,7 @@ impl<'a> Gathered<'a> {
             sources: self.sources,
             whole: self.whole,
             taken: self.taken,
-        };
-        let (root, _) = encoder.hold(node, false);
-        encoder.write(root as usize, limit)
+        })
     }
 }
 
@@ -727,7 +727,7 @@ impl Encoder<'_> {
     ) -> (u32, Option<Rc<Own>>) {
         let mut nested: BTreeMap<u32, usize> = BTreeMap::new();
         for (key, _) in entries.iter().filter(|(_, value)| value.is_nested()) {
-            *nested.entry(place(&self.places, key.slice())).or_default() += 1;
+            *nested.entry(place(&self.places, key.bytes())).or_default() += 1;
         }
         let mut items: Vec<Held> = Vec::with_capacity(entries.len());
         let source = taken.map(|taken| (taken, self.source_taken()));
@@ -743,7 +743,7 @@ impl Encoder<'_> {
         }
         let beside = |key: u32| nested.get(&key).is_some_and(|count| *count > 1);
         for (key, value) in entries {
-            let key = place(&self.places, key.slice());
+            let key = place(&self.places, key.bytes());
             let (part, own) = self.part(value, order || beside(key));
             items.push((Item { key, part }, own));
         }
@@ -818,7 +818,7 @@ impl Encoder<'_> {
     fn part(&mut self, node: &Node, order: bool) -> (u32, Option<Rc<Own>>) {
         step();
         match node {
-            Node::Slot(atom) => (place(&self.places, atom.slice()), None),
+            Node::Slot(atom) => (place(&self.places, atom.bytes()), None),
             nested => {
                 let (at, own) = self.hold(nested, order);
                 (at | NESTED, own)
@@ -851,6 +851,71 @@ impl Encoder<'_> {
             }
         }
         all
+    }
+
+    /// Whether the composites nested beside each other in the sequence at `at`
+    /// stand in their order, each once, at every level: `None` where they do
+    /// not, or the atoms it holds when it is one to `order`. It keeps those of
+    /// one item beside those of the items before it, and not of every item.
+    fn in_order(&mut self, at: usize, order: bool) -> Option<Option<Rc<Own>>> {
+        let Sequence { kind, count, .. } = self.sequences[at];
+        let sorted = matches!(kind, MAP | SET);
+        let beside = |a: &Item, b: &Item| {
+            let nested = |item: &Item| matches!(item.part(), Part::Nested(_));
+            sorted && a.key == b.key && nested(a) && nested(b)
+        };
+        let mut all = Own::default();
+        let mut last: Option<Held> = None;
+        let mut next = (count > 0).then(|| self.item(at, 0));
+        for index in 1..=count as usize {
+            step();
+            let Some(item) = next else { break };
+            next = (index < count as usize).then(|| self.item(at, index));
+            let after = last.as_ref().is_some_and(|(last, _)| beside(last, &item));
+            let own = match item.part() {
+                Part::Atom(_) => None,
+                Part::Nested(nested) => {
+                    let before = next.as_ref().is_some_and(|next| beside(&item, next));
+                    self.in_order(nested, order || after || before)?
+                }
+            };
+            if let Some((last, own_last)) = &last
+                && after
+                && self.order((*last, own_last), (item, &own)).is_ge()
+            {
+                return None;
+            }
+            if let Some(last) = last.replace((item, own))
+                && order
+            {
+                self.add(&mut all, last);
+            }
+        }
+        Some(order.then(|| {
+            last.into_iter().for_each(|last| self.add(&mut all, last));
+            Rc::new(all)
+        }))
+    }
+
+    /// Adds an item to the atoms of those before it: the fewer to the more.
+    fn add(&self, all: &mut Own, (item, own): Held) {
+        if let Some(own) = own {
+            let mut own = Rc::unwrap_or_clone(own);
+            if own.atoms.len() > all.atoms.len() {
+                swap(&mut own, all);
+            }
+            all.items += own.items;
+            for atom in &own.atoms {
+                all.insert(*atom, &self.atoms);
+            }
+        }
+        all.items += 1;
+        if item.key().is_some() {
+            all.insert(item.key, &self.atoms);
+        }
+        if let Part::Atom(_) = item.part() {
+            all.insert(item.part, &self.atoms);
+        }
     }
 
     /// The item at `index` of the sequence at `at`.
@@ -1268,7 +1333,7 @@ pub(crate) fn steps() -> usize {
 }
 
 /// Counts one part visited.
-fn step() {
+pub(super) fn step() {
     #[cfg(any(test, feature = "helpers"))]
     STEPS.with(|count| count.set(count.get() + 1));
 }
