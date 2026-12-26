@@ -2671,7 +2671,7 @@ wrote refuse a local read that has an answer.
 
 ### A set of rows is spread as `... (distinct ROW)`, and `... {?value ROW}` orders rows by any value
 
-[#1505](https://github.com/dialog-db/dialog-db/issues/1505).
+[#1854](https://github.com/dialog-db/dialog-db/pull/1854), for [#1505](https://github.com/dialog-db/dialog-db/issues/1505).
 
 `[:ul ... (distinct [:li ?tag])]` holds a row for each tag, with no order its
 author gives. `[:ul ... {?tag [:li ?tag]}]` holds them in the order of the
