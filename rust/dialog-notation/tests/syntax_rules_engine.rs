@@ -3189,15 +3189,11 @@ async fn a_test_follows_a_part_through_the_premises() -> Result<()> {
             (renamed, "(app/ask 1)", Ok(&["(app/not 1)"])),
             (inner, "(app/ask #{(assert :k) 2})", Ok(&["(app/is)"])),
             (inner, "(app/ask #{(assert 1) 2})", Ok(&["(app/not)"])),
+            (keys, "(app/ask {:k 1} 0)", Ok(&["(app/is 1)"])),
         ],
     )
     .await?;
-    // The engine alone does not read a key that is a variable yet.
-    comes_to(
-        &[Eval::Inverted],
-        &[(keys, "(app/ask {:k 1} 0)", Ok(&["(app/is 1)"]))],
-    )
-    .await
+    Ok(())
 }
 
 /// A variable that is no part a pattern of the rule takes holds a tree

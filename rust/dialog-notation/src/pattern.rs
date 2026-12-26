@@ -15,7 +15,6 @@ use crate::syntax::{Parameters, Syntax};
 // The driver of the rules about syntax is its one caller, and is not built
 // without the repository.
 pub mod collected;
-#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 pub mod every;
 pub(crate) mod optional;
 pub(crate) mod parts;
@@ -724,13 +723,13 @@ fn leaf(tree: &Syntax) -> usize {
     }
 }
 
-/// Whether `a` and `b` are one tree, as `==` says, burning one for each
-/// pair of parts compared and one for each byte of the lesser leaf of
-/// each pair: `None` where the budget ran out ([`burn`]).
+/// Whether `a` and `b` are one tree, as the values they are kept as are
+/// one: a number is the same however it is written, `1` and `1.0`, and the
+/// members of a set and the entries of a map have no order. Burns one for
+/// each pair of parts compared and one for each byte of the lesser leaf of
+/// each pair, and for two maps what making their values walks: `None` where
+/// the budget ran out ([`burn`]).
 pub(crate) fn same(a: &Syntax, b: &Syntax) -> Option<bool> {
-    if BUDGET.with(std::cell::Cell::get).is_none() {
-        return Some(a == b);
-    }
     let mut open = vec![(a, b)];
     while let Some((a, b)) = open.pop() {
         if !burn(1 + leaf(a).min(leaf(b))) {
@@ -758,11 +757,10 @@ pub(crate) fn same(a: &Syntax, b: &Syntax) -> Option<bool> {
                 if x.len() != y.len() {
                     return Some(false);
                 }
-                for ((k, v), (l, w)) in x.iter().zip(y) {
-                    open.push((k, l));
-                    open.push((v, w));
+                if !burn_with(|left| bulk_upto(a, left)) || !burn_with(|left| bulk_upto(b, left)) {
+                    return None;
                 }
-                true
+                x == y || matches!((a.value(), b.value()), (Ok(a), Ok(b)) if a == b)
             }
             (Syntax::Tuple(x), Syntax::Tuple(y)) => {
                 if x.len() != y.len() {
@@ -774,7 +772,7 @@ pub(crate) fn same(a: &Syntax, b: &Syntax) -> Option<bool> {
             (Syntax::Variable(x), Syntax::Variable(y))
             | (Syntax::Reference(x), Syntax::Reference(y)) => x == y,
             (Syntax::Blank, Syntax::Blank) => true,
-            (Syntax::Constant(x), Syntax::Constant(y)) => x == y,
+            (Syntax::Constant(x), Syntax::Constant(y)) => x.same_number(y),
             _ => false,
         };
         if !alike {

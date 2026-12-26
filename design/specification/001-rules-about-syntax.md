@@ -11,8 +11,8 @@
 > by pair" (dialog-db#1691): invariants 1 and 4, "What two rules are compared
 > by", "Two rules that differ" (it was "Ambiguity"), the "Algorithm", "The
 > rules and claims in force for a source text", and the conformance cases that
-> refused a form as ambiguous. What is built, on which branch, and what is
-> still his to decide: `design/macros/handover-2026-12-24.md`. Each decision
+> refused a form as ambiguous. What is built is said by
+> #1776 and the issues of "0.6 · Macros as data". Each decision
 > with his words: `design/macros/design-clauses.md`.
 >
 > The work is in two stages, by his decision of 2026-12-24. Stage A: such rules

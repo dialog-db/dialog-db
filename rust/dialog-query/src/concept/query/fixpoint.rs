@@ -2083,6 +2083,15 @@ where
     if value.data_type().is_number() && !term.kind().as_ref().is_some_and(matching::reads_several) {
         return true;
     }
+    // A read of a collection's entries reads those of its domain alone, and
+    // its attribute is bound to one below, where nothing checks it again.
+    if matches!(value, Value::Symbol(_))
+        && let Some(kind) = term.kind()
+        && kind.refinement().is_some()
+        && !kind.admits(&value)
+    {
+        return false;
+    }
     if matched.bind(&Term::<Any>::from(term), value).is_err() {
         return false;
     }

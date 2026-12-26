@@ -1,5 +1,89 @@
 # What the engine cannot say of a rule about syntax yet
 
+## Where it stands (2026-12-26)
+
+**The engine evaluates every rule about syntax.** `Eval::Engine` is the
+default. The inversion, `Eval::Inverted`, is a way to the same answers sooner
+that does not give the same answers yet, so nothing chooses it but a test or
+`SYNTAX_EVAL=inverted`. The maintainer, 2026-12-25: "We can do a slow version
+then optimize, but two expanders aren't the route", and a faster way "should be
+optimization transparent for the users".
+
+`tests/syntax_differential.rs` compares the two on every case and lists each
+difference in `GAPS`. This is the whole of that list, by the number each has
+below.
+
+What the engine refuses, at the check, with "not yet supported on the engine",
+and the inversion takes:
+
+| # | What | Smallest |
+|---|---|---|
+| 6 | what took the members of a set, read as one value by a premise that is not about its members | ``(?f :syntax/form `(app/s #{... ?all}))`` with `(?other = ?all)` |
+| 14 | a part of a set pattern that holds a set, or a map beside other parts of a call | `` `#{... (in #{... ?a}) ... ?rest} `` |
+
+Refused by the engine and in no compared case: an `(option PATTERN)` whose
+pattern is neither one variable nor all after `...`, for a key of a map or of a
+form inside the form, or more than three of them in one form
+(`(option [?a ?b])`); two entries of a map whose keys are both variables;
+what is left of a map beside such an entry, read elsewhere.
+
+What the engine is right about and the inversion is not:
+
+| # | What |
+|---|---|
+| 9 | a variable for a map key beside other entries, `{:a ?a ?key ?value}` and `{?key ?value ... _}`: the inversion takes it in a map of that entry alone |
+| 13 | keyword pairs are the pairs from the first keyword of a form on, whatever place a pattern names; the inversion counts from where the pattern says |
+| 15 | `...` inside a pattern written after `...`, which the inversion refuses |
+| | a form with a named part the pattern says nothing of fits no pattern of its positional parts; the inversion drops the part |
+
+Difference of words alone: 12, eight rules both ways refuse.
+
+Filled on 2026-12-26, before the switch, since each was a thing an author
+writes and the engine refused it: any number of keys a form may leave out, as
+named parts, in a map and in a form inside (6); a gathered set among the parts
+of a call, a list or a set (7); the keys or the values of keyword pairs apart
+(4); a variable for the key of a map (9); one form beside the parts a template
+writes many times, `... (assert (?who ?key ?value))`; and two sets or maps
+written in two orders, or `1` and `1.0`, as one value in the inversion too (11).
+
+Also filled, found by running the whole notation suite with the engine as the
+default: a quoted form inside a pattern (10); the named parts of a call spread
+into a map, `` `(… (put {... ?keys})) ``; and `(unless (?all collection/member
+_))` for what a key that may be left out holds.
+
+How: an `(option …)` of one variable, or of parts all after `...`, is one rule
+whichever way the form is, by a record field that may be absent and `coalesce`,
+or by parting the entries of a map. A rule for each choice, two to the number of
+keys, stays for the other patterns. Where the engine cannot build a list from
+what a template says, it builds a node that says so (`left-out`, `spread`,
+`beside` in `lower.rs`, and `terms` in a map), and the driver reads that back. No premise or formula
+was added to the engine.
+
+What stays refused is #1809.
+
+What the default costs, `examples/expander_corpus` in the dev profile, at
+`9f597056e`. Instructions by `valgrind --tool=callgrind`, each step alone; times
+of one run on an unloaded machine.
+
+| Step | Inversion | Engine |
+|---|---|---|
+| a later form, the first of its word, 400 rules | 5.6 M, 3.2 ms | 21.6 M, 3.8 ms |
+| a later form of a word | 1.85 M, 0.59 ms | 6.07 M, 1.0 ms |
+| `app/greet`, one step | 0.09 ms | 0.16 ms |
+| the first check of a document of 20 stored words, 100 rules | 240 M, 36 ms | 629 M, 96 ms |
+| that check again | 66 M, 9 ms | 77 M, 11 ms |
+| a document with no stored word | 2.0 to 2.3 ms | 2.3 to 2.4 ms |
+
+The round trips of a page's first load are of the lookup and not of the
+evaluation: 6 to 11, against 10 to 11 in 0.5
+(`it_loads_a_page_first_in_the_trips_of_0_5`).
+
+Below is the record of the work, piece by piece, as each was written. Where it
+says that the inversion is the default, or lists a gap this section does not, it
+is of its time.
+
+## The record
+
 Status: result of the work on `feat/syntax-rules-engine-alone`, second
 piece. The port of the core form now runs on the engine alone, in both
 orders, and gives what the inversion gives. 37 of 447 compared parts
@@ -1991,11 +2075,11 @@ error, no expansion, an expansion without the nick) he took the first,
 claim isn't optional in which case that would also produce an error you
 can't pass optional into non-optional".
 
-- The mark is `(option ?v)` where nothing but a key under `(option …)` binds
-  `?v`. Every other `(option ?x)` in a template is a form as it is
-  written: one of a variable the pattern always binds, or of the
-  expansion's own. A template that wrote such a `?v` was refused before, so
-  no rule that worked changes.
+- A key is left out by `(option ?v)` where nothing but a key under
+  `(option …)` binds `?v`. Every other `(option ?x)` in a template is a form
+  as it is written: one of a variable the pattern always binds, or of the
+  expansion's own. It says all the same that the key may be missing, so it is
+  held to the claim too.
 - A plain `?v` as the value of a key is refused (`MayBeNothing`), naming
   the key and the mark to write.
 - The mark stands as the value of a key in what is asserted: a relation of
@@ -2005,7 +2089,10 @@ can't pass optional into non-optional".
   `retract`.
 - A claim types a whole value `(option text)` as well as a member of a
   record. Where the claims known say that the key is always there, the rule
-  is refused (`Required`).
+  is refused (`Required`). A relation of many values, `:app/tag*`, may have
+  none, so its claim says no such thing.
+- Of several assertions, `#{(assert …) (assert …)}`, one with nothing left to
+  assert is left out.
 
 `pattern::optional::settled` reads the marks, for both evaluators: over the
 template before the notation fills it, and over each variant of a rule the
@@ -2013,11 +2100,9 @@ engine alone is given.
 
 Calls taken, to confirm:
 
-1. A read of a relation claimed `(option text)` is the same as of one
-   claimed `text`: `?n` gives no row for a subject with no value, and
-   `(option ?n)` keeps it. The mark on the claim is said to who writes. Not
-   taken: refusing a plain `?n` there, which every select of an optional
-   relation would trip on, though it asks a clear question.
+1. Overturned by the maintainer, 2026-12-26: that a read of a relation
+   claimed `(option text)` is the same as of one claimed `text`. See
+   "Reading what may be missing" below.
 2. A stored rule whose claim now says the key is always there takes part,
    and each form of its word is warned of it. It still means what it says,
    and a peer may have retyped the claim after its author wrote it. A rule
@@ -2036,12 +2121,61 @@ whose pattern leaves it out and that writes "none". The inversion refuses a
 mark whose variable is a part of another form than the one the conclusion
 is about.
 
+### Reading what may be missing
+
+The maintainer, 2026-12-26, of the call above: "optional claims MUST be used
+in conjunction with non-optional because otherwise everything is a match. Also
+when premise is an optional claim it always produces a row either with some
+value or none", and "reading optional needs (option ?n) it was designed so you
+could always see what's optional" (#1800). `phase::optional` holds the checks,
+asked of what an author writes, before it is resolved.
+
+- A premise or a part of a select that reads a plain variable, typed or not,
+  from a relation claimed `(option …)` is refused (`ReadUnmarked`).
+- An `(option …)` premise whose subject no other premise names, and no key of
+  the rule, is refused (`OnlyOptional`). `unless` names nobody. A subject that
+  is the value of another optional premise, `(?p :app/pal (option ?q))
+  (?q :app/nick (option ?n))`, is named by it, and the second premise asks for
+  it: a row with no `?q` is left out, as before.
+- `(option ?n)` written by an effect, an `induce` or an `assert` where the
+  claim is not optional is refused (`WritesOptional`): the maintainer's "you
+  can't pass optional into non-optional", said of a macro and taken to hold
+  of a rule written by hand. Where all that is written may be missing, the
+  rule is refused with the premise to add; the engine refused it before.
+- `OnlyOptional`, and a select that would report what may be missing, are
+  asked last, so what was refused for another reason is refused as it was.
+
+Calls taken, to confirm:
+
+1. Only who has a nick is `(option ?n)` with `(text ?n)` beside it. The type
+   premise does not hold of nothing, and it lets a head conclude `?n`. No new
+   form.
+2. A constant and `_` stand unmarked. They bind no variable that may be
+   empty, and ask for a value that is there. So does a premise under `unless`,
+   where the engine takes no `(option …)`.
+3. A stored rule holds the attribute and not the claim, so one that reads
+   plainly runs on once the claim is optional, a peer's too, and is refused
+   only when written again. No warning is given of it: nothing the branch
+   stores says that its author's claim was another.
+4. A fold, `(count ?t)`, reads what is there and is written as before.
+5. A record or a collection is not `(option …)` whole.
+
+Open, for the maintainer: a member of a record typed `(option text)`, read by
+a plain variable, `(?p :app/card {:nick ?n})`, still skips the records without
+it. By the same words it would need the mark. It was accepted before there
+were optional claims, so refusing it would refuse documents that work.
+
 ### A member in two parts
 
 The maintainer, 2026-12-25, asked where a member with both keys goes in
 `(?p :person/contacts #{... {:email ?e} ... {:phone ?n}})`: "I'd say in
 both groups". Until then the pattern was refused as `EqualSpecificity`.
 
+- Which of two map patterns is more specific is told of the whole map, since
+  its keys have no order. A variable under two keys ties their values, and
+  that says more unless the other pattern ties them too, by a variable or by
+  two equal constants. So `{:a ?x :c ?x ...}` and `{:a ?y :b 1 :c 1 ...}` are
+  crossed, and `{:a 1 :b 1 :c 1}` is in both.
 - A member is in every part it fits, except where another part it fits is
   more specific. So the two rules stand together: `{:email ?e :phone ?n}`
   beside `{:email ?e}` takes a member with both keys, as before; beside

@@ -1324,7 +1324,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         let resolved = words.expand_all(tree).and_then(|cores| {
             cores
                 .iter()
-                .map(|core| resolve::resolve(core, relations))
+                .map(|core| resolve::resolve_written(core, relations))
                 .collect::<Result<Vec<_>, _>>()
         });
         match resolved {

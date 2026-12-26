@@ -67,7 +67,8 @@ names is known when the rule is stored, and it stands in the value.
    ("I do not think we should make custom forms for the syntax rules").
 2. **The version stands in the value, `:version "1"`, and in the entity.** Both
    are his; the key and its spelling were confirmed on 12-24.
-3. **A version counts the newest construct a rule uses. [mine, provisional]**
+3. **A version counts the newest construct a rule uses.** Confirmed by him on
+   2026-12-26 ("Exactly").
    So only a rule that uses an addition gets the higher number. It stands in one
    function, `Definition::version`. Not taken: one number for the whole grammar,
    which renames every rule each time.
@@ -91,7 +92,8 @@ names is known when the rule is stored, and it stands in the value.
    the template is resolved where the form is used, as it is today for a rule
    in the same text. A relation the rule itself reads or concludes is resolved
    when the rule is stored. Not taken: resolving inside the template, which
-   would need the template's meaning before it is compiled.
+   would need the template's meaning before it is compiled. What the other
+   way takes is worked out in `template-names.md`.
 8. **The relations of syntax a rule reads are indexed, the ones it concludes are
    not. [mine]** A rule that reads `:syntax/expansion` and names no operator is
    found by that read alone, so it is looked up with every form.

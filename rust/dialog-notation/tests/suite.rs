@@ -206,6 +206,8 @@ mod merge_order;
 mod model;
 #[path = "mount.rs"]
 mod mount;
+#[path = "mutual_concepts.rs"]
+mod mutual_concepts;
 #[path = "narrowing.rs"]
 mod narrowing;
 #[path = "not_accepted.rs"]
@@ -226,18 +228,24 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_claim.rs"]
+mod optional_claim;
 #[path = "optional_layer.rs"]
 mod optional_layer;
 #[path = "optional_layer_live.rs"]
 mod optional_layer_live;
 #[path = "optional_reads.rs"]
 mod optional_reads;
+#[path = "optional_through_concept.rs"]
+mod optional_through_concept;
 #[path = "own_name.rs"]
 mod own_name;
 #[path = "paged_query.rs"]
 mod paged_query;
 #[path = "pages.rs"]
 mod pages;
+#[path = "passing_rule.rs"]
+mod passing_rule;
 #[path = "phases.rs"]
 mod phases;
 #[path = "pick_of_one_value.rs"]
@@ -308,6 +316,8 @@ mod rule_relations;
 mod said_of_definitions;
 #[path = "said_of_forms.rs"]
 mod said_of_forms;
+#[path = "select_trips.rs"]
+mod select_trips;
 #[path = "send.rs"]
 mod send;
 #[path = "set_pattern.rs"]

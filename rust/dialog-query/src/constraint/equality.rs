@@ -13,7 +13,6 @@ use std::fmt;
 
 use crate::corpus::Type as ValueType;
 use crate::pattern::Pattern;
-use crate::planner::as_stored;
 use crate::rule::types::TypeEnv;
 use crate::selection::Match;
 use crate::type_system::Type as Kind;
@@ -120,18 +119,16 @@ impl Equality {
     pub(crate) fn typed(self, types: &TypeEnv) -> Self {
         let leaf = |term: &Term<Any>| match term.name().and_then(|name| types.get(name)) {
             Some(kind) if term.kind().is_none() => {
-                Term::typed_var(term.name().unwrap_or_default().to_string(), kind.clone())
-            }
-            _ => term.clone(),
-        };
-        // A member beside a read that rounds is the number the record holds,
-        // as a read of `any` gives it (`as_stored`).
-        let member = |term: &Term<Any>| match (term.name(), leaf(term).kind()) {
-            (Some(name), Some(kind)) if term.kind().is_none() && types.meets_number(name) => {
-                let kind = as_stored(None, &kind).unwrap_or(kind);
+                let name = term.name().unwrap_or_default();
+                // Reads that round in different ways meet by value, so the
+                // equality carries the number as it is.
+                let kind = match types.reads_apart(name) {
+                    true => kind.reading_every_number(),
+                    false => kind.clone(),
+                };
                 Term::typed_var(name.to_string(), kind)
             }
-            _ => leaf(term),
+            _ => term.clone(),
         };
         // A side that is one term is typed as it is; a map or a list is
         // rebuilt only where it holds a term to type.
@@ -143,7 +140,7 @@ impl Equality {
                         && term.name().is_some_and(|name| types.get(name).is_some())
                 }) =>
             {
-                composite.map_terms(&member)
+                composite.map_terms(&leaf)
             }
             composite => composite,
         };

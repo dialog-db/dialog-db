@@ -102,7 +102,7 @@ fn calls<'a>(tree: &'a Syntax, out: &mut Vec<&'a Syntax>) {
 /// where it reads none because a keyword stands twice.
 fn pairs(form: &Syntax) -> Option<usize> {
     let before = form.operand().map_or(0, |operand| operand.terms.len());
-    keyed(form).map(|(named, _)| named.operand().map_or(0, |operand| operand.terms.len()) - before)
+    keyed(form).map(|(named, ..)| named.operand().map_or(0, |operand| operand.terms.len()) - before)
 }
 
 /// Where the pairs of `form` are by the form's rule: the first part

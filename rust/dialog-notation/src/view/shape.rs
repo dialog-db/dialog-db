@@ -1210,6 +1210,12 @@ impl Shaped {
             .collect()
     }
 
+    /// How many chains it has.
+    #[cfg(feature = "repository")]
+    pub(crate) fn count(&self) -> usize {
+        self.chains.len()
+    }
+
     /// Each chain and its levels from the root down.
     pub fn lines(&self) -> Vec<Line> {
         self.chains
@@ -1863,10 +1869,26 @@ impl Subscription {
         live: &crate::live::Live,
         env: &E,
     ) -> Result<(Vec<Syntax>, Vec<crate::store::LeftOut>), crate::live::LiveError> {
-        let mut leveled = self.leveled(live)?;
+        self.answer_from(
+            &mut self.leveled(live)?,
+            env,
+            super::leveled::CHAINS_AT_ONCE,
+        )
+        .await
+    }
+
+    /// [`answer_reported`](Self::answer_reported) of `leveled`, its levels
+    /// not polled yet, `at_once` of its chains polled side by side.
+    #[cfg(feature = "repository")]
+    pub(crate) async fn answer_from<E: crate::live::Reader>(
+        &self,
+        leveled: &mut super::leveled::Leveled,
+        env: &E,
+        at_once: usize,
+    ) -> Result<(Vec<Syntax>, Vec<crate::store::LeftOut>), crate::live::LiveError> {
         let mut mount = super::mount::Mount::new(leveled.chains().to_vec())?;
         let mut host = self.shaped.host();
-        host.apply(&mount.apply(leveled.poll(env).await?)?)?;
+        host.apply(&mount.apply(leveled.poll_at_once(env, at_once).await?)?)?;
         Ok((self.rows(&host), leveled.left_out()))
     }
 }

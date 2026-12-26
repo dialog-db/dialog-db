@@ -219,6 +219,8 @@ mod form;
 #[cfg(feature = "repository")]
 pub mod live;
 mod parse;
+// Rules about syntax match and fill, and they are read with a repository.
+#[cfg_attr(not(feature = "repository"), allow(dead_code))]
 mod pattern;
 pub mod phase;
 mod primitive;
@@ -339,6 +341,10 @@ impl Error {
             Error::Unknown(a) => Error::Unknown(say(&a)),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
+            // The premise is shown as written.
+            Error::ReadUnmarked(why) => Error::ReadUnmarked(why),
+            Error::OnlyOptional(a, b) => Error::OnlyOptional(a, b),
+            Error::WritesOptional(a, b, c) => Error::WritesOptional(a, b, c),
             // The use and the claims are shown as written.
             Error::Unfitting(a, claims) => Error::Unfitting(a, claims),
             // The fact is shown as written.
@@ -913,6 +919,28 @@ pub enum Error {
     /// that no `claim` declares.
     #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
     Undeclared(String),
+    /// A premise reads into a plain variable a relation whose claim says,
+    /// by `(option …)`, that a subject may have no value of it
+    /// ([`phase::optional`]).
+    #[error("{0}")]
+    ReadUnmarked(Box<phase::optional::Unmarked>),
+    /// A premise, the first, reads what may be missing of a variable, the
+    /// second, that no other premise says anything of: it would hold of
+    /// every subject there is.
+    #[error(
+        "{0} holds of every entity there is, with a value or with none, and nothing else says \
+         which {1} is: write a variable there and a premise that holds of those meant, as in \
+         `(?p :app/name _) (?p :app/nick (option ?nick))`"
+    )]
+    OnlyOptional(String, String),
+    /// What a rule or an assertion writes, the first, may be missing, and
+    /// the claim of the relation or the member types it, the second,
+    /// without `(option …)`. The third is what is written, unmarked.
+    #[error(
+        "`{0}` writes what may be missing where the claim, `{1}`, says that there is always a \
+         value: claim it `(option {1})`, or write `{2}` where it is known to have one"
+    )]
+    WritesOptional(String, String, String),
     /// A use of a short name, the one given, fits none of the claims
     /// of that name, each given by its signature: a claim is its name
     /// and its signature, and the use's terms fit neither.
