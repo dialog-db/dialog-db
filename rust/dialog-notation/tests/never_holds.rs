@@ -127,15 +127,22 @@ fn it_refuses_an_unless_that_leaves_nothing_out() -> Result<()> {
     )
 }
 
-/// So is one whose variable has a type written on it, by what its claim holds,
-/// and a subject tied to what is no entity.
+/// So is one whose variable has a type written on it, by that type and by
+/// what its claim holds, and a subject tied to what is no entity.
 #[dialog_common::test]
 fn it_refuses_a_typed_read_or_a_subject_no_tied_value_is() -> Result<()> {
     for (unless, constant, why) in [
         ("(?n :n/nat (natural ?k))", "3.5", "`3.5` is no natural"),
         ("(?n :n/int (natural ?k))", "3.5", "`3.5` is no integer"),
-        ("(?k :n/nat _)", "4", "`4` is no entity"),
-        ("(?k :n/nat _)", "\"a\"", "`\"a\"` is no entity"),
+        ("(?n :n/any (natural ?k))", "3.5", "`3.5` is no natural"),
+        ("(?n :n/any (natural8 ?k))", "300", "`300` is no natural8"),
+        ("(?n :n/any (text ?k))", "3", "`3` is no text"),
+        ("(?n :n/any (keyword ?k))", "3", "`3` is no keyword"),
+        ("(?n :n/any ([:a :b] ?k))", ":c", "`:c` is no "),
+        // A concept writes the constant in first, and says what it says of
+        // `(4 :n/nat _)`: it is no fact.
+        ("(?k :n/nat _)", "4", "4"),
+        ("(?k :n/nat _)", "\"a\"", "\"a\""),
     ] {
         let unless = format!("(unless {unless})");
         assert_refused(&[&unless, &format!("(?k = {constant})")], &[why])?;
@@ -151,8 +158,17 @@ fn it_accepts_an_unless_that_may_match() -> Result<()> {
     assert_accepted(&["(unless (?n :n/int ?k))", "(?k = 3)"])?;
     assert_accepted(&["(unless (?n :n/int ?k))", "(?k = 3.0)"])?;
     assert_accepted(&["(unless (?n :n/s ?k))", "(?k = :a)"])?;
-    // A type asked of what an `any` claim holds, whatever the constant is.
-    assert_accepted(&["(unless (?n :n/any (natural ?k)))", "(?k = 3.0)"])?;
-    assert_accepted(&["(unless (?n :n/any (text ?k)))", "(?k = 3)"])?;
+    for (kind, constant) in [
+        ("natural", "3.0"),
+        ("integer", "-3"),
+        ("float", "3"),
+        ("keyword", ":a"),
+        ("entity", ":a"),
+        ("[:a :b]", ":a"),
+        ("any", "3"),
+    ] {
+        let unless = format!("(unless (?n :n/any ({kind} ?k)))");
+        assert_accepted(&[&unless, &format!("(?k = {constant})")])?;
+    }
     assert_accepted(&["(unless (?k :n/nat _))", "(?k = x:1)"])
 }
