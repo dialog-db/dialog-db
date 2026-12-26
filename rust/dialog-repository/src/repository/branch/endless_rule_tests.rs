@@ -2014,6 +2014,82 @@ async fn it_judges_once_for_several_subscriptions() -> Result<()> {
     Ok(())
 }
 
+/// Each poll judges over the state it reads: subscriptions that read one
+/// share what is found, and one that reads another, by a write into the
+/// session, judges anew. A write the recursion reads nothing of changes no
+/// verdict, whichever of the two it is written into.
+#[dialog_common::test]
+async fn it_judges_anew_for_a_poll_of_another_session_state() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut held = installing(&starting()?);
+    stepping()?.assert(&mut held);
+    number(&mut held, "n/start", "a:1", 0)?;
+    let link = |from: &str, to: &str| -> Result<Changes> {
+        let mut changes = Changes::new();
+        let to = Value::Entity(to.parse()?);
+        changes.associate("n/next".parse()?, from.parse()?, to, Cardinality::Many);
+        Ok(changes)
+    };
+    arrive(&main, session, held).await?;
+    arrive(&main, session, link("a:1", "a:2")?).await?;
+    let times = || main.rule_cache().times_judged();
+
+    let ends = expected(&[("a:1", 0), ("a:2", 1)]);
+    let mut live = [
+        main.subscribe(asking("n/count", None)?),
+        main.subscribe(asking("n/count", None)?),
+    ];
+    for subscription in &mut live {
+        let first = subscription.poll(session).await?.expect("an answer");
+        assert_eq!(rows(&first.asserted), ends);
+    }
+    let judged = times();
+
+    // The link that closes the cycle is in the session alone.
+    main.overlay().assert(link("a:2", "a:1")?)?;
+    for subscription in &mut live {
+        let next = subscription
+            .poll(session)
+            .await?
+            .expect("the session moved");
+        assert_eq!(rows(&next.retracted), expected(&[("a:2", 1)]));
+        assert!(next.asserted.is_empty());
+    }
+    assert_eq!(times(), judged + 1, "once for the two that read it");
+    assert_eq!(counted(&main, session).await?, expected(&[("a:1", 0)]));
+    assert_eq!(times(), judged + 1, "and for a read of the same state");
+
+    // Beside the cycle, a write of what the recursion does not read, into
+    // the session and beneath: a query that starts then is told.
+    let mut other = Changes::new();
+    number(&mut other, "n/other", "a:1", 1)?;
+    main.overlay().assert(other)?;
+    let mut other = Changes::new();
+    number(&mut other, "n/other", "a:2", 1)?;
+    arrive(&main, session, other).await?;
+    let mut late = main.subscribe(asking("n/count", None)?);
+    let first = late.poll(session).await?.expect("an answer");
+    assert_eq!(rows(&first.asserted), expected(&[("a:1", 0)]));
+    assert_eq!(times(), judged + 1);
+
+    // Without the link every poll finds the end again.
+    main.overlay().retract(link("a:2", "a:1")?)?;
+    for subscription in live.iter_mut().chain([&mut late]) {
+        let next = subscription
+            .poll(session)
+            .await?
+            .expect("the session moved");
+        assert_eq!(rows(&next.asserted), expected(&[("a:2", 1)]));
+        assert!(next.retracted.is_empty());
+    }
+    assert_eq!(counted(&main, session).await?, ends);
+    Ok(())
+}
+
 /// Two rules, each of which ends without the other: which one is left out
 /// follows from the commits that installed them, and not from which arrived
 /// first or was read first.
