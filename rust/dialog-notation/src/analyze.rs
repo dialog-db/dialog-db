@@ -725,6 +725,42 @@ impl Landing {
         names.into_iter().map(plain).collect()
     }
 
+    /// Whether another document reads the same by this as by `other`: they
+    /// declare and define the same names, of the same types, by the same
+    /// forms, and differ at most in the premises and the entities of the
+    /// rules those come to. A form is typed by its own text and by claims,
+    /// so the premises of a definition it reads say nothing of its rules nor
+    /// of whether it is refused, but in a warning or in the words of a
+    /// refusal.
+    pub(crate) fn reads_as(&self, other: &Landing) -> bool {
+        let Landing {
+            retracted,
+            syntax,
+            declared,
+            shapes,
+            handled,
+            definitions,
+            rules,
+            forms,
+            refused,
+            uncompiled,
+        } = self;
+        retracted == &other.retracted
+            && syntax == &other.syntax
+            && shapes == &other.shapes
+            && handled == &other.handled
+            && definitions == &other.definitions
+            && forms == &other.forms
+            && refused == &other.refused
+            && uncompiled == &other.uncompiled
+            && declared.declares_as(&other.declared)
+            && rules.len() == other.rules.len()
+            && rules
+                .iter()
+                .zip(&other.rules)
+                .all(|(one, other)| one.reads_as(other))
+    }
+
     /// The words its rules about syntax expand. A document that writes one
     /// may come to write a name no text does.
     pub(crate) fn words(&self) -> impl Iterator<Item = String> {
@@ -812,7 +848,7 @@ enum Ruled {
         /// The form of the document they came of.
         at: usize,
         rules: Vec<dialog_corpus::Entity>,
-        tree: Syntax,
+        tree: Arc<Syntax>,
         definitions: Vec<(Concept, Arc<Defined>)>,
         derivations: Vec<Derivation>,
     },
@@ -841,6 +877,41 @@ impl Ruled {
         (definitions.is_empty() && derivations.is_empty())
             || defined.any(|(name, the)| reads(read, name, the))
             || derived.any(|of| reads(read, &of.name, &of.attribute))
+    }
+}
+
+#[cfg(feature = "repository")]
+impl Ruled {
+    /// Whether this gives another document what `other` does
+    /// ([`Landing::reads_as`]).
+    fn reads_as(&self, other: &Self) -> bool {
+        let (
+            Ruled::Keeps {
+                at,
+                definitions,
+                derivations,
+                ..
+            },
+            Ruled::Keeps {
+                at: other_at,
+                definitions: other_definitions,
+                derivations: other_derivations,
+                ..
+            },
+        ) = (self, other)
+        else {
+            return self == other;
+        };
+        let mut defined = definitions.iter().zip(other_definitions);
+        let mut derived = derivations.iter().zip(other_derivations);
+        at == other_at
+            && definitions.len() == other_definitions.len()
+            && derivations.len() == other_derivations.len()
+            && defined.all(|((concept, one), (other_concept, other))| {
+                concept == other_concept && one.head == other.head && one.value == other.value
+            })
+            && derived
+                .all(|(one, other)| one.attribute == other.attribute && one.name == other.name)
     }
 }
 
@@ -892,7 +963,7 @@ pub struct Analyzer {
     /// what is stored of each relation they name: a relation one of them
     /// reads or writes is never kept as a shape after, which stores
     /// nothing, until those rules are retracted.
-    stored: Vec<(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)>,
+    stored: Vec<(Vec<dialog_corpus::Entity>, Arc<Syntax>)>,
     /// What each definition kept was called, `@name`, by its entity.
     names: BTreeMap<dialog_corpus::Entity, BTreeSet<String>>,
     /// The definitions of concepts held to tell what a read of each binds
@@ -1132,7 +1203,7 @@ impl Analyzer {
         let kept = Ruled::Keeps {
             at: origin,
             rules,
-            tree: tree.clone(),
+            tree: Arc::new(tree.clone()),
             definitions,
             derivations,
         };
@@ -1262,7 +1333,7 @@ impl Analyzer {
                 .iter()
                 .enumerate()
                 .filter(|(at, tree)| !refused.contains(at) && crate::phase::expand::Rule::is(tree))
-                .map(|(_, tree)| tree.clone())
+                .map(|(_, tree)| Syntax::clone(tree))
                 .collect(),
             shapes: self
                 .shapes

@@ -12,6 +12,7 @@ use dialog_corpus::{Changes, Statement as _, Value};
 use dialog_notation::apply::ApplyError;
 use dialog_notation::live::Reader;
 use dialog_notation::{Analyzer, Checked, Error, Step, answer, apply, check, landed};
+use dialog_notation::{told_by, try_apart};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::DeductiveRule;
 use dialog_query::rule::statement::{RuleFact, source_attr};
@@ -1800,5 +1801,146 @@ async fn it_reads_two_authors_random_documents_as_they_were_written() -> Result<
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(aside.len() <= 1, "{aside:#?}");
     assert!(taken.iter().all(|(_, count)| *count > 30), "{taken:?}");
+    Ok(())
+}
+
+/// My claims and concepts, `mine` of each, all concepts of one relation, and
+/// what a peer wrote: each of my names claimed for `theirs` attributes more,
+/// my own others first.
+fn claimed_over(mine: usize, theirs: usize) -> (Vec<String>, Vec<String>) {
+    let attributes = mine.max(theirs + 1);
+    let own = (0..mine).flat_map(|at| {
+        [
+            format!("(claim (:n/a{at} text) :zz.mine/a{at})"),
+            format!("(concept (?t :u/r ?p) (?t :n/a{at} ?p))"),
+        ]
+    });
+    let peer = (0..mine).flat_map(|at| {
+        (1..=theirs).map(move |by| {
+            let other = (at + by) % attributes;
+            format!("(claim (:n/a{at} text) :zz.mine/a{other})")
+        })
+    });
+    (own.collect(), peer.collect())
+}
+
+/// Each of a peer's claims of my names over attributes my own rules stand on
+/// is one more way to read each concept, and each way is a rule the branch
+/// holds. It takes a reading or two for a document and one for a claim, and
+/// none of all documents for each, and every form of mine is in force.
+#[dialog_common::test]
+async fn it_reads_once_for_each_claim_a_peer_writes_over_my_attributes() -> Result<()> {
+    let mut readings = Vec::new();
+    for theirs in [15, 30] {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let (own, peer) = claimed_over(16, theirs);
+        let own: Vec<&str> = own.iter().map(String::as_str).collect();
+        land(&branch, &[&own], &operator).await?;
+        let peer = peer.iter().map(String::as_str);
+        let texts: Vec<&str> = own.iter().copied().chain(peer).collect();
+        told_by();
+        let documents = landed(&mut Analyzer::new()?, &branch, &texts, &operator).await?;
+        let told = told_by();
+        for (text, document) in texts.iter().zip(&documents) {
+            assert_eq!(refusals(document), [], "{text}");
+        }
+        // Each document once, each concept by each claim of its name that a
+        // rule stands on, and a few more times for each concept.
+        let most = texts.len() + 16 * 16 + 16 * 6;
+        assert!(told.readings <= most, "{theirs}: {told:?}, over {most}");
+        assert!(told.shared >= 200, "{theirs}: {told:?}");
+        readings.push(told.readings);
+    }
+    assert!(readings[1] <= readings[0] + 16 * 15 + 16, "{readings:?}");
+    Ok(())
+}
+
+/// Where the branch holds what several readings of a document come to, most
+/// of them are told from one that was tried. Trying each by reading every
+/// document again tells the same: what is in force, what is said of each
+/// document, and how what is written next is read.
+#[dialog_common::test]
+async fn it_tells_a_meaning_from_another_as_by_trying_it() -> Result<()> {
+    const HEADS: [&str; 5] = [
+        "(?t :u/r ?p)",
+        "(?t :u/r ?p)",
+        "(?t :u/r ?p)",
+        "(?t :u/s ?p)",
+        "(?t :u/r {:left ?p})",
+    ];
+    const ASKED: [&str; 4] = [
+        "(select (?t :u/r ?p))",
+        "(select (?t :u/s ?p))",
+        r#"(assert (t:1 :u/r "a"))"#,
+        "(concept (?t :w/w ?p) (?t :u/r ?p))",
+    ];
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut shared, mut differing) = (0, Vec::new());
+    for _ in 0..60 {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mine = 3 + dice.roll(3);
+        let mut own = Vec::new();
+        for at in 0..mine {
+            let kind = ["text", "integer"][dice.roll(8) / 7];
+            own.push(format!("(claim (:n/a{at} {kind}) :zz.mine/a{at})"));
+            let mut concept = format!("(concept {} (?t :n/a{at} ?p))", HEADS[dice.roll(5)]);
+            if dice.roll(6) == 0 {
+                concept += "\n(deduce (?t :zz.mine/out ?p) (?t :u/r ?p))";
+            }
+            if dice.roll(6) == 0 {
+                concept += &format!("\n(concept (?t :u/t ?p) (?t :n/a{at} ?p) (?t :u/s _))");
+            }
+            own.push(concept);
+        }
+        // What a check refuses is left out.
+        let mut author = Analyzer::new()?;
+        let mut texts: Vec<String> = Vec::new();
+        for text in own {
+            let checked = check(&author, &text);
+            if checked.refusals().next().is_none()
+                && lands(&mut author, &branch, &checked, &operator).await?
+            {
+                texts.push(text);
+            }
+        }
+        for at in 0..mine {
+            for _ in 0..1 + dice.roll(4) {
+                let kind = ["text", "text", "text", "text", "integer", "any"][dice.roll(6)];
+                let other = dice.roll(mine);
+                texts.push(format!("(claim (:n/a{at} {kind}) :zz.mine/a{other})"));
+            }
+        }
+        for at in (1..texts.len()).rev() {
+            texts.swap(at, dice.roll(at + 1));
+        }
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let mut told = Vec::new();
+        for apart in [false, true] {
+            told_by();
+            try_apart(apart);
+            let mut analyzer = Analyzer::new()?;
+            let documents = landed(&mut analyzer, &branch, &texts, &operator).await?;
+            try_apart(false);
+            let took = told_by();
+            assert!(!apart || took.shared == 0, "{took:?}");
+            shared += took.shared;
+            let said: Vec<_> = documents
+                .iter()
+                .map(|document| (rules(document), refusals(document)))
+                .collect();
+            let asked = ASKED.map(String::from);
+            told.push((said, verdicts(&analyzer, &asked)));
+        }
+        if told[0] != told[1] {
+            differing.push(format!("{texts:?}: {told:#?}"));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+    println!("SHARED {shared}");
+    assert!(shared > 100, "{shared}");
     Ok(())
 }

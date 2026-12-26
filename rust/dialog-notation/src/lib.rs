@@ -240,6 +240,8 @@ pub use diagnostic::{Diagnostic, LeftOut, Severity, UNREVOCABLE};
 pub use form::{Form, Part, read};
 #[cfg(feature = "repository")]
 pub use landed::landed;
+#[cfg(all(feature = "inspect", feature = "repository"))]
+pub use landed::{Told, told_by, try_apart};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use print::print;
 pub use relate::Meta;

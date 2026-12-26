@@ -821,7 +821,7 @@ fn test(premise: &Member) -> Result<(String, Syntax), String> {
 #[derive(Clone, Debug)]
 pub struct Rules {
     /// Each word's definition, by the word.
-    words: BTreeMap<String, Definition>,
+    words: Arc<BTreeMap<String, Definition>>,
     /// The built-in macros, by the word each expands.
     macros: Vec<Arc<dyn Macro>>,
     /// The number these rules are known by in a check form by form
@@ -1379,7 +1379,7 @@ impl Rules {
     /// spelling's. No built-in macro is among them.
     pub fn of(rules: Vec<Rule>) -> Rules {
         Rules {
-            words: taken_as_prelude(rules),
+            words: Arc::new(taken_as_prelude(rules)),
             macros: Vec::new(),
             id: crate::pattern::Interned::default(),
         }
@@ -1521,7 +1521,7 @@ impl Rules {
             {
                 continue;
             }
-            self.words.insert(
+            Arc::make_mut(&mut self.words).insert(
                 word,
                 Definition {
                     clauses: clauses.into_iter().map(|(_, rule)| rule).collect(),
