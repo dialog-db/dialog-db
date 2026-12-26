@@ -1535,7 +1535,10 @@ where
         Env: crate::OpenStackEnv + Provider<BlobRead> + 'static,
     {
         // An evaluation that recorded nothing looked for no rule either.
-        if self.stack.is_none() || self.demand.manifest().is_none() {
+        if self.stack.is_none()
+            || self.demand.manifest().is_none()
+            || std::env::var("WATCH_OFF").is_ok()
+        {
             return Ok((self.touched(env, current).await?, None));
         }
         let touched = pin!(self.touched(env, current));

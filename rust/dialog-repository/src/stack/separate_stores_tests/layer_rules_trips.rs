@@ -136,3 +136,94 @@ async fn it_waits_for_one_round_trip_after_a_sync() -> Result<()> {
     assert_eq!(rounds, [2]);
     Ok(())
 }
+
+/// What arrives between two polls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Arrives {
+    Nothing,
+    Primary,
+    OneLayer,
+    AllLayers,
+    RuleInOne,
+    LayerRead,
+}
+
+/// Prints the blocks waited for in each round trip of one poll, for each
+/// thing that arrives, number of layers and way of fetching. `WATCH_OFF=1`
+/// takes the watch on the layers' rules out.
+#[dialog_common::test]
+async fn it_prints_the_trips_of_a_poll() -> Result<()> {
+    use Arrives::*;
+    let off = std::env::var("WATCH_OFF").is_ok();
+    for count in [1usize, 10, 40] {
+        for arrives in [Nothing, Primary, OneLayer, AllLayers, RuleInOne, LayerRead] {
+            for synced in [false, true] {
+                let seed = Seed::new(1_708_900 + count as u64);
+                let _entropy = seed.entropy();
+                let (a, b) = pair(apart(&seed, volatile_peers(&seed, 2).await).await?);
+                let layers: Vec<Entity> = (0..count).map(layer).collect();
+                let mut declared = Changes::new();
+                for layer in &layers {
+                    LayerDeclaration::new(layer.clone(), LayerType::Branch).assert(&mut declared);
+                }
+                a.commit(declared).await?;
+                a.stack.repoint(&a.operator).await?;
+                write(&a, &layers, filler()?).await?;
+                write(&a, &[notes()], filler()?).await?;
+                let mut base = Changes::new();
+                let one = Cardinality::One;
+                base.associate(
+                    "doc/base".parse()?,
+                    "doc:1".parse()?,
+                    Value::Boolean(true),
+                    one,
+                );
+                write(&a, &[notes()], base).await?;
+                a.sync(Download::MinimalRanges).await?;
+                b.pull().await?;
+                let mut subscription = b.stack.subscription(derived()?);
+                subscription.poll(&b.operator).await?;
+                match arrives {
+                    Nothing => {}
+                    Primary => a.commit(more()?).await?,
+                    OneLayer => write(&a, &layers[..1], more()?).await?,
+                    AllLayers => write(&a, &layers, more()?).await?,
+                    LayerRead => write(&a, &[notes()], more()?).await?,
+                    RuleInOne => {
+                        let concept = |the: &str| serde_json::json!({ "with": { "v": { "the": the, "as": "boolean:" } } });
+                        let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+                        let rule: dialog_query::DeductiveRule =
+                            serde_json::from_value(serde_json::json!({
+                                "deduce": concept("doc/r"),
+                                "when": [{
+                                    "assert": concept("doc/base"),
+                                    "where": { "this": var("this"), "v": var("v") }
+                                }]
+                            }))?;
+                        let mut rules = Changes::new();
+                        rule.assert(&mut rules);
+                        write(&a, &layers[..1], rules).await?;
+                    }
+                }
+                a.sync(Download::MinimalRanges).await?;
+                if synced {
+                    b.sync(Download::MinimalRanges).await?;
+                } else {
+                    let pull = b.stack.primary().pull(Download::MinimalRanges);
+                    pull.perform(&b.operator).await?;
+                }
+                let env = Counting::new(b.operator.clone());
+                let before = subscription.recomputes();
+                let (polled, rounds) = env.rounds(Order::Together, subscription.poll(&env)).await;
+                polled?;
+                println!(
+                    "TRIPS off={off} layers={count} {arrives:?} synced={synced}: {} {rounds:?} evaluated {} rows {}",
+                    rounds.len(),
+                    subscription.recomputes() - before,
+                    subscription.results().len()
+                );
+            }
+        }
+    }
+    Ok(())
+}
