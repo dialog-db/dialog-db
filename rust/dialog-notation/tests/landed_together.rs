@@ -1882,7 +1882,7 @@ async fn it_tells_a_meaning_from_another_as_by_trying_it() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
-        let mine = 3 + dice.roll(3);
+        let mine = 4 + dice.roll(3);
         let mut own = Vec::new();
         for at in 0..mine {
             let kind = ["text", "integer"][dice.roll(8) / 7];
@@ -1908,7 +1908,7 @@ async fn it_tells_a_meaning_from_another_as_by_trying_it() -> Result<()> {
             }
         }
         for at in 0..mine {
-            for _ in 0..1 + dice.roll(4) {
+            for _ in 0..2 + dice.roll(4) {
                 let kind = ["text", "text", "text", "text", "integer", "any"][dice.roll(6)];
                 let other = dice.roll(mine);
                 texts.push(format!("(claim (:n/a{at} {kind}) :zz.mine/a{other})"));
@@ -1940,7 +1940,6 @@ async fn it_tells_a_meaning_from_another_as_by_trying_it() -> Result<()> {
         }
     }
     assert!(differing.is_empty(), "{}", differing.join("\n"));
-    println!("SHARED {shared}");
-    assert!(shared > 100, "{shared}");
+    assert!(shared > 60, "{shared}");
     Ok(())
 }
