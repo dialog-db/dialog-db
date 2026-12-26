@@ -939,7 +939,7 @@ fn met(core: &Core, relations: &Relations) -> Met {
             of.push(name);
         }
     }
-    let mut written = std::collections::BTreeSet::new();
+    let mut written: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for member in core.assert.iter().chain(&core.retract) {
         if !matches!(primitive_fact(member), Ok(None)) {
             continue;
@@ -951,14 +951,19 @@ fn met(core: &Core, relations: &Relations) -> Met {
         typed_parts(&value, &kind, &mut found);
         for (part, _) in found {
             if let Syntax::Variable(name) = option(part).unwrap_or(part) {
-                written.insert(super::view::class_of(&root, name));
+                let class = super::view::class_of(&root, name);
+                written.entry(class).or_default().push(name.clone());
             }
         }
     }
     let classes = given
         .into_iter()
-        .filter(|(class, (times, _))| *times > 1 && written.contains(class))
-        .flat_map(|(class, (_, of))| of.into_iter().map(move |name| (name, class.clone())))
+        .filter(|(_, (times, _))| *times > 1)
+        .filter_map(|(class, (_, of))| {
+            let heads = written.get(&class)?.iter().cloned();
+            Some((class, of.into_iter().chain(heads).collect::<Vec<_>>()))
+        })
+        .flat_map(|(class, of)| of.into_iter().map(move |name| (name, class.clone())))
         .collect();
     Met {
         classes,
