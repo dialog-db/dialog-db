@@ -132,11 +132,21 @@ enum Offer {
     Costs(Price, Environment),
 }
 
+/// What a premise is offered at, and the turn of the plan that last bound a
+/// variable it holds, from 1; 0 where none has.
+#[derive(Clone)]
+struct Offered {
+    offer: Offer,
+    since: usize,
+}
+
 /// A plan under way: what each premise costs now, and what is bound.
 #[derive(Clone)]
 struct Way {
-    offers: Vec<Offer>,
+    offers: Vec<Offered>,
     bound: Environment,
+    /// How many premises were taken.
+    turn: usize,
 }
 
 impl Way {
@@ -144,8 +154,8 @@ impl Way {
     /// whether others do.
     fn least(&self) -> Option<(Price, usize, bool)> {
         let mut found: Option<(Price, usize, bool)> = None;
-        for (at, offer) in self.offers.iter().enumerate() {
-            let Offer::Costs(cost, _) = offer else {
+        for (at, offered) in self.offers.iter().enumerate() {
+            let Offer::Costs(cost, _) = &offered.offer else {
                 continue;
             };
             match &mut found {
@@ -159,10 +169,10 @@ impl Way {
 
     /// The premises that cost `least`.
     fn tied(&self, least: Price) -> impl Iterator<Item = usize> {
-        let ties = move |offer: &Offer| matches!(offer, Offer::Costs(cost, _) if *cost == least);
+        let ties = move |offered: &Offered| matches!(&offered.offer, Offer::Costs(cost, _) if *cost == least);
         let offers = self.offers.iter().enumerate();
         offers
-            .filter(move |(_, offer)| ties(offer))
+            .filter(move |(_, offered)| ties(offered))
             .map(|(at, _)| at)
     }
 }
@@ -222,8 +232,15 @@ impl<'a> Order<'a> {
     /// after them; the error a body fails with where some can never run.
     pub fn plan(self) -> Result<(Vec<Taken>, Environment), TypeError> {
         let mut way = Way {
-            offers: vec![Offer::Waiting; self.needs.len()],
+            offers: vec![
+                Offered {
+                    offer: Offer::Waiting,
+                    since: 0
+                };
+                self.needs.len()
+            ],
             bound: self.scope.clone(),
+            turn: 0,
         };
         self.ask(&mut way, |_| true);
         let mut order = Vec::with_capacity(self.needs.len());
@@ -245,7 +262,7 @@ impl<'a> Order<'a> {
             .premises
             .iter()
             .zip(&way.offers)
-            .filter(|(_, offer)| !matches!(offer, Offer::Taken))
+            .filter(|(_, offered)| !matches!(offered.offer, Offer::Taken))
             .map(|(premise, _)| premise.clone())
             .collect();
         Err(Planner::unplannable(&remaining, &way.bound))
@@ -262,8 +279,10 @@ impl<'a> Order<'a> {
     /// 3. the one after which the rest of the body costs least, as far as
     ///    [`AHEAD`] lets it be followed;
     /// 4. the one that gives fewer rows for each, then the one that reads by
-    ///    a longer value, then the one that sorts first by what it is, its variables told apart by where they occur
-    ///    and not by name ([`compare`](Self::compare)).
+    ///    a longer value, then the one that reads by what was bound latest,
+    ///    then the one that sorts first by what it is, its variables told
+    ///    apart by where they occur and not by name
+    ///    ([`compare`](Self::compare)).
     fn next(&self, way: &Way) -> Option<(usize, Price)> {
         let (cost, only, tie) = way.least()?;
         if !tie {
@@ -419,7 +438,7 @@ impl<'a> Order<'a> {
     /// that the rest costs the same after any of them.
     fn idle(&self, way: &Way, mut tied: impl Iterator<Item = usize>) -> bool {
         let reach = self.ranging() || self.exhaustive();
-        tied.all(|at| match &way.offers[at] {
+        tied.all(|at| match &way.offers[at].offer {
             Offer::Costs(_, binds) if reach => binds.is_empty(),
             Offer::Costs(_, binds) => !binds.iter().any(|name| self.shared().contains(name)),
             Offer::Taken | Offer::Waiting => true,
@@ -428,7 +447,7 @@ impl<'a> Order<'a> {
 
     /// The variables the premise at `index` binds where `way` has come to.
     fn binds(&self, way: &Way, index: usize) -> Environment {
-        match &way.offers[index] {
+        match &way.offers[index].offer {
             Offer::Costs(_, binds) => binds.clone(),
             Offer::Taken | Offer::Waiting => Environment::new(),
         }
@@ -438,8 +457,10 @@ impl<'a> Order<'a> {
     /// names before one that reads [any](Self::any_relation), then one that
     /// gives no more than a row for each before one that may give
     /// [several](Self::several), as every read after it is made for each row
-    /// there is, then one of a [longer](Self::written) value written out. Then by what it is called, by its shape, then by where else the variables it holds
-    /// occur. Two still tied swap under a renaming that leaves the body what
+    /// there is, then one of a [longer](Self::written) value written out,
+    /// then one that reads by what was bound [latest](Self::latest). Then by
+    /// what it is called, by its shape, then by where else the variables it
+    /// holds occur. Two still tied swap under a renaming that leaves the body what
     /// it is, so the plans that go on from each read the same. Nothing asks
     /// what a variable is called ([`places`](Self::places)).
     fn compare(&self, way: &Way, one: usize, other: usize) -> Ordering {
@@ -447,6 +468,7 @@ impl<'a> Order<'a> {
             .cmp(&self.any_relation(other))
             .then_with(|| self.several(way, one).cmp(&self.several(way, other)))
             .then_with(|| self.written(other).cmp(&self.written(one)))
+            .then_with(|| self.latest(way, other).cmp(&self.latest(way, one)))
             .then_with(|| self.called(one).cmp(&self.called(other)))
             .then_with(|| self.shape(one).cmp(self.shape(other)))
             .then_with(|| self.places()[one].own.cmp(&self.places()[other].own))
@@ -465,18 +487,43 @@ impl<'a> Order<'a> {
 
     /// Whether the premise at `index` may give several rows for one it is
     /// made for: it reads a relation of many values and finds the value, or
-    /// reads every layer and finds which.
+    /// reads every layer and finds which. A read of a concept does where a
+    /// field of it does.
     fn several(&self, way: &Way, index: usize) -> bool {
-        let read = match &self.costs.premises[index] {
-            Premise::Assert(Proposition::Attribute(query)) => query,
-            Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
-            _ => return false,
-        };
+        let read =
+            match &self.costs.premises[index] {
+                Premise::Assert(Proposition::Attribute(query)) => query,
+                Premise::Assert(Proposition::OptionalAttribute(query)) => query.query(),
+                Premise::Assert(Proposition::Concept(query)) => {
+                    let found = |name| {
+                        let value = query.terms.get(name);
+                        value.is_none_or(|value| !value.is_bound(&way.bound))
+                    };
+                    return query.predicate.with().iter().any(|(name, field)| {
+                        field.cardinality() == Cardinality::Many && found(name)
+                    });
+                }
+                _ => return false,
+            };
         let finds_layer = read
             .layer()
             .name()
             .is_some_and(|layer| !way.bound.contains(layer));
         finds_layer || (read.cardinality() == Cardinality::Many && !read.is().is_bound(&way.bound))
+    }
+
+    /// When a variable the premise at `index` holds was last bound, where it
+    /// may give [several](Self::several) rows for each, and 0 elsewhere.
+    ///
+    /// A read by what was bound before the last read finds the same for each
+    /// row that one gave: taken now it only multiplies them, and it finds no
+    /// less later. One by what was just bound finds something else for each,
+    /// and nothing for some, which are then not read for again.
+    fn latest(&self, way: &Way, index: usize) -> usize {
+        match self.several(way, index) {
+            true => way.offers[index].since,
+            false => 0,
+        }
     }
 
     /// How long the value is that the premise at `index` reads a relation
@@ -581,7 +628,8 @@ impl<'a> Order<'a> {
     /// binds. What the premises that hold one of them cost is asked again:
     /// the others cost what they did, or still cannot run.
     fn take(&self, way: &mut Way, index: usize) -> Environment {
-        let binds = match replace(&mut way.offers[index], Offer::Taken) {
+        way.turn += 1;
+        let binds = match replace(&mut way.offers[index].offer, Offer::Taken) {
             Offer::Costs(_, binds) => binds,
             Offer::Taken | Offer::Waiting => Environment::new(),
         };
@@ -589,6 +637,11 @@ impl<'a> Order<'a> {
             return binds;
         }
         way.bound.absorb(&binds);
+        for (needs, offered) in self.needs.iter().zip(&mut way.offers) {
+            if needs.holds(&binds) {
+                offered.since = way.turn;
+            }
+        }
         self.ask(way, |needs| self.ranging() || needs.holds(&binds));
         binds
     }
@@ -597,7 +650,7 @@ impl<'a> Order<'a> {
     /// where `way` has come to.
     fn ask(&self, way: &mut Way, moved: impl Fn(&Needs) -> bool) {
         let open = |way: &Way, at: usize| {
-            !matches!(way.offers[at], Offer::Taken) && moved(&self.needs[at])
+            !matches!(way.offers[at].offer, Offer::Taken) && moved(&self.needs[at])
         };
         let Costs {
             premises,
@@ -615,9 +668,9 @@ impl<'a> Order<'a> {
             .flatten();
         for at in 0..premises.len() {
             if open(way, at) {
-                way.offers[at] = self
-                    .costs
-                    .of(at, &self.needs[at], &way.bound, waits.as_ref());
+                way.offers[at].offer =
+                    self.costs
+                        .of(at, &self.needs[at], &way.bound, waits.as_ref());
             }
         }
     }
@@ -882,6 +935,73 @@ mod tests {
             ["test/z", "test/a", "test/b"]
         );
         Ok(())
+    }
+
+    /// Two reads of many values from one variable, each followed by a read
+    /// from what it finds: the one started is followed before the other
+    /// starts, whatever the relations are called. Both started first, every
+    /// row of the one is joined with every row of the other. So it is for
+    /// reads of relations and of concepts.
+    #[dialog_common::test]
+    fn it_follows_a_read_of_several_before_it_starts_another() -> Result<()> {
+        let links = [("x", "p"), ("x", "q"), ("p", "c"), ("q", "c")];
+        for concept in [false, true] {
+            for (first, second, third, fourth) in permuted() {
+                let letters = [first, second, third, fourth];
+                let when: Vec<Premise> = links
+                    .iter()
+                    .zip(letters)
+                    .map(|((of, is), letter)| {
+                        let the = format!("test/{letter}");
+                        let read = match concept {
+                            true => json!({
+                                "assert": { "with": {
+                                    "v": { "the": the, "as": "Entity", "cardinality": "many" }
+                                } },
+                                "where": { "this": var(of), "v": var(is) }
+                            }),
+                            false => json!({
+                                "assert": { "the": { "symbol:": the }, "cardinality": "many" },
+                                "where": { "of": var(of), "is": var(is) }
+                            }),
+                        };
+                        Ok(Premise::Assert(serde_json::from_value(read)?))
+                    })
+                    .collect::<Result<_>>()?;
+                let mut scope = Environment::new();
+                scope.add("x");
+                let plan = Planner::from(when).plan(&scope)?;
+                let bound: Vec<usize> = plan
+                    .steps
+                    .iter()
+                    .map(|step| ["p", "q"].into_iter().filter(|it| step.env().contains(it)))
+                    .map(Iterator::count)
+                    .collect();
+                // The other of `p` and `q` is bound by the third step.
+                assert_eq!(bound, [0, 1, 1, 2], "{letters:?}, concept: {concept}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Every order of four letters.
+    fn permuted() -> Vec<(char, char, char, char)> {
+        let letters = ['a', 'b', 'c', 'd'];
+        let mut orders = Vec::new();
+        for one in letters {
+            for two in letters {
+                for three in letters {
+                    for four in letters {
+                        let mut all = [one, two, three, four];
+                        all.sort_unstable();
+                        if all == letters {
+                            orders.push((one, two, three, four));
+                        }
+                    }
+                }
+            }
+        }
+        orders
     }
 
     /// Of reads by a value written out, the longer value is read by first.
