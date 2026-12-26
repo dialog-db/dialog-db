@@ -1594,14 +1594,6 @@ impl Durables {
             .collect()
     }
 
-    /// Each layer as a read sees it now, with its name.
-    pub(crate) fn sources(&self) -> Vec<(Entity, Source)> {
-        self.lines(&self.pinned())
-            .into_iter()
-            .map(|line| (line.layer.clone(), line.source()))
-            .collect()
-    }
-
     /// Read where `primary` points the layers.
     pub(crate) async fn resolve<Env: TreeEnv>(
         &self,

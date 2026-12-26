@@ -110,10 +110,11 @@ use futures_util::stream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
+use super::Erased;
 use super::session::{Composite, QueryEnv, QueryLayer, refuse_laid, refused_laid};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
-use crate::{Branch, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
+use crate::{Branch, Ephemeral, Frozen, Index, Instant, RemoteSite, Report, Revision, Stack};
 
 mod kept;
 use kept::Kept;
@@ -878,17 +879,119 @@ async fn widened<'a>(
     Ok((widened_asserted, widened_retracted))
 }
 
-/// `overlay` as it stood at `sequence`: a copy with every move its
-/// instants since then made undone ([`Ephemeral::rewound`]), so a
-/// read of the copy sees what a read at `sequence` saw. The handle
-/// itself when nothing moved since, and `None` when the ring no
-/// longer reaches `sequence`.
-fn rewound(overlay: &Ephemeral, sequence: u64) -> Option<Ephemeral> {
-    let instants = overlay.since(sequence)?;
-    if instants.is_empty() {
-        return Some(overlay.clone());
+/// A memory line as one poll reads it: as it stood when the poll began,
+/// whatever is written into it meanwhile.
+struct Fixed {
+    /// The line itself, for the instants it keeps.
+    live: Ephemeral,
+    /// The line as it stood.
+    now: Frozen,
+}
+
+impl Fixed {
+    fn of(line: &Ephemeral) -> Self {
+        Self {
+            live: line.clone(),
+            now: line.frozen(),
+        }
     }
-    Some(overlay.rewound(&instants))
+
+    /// The sequence the poll reads the line at.
+    fn sequence(&self) -> u64 {
+        self.now.revision().sequence
+    }
+
+    /// The instants after `sequence` the poll reads, oldest first, and
+    /// none that landed since it began: a fact one of those wrote is in
+    /// nothing the poll reads. `None` when the ring no longer reaches back
+    /// to `sequence`.
+    fn since(&self, sequence: u64) -> Option<Vec<Instant>> {
+        let last = self.sequence();
+        if sequence == last {
+            return Some(Vec::new());
+        }
+        let mut instants = self.live.since(sequence)?;
+        instants.retain(|instant| instant.sequence <= last);
+        Some(instants)
+    }
+
+    /// The line as the poll reads it, in a handle no write reaches.
+    fn line(&self) -> Ephemeral {
+        Ephemeral::from(self.now.clone())
+    }
+
+    /// The line as it stood at `sequence`: a copy with every move its
+    /// instants since then made undone ([`Ephemeral::rewound`]), so a
+    /// read of the copy sees what a read at `sequence` saw. The line as
+    /// the poll reads it when nothing moved since, and `None` when the
+    /// ring no longer reaches `sequence`.
+    fn rewound(&self, sequence: u64) -> Option<Ephemeral> {
+        let instants = self.since(sequence)?;
+        if instants.is_empty() {
+            return Some(self.line());
+        }
+        Some(self.line().rewound(&instants))
+    }
+}
+
+/// The one state a poll reads, however many evaluations it makes: the
+/// branch at the head the poll found, its session overlay and each memory
+/// layer of the stack as they stood then, and each durable layer where
+/// that head points it. Every evaluation of the poll reads this, so none
+/// sees a commit that lands between two of them (#678).
+struct Reading<'a> {
+    /// The branch at the poll's head.
+    primary: Source,
+    /// The entity that carries the branch's head-bearing attributes.
+    branch: Entity,
+    /// The stack's durable layers, by the names their rows bind `in` to.
+    durables: Vec<(Entity, Source)>,
+    session: Ephemeral,
+    memories: Vec<(Entity, Ephemeral)>,
+    /// The memory lines above, for what the poll before this one read of
+    /// them.
+    lines: (&'a Fixed, &'a [(Entity, Fixed)]),
+    /// What is laid over the query, with the branch's metadata as of the
+    /// poll's head.
+    overlay: Ephemeral,
+}
+
+impl Reading<'_> {
+    /// An environment that reads this state, and says in `report` what is
+    /// left out.
+    fn environment<'e>(&self, env: &'e Erased, report: &Report) -> QueryEnv<'e> {
+        let composite = self.over(
+            self.primary.clone(),
+            Some(self.session.clone()),
+            self.memories.clone(),
+        );
+        QueryEnv::reporting(composite, self.overlay.clone(), env, report.clone())
+    }
+
+    /// `primary`, with `session` for its session overlay, and `memories`,
+    /// over this state's durable layers.
+    fn over(
+        &self,
+        primary: Source,
+        session: Option<Ephemeral>,
+        memories: Vec<(Entity, Ephemeral)>,
+    ) -> Composite {
+        let mut sources = vec![primary];
+        let mut names = vec![None];
+        for (layer, source) in &self.durables {
+            sources.push(source.clone());
+            names.push(Some(layer.clone()));
+        }
+        Composite {
+            sources,
+            memories,
+            names,
+            channels: Vec::new(),
+            session,
+            unshared: Vec::new(),
+            earlier: None,
+        }
+    }
 }
 
 /// What the in-cover changes between two roots touched.
@@ -1065,7 +1168,7 @@ where
     /// Re-derive at most `window` touched entities at once; 1 is the
     /// one-at-a-time order the window replaced.
     #[cfg(test)]
-    fn with_window(mut self, window: usize) -> Self {
+    pub(crate) fn with_window(mut self, window: usize) -> Self {
         self.window = window.max(1);
         self
     }
@@ -1081,10 +1184,11 @@ where
     /// always evaluates, reporting the initial result as `asserted`
     /// rows.
     ///
-    /// The revision and overlay sequence are snapshotted before
-    /// evaluating; a commit or overlay mutation that lands
-    /// mid-evaluation re-triggers on the next poll, so changes are
-    /// never missed, at worst re-checked.
+    /// The poll reads one state, taken before it evaluates anything (see
+    /// [`Reading`]), however many evaluations it makes: what it answers
+    /// held at one head. A commit or an overlay mutation that lands
+    /// meanwhile is read by none of them and re-triggers on the next
+    /// poll, so changes are never missed.
     // The `self` and `env` lifetimes are deliberately unified into
     // one named `'a`: the poll future must stay `Send` on native (an
     // axum handler drains subscription polls), and its inner
@@ -1133,8 +1237,19 @@ where
                 break (current, generation);
             }
         };
-        let sequence = self.branch.overlay().revision().sequence;
-        let sequences = self.memory_sequences_now();
+        // What is written into a memory line while the poll reads is the
+        // next poll's to find, as a commit is.
+        let session = Fixed::of(self.branch.overlay());
+        let memories: Vec<(Entity, Fixed)> = self
+            .memories()
+            .iter()
+            .map(|(layer, memory)| (layer.clone(), Fixed::of(memory)))
+            .collect();
+        let sequence = session.sequence();
+        let sequences: Vec<u64> = memories
+            .iter()
+            .map(|(_, memory)| memory.sequence())
+            .collect();
         // A session layer the stack created since the last poll, by the
         // first write into it, stood empty at sequence 0 when it was
         // pinned: the stack lists its layers in the order it created
@@ -1187,10 +1302,10 @@ where
                     touched = touched.merge(self.touched(env, &current).await?);
                 }
                 if overlay_moved && !matches!(touched, Touched::Decided) {
-                    touched = touched.merge(self.touched_overlay(self.overlay_sequence));
+                    touched = touched.merge(self.touched_overlay(&session));
                 }
                 if memories_moved && !matches!(touched, Touched::Decided) {
-                    touched = touched.merge(self.touched_memories());
+                    touched = touched.merge(self.touched_memories(&memories));
                 }
                 match touched {
                     Touched::Nothing => {
@@ -1204,9 +1319,12 @@ where
                         asserted,
                         retracted,
                     } => {
-                        if let Some(delta) =
-                            self.maintain(env, &subjects, &asserted, &retracted).await?
-                        {
+                        let reading = self
+                            .reading(env, current.as_ref(), &session, &memories)
+                            .await?;
+                        let maintained =
+                            self.maintain(env, &reading, &subjects, &asserted, &retracted);
+                        if let Some(delta) = maintained.await? {
                             self.maintenances += 1;
                             self.revision = current;
                             self.overlay_sequence = sequence;
@@ -1227,11 +1345,13 @@ where
         // A full evaluation reads the durable layers where `current`
         // points them: read again when the stack last read them at
         // another head, which only a head moved outside the stack leaves.
-        self.repoint(env, current.as_ref()).await?;
+        let reading = self
+            .reading(env, current.as_ref(), &session, &memories)
+            .await?;
         let demand = Demand::new().counting_on(&self.demand);
         // A full evaluation says afresh what it leaves out.
         self.report = Report::default();
-        let results = self.evaluate(env, &demand, &self.query).await?;
+        let results = self.evaluate(env, &reading, &demand, &self.query).await?;
         self.recomputes += 1;
 
         let delta = self.results.replace(results);
@@ -1332,75 +1452,80 @@ where
             .collect()
     }
 
-    /// `primary` followed by the stack's durable layers, each at the
-    /// tree the primary points it at now, with the names their rows bind
-    /// `in` to.
-    fn lines(&self, primary: Source) -> (Vec<Source>, Vec<Option<Entity>>) {
-        let mut sources = vec![primary];
-        let mut names = vec![None];
-        for (layer, source) in self
-            .stack
-            .iter()
-            .flat_map(|stack| stack.durables().sources())
-        {
-            sources.push(source);
-            names.push(Some(layer));
-        }
-        (sources, names)
-    }
-
-    /// What the subscription reads: the branch, and through a stack
-    /// its durable layers and its memory layers.
-    fn composite(&self) -> Composite {
-        let (sources, names) = self.lines(Source::from(Arc::clone(&self.branch)));
-        Composite {
-            sources,
-            memories: self.memories(),
-            names,
-            channels: Vec::new(),
-            session: None,
-            unshared: Vec::new(),
-            earlier: None,
-        }
-    }
-
-    /// The composite as the last evaluation read it: the branch at its
-    /// pinned revision under its session overlay rewound to the pinned
-    /// sequence, and each memory layer rewound the same way, in the same
-    /// order, so the guide still names each layer. `None` when nothing
-    /// is pinned yet, or a store's ring no longer reaches back to its
-    /// pinned sequence.
-    fn before(&self) -> Option<Composite> {
-        let pinned = self.revision.clone()?;
-        let overlay = rewound(self.branch.overlay(), self.overlay_sequence)?;
-        let memories = self
-            .memories()
-            .into_iter()
-            .enumerate()
-            .map(|(at, (layer, memory))| Some((layer, rewound(&memory, self.pinned_sequence(at))?)))
-            .collect::<Option<Vec<_>>>()?;
-        // The durable layers stand where they were pinned: a poll whose
-        // head moved one re-evaluates instead of maintaining.
-        let (sources, names) = self.lines(Source::from(self.branch.view(pinned, overlay)));
-        Some(Composite {
-            sources,
-            memories,
-            names,
-            channels: Vec::new(),
-            session: None,
-            unshared: Vec::new(),
-            earlier: None,
+    /// What a poll reads that found the primary at `head`, its session
+    /// overlay at `session` and the stack's memory layers at `memories`:
+    /// each durable layer where `head` points it, read again when the
+    /// stack last read the pointers at another head, and a comparison of
+    /// two trees when it read them at this one.
+    async fn reading<'r, Env>(
+        &self,
+        env: &Env,
+        head: Option<&Revision>,
+        session: &'r Fixed,
+        memories: &'r [(Entity, Fixed)],
+    ) -> Result<Reading<'r>, EvaluationError>
+    where
+        Env: crate::OpenStackEnv + Provider<Identify>,
+    {
+        let operator = Identify
+            .perform(env)
+            .await
+            .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
+        let primary = Source::at(Arc::clone(&self.branch), head.cloned());
+        let layer = QueryLayer::from(self.laid.clone());
+        let overlay = layer.overlay_at(&[primary.as_view()], &operator);
+        let branch = self.branch.metadata_at(&operator, head).branch.this;
+        let durables = match &self.stack {
+            Some(stack) => stack.durables_at(head, env).await.map_err(|error| {
+                EvaluationError::Store(format!("durable layer pointer: {error}"))
+            })?,
+            None => Vec::new(),
+        };
+        Ok(Reading {
+            primary,
+            branch,
+            durables,
+            session: session.line(),
+            memories: memories
+                .iter()
+                .map(|(layer, memory)| (layer.clone(), memory.line()))
+                .collect(),
+            lines: (session, memories),
+            overlay,
         })
     }
 
-    /// Classify what the stack's memory layers changed since their
-    /// pinned sequences, within the demand cover, as
+    /// The state the retained results were evaluated at: `reading` with
+    /// the branch at its pinned revision under its session overlay rewound
+    /// to the pinned sequence, and each memory layer rewound the same way,
+    /// in the same order, so the guide still names each layer. `None` when
+    /// nothing is pinned yet, or a store's ring no longer reaches back to
+    /// its pinned sequence.
+    fn before(&self, reading: &Reading<'_>) -> Option<Composite> {
+        let pinned = self.revision.clone()?;
+        let (session, memories) = reading.lines;
+        let overlay = session.rewound(self.overlay_sequence)?;
+        let memories = memories
+            .iter()
+            .enumerate()
+            .map(|(at, (layer, memory))| {
+                Some((layer.clone(), memory.rewound(self.pinned_sequence(at))?))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        // The durable layers stand where they were pinned: a poll whose
+        // head moved one re-evaluates instead of maintaining.
+        let primary = Source::from(self.branch.view(pinned, overlay));
+        Some(reading.over(primary, None, memories))
+    }
+
+    /// Classify what `memories`, the stack's memory layers, changed since
+    /// their pinned sequences, within the demand cover, as
     /// [`touched_overlay`](Self::touched_overlay) does for the branch's
     /// session overlay. A pin a layer's ring no longer reaches is
     /// [`Touched::Decided`], which recomputes.
-    fn touched_memories(&self) -> Touched {
+    fn touched_memories(&self, memories: &[(Entity, Fixed)]) -> Touched {
         let mut touched = Touched::Nothing;
-        for (at, (_, memory)) in self.memories().iter().enumerate() {
+        for (at, (_, memory)) in memories.iter().enumerate() {
             let Some(instants) = memory.since(self.pinned_sequence(at)) else {
                 return Touched::Decided;
             };
@@ -1571,14 +1696,14 @@ where
         }
     }
 
-    /// Classify what the session overlay changed since the pinned
-    /// `sequence`, within the demand cover: the exact facts its
+    /// Classify what `session`, the session overlay, changed since the
+    /// pinned sequence, within the demand cover: the exact facts its
     /// instants asserted and retracted, filtered by their index keys
     /// against the cover, with no diff to compute. A change inside a
     /// rule-discovery range, or a pin the overlay's ring no longer
     /// reaches, is [`Touched::Decided`], which recomputes.
-    fn touched_overlay(&self, sequence: u64) -> Touched {
-        let Some(instants) = self.branch.overlay().since(sequence) else {
+    fn touched_overlay(&self, session: &Fixed) -> Touched {
+        let Some(instants) = session.since(self.overlay_sequence) else {
             return Touched::Decided;
         };
         touched_by(&self.demand, instants)
@@ -1600,6 +1725,7 @@ where
     fn maintain<'a, Env>(
         &'a mut self,
         env: &'a Env,
+        reading: &'a Reading<'a>,
         subjects: &'a BTreeSet<Entity>,
         asserted: &'a [Fact],
         retracted: &'a [Fact],
@@ -1625,6 +1751,7 @@ where
             + 'static,
     {
         Box::pin(async move {
+            self.demand.anchor_metadata(reading.branch.clone());
             // For a concept query the affected heads are discovered
             // against the resolved rule set: entity-local rules
             // contribute the changed subjects, non-local rules (concept
@@ -1638,25 +1765,13 @@ where
             // The discovery evaluates against the demand-recording
             // environment, so the reads it depends on join the cover.
             let entities: BTreeSet<Entity> = if let Some(concept) = self.query.concept() {
-                let operator = Identify
-                    .perform(env)
-                    .await
-                    .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-                let layer = QueryLayer::from(&*self.branch).with(self.laid.clone());
-                let overlay = layer.overlay(&operator);
-                self.demand
-                    .anchor_metadata(self.branch.metadata(&operator).branch.this);
                 // Typed with the *named* env lifetime (owned branch
                 // clone, no generator-local borrows) so the poll
                 // future stays Send-general on native — see the note
                 // on `QueryEnv::branches`.
-                let query_env: QueryEnv<'a> = QueryEnv::reporting(
-                    self.composite(),
-                    overlay.clone(),
-                    env,
-                    self.report.clone(),
-                )
-                .with_demand(self.demand.clone());
+                let query_env: QueryEnv<'a> = reading
+                    .environment(env, &self.report)
+                    .with_demand(self.demand.clone());
                 // A concept of one field that picks moves for an entity
                 // exactly when the relation it picks from does, so what
                 // a change touches is discovered over that relation, one
@@ -1711,6 +1826,7 @@ where
                     let results = self
                         .evaluate_with_continuation(
                             env,
+                            reading,
                             Arc::new(asserted.to_vec()),
                             Arc::new(retracted.to_vec()),
                         )
@@ -1731,7 +1847,7 @@ where
                 let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
                 let view = || {
                     Some(
-                        QueryEnv::over(self.before()?, overlay.clone(), env)
+                        QueryEnv::over(self.before(reading)?, reading.overlay.clone(), env)
                             .with_demand(self.demand.clone()),
                     )
                 };
@@ -1748,29 +1864,17 @@ where
                 // are found over its premises as a rule's are over the
                 // rule's, against the same two states, with the cells of
                 // what it reads as single-valued widened the same way.
-                let operator = Identify
-                    .perform(env)
-                    .await
-                    .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-                let layer = QueryLayer::from(&*self.branch).with(self.laid.clone());
-                let overlay = layer.overlay(&operator);
-                self.demand
-                    .anchor_metadata(self.branch.metadata(&operator).branch.this);
                 // Named env lifetime, as for a concept above.
-                let query_env: QueryEnv<'a> = QueryEnv::reporting(
-                    self.composite(),
-                    overlay.clone(),
-                    env,
-                    self.report.clone(),
-                )
-                .with_demand(self.demand.clone());
+                let query_env: QueryEnv<'a> = reading
+                    .environment(env, &self.report)
+                    .with_demand(self.demand.clone());
                 let elected = elected_attributes_of_body(body, &query_env).await?;
                 let (asserted, retracted) =
                     widened(&query_env, asserted, retracted, &elected).await?;
                 let before: OnceLock<Option<QueryEnv<'a>>> = OnceLock::new();
                 let view = || {
                     Some(
-                        QueryEnv::over(self.before()?, overlay.clone(), env)
+                        QueryEnv::over(self.before(reading)?, reading.overlay.clone(), env)
                             .with_demand(self.demand.clone()),
                     )
                 };
@@ -1811,7 +1915,7 @@ where
             let this = &*self;
             let mut evaluations = Vec::with_capacity(scoped.len());
             for (_, query) in &scoped {
-                evaluations.push(this.evaluate(env, &demand, query));
+                evaluations.push(this.evaluate(env, reading, &demand, query));
             }
             let derived: Vec<Vec<Q::Conclusion>> = stream::iter(evaluations)
                 .buffered(self.window)
@@ -1843,13 +1947,14 @@ where
         })
     }
 
-    /// Evaluate the query against the branch, recording every
+    /// Evaluate the query against `reading`, recording every
     /// demanded range into `demand`. Mirrors the ordinary
     /// `branch.select(query).perform(env)` path with a
     /// demand-recording environment.
     fn evaluate<'a, Env>(
         &'a self,
         env: &'a Env,
+        reading: &'a Reading<'a>,
         demand: &'a Demand,
         query: &'a Q,
     ) -> EvaluationFuture<'a, Vec<Q::Conclusion>>
@@ -1874,18 +1979,12 @@ where
             + 'static,
     {
         Box::pin(async move {
-            let operator = Identify
-                .perform(env)
-                .await
-                .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&*self.branch).with(self.laid.clone());
-            let overlay = layer.overlay(&operator);
-            demand.anchor_metadata(self.branch.metadata(&operator).branch.this);
+            demand.anchor_metadata(reading.branch.clone());
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
-            let mut query_env: QueryEnv<'a> =
-                QueryEnv::reporting(self.composite(), overlay, env, self.report.clone())
-                    .with_demand(demand.clone());
+            let mut query_env: QueryEnv<'a> = reading
+                .environment(env, &self.report)
+                .with_demand(demand.clone());
             // Recursive concept subscriptions retain their fixpoint
             // across polls: a recompute rebuilds into the retained
             // table so a later additions-only poll can extend it.
@@ -1901,7 +2000,7 @@ where
             let results = Box::pin(query.clone().perform(&query_env));
             Driven::new(
                 results,
-                vec![Source::from(Arc::clone(&self.branch))],
+                vec![reading.primary.clone()],
                 env,
                 queue,
                 query_env.ahead(),
@@ -1918,6 +2017,7 @@ where
     fn evaluate_with_continuation<'a, Env>(
         &'a self,
         env: &'a Env,
+        reading: &'a Reading<'a>,
         additions: Arc<Vec<Fact>>,
         deletions: Arc<Vec<Fact>>,
     ) -> EvaluationFuture<'a, Vec<Q::Conclusion>>
@@ -1946,30 +2046,23 @@ where
                 .query
                 .concept()
                 .expect("continuation evaluation requires a concept query");
-            let operator = Identify
-                .perform(env)
-                .await
-                .map_err(|error| EvaluationError::Store(format!("identify: {error}")))?;
-            let layer = QueryLayer::from(&*self.branch).with(self.laid.clone());
-            let overlay = layer.overlay(&operator);
-            self.demand
-                .anchor_metadata(self.branch.metadata(&operator).branch.this);
+            self.demand.anchor_metadata(reading.branch.clone());
             // Named env lifetime: keeps the poll future Send-general
             // on native — see the note on `QueryEnv::branches`.
-            let query_env: QueryEnv<'a> =
-                QueryEnv::reporting(self.composite(), overlay, env, self.report.clone())
-                    .with_demand(self.demand.clone())
-                    .with_fixpoint(
-                        concept.this(),
-                        Continuation::new(self.fixpoint.clone()).with_changes(additions, deletions),
-                    );
+            let query_env: QueryEnv<'a> = reading
+                .environment(env, &self.report)
+                .with_demand(self.demand.clone())
+                .with_fixpoint(
+                    concept.this(),
+                    Continuation::new(self.fixpoint.clone()).with_changes(additions, deletions),
+                );
             // Driven for the same reason `evaluate` is: the
             // continuation's reads warm through the ambient queue.
             let queue = Provider::<Speculation>::execute(env, ()).await;
             let results = Box::pin(self.query.clone().perform(&query_env));
             Driven::new(
                 results,
-                vec![Source::from(Arc::clone(&self.branch))],
+                vec![reading.primary.clone()],
                 env,
                 queue,
                 query_env.ahead(),
@@ -4407,6 +4500,12 @@ mod tests {
         Ok(())
     }
 
+    /// `overlay` as a poll that found it as it stands now reads it back at
+    /// `sequence`.
+    fn rewound_to(overlay: &crate::Ephemeral, sequence: u64) -> Option<crate::Ephemeral> {
+        super::Fixed::of(overlay).rewound(sequence)
+    }
+
     /// Rewinding a session overlay to an earlier sequence undoes what
     /// its instants since then changed: facts they added are gone and
     /// facts they removed are back. The overlay itself is left as it
@@ -4452,7 +4551,7 @@ mod tests {
             Ok(names)
         };
         let named = |who: &Entity, name: &str| (who.to_string(), Value::String(name.to_string()));
-        let rewound = super::rewound(&overlay, pinned).expect("the ring reaches the pin");
+        let rewound = rewound_to(&overlay, pinned).expect("the ring reaches the pin");
         let mut expected = vec![named(&alice, "Alice"), named(&bob, "Bob")];
         expected.sort_by(|left, right| left.0.cmp(&right.0));
         assert_eq!(
@@ -4469,7 +4568,7 @@ mod tests {
         assert_eq!(names(&overlay)?, now, "the overlay is left as it is");
 
         assert!(
-            super::rewound(&overlay, overlay.revision().sequence)
+            rewound_to(&overlay, overlay.revision().sequence)
                 .is_some_and(|same| same.revision() == overlay.revision()),
             "an up-to-date pin rewinds to the line itself"
         );
@@ -4501,7 +4600,7 @@ mod tests {
         churn.assert(committed(&alice, "Alice"));
         overlay.apply(churn)?;
 
-        let rewound = super::rewound(&overlay, sequence).expect("the ring reaches the pin");
+        let rewound = rewound_to(&overlay, sequence).expect("the ring reaches the pin");
         assert_eq!(
             rewound.export(),
             pinned,
@@ -4532,7 +4631,7 @@ mod tests {
         // The stored copy goes, as a commit retracting the fact takes
         // it out; the tombstone stays.
         overlay.retract(committed.clone())?;
-        let rewound = super::rewound(&overlay, sequence).expect("the ring reaches the pin");
+        let rewound = rewound_to(&overlay, sequence).expect("the ring reaches the pin");
         assert_eq!(
             rewound.export(),
             pinned,
@@ -4544,7 +4643,7 @@ mod tests {
         let sequence = overlay.revision().sequence;
         overlay.clear();
         assert!(overlay.export().is_empty(), "the line is clear");
-        let rewound = super::rewound(&overlay, sequence).expect("the ring reaches the pin");
+        let rewound = rewound_to(&overlay, sequence).expect("the ring reaches the pin");
         assert_eq!(
             rewound.export(),
             pinned,

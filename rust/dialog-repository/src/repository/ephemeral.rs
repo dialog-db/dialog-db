@@ -1334,6 +1334,18 @@ impl Ephemeral {
 /// The reads of a line, answered from the state they read: the live
 /// line reads its current one, under its lock, and a [`Frozen`] value
 /// the one it was taken at. See the matching methods of [`Ephemeral`].
+impl From<Frozen> for Ephemeral {
+    /// A line of its own that stands as `line` did, at its revision and
+    /// with none of its instants: a write into the line `line` was taken of
+    /// never reaches it.
+    fn from(line: Frozen) -> Self {
+        Self {
+            state: Arc::new(RwLock::new(State::from(line))),
+            guarded: false,
+        }
+    }
+}
+
 impl Frozen {
     /// The line's identity as of this value.
     pub fn revision(&self) -> EphemeralRevision {
