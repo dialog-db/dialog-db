@@ -1366,6 +1366,135 @@ async fn it_leaves_out_a_rule_that_counts_in_a_whole_concept() -> Result<()> {
     Box::pin(whole_scenario(&session, &peer)).await
 }
 
+/// A rule beside one that makes values joins what the recursion holds with a
+/// relation of text. An entity held there is no text: it matches nothing, and
+/// the read answers.
+#[dialog_common::test]
+async fn it_joins_no_entity_with_a_relation_of_text() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let other = repo.branch("other").open().perform(session).await?;
+
+    let count = |name: &str| map(&[("n", name)]);
+    let grows = wrapping(
+        count("m"),
+        vec![
+            json!({ "assert": "==", "where": { "this": var("n"), "is": count("k") } }),
+            json!({ "assert": "<", "where": { "of": var("k"), "with": { "natural:": 3 } } }),
+            more("k", "m"),
+        ],
+    )?;
+    let joins: DeduceDescriptor = serde_json::from_value(json!({
+        "deduce": [{
+            "attribute": { "the": "s/holds", "cardinality": "many" },
+            "of": var("y"),
+            "is": { "natural:": 1 }
+        }],
+        "when": [
+            read("s/holds", "x", "w"),
+            {
+                "assert": { "the": { "symbol:": "s/text" }, "cardinality": "many" },
+                "where": {
+                    "of": var("y"),
+                    "is": { "?": { "name": "w", "type": { "type": { "text": {} } } } }
+                }
+            }
+        ]
+    }))?;
+    let counted = |n: u128| -> Result<Value> {
+        let entry = (Value::String("n".into()), Value::UnsignedInt(n));
+        Ok(Value::Composite(Composite::map([entry])?))
+    };
+    let named = Value::Entity("t:9".parse()?);
+    let mut facts = Changes::new();
+    for (the, of, is) in [
+        ("s/holds", "t:1", counted(1)?),
+        ("s/holds", "t:1", named.clone()),
+        ("s/text", "t:2", Value::String("a".into())),
+    ] {
+        facts.associate(the.parse()?, of.parse()?, is, Cardinality::Many);
+    }
+    arrive(&main, session, facts).await?;
+    main.refresh(session).await?;
+    arrive(&other, session, installing(&grows)).await?;
+    arrive(&other, session, installing(&joins.compile()?)).await?;
+    main.pull(Download::MinimalRanges)
+        .from(&other)
+        .perform(session)
+        .await?;
+
+    let held = holding(&main, session).await?;
+    let expected = [named, counted(1)?, counted(2)?, counted(3)?];
+    assert_eq!(held.len(), expected.len(), "{held:?}");
+    for value in &expected {
+        assert!(held.contains(value), "{value:?} of {held:?}");
+    }
+    assert_left_out(&main, session, &[]).await
+}
+
+/// What a rule that makes values joins of what is stored is limited as what it
+/// makes is: a peer's rule that would hold every two of many texts, or of very
+/// many numbers, is left out and reported. One that has nothing to join them
+/// for holds none of them.
+#[dialog_common::test]
+async fn it_limits_what_a_rule_joins_of_what_is_stored() -> Result<()> {
+    let _small = small();
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    for texts in [true, false] {
+        let repo = test_repo(session, &peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let other = repo.branch("other").open().perform(session).await?;
+        let pairs = |most: u128| {
+            let below = |of: &str, with: Json| json!({ "assert": "<", "where": { "of": var(of), "with": with } });
+            wrapping(
+                var("m"),
+                vec![
+                    read("s/stored", "t", "a"),
+                    read("s/stored", "t", "b"),
+                    below("n", json!({ "natural:": most })),
+                    below("a", var("b")),
+                    more("n", "m"),
+                ],
+            )
+        };
+        let mut facts = Changes::new();
+        number(&mut facts, "s/holds", "t:1", 1)?;
+        let many = if texts { 20 } else { 250 };
+        for at in 0..many {
+            let is = match texts {
+                true => Value::String(format!("{at:02}{}", "a".repeat(10_000))),
+                false => Value::UnsignedInt(at),
+            };
+            facts.associate("s/stored".parse()?, "t:1".parse()?, is, Cardinality::Many);
+        }
+        arrive(&main, session, facts).await?;
+        main.refresh(session).await?;
+        let mut left_out = Vec::new();
+        for most in [1, 3] {
+            let rule = pairs(most)?;
+            if most == 3 {
+                left_out.push(rule.this());
+            }
+            arrive(&other, session, installing(&rule)).await?;
+            main.pull(Download::MinimalRanges)
+                .from(&other)
+                .perform(session)
+                .await?;
+            assert_eq!(
+                holding(&main, session).await?,
+                [Value::UnsignedInt(1)],
+                "texts: {texts}, {most}"
+            );
+            assert_left_out(&main, session, &left_out).await?;
+        }
+    }
+    Ok(())
+}
+
 #[dialog_common::test]
 async fn it_makes_no_value_too_large_of_rules_that_double_one_another() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;

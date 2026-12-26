@@ -78,6 +78,7 @@ pub const MAX_MADE_OF_ONE: usize = 25_000;
 /// How many rows the rules of a recursion that read it more than once may
 /// have to join, beyond one for each pair of places, before it is stopped.
 ///
+/// No more may one row be joined with of what is stored, at any one step.
 /// Joining two rows costs some two microseconds. A thing may be counted up to
 /// 999 by a rule that joins every two of its counts.
 pub const MAX_JOINED: usize = 1_000_000;
@@ -164,7 +165,7 @@ impl Drop for SetLimits {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Limit {
     made: usize,
-    joined: usize,
+    pub(super) joined: usize,
     pub(super) weight: usize,
 }
 

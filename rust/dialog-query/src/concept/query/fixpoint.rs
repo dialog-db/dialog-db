@@ -1834,6 +1834,29 @@ where
             .into_iter()
             .partition(|premise| premise.feasible(&scope).is_ok());
         base = later;
+        if stages.keeping && ready.iter().any(|it| looks_up(it, &scope).is_some()) {
+            // What binds nothing more only leaves rows out, and does so before
+            // the lookups multiply them.
+            let mut filters = Vec::new();
+            let mut others = Vec::new();
+            for premise in ready {
+                let filters_only = looks_up(&premise, &scope).is_none()
+                    && Planner::with_types(vec![premise.clone()], types.clone())
+                        .plan_about(&scope, Given::Fitting, false)
+                        .is_ok_and(|plan| plan.binds.iter().all(|name| scope.contains(name)));
+                match filters_only {
+                    true => filters.push(premise),
+                    false => others.push(premise),
+                }
+            }
+            ready = match filters.is_empty() {
+                true => others,
+                false => {
+                    base.extend(others);
+                    filters
+                }
+            };
+        }
         let kept = ready.iter().enumerate().filter(|_| stages.keeping);
         let mut kept = kept.filter_map(|(at, premise)| Some((at, looks_up(premise, &scope)?)));
         if let Some((at, of)) = kept.next() {
@@ -1940,24 +1963,55 @@ where
     Env: crate::Scope<'a>,
 {
     let mut next = Vec::new();
+    let mut joined = Joined::default();
     for partial in partials {
+        let weight = partial.is_bounded().then(|| partial.weight());
         let Ok(Binding::Present(Value::Entity(entity))) = partial.lookup(of) else {
             next.extend(evaluate_stage(plan, vec![partial], env, descent).await?);
             continue;
         };
         if !held.contains_key(&entity) {
             let mut about = Match::eager();
-            about.bind(of, Value::Entity(entity.clone()))?;
-            let rows = evaluate_stage(plan, vec![about], env, descent).await?;
+            // Where the premise reads values of another type, no fact it reads
+            // names an entity.
+            let rows = match about.bind(of, Value::Entity(entity.clone())) {
+                Ok(()) => evaluate_stage(plan, vec![about], env, descent).await?,
+                Err(_) => Vec::new(),
+            };
             held.insert(entity.clone(), rows);
         }
-        next.extend(
-            held[&entity]
-                .iter()
-                .filter_map(|row| partial.clone().combine(row)),
-        );
+        for row in &held[&entity] {
+            let Some(row) = partial.clone().combine(row) else {
+                continue;
+            };
+            if let Some(weight) = weight {
+                joined.take(&row, weight)?;
+            }
+            next.push(row);
+        }
     }
     Ok(next)
+}
+
+/// What one stage joined the rows of a rule that makes values with: all of it
+/// is held until the next stage, and a peer writes the rule and the facts.
+#[derive(Default)]
+struct Joined {
+    rows: usize,
+    weighs: usize,
+}
+
+impl Joined {
+    /// Count `row`, joined of one that weighed `before`.
+    fn take(&mut self, row: &Match, before: usize) -> Result<(), EvaluationError> {
+        self.rows += 1;
+        self.weighs += row.weight().saturating_sub(before);
+        let limit = Limit::large();
+        match self.rows > limit.joined || self.weighs > limit.weight {
+            true => Err(outgrown()),
+            false => Ok(()),
+        }
+    }
 }
 
 /// Every row `plan` yields from each of `partials`.
@@ -1971,7 +2025,7 @@ where
     Env: crate::Scope<'a>,
 {
     let mut next = Vec::new();
-    let mut weighs = 0;
+    let mut joined = Joined::default();
     for partial in partials {
         let held = partial.is_bounded().then(|| partial.weight());
         let rows = plan
@@ -1984,10 +2038,7 @@ where
         };
         let mut rows = pin!(rows);
         while let Some(row) = rows.try_next().await? {
-            weighs += row.weight().saturating_sub(held);
-            if weighs > Limit::large().weight {
-                return Err(outgrown());
-            }
+            joined.take(&row, held)?;
             next.push(row);
         }
     }
