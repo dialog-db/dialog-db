@@ -183,8 +183,8 @@ fn named() -> Premise {
     .into()
 }
 
-const NAMED: &str = "(_ claim/one {:the :demo.probe/name :of ?e :is (text ?out)})";
-const OUT: &str = "#{(_ claim/one {:the :demo.probe/out :of ?e :is ?out})}";
+const NAMED: &str = "(_ dialog/claim-one {:the :demo.probe/name :of ?e :is (text ?out)})";
+const OUT: &str = "#{(_ dialog/claim-one {:the :demo.probe/out :of ?e :is ?out})}";
 
 /// A rule of `named` and `premise`, against `text` beside its form.
 #[track_caller]
@@ -223,7 +223,7 @@ fn it_builds_reads_of_a_relation() {
             natural("age"),
             Cardinality::One,
         ),
-        "(_ claim/one {:the :demo.probe/age :of ?e :is (natural ?age)})",
+        "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age)})",
     );
     beside(
         read(
@@ -232,7 +232,7 @@ fn it_builds_reads_of_a_relation() {
             text("tag"),
             Cardinality::Many,
         ),
-        "(_ claim/many {:the :demo.probe/tag :of ?e :is (text ?tag)})",
+        "(_ dialog/claim-many {:the :demo.probe/tag :of ?e :is (text ?tag)})",
     );
     beside(
         read(
@@ -241,7 +241,7 @@ fn it_builds_reads_of_a_relation() {
             var("any"),
             Cardinality::Many,
         ),
-        "(_ claim/many {:the :demo.probe/any :of ?e :is ?any})",
+        "(_ dialog/claim-many {:the :demo.probe/any :of ?e :is ?any})",
     );
     beside(
         read(
@@ -250,7 +250,7 @@ fn it_builds_reads_of_a_relation() {
             Term::Constant(Value::UnsignedInt(4)),
             Cardinality::One,
         ),
-        "(_ claim/one {:the :demo.probe/age :of ?e :is 4})",
+        "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is 4})",
     );
     beside(
         read(
@@ -259,7 +259,7 @@ fn it_builds_reads_of_a_relation() {
             Term::blank(),
             Cardinality::Many,
         ),
-        "(_ claim/many {:the :demo.probe/tag :of ?e :is _})",
+        "(_ dialog/claim-many {:the :demo.probe/tag :of ?e :is _})",
     );
 }
 
@@ -267,7 +267,7 @@ fn it_builds_reads_of_a_relation() {
 fn it_builds_an_attribute_expression() {
     beside(
         person::Tag::of(Term::<Entity>::var("this")).is(Term::<String>::var("tag")),
-        "(_ claim/many {:the :demo.person/tag :of ?e :is (text ?tag)})",
+        "(_ dialog/claim-many {:the :demo.person/tag :of ?e :is (text ?tag)})",
     );
 }
 
@@ -287,7 +287,7 @@ fn it_builds_a_listing() {
             )
             .into(),
         ],
-        "(_ claim/one {:the :demo.probe/state :of ?e :is ([:done :open] ?state)})",
+        "(_ dialog/claim-one {:the :demo.probe/state :of ?e :is ([:done :open] ?state)})",
     );
 }
 
@@ -313,11 +313,11 @@ fn it_builds_reads_of_a_keyed_collection() {
     };
     beside_form(
         vec![items(Keyed::Dictionary, Some(var("key")))],
-        "(_ claim/one {:the {:domain :demo.list :name ?key} :of ?e :is (text ?item)})",
+        "(_ dialog/claim-one {:the {:domain :demo.list :name ?key} :of ?e :is (text ?item)})",
     );
     beside_form(
         vec![items(Keyed::Sequence, Some(var("key")))],
-        "(_ claim/one {:the {:domain :demo.list :name ?key :by :position}
+        "(_ dialog/claim-one {:the {:domain :demo.list :name ?key :by :position}
                        :of ?e :is (text ?item)})",
     );
 }
@@ -325,9 +325,9 @@ fn it_builds_reads_of_a_keyed_collection() {
 #[dialog_common::test]
 fn it_builds_the_greatest_and_the_least() {
     for (pick, word) in [
-        (Selective::Max, "claim/max"),
-        (Selective::Min, "claim/min"),
-        (Selective::Last, "claim/one"),
+        (Selective::Max, "dialog/claim-max"),
+        (Selective::Min, "dialog/claim-min"),
+        (Selective::Last, "dialog/claim-one"),
     ] {
         let field = ConceptFieldDescriptor::required(attribute(
             the!("demo.probe/score"),
@@ -360,7 +360,7 @@ fn it_builds_a_read_that_may_find_nothing() {
             Term::blank(),
             Some(Cardinality::One),
         ),
-        "(_ claim/one {:the :demo.probe/age :of ?e :is (option (natural ?age))})",
+        "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is (option (natural ?age))})",
     );
 }
 
@@ -376,19 +376,19 @@ fn it_builds_the_layer_and_the_origin_of_a_read() {
     };
     beside(
         age().with_layer(Term::Constant(Value::Entity("memory:".parse().unwrap()))),
-        "(:memory claim/one {:the :demo.probe/age :of ?e :is (natural ?age)})",
+        "(:memory dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age)})",
     );
     beside(
         age().with_layer(Term::var("layer")),
-        "(?layer claim/one {:the :demo.probe/age :of ?e :is (natural ?age)})",
+        "(?layer dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age)})",
     );
     beside(
         age().with_deduced(Term::from(true)),
-        "(_ claim/one {:the :demo.probe/age :of ?e :is (natural ?age) :deduced true})",
+        "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age) :deduced true})",
     );
     beside(
         age().with_deduced(Term::var("deduced")),
-        "(_ claim/one {:the :demo.probe/age :of ?e :is (natural ?age) :deduced ?d})",
+        "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age) :deduced ?d})",
     );
 }
 
@@ -401,11 +401,11 @@ fn it_builds_what_must_not_hold() {
             Term::blank(),
             Cardinality::Many,
         ),
-        "(unless (_ claim/many {:the :demo.probe/gone :of ?e :is _}))",
+        "(unless (_ dialog/claim-many {:the :demo.probe/gone :of ?e :is _}))",
     );
     beside_form(
         vec![!text("out").starts_with("Draft")],
-        "(unless (?out starts-with \"Draft\"))",
+        "(unless (?out dialog/starts-with \"Draft\"))",
     );
 }
 
@@ -428,14 +428,26 @@ fn it_builds_every_constraint() {
         )
         .into()
     };
-    let numbers = "(_ claim/one {:the :demo.probe/age :of ?e :is (natural ?age)})
-                   (_ claim/one {:the :demo.probe/old :of ?e :is (natural ?old)})";
+    let numbers = "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age)})
+                   (_ dialog/claim-one {:the :demo.probe/old :of ?e :is (natural ?old)})";
     use dialog_query::constraint::{AtLeast, AtMost, GreaterThan, LessThan};
     let compared: [(Constraint, &str); 4] = [
-        (LessThan::new(natural("age"), natural("old")).into(), "<"),
-        (AtMost::new(natural("age"), natural("old")).into(), "<="),
-        (GreaterThan::new(natural("age"), natural("old")).into(), ">"),
-        (AtLeast::new(natural("age"), natural("old")).into(), ">="),
+        (
+            LessThan::new(natural("age"), natural("old")).into(),
+            "dialog/<",
+        ),
+        (
+            AtMost::new(natural("age"), natural("old")).into(),
+            "dialog/<=",
+        ),
+        (
+            GreaterThan::new(natural("age"), natural("old")).into(),
+            "dialog/>",
+        ),
+        (
+            AtLeast::new(natural("age"), natural("old")).into(),
+            "dialog/>=",
+        ),
     ];
     for (constraint, name) in compared {
         agrees(
@@ -446,9 +458,12 @@ fn it_builds_every_constraint() {
     // The notation has no spelling of this one in a rule yet.
     beside_form(
         vec![text("out").starts_with("a")],
-        "(?out starts-with \"a\")",
+        "(?out dialog/starts-with \"a\")",
     );
-    beside(Pattern::from(var("made")).is(text("out")), "(?made = ?out)");
+    beside(
+        Pattern::from(var("made")).is(text("out")),
+        "(?made dialog/= ?out)",
+    );
 }
 
 #[dialog_common::test]
@@ -457,7 +472,7 @@ fn it_builds_a_type_said_of_a_variable() {
     agrees(
         deduced(out(), vec![named(), any.into(), var("any").entity()]),
         &format!(
-            "(deduce {{:when #{{{NAMED} (_ claim/one {{:the :demo.probe/any :of ?e :is ?any}})
+            "(deduce {{:when #{{{NAMED} (_ dialog/claim-one {{:the :demo.probe/any :of ?e :is ?any}})
                                 (entity ?any)}} :assert {OUT}}})"
         ),
     );
@@ -471,7 +486,7 @@ fn it_builds_formulas() {
             of: Term::var("out"),
             is: Term::var("length"),
         },
-        "(?out text/length ?length)",
+        "(?out dialog/text-length ?length)",
     );
     let age = read(
         the!("demo.probe/age"),
@@ -488,8 +503,8 @@ fn it_builds_formulas() {
     // premise beside it.
     beside_form(
         vec![age.into(), sum.into()],
-        "(_ claim/one {:the :demo.probe/age :of ?e :is (natural ?age)})
-         ({:of ?age :with 1} math/sum ?next)",
+        "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is (natural ?age)})
+         ({:of ?age :with 1} dialog/math-sum ?next)",
     );
     // How a decimal is rounded is given to the formula too, though it can do
     // without, and is left out where nothing says it.
@@ -503,11 +518,11 @@ fn it_builds_formulas() {
     };
     beside_form(
         vec![quotient(r#", "places": 2, "round": "nearest""#)],
-        "({:of 1 :by 4 :places 2 :round \"nearest\"} decimal/quotient ?share)",
+        "({:of 1 :by 4 :places 2 :round \"nearest\"} dialog/decimal-quotient ?share)",
     );
     beside_form(
         vec![quotient("")],
-        "({:of 1 :by 4} decimal/quotient ?share)",
+        "({:of 1 :by 4} dialog/decimal-quotient ?share)",
     );
 }
 
@@ -538,7 +553,7 @@ fn it_builds_patterns() {
         vec![holding(Pattern::Map(
             MapPattern::new([title()]).expect("a pattern"),
         ))],
-        "(_ claim/one {:the :demo.probe/payload :of ?e :is {:title ?title}})",
+        "(_ dialog/claim-one {:the :demo.probe/payload :of ?e :is {:title ?title}})",
     );
     beside(
         holding(Pattern::Map(
@@ -546,7 +561,7 @@ fn it_builds_patterns() {
                 .expect("a pattern")
                 .with_rest(Term::blank()),
         )),
-        "(_ claim/one {:the :demo.probe/payload :of ?e :is {:title ?title ... _}})",
+        "(_ dialog/claim-one {:the :demo.probe/payload :of ?e :is {:title ?title ... _}})",
     );
     beside(
         holding(Pattern::Map(
@@ -554,11 +569,11 @@ fn it_builds_patterns() {
                 .expect("a pattern")
                 .with_rest(var("rest")),
         )),
-        "(_ claim/one {:the :demo.probe/payload :of ?e :is {:title ?title ... ?rest}})",
+        "(_ dialog/claim-one {:the :demo.probe/payload :of ?e :is {:title ?title ... ?rest}})",
     );
     beside(
         holding(Pattern::tuple([var("first"), var("second")])),
-        "(_ claim/one {:the :demo.probe/payload :of ?e :is [?first ?second]})",
+        "(_ dialog/claim-one {:the :demo.probe/payload :of ?e :is [?first ?second]})",
     );
 }
 
@@ -579,7 +594,7 @@ fn payload(is: Pattern) -> Premise {
 #[dialog_common::test]
 fn it_builds_the_type_of_a_part_of_a_list_beside_it() {
     let list = |is: &str| {
-        format!("(_ claim/one {{:the :demo.probe/payload :of ?e :is (quasiquote {is})}})")
+        format!("(_ dialog/claim-one {{:the :demo.probe/payload :of ?e :is (quasiquote {is})}})")
     };
     let typed = |is: Pattern, is_text: &str, types: &str| {
         beside_form(vec![payload(is)], &format!("{} {types}", list(is_text)));
@@ -625,7 +640,7 @@ fn it_builds_the_type_of_a_part_of_a_list_beside_it() {
             Pattern::from(text("first")),
             Pattern::list([natural("second")]),
         ]))],
-        "(_ claim/one {:the :demo.probe/payload :of ?e
+        "(_ dialog/claim-one {:the :demo.probe/payload :of ?e
                        :is [(text ?first) (quasiquote (?second))]})
          (natural ?second)",
     );
@@ -646,8 +661,8 @@ fn it_builds_the_type_of_a_part_of_a_written_list_in_the_body() {
         Definition::try_from(&rule),
         &[form(&format!(
             "(deduce {{:when #{{{NAMED} (text ?age)
-                               (_ claim/one {{:the :demo.probe/age :of ?e :is ?age}})}}
-                      :assert #{{(_ claim/one {{:the :demo.probe/pair :of ?e
+                               (_ dialog/claim-one {{:the :demo.probe/age :of ?e :is ?age}})}}
+                      :assert #{{(_ dialog/claim-one {{:the :demo.probe/pair :of ?e
                                                 :is (quasiquote (?out ?age ?age))}})}}}})"
         ))],
     );
@@ -678,7 +693,7 @@ fn it_refuses_the_type_of_a_part_of_a_list_that_must_not_hold() {
     }
     beside_form(
         vec![!payload(Pattern::list([text("out")]))],
-        "(unless (_ claim/one {:the :demo.probe/payload :of ?e :is (quasiquote (?out))}))",
+        "(unless (_ dialog/claim-one {:the :demo.probe/payload :of ?e :is (quasiquote (?out))}))",
     );
 }
 
@@ -755,9 +770,9 @@ fn it_builds_a_rule_of_the_derived_types() {
     // one only where it is bound.
     agrees(
         rule(Named::descriptor(), greeted(Query::<Named>::default())),
-        "(deduce {:when #{(_ claim/one {:the :demo.person/name :of ?e :is (text ?name)})
-                          (_ claim/one {:the :demo.person/age :of ?e :is (natural32 _)})}
-                  :assert #{(_ claim/one {:the :demo.person/name :of ?e :is ?name})}})",
+        "(deduce {:when #{(_ dialog/claim-one {:the :demo.person/name :of ?e :is (text ?name)})
+                          (_ dialog/claim-one {:the :demo.person/age :of ?e :is (natural32 _)})}
+                  :assert #{(_ dialog/claim-one {:the :demo.person/name :of ?e :is ?name})}})",
     );
 }
 
@@ -779,16 +794,16 @@ fn it_builds_a_concept_as_its_facts() {
                 var("known"),
             ))),
         ],
-        "(_ claim/one {:the :demo.person/name :of ?who :is \"Ann\"})
-         (_ claim/one {:the :demo.person/age :of ?who :is (natural32 ?age)})
-         (_ claim/many {:the :demo.person/tag :of ?who :is (option (text ?tag))})
-         ({:source ?tag :fallback \"none\"} coalesce ?known)",
+        "(_ dialog/claim-one {:the :demo.person/name :of ?who :is \"Ann\"})
+         (_ dialog/claim-one {:the :demo.person/age :of ?who :is (natural32 ?age)})
+         (_ dialog/claim-many {:the :demo.person/tag :of ?who :is (option (text ?tag))})
+         ({:source ?tag :fallback \"none\"} dialog/coalesce ?known)",
     );
     // Its facts are of one entity, whether the premise names it or not.
     beside(
         person(Term::blank(), Term::blank()),
-        "(_ claim/one {:the :demo.person/name :of ?who :is \"Ann\"})
-         (_ claim/one {:the :demo.person/age :of ?who :is (natural32 ?age)})",
+        "(_ dialog/claim-one {:the :demo.person/name :of ?who :is \"Ann\"})
+         (_ dialog/claim-one {:the :demo.person/age :of ?who :is (natural32 ?age)})",
     );
 }
 
@@ -799,9 +814,9 @@ fn it_builds_a_field_of_a_concept_as_the_facts_of_both() {
             this: Term::var("this"),
             manager: Term::blank(),
         },
-        "(_ claim/one {:the :demo.person/manager :of ?e :is (entity ?m)})
-         (_ claim/one {:the :demo.person/name :of ?m :is (text _)})
-         (_ claim/one {:the :demo.person/age :of ?m :is (natural32 _)})",
+        "(_ dialog/claim-one {:the :demo.person/manager :of ?e :is (entity ?m)})
+         (_ dialog/claim-one {:the :demo.person/name :of ?m :is (text _)})
+         (_ dialog/claim-one {:the :demo.person/age :of ?m :is (natural32 _)})",
     );
 }
 
@@ -822,7 +837,7 @@ fn it_builds_a_field_under_the_type_it_is_declared_as() {
             terms,
         }))
     };
-    let read = "(_ claim/one {:the :demo.probe/age :of ?e :is (natural8 ?age)})";
+    let read = "(_ dialog/claim-one {:the :demo.probe/age :of ?e :is (natural8 ?age)})";
     beside(aged(var("age")), read);
     beside(aged(natural("age")), read);
     // The notation reads `(natural16 ?age)` standing alone as `natural`.
@@ -843,7 +858,7 @@ fn it_builds_a_concept_of_one_field_that_must_not_hold() {
             this: Term::var("this"),
             name: Term::blank(),
         }),
-        "(unless (_ claim/one {:the :demo.person/name :of ?e :is (text _)}))",
+        "(unless (_ dialog/claim-one {:the :demo.person/name :of ?e :is (text _)}))",
     );
 }
 
@@ -943,7 +958,7 @@ fn it_builds_an_inductive_rule() {
         Definition::try_from(&rule),
         &format!(
             "(induce {{:when #{{{NAMED}}}
-                      :assert #{{(:memory claim/one {{:the :demo.probe/out :of ?e :is ?out}})}}}})"
+                      :assert #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is ?out}})}}}})"
         ),
     );
     let rule = InductiveRule::retracting(out(), vec![named()]).expect("a rule");
@@ -951,7 +966,7 @@ fn it_builds_an_inductive_rule() {
         Definition::try_from(&rule),
         &format!(
             "(induce {{:when #{{{NAMED}}}
-                      :retract #{{(:memory claim/one {{:the :demo.probe/out :of ?e :is ?out}})}}}})"
+                      :retract #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is ?out}})}}}})"
         ),
     );
 }
@@ -987,9 +1002,9 @@ fn it_builds_an_inductive_rule_of_several_writes() {
         Definition::try_from(&rule),
         &format!(
             "(induce {{:when #{{{NAMED}}}
-                      :assert #{{(:memory claim/one {{:the :demo.probe/out :of ?e :is ?out}})
-                                 (:channel claim/many {{:the :demo.probe/sent :of ?e :is true}})}}
-                      :retract #{{(:memory claim/one {{:the :demo.probe/name :of ?e :is _}})}}}})"
+                      :assert #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is ?out}})
+                                 (:channel dialog/claim-many {{:the :demo.probe/sent :of ?e :is true}})}}
+                      :retract #{{(:memory dialog/claim-one {{:the :demo.probe/name :of ?e :is _}})}}}})"
         ),
     );
 }
@@ -1015,8 +1030,8 @@ fn it_builds_a_write_that_folds() {
     let rule = DeductiveRule::deduce(vec![count], vec![tagged.clone().into()]).expect("a rule");
     agrees(
         Definition::try_from(&rule),
-        "(deduce {:when #{(_ claim/many {:the :demo.probe/tag :of ?e :is (text ?tag)})}
-                  :assert #{(_ claim/one {:the :demo.probe/tags :of ?e :is (count ?tag)})}})",
+        "(deduce {:when #{(_ dialog/claim-many {:the :demo.probe/tag :of ?e :is (text ?tag)})}
+                  :assert #{(_ dialog/claim-one {:the :demo.probe/tags :of ?e :is (count ?tag)})}})",
     );
     let tags = Write::new(
         attribute(the!("demo.probe/tags"), Cardinality::One, None),
@@ -1029,8 +1044,8 @@ fn it_builds_a_write_that_folds() {
     agree(
         Definition::try_from(&rule),
         &[form(
-            "(deduce {:when #{(_ claim/many {:the :demo.probe/tag :of ?e :is (text ?tag)})}
-                      :assert #{(_ claim/one {:the :demo.probe/tags :of ?e :is (distinct ?tag)})}})",
+            "(deduce {:when #{(_ dialog/claim-many {:the :demo.probe/tag :of ?e :is (text ?tag)})}
+                      :assert #{(_ dialog/claim-one {:the :demo.probe/tags :of ?e :is (distinct ?tag)})}})",
         )],
     );
 }
@@ -1055,8 +1070,8 @@ fn it_builds_an_effect() {
     agree(
         Definition::try_from(&rule),
         &[form(&format!(
-            "(induce {{:when #{{{NAMED} (:channel claim/one {{:the :demo.probe/ask :of ?c :is ?e}})}}
-                      :assert #{{(:memory claim/one {{:the :demo.probe/out :of ?e :is ?out}})}}
+            "(induce {{:when #{{{NAMED} (:channel dialog/claim-one {{:the :demo.probe/ask :of ?c :is ?e}})}}
+                      :assert #{{(:memory dialog/claim-one {{:the :demo.probe/out :of ?e :is ?out}})}}
                       :on :demo.probe/ask}})"
         ))],
     );
@@ -1083,8 +1098,8 @@ fn it_builds_a_resolver() {
             node.into(),
             Premise::Assert(Proposition::Resolver(Box::new(entry))),
         ],
-        "(_ claim/one {:the :demo.probe/node :of ?e :is (entity ?node)})
-         ({:of ?node} tree/entry {:key ?key})",
+        "(_ dialog/claim-one {:the :demo.probe/node :of ?e :is (entity ?node)})
+         ({:of ?node} dialog/tree-entry {:key ?key})",
     );
 }
 
@@ -1137,7 +1152,7 @@ fn it_builds_a_rule_that_needs_the_fold_it_reads() {
     let needing = rule.clone().needing(vec!["dialog.n.f.abc/count".into()]);
     let form = form(&format!(
         "(deduce {{:when #{{{NAMED}
-                          (_ claim/one {{:the :dialog.n.f.abc/count :of ?e
+                          (_ dialog/claim-one {{:the :dialog.n.f.abc/count :of ?e
                                          :is (natural ?count)}})}}
                   :assert {OUT}}})"
     ));
@@ -1224,7 +1239,7 @@ fn it_builds_a_number_with_the_type_of_its_relation() {
     ] {
         beside_form(
             vec![amount(kind, number)],
-            &format!("(_ claim/one {{:the :demo.probe/amount :of ?e :is {text}}})"),
+            &format!("(_ dialog/claim-one {{:the :demo.probe/amount :of ?e :is {text}}})"),
         );
     }
     beside(
@@ -1234,7 +1249,7 @@ fn it_builds_a_number_with_the_type_of_its_relation() {
             Term::Constant(four()),
             Cardinality::One,
         ),
-        "(_ claim/one {:the :demo.probe/any :of ?e :is 4})",
+        "(_ dialog/claim-one {:the :demo.probe/any :of ?e :is 4})",
     );
 }
 
@@ -1250,7 +1265,7 @@ fn it_builds_a_written_number_with_the_type_of_its_relation() {
     let form = |is: &str| {
         form(&format!(
             "(deduce {{:when #{{{NAMED}}}
-                      :assert #{{(_ claim/one {{:the :demo.probe/amount :of ?e :is {is}}})}}}})"
+                      :assert #{{(_ dialog/claim-one {{:the :demo.probe/amount :of ?e :is {is}}})}}}})"
         ))
     };
     agree(write(Some(Type::SignedInt)), &[form("(integer 4)")]);

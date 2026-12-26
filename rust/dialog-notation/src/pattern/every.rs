@@ -9,7 +9,7 @@
 //! caller reads, and says where the search gave up for want of budget.
 //!
 //! One row for each member of a run is what a rule asks of the list the
-//! run's variable holds (`collection/member`), not of the pattern.
+//! run's variable holds (`collection-member`), not of the pattern.
 
 use super::{Bindings, Order, exhausted, matches_in};
 use crate::syntax::Syntax;

@@ -58,7 +58,7 @@ pub struct Checked {
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
-    /// The rows of `:syntax/origin*` of the compile: which rule about
+    /// The rows of `:syntax-origin*` of the compile: which rule about
     /// syntax concluded what of each form. Nothing where no rule about
     /// syntax was evaluated.
     #[cfg(feature = "repository")]
@@ -76,7 +76,7 @@ type Relations = BTreeMap<usize, Vec<crate::syntax::Said>>;
 
 impl Checked {
     /// Which rule about syntax concluded what of each form of the
-    /// compile: the rows of `:syntax/origin*`, given by the compiler
+    /// compile: the rows of `:syntax-origin*`, given by the compiler
     /// for this compile alone and held in no layer. Nothing where the
     /// text was checked with no rule about syntax evaluated.
     #[cfg(feature = "repository")]
@@ -1819,6 +1819,7 @@ mod tests {
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
+            Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
@@ -1836,12 +1837,14 @@ mod tests {
             Error::Unplaced(_) => "unplaced",
             Error::Sent(_) => "sent",
             Error::UnknownLayer(..) => "unknown-layer",
+            Error::UnknownFormula(..) => "unknown-formula",
             Error::Unkeyed(..) => "unkeyed",
             Error::Unpositioned(..) => "unpositioned",
             Error::Unfolded(..) => "unfolded",
             Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
+            Error::DialogName(_) => "dialog-name",
             Error::Clash(..) => "clash",
             Error::Several(..) => "several",
             Error::Together(..) => "together",
@@ -2159,7 +2162,7 @@ mod tests {
         let [refused] = unsupported.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unsupported.diagnostics);
         };
-        assert!(matches!(&refused.refusal, Some(Error::Unsupported(_))));
+        assert!(matches!(&refused.refusal, Some(Error::UnknownFormula(..))));
         assert_eq!(started(refused), (1, 23));
         assert!(unsupported.steps.is_empty());
         Ok(())
@@ -2203,7 +2206,7 @@ mod tests {
                 .refusals()
                 .next()
                 .and_then(|refused| refused.refusal.as_ref()),
-            Some(Error::Unsupported(_))
+            Some(Error::UnknownFormula(..))
         ));
         assert!(refused.steps.is_empty());
         let after = check(&analyzer, "(select (?i :item/n ?n))");
@@ -2359,7 +2362,7 @@ mod tests {
         let [refusal] = checked.refusals().collect::<Vec<_>>()[..] else {
             panic!("one refusal: {:?}", checked.diagnostics);
         };
-        assert!(matches!(refusal.refusal, Some(Error::Unsupported(_))));
+        assert!(matches!(refusal.refusal, Some(Error::UnknownFormula(..))));
         assert_eq!(refusal.path.first(), Some(&Segment::Item(1)));
         assert_eq!(checked.declaration_forms, vec![0]);
         assert_eq!(checked.step_forms, vec![2]);

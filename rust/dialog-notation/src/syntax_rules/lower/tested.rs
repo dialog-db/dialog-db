@@ -480,7 +480,7 @@ pub(super) fn tested(
     for member in &rule.when {
         if let Some((_, formula, _)) = phase::formula_parts(&member.form)
             && formula != "="
-            && !formula.starts_with("collection/")
+            && !formula.starts_with("collection-")
         {
             member.form.variables(&mut computed);
         }
@@ -705,7 +705,7 @@ pub(super) fn tested(
                 "and a pattern of it is written after a backtick",
             )),
             // A run is a list, whatever its members are.
-            _ if run(&name) && formula.starts_with("collection/") => same(),
+            _ if run(&name) && formula.starts_with("collection-") => same(),
             _ => Err(no_value(
                 premise,
                 &name,

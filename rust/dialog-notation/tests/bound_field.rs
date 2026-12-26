@@ -1,7 +1,7 @@
 //! A concept's head field bound by an `=` among its premises to a list
 //! written out, `(concept (?p :app/page {:html ?h}) … (?h = [:h1 ?t]))`,
 //! holds the list in its head, and the list is put wherever else the
-//! variable is written (`prelude.clj`, `:bound`; `syntax/bound`). Nothing
+//! variable is written (`prelude.clj`, `:bound`; `syntax-bound`). Nothing
 //! of it knows a display: any field is put so, and the concept answers
 //! what the same premises answer with the `=` kept.
 
