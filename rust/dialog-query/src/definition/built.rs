@@ -537,7 +537,9 @@ impl Body {
             match of {
                 Term::Variable { name, .. } => EngineTerm::var(name.as_str()),
                 Term::Blank { .. } => EngineTerm::blank(),
-                Term::Constant(value) => EngineTerm::Constant(value.clone()),
+                Term::Constant(value) | Term::Number { value, .. } => {
+                    EngineTerm::Constant(value.clone())
+                }
             },
         );
         facts.extend(self.concept(&ConceptQuery {
@@ -1075,7 +1077,7 @@ fn constrained(constraint: &EngineConstraint) -> Said<Premise> {
                     kind: Some(kind),
                 },
                 Term::Blank { .. } => Term::Blank { kind: Some(kind) },
-                Term::Constant(_) => return Err(Unsayable::TypedConstant),
+                Term::Constant(_) | Term::Number { .. } => return Err(Unsayable::TypedConstant),
             }))
         }
         EngineConstraint::Coalesce(held) => {
