@@ -623,7 +623,7 @@ async fn started_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
                 branch.refresh(session).await?;
                 assert_eq!(
                     values(&branch, session, the, "id:ann").await?,
-                    [held.clone()],
+                    vec![held.clone()],
                     "{the}: the {start} start, stacked {stacked}"
                 );
             }
