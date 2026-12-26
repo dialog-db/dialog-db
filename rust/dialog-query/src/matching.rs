@@ -83,7 +83,7 @@ impl Asked<'_> {
             || members.contains(ValueDataType::SignedInt);
         let near = members
             .contains(ValueDataType::Float)
-            .then(|| neighbours(bound, kind.sized_view() == Some(ValueDataType::F32)))
+            .then(|| neighbours(bound))
             .flatten();
         let above = whole.then(|| following(bound)).flatten();
         match (near, whole) {
@@ -160,9 +160,8 @@ type End = Option<(Value, bool)>;
 
 /// The floats on either side of the float nearest `number`, each `None`
 /// where the range has no end: a number past the greatest float reads as
-/// infinity. Of `single` precision, the floats of 32 bits, which stand
-/// further apart. `None` for no number.
-fn neighbours(number: &Value, single: bool) -> Option<(End, End)> {
+/// infinity. `None` for no number.
+fn neighbours(number: &Value) -> Option<(End, End)> {
     let Some(Value::Float(near)) = number.clone().viewed_as(ValueDataType::Float) else {
         return None;
     };
@@ -170,10 +169,6 @@ fn neighbours(number: &Value, single: bool) -> Option<(End, End)> {
         return None;
     }
     let end = |float: f64| float.is_finite().then_some((Value::Float(float), true));
-    if single {
-        let near = near as f32;
-        return Some((end(near.next_down().into()), end(near.next_up().into())));
-    }
     Some((end(near.next_down()), end(near.next_up())))
 }
 
@@ -262,8 +257,6 @@ mod tests {
             ValueDataType::UnsignedInt,
             ValueDataType::SignedInt,
             ValueDataType::Float,
-            ValueDataType::F32,
-            ValueDataType::F64,
             ValueDataType::Decimal,
             ValueDataType::DecimalPlaces(0),
             ValueDataType::DecimalPlaces(1),
