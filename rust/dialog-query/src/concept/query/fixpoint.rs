@@ -157,10 +157,10 @@ pub struct Answer {
     pub standing: Option<Standing>,
     /// Which reads of its concept find the row, where not all of those that
     /// find what is in the primary layer do.
-    pub(crate) found: Option<Arc<Found>>,
+    pub found: Option<Arc<Found>>,
     /// Whether a rule that reads nothing of the recursion gives the row. It
     /// is there without the recursion, which did not make it.
-    pub(super) given: bool,
+    pub given: bool,
     /// The newest standing of each operand's own fact among the row's
     /// derivations, in the order of `row`, for a row of a concept of several
     /// fields: a field stands as its own fact does, not as a newer one
@@ -184,7 +184,7 @@ pub struct Answer {
 
 /// Which reads of its concept find a row a cycle holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Found {
+pub enum Found {
     /// One read of the concept's stored facts, where the cycle reads them in
     /// several ways: a fact is in a layer, and one read finds it where
     /// another does not. With the layer the fact is in, for a read that binds
