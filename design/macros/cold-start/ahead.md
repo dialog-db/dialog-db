@@ -53,18 +53,19 @@ the queries need most of those anyway.
 
 Chains of ordinary rules, which those loads do not have, are in `chains.txt`: a
 chain of five rules read on a fresh replica, and the commit of a rule that reads
-its end. Mean trips where requests are taken, over 16 names of the chain:
+its end. Mean trips where requests are taken, over 60 names of the chain (16
+at 2000 rules):
 
 | Rules held | 60 | 300 | 2000 |
 |---|---|---|---|
 | The read, before | 2.4 | 4.8 | 7.9 |
-| The read, after | 2.3 | 3.3 | 4.1 |
-| The commit, before | 4.2 | 6.1 | 9.8 |
-| The commit, after | 4.2 | 6.1 | 9.6 |
+| The read, after | 2.4 | 3.3 | 4.1 |
+| The commit, before | 4.1 | 6.1 | 9.8 |
+| The commit, after | 4.1 | 6.1 | 9.6 |
 
 Runs differ by up to two trips from one another, since the keys of the peers do.
 What it costs: beside 60 rules, the first read after a commit of a rule on a
-fresh replica takes 0.5 trips where it took 0.2 (44 more names). The commit has
+fresh replica takes 0.5 trips where it took 0.2. The commit has
 read the bodies by entity, and the read asks for them by attribute. At 300 and
 2000 rules there is no such difference.
 
@@ -79,6 +80,29 @@ trips more. That is why the request names `deduce:`. Once ordinary rules are
 stored as definitions too (#1630), the two regions are one. Then a space of 1500
 rules has more than four blocks of them and a check there reads as it does today
 without the request: `BODY_BLOCKS` is the number to look at again.
+
+## A commit that waits once more
+
+Found by the review of #1792 and open: the maintainer decides it, by
+`round-trips.md`. A replica of 135 rules checks a document and reads, takes a
+peer's commit, and commits a rule. Of 60 such commits 47 take the same trips, 12
+one more, 1 two more and none fewer. Before it the replica has saved two trips.
+
+A commit writes into the index by entity and into the one by attribute. The
+request ahead brought blocks of the second, and reads of bodies by entity
+brought some of the first by accident. Now nothing brings those.
+
+Two designs without the flag were tried, both reading every body by entity as
+before (`RuleCache::bodies_of` and its flag go away):
+
+| | Trips of the reads | Commits, of 46 | Bytes of the 128 loads |
+|---|---|---|---|
+| Ask ahead by entity in place of by attribute | as here, or one more | 35 take one more | not measured |
+| Ask ahead for both | as here | 1 takes one more, 4 one fewer | 10% more |
+
+Asking for both costs up to 2.3 MB a load beside 1500 rules. On broadband those
+loads take 1229 ms on average, 1207 before any change and 1130 with this one.
+Beside 135 rules they take 1027, 1114 and 1001.
 
 ## What a new layout could still save
 
