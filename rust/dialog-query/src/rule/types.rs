@@ -404,15 +404,15 @@ impl TypeEnv {
                 waiting,
                 &mut current,
                 &mut narrowings,
-            )
+            );
         };
         // What a formula makes of a variable read as a float has the size of
         // that variable, which another formula or an `=` may give it, so
         // these are settled first.
         if !equalities.read.is_empty() {
-            settle(&mut ctx, &equalities.read)?;
+            settle(&mut ctx, &equalities.read);
         }
-        settle(&mut ctx, &[])?;
+        settle(&mut ctx, &[]);
         Self::check_records(&mut ctx, &records)?;
 
         let named: HashMap<String, VarId> = ctx
@@ -489,7 +489,7 @@ impl TypeEnv {
             &[],
             &mut current,
             &mut narrowings,
-        )?;
+        );
         // Last, so a type the head gives has reached every variable tied to
         // its own: a constant narrows what the types leave open, and
         // conflicts with none.
@@ -502,7 +502,7 @@ impl TypeEnv {
                 &[],
                 &mut current,
                 &mut narrowings,
-            )?;
+            );
         }
         Self::check_schemes(&ctx, &schemes)?;
 
@@ -743,7 +743,13 @@ impl TypeEnv {
                     continue;
                 };
                 let before = Self::held(ctx, *var);
-                if before.meet_values(&kind).is_none_or(|met| met == before) {
+                // Only what narrows is taken, or this would not end: naturals
+                // and floats, met with integers, are the integers in two
+                // types where they were in one.
+                if before
+                    .meet_values(&kind)
+                    .is_none_or(|met| met == before || !Self::narrows(&before, &met))
+                {
                     continue;
                 }
                 // The two meet, so this conflicts with nothing.
@@ -766,6 +772,24 @@ impl TypeEnv {
                 return;
             }
         }
+    }
+
+    /// Whether `met`, what `held` was met with something to, comes no later
+    /// than it in the order typing narrows in: that of the widest number type
+    /// one has and the other has not. A type taken away narrows, and so does
+    /// one replaced by types of fewer numbers, an integer by a natural or a
+    /// float by an integer and a natural.
+    fn narrows(held: &Kind, met: &Kind) -> bool {
+        let numbers = |kind: &Kind| {
+            [
+                ValueType::Decimal,
+                ValueType::Float,
+                ValueType::SignedInt,
+                ValueType::UnsignedInt,
+            ]
+            .map(|number| kind.primitive_part().contains(number))
+        };
+        numbers(met) <= numbers(held)
     }
 
     /// What `scheme` says of its variables, from what they hold so far.
@@ -1043,6 +1067,17 @@ impl TypeEnv {
     ///
     /// What is only read as a float takes the type of what it reads where the
     /// two share one, and gives it none.
+    ///
+    /// This ends for every input. A round is followed by another only where
+    /// it left a variable of another type, and that type is a meet of the one
+    /// the variable was of, with those it is set equal to or with the one
+    /// it reads: of fewer types, of narrower number types
+    /// ([`Self::narrows`]), or refined further. Types are finitely many. A
+    /// refinement is made of what the premises say: a bound of an interval is
+    /// picked among theirs by a total order, and a set is a union or an
+    /// intersection of theirs. So each of the variables, as many as the
+    /// premises name, narrows finitely often. [`Self::settle_schemes`]
+    /// narrows in the same order.
     fn settle_equalities(
         ctx: &mut Context,
         equalities: &Ties,
@@ -1050,9 +1085,9 @@ impl TypeEnv {
         waiting: &[(VarId, VarId)],
         current: &mut HashMap<String, Kind>,
         narrowings: &mut Vec<Narrowing>,
-    ) -> Result<(), InferenceError> {
+    ) {
         if equalities.both.is_empty() && equalities.read.is_empty() {
-            return Ok(());
+            return;
         }
         let mut parent: HashMap<VarId, VarId> = HashMap::new();
         let find = |parent: &mut HashMap<VarId, VarId>, mut x: VarId| -> VarId {
@@ -1080,17 +1115,6 @@ impl TypeEnv {
             components.entry(root).or_default().push(v);
         }
 
-        let narrow = |ctx: &mut Context, v: VarId, kind: Kind| {
-            ctx.unify(&Inferred::Variable(v), &Inferred::Static(kind))
-                .map(drop)
-                .map_err(|reason| InferenceError::Conflict {
-                    variable: ctx
-                        .named_vars()
-                        .find_map(|(name, id)| (*id == v).then(|| name.clone()))
-                        .unwrap_or_default(),
-                    reason: reason.to_string(),
-                })
-        };
         loop {
             let mut changed = false;
             for &(value, read) in &equalities.read {
@@ -1098,8 +1122,7 @@ impl TypeEnv {
                 if let Some(kind) = Self::shared(&Self::resolve(ctx, value).required(), &held)
                     && kind != held
                 {
-                    narrow(ctx, read, kind)?;
-                    changed = true;
+                    changed |= ctx.narrow(read, kind);
                 }
             }
             for members in components.values() {
@@ -1111,10 +1134,10 @@ impl TypeEnv {
                     continue;
                 };
                 for &v in members {
-                    if Self::resolve(ctx, v) != meet {
-                        narrow(ctx, v, meet.clone())?;
-                        changed = true;
+                    if Self::resolve(ctx, v) == meet {
+                        continue;
                     }
+                    changed |= ctx.narrow(v, meet.clone());
                 }
             }
             if !changed {
@@ -1122,7 +1145,6 @@ impl TypeEnv {
             }
             Self::settle_schemes(ctx, schemes, waiting, current, narrowings);
         }
-        Ok(())
     }
 
     /// Whether `term` is a variable that reads the value it is set equal to
@@ -1369,7 +1391,8 @@ impl TypeEnv {
         let shape_kind = match pattern {
             Pattern::Map(_) => ValueType::Map,
             Pattern::List(list) if list.is_tuple() => ValueType::Tuple,
-            Pattern::List(_) => ValueType::List,
+            // A set is typed as a list is.
+            Pattern::List(_) | Pattern::Set(_) => ValueType::List,
             Pattern::Term(_) => ValueType::Composite,
         };
         let shape = Inferred::Static(Kind::from(shape_kind));
@@ -1444,7 +1467,39 @@ impl TypeEnv {
                 for part in list.items() {
                     Self::infer_leaves(ctx, part, records, optional, missing)?;
                 }
-                Self::infer_remainder(ctx, list.run(), records, leaf)
+                match list.each() {
+                    // Each variable of a pattern every item of the run
+                    // matches holds a tuple, of what it took of each: it
+                    // is checked as a run's variable is.
+                    Some(each) => {
+                        for term in each.terms() {
+                            Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                        }
+                    }
+                    None => Self::infer_remainder(ctx, list.run(), records, leaf)?,
+                }
+                for part in list.after() {
+                    Self::infer_leaves(ctx, part, records, optional, missing)?;
+                }
+                Ok(())
+            }
+            Pattern::Set(set) => {
+                for part in set.parts() {
+                    match part.is_run() {
+                        false => {
+                            Self::infer_leaves(ctx, part.pattern(), records, optional, missing)?
+                        }
+                        // Each variable of a run holds a collection:
+                        // the set of the members a variable takes, or
+                        // the tuple of what it took of each.
+                        true => {
+                            for term in part.pattern().terms() {
+                                Self::infer_remainder(ctx, Some(term), records, leaf)?;
+                            }
+                        }
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -1773,6 +1828,7 @@ mod tests {
     use crate::error::TypeError;
     use crate::formula::Formula;
     use crate::formula::math::Sum;
+    use crate::formula::string::Length;
     use crate::negation::Negation;
     use crate::optional::OptionalAttributeQuery;
     use crate::planner::Planner;
@@ -2507,5 +2563,62 @@ mod tests {
                 "{premises:?}"
             );
         }
+    }
+
+    /// What a formula makes of one type meets a read of its variable by
+    /// value, as two reads do (#1440): a length and an integer or a float
+    /// are a natural, in either order. A text and a length are no value, and
+    /// a read that may be missing meets it in its own number type only.
+    #[dialog_common::test]
+    fn it_meets_a_formulas_result_by_value() -> anyhow::Result<()> {
+        let mut parameters = Parameters::new();
+        parameters.insert("of".to_string(), Term::<Any>::var("w"));
+        parameters.insert("is".to_string(), Term::<Any>::var("x"));
+        let length = Length::apply(parameters)?;
+        let length = Premise::Assert(Proposition::Formula(length.into()));
+        let query = |kind: ValueType| {
+            AttributeQuery::new(
+                Term::from(the!("num/n")),
+                Term::<Entity>::var("p"),
+                Term::<Any>::var("x").with_kind(Kind::from(kind)),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+        };
+        let orders = |read: Premise| {
+            [
+                vec![length.clone(), read.clone()],
+                vec![read, length.clone()],
+            ]
+        };
+        for kind in [
+            ValueType::UnsignedInt,
+            ValueType::SignedInt,
+            ValueType::Float,
+        ] {
+            for premises in orders(query(kind).into()) {
+                let env = TypeEnv::infer(&premises)?;
+                assert_eq!(env.get("x"), Some(&Kind::from(ValueType::UnsignedInt)));
+            }
+        }
+        let optional = OptionalAttributeQuery::new(
+            Term::from(the!("num/n")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::SignedInt)),
+            Term::blank(),
+            Some(Cardinality::One),
+        );
+        for refused in [query(ValueType::String).into(), optional.into()] {
+            for premises in orders(refused) {
+                assert!(
+                    matches!(
+                        TypeEnv::infer(&premises),
+                        Err(InferenceError::Conflict { .. })
+                    ),
+                    "{premises:?}"
+                );
+            }
+        }
+        Ok(())
     }
 }

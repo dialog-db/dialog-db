@@ -128,7 +128,7 @@ use crate::stack::effect::invoked;
 use crate::{CommitError, RemoteSite, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
-use lag::{Arrivals, Install, Turn, arrivals};
+use lag::{Arrivals, Install, Turn, arrivals, upgraded};
 use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
@@ -175,6 +175,9 @@ pub(crate) struct Reads<'a> {
     pub(crate) asleep: &'a [Asleep],
     /// What the commit declares, withdraws and revokes.
     pub(crate) declarations: &'a Declarations,
+    /// Whether the commit writes rules the line holds in another form
+    /// ([`Staged::restates`]).
+    pub(crate) restates: bool,
 }
 
 /// Whose rules a pass of the first round runs, and over what.
@@ -189,6 +192,10 @@ struct Pass {
     arrived: Range<usize>,
     /// The installs that left with it, as [`Arrivals::dated`].
     dated: Vec<Install>,
+    /// The rules an upgrade moved that this pass runs: in a turn, over what
+    /// came since they last ran, or with the others, where they ran here
+    /// before. Their own rows install nothing anew.
+    moved: BTreeSet<Entity>,
 }
 
 impl Pass {
@@ -205,7 +212,18 @@ impl Pass {
         }
         let holders: Vec<Option<&Entity>> = dispatch.lines().map(|(holder, _)| holder).collect();
         let mut runs = BTreeMap::new();
+        let primary = memory_layer();
         for (rule, named) in filed {
+            // A rule an upgrade moved runs in the turn of its own, unless a
+            // layer holds it too, whose rules had it run.
+            let moved = self.owns(&primary, &rule);
+            if moved || self.skips(&primary, &rule) {
+                let mut holders = named.iter().filter_map(|at| holders.get(*at)).flatten();
+                if holders.any(|layer| !self.skips(layer, &rule)) != moved {
+                    runs.insert(rule, named);
+                }
+                continue;
+            }
             let held = [&dispatch.held, overlay];
             let mut elsewhere =
                 named.is_empty() || held.iter().any(|slice| slice.sources.contains_key(&rule));
@@ -261,10 +279,21 @@ impl Pass {
         self.own.as_ref().is_some_and(|own| own.holds(layer, rule))
     }
 
+    /// Whether the rows of `rule` are those of one this pass knows was moved,
+    /// under the entity it was moved to or the one it left.
+    fn settled(&self, rule: &Entity) -> bool {
+        self.moved.contains(rule)
+    }
+
     /// Whether this pass runs `rule`, which the row at `at` of its stimulus
     /// installs in `layer`.
     fn installs(&self, at: usize, layer: &Entity, rule: &Entity) -> bool {
-        let arrived = self.arrived.contains(&at);
+        if self.moved.contains(rule) {
+            return false;
+        }
+        // One of the primary's that is skipped is one an upgrade moved, and
+        // the commit that moves it stages it.
+        let arrived = self.arrived.contains(&at) || *layer == memory_layer();
         match self.own {
             Some(_) => arrived && self.owns(layer, rule),
             None => !arrived || !self.skips(layer, rule),
@@ -363,9 +392,14 @@ where
         beside,
         rules,
         turns,
+        settled,
         mut owing,
         dated,
-    } = arrivals(view, reads, changes, env).await?;
+    } = {
+        let mut arrivals = arrivals(view, reads, changes, env).await?;
+        upgraded(view, reads, changes, &mut arrivals, env).await?;
+        arrivals
+    };
     // The layers whose rules do not run in this commit.
     let asleep = match reads.asleep.is_empty() {
         true => owing.asleep(),
@@ -374,7 +408,13 @@ where
     let mut skip = asleep.clone();
     skip.extend(turns.iter().map(|turn| turn.own.clone()));
     let mut behind: Vec<Pass> = Vec::new();
-    for (at, Turn { own, rows, dated }) in turns.into_iter().enumerate() {
+    for (at, turn) in turns.into_iter().enumerate() {
+        let Turn {
+            own,
+            rows,
+            dated,
+            moved,
+        } = turn;
         let mut stimulus = stimulus.clone();
         for (layer, rows) in rows {
             stimulus.land_in(layer, rows);
@@ -393,6 +433,7 @@ where
             stimulus,
             arrived,
             dated,
+            moved,
         });
     }
     for (layer, rows) in rows {
@@ -425,6 +466,7 @@ where
         stimulus,
         arrived,
         dated,
+        moved: settled,
     };
     if every.stimulus.is_empty() && behind.is_empty() {
         return Ok((induced, ticks, 0, aside, asserted, owing));
@@ -667,6 +709,52 @@ where
             let mut installed_deductive: BTreeSet<Entity> = BTreeSet::new();
             let mut withdrawn: Vec<(&Entity, &Vec<u8>)> = Vec::new();
             let arriving = |at: &usize| round == 1 && arrived.contains(at);
+            // The index rows of deductive rules that left the primary as they
+            // arrived there: a peer wrote what was held there too, and the
+            // claim is dated anew. The rule derives what it did, unless its
+            // date changes which rules are set aside. One saved again in a
+            // durable layer is installed there again.
+            let primary = memory_layer();
+            let own = |(layer, _): &(&Entity, &Instruction)| **layer == primary;
+            let mut redated: BTreeSet<Entity> = BTreeSet::new();
+            let held: BTreeSet<(&Entity, &Relation, &Entity, &Entity)> = match round {
+                1 => stimulus
+                    .placed(arrived)
+                    .filter(own)
+                    .filter_map(|(layer, row)| match row {
+                        Instruction::Retract(Fact {
+                            the,
+                            of,
+                            is: Value::Entity(key),
+                        }) if [&reads, &derives].contains(&the) => Some((layer, the, of, key)),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => BTreeSet::new(),
+            };
+            // The bodies that arrived, each where the same may have left.
+            let bodied: BTreeSet<(&Entity, &Entity, &Vec<u8>)> = match round {
+                1 => stimulus
+                    .placed(arrived)
+                    .filter(own)
+                    .filter_map(|(layer, row)| match row {
+                        Instruction::Assert(
+                            Fact {
+                                the,
+                                of,
+                                is: Value::Bytes(bytes),
+                            },
+                            _,
+                        ) if *the == *SOURCE => Some((layer, of, bytes)),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => BTreeSet::new(),
+            };
+            let again = |layer: &Entity, row: &Fact| match &row.is {
+                Value::Entity(key) => held.contains(&(layer, &row.the, &row.of, key)),
+                _ => false,
+            };
             let installable = 0..stimulus.installable;
             let installable = stimulus.placed(&installable);
             for (at, (layer, instruction)) in installable.enumerate() {
@@ -682,6 +770,8 @@ where
                             under.entry(a.of.clone()).or_default().insert(layer.clone());
                         }
                     }
+                    Instruction::Assert(a, _) | Instruction::Retract(a)
+                        if round == 1 && pass.settled(&a.of) => {}
                     Instruction::Assert(
                         Fact {
                             the,
@@ -696,11 +786,18 @@ where
                     {
                         embodied.extend(holder(layer).map(|holder| (holder, of.clone())));
                     }
+                    Instruction::Assert(a, _)
+                        if (a.the == reads || a.the == derives)
+                            && arriving(&at)
+                            && again(layer, a) =>
+                    {
+                        redated.insert(a.of.clone());
+                    }
                     Instruction::Assert(a, _) if a.the == reads => {
                         installed_deductive.insert(a.of.clone());
                     }
-                    // A rule whose index row alone arrived is dated anew, and
-                    // another may be set aside for it.
+                    // A rule whose index row alone arrived may be another
+                    // than the one that stood there.
                     Instruction::Assert(a, _) if a.the == derives && arriving(&at) => {
                         installed_deductive.insert(a.of.clone());
                     }
@@ -708,8 +805,31 @@ where
                         the,
                         of,
                         is: Value::Bytes(bytes),
-                    }) if *the == *SOURCE && arriving(&at) => withdrawn.push((of, bytes)),
+                    }) if *the == *SOURCE && arriving(&at) => {
+                        match bodied.contains(&(layer, of, bytes)) {
+                            true => {
+                                redated.insert(of.clone());
+                            }
+                            false => withdrawn.push((of, bytes)),
+                        }
+                    }
                     _ => {}
+                }
+            }
+            if !redated.is_empty() {
+                // Boxed, so a commit no such row arrived before does not
+                // carry it. What does not read is not told, and wakes what
+                // reads it.
+                let same = Box::pin(async {
+                    let now = view.set_aside().await?;
+                    if now.is_empty() {
+                        return Ok::<_, EvaluationError>(true);
+                    }
+                    let then = arrivals_undone(&view, composite, stimulus.placed(arrived), dated);
+                    Ok(now == then.set_aside().await?)
+                });
+                if !same.await.unwrap_or(false) {
+                    installed_deductive.append(&mut redated);
                 }
             }
             // What changed derivedly this round: every attribute a
@@ -1054,6 +1174,7 @@ where
             stimulus: next,
             arrived: 0..0,
             dated: Vec::new(),
+            moved: BTreeSet::new(),
         };
         behind.clear();
         let shares = novelty.take_shares();
@@ -6063,6 +6184,7 @@ mod tests {
                 durables: &[],
                 stacked: false,
                 asleep: &[],
+                restates: false,
                 declarations: &super::Declarations::none(),
             },
             &mut changes,

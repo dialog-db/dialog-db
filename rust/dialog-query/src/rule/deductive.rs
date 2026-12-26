@@ -1393,7 +1393,10 @@ impl DeductiveRule {
                     | Constraint::AtMost(_)
                     | Constraint::GreaterThan(_)
                     | Constraint::AtLeast(_) => {}
-                    Constraint::Coalesce(_) | Constraint::TypeOf(_) | Constraint::StartsWith(_) => {
+                    Constraint::Coalesce(_)
+                    | Constraint::TypeOf(_)
+                    | Constraint::StartsWith(_)
+                    | Constraint::Partition(_) => {
                         return false;
                     }
                 },
