@@ -21,6 +21,7 @@
 //! have.
 
 pub mod decimal;
+pub mod members;
 pub mod unifier;
 pub mod wire;
 
@@ -28,6 +29,7 @@ use crate::corpus::Entity;
 use crate::corpus::Type as ValueType;
 use crate::corpus::Value;
 use crate::corpus::{decode_value, encode_value_owned};
+use members::Members;
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
@@ -492,15 +494,70 @@ pub struct Refinement {
     /// view another in the set nests in is dropped.
     #[serde(default, skip_serializing_if = "Views::is_empty")]
     pub views: Views,
-    /// The entities the value is one of: a listing of cases, written on a
-    /// variable. Checked on each row, so what is not listed is passed over
-    /// before a value is elected, as a value of another type is. The meet
-    /// intersects two listings, and one that admits nothing is no type.
+    /// What the value is one of ([`Among`]): the entities of a listing, or
+    /// the composites whose members are of given types. Checked on each
+    /// row, so what is not among them is passed over before a value is
+    /// elected, as a value of another type is.
     ///
     /// No release wrote it in the derived spelling, which does not read it.
     /// Shared, since a plan clones its types with its terms.
     #[serde(skip)]
-    pub among: Option<Arc<BTreeSet<Entity>>>,
+    pub among: Option<Arc<Among>>,
+}
+
+/// Which values of its types a refined type holds ([`Refinement::among`]).
+/// No value is in both, so a type holds one of them, behind one pointer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Among {
+    /// The entities listed: a listing of cases, written on a variable.
+    Entities(BTreeSet<Entity>),
+    /// The composites whose members are of these types: what a pattern
+    /// says of the value it is matched with. A plan adds it to the reads of
+    /// a relation of one value; no term is written with it, and no stored
+    /// form holds it.
+    Members(Members),
+}
+
+impl Among {
+    fn admits(&self, value: &Value) -> bool {
+        match self {
+            Among::Entities(listed) => {
+                matches!(value, Value::Entity(entity) if listed.contains(entity))
+            }
+            Among::Members(members) => members.admits(value),
+        }
+    }
+
+    /// What is in both: `None` where nothing is.
+    fn meet(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Among::Entities(a), Among::Entities(b)) => {
+                let shared: BTreeSet<Entity> = a.intersection(b).cloned().collect();
+                (!shared.is_empty()).then_some(Among::Entities(shared))
+            }
+            (Among::Members(a), Among::Members(b)) => a.meet(b).map(Among::Members),
+            _ => None,
+        }
+    }
+
+    /// What holds everything in either: `None` where that is not said.
+    fn join(&self, other: &Self) -> Option<Self> {
+        match (self, other) {
+            (Among::Entities(a), Among::Entities(b)) => {
+                Some(Among::Entities(a.union(b).cloned().collect()))
+            }
+            (a, b) => (a == b).then(|| a.clone()),
+        }
+    }
+
+    /// Whether everything in `other` is in this.
+    fn holds(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Among::Entities(a), Among::Entities(b)) => b.is_subset(a),
+            (Among::Members(a), Among::Members(b)) => a.implied_by(b),
+            _ => false,
+        }
+    }
 }
 
 /// The concepts a value's entity must conform to
@@ -864,7 +921,15 @@ impl Refinement {
     /// A listing-only refinement.
     fn among(listed: BTreeSet<Entity>) -> Refinement {
         Refinement {
-            among: Some(Arc::new(listed)),
+            among: Some(Arc::new(Among::Entities(listed))),
+            ..Refinement::default()
+        }
+    }
+
+    /// A refinement by the types of the members alone.
+    fn members(members: Members) -> Refinement {
+        Refinement {
+            among: Some(Arc::new(Among::Members(members))),
             ..Refinement::default()
         }
     }
@@ -930,13 +995,7 @@ impl Refinement {
         };
         let views = Self::narrowest(self.views.iter().chain(other.views.iter()));
         let among = match (&self.among, &other.among) {
-            (Some(a), Some(b)) => {
-                let shared: BTreeSet<Entity> = a.intersection(b).cloned().collect();
-                if shared.is_empty() {
-                    return None;
-                }
-                Some(Arc::new(shared))
-            }
+            (Some(a), Some(b)) => Some(Arc::new(a.meet(b)?)),
             (Some(listed), None) | (None, Some(listed)) => Some(listed.clone()),
             (None, None) => None,
         };
@@ -999,7 +1058,7 @@ impl Refinement {
             })
         }));
         let among = match (&self.among, &other.among) {
-            (Some(a), Some(b)) => Some(Arc::new(a.union(b).cloned().collect())),
+            (Some(a), Some(b)) => a.join(b).map(Arc::new),
             _ => None,
         };
         let joined = Refinement {
@@ -1041,7 +1100,7 @@ impl Refinement {
             .iter()
             .all(|mine| other.views.iter().any(|theirs| theirs.nests_in(mine)));
         let among_implied = match (&self.among, &other.among) {
-            (Some(a), Some(b)) => b.is_subset(a),
+            (Some(a), Some(b)) => a.holds(b),
             (Some(_), None) => false,
             (None, _) => true,
         };
@@ -1080,8 +1139,8 @@ impl Refinement {
                 return false;
             }
         }
-        if let Some(listed) = &self.among
-            && !matches!(value, Value::Entity(entity) if listed.contains(entity))
+        if let Some(among) = &self.among
+            && !among.admits(value)
         {
             return false;
         }
@@ -1111,9 +1170,14 @@ impl Display for Refinement {
             if separate {
                 write!(f, " & ")?;
             }
-            write!(f, "among")?;
-            for entity in listed.iter() {
-                write!(f, " {entity}")?;
+            match &**listed {
+                Among::Entities(listed) => {
+                    write!(f, "among")?;
+                    for entity in listed.iter() {
+                        write!(f, " {entity}")?;
+                    }
+                }
+                Among::Members(members) => write!(f, "with {members:?}")?,
             }
             separate = true;
         }
@@ -1533,8 +1597,10 @@ impl Type {
         Some(Type::Refined(membership, refinement))
     }
 
-    /// Whether this type lists the entities its values are among
-    /// ([`Refinement::among`]).
+    /// Whether this type says which values of its types it holds, by a
+    /// listing of entities or by the types of their members
+    /// ([`Refinement::among`]): a reader's own choice, which narrows a
+    /// read of a declared type as it does one of any type.
     pub(crate) fn lists(&self) -> bool {
         self.refinement()
             .is_some_and(|refined| refined.among.is_some())
@@ -1559,6 +1625,34 @@ impl Type {
             Type::Primitive(_) => Refinement::among(listed),
         };
         Some(Type::Refined(membership, refinement))
+    }
+
+    /// This type held to the composites whose members are of the types
+    /// `members` says. `None` when no value is in both.
+    pub(crate) fn with_members(self, members: Members) -> Option<Type> {
+        let refinement = match &self {
+            Type::Refined(_, existing) => existing.meet(&Refinement::members(members))?,
+            Type::Primitive(_) => Refinement::members(members),
+        };
+        Some(Type::Refined(self.primitive_part(), refinement))
+    }
+
+    /// This type without the types of its values' members. A row of a
+    /// value that a pattern takes apart is bound by it: the pattern checks
+    /// the members, and the row need not be decoded to bind it.
+    pub(crate) fn without_members(self) -> Self {
+        match self {
+            Type::Refined(primitive, mut refinement)
+                if matches!(refinement.among.as_deref(), Some(Among::Members(_))) =>
+            {
+                refinement.among = None;
+                match refinement.is_empty() {
+                    true => Type::Primitive(primitive),
+                    false => Type::Refined(primitive, refinement),
+                }
+            }
+            kind => kind,
+        }
     }
 
     /// Constrain this type's values to attributes whose name half

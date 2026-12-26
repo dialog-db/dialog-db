@@ -1,5 +1,6 @@
 use crate::pattern::{Pattern, Shape};
 use crate::term::Term;
+use crate::type_system::Type as Kind;
 use crate::types::Any;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -279,6 +280,26 @@ impl Parameters {
         mapped
     }
 
+    /// These parameters with the whole of each pattern they hold, of the
+    /// type `kind` gives for its name and pattern, if any. Each name goes on
+    /// holding its pattern.
+    pub(crate) fn typing_wholes(
+        mut self,
+        kind: impl Fn(&str, &Pattern) -> Option<Kind>,
+    ) -> Parameters {
+        let typed: Vec<_> = self
+            .shapes()
+            .filter_map(|(name, pattern)| {
+                let whole = self.0.terms.get(name)?.name()?.to_string();
+                Some((name.clone(), Term::typed_var(whole, kind(name, pattern)?)))
+            })
+            .collect();
+        if !typed.is_empty() {
+            Arc::make_mut(&mut self.0).terms.extend(typed);
+        }
+        self
+    }
+
     /// These parameters as a premise is run with them, every one a
     /// leaf, and the shapes to apply around the premise: for each map
     /// or list, the variable now standing in its slot and the
@@ -336,7 +357,14 @@ impl Parameters {
         let mut terms = self.0.terms.clone();
         for (name, pattern) in self.0.shapes() {
             let shape = Shape::of(pattern.clone());
-            terms.insert(name.clone(), shape.whole.clone());
+            // A whole a plan typed is read through its type. It is built as
+            // it is: a value of another type is read and not found.
+            let kind = terms.get(name).and_then(Term::kind);
+            let whole = match (kind, shape.whole.name()) {
+                (Some(kind), Some(whole)) => Term::typed_var(whole.to_string(), kind),
+                _ => shape.whole.clone(),
+            };
+            terms.insert(name.clone(), whole);
             shapes.push(shape);
         }
         let told = Parameters(Arc::new(Held {

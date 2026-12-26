@@ -23,6 +23,7 @@ use crate::selection::Selection;
 use crate::try_stream;
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
+use crate::type_system::members::Members;
 use crate::types::Any;
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
@@ -710,7 +711,10 @@ where
 /// it under `unless` elects among values of that kind, as it does with `:a`
 /// written in the variable's place.
 pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
-    if types.is_empty() {
+    // The types a negated read's own pattern gives are in no `types`.
+    let shaped = matches!(&premise, Premise::Unless(Negation(Proposition::Concept(query)))
+        if query.terms.has_shapes());
+    if types.is_empty() && !shaped {
         return premise;
     }
     match premise {
@@ -746,10 +750,11 @@ pub(crate) fn apply_types(premise: Premise, types: &TypeEnv) -> Premise {
                         |(name, kind)| Term::typed_var(name.to_string(), kind),
                     )
             });
-            Premise::Unless(Negation(Proposition::Concept(ConceptQuery {
+            let query = ConceptQuery {
                 terms,
                 predicate: query.predicate,
-            })))
+            };
+            Premise::Unless(Negation(Proposition::Concept(query.typing_wholes())))
         }
         unless @ Premise::Unless(_) => unless,
     }
@@ -825,6 +830,108 @@ fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
             Constraint::AtLeast(compared)
         }
         other => other,
+    }
+}
+
+/// The variables a rule's positive premises set equal to a map or a list
+/// that gives a member a type, each with those types: the whole of each
+/// pattern a premise was written with among them. Empty for most rules.
+pub(crate) struct Wholes(Vec<(String, Members)>);
+
+impl Wholes {
+    /// The wholes of `premises`, as `types` types their variables.
+    pub(crate) fn of(premises: &[Premise], types: &TypeEnv) -> Self {
+        // A variable reads a member as it reads a plain value: through what
+        // the rule proved of it, or its own type where the two are numbers
+        // of different types ([`narrow_attribute`]).
+        let kind = |term: &Term<Any>| {
+            let own = term.kind();
+            let inferred = term.name().and_then(|name| types.get(name));
+            match (own, inferred) {
+                (Some(own), Some(inferred)) if crosses_number_types(&own, inferred) => Some(own),
+                // The pattern takes a record without a member read under
+                // `option`, whatever else the rule proves of the variable.
+                (Some(own), Some(inferred)) if own.is_optional() => {
+                    Some(inferred.clone().optional())
+                }
+                (_, Some(inferred)) => Some(inferred.clone()),
+                (own, None) => own,
+            }
+        };
+        let mut wholes = Vec::new();
+        for premise in premises {
+            let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
+            else {
+                continue;
+            };
+            for (whole, pattern) in [
+                (&equality.this, &equality.is),
+                (&equality.is, &equality.this),
+            ] {
+                if let Some(name) = whole.name()
+                    && let Some(members) = Members::of(pattern, &kind)
+                {
+                    wholes.push((name.to_string(), members));
+                }
+            }
+        }
+        Self(wholes)
+    }
+
+    /// `own`, the type a term named `name` has, held to the composites its
+    /// members' types read. `None` where nothing types them.
+    fn typed(&self, name: Option<&str>, own: Option<Kind>) -> Option<Kind> {
+        let name = name?;
+        let mut kind = None;
+        for (_, members) in self.0.iter().filter(|(whole, _)| whole == name) {
+            let held = kind.or_else(|| own.clone());
+            let held = held.unwrap_or_else(|| Kind::from(Primitive::ALL));
+            kind = Some(held.with_members(members.clone())?);
+        }
+        kind
+    }
+
+    /// `premise`, where it reads one value of an entity into one of these
+    /// variables, typed so that it elects among the values the members' types
+    /// read (#1310). A read of every value is left as it is: the
+    /// pattern passes over what it does not match.
+    pub(crate) fn apply(&self, premise: Premise) -> Premise {
+        if self.0.is_empty() {
+            return premise;
+        }
+        match premise {
+            Premise::Assert(Proposition::Attribute(query))
+                if query.cardinality() == Cardinality::One || query.ranking().is_some() =>
+            {
+                Premise::Assert(Proposition::Attribute(
+                    match self.typed(query.is().name(), query.is().kind()) {
+                        Some(kind) => Box::new(query.with_type(kind)),
+                        None => query,
+                    },
+                ))
+            }
+            Premise::Assert(Proposition::Concept(mut query)) => {
+                let typed: Vec<_> = query
+                    .predicate
+                    .with()
+                    .iter()
+                    .filter(|(_, field)| field.elects())
+                    .filter_map(|(field, _)| {
+                        let term = query.terms.get(field)?;
+                        let kind = self.typed(term.name(), term.kind())?;
+                        Some((
+                            field.to_string(),
+                            Term::typed_var(term.name()?.to_string(), kind),
+                        ))
+                    })
+                    .collect();
+                for (field, term) in typed {
+                    query.terms.insert(field, term);
+                }
+                Premise::Assert(Proposition::Concept(query))
+            }
+            premise => premise,
+        }
     }
 }
 

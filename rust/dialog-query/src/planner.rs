@@ -421,9 +421,11 @@ impl Planner {
             Some(proved) => entry_keys(&self.premises, proved, &types),
             None => Vec::new(),
         };
+        let wholes = plan::Wholes::of(&self.premises, &types);
         let mut premises = Vec::with_capacity(self.premises.len());
         for premise in self.premises.drain(..) {
-            match within_keys(plan::apply_types(premise, &types), &keys) {
+            let premise = wholes.apply(plan::apply_types(premise, &types));
+            match within_keys(premise, &keys) {
                 Premise::Assert(Proposition::Attribute(query))
                     if proved
                         .as_ref()

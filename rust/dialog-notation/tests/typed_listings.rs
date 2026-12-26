@@ -908,12 +908,12 @@ async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<
     Ok(())
 }
 
-/// Where a listing does not reach. A record is elected before a listing on
-/// its member is asked, as before a member's type is, which #1310 is to
-/// change for both; and a listing outside `unless` types nothing within it, nor one within
-/// it anything outside. A rule and a select agree on each.
+/// Where a listing reaches and where it does not. On a member of a record
+/// it is asked before the record is elected, as a member's type is (#1310);
+/// a listing outside `unless` types nothing within it, nor one within it
+/// anything outside. A rule and a select agree on each.
 #[dialog_common::test]
-async fn it_leaves_a_record_and_the_other_side_of_unless_to_the_elected_value() -> Result<()> {
+async fn it_elects_a_record_by_its_member_and_leaves_the_other_side_of_unless() -> Result<()> {
     let claims = "(claim (:c/n* any) :xyz.c/n) (claim (:c/one any) :xyz.c/one)
         (claim (:c/r {:m any}) :xyz.c/r) (claim (:out/v* any) :xyz.out/v)";
     let (mut main, mut other) = Notebook::open_two().await?;
@@ -944,9 +944,8 @@ async fn it_leaves_a_record_and_the_other_side_of_unless_to_the_elected_value() 
     let mut at = 0;
     for case in ["a", "b"] {
         let elected = one[0].contains(&format!(":{case})"));
-        let whole = record[0].contains(&format!(":m :{case}"));
         for (body, holds) in [
-            (format!("(?t :c/r {{:m ([:{case}] ?v)}})"), whole),
+            (format!("(?t :c/r {{:m ([:{case}] ?v)}})"), true),
             (
                 format!("(?t :c/n* ([:{case}] ?v)) (unless (?t :c/one ?v))"),
                 !elected,

@@ -40,6 +40,7 @@ use crate::selective::{Ranking, Selective};
 use crate::source::{LeaveOut, SelectRules, Unplaced};
 use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
+use crate::type_system::members::Members;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
 use crate::{
@@ -721,7 +722,24 @@ impl ConceptQuery {
         schema
     }
 
-    /// Whether a term of this read is typed by a listing of entities.
+    /// This read with the whole of each map or list it holds typed by its
+    /// members, where the field keeps one value of an entity: the read
+    /// elects among those the pattern's types read (#1310).
+    pub(crate) fn typing_wholes(self) -> Self {
+        if !self.terms.has_shapes() {
+            return self;
+        }
+        let Self { terms, predicate } = self;
+        let terms = terms.typing_wholes(|name, pattern| {
+            let (_, field) = predicate.with().iter().find(|(field, _)| *field == name)?;
+            let members = Members::of(pattern, &Term::kind).filter(|_| field.elects())?;
+            Kind::from(Primitive::ALL).with_members(members)
+        });
+        Self { terms, predicate }
+    }
+
+    /// Whether a term of this read is typed by a listing of entities, or
+    /// by the types of its value's members ([`Kind::lists`]).
     pub(crate) fn lists(&self) -> bool {
         self.listed().next().is_some()
     }
@@ -733,8 +751,8 @@ impl ConceptQuery {
             .any(|(_, term)| term.name().is_some_and(&asked))
     }
 
-    /// Each parameter whose variable is typed by a listing of entities
-    /// ([`Kind::lists`]), with its type.
+    /// Each parameter whose variable is typed by a listing of entities or by
+    /// the types of its members ([`Kind::lists`]), with its type.
     fn listed(&self) -> impl Iterator<Item = (&str, &Kind)> {
         self.terms.iter().filter_map(|(name, term)| match term {
             Term::Variable {
@@ -801,11 +819,12 @@ impl ConceptQuery {
         //
         // No relation declares a listing of entities, so a term of one
         // narrows this read here, as a rule's plan narrows its premises.
-        let narrowing = match self.lists() {
-            true => self.narrowing(),
+        let app = self.typing_wholes();
+        let narrowing = match app.lists() {
+            true => app.narrowing(),
             false => None,
         };
-        self.evaluate_proved(selection, env, None, narrowing, Descent::default())
+        app.evaluate_proved(selection, env, None, narrowing, Descent::default())
     }
 
     /// [`evaluate_application`](Self::evaluate_application), as a step of a

@@ -14,6 +14,7 @@ use crate::query::Application;
 use crate::query::Output;
 use crate::schema::estimate_cost;
 use crate::selection::{Match, Part, Scanned, Selection, Standing};
+use crate::type_system::members::Members;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Record};
 use crate::{
@@ -610,7 +611,7 @@ impl AttributeQueryAll {
         };
         let the = self.the.binding_kind();
         let of = self.of.binding_kind();
-        let is = read_kind(&self.is);
+        let is = read_kind(&self.is).map(Kind::without_members);
         Placement {
             in_place: !self
                 .the
@@ -1640,6 +1641,14 @@ pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
     match is {
         Term::Constant(value) if value.data_type().is_number() => {
             Some(Kind::Primitive(Primitive::NUMBERS))
+        }
+        // A composite written out is of the types its members are of.
+        Term::Constant(value) => {
+            let kind = Kind::from(value.data_type());
+            match Members::of_value(value) {
+                Some(members) => kind.with_members(members),
+                None => Some(kind),
+            }
         }
         term => term.kind(),
     }
