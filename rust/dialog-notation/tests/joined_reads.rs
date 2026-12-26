@@ -416,7 +416,7 @@ async fn it_reports_the_record_its_first_read_takes_apart_beside_other_premises(
 fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
     for document in [
         "(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1.5))",
-        "(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1.5) (unless (?p :a/i8 ?x)))",
+        "(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1.5) (unless (?p :a/t _)))",
         "(deduce (?p :a/i ?x) (?p :a/i8 ?x) (?x = 1.5))",
     ] {
         let refused = refusals(document)?;
@@ -428,6 +428,17 @@ fn it_refuses_a_number_written_out_that_a_read_does_not_hold() -> Result<()> {
             "{document}: {refused:?}"
         );
     }
+    // Where its `unless` cannot hold the number either, that is said first
+    // (#1849): what the rule concludes is asked once its premises stand.
+    let refused =
+        refusals("(deduce (?p :a/i ?x) (?p :a/any ?x) (?x = 1.5) (unless (?p :a/i8 ?x)))")?;
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [Error::Refused(why)] if why.contains("`1.5` is no integer8")
+        ),
+        "{refused:?}"
+    );
     for document in [
         "(deduce (?p :a/n ?x) (?p :a/t ?t) (?x = 1.5))",
         "(deduce (?p :a/n ?x) (?p :a/t ?t) (?x = -1))",
