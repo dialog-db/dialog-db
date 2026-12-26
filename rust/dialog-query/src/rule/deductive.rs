@@ -1471,14 +1471,18 @@ impl DeductiveRule {
     /// type or cardinality than it is written), when a shared field is
     /// optional on either side (an optional concept field admits entities
     /// the rule derives nothing for), or when the rule folds.
-    pub fn covering(&self, concept: &ConceptDescriptor) -> Result<Option<Self>, TypeError> {
+    ///
+    /// `None` too when the re-headed body does not compile, whatever the
+    /// reason: this is a shortcut, and a read without one takes the rules'
+    /// own evaluation, so nothing a stored rule holds can fail a read here.
+    pub fn covering(&self, concept: &ConceptDescriptor) -> Option<Self> {
         use rename::{Rename, fresh_name, rename_premises, variables};
         use std::collections::BTreeSet;
 
         // A head of writes that is no concept's is read through its
         // writes, each its own relation.
         if !self.reduce().is_empty() || !self.is_shaped() {
-            return Ok(None);
+            return None;
         }
         // A field read in a variable layer (`in: ?where`) asks each row's
         // layer, which the cover cannot give: as its head the field would
@@ -1492,7 +1496,7 @@ impl DeductiveRule {
                 .layer()
                 .is_some_and(|layer| layer.name().is_some())
         }) {
-            return Ok(None);
+            return None;
         }
         let premises: Vec<Premise> = self.analysis().premises().cloned().collect();
         let taken = variables(&premises);
@@ -1526,7 +1530,7 @@ impl DeductiveRule {
             // rule writes is not the head's field at all. The concept
             // selects each attribute of such a read instead.
             if deriving.next().is_some() || !same_attribute(head, field) || !paired.insert(mine) {
-                return Ok(None);
+                return None;
             }
             // A concept field the rule derives is exact only when it is
             // required: an optional one admits entities the rule derives
@@ -1534,7 +1538,7 @@ impl DeductiveRule {
             // body say which layer a row lies in, so a field naming one
             // layer is not its answer either.
             if field.is_optional() || head.is_optional() || field.descriptor().layer().is_some() {
-                return Ok(None);
+                return None;
             }
             shared.push(name);
             kept.insert(mine.to_string());
@@ -1549,7 +1553,7 @@ impl DeductiveRule {
             }
         }
         if shared.is_empty() {
-            return Ok(None);
+            return None;
         }
         // A body variable named like a concept operand it does not stand
         // for would be captured: move it aside.
@@ -1560,7 +1564,7 @@ impl DeductiveRule {
             }
         }
 
-        let mut body = rename_premises(&premises, &map)?;
+        let mut body = rename_premises(&premises, &map).ok()?;
         for (name, field) in concept.with().iter() {
             if shared.contains(&name) {
                 if let Some(target) = field.conforms() {
@@ -1575,7 +1579,7 @@ impl DeductiveRule {
                 body.extend(field_premises(name, field, false));
             }
         }
-        compile_internal::<Self>(concept.clone(), body).map(Some)
+        compile_internal::<Self>(concept.clone(), body).ok()
     }
 }
 
@@ -1684,7 +1688,6 @@ mod tests {
                 .compile()
                 .expect("the rule compiles")
                 .covering(&concept)
-                .expect("a cover compiles where there is one")
                 .is_some()
         };
 

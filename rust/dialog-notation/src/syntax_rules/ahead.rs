@@ -296,7 +296,7 @@ mod tests {
         let rule = tree(&taken("app/odd", "(assert (?who :app/name ?waht))"))?;
         assert!(stored(&rule, &[]).is_err());
         let read = lower::read(&rule, &phase::Words::new())?;
-        let odd = defined(&read.core, &attributes(&[]))?;
+        let odd = defined(&read, &attributes(&[]))?;
         let to_odd = "(app/odd ?who ?what)";
         let [one, two] = picks();
         let two = two.replace("(app/other ?who ?what)", to_odd);
