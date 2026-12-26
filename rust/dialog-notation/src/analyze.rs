@@ -68,6 +68,8 @@ struct State {
     handled: BTreeSet<String>,
     origin: Vec<usize>,
     repeats: Vec<(usize, usize)>,
+    /// The core forms each form of the document last read came to.
+    cores: BTreeMap<usize, Vec<Arc<crate::phase::Core>>>,
     skipping: BTreeMap<usize, Error>,
     /// The forms of the document read next that count as not written
     /// ([`Analyzer::pass_over`]).
@@ -90,6 +92,7 @@ impl State {
             .collect();
         let phased = crate::phase::document::read(&unskipped, &mut self.relations, &self.words);
         self.document_claims = phased.declared;
+        self.cores = phased.cores;
         self.origin.clear();
         self.repeats.clear();
         let mut done: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
@@ -695,6 +698,8 @@ enum Ruled {
         tree: Syntax,
         definitions: Vec<(Concept, Arc<Defined>)>,
         derivations: Vec<Derivation>,
+        /// The core forms of the form it is of, as its author wrote them.
+        cores: Vec<Arc<crate::phase::Core>>,
     },
     /// It revokes what the step does, of the effects kept by then.
     Revokes(crate::Step),
@@ -730,6 +735,11 @@ pub struct Analyzer {
     /// beside the entities it was installed as: what a refusal of a write
     /// of the concept names ([`settle_derived`](Self::settle_derived)).
     derivations: Vec<(Vec<Entity>, Derivation)>,
+    /// The core forms each rule kept is of, as its author wrote them, beside
+    /// the entities it was installed as: the stored form shows a type the
+    /// check gave a variable as one written
+    /// ([`misfitted`](Self::misfitted)).
+    cores: Vec<(Vec<Entity>, Vec<Arc<crate::phase::Core>>)>,
     /// The definitions the document last analyzed let go, each with the
     /// rule whose retraction did ([`silenced`](Self::silenced)).
     lost: Vec<(Entity, Concept, Arc<Defined>)>,
@@ -788,6 +798,7 @@ impl Analyzer {
             names: BTreeMap::new(),
             definitions: Vec::new(),
             derivations: Vec::new(),
+            cores: Vec::new(),
             lost: Vec::new(),
             before: None,
             undefined: false,
@@ -977,6 +988,7 @@ impl Analyzer {
             tree: tree.clone(),
             definitions,
             derivations,
+            cores: self.state.cores.get(&origin).cloned().unwrap_or_default(),
         };
         self.rule(&kept);
         self.ruled.push(kept);
@@ -984,13 +996,14 @@ impl Analyzer {
 
     /// Do to the rules kept what `ruled` does.
     fn rule(&mut self, ruled: &Ruled) {
-        let (rules, tree, definitions, derivations) = match ruled {
+        let (rules, tree, definitions, derivations, cores) = match ruled {
             Ruled::Keeps {
                 rules,
                 tree,
                 definitions,
                 derivations,
-            } => (rules, tree, definitions, derivations),
+                cores,
+            } => (rules, tree, definitions, derivations, cores),
             Ruled::Revokes(step) => {
                 for rule in self.revoking(step) {
                     self.unrule(&rule);
@@ -1022,6 +1035,9 @@ impl Analyzer {
             if !self.derivations.contains(&kept) {
                 self.derivations.push(kept);
             }
+        }
+        if !self.cores.iter().any(|(kept, _)| kept == rules) {
+            self.cores.push((rules.clone(), cores.clone()));
         }
         let kept = (rules.clone(), tree.clone());
         if !self.stored.contains(&kept) {
@@ -1338,6 +1354,7 @@ impl Analyzer {
             .partition(|(rules, _, _)| rules.contains(rule));
         self.definitions = kept;
         self.derivations.retain(|(rules, _)| !rules.contains(rule));
+        self.cores.retain(|(rules, _)| !rules.contains(rule));
         for (_, concept, definition) in gone {
             if self.undefine(&concept, &definition) {
                 self.lost.push((rule.clone(), concept, definition));
@@ -1457,8 +1474,7 @@ impl Analyzer {
     /// read of. A rule the document itself writes, one kept already
     /// included, is warned of where it is written.
     fn misfitted(&self) -> Vec<(Entity, String)> {
-        use crate::phase::primitive::Definition;
-        use crate::phase::resolve::unmet_of;
+        use crate::phase::resolve::unmet_writes;
         let (Some(before), false) = (&self.before, self.lost.is_empty()) else {
             return Vec::new();
         };
@@ -1472,21 +1488,20 @@ impl Analyzer {
         // Beside those left it may fit nothing and still widen what they
         // bind: a float and a natural are `any` between them.
         let mut with: Vec<Option<crate::phase::Relations>> = vec![None; self.lost.len()];
-        let kept = self.stored.iter();
-        for (_, tree) in kept.filter(|(rules, _)| before.rules.contains(rules) && !written(rules)) {
-            let Ok(definition) = Definition::read(tree) else {
-                continue;
-            };
-            let mut now = unmet_of(&definition, &self.state.relations);
+        let kept = self.cores.iter();
+        let kept = kept.filter(|(rules, _)| before.rules.contains(rules) && !written(rules));
+        for (rules, core) in kept.flat_map(|(rules, cores)| cores.iter().map(move |it| (rules, it)))
+        {
+            let mut now = unmet_writes(core, &self.state.relations);
             if now.is_empty() {
                 continue;
             }
-            let was = unmet_of(&definition, &before.relations);
+            let was = unmet_writes(core, &before.relations);
             now.retain(|write, _| !was.contains_key(write));
             if now.is_empty() {
                 continue;
             }
-            let reached = self.reached(tree);
+            let reached = self.reached(rules);
             let mut blamed = Vec::new();
             for (at, (rule, concept, lost)) in self.lost.iter().enumerate() {
                 if !reached.contains(&concept.1) {
@@ -1503,7 +1518,7 @@ impl Analyzer {
                     crate::phase::document::settle_reads(&mut relations);
                     relations
                 });
-                blamed.push((rule, unmet_of(&definition, relations)));
+                blamed.push((rule, unmet_writes(core, relations)));
             }
             for (write, message) in &now {
                 let fitted = |unmet: &BTreeMap<_, _>| !unmet.contains_key(write);
@@ -1517,11 +1532,12 @@ impl Analyzer {
         said
     }
 
-    /// The attributes `tree`, a rule kept, reads, and those the rules kept
-    /// that derive one of them read, however far.
-    fn reached(&self, tree: &Syntax) -> BTreeSet<String> {
+    /// The attributes the rule kept as `rules` reads, and those the rules
+    /// kept that derive one of them read, however far.
+    fn reached(&self, rules: &[Entity]) -> BTreeSet<String> {
         let mut reached = BTreeSet::new();
-        let mut next = read_attributes(tree);
+        let own = self.stored.iter().filter(|(kept, _)| kept == rules);
+        let mut next: Vec<String> = own.flat_map(|(_, tree)| read_attributes(tree)).collect();
         while let Some(attribute) = next.pop() {
             if !reached.insert(attribute.clone()) {
                 continue;

@@ -1995,6 +1995,9 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
             for (_, target) in types {
                 for write in [
                     format!("(deduce (?t {target} ?v) (?t :k/w* ?v))"),
+                    // A type its author gives the read is no type the check
+                    // gave it: the write is judged by it, before and after.
+                    format!("(deduce (?t {target} ?v) (?t :k/w* (integer ?v)))"),
                     format!("(effect (?t :k/w* ?v) @name :app.c/x (assert (?t {target} ?v)))"),
                     format!(
                         "(effect (?t :c/t _) @name :app.c/x (?t :k/w* ?v) (assert (?t {target} ?v)))"

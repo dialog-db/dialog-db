@@ -40,6 +40,9 @@ pub(crate) struct Phased {
     pub laid: BTreeSet<usize>,
     /// What to say of each tree that does not refuse it.
     pub warned: BTreeMap<usize, Vec<String>>,
+    /// The core forms each tree came to, in its author's names and types:
+    /// what a warning of a rule kept is judged by again.
+    pub cores: BTreeMap<usize, Vec<Arc<super::Core>>>,
 }
 
 impl Phased {
@@ -1372,12 +1375,16 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 .iter()
                 .map(|core| resolve::resolve_written(core, relations))
                 .collect::<Result<Vec<_>, _>>()
+                .map(|resolved| (resolved, cores))
         });
         match resolved {
-            Ok(resolved) if resolved.is_empty() => {
+            Ok((resolved, _)) if resolved.is_empty() => {
                 phased.refuse(at, tree, (Path::new(), Error::Unknown(tree.to_string())));
             }
-            Ok(resolved) => {
+            Ok((resolved, cores)) => {
+                phased
+                    .cores
+                    .insert(at, cores.into_iter().map(Arc::new).collect());
                 let warned = phased.warned.entry(at).or_default();
                 for warning in resolved.iter().flat_map(|resolved| &resolved.warnings) {
                     if !warned.contains(warning) {
