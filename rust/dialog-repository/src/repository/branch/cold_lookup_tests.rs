@@ -63,7 +63,7 @@ const LAYERED_TRIPS: usize = 7;
 
 pub(super) type Env = Counting<Peer<VolatileSpace, Session>>;
 
-fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
+pub(super) fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
     Ok(Instruction::Assert(
         Fact {
             the: the.parse()?,
@@ -149,7 +149,7 @@ async fn cold_replica() -> Result<(Env, Branch)> {
 }
 
 /// The entity `at`, spread over the tree.
-fn entity(at: usize) -> String {
+pub(super) fn entity(at: usize) -> String {
     format!("id:{:08x}", (at as u32).wrapping_mul(2_654_435_761))
 }
 

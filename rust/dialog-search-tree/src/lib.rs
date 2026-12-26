@@ -208,6 +208,9 @@ pub use encoding::*;
 mod walker;
 pub use walker::*;
 
+mod relevance;
+pub use relevance::*;
+
 /// Helpers for testing and development.
 ///
 /// This module provides utilities for creating deterministic tree structures

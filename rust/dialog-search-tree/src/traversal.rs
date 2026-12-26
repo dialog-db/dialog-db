@@ -35,7 +35,8 @@ use rkyv::{
 use std::collections::VecDeque;
 
 use crate::{
-    DialogSearchTreeError, Distribution, Key, NodeBody, PersistentNode, PersistentTree, Value,
+    DialogSearchTreeError, Distribution, Key, NodeBody, PersistentNode, PersistentTree, Relevance,
+    Value,
 };
 
 /// What a gap-tolerant traversal found at one position in the tree.
@@ -99,6 +100,21 @@ where
         Env: Provider<Read<PersistentNode<Key, Value>>>
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync;
+
+    /// [`traverse_available_within`](Self::traverse_available_within) that
+    /// passes over the subtrees of `scope` that hold no key `sought` is
+    /// after, as a scan of the range with it does.
+    fn traverse_available_for<'a, Env, Sought>(
+        &'a self,
+        storage: &'a Env,
+        scope: &'a [core::ops::RangeInclusive<Vec<u8>>],
+        sought: Sought,
+    ) -> impl Stream<Item = Result<Visit<Key, Value>, DialogSearchTreeError>> + 'a
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Sought: Relevance + 'a;
 }
 
 impl<Key, Value, D> Traversable<Key, Value> for PersistentTree<Key, Value, D>
@@ -123,11 +139,12 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        traverse::<Key, Value, Env>(
+        traverse::<Key, Value, Env, ()>(
             self.stored_root().cloned(),
             storage,
             self.reading().clone(),
             None,
+            (),
         )
     }
 
@@ -141,11 +158,33 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
-        traverse::<Key, Value, Env>(
+        traverse::<Key, Value, Env, ()>(
             self.stored_root().cloned(),
             storage,
             self.reading().clone(),
             Some(scope),
+            (),
+        )
+    }
+
+    fn traverse_available_for<'a, Env, Sought>(
+        &'a self,
+        storage: &'a Env,
+        scope: &'a [core::ops::RangeInclusive<Vec<u8>>],
+        sought: Sought,
+    ) -> impl Stream<Item = Result<Visit<Key, Value>, DialogSearchTreeError>> + 'a
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+        Sought: Relevance + 'a,
+    {
+        traverse::<Key, Value, Env, Sought>(
+            self.stored_root().cloned(),
+            storage,
+            self.reading().clone(),
+            Some(scope),
+            sought,
         )
     }
 }
@@ -153,11 +192,12 @@ where
 /// The walk shared by [`Traversable::traverse_available`] and
 /// [`Traversable::traverse_available_within`]; `scope` of `None` keeps
 /// every child.
-fn traverse<'a, Key, Value, Env>(
+fn traverse<'a, Key, Value, Env, Sought>(
     root: Option<Blake3Hash>,
     env: &'a Env,
     reading: crate::Reading,
     scope: Option<&'a [core::ops::RangeInclusive<Vec<u8>>]>,
+    sought: Sought,
 ) -> impl Stream<Item = Result<Visit<Key, Value>, DialogSearchTreeError>> + 'a
 where
     Key: self::Key + ConditionalSync + 'static,
@@ -169,6 +209,7 @@ where
     Env: Provider<Read<PersistentNode<Key, Value>>>
         + Provider<Preload<PersistentNode<Key, Value>>>
         + ConditionalSync,
+    Sought: Relevance + 'a,
 {
     use futures_util::StreamExt as _;
 
@@ -197,10 +238,15 @@ where
             // remote site (`dialog_common::Scheduler`): a demand read is
             // admitted ahead of this walk's reads there, and a read still
             // queued there is dropped for free when the walk ends.
-            let mut queue: VecDeque<Blake3Hash> = VecDeque::from([root]);
+            //
+            // Beside each node, where its keys begin and end, as far as the
+            // nodes above it say, for a walk that asks (see [`Relevance`]).
+            type Extent = (Option<Vec<u8>>, Option<Vec<u8>>);
+            let mut queue: VecDeque<(Blake3Hash, Extent)> =
+                VecDeque::from([(root, (None, None))]);
             let mut reads = FuturesUnordered::new();
             loop {
-                while let Some(hash) = queue.pop_front() {
+                while let Some((hash, extent)) = queue.pop_front() {
                     let reading = &reading;
                     reads.push(async move {
                         // Read through the node cache, so a node it holds
@@ -209,10 +255,10 @@ where
                         // here is genuinely "not stored" -- a corrupt
                         // block raises instead, and still fails the walk.
                         let node = reading.read(&hash).perform(env).await;
-                        (hash, node)
+                        (hash, extent, node)
                     });
                 }
-                let Some((hash, node)) = reads.next().await else {
+                let Some((hash, (from, to), node)) = reads.next().await else {
                     break;
                 };
                 let Some(node) = node? else {
@@ -224,7 +270,7 @@ where
                     match scope {
                         None => {
                             for link in index.links()? {
-                                queue.push_back(link.node);
+                                queue.push_back((link.node, (None, None)));
                             }
                         }
                         Some(scope) => {
@@ -252,9 +298,27 @@ where
                                 }
                             }
                             for (at, keep) in kept.into_iter().enumerate() {
-                                if keep {
-                                    queue.push_back(index.hash_at(at)?.clone());
+                                if !keep {
+                                    continue;
                                 }
+                                let mut extent: Extent = (None, None);
+                                if sought.selects() {
+                                    extent = (
+                                        match at {
+                                            0 => from.clone(),
+                                            at => Some(index.separator(at)?),
+                                        },
+                                        match at + 1 < index.len() {
+                                            true => Some(index.separator(at + 1)?),
+                                            false => to.clone(),
+                                        },
+                                    );
+                                    let (from, to) = &extent;
+                                    if !sought.may_hold(from.as_deref(), to.as_deref()) {
+                                        continue;
+                                    }
+                                }
+                                queue.push_back((index.hash_at(at)?.clone(), extent));
                             }
                         }
                     }

@@ -92,7 +92,7 @@ where
     let value_encoding = manifest.value_encoding;
     let mut target = Corpus::empty_with_manifest(source.subject().clone(), manifest);
     let [range] = full_scope();
-    let stream = source.stream_range_handles(range, store);
+    let stream = source.stream_range_handles(range, store, ());
     tokio::pin!(stream);
     let mut batch = Vec::with_capacity(BATCH);
     while let Some(entry) = stream.try_next().await? {

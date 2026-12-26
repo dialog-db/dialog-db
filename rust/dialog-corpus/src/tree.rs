@@ -68,6 +68,8 @@ use crate::{NUMBER_BAND, encode_key_value_owned};
 pub mod distribution;
 pub mod rekey;
 mod replaced;
+mod under_attribute;
+pub use under_attribute::UnderAttribute;
 
 pub use replaced::Replaced;
 
@@ -1174,7 +1176,7 @@ impl CorpusExt for Corpus {
             let selector = selector.for_manifest(&manifest);
             let range = selector_range(&selector, &manifest);
 
-            let stream = tree.stream_range_handles(range, &storage);
+            let stream = tree.stream_range_handles(range, &storage, UnderAttribute::of(&selector));
             // Stage one, synchronous per entry: parse the key ONCE into
             // borrowed components for matching and spill resolution, and
             // finish every inline-valued row on the spot. Nothing else is
@@ -1289,7 +1291,7 @@ impl CorpusExt for Corpus {
             let selector = selector.for_manifest(&manifest);
             let range = selector_range(&selector, &manifest);
 
-            let stream = tree.stream_range_handles_reverse(range, &storage);
+            let stream = tree.stream_range_handles_reverse(range, &storage, UnderAttribute::of(&selector));
             let fetched =
                 scanned_views(stream, &selector, &manifest, &storage, &archive, &cache);
             tokio::pin!(fetched);
@@ -1328,7 +1330,7 @@ impl CorpusExt for Corpus {
             let selector = selector.for_manifest(&manifest);
             let range = selector_range(&selector, &manifest);
 
-            let stream = tree.stream_range_handles(range, &storage);
+            let stream = tree.stream_range_handles(range, &storage, UnderAttribute::of(&selector));
             // The two stages of `scan`, reconstructing whole facts: every
             // row is parsed once, and a spilled row is materialized from
             // that parse once its block has landed.
@@ -3003,6 +3005,9 @@ mod range_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod under_attribute_tests;
 
 #[cfg(test)]
 mod attribute_below_tests;
