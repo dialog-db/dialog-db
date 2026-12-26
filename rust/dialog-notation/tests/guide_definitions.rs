@@ -1,12 +1,15 @@
-//! The examples of "What may be missing" in the guide's chapter on
-//! definitions (`guide/src/definitions.md`), each written here as it is
-//! there, and what the section says of it.
+//! The examples of "Expanding" and "What may be missing" in the guide's
+//! chapter on definitions (`guide/src/definitions.md`), each written here as
+//! it is there, and what the sections say of it.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result};
-use dialog_notation::Error;
+use dialog_notation::{Analyzer, Error, Severity};
+
+#[path = "support/driven.rs"]
+mod driven;
 
 #[path = "support/session.rs"]
 mod session;
@@ -101,5 +104,38 @@ async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
                    (assert (?item :grocery/note (option ?note))))";
     let error = refusal(&mut notebook, written).await?;
     assert!(matches!(error, Error::WritesOptional(..)), "{error:?}");
+    Ok(())
+}
+
+/// Two rules for one form, one that greets and one that notes who was
+/// greeted, are both in force, with one warning.
+#[dialog_common::test]
+async fn it_keeps_both_rules_for_one_form_and_warns() -> Result<()> {
+    let greeting = r#"
+(claim (:app/greeting text) :demo.app/greeting)
+(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+  (?form :syntax-form `(app/greet ?who ?text)))"#;
+    let greeted = r#"
+(claim (:app/greeted text) :demo.app/greeted)
+(concept (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
+  (?form :syntax-form `(app/greet ?who ?text)))"#;
+    let form = r#"(app/greet person:ada "Hello")"#;
+    let expanded = driven::expanded(&[greeting, greeted], form).await??;
+    let mut forms: Vec<String> = expanded.forms.iter().map(ToString::to_string).collect();
+    forms.sort();
+    assert_eq!(
+        forms,
+        [
+            r#"(assert (person:ada :app/greeted "Hello"))"#,
+            r#"(assert (person:ada :app/greeting "Hello"))"#,
+        ]
+    );
+    let text = format!("{greeting} {greeted} {form}");
+    let checked = driven::check(&Analyzer::new()?, &text).await?;
+    assert_eq!(checked.refusals().count(), 0);
+    let warnings = (checked.diagnostics().iter())
+        .filter(|said| said.severity() == Severity::Warning)
+        .count();
+    assert_eq!(warnings, 1);
     Ok(())
 }
