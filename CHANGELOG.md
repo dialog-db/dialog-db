@@ -3753,10 +3753,15 @@ constant is written in the formula or tied to its result.
 What this changes for you:
 
 - A `deduce` tying a formula's result to a value the formula never makes is
-  refused at the check: 3.5 to an integer sum, `-1` to a `text/length`.
+  refused at the check: 3.5 to an integer sum, `-1` to a `text/length`. Some
+  of them answered, and wrongly: `({:of ?r :by 2} math/modulo ?k) (?k = 0.5)`
+  gave each even natural.
+- Under `unless` too, whatever the formula makes: `(unless (?x text/length ?k))
+  (?k = "HI")` left nothing out in the forms that took it.
 - `2.0` where a formula makes a whole number is the number 2 in a select and a
   concept too, which refused it for `math/floor`, `math/round`,
-  `math/truncate` and `text/length`.
+  `math/truncate` and `text/length`. So is one past 64 bits, `(?x math/floor
+  1.0e30)`, which every form refused.
 - The refusal of a value of another kind, `(?x text/upper-case 3)`, says the
   formula and the value as you wrote them.
 
