@@ -23,10 +23,17 @@ pub(super) enum Way {
         /// other entities ([`Selector::by_attribute`]), and not each beside
         /// what else its entity has.
         beside: bool,
+        /// Whether the leaves of the range after its first are still to be
+        /// asked for, once the reader has taken a row.
+        rest: bool,
     },
     /// By the whole relation, each cell with all its facts, and the winners
     /// outside the range passed over.
-    Whole,
+    Whole {
+        /// Whether the relation's leaves after its first are still to be
+        /// asked for, once the reader has taken a row.
+        rest: bool,
+    },
 }
 
 impl Way {
@@ -34,13 +41,21 @@ impl Way {
     pub(super) const LOCAL: Self = Way::Range {
         rows: None,
         beside: false,
+        rest: false,
     };
 }
 
 /// A relation of no more leaves than this is read whole whatever the range
 /// holds: that many blocks asked for together come sooner than two or three
-/// that wait for one another.
+/// that wait for one another. So many of a range are asked for together
+/// before the reader has taken a row, and more only then.
 const FEW: u64 = 8;
+
+/// The relation is read whole where the range covers one in this many of its
+/// leaves. A smaller range is read by itself, however many rows it has: where
+/// their cells lie side by side they are in few leaves, which the index does
+/// not tell.
+const SHARE: u64 = 4;
 
 /// How many of the relation's index nodes are read before its cells are
 /// looked up. With all of them the cells are one round trip away, and a node
@@ -77,10 +92,12 @@ const TOGETHER: u64 = 1024;
 ///   second what a read of the relation does. It also leads to every cell: a
 ///   cell looked up beside the relation's others is one round trip away, and
 ///   the cells of all rows touch no more leaves than the relation has.
-/// - Once the leaves that the range covers hold as many rows as the relation
-///   has leaves, the relation is read whole, which spares the range's own
-///   leaves and the round trip they take. So is a relation of a [`FEW`]
+/// - Once the range covers one in [`SHARE`] of the relation's leaves, the
+///   relation is read whole, which spares the range's own leaves and the
+///   round trip they take. So is a relation of a [`FEW`]
 ///   leaves, and one at hand, which waits for nothing.
+/// - More than a [`FEW`] leaves are asked for together only once the reader has
+///   taken a row, as it may stop there.
 ///
 /// So what is held of either read serves the next, whichever it is, and a
 /// relation that grows past the point where the choice turns fetches what is
@@ -104,6 +121,15 @@ where
         let measured = Provider::<Measure>::execute(env, Measuring { selector, nodes }).await;
         measured.ok().flatten()
     };
+    if Provider::<AtHand>::execute(env, range.clone()).await
+        && let Some(beside) = cells_at_hand(env, range.clone(), relation.as_ref(), cell).await
+    {
+        return Way::Range {
+            rows: None,
+            beside,
+            rest: false,
+        };
+    }
     let (within, whole) = match &relation {
         Some(relation) => join(measure(&range, 0), measure(relation, NODES)).await,
         None => (measure(&range, 0).await, None),
@@ -111,31 +137,43 @@ where
     let Some(within) = within else {
         return Way::LOCAL;
     };
-    if Provider::<AtHand>::execute(env, range.clone()).await
-        && let Some(beside) = cells_at_hand(env, range.clone(), relation.as_ref(), cell).await
-    {
-        return Way::Range { rows: None, beside };
-    }
-    if let (Some(whole), Some(relation)) = (whole, relation)
-        && (whole.leaves <= within.within.max(FEW)
-            || Provider::<AtHand>::execute(env, relation).await)
-    {
-        return Way::Whole;
-    }
-    if within.leaves > 1 {
-        // All of it is read, and the index over it is held: its leaves are
-        // asked for together, and not each once the one before it is read.
-        let whole = PreloadRequest {
-            selector: range.clone(),
+    let ahead = async |selector: &Selector<Constrained>| {
+        let request = PreloadRequest {
+            selector: selector.clone(),
             likelihood: Likelihood::Needed,
         };
-        Provider::<Preload>::execute(env, whole).await;
+        Provider::<Preload>::execute(env, request).await;
+    };
+    if let (Some(whole), Some(relation)) = (whole, relation)
+        && (whole.leaves <= within.leaves.saturating_mul(SHARE).max(FEW)
+            || Provider::<AtHand>::execute(env, relation.clone()).await)
+    {
+        // Every leaf of it is read, and the index over them is held: they
+        // are asked for together, and not each once the one before it is
+        // read.
+        let rest = whole.leaves > FEW;
+        if !rest {
+            ahead(&relation).await;
+        }
+        return Way::Whole { rest };
     }
-    let counted = Provider::<Estimate>::execute(env, range).await;
-    let rows = counted.ok().flatten().unwrap_or(within.entries);
+    let rest = within.leaves > FEW;
+    // The leaves at both ends say how many rows there are. Those of a wide
+    // range hold more than are asked for at once.
+    let rows = match rest {
+        true => within.entries,
+        false => {
+            if within.leaves > 1 {
+                ahead(&range).await;
+            }
+            let counted = Provider::<Estimate>::execute(env, range).await;
+            counted.ok().flatten().unwrap_or(within.entries)
+        }
+    };
     Way::Range {
         rows: usize::try_from(rows.min(TOGETHER)).ok(),
         beside: whole.is_some(),
+        rest,
     }
 }
 

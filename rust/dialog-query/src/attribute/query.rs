@@ -38,13 +38,13 @@ pub(crate) const PROBE_LOOKAHEAD: usize = 256;
 /// this one to look ahead. A reader that stops early never says so, so what
 /// it has taken is all there is to go by. A few rows are held from the first
 /// on, which costs a reader of one row a few blocks at most and saves every
-/// longer read a round trip, and [`PROBE_LOOKAHEAD`] once it took a row that no
-/// other premise holds.
-fn held_ahead(taken: usize, others: usize) -> usize {
+/// longer read a round trip, and `far` of them once it took a row that no other
+/// premise holds.
+fn held_ahead(taken: usize, others: usize, far: usize) -> usize {
     const FIRST: usize = 16;
     match taken <= others {
         true => FIRST,
-        false => PROBE_LOOKAHEAD,
+        false => far.max(FIRST),
     }
 }
 
@@ -125,9 +125,9 @@ where
 }
 
 /// [`pipelined`], over a selection known to hold `rows` rows, where that is
-/// given. They are then held all at once and their probes are
-/// [`Likelihood::Needed`] from the first: whoever counted them fetched
-/// something to do it, and has weighed what the probes cost.
+/// given. Their probes are [`Likelihood::Needed`] from the first, as whoever
+/// counted them fetched something to do it, and all of them are held once the
+/// reader has taken a row (see [`held_ahead`]).
 pub(crate) fn pipelined_over<'a, Env, M, P>(
     selection: M,
     env: &'a Env,
@@ -146,6 +146,7 @@ where
         // has refused one since.
         let mut offered = rows.map(|_| Likelihood::Needed);
         let mut refused = false;
+        let mut guesses = false;
         let mut taken: usize = 0;
         let mut held = Held { env, rows: 0 };
         // Why the upstream ended, once it has.
@@ -159,22 +160,33 @@ where
                     None => break,
                 },
             };
-            if offered.is_none() && !refused {
-                offered = held.outlook().await.likelihood;
+            if (offered.is_none() || rows.is_some() && taken == 0) && !refused {
+                let outlook = held.outlook().await.likelihood;
+                guesses = outlook == Some(Likelihood::Likely);
+                // Counted rows are looked up whatever the env makes of them,
+                // and more than it takes on a guess are not guessed at.
+                if rows.is_none_or(|rows| guesses && rows <= PROBE_LOOKAHEAD) {
+                    offered = outlook;
+                }
             }
-            let hold = match (offered, rows) {
-                (None, _) => 0,
-                (_, Some(rows)) => rows,
+            let hold = match offered {
+                None => 0,
                 // What the reader took to look ahead itself says nothing of
                 // how far it will read: the rows the other premises hold are
                 // left out of what is counted as taken.
-                (Some(Likelihood::Needed), None) => {
+                Some(Likelihood::Needed) => {
                     let others = held.outlook().await.held.saturating_sub(held.rows);
-                    let hold = held_ahead(taken, others);
+                    // Where ranges are fetched on a guess, so are these from
+                    // the first.
+                    let (taken, others) = match guesses {
+                        true => (1, 0),
+                        false => (taken, others),
+                    };
+                    let hold = held_ahead(taken, others, rows.unwrap_or(PROBE_LOOKAHEAD));
                     held.hold(hold).await;
                     hold
                 }
-                (Some(_), None) => PROBE_LOOKAHEAD - 1,
+                Some(_) => PROBE_LOOKAHEAD - 1,
             };
             // Top the window up without waiting: parking here on a stalled
             // upstream would starve the row in hand, and the hints of those
@@ -213,6 +225,93 @@ where
         drop(held);
         if let Some(ended) = ended {
             ended?;
+        }
+    }
+}
+
+/// A read that is certain once its reader goes on, asked for ahead when the
+/// reader has taken a row, and not before: one that stops at its first rows
+/// never says so (see [`held_ahead`]).
+struct Rest<'a, Env: Provider<Lookahead>> {
+    held: Held<'a, Env>,
+    selector: Option<Box<Selector<Constrained>>>,
+    taken: usize,
+}
+
+impl<'a, Env: Provider<Lookahead> + Provider<Preload>> Rest<'a, Env> {
+    fn new(env: &'a Env, selector: Option<Box<Selector<Constrained>>>) -> Self {
+        Self {
+            held: Held { env, rows: 0 },
+            selector,
+            taken: 0,
+        }
+    }
+
+    /// Asks at once where ranges are fetched on a guess, as the rest of this
+    /// one is the best of them.
+    async fn guessed(&mut self) {
+        if self.selector.is_some()
+            && self.held.outlook().await.likelihood == Some(Likelihood::Likely)
+        {
+            self.ask().await;
+        }
+    }
+
+    /// The reader has taken a row and asks for the next. The rows other
+    /// premises hold say nothing of how far it will read.
+    async fn taken(&mut self) {
+        if self.selector.is_none() {
+            return;
+        }
+        self.taken += 1;
+        if self.taken > self.held.outlook().await.held {
+            self.ask().await;
+        }
+    }
+
+    async fn ask(&mut self) {
+        if let Some(selector) = self.selector.take() {
+            let request = PreloadRequest {
+                selector: *selector,
+                likelihood: Likelihood::Needed,
+            };
+            Provider::<Preload>::execute(self.held.env, request).await;
+        }
+    }
+}
+
+/// `selection`, up to [`held_ahead`] rows of it held as they come while its
+/// reader has the one before. For a stage within a premise that asks for more
+/// as each row passes it: it is not counted with what the premises hold
+/// ([`Lookahead`]), as the premise's own [`pipelined`] is.
+pub(crate) fn holding<'a>(selection: impl Selection + 'a) -> impl Selection + 'a {
+    try_stream! {
+        let mut selection = Box::pin(selection);
+        let mut window = VecDeque::new();
+        let (mut taken, mut ended) = (0, false);
+        loop {
+            let base = match window.pop_front() {
+                Some(base) => base,
+                None if ended => break,
+                None => match selection.next().await {
+                    Some(base) => base,
+                    None => break,
+                },
+            };
+            let hold = held_ahead(taken, 0, PROBE_LOOKAHEAD);
+            while !ended && window.len() < hold {
+                match poll_now(&mut selection).await {
+                    None => break,
+                    Some(None) => ended = true,
+                    Some(Some(base)) => {
+                        // Nothing is read past an error.
+                        ended = base.is_err();
+                        window.push_back(base);
+                    }
+                }
+            }
+            yield base?;
+            taken += 1;
         }
     }
 }

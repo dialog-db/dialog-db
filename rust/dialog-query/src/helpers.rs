@@ -641,6 +641,13 @@ impl<Env: ConditionalSync> Provider<dialog_corpus::AtHand> for JoinEnv<'_, Env> 
     }
 }
 
+#[dialog_capability::provider]
+impl<Env: ConditionalSync> Provider<dialog_corpus::Fetches> for JoinEnv<'_, Env> {
+    async fn execute(&self, _: ()) -> bool {
+        false
+    }
+}
+
 // Preload hints have no listener in the bench env: refuse them so the
 // measured read counts stay exactly the demand reads.
 #[dialog_capability::provider]

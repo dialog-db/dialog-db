@@ -13,7 +13,7 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    AtHand, Changes, DialogCorpusError, Entity, Estimate, Extent, Fact, FactStream, FactView,
+    AtHand, Changes, DialogCorpusError, Entity, Estimate, Extent, Fact, Fetches, FactStream, FactView,
     Holding, LayerIndex, Layered, Likelihood, Lookahead, Measure, Measuring, Outlook, Overlaid,
     Preload, PreloadQueue, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation,
     Statement, sort_key,
@@ -2723,6 +2723,13 @@ impl Provider<AtHand> for QueryEnv<'_> {
             }
         }
         true
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Fetches> for QueryEnv<'_> {
+    async fn execute(&self, _: ()) -> bool {
+        self.fetches()
     }
 }
 

@@ -74,7 +74,9 @@ fn checks_cells(query: &DynamicAttributeQuery, selector: &Selector<Constrained>)
 
 /// Marks each read of `steps`, evaluated one after another, whose entities a
 /// later step reads more of (see [`AttributeQueryAll::followed`]): a scan, and
-/// a read of a concept of one attribute, which is a scan of it.
+/// a read of a concept of one attribute, which is a scan of it. So is one
+/// whose value a later step looks up in another relation, where those may be
+/// facts of the same entities.
 ///
 /// [`AttributeQueryAll::followed`]: crate::attribute::query::AttributeQueryAll
 fn follow(steps: &mut [Plan]) {
@@ -83,15 +85,19 @@ fn follow(steps: &mut [Plan]) {
         let Some(step) = before.last_mut() else {
             continue;
         };
+        let (entity, value) = (entity_read(step), value_read(step));
         let followed = finds_entities(step)
-            .is_some_and(|entity| after.iter().any(|step| entity_read(step) == Some(entity)));
+            && after.iter().any(|step| {
+                entity.is_some() && entity_read(step) == entity
+                    || value.is_some() && value_read(step) == value
+            });
         if !followed {
             continue;
         }
         match step {
             Plan::Scan(_, query) => {
                 if let DynamicAttributeQuery::Only(scan) = query.as_mut() {
-                    *scan = scan.clone().followed();
+                    scan.follow();
                 }
             }
             Plan::Concept(header, _) => {
@@ -104,26 +110,47 @@ fn follow(steps: &mut [Plan]) {
     }
 }
 
-/// The variable that `step` binds an entity to by a value it looks for, one
-/// or a range of them, in a relation that keeps one value a cell.
-fn finds_entities(step: &Plan) -> Option<&str> {
-    let (header, entity, value) = match step {
+/// Whether `step` finds entities by a value it looks for, one or a range of
+/// them, in a relation that keeps one value a cell.
+fn finds_entities(step: &Plan) -> bool {
+    let (header, value) = match step {
         Plan::Scan(header, query) => {
             let DynamicAttributeQuery::Only(scan) = query.as_ref() else {
-                return None;
+                return false;
             };
-            (header, scan.of().name(), scan.is())
+            if scan.of().is_constant() {
+                return false;
+            }
+            (header, scan.is())
         }
         Plan::Concept(header, query) => {
-            let (field, _) = query.predicate.attribute_field()?;
-            (header, entity_read(step), query.terms.get(field)?)
+            let field = query.predicate.attribute_field();
+            let Some(value) = field.and_then(|(field, _)| query.terms.get(field)) else {
+                return false;
+            };
+            if query.terms.get("this").is_some_and(Term::is_constant) {
+                return false;
+            }
+            (header, value)
         }
-        _ => return None,
+        _ => return false,
     };
     let looked_for = header.ranges.is_some()
         || value.is_bound(&header.env)
         || value.kind().is_some_and(|kind| kind.refinement().is_some());
-    entity.filter(|entity| looked_for && !header.env.contains(entity))
+    looked_for && entity_read(step).is_none_or(|entity| !header.env.contains(entity))
+}
+
+/// The variable whose value `step` reads, of one relation.
+fn value_read(step: &Plan) -> Option<&str> {
+    match step {
+        Plan::Scan(_, query) => query.is().name(),
+        Plan::Concept(_, query) => {
+            let (field, _) = query.predicate.attribute_field()?;
+            query.terms.get(field)?.name()
+        }
+        _ => None,
+    }
 }
 
 /// The variable whose entity `step` reads facts of.
@@ -242,7 +269,7 @@ impl Conjunction {
                 && let DynamicAttributeQuery::Only(scan) = query.as_mut()
                 && scan.of().name() == Some("this")
             {
-                *scan = scan.clone().followed();
+                scan.follow();
             }
         }
         self

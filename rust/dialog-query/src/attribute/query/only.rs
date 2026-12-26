@@ -1,5 +1,5 @@
 use super::all::{AttributeQueryAll, Placed, Placement};
-use super::{pipelined, pipelined_over};
+use super::{Rest, holding, pipelined, pipelined_over, poll_now};
 use crate::Claim;
 use crate::Value;
 use crate::attribute::Relation;
@@ -19,10 +19,10 @@ use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    DialogCorpusError, Fact, FactView, LayerIndex, Layered, Likelihood, Preload, PreloadRequest,
-    Select, SelectIn,
+    DialogCorpusError, Fact, FactView, Fetches, Holding, LayerIndex, Layered, Lookahead, Preload,
+    PreloadRequest, Select, SelectIn,
 };
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, stream};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -390,6 +390,74 @@ where
     }
 }
 
+/// The [`Way`] that `selector`, `resolved` with the row `base`, finds its rows.
+async fn way_of<'a, Env>(
+    env: &'a Env,
+    selector: &AttributeQueryAll,
+    resolved: &AttributeQueryAll,
+    base: &Match,
+) -> Result<Way, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let relation = AttributeQueryAll::lookup(
+        resolved.the().clone(),
+        Term::blank(),
+        Term::blank(),
+        resolved.cause().clone(),
+    )
+    .with_layer(resolved.layer().clone());
+    let range = selector.selecting(resolved, base)?;
+    let relation = match selector.is_followed() {
+        true => None,
+        false => Some((&relation).try_into()?),
+    };
+    Ok(choose(env, range, relation, |row| cell_of(row, resolved)).await)
+}
+
+/// `rows`, each with a value that `selector` looks for, passed on once the
+/// cells holding that value are found and asked for ahead ([`Preload`]).
+/// Which they are is only known once the lookup of the value is answered, so
+/// a premise that hinted that lookup alone would read its cells one after
+/// another. The rows found are found again by the read itself, at hand then.
+fn looking_up<'a, Env>(
+    env: &'a Env,
+    selector: AttributeQueryAll,
+    rows: impl Selection + 'a,
+) -> impl Selection + 'a
+where
+    Env: crate::Scope<'a>,
+{
+    /// How many cells of one value are asked for.
+    const CELLS: usize = 16;
+    try_stream! {
+        for await base in rows {
+            let base = base?;
+            let held = Holding { before: 0, now: 0 };
+            let outlook = Provider::<Lookahead>::execute(env, held).await;
+            if let Some(likelihood) = outlook.likelihood
+                && !selector.absent_blocked(&base)
+            {
+                let resolved = selector.resolve(&base);
+                // An error is the read's own to report: it meets it again.
+                if resolved.is().is_constant()
+                    && let Ok(range) = selector.selecting(&resolved, &base)
+                    && let Ok(found) = Provider::<Select<'_>>::execute(env, range).await
+                {
+                    let mut found = found.take(CELLS);
+                    while let Some(Ok(row)) = found.next().await {
+                        if let Some(selector) = cell_of(&row, &resolved) {
+                            let request = PreloadRequest { selector, likelihood };
+                            Provider::<Preload>::execute(env, request).await;
+                        }
+                    }
+                }
+            }
+            yield base;
+        }
+    }
+}
+
 /// The lookup [`challenged`] makes for `row`, one that `scan` found, which
 /// names its relation and binds no layer of its own.
 fn cell_of(row: &FactView, scan: &AttributeQueryAll) -> Option<Selector<Constrained>> {
@@ -742,11 +810,8 @@ impl AttributeQueryOnly {
     }
 
     /// See [`AttributeQueryAll::followed`].
-    pub(crate) fn followed(self) -> Self {
-        Self {
-            query: self.query.followed(),
-            ranking: self.ranking,
-        }
+    pub(crate) fn follow(&mut self) {
+        self.query.follow();
     }
 
     /// See [`AttributeQueryAll::is_ranged`].
@@ -910,28 +975,31 @@ impl AttributeQueryOnly {
         // mirrors the sliding-window path's blanked scan exactly; the
         // challenge path pipelines its secondary lookups itself, below.
         let hinted = selector.clone();
-        let selection = Box::pin(pipelined(selection, env, move |base| {
-            if hinted.absent_blocked(base) {
-                return None;
-            }
-            let resolved = hinted.resolve(base);
-            let entity_known = resolved.of().is_constant();
-            let attribute_known = resolved.the().is_constant();
-            let value_known = resolved.is().is_constant();
-            let ranged = resolved.is_ranged() && !value_known;
-            if entity_known || (attribute_known && !value_known && !ranged) {
-                let scan = AttributeQueryAll::lookup(
-                    resolved.the().clone(),
-                    resolved.of().clone(),
-                    Term::blank(),
-                    resolved.cause().clone(),
-                )
-                .with_layer(resolved.layer().clone());
-                (&scan).try_into().ok()
-            } else {
-                None
-            }
-        }));
+        let selection: Pin<Box<dyn Selection + 'a>> =
+            Box::pin(pipelined(selection, env, move |base| {
+                if hinted.absent_blocked(base) {
+                    return None;
+                }
+                let resolved = hinted.resolve(base);
+                let entity_known = resolved.of().is_constant();
+                let attribute_known = resolved.the().is_constant();
+                let value_known = resolved.is().is_constant();
+                let ranged = resolved.is_ranged() && !value_known;
+                if entity_known || (attribute_known && !value_known && !ranged) {
+                    let scan = AttributeQueryAll::lookup(
+                        resolved.the().clone(),
+                        resolved.of().clone(),
+                        Term::blank(),
+                        resolved.cause().clone(),
+                    )
+                    .with_layer(resolved.layer().clone());
+                    (&scan).try_into().ok()
+                } else if attribute_known && value_known {
+                    hinted.selecting(&resolved, base).ok()
+                } else {
+                    None
+                }
+            }));
         // The stream is boxed where it is built, and so is its input:
         // the generator holds its input and the pinned copy it iterates,
         // so an unboxed input sat in its state twice, and returning the
@@ -944,11 +1012,23 @@ impl AttributeQueryOnly {
         // for many. None is chosen once a read has nothing to wait for.
         let mut choices: usize = 16;
         let mut way = Way::LOCAL;
+        let looked_for = selector.is().is_constant();
         // Decided on the first row, not per invocation: a scan probed once
         // per row of the step before it often yields nothing at all.
         let mut placement: Option<Placement> = None;
         Box::pin(try_stream! {
-            for await each in selection {
+            let mut selection = selection;
+            // The row after the one in hand, where it was looked for: `None`
+            // in it is that there is none.
+            let mut after = None;
+            loop {
+                let each = match after.take() {
+                    Some(each) => each,
+                    None => selection.next().await,
+                };
+                let Some(each) = each else {
+                    break;
+                };
                 let mut base = each?;
                 // Every row this one extends into shares its bindings.
                 base.share();
@@ -991,29 +1071,31 @@ impl AttributeQueryOnly {
                     && !resolved.binds_layer()
                     && !resolved.by_place()
                 {
-                    choices -= 1;
-                    let relation = AttributeQueryAll::lookup(
-                        resolved.the().clone(),
-                        Term::blank(),
-                        Term::blank(),
-                        resolved.cause().clone(),
-                    )
-                    .with_layer(resolved.layer().clone());
-                    way = Box::pin(choose(
-                        env,
-                        selector.selecting(&resolved, &base)?,
-                        (!selector.is_followed())
-                            .then(|| (&relation).try_into())
-                            .transpose()?,
-                        |row| cell_of(row, &resolved),
-                    ))
-                    .await;
+                    choices = match Provider::<Fetches>::execute(env, ()).await {
+                        true => choices - 1,
+                        false => 0,
+                    };
+                    // Each of many rows with a value of its own reads a few
+                    // cells. A choice for each would wait for those before
+                    // it: they are asked for ahead, of many rows at once.
+                    if choices > 0 && value_known && !looked_for {
+                        after = poll_now(&mut selection).await;
+                        if !matches!(after, Some(None)) {
+                            choices = 0;
+                            let more = stream::iter(after.take().flatten()).chain(selection);
+                            let looked = Box::pin(looking_up(env, selector.clone(), more));
+                            selection = Box::pin(holding(looked));
+                        }
+                    }
+                    if choices > 0 {
+                        way = Box::pin(way_of(env, &selector, &resolved, &base)).await?;
+                    }
                     if way == Way::LOCAL {
                         choices = 0;
                     }
                 }
 
-                let whole = way == Way::Whole;
+                let whole = matches!(way, Way::Whole { .. });
                 if entity_known || whole || (attribute_known && !value_known && !ranged) {
                     // Sliding window path.
                     let electing = selector.reading(&resolved, &base);
@@ -1025,18 +1107,6 @@ impl AttributeQueryOnly {
                     )
                     .with_layer(resolved.layer().clone());
                     let input: Selector<Constrained> = (&scan).try_into()?;
-                    if whole {
-                        // Every leaf of it is read, and the index over them
-                        // is held already: ask for them all at once.
-                        Provider::<Preload>::execute(
-                            env,
-                            PreloadRequest {
-                                selector: input.clone(),
-                                likelihood: Likelihood::Needed,
-                            },
-                        )
-                        .await;
-                    }
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row
@@ -1072,6 +1142,9 @@ impl AttributeQueryOnly {
                         }
                     } else {
                         let pinned = scan.pinned_layer();
+                        let rest = matches!(way, Way::Whole { rest: true });
+                        let mut rest = Rest::new(env, rest.then(|| Box::new(input.clone())));
+                        rest.guessed().await;
                         let stream = Provider::<Select<'_>>::execute(env, input).await?;
                         let mut window: Option<FactView> = None;
                         for await fact in stream {
@@ -1080,6 +1153,7 @@ impl AttributeQueryOnly {
                             };
                             if let Some(extension) = elected(&selector, &resolved, electing, &mut placement, &base, winner, pinned)? {
                                 yield extension;
+                                rest.taken().await;
                             }
                         }
                         let last = window
@@ -1105,6 +1179,16 @@ impl AttributeQueryOnly {
                     let ranged = ranged || selector.reads_range(&resolved, &base);
                     let placed: Option<Box<AttributeQueryAll>> =
                         (ranged && resolved.by_place()).then(|| Box::new(resolved.clone()));
+                    let (rows, beside, rest) = match way {
+                        Way::Range { rows, beside, rest } => (rows, beside, rest),
+                        Way::Whole { .. } => (None, false, false),
+                    };
+                    let rest = match rest {
+                        true => Some(Box::new(selector.selecting(&resolved, &base)?)),
+                        false => None,
+                    };
+                    let mut rest = Rest::new(env, rest);
+                    rest.guessed().await;
                     // Secondary lookup path (Box::pin to avoid stack overflow).
                     let candidates = seek(env, &selector, resolved, &base);
                     // Pipeline the challenges as the probes are: each
@@ -1118,10 +1202,6 @@ impl AttributeQueryOnly {
                     // into the leaf the challenge is already fetching.
                     let source = selector.source().clone();
                     let elected_layer = selector.elected_layer().cloned();
-                    let (rows, beside) = match way {
-                        Way::Range { rows, beside } => (rows, beside),
-                        Way::Whole => (None, false),
-                    };
                     let candidates = Box::pin(pipelined_over(candidates, env, rows, move |candidate| {
                         challenged(&source, candidate, elected_layer.as_ref(), beside).ok()
                     }));
@@ -1183,12 +1263,14 @@ impl AttributeQueryOnly {
                             for await row in verified {
                                 answered.insert(cell.clone());
                                 yield row?;
+                                rest.taken().await;
                             }
                             continue;
                         }
                         let verified = Box::pin(challenge(env, selector.clone(), ranking.clone(), candidate, beside));
                         for await v in verified {
                             yield v?;
+                            rest.taken().await;
                         }
                     }
                 }

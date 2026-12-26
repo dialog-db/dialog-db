@@ -411,13 +411,10 @@ impl AttributeQueryAll {
         }
     }
 
-    /// This scan, marked as one whose entities the evaluation reads more of.
+    /// Marks this scan as one whose entities the evaluation reads more of.
     /// See the field of the same name.
-    pub(crate) fn followed(self) -> Self {
-        Self {
-            followed: true,
-            ..self
-        }
+    pub(crate) fn follow(&mut self) {
+        self.followed = true;
     }
 
     /// Whether the evaluation reads more of each entity this scan finds.

@@ -354,6 +354,13 @@ pub(crate) mod test {
         }
     }
 
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Fetches> for TestEnv<'_> {
+        async fn execute(&self, _: ()) -> bool {
+            !self.at_hand
+        }
+    }
+
     // Preload hints have no listener in the test env: refuse them so
     // evaluation stops composing hints after the first.
     #[dialog_capability::provider]

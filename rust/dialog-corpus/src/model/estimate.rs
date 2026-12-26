@@ -72,3 +72,14 @@ impl Command for AtHand {
     type Input = Selector<Constrained>;
     type Output = bool;
 }
+
+/// Command for asking whether anything that is read can be missing here and
+/// be fetched. Where nothing can, a reader has no wait to spare and takes the
+/// read that does the least work, with nothing asked of [`AtHand`] or
+/// [`Measure`] first.
+pub struct Fetches;
+
+impl Command for Fetches {
+    type Input = ();
+    type Output = bool;
+}

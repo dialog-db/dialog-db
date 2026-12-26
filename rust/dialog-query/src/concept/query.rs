@@ -47,7 +47,7 @@ use crate::{
     Term, try_stream,
 };
 use dialog_capability::Provider;
-use dialog_corpus::{Entity, LayerId, encode_value_owned, memory_layer};
+use dialog_corpus::{Entity, Fetches, LayerId, encode_value_owned, memory_layer};
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nesting::{Descent, Identity, Input, Nested};
 use serde::{Deserialize, Serialize};
@@ -251,6 +251,11 @@ pub struct ConceptNarrowing {
 }
 
 impl ConceptNarrowing {
+    /// Whether this says nothing but [`followed`](Self::followed).
+    fn only_followed(&self) -> bool {
+        self.followed && !self.stored && self.fields.is_empty() && self.exact_fields.is_empty()
+    }
+
     /// Whether `narrowing` reads numbers [as stored](Self::stored).
     fn reads_stored(narrowing: Option<&Self>) -> bool {
         narrowing.is_some_and(|narrowing| narrowing.stored)
@@ -1098,6 +1103,12 @@ impl ConceptQuery {
                 return;
             };
             let first = first?;
+            // A plan is marked `followed` in a copy of it, which has no use
+            // where nothing can be fetched.
+            let narrowing = match narrowing {
+                Some(asks) if asks.only_followed() && !Provider::<Fetches>::execute(env, ()).await => None,
+                narrowing => narrowing,
+            };
 
             // A concept on a dependency cycle cannot evaluate top-down (it
             // would recurse unboundedly): its component's semi-naive fixpoint
