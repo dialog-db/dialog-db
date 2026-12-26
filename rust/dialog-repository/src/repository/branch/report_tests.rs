@@ -11,7 +11,7 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_corpus::{Changes, Entity, Update as _, Value};
+use dialog_corpus::{Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -263,14 +263,12 @@ async fn cycle_reported<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         }]
     }))?;
     let closing = closing.compile()?;
+    // As a peer's: a commit that closes the cycle is refused.
     for rule in [negating.compile()?, closing.clone()] {
-        branch
-            .transaction()
-            .assert(rule)
-            .commit()
-            .publish()
-            .perform(session)
-            .await?;
+        let mut arriving = Changes::new();
+        rule.assert(&mut arriving);
+        arrive(&branch, session, arriving).await?;
+        branch.refresh(session).await?;
     }
     branch
         .transaction()

@@ -556,8 +556,17 @@ async fn order_free<S: PeerSpace>(
             held.push(at);
             held.sort_unstable();
             let committed = install(&branch, operator, &[rules[at]]).await;
-            if committed.is_err() {
-                assert_eq!(refused_for(name, &committed), rules[at].this());
+            if let Err(error) = &committed {
+                assert!(
+                    matches!(
+                        error,
+                        CommitError::InvalidRule {
+                            rule,
+                            reason: RuleError::TypedRecursion { .. } | RuleError::Closes { .. },
+                        } if *rule == rules[at].this()
+                    ),
+                    "{name}: {error:?}"
+                );
             }
             let refused = committed.is_err();
             let verdict = *verdicts.entry(held.clone()).or_insert(refused);
@@ -587,7 +596,7 @@ async fn order_free<S: PeerSpace>(
 /// Whether a commit is refused does not depend on the order its rules
 /// and those beneath were written in: for an integer cycle with a text
 /// rule beside it; for a text cycle through a negation with an integer
-/// rule beside it, which the negation alone breaks; and for a program
+/// rule beside it, which the negation alone has refused; and for a program
 /// with both, a cycle typed twice sharing a rule with a cycle through a
 /// negation.
 async fn ordering_scenario<S: PeerSpace>(
@@ -618,7 +627,7 @@ async fn ordering_scenario<S: PeerSpace>(
     let back = copy(order, "y/u", Some("text:"), "x/v", Some("text:"))?;
     assert_eq!(
         order_free(&repo, operator, "negation", &[&texts, &back, &i1]).await?,
-        Vec::<Vec<usize>>::new()
+        vec![vec![0, 1], vec![0, 1, 2]]
     );
     // `y/w` from `x/v` as text, unless `y/u`, closes both: with I2 the
     // cycle typed twice, with `back` the one through the negation.
@@ -626,7 +635,7 @@ async fn ordering_scenario<S: PeerSpace>(
     let from_w = copy(order, "y/u", Some("text:"), "y/w", Some("text:"))?;
     assert_eq!(
         order_free(&repo, operator, "both", &[&closing, &from_w, &i2]).await?,
-        vec![vec![0, 1, 2], vec![0, 2]]
+        vec![vec![0, 1], vec![0, 1, 2], vec![0, 2]]
     );
     Ok(())
 }

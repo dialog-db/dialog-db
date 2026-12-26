@@ -11,9 +11,9 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use crate::Branch;
-use crate::helpers::test_repo;
+use crate::helpers::{arrive, test_repo};
 use anyhow::Result;
-use dialog_corpus::Entity;
+use dialog_corpus::{Changes, Entity, Statement as _};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::query::Output as _;
 use dialog_query::rule::DeductiveRuleDescriptor;
@@ -78,15 +78,13 @@ async fn read(branch: &Branch, operator: &Operator, of: &Entity, name: &str) -> 
     Ok(values)
 }
 
-/// Commits `rule` on `branch`.
+/// Lands `rule` on `branch` as a peer's arrives: a commit that closes the
+/// cycle is refused.
 async fn install(branch: &Branch, operator: &Operator, rule: DeductiveRule) -> Result<()> {
-    branch
-        .transaction()
-        .assert(rule)
-        .commit()
-        .publish()
-        .perform(operator)
-        .await?;
+    let mut arriving = Changes::new();
+    rule.assert(&mut arriving);
+    arrive(branch, operator, arriving).await?;
+    branch.refresh(operator).await?;
     Ok(())
 }
 

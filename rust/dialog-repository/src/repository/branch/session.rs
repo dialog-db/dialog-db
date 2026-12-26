@@ -30,7 +30,9 @@ use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
 use dialog_query::selection::Match;
-use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason, TypedCycle};
+use dialog_query::session::{
+    Deepening, ProgramAnalysis, Quarantine, QuarantineReason, Tested, TypedCycle,
+};
 use dialog_query::source::{
     AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
 };
@@ -4087,8 +4089,8 @@ impl QueryEnv<'_> {
     /// `layers` over the lines of this environment is refused for: one
     /// causing a relation on a cycle of rules to be typed twice
     /// ([`recursion_caused`](Self::recursion_caused)), one closing a cycle
-    /// that makes a value deeper each time round
-    /// ([`deepening_closed`](Self::deepening_closed)), or one new here that
+    /// through an absence test
+    /// ([`cycle_closed`](Self::cycle_closed)), or one new here that
     /// reads would leave out of a cycle typed twice already
     /// ([`left_out_at_once`](Self::left_out_at_once)). `waiting` are the
     /// rules here that wait for a relation ([`awaiting`](Self::awaiting)),
@@ -4118,7 +4120,7 @@ impl QueryEnv<'_> {
                 return Ok(Some(caused));
             }
         }
-        if let Some(closed) = staged.deepening_closed(&written, &program).await? {
+        if let Some(closed) = staged.cycle_closed(&written, &program).await? {
             return Ok(Some(closed));
         }
         match typed_twice.is_empty() {
@@ -4127,23 +4129,25 @@ impl QueryEnv<'_> {
         }
     }
 
-    /// The rule of `written` over which a rule that puts a value deeper each
-    /// time round is set aside ([`ProgramAnalysis::deepening`]) in `whole`,
-    /// the rules in force once they are committed, if one is: the first,
-    /// taken in the order of their identities, over which one is that the
-    /// rules held leave in force.
+    /// The rule of `written` over which `whole`, the rules in force once they
+    /// are committed, has a cycle through an absence test that the rules held
+    /// leave nothing aside over ([`QuarantineReason::Cycle`]), if it has one:
+    /// the first, taken in the order of their identities, from which on it
+    /// does. Where the cycle puts a value deeper each time round
+    /// ([`ProgramAnalysis::deepening`]), the error says that.
     ///
-    /// Every read would set that rule aside, so nothing that answers is
-    /// refused. A cycle may go through rules held that are aside already, as
-    /// a rule closing one with them would answer no more than they do. What
-    /// is broken without anything written refuses no commit, nor does
-    /// writing a rule of it again.
-    async fn deepening_closed(
+    /// Every read would set a rule aside over it that answered before, or one
+    /// written, so nothing that answers in full is refused. The cycle may go
+    /// through rules held that are aside already, as a rule closing one with
+    /// them would answer no more than they do. What is broken without
+    /// anything written refuses no commit, nor does writing a rule of it
+    /// again.
+    async fn cycle_closed(
         &self,
         written: &Written,
         whole: &Program,
     ) -> Result<Option<(Entity, RuleError)>, EvaluationError> {
-        if whole.deepening().is_empty() {
+        if whole.clone().analysis().quarantined().is_empty() {
             return Ok(None);
         }
         // Walked from all that `whole` holds, as a rule may be reached there
@@ -4158,25 +4162,40 @@ impl QueryEnv<'_> {
             Box::pin(taking.program_from(&every)).await
         };
         let held = program(0).await?.analysis();
+        // One rule may be rewritten another way with more rules in force, and
+        // is the same by what it is held under.
         let left_in = |quarantine: &Quarantine| {
-            let mut aside = held.quarantined().iter();
-            !aside.any(|held| held.rule == quarantine.rule)
+            !held.quarantined().iter().any(|held| {
+                held.rule == quarantine.rule
+                    || held.concept == quarantine.concept
+                        && held.held.iter().any(|rule| quarantine.held.contains(rule))
+            })
         };
         let closed = |program: Program| {
-            let deepening = program.deepening();
-            if deepening.is_empty() {
+            let analysis = program.clone().analysis();
+            let anew: Vec<&Quarantine> = analysis
+                .quarantined()
+                .iter()
+                .filter(|quarantine| left_in(quarantine))
+                .collect();
+            if anew.is_empty() {
                 return None;
             }
-            let analysis = program.analysis();
-            let aside = analysis.quarantined().iter();
-            let anew: Vec<&Entity> = aside
-                .filter(|quarantine| left_in(quarantine))
-                .map(|quarantine| &quarantine.rule)
-                .collect();
-            let mut deepening = deepening.into_iter();
-            deepening.find(|found| anew.iter().any(|rule| found.rules.contains(*rule)))
+            let mut deepening = program.deepening().into_iter();
+            let deeper =
+                deepening.find(|found| anew.iter().any(|aside| found.rules.contains(&aside.rule)));
+            if let Some(deeper) = deeper {
+                return Some(Closed::Deepens(deeper));
+            }
+            anew.into_iter()
+                .filter_map(|aside| match &aside.reason {
+                    QuarantineReason::Cycle { cycle, tested } => Some((cycle, &aside.rule, tested)),
+                    QuarantineReason::TypedRecursion { .. } => None,
+                })
+                .min_by(|one, other| (one.0, one.1).cmp(&(other.0, other.1)))
+                .map(|(cycle, _, tested)| Closed::Tests(cycle.clone(), tested.clone()))
         };
-        let Some(mut found) = closed(whole.without(&[]).into_owned()) else {
+        let Some(mut found) = closed(whole.clone()) else {
             return Ok(None);
         };
         let (mut least, mut most) = (0, written.0.len());
@@ -4188,7 +4207,13 @@ impl QueryEnv<'_> {
             }
         }
         let rule = most.checked_sub(1).and_then(|at| written.0.get(at));
-        Ok(rule.map(|rule| (rule.this(), RuleError::deepens(rule, found))))
+        Ok(rule.map(|rule| {
+            let reason = match found {
+                Closed::Deepens(deepening) => RuleError::deepens(rule, deepening),
+                Closed::Tests(cycle, tested) => RuleError::closes(rule, cycle, tested),
+            };
+            (rule.this(), reason)
+        }))
     }
 
     /// The rule of `written` that every read of `program`, the rules in
@@ -6528,6 +6553,14 @@ impl<'a> QueryEnv<'a> {
 
         Ok(Program { entries, derived })
     }
+}
+
+/// A cycle through an absence test that a commit closes.
+enum Closed {
+    /// It puts a value deeper each time round.
+    Deepens(Deepening),
+    /// The concepts of any other, sorted, and its plainest test.
+    Tests(Vec<Entity>, Option<Tested>),
 }
 
 /// The rules reachable from some concepts, by the node each concept is

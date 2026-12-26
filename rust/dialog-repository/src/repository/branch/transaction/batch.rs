@@ -2448,10 +2448,10 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// rule the commit brings that reads would set aside so, for any relation
 /// it concludes, is refused, since its author can act on it here.
 ///
-/// So is one closing a cycle that makes a value deeper each time round
-/// (`RuleError::Deepens`), which reads would set a rule aside over. Every
-/// other cycle through an absence test is accepted, and a rule of it set
-/// aside.
+/// So is one closing a cycle through an absence test, which reads would set
+/// a rule aside over that they leave in force without the commit
+/// (`RuleError::Deepens` where the cycle makes a value deeper each time
+/// round, else `RuleError::Closes`).
 ///
 /// Only a commit writing a rule that may be on such a cycle, or may put a
 /// rule in force that is, is analysed

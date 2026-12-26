@@ -364,7 +364,7 @@ fn own_of_entry(order: Order) -> Result<DeductiveRule> {
 /// closes a cycle through the entry whether one is held, waits or is in
 /// force. A rule typing that cycle a second time is refused, and from a
 /// peer set aside, before any read; the same read under `unless` closes a
-/// cycle through absence, which is set aside before any read too.
+/// cycle through absence, which is refused and set aside alike.
 async fn attribute_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -417,8 +417,12 @@ async fn attribute_scenario<S: PeerSpace>(
 
         names[2] = "x-unless-attribute";
         let absent: Vec<&DeductiveRule> = names.iter().map(|name| &pool[name]).collect();
+        let once = seeded(&repo, operator, &format!("{name}-unless-once")).await?;
+        let committed = install(&once, operator, &absent).await;
+        let (named, _) = verdict(name, committed).expect("the cycle is refused");
+        assert!(absent.iter().any(|rule| rule.this() == named), "{name}");
         let branch = seeded(&repo, operator, &format!("{name}-unless")).await?;
-        install(&branch, operator, &absent).await?;
+        plant(&branch, operator, &absent).await?;
         let (aside, errors) = set_aside(&branch, operator).await?;
         assert_eq!(aside.len(), 1, "{name}: before any read: {errors:?}");
         assert!(
@@ -512,7 +516,11 @@ fn verdict(name: &str, committed: Result<(), CommitError>) -> Verdict {
         Ok(()) => None,
         Err(CommitError::InvalidRule {
             rule,
-            reason: RuleError::TypedRecursion { relation, .. },
+            reason:
+                RuleError::TypedRecursion { relation, .. }
+                | RuleError::Closes {
+                    concept: relation, ..
+                },
         }) => Some((rule, relation)),
         Err(other) => panic!("{name}: no other error: {other:?}"),
     }

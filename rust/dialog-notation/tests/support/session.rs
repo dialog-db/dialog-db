@@ -8,8 +8,9 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
+use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::live::LiveError;
-use dialog_notation::{Analyzer, ApplyError, Diagnostic, apply, check};
+use dialog_notation::{Analyzer, ApplyError, Diagnostic, Step, apply, check};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_repository::Branch;
@@ -244,6 +245,37 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         Ok((report, applied.diagnostics))
     }
 }
+
+impl<E: dialog_notation::apply::Writer> Notebook<E> {
+    /// Submit `text`, whose rules may close a cycle through an absence test:
+    /// the commit is refused then, and the document lands as a peer's data
+    /// does, which no commit can refuse. What the document was told where the
+    /// commit took it, and `None` where it was refused.
+    #[allow(dead_code)]
+    pub async fn lands(&mut self, text: &str) -> Result<Option<Vec<Diagnostic>>> {
+        let refused = match self.submitted(text).await {
+            Ok((_, told)) => return Ok(Some(told)),
+            Err(refused) => refused,
+        };
+        if !format!("{refused:#}").contains("closes-cycle: ") {
+            return Err(refused);
+        }
+        let checked = check(&self.analyzer, text);
+        let mut arriving = Changes::new();
+        for step in checked.steps() {
+            match step {
+                Step::Deduce(rule) => (**rule).clone().assert(&mut arriving),
+                Step::Assert(facts) => facts.clone().assert(&mut arriving),
+                _ => anyhow::bail!("{text}: only facts and deductions arrive here"),
+            }
+        }
+        dialog_repository::arrive(&self.branch, &self.operator, arriving).await?;
+        self.branch.refresh(&self.operator).await?;
+        self.analyzer.applied(&checked);
+        Ok(None)
+    }
+}
+
 impl Notebook {
     /// The select `text` of facts or of a concept, checked by what was
     /// submitted so far, as the query [`Live`](dialog_notation::live::Live)

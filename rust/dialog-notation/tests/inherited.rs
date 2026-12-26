@@ -59,7 +59,7 @@ const FORMS: [(&str, &str, &str, &str); 7] = [
 async fn opened(texts: &[&str]) -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     for text in texts {
-        notebook.submit(text).await?;
+        notebook.lands(text).await?;
     }
     Ok(notebook)
 }
@@ -125,8 +125,9 @@ async fn it_takes_a_value_round_a_loop_of_parents() -> Result<()> {
 }
 
 /// A rule over the same cycle that decides on the value it reads (compares
-/// it, joins on it, names it, reads it under `unless`) is set aside and
-/// reported, and the relation answers without it.
+/// it, joins on it, names it, reads it under `unless`) is refused. Where a
+/// peer wrote it it is set aside and reported, and the relation answers
+/// without it.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
     let claim = "(claim (:k/a integer) :app.k/a)";
@@ -147,8 +148,8 @@ async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
 }
 
 /// A rule that counts up from the value it reads may do so without end,
-/// about itself or round a loop of parents: it is set aside, and the
-/// relation answers without it. One that puts the value in a record is
+/// about itself or round a loop of parents: it is refused, set aside where a
+/// peer wrote it, and the relation answers without it. One that puts the value in a record is
 /// refused when it is saved (#1563), and the relation answers as before.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result<()> {
@@ -175,9 +176,8 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
         let claim = format!("(claim (:k/a {kind}) :app.k/a)");
         let mut notebook = opened(&[CLAIMS, &claim, BASE, loops]).await?;
         let aside = usize::from(kind == "integer");
-        let saved = notebook.submitted(step).await;
-        match saved {
-            Ok(_) => assert_eq!(aside, 1, "{step} is refused"),
+        match notebook.lands(step).await {
+            Ok(told) => assert!(aside == 1 && told.is_none(), "{step} is refused"),
             Err(refused) => assert!(
                 aside == 0 && format!("{refused:#}").contains("deepens: "),
                 "{step}: {refused:#}"
@@ -192,8 +192,9 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
 }
 
 /// A rule that decides on the value and one that passes it along, over one
-/// relation: the first alone is set aside, in every order they are saved, in
-/// one document as well as three, and whatever the relation and the
+/// relation: a commit closing the cycle is refused. Where a peer wrote it the
+/// first alone is set aside, in every order they are saved, in one document
+/// as well as three, and whatever the relation and the
 /// variables are named (rules saved together are told apart by a hash of what
 /// they say).
 #[dialog_common::test]
@@ -226,9 +227,11 @@ async fn it_keeps_a_rule_beside_one_that_decides() -> Result<()> {
             let together = format!("{one}\n{two}\n{three}");
             for documents in [vec![one, two, three], vec![&*together]] {
                 let mut notebook = opened(&[CLAIMS, &claim]).await?;
+                let mut refused = false;
                 for document in &documents {
-                    notebook.submit(document).await?;
+                    refused |= notebook.lands(document).await?.is_none();
                 }
+                assert!(refused, "{documents:?}");
                 notebook.submit(CHAIN).await?;
                 let (errors, _) = notebook.submit(ERRORS).await?;
                 assert_eq!(errors.len(), 1, "{documents:?}: {errors:?}");
@@ -261,7 +264,7 @@ fn orders<'a>(rules: &[&'a str]) -> Vec<Vec<&'a str>> {
 }
 
 /// Rules that make another value of the one they read, and one that passes it
-/// along, over one relation: one that counts is set aside, and one that puts
+/// along, over one relation: one that counts is refused, and set aside from a peer, and one that puts
 /// the value in a record refused (#1563), and no other, in every order they
 /// are saved. In one document as well, where a refusal saves none of it.
 #[dialog_common::test]
@@ -284,8 +287,7 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
                 let refused = |document: &str| kind == "any" && making.contains(&document);
                 let whole = documents.len() == 1 && kind == "any";
                 for document in &documents {
-                    let saved = notebook.submitted(document).await;
-                    match saved {
+                    match notebook.lands(document).await {
                         Ok(_) => assert!(!whole && !refused(document), "{document}"),
                         Err(error) => assert!(
                             (whole || refused(document))

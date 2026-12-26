@@ -40,6 +40,8 @@ mod chat;
 mod chat_scale;
 #[path = "check_state.rs"]
 mod check_state;
+#[path = "closes_cycle.rs"]
+mod closes_cycle;
 #[path = "closure.rs"]
 mod closure;
 #[path = "collections.rs"]

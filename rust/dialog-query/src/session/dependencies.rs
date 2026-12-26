@@ -823,6 +823,81 @@ pub struct RuleNames {
     needed: usize,
     /// Whether it puts a value in a map or a list.
     builds: bool,
+    /// How it may test for absence on a cycle.
+    testing: Testing,
+}
+
+/// How a rule, by itself, may make a cycle it is on one through an absence
+/// test ([`Polarity::tests_absence`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Testing {
+    /// A read of it tests for absence whatever cycle it is on.
+    tests: bool,
+    /// A read of it does where a keyed collection is on the cycle
+    /// ([`Polarity::Opaque`]).
+    opaque: bool,
+    /// A read of it does where a rule of the cycle makes another value of
+    /// what it reads ([`Polarity::Passing`]).
+    passes: bool,
+    /// It makes another value of something it reads ([`makes_another`]).
+    makes: bool,
+}
+
+impl Testing {
+    /// How `rule` may.
+    fn of(rule: &DeductiveRule) -> Self {
+        let folds = !rule.reduce().is_empty();
+        let mut found = Self {
+            tests: folds,
+            ..Self::default()
+        };
+        for (index, premise) in rule.analysis().premises().enumerate() {
+            match premise {
+                Premise::Unless(Negation(Proposition::Concept(_) | Proposition::Attribute(_)))
+                | Premise::Assert(Proposition::OptionalAttribute(_)) => found.tests = true,
+                Premise::Assert(Proposition::Concept(query)) => {
+                    found.tests = found.tests
+                        || query.widens()
+                        || selecting_tests(&query.predicate)
+                        || reads_one(&query.predicate) && decides(rule, index, query);
+                }
+                Premise::Assert(Proposition::Attribute(read)) => {
+                    found.opaque |= read.unrewritten_collection_read().is_some();
+                    if !found.tests && read.cardinality() == Cardinality::One {
+                        match read.occurrence() {
+                            Some(query) if passes_along(rule, index, &query) => {
+                                found.passes = true;
+                            }
+                            _ => found.tests = true,
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if found.tests {
+                // The rest is asked only of a cycle no rule tests on.
+                return found;
+            }
+        }
+        found.makes = makes_another_of(rule, |_| true);
+        found
+    }
+}
+
+/// Whether a read of `concept` reads one claim of a field of it.
+fn reads_one(concept: &ConceptDescriptor) -> bool {
+    let mut fields = concept.with().iter();
+    fields.any(|(_, field)| field.pick().is_some() || field.cardinality() == Cardinality::One)
+}
+
+/// Whether what selects `concept`, or a concept a field of it conforms to,
+/// however deep, may test for absence ([`selecting_edges`]).
+fn selecting_tests(concept: &ConceptDescriptor) -> bool {
+    let several = concept.attribute_field().is_none();
+    concept.with().iter().any(|(_, field)| {
+        several && (field.pick().is_some() || field.is_optional())
+            || field.conforms().is_some_and(selecting_tests)
+    })
 }
 
 impl RuleNames {
@@ -853,6 +928,28 @@ impl RuleNames {
     /// ([`ProgramAnalysis::deepening`]).
     pub fn builds(&self) -> bool {
         self.builds
+    }
+
+    /// Whether a cycle of `rules` may be one through an absence test, over
+    /// which the analysis sets a rule aside ([`QuarantineReason::Cycle`]):
+    /// `false` only where none of them can make it one. `names` are those on
+    /// it.
+    pub fn test_absence<'a>(
+        rules: impl IntoIterator<Item = &'a RuleNames>,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        let halves = [NameShape::Symbol, NameShape::Position].map(half_name);
+        let collected = |name: &str| {
+            let half = name.split_once('/').map(|(_, half)| half);
+            half.is_some_and(|half| halves.contains(&half))
+        };
+        let opaque = names.into_iter().any(collected);
+        let (mut passes, mut makes) = (false, false);
+        rules.into_iter().any(|rule| {
+            passes |= rule.testing.passes;
+            makes |= rule.testing.makes;
+            rule.testing.tests || opaque && rule.testing.opaque || passes && makes
+        })
     }
 
     /// Each type the rule, or a concept it reads, gives a name of these:
@@ -2860,6 +2957,7 @@ impl ProgramAnalysis {
             concluded,
             needed,
             builds: deepening::builds(rule),
+            testing: Testing::of(rule),
         }
     }
 

@@ -134,11 +134,11 @@ Most rules run at query time. A rule can also run when a commit is made, and wri
 
 ### Rules that say "not"
 
-The urgent rule asks for something to be absent: the item is *not* done. A rule can say that with `unless`, and an optional field or a pick like `max` asks the same kind of question, since "the greatest one" means "this one, and nothing greater".
+The urgent rule asks for something to be absent: the item is *not* done. A rule can say that with `unless`, and an optional field or a pick like `max` asks the same kind of question, since "the greatest one" means "this one, and nothing greater". So does reading an attribute that holds one value at a fixed value, such as "done is true": it asks which value won, and so that no other did.
 
 Absence is only well defined once everything that could be there has been derived. Usually that is easy: Dialog derives what a rule tests in full before running the rule. It stops being possible when rules form a loop through such a test, where a rule tests for the absence of something that depends on the rule's own conclusion. No single author has to write that loop. Alice and Bob can each install rules that are fine alone and close a loop when their replicas merge.
 
-Dialog does not refuse such a set of rules, because rules arrive by sync and something has to be done with whatever arrives. It sets one rule of the loop aside instead, and evaluates the rest. It picks the rule installed last. Last goes by the commits that installed the rules, not by when they reached a replica, so every replica picks the same one. So replicas with the same history set aside the same rule and agree on every answer. A rule that is set aside comes back by itself once the loop is broken, and a query can ask which rules are set aside by reading `dialog.rule/quarantined`.
+Dialog refuses a commit that closes such a loop, with an error that names the attributes on it and the test. It cannot refuse what arrives by sync. There it sets one rule of the loop aside instead, and evaluates the rest. It picks the rule installed last. Last goes by the commits that installed the rules, not by when they reached a replica, so every replica picks the same one. So replicas with the same history set aside the same rule and agree on every answer. A rule that is set aside comes back by itself once the loop is broken, and a query can ask which rules are set aside by reading `dialog.rule/quarantined`.
 
 ## Subscriptions
 
