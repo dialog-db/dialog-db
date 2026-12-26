@@ -722,16 +722,17 @@ impl Stack {
 
     /// Read again what `head`, a head of the primary, and the primary's
     /// session store declare (see [`layout`]), and where `head` points
-    /// the durable layers, when the stack last read either elsewhere.
-    /// Answers whether a pointer moved. Schedules nothing for a pointer:
-    /// a poll that reads the layers again is already polling.
+    /// the durable layers, when the stack last read either elsewhere, or a
+    /// layer did not read. Answers whether a pointer moved. Schedules
+    /// nothing for a pointer: a poll that reads the layers again is
+    /// already polling.
     pub(crate) async fn repoint_at<Env: OpenStackEnv>(
         &self,
         head: Option<&crate::Revision>,
         env: &Env,
     ) -> Result<bool, CommitError> {
         let durables = self.resolve_at(head, env).await?.durables;
-        if !durables.stale(head) {
+        if !durables.stale(head) && !durables.is_blocked() {
             return Ok(false);
         }
         let (_, moved) = durables.at(head, crate::erased(env)).await?;
@@ -749,7 +750,8 @@ impl Stack {
     ) -> Result<Vec<(Entity, Source)>, CommitError> {
         let durables = self.resolve_at(head, env).await?.durables;
         let mut pinned = durables.pinned();
-        if !durables.layers().is_empty() && pinned.at != head.map(|head| head.tree.clone()) {
+        let moved = pinned.at != head.map(|head| head.tree.clone());
+        if !durables.layers().is_empty() && (moved || durables.is_blocked()) {
             (pinned, _) = durables.at(head, crate::erased(env)).await?;
         }
         Ok(durables

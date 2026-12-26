@@ -45,6 +45,56 @@ a read.
   `dialog.rule/invalid`. Every other rule and fact of what it concludes answers
   again. No such rule answered anything where its premises before it matched.
 
+### Breaking: a number is retracted through its claim's type
+
+[#1901](https://github.com/dialog-db/dialog-db/pull/1901), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
+
+An `integer` claim reads a stored `4.3` as `4`, and retracting that `4` left
+the `4.3`: the retraction named a fact that is not stored. It now takes out
+the number the claim reads as `4`.
+
+What this changes for you:
+
+- `(retract (?p :p/score 4))` under `(claim (:p/score integer) …)` takes out a
+  stored `4.3`. So do a rule, a typed concept or attribute retracted from
+  Rust, and a retraction from any layer.
+- It takes out the one claim the `4` was read from. Where two replicas wrote a
+  `4.3` and a `4.7` apart, the newest is read and goes, and the other is read
+  next, a `4` again: another retraction takes it.
+- An `effect` that retracts what it reads takes one of such a pair each time it
+  fires, and a retraction does not fire it. An `induce` with no `:on` goes on
+  until none is left.
+- An app that reads a relation through `integer` can store a `4` over a `4.3`
+  on purpose: retract the `4` it reads and write `4`, in one commit or two.
+- Under a claim of `any`, and with no declared type, a retraction takes out the
+  number it names and no other, as before. So does undoing a batch
+  (`Changes::retract`).
+- A stored rule says the type it retracts a number through, `(integer 4)`, as
+  it does of a write.
+- `Change` has a new variant, `RetractThrough(…, type)`, which a `match` needs
+  an arm for. A commit names the fact it takes out before it applies it, so
+  `Instruction` has none. `Update` has `dissociate_through` and
+  `dissociate_through_in`, which are `dissociate` and `dissociate_in` where a
+  type implementing it does not say otherwise, and `ConceptField` a method
+  `dissociate`.
+- `Retraction::fact`, what `Transaction::tell` reports, is the fact as the
+  transaction named it, the `4`, and `held` says whether it took one out.
+
+Why: what an app reads is what it can take back. A retraction that leaves what
+the app reads in place cannot be told from one that failed.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no fact is stored in a new form.
+- A rule that retracts a number through a claim of a number type is stored with
+  that type, so it is another rule than the one an earlier release stored for
+  the same document. An effect submitted again under its name replaces the
+  earlier one. An `induce` with no name submitted again stands beside it:
+  retract the earlier one.
+- A rule stored before that retracts a number written out says the type the
+  number was spelled in, `natural` for a `4`, and is now retracted through
+  that. An older release retracts the number the rule names, as it did.
+
 ### Breaking: a relation of syntax is written `:syntax-form`
 
 For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
@@ -312,8 +362,8 @@ What this changes for you:
 - An effect that writes a whole number no float is, tied to a variable as in
   `(?k = 9007199254740993)`, into a `float` field keeps the nearest float,
   as it does where the number is written in the field itself.
-- A relation of many values, a member of a record, and a retraction compare
-  numbers as they did, by the number stored.
+- A relation of many values and a member of a record compare numbers as they
+  did, by the number stored.
 
 Why: a type says how an attribute sees a relation several apps share. A write
 that changes nothing the writer can see should change nothing for the others.
@@ -358,6 +408,26 @@ Why: a name is the reader's, and says which of its fields a value is for.
 #### Compatibility and migration
 
 - Nothing stored or synced changes.
+
+### An `unless` that ties a missing value to a record answers
+
+[#1928](https://github.com/dialog-db/dialog-db/pull/1928), for [#1908](https://github.com/dialog-db/dialog-db/issues/1908).
+
+`(?p :k/q (option ?g)) (unless (?g = {:m 1 ... _}))` was accepted, and every
+read of it failed at the first subject that has no `:k/q`. A missing value is
+no record, so the subject is now kept, as it is by `(unless (?g = 1))`.
+
+What this changes for you:
+
+- A select, a `deduce`, a concept or an `induce` with such an `unless` answers
+  where it failed with `Constraint violation: ?~1 == {…}`. The same holds for a
+  tuple, `(unless (?g = [1 _]))`, and with the sides of the `=` turned round.
+- In Rust, `Equality` over a composite gives no row where the other side is
+  missing. `EvaluationError::ConstraintViolation` is left for an equality
+  neither side of which is decided.
+
+Why: what is accepted has to run, and a peer could write such a rule and break
+the reads of its conclusion on every replica that pulled it.
 
 ### Breaking: rules about syntax are evaluated in one place, and the expander is gone
 
@@ -1681,6 +1751,37 @@ What this changes for you:
   The nodes it reads and the tree it writes are the same.
 
 Why: which children take writes is known before any of them is read.
+
+### A report on the rules says which layer it could not read
+
+[#1808](https://github.com/dialog-db/dialog-db/pull/1808), for [#1637](https://github.com/dialog-db/dialog-db/issues/1637).
+
+`dialog.rule/error`, `dialog.rule/invalid`, `dialog.rule/quarantined`,
+`dialog.rule/dormant` and `dialog.source/invalid` are said of the rules every
+layer holds. Over a durable layer this replica does not hold they left that
+layer out and did not say so, which reads as "nothing is wrong there".
+
+What this changes for you:
+
+- A query or a subscription to one of the five answers the rows of the layers
+  that read, as before, and its `Report` now holds an `Entry::LayerUnread` for
+  each layer that does not, with the tree it stands at and why. In a notation
+  document it is a warning. `Entry` is `non_exhaustive`, so no match breaks.
+- A read of the layer itself fails with `EvaluationError::UnreadLayer`, as
+  before.
+- Once the blocks of the layer are in the local archive, an open stack and a
+  subscription through it read the layer at their next read or poll. Before,
+  only a sync or a stack opened anew did. This holds for every read, not for
+  the reports alone, in whatever order the blocks come, and asks no remote.
+  A layer that a commit through the stack itself met with a block missing
+  still waits for the next sync or for a stack opened anew, as before.
+
+Why: a report that leaves out a layer in silence says that its rules are
+fine, and nobody has looked.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and nothing is rewritten.
 
 ### Breaking: a concept or a view is not named by a `!` name
 
@@ -3184,6 +3285,35 @@ and not in another.
   use `concept_identity_v1_of` with the sizes, `SizedFloats`.
 - A rule a development build of 0.6 stored under a sized float answers nothing
   until `Branch::upgrade_rules` is run.
+
+### A head and an older snapshot, read in turn, keep a rule set each
+
+[#1875](https://github.com/dialog-db/dialog-db/pull/1875), for [#1284](https://github.com/dialog-db/dialog-db/issues/1284).
+
+A branch kept one assembled rule set for each spelling of a concept, so a read
+of a snapshot took the place of the head's, and the next read of the head
+assembled it again, with every rule read and, for the rules left out, every
+name. A state read again after a newer one took its place now keeps its set
+beside the newer one's.
+
+What this changes for you:
+
+- Reads that go back and forth between a branch and one snapshot of it cost
+  what reads of one of them do, once the first of the two was read a second
+  time. When the branch's rules change, the snapshot read last before keeps its
+  set. More than two states read in turn assemble the rules at every read, as
+  before.
+- While two states are read in turn, a branch holds a second assembled rule
+  set for each spelling of a concept: about 6 KiB for each rule of the concept,
+  and 1 KiB for each rule left out (6 MiB for 1,000 rules). It goes
+  at the second change of the branch's rules after the snapshot was last read. A
+  branch read at its head alone holds one, as before.
+
+Why: a read should cost what it has to read.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
 
 ### A fact can be retracted from a layer where rules derive its relation on a cycle
 
@@ -6834,6 +6964,37 @@ What this changes for you:
 
 Why: the order cases are written in says nothing about them, and each
 value of the narrower listing is one the claim takes.
+
+### A rule sends one command for one number, whatever types it was read through
+
+[#1797](https://github.com/dialog-db/dialog-db/pull/1797), for
+[#1374](https://github.com/dialog-db/dialog-db/issues/1374).
+
+An inductive rule can read one number through two fields of different number
+types, or through fields of no type that hold `7` and `7.0`. Which of the two
+a match held followed the premise that ran first and the commit's row that set
+the rule off, so one command could be sent twice, as the integer `7` and as
+the natural `7`. A number read from one untyped field was sent as `7.0` when
+its row came in the commit that set the rule off, and as `7` when it was there
+before. A number a rule writes is now held in the type the written field
+declares, and in the narrowest type that holds it where that type does not:
+`300` written into a `natural:8` is `Value::UnsignedInt(300)`.
+
+What this changes for you:
+
+- Such a rule sends one command for each number.
+- `Batch::induced` holds a number in the type the head declares: an
+  `integer:` head sends `Value::SignedInt(7)` where it could send
+  `Value::UnsignedInt(7)`. A `number:` head sends the narrowest type that
+  holds the number. A head with no type sends it in the type the body reads it
+  as, and in the narrowest where that is no one type of number either: a
+  `7.0` read from an untyped field into another is sent as
+  `Value::UnsignedInt(7)`, where it could be sent as `Value::Float(7.0)`.
+- Stored facts are as before: a number is stored the same whatever type
+  holds it, so nothing is rewritten.
+
+Why: which of a commit's rows sets a rule off, and which premise is read
+first, are the engine's choices, and neither may change what a rule does.
 
 ### Breaking: a body stored beside a rule's own no longer takes the rule's place
 
