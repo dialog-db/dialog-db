@@ -734,6 +734,58 @@ pub(crate) fn claim_of<'a>(
 /// another. From the ones known it concludes nothing, or, of a number, that
 /// number read as one of the type written.
 fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
+    let said: std::collections::BTreeSet<String> =
+        unmet_writes(core, relations).into_values().collect();
+    said.into_iter().collect()
+}
+
+/// [`unmet`] of `rule`, a definition kept on a branch, by the definitions in
+/// force now: what is said, by the write and the variable it is of. Its
+/// facts are read by the names the claims of their attributes have.
+pub(crate) fn unmet_of(
+    rule: &Definition,
+    relations: &Relations,
+) -> std::collections::BTreeMap<(String, String), String> {
+    let named = |fact: &Fact| {
+        let (attribute, value) = match &fact.the {
+            The::Attribute(attribute) => (attribute, fact.is.clone()),
+            The::Entry { domain, key, .. } => {
+                (domain, Syntax::Map(vec![(key.clone(), fact.is.clone())]))
+            }
+            The::Variable(_) => return None,
+        };
+        let claims = relations.kept_under(attribute).into_iter();
+        let name = claims.map(|claim| &claim.name).min()?;
+        Some(Syntax::Application(
+            Box::new(fact.of.clone()),
+            crate::syntax::Parameters {
+                items: vec![super::keyword(name), value],
+                terms: Default::default(),
+            },
+        ))
+    };
+    let mut core = rule.core();
+    for (member, premise) in core.when.iter_mut().zip(&rule.when) {
+        if let Premise::Fact(fact) = premise
+            && let Some(form) = named(fact)
+        {
+            member.form = form;
+        }
+    }
+    let writes = rule.assert.iter().chain(&rule.retract);
+    for (member, fact) in core.assert.iter_mut().chain(&mut core.retract).zip(writes) {
+        if let Some(form) = named(fact) {
+            member.form = form;
+        }
+    }
+    unmet_writes(&core, relations)
+}
+
+/// What [`unmet`] says, by the write and the variable it is of.
+fn unmet_writes(
+    core: &Core,
+    relations: &Relations,
+) -> std::collections::BTreeMap<(String, String), String> {
     let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
     let concepts: std::collections::BTreeSet<String> = premises
         .iter()
@@ -742,12 +794,12 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
         .map(|name| format!("`:{name}`"))
         .collect();
     let asked = written_types(core, &[], relations).asked;
+    let mut said = std::collections::BTreeMap::new();
     if concepts.is_empty() || asked.is_empty() {
-        return Vec::new();
+        return said;
     }
     let concepts = concepts.into_iter().collect::<Vec<_>>().join(" and ");
     let types = super::view::types_checked(&premises, relations, Claim::reads);
-    let mut said = std::collections::BTreeSet::new();
     for (name, writes) in asked {
         for (kind, write) in writes {
             let Some(bound) = types
@@ -766,11 +818,12 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
                 given: None,
             };
             if misfit.never() {
-                said.insert(misfit.unmet(&concepts));
+                let of = (misfit.write.clone(), misfit.variable.clone());
+                said.insert(of, misfit.unmet(&concepts));
             }
         }
     }
-    said.into_iter().collect()
+    said
 }
 
 /// Each part of `value`, written where a value of `kind` stands, that a

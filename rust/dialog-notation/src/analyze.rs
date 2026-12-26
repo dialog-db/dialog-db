@@ -733,6 +733,10 @@ pub struct Analyzer {
     /// The definitions the document last analyzed let go, each with the
     /// rule whose retraction did ([`silenced`](Self::silenced)).
     lost: Vec<(Entity, Concept, Arc<Defined>)>,
+    /// The relations as the document last analyzed found them, where it
+    /// retracts a rule: what a rule kept concluded before
+    /// ([`misfitted`](Self::misfitted)).
+    before: Option<Arc<Relations>>,
     /// Whether a definition was let go since what reads bind was last
     /// found ([`settle_derived`](Self::settle_derived)).
     undefined: bool,
@@ -785,6 +789,7 @@ impl Analyzer {
             definitions: Vec::new(),
             derivations: Vec::new(),
             lost: Vec::new(),
+            before: None,
             undefined: false,
             unrooted: Vec::new(),
             served: std::collections::BTreeSet::new(),
@@ -1353,6 +1358,10 @@ impl Analyzer {
         passed: &BTreeSet<usize>,
     ) {
         self.lost.clear();
+        self.before = trees
+            .iter()
+            .any(|tree| matches!(tree.applies(), Some("retract" | "revoke")))
+            .then(|| Arc::new(self.state.relations.clone()));
         for (at, tree) in trees
             .iter()
             .enumerate()
@@ -1424,7 +1433,63 @@ impl Analyzer {
                 ));
             }
         }
+        said.extend(self.misfitted());
         said.into_iter().collect()
+    }
+
+    /// What to warn of each rule kept whose write no definition left of the
+    /// concepts it reads fits, where one did before the document last
+    /// analyzed: what the write is warned of where it is written after the
+    /// retraction. It is said of each rule retracted that defined a concept
+    /// the rule reads, or one such a concept is read of.
+    fn misfitted(&self) -> Vec<(Entity, String)> {
+        use crate::phase::primitive::Definition;
+        use crate::phase::resolve::unmet_of;
+        let (Some(before), false) = (&self.before, self.lost.is_empty()) else {
+            return Vec::new();
+        };
+        let mut said = Vec::new();
+        for (_, tree) in &self.stored {
+            let Ok(definition) = Definition::read(tree) else {
+                continue;
+            };
+            let mut now = unmet_of(&definition, &self.state.relations);
+            if now.is_empty() {
+                continue;
+            }
+            let was = unmet_of(&definition, before);
+            now.retain(|write, _| !was.contains_key(write));
+            let reached = self.reached(tree);
+            let blamed = self
+                .lost
+                .iter()
+                .filter(|(_, (_, attribute), _)| reached.contains(attribute));
+            for (rule, _, _) in blamed {
+                said.extend(now.values().map(|message| {
+                    let message = format!("a rule kept concludes less without {rule}: {message}");
+                    (rule.clone(), message)
+                }));
+            }
+        }
+        said
+    }
+
+    /// The attributes `tree`, a rule kept, reads, and those the rules kept
+    /// that derive one of them read, however far.
+    fn reached(&self, tree: &Syntax) -> BTreeSet<String> {
+        let mut reached = BTreeSet::new();
+        let mut next = read_attributes(tree);
+        while let Some(attribute) = next.pop() {
+            if !reached.insert(attribute.clone()) {
+                continue;
+            }
+            let deriving = self
+                .stored
+                .iter()
+                .filter(|(_, tree)| deduced(tree).contains(&attribute));
+            next.extend(deriving.flat_map(|(_, tree)| read_attributes(tree)));
+        }
+        reached
     }
 
     /// Hold no more the definitions the trees `refused` of the document
@@ -1754,6 +1819,24 @@ fn read_values(tree: &crate::syntax::Syntax, attribute: &str) -> Vec<crate::synt
             {
                 Some(fact.is)
             }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The attributes the premises of `tree`, a rule kept on a branch, read.
+fn read_attributes(tree: &crate::syntax::Syntax) -> Vec<String> {
+    use crate::phase::primitive::{Definition, Premise, The};
+    let Ok(definition) = Definition::read(tree) else {
+        return Vec::new();
+    };
+    let premises = definition.when.into_iter().chain(definition.unless);
+    premises
+        .filter_map(|premise| match premise {
+            Premise::Fact(fact) => match fact.the {
+                The::Attribute(attribute) => Some(attribute),
+                _ => None,
+            },
             _ => None,
         })
         .collect()
