@@ -128,6 +128,56 @@ one that had changed since.
   older release holds the same facts, and may read another of the competing
   values from them until it is upgraded.
 
+### Breaking: a number is retracted through its claim's type
+
+[#1901](https://github.com/dialog-db/dialog-db/pull/1901), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
+
+An `integer` claim reads a stored `4.3` as `4`, and retracting that `4` left
+the `4.3`: the retraction named a fact that is not stored. It now takes out
+the number the claim reads as `4`.
+
+What this changes for you:
+
+- `(retract (?p :p/score 4))` under `(claim (:p/score integer) …)` takes out a
+  stored `4.3`. So do a rule, a typed concept or attribute retracted from
+  Rust, and a retraction from any layer.
+- It takes out the one claim the `4` was read from. Where two replicas wrote a
+  `4.3` and a `4.7` apart, the newest is read and goes, and the other is read
+  next, a `4` again: another retraction takes it.
+- An `effect` that retracts what it reads takes one of such a pair each time it
+  fires, and a retraction does not fire it. An `induce` with no `:on` goes on
+  until none is left.
+- An app that reads a relation through `integer` can store a `4` over a `4.3`
+  on purpose: retract the `4` it reads and write `4`, in one commit or two.
+- Under a claim of `any`, and with no declared type, a retraction takes out the
+  number it names and no other, as before. So does undoing a batch
+  (`Changes::retract`).
+- A stored rule says the type it retracts a number through, `(integer 4)`, as
+  it does of a write.
+- `Change` has a new variant, `RetractThrough(…, type)`, which a `match` needs
+  an arm for. A commit names the fact it takes out before it applies it, so
+  `Instruction` has none. `Update` has `dissociate_through` and
+  `dissociate_through_in`, which are `dissociate` and `dissociate_in` where a
+  type implementing it does not say otherwise, and `ConceptField` a method
+  `dissociate`.
+- `Retraction::fact`, what `Transaction::tell` reports, is the fact as the
+  transaction named it, the `4`, and `held` says whether it took one out.
+
+Why: what an app reads is what it can take back. A retraction that leaves what
+the app reads in place cannot be told from one that failed.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no fact is stored in a new form.
+- A rule that retracts a number through a claim of a number type is stored with
+  that type, so it is another rule than the one an earlier release stored for
+  the same document. An effect submitted again under its name replaces the
+  earlier one. An `induce` with no name submitted again stands beside it:
+  retract the earlier one.
+- A rule stored before that retracts a number written out says the type the
+  number was spelled in, `natural` for a `4`, and is now retracted through
+  that. An older release retracts the number the rule names, as it did.
+
 ### Breaking: a relation of syntax is written `:syntax-form`
 
 For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
@@ -395,8 +445,8 @@ What this changes for you:
 - An effect that writes a whole number no float is, tied to a variable as in
   `(?k = 9007199254740993)`, into a `float` field keeps the nearest float,
   as it does where the number is written in the field itself.
-- A relation of many values, a member of a record, and a retraction compare
-  numbers as they did, by the number stored.
+- A relation of many values and a member of a record compare numbers as they
+  did, by the number stored.
 
 Why: a type says how an attribute sees a relation several apps share. A write
 that changes nothing the writer can see should change nothing for the others.

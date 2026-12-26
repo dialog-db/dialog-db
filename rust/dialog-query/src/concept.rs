@@ -119,6 +119,11 @@ pub trait ConceptField: Sized + Clone {
     /// nothing. A `None` asserts nothing.
     fn associate(&self, this: Entity, update: &mut impl Update);
 
+    /// Retract this field of `this` into `update`, through the type its
+    /// attribute declares: a number the field read goes, whatever number is
+    /// stored. A `None` retracts nothing.
+    fn dissociate(&self, this: Entity, update: &mut impl Update);
+
     /// Push the attribute statement(s) for this field into `buf`. A
     /// statement keeps no type, so one asserted on its own writes the number
     /// it holds, where [`associate`](Self::associate) compares it through
@@ -172,6 +177,10 @@ where
 
     fn associate(&self, this: Entity, update: &mut impl Update) {
         StaticAttributeStatement::<N>::statement(this, self.clone()).assert(update);
+    }
+
+    fn dissociate(&self, this: Entity, update: &mut impl Update) {
+        StaticAttributeStatement::<N>::statement(this, self.clone()).retract(update);
     }
 
     fn push_statements(&self, this: Entity, buf: &mut Vec<AttributeStatement>) {
@@ -252,6 +261,12 @@ where
     fn associate(&self, this: Entity, update: &mut impl Update) {
         if let Some(inner) = self {
             inner.associate(this, update);
+        }
+    }
+
+    fn dissociate(&self, this: Entity, update: &mut impl Update) {
+        if let Some(inner) = self {
+            inner.dissociate(this, update);
         }
     }
 
