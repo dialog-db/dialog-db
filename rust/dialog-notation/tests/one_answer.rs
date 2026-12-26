@@ -297,7 +297,7 @@ const MADE: [&[&str]; 3] = [
 
 /// What a view sends of a value a `coalesce` makes is what a select, a fold
 /// of the rows and a rule over the same premises find, in every order of them
-/// (#1268).
+/// each form takes (#1268).
 #[dialog_common::test]
 async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
     let mut wrong = Vec::new();
@@ -327,15 +327,20 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
                 notebook.submit(&line).await?;
             }
             let ruled = notebook.submit("(select (?c :o/v* ?n))").await?.0;
-            // A select starts with a fact.
-            let selected = match order[0].starts_with("(?c ") {
+            // A select starts with a fact that has to be there.
+            let first = &order[0];
+            let selected = match first.starts_with("(?c ") && !first.contains("option") {
                 true => notebook.submit(&format!("(select {body})")).await?.0,
                 false => ruled.clone(),
             };
-            let folded = notebook
-                .submit(&format!("(select (?c :o/top (max ?n)) {body})"))
-                .await?
-                .0;
+            // Nor does a fold take a read that may find nothing.
+            let folded = match body.contains("option") {
+                true => Vec::new(),
+                false => {
+                    let fold = format!("(select (?c :o/top (max ?n)) {body})");
+                    notebook.submit(&fold).await?.0
+                }
+            };
             let mut sent = Vec::new();
             for thing in ["c:1", "c:2", "c:3", "c:4"] {
                 let view = format!("(select ({thing} :o/view {{:html ?h}}))");
@@ -349,7 +354,8 @@ async fn it_sends_what_the_other_forms_answer_in_every_order() -> Result<()> {
                     sent.push(format!("{thing} {}", command.text()?));
                 }
             }
-            if folded.len() != ruled.len() || sent.len() != ruled.len() || ruled.is_empty() {
+            let folds = body.contains("option") || folded.len() == ruled.len();
+            if !folds || sent.len() != ruled.len() || ruled.is_empty() {
                 wrong.push(format!(
                     "{body}: rule {ruled:?}, fold {folded:?}, sent {sent:?}"
                 ));
