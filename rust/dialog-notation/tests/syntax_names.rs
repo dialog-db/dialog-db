@@ -781,3 +781,33 @@ async fn it_runs_a_stored_rule_that_names_what_its_author_does_not_claim() -> Re
     );
     Ok(())
 }
+
+/// A number a template writes is written through the type its author claims,
+/// whatever the document that uses the form claims by the name: an `integer`
+/// reads the stored `4.3` as the `4`, and changes nothing.
+#[dialog_common::test]
+async fn it_writes_a_number_through_the_type_the_author_claims() -> Result<()> {
+    let score = |kind: &str, of: &str| format!("(claim (:app/score {kind}) :{of})");
+    let rule = "(deduce {
+      :when   #{(?f :syntax/form `(app/rate ?who ?score))}
+      :assert #{(?f :syntax/expansion* `(assert (?who :app/score ?score)))}})";
+    for (kind, held) in [("integer", "4.3"), ("any", "4")] {
+        let author = score(kind, "demo.app/score");
+        let space = Space::defined(&format!("{author}\n{rule}")).await?;
+        let any = score("any", "demo.app/score");
+        space
+            .run(&format!("{any}\n(assert (person:ada :app/score 4.3))"))
+            .await?;
+        let other = score("text", "other.app/score");
+        space
+            .run(&format!("{other}\n(app/rate person:ada 4)"))
+            .await?;
+        let scores = space.held("demo.app/score").await?;
+        assert!(
+            matches!(&scores[..], [score] if score.contains(held)),
+            "{kind}: {scores:?}"
+        );
+        assert_eq!(scores[0].contains("4.3"), kind == "integer", "{scores:?}");
+    }
+    Ok(())
+}
