@@ -1498,3 +1498,72 @@ async fn zz_window_only() -> Result<()> {
     }
     Ok(())
 }
+
+/// A probe of #1897, not to land: what a window over one list reads beside
+/// other lists of as many messages, its item in one premise and in two.
+#[dialog_common::test]
+async fn zz_window_beside() -> Result<()> {
+    use crate::helpers::Order as Answered;
+    use crate::repository::branch::cold_lookup_tests::replica_of;
+    use dialog_capability::Provider;
+    use dialog_corpus::{FetchBudget, Speculation};
+    let size = 512;
+    ONLY.store(2, std::sync::atomic::Ordering::SeqCst);
+    for others in [0u64, 4, 20] {
+        for apart in [false, true] {
+            SPLIT.store(apart, std::sync::atomic::Ordering::SeqCst);
+            for ahead in [false, true] {
+                let list = List {
+                    shape: Shape::Derived,
+                    model: MODEL.into(),
+                    size,
+                    order: Order::Written,
+                };
+                let lower = size / 2;
+                let (env, branch) = replica_of(async |upstream, operator| {
+                    for other in 1..=others {
+                        let mut transaction = upstream.transaction();
+                        for position in 0..size {
+                            let this: Entity = format!("other:{other}-{position}").parse()?;
+                            let of: Entity = format!("list:{other}").parse()?;
+                            transaction = transaction
+                                .assert(fact(
+                                    format!("{MODEL}/body"),
+                                    &this,
+                                    Value::String(format!("message {position}")),
+                                )?)
+                                .assert(fact(format!("{MODEL}/at"), &this, list.key(position))?)
+                                .assert(fact(format!("{MODEL}/list"), &this, Value::Entity(of))?);
+                        }
+                        transaction.commit().publish().perform(operator).await?;
+                    }
+                    list.write(upstream, operator).await?;
+                    list.bound(upstream, operator, lower, lower + WIDTH).await?;
+                    let mut transaction = upstream.transaction();
+                    for rule in list.rules(Held::Fact, lower, lower + WIDTH)? {
+                        transaction = transaction.assert(&rule);
+                    }
+                    transaction.commit().publish().perform(operator).await?;
+                    Ok(())
+                })
+                .await?;
+                if ahead {
+                    Provider::<Speculation>::execute(&env, ())
+                        .await
+                        .set_budget(FetchBudget::default());
+                }
+                let mut subscription = branch.subscribe(list.query()?).counting();
+                let (answered, rounds) =
+                    env.rounds(Answered::ALL[0], subscription.poll(&env)).await;
+                answered?;
+                println!(
+                    "ZB others={others} apart={apart} ahead={ahead}: {} trips, blocks {:?}, rows {:?}",
+                    rounds.len(),
+                    env.fetched_blocks(),
+                    subscription.rows_read()
+                );
+            }
+        }
+    }
+    Ok(())
+}
