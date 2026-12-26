@@ -4,7 +4,8 @@
 use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Value};
 use dialog_notation::apply::{DocumentReport, Writer};
-use dialog_notation::{Analyzer, Did, apply, check, stage};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Did, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, Retractions};
 

@@ -13,7 +13,7 @@ use dialog_corpus::{
 use dialog_credentials::Credential;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
+use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::rule::InduceDescriptor;
 use dialog_query::{
@@ -40,6 +40,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// How many entities upstream holds.
 const ENTITIES: usize = 1000;
 
+/// The seed of the replica's keys.
+pub(super) const REPLICA: u64 = 1510;
+
 /// How many of them hold the text the reads ask for: few enough that their
 /// other field is looked up entity by entity, and spread over the leaves.
 const HELD: usize = 40;
@@ -58,7 +61,7 @@ const COMMIT_TRIPS: usize = 7;
 /// looking the rows up one by one after that takes 10.
 const LAYERED_TRIPS: usize = 7;
 
-type Env = Counting<Peer<VolatileSpace, Session>>;
+pub(super) type Env = Counting<Peer<VolatileSpace, Session>>;
 
 fn fact(the: &str, of: &str, is: Value) -> Result<Instruction> {
     Ok(Instruction::Assert(
@@ -117,7 +120,7 @@ fn query(cardinality: &str) -> Result<ConceptQuery> {
 
 /// A replica at the head of an upstream holding the entities and the effect.
 async fn cold_replica() -> Result<(Env, Branch)> {
-    replica_of(async |upstream, operator| {
+    replica_of(&Seed::new(REPLICA), async |upstream, operator| {
         let mut facts = Vec::new();
         for at in 0..ENTITIES {
             let of = entity(at);
@@ -152,8 +155,9 @@ fn entity(at: usize) -> String {
 
 /// A replica at the head of the upstream `write` writes, that holds none of
 /// its blocks, each block it fetches counted, and that fetches nothing on a
-/// guess.
-async fn replica_of(
+/// guess. The replica's keys are those of the seed `keys`.
+pub(super) async fn replica_of(
+    keys: &Seed,
     write: impl AsyncFnOnce(&Branch, &Peer<VolatileSpace, Session>) -> Result<()>,
 ) -> Result<(Env, Branch)> {
     let seed = Seed::new(1396);
@@ -182,7 +186,7 @@ async fn replica_of(
     write(&upstream, &operator).await?;
     upstream.push().perform(&operator).await?.context("push")?;
 
-    let (session, peer) = test_session_with_peer().await;
+    let (session, peer) = keys.session_with_peer().await;
     Provider::<Speculation>::execute(&session, ())
         .await
         .set_budget(FetchBudget::ZERO);
@@ -198,8 +202,9 @@ async fn replica_of(
         .perform(&session)
         .await?;
     let replica = peer
-        .space(unique_name("replica"))
-        .open()
+        .space(keys.name("replica"))
+        .create()
+        .with_credential(keys.signer("replica").await?)
         .perform(&session)
         .await?;
     let origin = connect("origin", address, repository.did(), &session).await?;
@@ -359,7 +364,7 @@ async fn it_reads_a_relation_of_several_layers_once_for_an_unless() -> Result<()
         }]
     }))?;
     for order in Order::ALL {
-        let (env, branch) = replica_of(async |upstream, operator| {
+        let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
             let layers = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?];
             upstream
                 .transact(|mut transaction| {
@@ -412,6 +417,156 @@ async fn it_reads_a_relation_of_several_layers_once_for_an_unless() -> Result<()
     Ok(())
 }
 
+/// How a commit writes a number: itself, or by an effect of a command.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Way {
+    Commit,
+    Effect,
+}
+
+/// The round trips of a commit that writes `is` through an `integer` field
+/// into the cells of `writes` entities, each of which holds 4.3 in each of
+/// `layers` layers, into the last of them. What the replica writes of its own
+/// keys and line lands where those sort, and shares a block with what the
+/// commit reads or does not: a trip more or less, so `replica` seeds them.
+async fn number_trips(
+    way: Way,
+    is: i64,
+    writes: usize,
+    layers: usize,
+    order: Order,
+    replica: u64,
+) -> Result<Vec<usize>> {
+    let replica = Seed::new(replica);
+    let layers: Vec<Entity> = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?]
+        .into_iter()
+        .take(layers)
+        .collect();
+    let into = layers.last().context("a layer")?.clone();
+    let field = json!({ "with": { "score": {
+        "the": "p/score", "as": "integer:", "cardinality": "one", "in": into.to_string()
+    } } });
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let effect: InduceDescriptor = serde_json::from_value(json!({
+        "when": [
+            {
+                "assert": { "with": { "target": {
+                    "the": "cell.copy/target", "as": "entity:", "in": "channel:"
+                } } },
+                "where": { "this": { "?": {} }, "target": var("target") }
+            },
+            {
+                "assert": { "with": { "value": {
+                    "the": "cell/state", "as": "text:", "cardinality": "many"
+                } } },
+                "where": { "this": var("held"), "value": "held" }
+            },
+        ],
+        "induce": { "assert": [{
+            "attribute": {
+                "the": "p/score", "as": "integer:", "cardinality": "one", "in": into.to_string()
+            },
+            "of": var("held"),
+            "is": is
+        }] }
+    }))?;
+    let effect = effect.compile()?;
+    let (env, branch) = replica_of(&replica, async |upstream, operator| {
+        let declared = &layers[1..];
+        upstream
+            .transact(|mut transaction| {
+                for layer in declared {
+                    transaction =
+                        transaction.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+                }
+                async move { Ok::<_, CommitError>(transaction) }
+            })
+            .perform(operator)
+            .await?;
+        upstream.refresh(operator).await?;
+        let stack = upstream.stack().perform(operator).await?;
+        for layer in &layers {
+            let mut transaction = stack.transaction();
+            for at in 0..ENTITIES {
+                let of: Entity = entity(at).parse()?;
+                let score = the!("p/score")
+                    .of(of.clone())
+                    .is(4.3f64)
+                    .cardinality(dialog_query::Cardinality::One);
+                transaction = transaction.assert(score.at(layer.clone()));
+                if *layer == layers[0] && at < writes {
+                    transaction =
+                        transaction.assert(the!("cell/state").of(of).is("held".to_string()));
+                }
+            }
+            if *layer == layers[0] {
+                transaction = transaction.assert(&effect);
+            }
+            transaction.commit().publish().perform(operator).await?;
+        }
+        Ok(())
+    })
+    .await?;
+    let _entropy = replica.entropy();
+    let stack = branch.stack().perform(&env).await?;
+    let mut transaction = stack.transaction();
+    match way {
+        Way::Commit => {
+            let concept: ConceptDescriptor = serde_json::from_value(field)?;
+            for at in 0..writes {
+                let write = concept
+                    .edit(entity(at).parse()?)
+                    .with("score", is)
+                    .build()?;
+                transaction = transaction.assert(write);
+            }
+        }
+        Way::Effect => {
+            transaction = transaction.dispatch(AttributeStatement {
+                the: Relation::from("cell.copy/target".parse::<CorpusRelation>()?),
+                of: "id:command".parse()?,
+                is: Value::Entity("id:log".parse()?),
+                cardinality: Some(dialog_query::Cardinality::Many),
+            });
+        }
+    }
+    let commit = transaction.commit().publish().perform(&env);
+    let (committed, rounds) = env.rounds(order, commit).await;
+    committed?;
+    Ok(rounds)
+}
+
+/// A number is compared through the type it is written through with the
+/// claims the write reads anyway. Replacing a 4.3 with a 5 takes the round
+/// trips it took when a write was compared by the number stored. A 4, which
+/// replaced it then, changes nothing and takes fewer.
+#[dialog_common::test]
+async fn it_writes_a_number_through_its_type_in_no_more_trips() -> Result<()> {
+    // The writes, the layers, and the trips of a 4 and of a 5.
+    for (way, writes, layers, held, replaced) in [
+        (Way::Commit, 1, 1, 2, 3),
+        (Way::Commit, HELD, 1, 2, 4),
+        (Way::Commit, 1, 3, 2, 6),
+        (Way::Commit, HELD, 3, 2, 8),
+        (Way::Effect, 1, 1, 3, 4),
+        (Way::Effect, HELD, 1, 5, 7),
+        (Way::Effect, 1, 3, 4, 7),
+        (Way::Effect, HELD, 3, 7, 12),
+    ] {
+        for (is, trips) in [(4, held), (5, replaced)] {
+            for order in Order::ALL {
+                let rounds = number_trips(way, is, writes, layers, order, REPLICA).await?;
+                assert!(
+                    rounds.len() <= trips,
+                    "{way:?} of {writes} {is}s in {layers} layers, {order:?}: {} round trips, {rounds:?}",
+                    rounds.len()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The rows a read holds of layers it reads on while another is waited for
 /// are few where their values are large: 8 MiB in all, a third for each of
 /// three, and one row more a layer. A read that names no layer owns the rows
@@ -423,7 +578,7 @@ async fn it_holds_few_large_rows_of_the_layers_it_reads_on() -> Result<()> {
     // The primary's values are asked for in more than one go, so it is
     // waited for while the others have theirs.
     const FIRST: usize = 40;
-    let (env, branch) = replica_of(async |upstream, operator| {
+    let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
         let layers = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?];
         upstream
             .transact(|mut transaction| {

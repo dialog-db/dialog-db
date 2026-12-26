@@ -138,7 +138,7 @@ const FOLDED: &str = r#"
 async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
     let text = format!("{NOTEBOOKS}{FOLDED}");
     let mut analyzer = dialog_notation::Analyzer::new()?;
-    let checked = dialog_notation::check(&analyzer, &text);
+    let checked = dialog_notation::compiler::check(&analyzer, &text);
     analyzer.applied(&checked);
     let rules = checked
         .steps()
@@ -151,7 +151,7 @@ async fn it_asks_dialog_db_to_fold_a_read_named_by_distinct() -> Result<()> {
         "the fold and the outline: {:?}",
         checked.diagnostics()
     );
-    let select = dialog_notation::check(
+    let select = dialog_notation::compiler::check(
         &analyzer,
         "(select (?n :nb/title ?t) (?n :nb/blocks* {_ (distinct ?b)}))",
     );

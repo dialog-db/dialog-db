@@ -12,17 +12,19 @@
 //! - A premise is said once, and a variable that is named once, in a premise,
 //!   is `_`. A layer stays a variable where the premise must hold and picks
 //!   one of the values (all but `claim/many`): it picks one in each layer, and
-//!   with `_` one of all of them.
+//!   with `_` one of all of them. A variable in a set keeps its name too: it
+//!   is what tells its member from another, and two members that are `_` are
+//!   one.
 //! - `:deduced _` is left out.
-//!
 //! - A number tied to a variable by `=` stands in the place of the variable,
 //!   with the type the variable has in that place, and the `=` is left out:
 //!   `{:is (integer ?0)}` beside `(?0 = 4)` is `{:is (integer 4)}`. So is an
 //!   `=` of a number with itself. The variable stays where it stands anywhere
 //!   that is no place of a number: as an entity, a layer, a key or a rest,
-//!   under `option`, in a fold, in a type alone, with a type of no number, or
-//!   under `claim/max` or `claim/min`, which pick first and compare after. It
-//!   stays too where it is tied to two numbers, where its type is said in the
+//!   under `option`, in a set, in what each part after `...` is, in a fold, in
+//!   a type or a kind of node alone, with a type of no number, or under
+//!   `claim/max` or `claim/min`, which pick first and compare after. It stays
+//!   too where it is tied to two numbers, where its type is said in the
 //!   `=`, and where no premise would be left that must hold.
 //!
 //! Another constant that `=` ties, and two variables it ties, are not put in
@@ -38,7 +40,8 @@
 //!    `S = R((key member))`, where `key` is the text of the key it is under
 //!    and each variable in it is `?`.
 //! 2. A variable stands in a premise at a path, the tuple of the steps to it:
-//!    the index of an item, or the key of an entry. Its place is
+//!    the index of an item, or the key of an entry. Where the key is a
+//!    variable, the step to the key is `?=` and to its value `?`. Its place is
 //!    `P = h(S, R(path))`.
 //! 3. Its first colour is `h(P…)` over its places, sorted.
 //! 4. In a round each place gives `h(P, c(y)…)`, over the variables `y` of
@@ -70,6 +73,16 @@
 //! lesser of the two orders is taken. Once the variables have their numbers,
 //! the side with the lesser reference is first.
 //!
+//! A set in a premise has no order, so its members are told apart as variables
+//! are. Where a member of a set holds a variable, the premise (each side of an
+//! `=` as above) and the member are variables too in all of this, and are left
+//! out of the numbers in 8. The premise holds itself at the place `h(S, R("#"))`
+//! and not what is in the member. The member is a premise of its own, of the
+//! shape `S' = h(S, R(path), R(member))`, the path the one to the set and each
+//! variable in the member `?`: it holds what the set stands in at `R(0)`, itself
+//! at `R(1)`, and each variable at the path to it from the member. A member of a
+//! set in it is one such again, with the member in the premise's place.
+//!
 //! Colours and references are ordered as bytes. Two orders that say the same
 //! give one value, so of the variables that can be exchanged [`Graph`] tries
 //! one.
@@ -100,8 +113,9 @@ use super::number::{Atom, BOUND, Graph, Numbered};
 use super::settle::settled;
 use super::word::{self, symbol, word};
 use super::{CanonicalError, Definition, WriteError};
-use crate::corpus::{Composite, Draft, Value};
+use crate::corpus::{Composite, CompositeKind, Draft, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::take;
 
 pub(super) type Colour = [u8; 32];
 
@@ -180,7 +194,19 @@ fn renamed(
     if composite.is_map() {
         let mut entries = Vec::new();
         for (key, held) in composite.entries() {
-            path.push(key.clone());
+            // A key that is a variable is found as `?=` and its entry as `?`:
+            // no other key is either.
+            let variable = word(&key).and_then(word::variable).map(str::to_string);
+            let (key, step) = match variable {
+                Some(variable) => {
+                    path.push(step_of_key("?=")?);
+                    let renamed = name(&variable, path)?.value()?;
+                    path.pop();
+                    (renamed, step_of_key("?")?)
+                }
+                None => (key.clone(), key),
+            };
+            path.push(step);
             entries.push((key, renamed(&held, mode, path, name)?));
             path.pop();
         }
@@ -196,14 +222,43 @@ fn renamed(
     };
     let mut replaced = Vec::with_capacity(items.len());
     for (at, item) in items.iter().enumerate() {
-        path.push(Value::UnsignedInt(at as u128));
+        path.push(match composite.is_set() {
+            // Its place among the others rests on the names in it, so what it
+            // is beside them comes with it, and the reader of the path takes
+            // the place for no more than one member apart from another.
+            true => step_of_member(at, item)?,
+            false => Value::UnsignedInt(at as u128),
+        });
         replaced.push(renamed(item, inside, path, name)?);
         path.pop();
     }
-    Ok(match composite.is_list() {
-        true => Draft::List(replaced),
-        false => Draft::Tuple(replaced),
+    Ok(match composite.kind() {
+        CompositeKind::List => Draft::List(replaced),
+        CompositeKind::Set => Draft::Set(replaced),
+        _ => Draft::Tuple(replaced),
     })
+}
+
+fn step_of_key(word: &str) -> Result<Value, WriteError> {
+    symbol(word).ok_or_else(|| WriteError::Name(word.to_string()))
+}
+
+/// The step to `member`, the one at `at` of a set: a tuple of its place and of
+/// its reference with each variable as `?`. No other step is a tuple.
+fn step_of_member(at: usize, member: &Value) -> Result<Value, WriteError> {
+    let blank = renamed(member, Mode::Quoted, &mut Vec::new(), &mut |_, _| blank())?;
+    let shape = Value::Bytes(reference(&blank.value()?).to_vec());
+    let step = Composite::tuple([Value::UnsignedInt(at as u128), shape])?;
+    Ok(Value::Composite(step))
+}
+
+/// The shape and the place of a step [`step_of_member`] made.
+fn member_step(step: &Value) -> Option<(Value, Value)> {
+    let Value::Composite(step) = step else {
+        return None;
+    };
+    let mut parts = step.items();
+    Some((parts.next()?, parts.next()?))
 }
 
 /// The value of a definition with each member of its sets as `change` makes
@@ -224,7 +279,8 @@ fn changed(
         let mut entries = Vec::new();
         for (key, held) in body.entries() {
             let held = match &held {
-                Value::Composite(set) => Draft::Set(
+                // What is no set of members, `:names`, has no variable.
+                Value::Composite(set) if set.is_set() => Draft::Set(
                     set.items()
                         .map(|member| change(&key, &member))
                         .collect::<Result<_, _>>()?,
@@ -286,22 +342,90 @@ fn ordered(member: Draft) -> Result<Draft, WriteError> {
 
 /// A rule as what its variables are told apart by.
 struct Rule {
-    /// The names its author gave them. A variable is its index here.
+    /// The names its author gave them. A variable is its index here, and what
+    /// comes after them in the graph is no variable ([`Node::Holder`]).
     variables: Vec<String>,
     graph: Graph,
     /// Which members of the sets [`twins`] holds of, in the order they are in.
     twins: Vec<bool>,
 }
 
+/// A place in an atom: its side, the reference of the path to it, and what
+/// stands there.
+type Slot = (usize, Colour, Node);
+
+/// What stands in the places of a rule: a variable, by its name, or, where a
+/// set holds variables, a premise (or a side of one) or a member, by the
+/// premise's number and the steps to it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Node {
+    Variable(String),
+    Holder(usize, usize, Vec<Colour>),
+}
+
+/// The atoms of the premise that is the `number`th: itself, of the shape
+/// `shape`, and one for each member of a set in it that leads to a variable.
+/// `slots` are its variables, each with its side and the steps to it.
+fn atoms_of(
+    number: usize,
+    shape: Colour,
+    slots: Vec<(usize, Vec<Value>, String)>,
+) -> Result<Vec<(Colour, Vec<Slot>)>, WriteError> {
+    let path = |steps: Vec<Value>| -> Result<Colour, WriteError> {
+        Ok(reference(&Value::Composite(Composite::tuple(steps)?)))
+    };
+    let mut whole: Vec<Slot> = Vec::new();
+    let mut members: BTreeMap<Node, (Colour, Vec<Slot>)> = BTreeMap::new();
+    for (side, steps, name) in slots {
+        let mut holder: Option<Node> = None;
+        let mut met: Vec<Colour> = Vec::new();
+        let mut walked: Vec<Value> = Vec::new();
+        for step in steps {
+            let Some((_, held)) = member_step(&step) else {
+                walked.push(step);
+                continue;
+            };
+            // The premise, or its side, holds the members of its sets.
+            let over = holder.unwrap_or_else(|| {
+                let premise = Node::Holder(number, side, Vec::new());
+                let slot = (side, reference(&Value::String("#".into())), premise.clone());
+                if !whole.contains(&slot) {
+                    whole.push(slot);
+                }
+                premise
+            });
+            let to = path(take(&mut walked))?;
+            met.extend([to, reference(&step)]);
+            let member = Node::Holder(number, side, met.clone());
+            members.entry(member.clone()).or_insert_with(|| {
+                let shape = joined([&shape, &to, &reference(&held)]);
+                let over = (0, reference(&Value::UnsignedInt(0)), over);
+                let itself = (0, reference(&Value::UnsignedInt(1)), member.clone());
+                (shape, vec![over, itself])
+            });
+            holder = Some(member);
+        }
+        let to = path(walked)?;
+        let variable = Node::Variable(name);
+        match holder.and_then(|holder| members.get_mut(&holder)) {
+            Some((_, slots)) => slots.push((0, to, variable)),
+            None => whole.push((side, to, variable)),
+        }
+    }
+    Ok([(shape, whole)]
+        .into_iter()
+        .chain(members.into_values())
+        .collect())
+}
+
 impl Rule {
     fn new(value: &Value) -> Result<Self, WriteError> {
-        type Slot = (usize, Colour, String);
         let mut found: Vec<(Colour, Vec<Slot>)> = Vec::new();
         let mut twinned = Vec::new();
         changed(value, |key, member| {
             let twins = twins(member)?;
             twinned.push(twins.is_some());
-            let mut slots: Vec<Slot> = Vec::new();
+            let mut slots: Vec<(usize, Vec<Value>, String)> = Vec::new();
             let blanked = renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, path| {
                 let mut path = path.to_vec();
                 let mut side = 0;
@@ -311,50 +435,55 @@ impl Rule {
                     path[at] = Value::UnsignedInt(0);
                     side = 1;
                 }
-                let path = Value::Composite(Composite::tuple(path)?);
-                slots.push((side, reference(&path), name.to_string()));
+                slots.push((side, path, name.to_string()));
                 blank()
             })?;
             if !slots.is_empty() {
                 let shape = Draft::List(vec![Draft::Value(key.clone()), blanked]).value()?;
-                slots.sort();
-                found.push((reference(&shape), slots));
+                found.extend(atoms_of(twinned.len(), reference(&shape), slots)?);
             }
             Ok(Draft::Value(member.clone()))
         })?;
-        let names: BTreeSet<&String> = found
+        let nodes: BTreeSet<&Node> = found
             .iter()
-            .flat_map(|(_, slots)| slots.iter().map(|(_, _, name)| name))
+            .flat_map(|(_, slots)| slots.iter().map(|(_, _, node)| node))
             .collect();
-        let variables: Vec<String> = names.into_iter().cloned().collect();
+        let nodes: Vec<Node> = nodes.into_iter().cloned().collect();
         let mut atoms = Vec::new();
-        for (shape, slots) in &found {
+        for (shape, slots) in &mut found {
+            slots.sort();
             let mut sides: Vec<Vec<(usize, Colour)>> = Vec::new();
-            for (side, path, name) in slots {
-                let Ok(variable) = variables.binary_search(name) else {
+            for (side, path, node) in slots {
+                let Ok(node) = nodes.binary_search(node) else {
                     continue;
                 };
-                sides.resize(sides.len().max(side + 1), Vec::new());
-                sides[*side].push((variable, joined([shape, path])));
+                sides.resize(sides.len().max(*side + 1), Vec::new());
+                sides[*side].push((node, joined([&*shape, &*path])));
             }
             atoms.push(Atom {
                 shape: *shape,
                 sides,
             });
         }
+        let graph = Graph::new(nodes.len(), atoms);
+        // The variables sort before the others.
+        let variables = nodes.into_iter().map_while(|node| match node {
+            Node::Variable(name) => Some(name),
+            Node::Holder(..) => None,
+        });
         Ok(Rule {
-            graph: Graph::new(variables.len(), atoms),
-            variables,
+            variables: variables.collect(),
+            graph,
             twins: twinned,
         })
     }
 
     /// `value`, which this is of, with its variables numbered in `order`.
     fn written(&self, value: &Value, order: &[usize]) -> Result<Value, WriteError> {
-        let numbers: BTreeMap<&str, usize> = order
-            .iter()
+        let named = order.iter().filter_map(|at| self.variables.get(*at));
+        let numbers: BTreeMap<&str, usize> = named
             .enumerate()
-            .map(|(number, at)| (self.variables[*at].as_str(), number))
+            .map(|(number, name)| (name.as_str(), number))
             .collect();
         let mut twins = self.twins.iter();
         let numbered = changed(value, |_, member| {
