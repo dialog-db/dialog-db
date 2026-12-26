@@ -4443,7 +4443,8 @@ replica from reading.
 
 ### Breaking: a number written in a read is seen through the claim's type
 
-For [#1592](https://github.com/dialog-db/dialog-db/issues/1592) and
+[#1802](https://github.com/dialog-db/dialog-db/pull/1802), for
+[#1592](https://github.com/dialog-db/dialog-db/issues/1592) and
 [#1281](https://github.com/dialog-db/dialog-db/issues/1281).
 
 `(?p :a/i 4)` under a claim of `integer` finds every stored number an
