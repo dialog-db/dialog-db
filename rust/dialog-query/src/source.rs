@@ -5,8 +5,10 @@ use dialog_capability::Command;
 
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::ConceptRules;
+use crate::corpus::CorpusRelation;
 use crate::error::EvaluationError;
 use crate::rule::statement::Reach;
+use crate::session::Quarantine;
 
 /// Command for acquiring deductive rules for a concept.
 ///
@@ -77,6 +79,56 @@ pub struct MissedCycle {
     /// The environment's [`AsideEpoch`] when the read began: which rules
     /// it ran without.
     pub under: u64,
+}
+
+/// Command telling the environment which rules an evaluation of a recursion
+/// left out because it does not end with them, over the facts it read: none
+/// where it ends with all. What an environment kept of the same recursion
+/// is over. The evaluation answers without them either way; the environment
+/// reports them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsettled {
+    /// The concepts of the recursion, sorted.
+    pub component: Vec<crate::Entity>,
+    /// The rules left out of it, in the order they were installed.
+    pub rules: Vec<Quarantine>,
+    /// What the environment answered to [`Settled`] before the evaluation
+    /// began: over which facts it was.
+    pub over: Option<u64>,
+    /// The relations the recursion and all it rests on read, where rules
+    /// were left out and that can be named in full. While no fact of one
+    /// changes, the same rules are left out.
+    pub reads: Option<BTreeSet<CorpusRelation>>,
+}
+
+/// Command asking the environment which rules it was last told a recursion
+/// is evaluated without ([`Unsettled`]), where the rules and facts it reads are
+/// still those. Which they are follows from those alone, so an evaluation need not
+/// find out again. An environment that keeps nothing, or that has to know all
+/// that a rule reads, answers the default. One that fails ends the evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    /// The concepts of the recursion, sorted.
+    pub component: Vec<crate::Entity>,
+}
+
+/// What an environment kept of a recursion ([`Settled`]).
+#[derive(Debug, Clone, Default)]
+pub struct Verdict {
+    /// Names the rules and facts read now, to hand back with what is found.
+    pub over: Option<u64>,
+    /// The rules left out, where that is known.
+    pub rules: Option<Vec<Quarantine>>,
+}
+
+impl Command for Settled {
+    type Input = Settled;
+    type Output = Result<Verdict, EvaluationError>;
+}
+
+impl Command for Unsettled {
+    type Input = Unsettled;
+    type Output = ();
 }
 
 /// Command asking the environment for the epoch of the rules it has set
@@ -179,6 +231,8 @@ pub(crate) mod test {
         rules: RuleRegistry,
         memo: Memo,
         streamed: Arc<AtomicUsize>,
+        /// How often it was asked what a range holds or whether it is held.
+        measured: AtomicUsize,
         /// Whether what it reads is held locally, as it says it is.
         at_hand: bool,
     }
@@ -210,6 +264,7 @@ pub(crate) mod test {
                 rules,
                 memo: Memo::default(),
                 streamed: Arc::default(),
+                measured: AtomicUsize::new(0),
                 at_hand: true,
             }
         }
@@ -218,6 +273,12 @@ pub(crate) mod test {
         pub fn holding_nothing(mut self) -> Self {
             self.at_hand = false;
             self
+        }
+
+        /// How often evaluation asked this env what a range holds, or
+        /// whether it is held, since it was made.
+        pub fn measured(&self) -> usize {
+            self.measured.load(Ordering::SeqCst)
         }
 
         /// How many facts the selects made through this env have streamed
@@ -301,6 +362,18 @@ pub(crate) mod test {
         }
     }
 
+    #[dialog_capability::provider]
+    impl Provider<Settled> for TestEnv<'_> {
+        async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+            Ok(Verdict::default())
+        }
+    }
+
+    #[dialog_capability::provider]
+    impl Provider<Unsettled> for TestEnv<'_> {
+        async fn execute(&self, _: Unsettled) {}
+    }
+
     impl Provider<AsideEpoch> for TestEnv<'_> {
         fn execute(&self, _: ()) -> Resume<'_, u64> {
             Resume::now(0)
@@ -320,6 +393,7 @@ pub(crate) mod test {
             &self,
             input: Selector<Constrained>,
         ) -> Result<Option<u64>, DialogCorpusError> {
+            self.measured.fetch_add(1, Ordering::SeqCst);
             self.branch
                 .claims()
                 .select(input)
@@ -334,6 +408,7 @@ pub(crate) mod test {
             &self,
             input: dialog_corpus::Measuring,
         ) -> Result<Option<dialog_corpus::Extent>, DialogCorpusError> {
+            self.measured.fetch_add(1, Ordering::SeqCst);
             if self.at_hand {
                 return Ok(None);
             }
@@ -350,6 +425,7 @@ pub(crate) mod test {
     #[dialog_capability::provider]
     impl Provider<dialog_corpus::AtHand> for TestEnv<'_> {
         async fn execute(&self, _: Selector<Constrained>) -> bool {
+            self.measured.fetch_add(1, Ordering::SeqCst);
             self.at_hand
         }
     }

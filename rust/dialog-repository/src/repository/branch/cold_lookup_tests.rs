@@ -17,8 +17,8 @@ use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_query::rule::InduceDescriptor;
 use dialog_query::{
-    AttributeStatement, ConceptDescriptor, ConceptQuery, DeductiveRule, InductiveRule, Parameters,
-    Relation, Term, the,
+    AttributeQuery, AttributeStatement, ConceptDescriptor, ConceptQuery, DeductiveRule,
+    InductiveRule, Parameters, Relation, Term, the,
 };
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
@@ -28,6 +28,7 @@ use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde_json::json;
 
 use crate::helpers::{Counting, Order, connect};
+use crate::layer::held_ahead;
 use crate::{
     Branch, CommitError, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress,
     memory_layer,
@@ -47,10 +48,6 @@ const HELD: usize = 40;
 /// order its blocks can be answered in. Looked up one after another, their
 /// leaves alone take 9.
 const TRIPS: usize = 5;
-
-/// The same of one-valued fields. The rows that hold the text are counted
-/// before they are read, and so asked for all at once.
-const TRIPS_OF_ONE: usize = 4;
 
 /// The same for the commit whose effect reads them.
 const COMMIT_TRIPS: usize = 7;
@@ -221,14 +218,14 @@ async fn replica_of(
 
 #[dialog_common::test]
 async fn it_looks_up_the_rows_a_read_holds_together() -> Result<()> {
-    for (cardinality, trips) in [("many", TRIPS), ("one", TRIPS_OF_ONE)] {
+    for cardinality in ["many", "one"] {
         for order in Order::ALL {
             let (env, branch) = cold_replica().await?;
             let source = branch.query();
             let read = source.select(query(cardinality)?).perform(&env);
             let (rows, rounds) = env.rounds(order, read.try_collect::<Vec<_>>()).await;
             assert_eq!(rows?.len(), HELD);
-            assert_eq!(rounds.len(), trips, "{cardinality}, {order:?}: {rounds:?}");
+            assert_eq!(rounds.len(), TRIPS, "{cardinality}, {order:?}: {rounds:?}");
         }
     }
     Ok(())
@@ -412,5 +409,69 @@ async fn it_reads_a_relation_of_several_layers_once_for_an_unless() -> Result<()
             rounds.len()
         );
     }
+    Ok(())
+}
+
+/// The rows a read holds of layers it reads on while another is waited for
+/// are few where their values are large: 8 MiB in all, a third for each of
+/// three, and one row more a layer. A read that names no layer owns the rows
+/// of each layer but the primary, values and all, so those count too.
+#[dialog_common::test]
+async fn it_holds_few_large_rows_of_the_layers_it_reads_on() -> Result<()> {
+    const LARGE: usize = 1_024 * 1_024;
+    const NOTES: usize = 12;
+    // The primary's values are asked for in more than one go, so it is
+    // waited for while the others have theirs.
+    const FIRST: usize = 40;
+    let (env, branch) = replica_of(async |upstream, operator| {
+        let layers = [memory_layer(), "memory:one".parse()?, "memory:two".parse()?];
+        upstream
+            .transact(|mut transaction| {
+                for layer in &layers[1..] {
+                    transaction =
+                        transaction.assert(LayerDeclaration::new(layer.clone(), LayerType::Branch));
+                }
+                async move { Ok::<_, CommitError>(transaction) }
+            })
+            .perform(operator)
+            .await?;
+        upstream.refresh(operator).await?;
+        let stack = upstream.stack().perform(operator).await?;
+        let mut transaction = stack.transaction();
+        for (nth, layer) in layers.iter().enumerate() {
+            let (notes, size) = if nth == 0 {
+                (FIRST, 6_000)
+            } else {
+                (NOTES, LARGE)
+            };
+            for at in 0..notes {
+                let of: Entity = entity(nth * FIRST + at).parse()?;
+                let text = format!("{nth}{at:02}");
+                let note = the!("cell/note")
+                    .of(of)
+                    .is(text.repeat(size / text.len() + 1));
+                transaction = transaction.assert(note.at(layer.clone()));
+            }
+        }
+        transaction.commit().publish().perform(operator).await?;
+        Ok(())
+    })
+    .await?;
+    let stack = branch.stack().perform(&env).await?;
+    let query = AttributeQuery::from(
+        Term::from(the!("cell/note"))
+            .of(Term::<Entity>::var("of"))
+            .is(Term::<String>::var("note")),
+    );
+    held_ahead::take();
+    let session = stack.query();
+    let read = session.select(query).perform(&env);
+    // Answered in rounds, so that no layer answers first by chance.
+    let (rows, _) = env
+        .rounds(Order::Together, read.try_collect::<Vec<_>>())
+        .await;
+    assert_eq!(rows?.len(), FIRST + 2 * NOTES);
+    let held = held_ahead::take();
+    assert!((1..=6).contains(&held), "{held} rows of 1 MiB were held");
     Ok(())
 }

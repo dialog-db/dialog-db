@@ -16,7 +16,7 @@ use dialog_corpus::{
 };
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, answer, apply, check};
+use dialog_notation::{Analyzer, Step, answer, apply, check};
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_peer::{Peer, Session};
 use dialog_remote_fs::{FsAddress, simulation};
@@ -28,6 +28,8 @@ use dialog_storage::provider::FileSystem;
 use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::{Did, Principal as _};
+use futures_util::StreamExt as _;
+use std::pin::pin;
 
 use crate::COUNTED;
 
@@ -280,6 +282,87 @@ impl Replica {
     }
 }
 
+impl Replica {
+    /// What the first `wanted` rows of `asked` cost a reader that stops there.
+    async fn read_first(&self, asked: &str, wanted: usize) -> Result<Cost> {
+        let checked = check(&self.analyzer, asked);
+        assert_eq!(checked.refusals().next(), None, "{asked}");
+        let query = checked.steps().iter().find_map(|step| match step {
+            Step::Query(query) => Some(query),
+            _ => None,
+        });
+        let query = query.context("a query")?;
+        let mut layer = self.stack.query();
+        for rule in query.rules().iter() {
+            layer = layer.with(rule.clone());
+        }
+        simulation::lockstep(true);
+        simulation::reset_tally();
+        let (chain, gets) = (simulation::longest_chain(), simulation::get_ledger());
+        {
+            let read = layer.select(query.select.clone()).perform(&self.session);
+            let mut read = pin!(read);
+            for _ in 0..wanted {
+                read.next().await.context("a row")??;
+            }
+        }
+        let cost = Cost {
+            trips: simulation::longest_chain() - chain,
+            blocks: simulation::get_ledger().since(&gets).unique_blocks(),
+        };
+        simulation::lockstep(false);
+        Ok(cost)
+    }
+}
+
+/// A reader that takes the first row of a value that many entities have, and
+/// stops, has not fetched the relation for it. Nor has one that asks for few
+/// rows whose cells lie side by side: it reads the leaves they are in, and
+/// the index over the relation.
+#[tokio::test(start_paused = true)]
+async fn few_rows_do_not_fetch_the_relation() -> Result<()> {
+    let _alone = COUNTED.lock().await;
+    let site = site(1).await?;
+    for ahead in [false, true] {
+        for asked in [
+            "(select (?p :v/state \"open\"))",
+            "(select (?p :v/state ?s))",
+        ] {
+            let replica = Replica::of(&site, ahead).await?;
+            let first = replica.read_first(asked, 1).await?;
+            assert!(first.trips <= 2 && first.blocks <= 3, "{asked} {first:?}");
+        }
+        for rows in [1, 10, 50] {
+            let to = SIZE / 2 + rows;
+            let asked = format!("(select (?p :v/near ?v) (?v >= {}) (?v < {to}))", SIZE / 2);
+            let cost = cold(&site, ahead, &asked, rows).await?;
+            assert!(cost.trips <= 3 && cost.blocks <= 5, "{asked} {cost:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A relation read by a value that each row before it bound asks for the
+/// values of many rows at once, and for their cells: it waits a few round
+/// trips and not one for each row.
+#[tokio::test(start_paused = true)]
+async fn a_value_bound_by_each_row_is_asked_for_ahead() -> Result<()> {
+    let _alone = COUNTED.lock().await;
+    let site = site(1).await?;
+    for ahead in [false, true] {
+        for (from, other) in [(":v/near", ":v/far"), (":v/far", ":v/near")] {
+            for (rows, most) in [(1, 5), (10, 5), (300, 7), (1_200, 10)] {
+                let to = 100 + rows;
+                let asked =
+                    format!("(select (?p {from} ?v) (?v >= 100) (?v < {to}) (?q {other} ?v))");
+                let cost = cold(&site, ahead, &asked, rows).await?;
+                assert!(cost.trips <= most, "{ahead} {asked} {cost:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 /// What `asked` costs a replica of `site` that holds nothing, which answers
 /// `rows` rows. Asked again it costs nothing.
 async fn cold(site: &Site, ahead: bool, asked: &str, rows: usize) -> Result<Cost> {
@@ -294,7 +377,10 @@ async fn cold(site: &Site, ahead: bool, asked: &str, rows: usize) -> Result<Cost
 /// rows lie, in one layer and in three, with reads made ahead and without:
 /// one that holds much of the relation waits for no more round trips than
 /// reading the relation whole, and asks for no more blocks. One that holds
-/// little of it waits for three: the index, its rows, and their cells.
+/// little of it waits for the index, its rows, and their cells: three round
+/// trips for one row, and at most two more for a few. The cells of the first
+/// rows are asked for before those of the rest, once the reader has gone on,
+/// and where reads are guessed at, one layer after another.
 #[tokio::test(start_paused = true)]
 async fn a_range_waits_for_no_more_than_the_relation() -> Result<()> {
     let _alone = COUNTED.lock().await;
@@ -321,7 +407,8 @@ async fn a_range_waits_for_no_more_than_the_relation() -> Result<()> {
                         assert!(cost.trips <= whole.trips, "{said}");
                         assert!(cost.blocks <= whole.blocks, "{said}");
                     } else {
-                        assert!(cost.trips <= 3, "{said}");
+                        let most = if rows > 1 { 5 } else { 3 };
+                        assert!(cost.trips <= most, "{said}");
                         // The range's own leaves, at most two to a layer.
                         assert!(cost.blocks <= whole.blocks + 2 * layers as u64, "{said}");
                     }
@@ -368,9 +455,9 @@ async fn a_range_read_with_other_fields_asks_for_them_together() -> Result<()> {
                 "(?p :v/state ?s) (?p :v/near ?n) (?p :v/far ?f)",
             ] {
                 for (from, rows, most) in [
-                    (0, SIZE - 50, 10),
-                    (100, SIZE / 2, 6),
-                    (SIZE / 2, 50, 3),
+                    (0, SIZE - 50, 12),
+                    (100, SIZE / 2, 11),
+                    (SIZE / 2, 50, 5),
                     (SIZE / 2, 10, 3),
                     (SIZE / 2, 1, 3),
                 ] {
@@ -385,7 +472,7 @@ async fn a_range_read_with_other_fields_asks_for_them_together() -> Result<()> {
         }
         let open = "(select (?p :v/state \"open\") (?p :v/far ?f))";
         let open = cold(&site, ahead, open, SIZE / 2).await?;
-        assert!(open.trips <= 6, "{ahead} {open:?}");
+        assert!(open.trips <= 8, "{ahead} {open:?}");
     }
     Ok(())
 }

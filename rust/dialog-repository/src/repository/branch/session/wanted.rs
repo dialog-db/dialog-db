@@ -13,8 +13,10 @@ use parking_lot::Mutex;
 const OF_ONE: usize = 2048;
 
 /// How many wait at most between all relations: a thousand of each of eight.
-/// One takes some 700 bytes, so a query that has all of them waits with five
-/// and a half megabytes.
+/// One takes some 700 bytes where the names in it are short, so a query that
+/// has all of them waits with about five and a half megabytes. That is no
+/// bound: the entity and the relation of each are held as they are written,
+/// and long ones take as much more as they are longer.
 const OF_ALL: usize = 8192;
 
 /// How many relations are told apart; those past them count as one.

@@ -15,6 +15,8 @@ pub mod nesting;
 mod plan_cache;
 /// Per-concept rule management with adornment-keyed plan caching.
 pub mod rules;
+/// A long evaluation lets others run.
+mod turn;
 
 pub use plan_cache::{PLAN_CACHE_CAPACITY, PlanCache};
 pub use rules::{ConceptRules, Exact, Installed};
@@ -57,9 +59,7 @@ use std::future;
 use std::mem;
 use std::pin::Pin;
 use std::ptr;
-use std::sync::Arc;
-use std::sync::LazyLock;
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll};
 
 /// Extract a Match with parameter names from a Match with user
@@ -251,6 +251,25 @@ pub struct ConceptNarrowing {
 }
 
 impl ConceptNarrowing {
+    /// `narrowing`, if any, with [`followed`](Self::followed) said as well.
+    /// One that says nothing else is shared, as each evaluation asks for it.
+    pub(crate) fn follow(narrowing: Option<&Arc<Self>>) -> Arc<Self> {
+        static ALONE: LazyLock<Arc<ConceptNarrowing>> = LazyLock::new(|| {
+            Arc::new(ConceptNarrowing {
+                followed: true,
+                ..ConceptNarrowing::default()
+            })
+        });
+        match narrowing {
+            None => ALONE.clone(),
+            Some(asks) if asks.followed => asks.clone(),
+            Some(asks) => Arc::new(Self {
+                followed: true,
+                ..(**asks).clone()
+            }),
+        }
+    }
+
     /// Whether this says nothing but [`followed`](Self::followed).
     fn only_followed(&self) -> bool {
         self.followed && !self.stored && self.fields.is_empty() && self.exact_fields.is_empty()
@@ -337,7 +356,7 @@ fn narrow_arc_disjunction(
 ///
 /// For each parameter in `exact`, a numeric value already read through a
 /// declared field's own lens must equal what the caller variable's narrowed
-/// kind reads it as (`Value::same_number`): e.g. `0.5` read from a `float:32`
+/// kind reads it as (`Value::same_number`): e.g. `0.5` read from a `float:`
 /// field does not silently floor to `0` when bound into a variable narrowed by
 /// a `natural:` join, whereas `3.0` (`3`) and `-0.0` (`0`) pass.
 fn merge_parameters(
@@ -2979,34 +2998,35 @@ fn merge_candidate(
     key_operand: &str,
     reads: Option<&Reads>,
 ) -> Result<Option<Match>, EvaluationError> {
-    let mut row = fixpoint::Row::new();
-    row.insert("this".to_string(), candidate.this);
+    let mut row = Vec::with_capacity(4);
+    row.push((fixpoint::operand_name("this"), candidate.this));
     let value = match written {
         Some(_) if !candidate.met => return Ok(None),
         Some(written) => written.clone(),
         None => candidate.value,
     };
-    row.insert(ConceptDescriptor::VALUE.to_string(), value);
+    row.push((fixpoint::operand_name(ConceptDescriptor::VALUE), value));
     if let Some(key) = candidate.key {
-        row.insert(key_operand.to_string(), key);
+        row.push((key_operand.into(), key));
     }
     // The layer a candidate lies in binds the field's layer, stored and
     // deduced alike; whether it was deduced, and the cause it stands on,
     // bind what an attribute read asks of them.
     if let Some(reads) = reads {
         if let Some(slot) = &reads.slot {
-            row.insert(
-                slot.clone(),
+            row.push((
+                slot.as_str().into(),
                 Value::Entity(candidate.layer.map_or_else(memory_layer, LayerId::entity)),
-            );
+            ));
         }
         if reads.deduced.is_some() {
-            row.insert(DEDUCED.to_string(), Value::Boolean(candidate.deduced));
+            row.push((DEDUCED.into(), Value::Boolean(candidate.deduced)));
         }
     }
     if reads.is_some_and(|reads| reads.cause) {
-        row.insert(CAUSE.to_string(), Value::Bytes(vec![0; 32]));
+        row.push((CAUSE.into(), Value::Bytes(vec![0; 32])));
     }
+    let row = row.into_iter().collect();
     let Some(mut merged) = fixpoint::join(input, terms, &row)? else {
         return Ok(None);
     };
@@ -4116,10 +4136,11 @@ where
             .filter_map(|entry| matched.standing_of(&entry.field))
             .max()
     };
+    let operands = fixpoint::operand_names(rule.conclusion());
     let answers = folded
         .iter()
         .filter_map(|matched| {
-            let row = fixpoint::project_complete(rule.conclusion(), matched)?;
+            let row = fixpoint::project_complete(rule.conclusion(), &operands, matched)?;
             Some(fixpoint::Answer {
                 layers: matched.layers(),
                 ..fixpoint::Answer::new(row, chosen(matched))

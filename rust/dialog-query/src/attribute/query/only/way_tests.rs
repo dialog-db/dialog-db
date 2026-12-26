@@ -1,8 +1,6 @@
 //! Which way a range is read, and that every way answers the same.
 
-use super::super::super::all::AttributeQueryAll;
-use super::super::cell_of;
-use super::{Way, choose};
+use super::{Rows, Way, choose};
 use crate::attribute::query::AttributeQuery;
 use crate::planner::Planner;
 use crate::selection::{Match, Selection};
@@ -12,6 +10,7 @@ use crate::types::Any;
 use crate::{Cardinality, Entity, Environment, Premise, Proposition, Term, Value, the};
 use dialog_corpus::Selector;
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use futures_util::stream;
 use std::collections::BTreeSet;
 
 #[cfg(target_arch = "wasm32")]
@@ -101,52 +100,76 @@ async fn it_answers_a_range_alike_whichever_way_it_is_read() -> anyhow::Result<(
         let range = whole.clone();
         range.is_at_least(number(from)).is_less_than(number(to))
     };
-    let resolved = AttributeQueryAll::lookup(
-        Term::from(size.clone()),
-        Term::blank(),
-        Term::blank(),
-        Term::blank(),
-    );
+    // The cell of a row that binds its item.
+    let cell = |row: &Match| {
+        let item = row.lookup(&Term::<Any>::var("item")).ok()?.content().ok()?;
+        Some(whole.clone().of(Entity::try_from(item).ok()?))
+    };
     let beside = |rows| Way::Range {
         rows: Some(rows),
         beside: true,
+        rest: false,
     };
     // A key range ends with its bound, so the bound itself is counted too.
     for (from, to, way) in [
-        (0, SIZE, Way::Whole),
-        (1, SIZE - 1, Way::Whole),
+        (0, SIZE, Way::Whole { rest: true }),
+        (1, SIZE - 1, Way::Whole { rest: true }),
         (2_500, 2_503, beside(4)),
         (2_490, 2_530, beside(41)),
         (APART, 2 * APART, beside(50)),
         (SIZE, APART, beside(1)),
     ] {
-        let cell = |row: &_| cell_of(row, &resolved);
-        let (range, whole) = (ranged(from, to), whole.clone());
-        let chosen = choose(&held, range.clone(), Some(whole.clone()), cell).await;
-        assert_eq!(chosen, Way::LOCAL, "{from}..{to}, at hand");
-        let chosen = choose(&cold, range.clone(), Some(whole), cell).await;
-        assert_eq!(chosen, way, "{from}..{to}, to fetch");
-        let followed = choose(&cold, range, None, cell).await;
-        assert!(
-            matches!(
-                followed,
-                Way::Range {
-                    rows: Some(_),
-                    beside: false
-                }
-            ),
-            "{from}..{to}, its entities read on: {followed:?}"
-        );
-
         let expected: BTreeSet<_> = winners
             .iter()
             .filter(|(_, size)| (from..to).contains(size))
             .cloned()
             .collect();
+        let mut items = Vec::new();
+        for (item, _) in &expected {
+            let mut row = Match::new();
+            row.bind(&Term::<Any>::var("item"), Value::Entity(item.parse()?))?;
+            items.push(row);
+        }
+        let rows = || -> Rows<'_> { Box::pin(stream::iter(items.clone().into_iter().map(Ok))) };
+        let (range, whole) = (ranged(from, to), whole.clone());
+        let (chosen, found) = choose(&held, range.clone(), Some(whole.clone()), rows, cell).await;
+        assert!(
+            matches!(
+                chosen,
+                Way::Range {
+                    rows: None,
+                    rest: false,
+                    ..
+                }
+            ),
+            "{from}..{to}, at hand: {chosen:?}"
+        );
+        let found = found.expect("the rows of a range at hand are read to tell");
+        assert_eq!(Selection::try_vec(found).await?, items, "handed on whole");
+        let unread = || -> Rows<'_> { unreachable!("a range to fetch is not read to tell") };
+        let (chosen, _) = choose(&cold, range.clone(), Some(whole), unread, cell).await;
+        assert_eq!(chosen, way, "{from}..{to}, to fetch");
+        let (followed, _) = choose(&cold, range, None, unread, cell).await;
+        assert!(
+            matches!(
+                followed,
+                Way::Range {
+                    rows: Some(_),
+                    beside: false,
+                    ..
+                }
+            ),
+            "{from}..{to}, its entities read on: {followed:?}"
+        );
+
+        let measured = held.measured();
         for (env, said) in [(&held, "at hand"), (&cold, "to fetch")] {
             let rows = read(env, Some((from, to)), None).await?;
             assert_eq!(rows, expected, "{from}..{to}, {said}");
         }
+        // Where nothing can be fetched, nothing is chosen, and no range is
+        // measured to choose.
+        assert_eq!(held.measured(), measured, "{from}..{to}");
     }
     // One value, in cells it wins and cells it loses.
     for value in [0, 100, 200, 300, 301, APART, APART + 100, APART + 200] {

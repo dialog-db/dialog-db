@@ -371,7 +371,9 @@ impl Select<'_> {
         let tree = Index::at(self.view.subject(), NodeHash::from(tree_hash)).locally();
         // A node the replica lacks is an error to a local read, and one it
         // cannot read is no more at hand.
-        tree.estimate(store, self.selector).await.is_ok()
+        CorpusExt::read_edges(tree, store, self.selector)
+            .await
+            .is_ok()
     }
 
     /// Read the nodes that this select and one of `other` both begin with,

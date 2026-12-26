@@ -451,6 +451,41 @@ where
             + Provider<Preload<PersistentNode<Key, Value>>>
             + ConditionalSync,
     {
+        self.walk_edges(lower, upper, true, storage).await
+    }
+
+    /// Read the two edge paths of the key range `[lower, upper)`, the blocks
+    /// [`range_estimate`](Self::range_estimate) reads, and count nothing: for
+    /// a reader asking whether they are held.
+    pub async fn read_range_edges<Env>(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        storage: &Env,
+    ) -> Result<(), DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
+        self.walk_edges(lower, upper, false, storage).await?;
+        Ok(())
+    }
+
+    /// Walk the edge paths of a range. The entries of the leaves at their
+    /// ends are counted where `count` says so, which reads each of their keys.
+    async fn walk_edges<Env>(
+        &self,
+        lower: &[u8],
+        upper: &[u8],
+        count: bool,
+        storage: &Env,
+    ) -> Result<Option<u64>, DialogSearchTreeError>
+    where
+        Env: Provider<Read<PersistentNode<Key, Value>>>
+            + Provider<Preload<PersistentNode<Key, Value>>>
+            + ConditionalSync,
+    {
         let Some(root) = self.stored_root() else {
             return Ok(None);
         };
@@ -472,12 +507,12 @@ where
                         self.reading.node(storage, beside),
                     )
                     .await?;
-                    let counted = Self::estimate_node(&beside, (*from, *to), &mut next)?;
+                    let counted = Self::estimate_node(&beside, (*from, *to), count, &mut next)?;
                     total = total.saturating_add(counted);
                     node
                 }
             };
-            let counted = Self::estimate_node(&node, (lower, upper), &mut next)?;
+            let counted = Self::estimate_node(&node, (lower, upper), count, &mut next)?;
             total = total.saturating_add(counted);
             level = next;
         }
@@ -485,16 +520,20 @@ where
     }
 
     /// How many entries of `node` between `lower` and `upper` can be told
-    /// from the node alone: each of a leaf, and of an index node the scales
+    /// from the node alone: each of a leaf, where `count` asks for them, and of an index node the scales
     /// of the children the range covers whole. The children an edge cuts
     /// are added to `next`, a single one with both cuts.
     fn estimate_node<'k>(
         node: &PersistentNode<Key, Value>,
         (lower, upper): (Option<&'k [u8]>, Option<&'k [u8]>),
+        count: bool,
         next: &mut Vec<Cut<'k>>,
     ) -> Result<u64, DialogSearchTreeError> {
         let Ok(index) = node.as_index() else {
-            return entries_within(node, lower, upper);
+            return match count {
+                true => entries_within(node, lower, upper),
+                false => node.as_segment().map(|_| 0),
+            };
         };
         let mut total = 0u64;
         for (at, lower, upper) in children_cut(&index, lower, upper)? {

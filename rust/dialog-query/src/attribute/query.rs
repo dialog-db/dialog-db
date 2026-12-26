@@ -15,9 +15,9 @@ pub use typed::StaticAttributeQuery;
 
 use std::collections::VecDeque;
 use std::future::poll_fn;
-use std::task::Poll;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll};
 
-use async_stream::try_stream;
 use dialog_capability::Provider;
 use dialog_common::{ConditionalSend, ConditionalSync};
 use dialog_corpus::selector::Constrained;
@@ -26,6 +26,7 @@ use futures_util::{FutureExt as _, StreamExt as _};
 
 use crate::error::EvaluationError;
 use crate::selection::{Match, Selection};
+use crate::try_stream;
 
 /// How many upstream rows a premise buffers ahead of the one it is
 /// probing, so the probes those rows will issue can replicate while the
@@ -94,7 +95,7 @@ impl<Env: Provider<Lookahead>> Drop for Held<'_, Env> {
     }
 }
 
-/// Wrap a premise's upstream selection with probe pipelining: rows are
+/// A premise's upstream selection with probe pipelining: rows are
 /// buffered ahead of the one being probed, and each newly buffered row's
 /// would-be probe (as `probe` describes it) is offered to the env as a
 /// [`Preload`] hint, so on a cold replica the blocks the rows after a row
@@ -109,123 +110,246 @@ impl<Env: Provider<Lookahead>> Drop for Held<'_, Env> {
 /// env takes them, and where it refuses one, the rows are passed on one by
 /// one and nothing is composed.
 ///
+/// The rows at hand are buffered when a row is taken ([`next`](Self::next)),
+/// and those that arrive later while its probe is awaited
+/// ([`during`](Self::during)): a row that waits for the local store, or for
+/// an answer that came after another, then costs no round trip of its own.
+///
 /// The rows themselves flow through unchanged and in order, and an error
 /// upstream comes after the rows before it. A `probe` of `None` (a row this
 /// premise filters, or a shape not worth preloading) buffers without
 /// hinting. The row to be probed next is never hinted: its hint could
 /// overlap with nothing and would only duplicate the demand read (a
 /// single-row upstream, a query's seed, hints nothing at all).
-pub(crate) fn pipelined<'a, Env, M, P>(selection: M, env: &'a Env, probe: P) -> impl Selection + 'a
-where
-    M: Selection + 'a,
-    Env: Provider<Preload> + Provider<Lookahead> + ConditionalSync,
-    P: Fn(&Match) -> Option<Selector<Constrained>> + ConditionalSend + 'a,
-{
-    pipelined_over(selection, env, None, probe)
+///
+/// Where the rows were counted ([`over`](Self::over)), their probes are
+/// [`Likelihood::Needed`] from the first, as whoever counted them fetched
+/// something to do it, and all of them are held once the reader has taken a
+/// row. An env that fetches ranges on a guess takes as many as it always does
+/// as it always does, and more of them as this query's own.
+pub(crate) struct Pipelined<'a, Env: Provider<Lookahead>, P> {
+    selection: Pin<Box<dyn Selection + 'a>>,
+    env: &'a Env,
+    probe: P,
+    window: VecDeque<Match>,
+    /// What the env takes probes as, once it takes them.
+    offered: Option<Likelihood>,
+    /// Whether the env has refused a probe since.
+    refused: bool,
+    taken: usize,
+    /// How many rows are to be buffered.
+    hold: usize,
+    /// How many rows there are, where they were counted.
+    rows: Option<usize>,
+    /// Whether the env fetches ranges on a guess.
+    guesses: bool,
+    /// Whether the rows held count with those the evaluation's other premises
+    /// hold ([`Lookahead`]).
+    counted: bool,
+    /// What the env was last told of `hold`.
+    held: Held<'a, Env>,
+    /// Why the upstream ended, once it has.
+    ended: Option<Result<(), EvaluationError>>,
 }
 
-/// [`pipelined`], over a selection known to hold `rows` rows, where that is
-/// given. Their probes are [`Likelihood::Needed`] from the first, as whoever
-/// counted them fetched something to do it, and all of them are held once the
-/// reader has taken a row (see [`held_ahead`]).
-pub(crate) fn pipelined_over<'a, Env, M, P>(
-    selection: M,
-    env: &'a Env,
-    rows: Option<usize>,
-    probe: P,
-) -> impl Selection + 'a
+impl<'a, Env, P> Pipelined<'a, Env, P>
 where
-    M: Selection + 'a,
     Env: Provider<Preload> + Provider<Lookahead> + ConditionalSync,
     P: Fn(&Match) -> Option<Selector<Constrained>> + ConditionalSend + 'a,
 {
-    try_stream! {
-        let mut selection = Box::pin(selection);
-        let mut window: VecDeque<Match> = VecDeque::new();
-        // What the env takes probes as, once it takes them, and whether it
-        // has refused one since.
-        let mut offered = rows.map(|_| Likelihood::Needed);
-        let mut refused = false;
-        let mut guesses = false;
-        let mut taken: usize = 0;
-        let mut held = Held { env, rows: 0 };
-        // Why the upstream ended, once it has.
-        let mut ended: Option<Result<(), EvaluationError>> = None;
-        loop {
-            let base = match (window.pop_front(), &ended) {
-                (Some(base), _) => base,
-                (None, Some(_)) => break,
-                (None, None) => match selection.next().await {
-                    Some(candidate) => candidate?,
-                    None => break,
-                },
-            };
-            if (offered.is_none() || rows.is_some() && taken == 0) && !refused {
-                let outlook = held.outlook().await.likelihood;
-                guesses = outlook == Some(Likelihood::Likely);
-                // Counted rows are looked up whatever the env makes of them,
-                // and more than it takes on a guess are not guessed at.
-                if rows.is_none_or(|rows| guesses && rows <= PROBE_LOOKAHEAD) {
-                    offered = outlook;
-                }
+    pub(crate) fn new(selection: impl Selection + 'a, env: &'a Env, probe: P) -> Self {
+        Self {
+            selection: Box::pin(selection),
+            env,
+            probe,
+            window: VecDeque::new(),
+            offered: None,
+            refused: false,
+            taken: 0,
+            hold: 0,
+            rows: None,
+            guesses: false,
+            counted: true,
+            held: Held { env, rows: 0 },
+            ended: None,
+        }
+    }
+
+    /// [`new`](Self::new), over a selection of `rows` rows, where they were
+    /// counted.
+    pub(crate) fn over(
+        selection: impl Selection + 'a,
+        env: &'a Env,
+        rows: Option<usize>,
+        probe: P,
+    ) -> Self {
+        Self {
+            rows,
+            offered: rows.map(|_| Likelihood::Needed),
+            ..Self::new(selection, env, probe)
+        }
+    }
+
+    /// [`new`](Self::new), for a second stage within a premise: the rows it
+    /// holds were counted by the first.
+    pub(crate) fn within(selection: impl Selection + 'a, env: &'a Env, probe: P) -> Self {
+        Self {
+            counted: false,
+            ..Self::new(selection, env, probe)
+        }
+    }
+
+    /// The rows as they are taken.
+    pub(crate) fn rows(mut self) -> impl Selection + 'a
+    where
+        Env: 'a,
+    {
+        try_stream! {
+            while let Some(row) = self.next().await? {
+                yield row;
             }
-            let hold = match offered {
-                None => 0,
-                // What the reader took to look ahead itself says nothing of
-                // how far it will read: the rows the other premises hold are
-                // left out of what is counted as taken.
-                Some(Likelihood::Needed) => {
-                    let others = held.outlook().await.held.saturating_sub(held.rows);
-                    // Where ranges are fetched on a guess, so are these from
-                    // the first.
-                    let (taken, others) = match guesses {
-                        true => (1, 0),
-                        false => (taken, others),
-                    };
-                    let hold = held_ahead(taken, others, rows.unwrap_or(PROBE_LOOKAHEAD));
-                    held.hold(hold).await;
-                    hold
-                }
-                Some(_) => PROBE_LOOKAHEAD - 1,
-            };
-            // Top the window up without waiting: parking here on a stalled
-            // upstream would starve the row in hand, and the hints of those
-            // already buffered, behind an await they do not need.
-            while let Some(likelihood) = offered
-                && ended.is_none()
-                && window.len() < hold
-            {
-                let candidate = match poll_now(&mut selection).await {
-                    None => break,
-                    Some(Some(Ok(candidate))) => candidate,
-                    Some(Some(Err(error))) => {
-                        ended = Some(Err(error));
-                        break;
-                    }
-                    Some(None) => {
-                        ended = Some(Ok(()));
-                        break;
-                    }
+        }
+    }
+
+    /// Whether the row taken last is known to be the last one, without
+    /// waiting to know it.
+    pub(crate) async fn is_last(&mut self) -> bool {
+        if self.window.is_empty() && self.ended.is_none() {
+            let next = poll_fn(|context| Poll::Ready(self.selection.poll_next_unpin(context)));
+            match next.await {
+                Poll::Pending => return false,
+                Poll::Ready(Some(Ok(row))) => self.window.push_back(row),
+                Poll::Ready(Some(Err(error))) => self.ended = Some(Err(error)),
+                Poll::Ready(None) => self.ended = Some(Ok(())),
+            }
+        }
+        self.window.is_empty() && matches!(self.ended, Some(Ok(())))
+    }
+
+    /// The next row, with the rows at hand after it buffered.
+    pub(crate) async fn next(&mut self) -> Result<Option<Match>, EvaluationError> {
+        let base = match (self.window.pop_front(), &self.ended) {
+            (Some(base), _) => Some(base),
+            (None, Some(_)) => None,
+            (None, None) => self.selection.next().await.transpose()?,
+        };
+        let Some(base) = base else {
+            return self.end().await;
+        };
+        let first = self.rows.is_some() && self.taken == 0;
+        if (self.offered.is_none() || first) && !self.refused {
+            let outlook = self.held.outlook().await.likelihood;
+            self.guesses = outlook == Some(Likelihood::Likely);
+            let few = |rows| self.guesses && rows <= PROBE_LOOKAHEAD;
+            if self.rows.is_none_or(few) {
+                self.offered = outlook;
+            }
+        }
+        self.hold = match self.offered {
+            None => 0,
+            // What the reader took to look ahead itself says nothing of
+            // how far it will read: the rows the other premises hold are
+            // left out of what is counted as taken.
+            Some(Likelihood::Needed) => {
+                let far = self.rows.unwrap_or(PROBE_LOOKAHEAD);
+                let others = match self.counted {
+                    true => self.held.outlook().await.held,
+                    false => 0,
                 };
-                if let Some(selector) = probe(&candidate) {
-                    let request = PreloadRequest { selector, likelihood };
-                    if !Provider::<Preload>::execute(env, request).await {
-                        offered = None;
-                        refused = true;
-                    }
+                let others = others.saturating_sub(self.held.rows);
+                let hold = match self.guesses {
+                    true => far,
+                    false => held_ahead(self.taken, others, far),
+                };
+                if self.counted {
+                    self.held.hold(hold).await;
                 }
-                if window.is_empty() {
-                    window.reserve(hold);
-                }
-                window.push_back(candidate);
+                hold
             }
-            yield base;
-            taken += 1;
+            Some(_) => PROBE_LOOKAHEAD - 1,
+        };
+        // Top the window up without waiting: parking here on a stalled
+        // upstream would starve the row in hand, and the hints of those
+        // already buffered, behind an await they do not need.
+        if self.looks_ahead() {
+            poll_fn(|context| {
+                self.fill_now(context);
+                Poll::Ready(())
+            })
+            .await;
         }
-        drop(held);
-        if let Some(ended) = ended {
-            ended?;
+        self.taken += 1;
+        Ok(Some(base))
+    }
+
+    /// `probing`, a wait of the row in hand, while rows that arrive in the
+    /// meantime are buffered. It holds nothing but `probing`, so a wait that
+    /// is over at once, as each is where the facts are at hand, costs no more.
+    pub(crate) fn during<F: Future + Unpin>(
+        &mut self,
+        mut probing: F,
+    ) -> impl Future<Output = F::Output> {
+        poll_fn(move |context| {
+            let probed = probing.poll_unpin(context);
+            if probed.is_pending() && self.looks_ahead() {
+                self.fill_now(context);
+            }
+            probed
+        })
+    }
+
+    /// Whether another row is to be buffered.
+    fn looks_ahead(&self) -> bool {
+        self.offered.is_some() && self.ended.is_none() && self.window.len() < self.hold
+    }
+
+    /// Buffer the rows at hand. The [`fill`](Self::fill) it polls is made for
+    /// the one poll, so that no join keeps room for it: what it waits for
+    /// wakes `context`, and the next call goes on from the rows held.
+    #[inline(never)]
+    fn fill_now(&mut self, context: &mut Context<'_>) {
+        let _ = pin!(self.fill()).poll(context);
+    }
+
+    /// Buffer rows, each with its probe offered, until enough are held.
+    /// Dropped where it waits, it has lost no row.
+    async fn fill(&mut self) {
+        while let Some(likelihood) = self.offered
+            && self.looks_ahead()
+        {
+            let candidate = match self.selection.next().await {
+                Some(Ok(candidate)) => candidate,
+                Some(Err(error)) => {
+                    self.ended = Some(Err(error));
+                    return;
+                }
+                None => {
+                    self.ended = Some(Ok(()));
+                    return;
+                }
+            };
+            let selector = (self.probe)(&candidate);
+            if self.window.is_empty() {
+                self.window.reserve(self.hold);
+            }
+            self.window.push_back(candidate);
+            if let Some(selector) = selector {
+                let request = PreloadRequest {
+                    selector,
+                    likelihood,
+                };
+                if !Provider::<Preload>::execute(self.env, request).await {
+                    self.offered = None;
+                    self.refused = true;
+                }
+            }
         }
+    }
+
+    /// The end of the rows, or the error that ended them.
+    async fn end(&mut self) -> Result<Option<Match>, EvaluationError> {
+        self.held.hold(0).await;
+        self.ended.replace(Ok(())).unwrap_or(Ok(())).map(|()| None)
     }
 }
 
@@ -239,6 +363,7 @@ struct Rest<'a, Env: Provider<Lookahead>> {
 }
 
 impl<'a, Env: Provider<Lookahead> + Provider<Preload>> Rest<'a, Env> {
+    /// The rest of `selector`, if any.
     fn new(env: &'a Env, selector: Option<Box<Selector<Constrained>>>) -> Self {
         Self {
             held: Held { env, rows: 0 },
@@ -247,22 +372,17 @@ impl<'a, Env: Provider<Lookahead> + Provider<Preload>> Rest<'a, Env> {
         }
     }
 
-    /// Asks at once where ranges are fetched on a guess, as the rest of this
-    /// one is the best of them.
-    async fn guessed(&mut self) {
-        if self.selector.is_some()
-            && self.held.outlook().await.likelihood == Some(Likelihood::Likely)
-        {
-            self.ask().await;
+    /// The reader has taken a row and asks for the next. What waits is boxed,
+    /// and only where there is something to ask for: most reads have nothing,
+    /// and would keep room for it.
+    async fn taken(&mut self) {
+        if self.selector.is_some() {
+            Box::pin(self.go_on()).await;
         }
     }
 
-    /// The reader has taken a row and asks for the next. The rows other
-    /// premises hold say nothing of how far it will read.
-    async fn taken(&mut self) {
-        if self.selector.is_none() {
-            return;
-        }
+    /// The rows other premises hold say nothing of how far it will read.
+    async fn go_on(&mut self) {
         self.taken += 1;
         if self.taken > self.held.outlook().await.held {
             self.ask().await;
@@ -280,59 +400,10 @@ impl<'a, Env: Provider<Lookahead> + Provider<Preload>> Rest<'a, Env> {
     }
 }
 
-/// `selection`, up to [`held_ahead`] rows of it held as they come while its
-/// reader has the one before. For a stage within a premise that asks for more
-/// as each row passes it: it is not counted with what the premises hold
-/// ([`Lookahead`]), as the premise's own [`pipelined`] is.
-pub(crate) fn holding<'a>(selection: impl Selection + 'a) -> impl Selection + 'a {
-    try_stream! {
-        let mut selection = Box::pin(selection);
-        let mut window = VecDeque::new();
-        let (mut taken, mut ended) = (0, false);
-        loop {
-            let base = match window.pop_front() {
-                Some(base) => base,
-                None if ended => break,
-                None => match selection.next().await {
-                    Some(base) => base,
-                    None => break,
-                },
-            };
-            let hold = held_ahead(taken, 0, PROBE_LOOKAHEAD);
-            while !ended && window.len() < hold {
-                match poll_now(&mut selection).await {
-                    None => break,
-                    Some(None) => ended = true,
-                    Some(Some(base)) => {
-                        // Nothing is read past an error.
-                        ended = base.is_err();
-                        window.push_back(base);
-                    }
-                }
-            }
-            yield base?;
-            taken += 1;
-        }
-    }
-}
-
-/// One non-blocking pull: `Some(item)` when the stream is ready right
-/// now, `None` when it is not (its waker stays registered, so progress
-/// resumes on a later poll).
-async fn poll_now<S>(stream: &mut S) -> Option<Option<S::Item>>
-where
-    S: futures_util::Stream + Unpin,
-{
-    poll_fn(|context| match stream.poll_next_unpin(context) {
-        Poll::Ready(item) => Poll::Ready(Some(item)),
-        Poll::Pending => Poll::Ready(None),
-    })
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::channel::{mpsc, oneshot};
     use futures_util::stream;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -384,6 +455,20 @@ mod tests {
             Outlook {
                 likelihood: self.takes.or(later),
                 held: *held,
+            }
+        }
+    }
+
+    /// The rows of a [`Pipelined`] whose reader waits for nothing.
+    fn pipelined<'a, M: Selection + 'a>(
+        selection: M,
+        env: &'a Listening,
+        probe: fn(&Match) -> Option<Selector<Constrained>>,
+    ) -> impl Selection + 'a {
+        try_stream! {
+            let mut rows = Pipelined::new(selection, env, probe);
+            while let Some(row) = rows.next().await? {
+                yield row;
             }
         }
     }
@@ -507,5 +592,50 @@ mod tests {
             assert!(read[..3].iter().all(Result::is_ok));
             assert!(matches!(&read[3], Err(EvaluationError::Store(_))));
         }
+    }
+
+    /// Rows that arrive while the probe of the one in hand is awaited are
+    /// offered then, and not once it is answered. No more are held than
+    /// where all were at hand.
+    #[dialog_common::test]
+    async fn it_offers_the_rows_that_arrive_while_a_probe_is_awaited() -> anyhow::Result<()> {
+        let held = [
+            (Likelihood::Likely, PROBE_LOOKAHEAD - 1),
+            (Likelihood::Needed, 16),
+        ];
+        for (takes, most) in held {
+            let env = Listening::to(Some(takes));
+            let hinted = || env.hinted.lock().expect("no panic").len();
+            let (sender, arriving) = mpsc::unbounded();
+            let send = |count| {
+                for _ in 0..count {
+                    sender.unbounded_send(Ok(Match::new())).expect("is read");
+                }
+            };
+            send(1);
+            let mut read = Pipelined::new(arriving, &env, probe);
+            read.next().await?.expect("a row");
+            assert_eq!(hinted(), 0, "no other row is at hand");
+
+            let (answer, answered) = oneshot::channel::<()>();
+            let mut probing = Box::pin(read.during(answered));
+            let mut sent = 0;
+            for arrived in [3, 7, 1000] {
+                assert!((&mut probing).now_or_never().is_none());
+                send(arrived - sent);
+                sent = arrived;
+                assert!((&mut probing).now_or_never().is_none());
+                assert_eq!(hinted(), arrived.min(most), "while the probe is awaited");
+            }
+            answer.send(()).expect("is awaited");
+            probing.await?;
+
+            drop(sender);
+            for _ in 0..sent {
+                read.next().await?.expect("no row is lost");
+            }
+            assert!(read.next().await?.is_none());
+        }
+        Ok(())
     }
 }

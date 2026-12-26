@@ -101,9 +101,7 @@ fn follow(steps: &mut [Plan]) {
                 }
             }
             Plan::Concept(header, _) => {
-                let mut narrowing = header.narrowing.as_deref().cloned().unwrap_or_default();
-                narrowing.followed = true;
-                header.narrowing = Some(Arc::new(narrowing));
+                header.narrowing = Some(ConceptNarrowing::follow(header.narrowing.as_ref()));
             }
             _ => {}
         }
