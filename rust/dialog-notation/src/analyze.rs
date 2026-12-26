@@ -94,7 +94,7 @@ impl State {
         self.origin.clear();
         self.repeats.clear();
         let mut done: BTreeMap<usize, Vec<Syntax>> = BTreeMap::new();
-        let mut refused: BTreeMap<usize, Diagnostic> = BTreeMap::new();
+        let mut refused: BTreeMap<usize, Vec<Diagnostic>> = BTreeMap::new();
         for (at, tree) in trees.iter().enumerate() {
             if passing.contains(&at) {
                 continue;
@@ -102,14 +102,22 @@ impl State {
             if let Some(error) = skipping.get(&at) {
                 refused.insert(
                     at,
-                    Diagnostic::refused(Some(tree.clone()), vec![Segment::Item(at)], error.clone()),
+                    vec![Diagnostic::refused(
+                        Some(tree.clone()),
+                        vec![Segment::Item(at)],
+                        error.clone(),
+                    )],
                 );
                 continue;
             }
             if let Some((part, error)) = unbuilt(tree) {
                 refused.insert(
                     at,
-                    Diagnostic::refused(Some(part.clone()), vec![Segment::Item(at)], error),
+                    vec![Diagnostic::refused(
+                        Some(part.clone()),
+                        vec![Segment::Item(at)],
+                        error,
+                    )],
                 );
                 continue;
             }
@@ -125,7 +133,11 @@ impl State {
                 if let Some(error) = primitive.iter().find_map(crate::compile::write_refusal) {
                     refused.insert(
                         at,
-                        Diagnostic::refused(Some(tree.clone()), vec![Segment::Item(at)], error),
+                        vec![Diagnostic::refused(
+                            Some(tree.clone()),
+                            vec![Segment::Item(at)],
+                            error,
+                        )],
                     );
                     continue;
                 }
@@ -138,11 +150,11 @@ impl State {
             }
             refused.insert(
                 at,
-                Diagnostic::refused(
+                vec![Diagnostic::refused(
                     Some(tree.clone()),
                     vec![Segment::Item(at)],
                     Error::Unknown(tree.to_string()),
-                ),
+                )],
             );
         }
         // The forms that define a rule: a rule's retraction written again
@@ -235,7 +247,7 @@ impl State {
                 Diagnostic::warned(Some(trees[at].clone()), vec![Segment::Item(at)], said)
             })
             .collect();
-        let mut diagnostics: Vec<Diagnostic> = refused.into_values().collect();
+        let mut diagnostics: Vec<Diagnostic> = refused.into_values().flatten().collect();
         diagnostics.extend(warned);
         (primitives, diagnostics)
     }
@@ -1851,9 +1863,13 @@ mod tests {
         let (trees, written) = parse_written(broken)?;
         let analysis = analyzer.analyze(&trees);
         let refusals: Vec<&Diagnostic> = analysis.refusals().collect();
-        let [several, unknown] = refusals.as_slice() else {
-            panic!("two refusals: {:?}", analysis.diagnostics);
+        let [several, undeclared, unknown] = refusals.as_slice() else {
+            panic!("three refusals: {:?}", analysis.diagnostics);
         };
+        assert!(
+            matches!(&undeclared.refusal, Some(Error::Undeclared(name)) if name == ":seen/text"),
+            "{undeclared:?}"
+        );
         assert!(
             matches!(&several.refusal, Some(Error::Unknown(said)) if said.starts_with("(all ")),
             "{several:?}"

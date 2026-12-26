@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
-use crate::written::Segment;
+use crate::written::{Path, Segment};
 
 use super::claim::{Claim, Relations, Type};
 use super::expand::Macro;
@@ -90,10 +90,23 @@ impl Macro for Html {
     }
 
     fn check(&self, form: &Syntax, relations: &Relations) -> Result<(), Refusal> {
-        let read = keyed(&spread(form)?)?;
-        match inline(&read).map_err(unkeyed)? {
-            Some(view) => commands(&view, &read, relations).map_err(unkeyed),
+        match self.refusals(form, relations).into_iter().next() {
+            Some(refusal) => Err(refusal),
             None => Ok(()),
+        }
+    }
+
+    fn refusals(&self, form: &Syntax, relations: &Relations) -> Vec<Refusal> {
+        let view = spread(form)
+            .and_then(|spread| keyed(&spread))
+            .and_then(|read| Ok((inline(&read).map_err(unkeyed)?, read)));
+        match view {
+            Ok((Some(view), read)) => commands(&view, &read, relations)
+                .into_iter()
+                .map(unkeyed)
+                .collect(),
+            Ok((None, _)) => Vec::new(),
+            Err(refusal) => vec![refusal],
         }
     }
 }
@@ -451,11 +464,7 @@ pub(crate) fn inlined(
 /// declared. A refusal says the
 /// markup as `written` holds it, `(?html = [:ul …])`, where it is a
 /// premise of its own, and the head otherwise.
-pub(crate) fn commands(
-    tree: &Syntax,
-    written: &Syntax,
-    relations: &Relations,
-) -> Result<(), Refusal> {
+pub(crate) fn commands(tree: &Syntax, written: &Syntax, relations: &Relations) -> Vec<Refusal> {
     let place = written
         .operand()
         .and_then(|operand| {
@@ -472,10 +481,10 @@ pub(crate) fn commands(
         .and_then(|operand| operand.items.first())
         .and_then(fact_parts)
     else {
-        return Ok(());
+        return Vec::new();
     };
     let Syntax::Map(entries) = &value else {
-        return Ok(());
+        return Vec::new();
     };
     let mut optional = BTreeSet::new();
     optionally(tree, false, &mut optional, &mut BTreeSet::new());
@@ -506,14 +515,16 @@ pub(crate) fn commands(
             .position(|premise| *premise == formula)
             .map(|at| vec![Segment::Item(at + 1)])
             .unwrap_or_default();
-        return Err((at, error));
+        return vec![(at, error)];
     }
     if let Some((_, markup)) = entries.iter().find(|(key, _)| member(key) == Some("html")) {
-        posted(markup, relations, &optional, premises).map_err(|(inside, error)| {
-            let mut path = place.clone();
-            path.extend(inside);
-            (path, error)
-        })?;
+        let refused: Vec<Refusal> = posted(markup, relations, &optional, premises)
+            .into_iter()
+            .map(|(inside, error)| ([place.as_slice(), &inside].concat(), error))
+            .collect();
+        if !refused.is_empty() {
+            return refused;
+        }
     }
     // Arithmetic not of one number type is refused once what it sends is
     // checked.
@@ -528,9 +539,9 @@ pub(crate) fn commands(
             .position(|premise| *premise == formula)
             .map(|at| vec![Segment::Item(at + 1)])
             .unwrap_or_default();
-        return Err((at, error));
+        return vec![(at, error)];
     }
-    Ok(())
+    Vec::new()
 }
 
 /// What a variable a handler sends holds, as the view's premises bind
@@ -2814,7 +2825,7 @@ fn has_variable(tree: &Syntax) -> bool {
 /// ([`commands`]), each filled with what the field holds, as the form's
 /// `:when` types it. A primitive form reads no field under `(option …)`,
 /// so every field it sends has a value.
-pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result<(), Refusal> {
+pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Vec<Refusal> {
     fn markups<'a>(tree: &'a Syntax, into: &mut Vec<&'a Syntax>) {
         match tree {
             Syntax::Map(entries) => {
@@ -2840,7 +2851,7 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
     let mut found = Vec::new();
     markups(tree, &mut found);
     if found.is_empty() {
-        return Ok(());
+        return Vec::new();
     }
     // What a handler sends is typed by the premises of the form's
     // `:when`, as a view's are by its premises ([`commands`]).
@@ -2863,10 +2874,10 @@ pub(crate) fn primitive_commands(tree: &Syntax, relations: &Relations) -> Result
         Some(Syntax::Tuple(items)) => items.clone(),
         _ => Vec::new(),
     };
-    for markup in found {
-        posted(markup, relations, &BTreeSet::new(), &premises)?;
-    }
-    Ok(())
+    found
+        .into_iter()
+        .flat_map(|markup| posted(markup, relations, &BTreeSet::new(), &premises))
+        .collect()
 }
 
 /// The variables of `tree` read under `(option …)`, which a row may hold
@@ -2960,23 +2971,31 @@ fn posted(
     relations: &Relations,
     optional: &BTreeSet<String>,
     premises: &[Syntax],
-) -> Result<(), (Vec<Segment>, Error)> {
+) -> Vec<Refusal> {
     let types = types_checked(premises, relations, Claim::written);
-    let node = crate::view::shape(&crate::view::shape::unrepeated(markup))
-        .map_err(|error| (Vec::new(), error))?;
-    for event in crate::view::events(&node) {
+    let node = match crate::view::shape(&crate::view::shape::unrepeated(markup)) {
+        Ok(node) => node,
+        Err(error) => return vec![(Vec::new(), error)],
+    };
+    // Each handler is one of its own, and so is each field it fills.
+    let mut refused = Vec::new();
+    // How many handlers of an event that post a command are read: the
+    // next is the next so written.
+    let mut read: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let events = crate::view::events(&node);
+    for event in &events {
         // An event that posts nothing, `{:prevent-default true}`, has no
         // command to check.
         let Some(command) = &event.command else {
             continue;
         };
         // A refusal of a handler is said at the handler as written.
-        let at = |error| {
-            (
-                handler_at(markup, &event.kind, command).unwrap_or_default(),
-                error,
-            )
-        };
+        let nth = read.entry((&event.kind, command)).or_default();
+        let mut written = Vec::new();
+        handlers_at(markup, &event.kind, command, &[], &mut written);
+        let place = written.into_iter().nth(*nth).unwrap_or_default();
+        *nth += 1;
+        let at = |error| (place.clone(), error);
         let claimed: Vec<BTreeSet<String>> = relations
             .claims(command)
             .iter()
@@ -2987,13 +3006,14 @@ fn posted(
             })
             .collect();
         if claimed.is_empty() {
-            return Err(at(Error::Refused(format!(
+            refused.push(at(Error::Refused(format!(
                 ":on{} posts {}, which is no claim in the channel: a page posts a claim in the \
                  channel by its `!` name, `(claim (:{bare} {{…}}) …)` sent as `(:{bare}! {{…}})`",
                 event.kind,
                 command,
                 bare = command.trim_end_matches('!'),
             ))));
+            continue;
         }
         let given: BTreeSet<String> = event
             .fields
@@ -3030,7 +3050,7 @@ fn posted(
                     crate::view::Input::Path(steps) => steps,
                     crate::view::Input::Value(value) => {
                         if field.kind.misfit(value).is_some() {
-                            return Err(at(Error::EventType(
+                            refused.push(at(Error::EventType(
                                 format!(
                                     ":on{} fills :{label} of {command} with `{value}`",
                                     event.kind
@@ -3061,12 +3081,13 @@ fn posted(
                                 relations,
                             )
                         }) {
-                            return Err(at(error));
+                            refused.push(at(error));
+                            continue;
                         }
                         if let Some(bound) = types.get(name)
                             && let Some(unfit) = unfit(&field.kind, bound)
                         {
-                            return Err(at(Error::Mistyped(Box::new(crate::Mistyped {
+                            refused.push(at(Error::Mistyped(Box::new(crate::Mistyped {
                                 write,
                                 variable: format!("?{name}"),
                                 declared: field.kind.form().to_string(),
@@ -3081,7 +3102,7 @@ fn posted(
                 };
                 let read = event_read_type(steps);
                 if !read_fits(read, &field.kind) {
-                    return Err(at(Error::EventType(
+                    refused.push(at(Error::EventType(
                         format!(
                             ":on{} fills :{label} of {command} with `.{}`",
                             event.kind,
@@ -3092,15 +3113,18 @@ fn posted(
                     )));
                 }
             }
-            let empty = event.fields.iter().find_map(|(label, input)| match input {
-                crate::view::Input::Variable(name) if optional.contains(name) => claim
-                    .iter()
-                    .find(|(field, kind)| field == label && !kind.optional)
-                    .map(|_| (label, name)),
-                _ => None,
-            });
-            if let Some((label, name)) = empty {
-                return Err(at(Error::Unfilled(
+            let empty = event
+                .fields
+                .iter()
+                .filter_map(|(label, input)| match input {
+                    crate::view::Input::Variable(name) if optional.contains(name) => claim
+                        .iter()
+                        .find(|(field, kind)| field == label && !kind.optional)
+                        .map(|_| (label, name)),
+                    _ => None,
+                });
+            for (label, name) in empty {
+                refused.push(at(Error::Unfilled(
                     event.kind.clone(),
                     command.clone(),
                     label.clone(),
@@ -3131,7 +3155,7 @@ fn posted(
                 said(&extra)
             ),
         };
-        return Err(at(Error::Refused(format!(
+        refused.push(at(Error::Refused(format!(
             ":on{} sends :{}: a handler gives every field its command declares and no other, \
              {}; {why}",
             event.kind,
@@ -3139,7 +3163,7 @@ fn posted(
             said(&declared.iter().collect::<Vec<_>>())
         ))));
     }
-    Ok(())
+    refused
 }
 
 /// Whether a field of type `field` holds what a view's premises bind the
@@ -3328,10 +3352,10 @@ fn read_fits(read: &str, kind: &Type) -> bool {
     }
 }
 
-/// The way inside `markup` to the handler of the event `kind` that
-/// posts `command`, the first so written: an element's member by its
-/// place, an attribute by its entry.
-fn handler_at(markup: &Syntax, kind: &str, command: &str) -> Option<Vec<Segment>> {
+/// Into `found`, the ways inside `markup`, itself at `at`, to the handlers
+/// of the event `kind` that post `command`, in the order they are written:
+/// an element's member by its place, an attribute by its entry.
+fn handlers_at(markup: &Syntax, kind: &str, command: &str, at: &[Segment], found: &mut Vec<Path>) {
     let posts = |entry: &Syntax| {
         let send = match entry {
             Syntax::Map(entries) => entries
@@ -3348,30 +3372,31 @@ fn handler_at(markup: &Syntax, kind: &str, command: &str) -> Option<Vec<Segment>
             _ => None,
         }) == Some(command)
     };
+    let inside = |segment: Segment| [at, &[segment]].concat();
     match markup {
-        Syntax::Tuple(items) => items.iter().enumerate().find_map(|(index, item)| {
-            let inside = match item {
-                Syntax::Map(entries) if index == 1 => {
-                    entries.iter().enumerate().find_map(|(at, (key, entry))| {
-                        let handler = matches!(key, Syntax::Reference(name)
-                            if name.strip_prefix("on/") == Some(kind));
-                        (handler && posts(entry)).then(|| vec![Segment::Value(at)])
-                    })
+        Syntax::Tuple(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let at = inside(Segment::Item(index));
+                match item {
+                    Syntax::Map(entries) if index == 1 => {
+                        for (place, (key, entry)) in entries.iter().enumerate() {
+                            let handler = matches!(key, Syntax::Reference(name)
+                                if name.strip_prefix("on/") == Some(kind));
+                            if handler && posts(entry) {
+                                found.push([at.as_slice(), &[Segment::Value(place)]].concat());
+                            }
+                        }
+                    }
+                    other => handlers_at(other, kind, command, &at, found),
                 }
-                other => handler_at(other, kind, command),
-            }?;
-            let mut path = vec![Segment::Item(index)];
-            path.extend(inside);
-            Some(path)
-        }),
-        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
-            operand.items.iter().enumerate().find_map(|(index, item)| {
-                let mut path = vec![Segment::Item(index)];
-                path.extend(handler_at(item, kind, command)?);
-                Some(path)
-            })
+            }
         }
-        _ => None,
+        Syntax::Application(operator, operand) if matches!(&**operator, Syntax::Reference(word) if word == crate::pattern::REST) => {
+            for (index, item) in operand.items.iter().enumerate() {
+                handlers_at(item, kind, command, &inside(Segment::Item(index)), found);
+            }
+        }
+        _ => {}
     }
 }
 

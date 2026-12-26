@@ -16,7 +16,8 @@ use crate::written::{Path, Segment};
 
 use super::claim::{Cardinality, Claim, Concept, Defined, Derivation, Relations, Type};
 use super::expand::{Expanded, Rule, Rules, Walk, owned, placed, several};
-use super::{Refusal, ask, is_fact, node_at, resolve};
+use super::resolve::Judged;
+use super::{Refusal, Refusals, ask, is_fact, node_at, resolve};
 
 /// What the phases made of a document.
 #[derive(Debug, Default)]
@@ -29,8 +30,8 @@ pub(crate) struct Phased {
     pub claims: BTreeSet<usize>,
     /// Author-declared claims, paired with the index of the pre-expansion form.
     pub declared: Vec<(usize, Claim)>,
-    /// The trees refused here, each with its refusal.
-    pub refused: BTreeMap<usize, Diagnostic>,
+    /// The trees refused here, each with its refusals.
+    pub refused: BTreeMap<usize, Vec<Diagnostic>>,
     /// The primitive forms of the rules each tree's folding reads derive
     /// by ([`super::fold`]): compiled before the tree's own, and laid
     /// over a select's read alone.
@@ -50,9 +51,74 @@ impl Phased {
             .unwrap_or_else(|| tree.clone());
         let mut path = vec![Segment::Item(at)];
         path.extend(inside);
-        self.refused
-            .insert(at, Diagnostic::refused(Some(form), path, error));
+        let said = Diagnostic::refused(Some(form), path, error);
+        let refused = self.refused.entry(at).or_default();
+        if !refused.contains(&said) {
+            refused.push(said);
+        }
     }
+
+    /// Refuse the form at `at`, `written` as its author wrote it, for
+    /// each of `refusals`, whose ways are into `read`, what it was read
+    /// as ([`way_as_written`]). A part of it already refused, or one a
+    /// part of which is, is not refused again.
+    fn refuse_each(&mut self, at: usize, written: &Syntax, read: &Syntax, refusals: Refusals) {
+        let said: Vec<Path> = self
+            .refused
+            .get(&at)
+            .into_iter()
+            .flatten()
+            .map(|refused| refused.path.get(1..).unwrap_or_default().to_vec())
+            .collect();
+        for (inside, error) in refusals {
+            let place = way_as_written(written, read, inside);
+            let again = said.iter().any(|said| {
+                !said.is_empty() && (place.starts_with(said) || said.starts_with(&place))
+            });
+            if !again {
+                self.refuse(at, written, (place, error));
+            }
+        }
+    }
+}
+
+/// The way into `written`, a form as its author wrote it, to the part
+/// `inside` is the way to in `read`, what the form was read as: a fold
+/// lifted out of its premises, an equality closed. The outermost part
+/// around it that is written as it is read says where; where none is, it
+/// is the whole form.
+fn way_as_written(written: &Syntax, read: &Syntax, inside: Path) -> Path {
+    let part = node_at(read, &inside);
+    if part.is_some() && node_at(written, &inside) == part {
+        return inside;
+    }
+    (1..=inside.len())
+        .find_map(|length| {
+            let (outer, inner) = inside.split_at(length);
+            let mut way = placed(written, node_at(read, outer)?)?;
+            way.extend(inner.iter().cloned());
+            Some(way)
+        })
+        .unwrap_or_default()
+}
+
+/// Each rule `form` stands for, resolved, or what each is refused for.
+fn resolved(
+    form: &Syntax,
+    rules: &Rules,
+    relations: &Relations,
+    judged: Judged,
+) -> Result<Vec<resolve::Resolved>, Refusals> {
+    let mut resolved = Vec::new();
+    let mut refused = Vec::new();
+    for core in &rules.expand_all(form)? {
+        match resolve::resolve_whole(core, relations, judged) {
+            Ok(rule) => resolved.push(rule),
+            Err(refusals) => refused.extend(refusals),
+        }
+    }
+    Refusals::gathered(refused)?;
+    Ok(resolved)
 }
 
 /// The names of the `dialog` domain the prelude writes itself.
@@ -1197,7 +1263,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         .claims
         .extend(phased.declared.iter().map(|(at, _)| *at));
     // What each display macro checks once the claims are declared: the
-    // commands its handlers post.
+    // commands its handlers post; and the forms refused for them.
+    let mut posting: BTreeSet<usize> = BTreeSet::new();
     for at in kept {
         if phased.refused.contains_key(&at) {
             continue;
@@ -1207,33 +1274,34 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         // A refusal is said at the written part: in the form the macro
         // took where it is written as it took it, or at the refused part
         // where a rule about syntax passed it through as written.
-        let checked = macros.iter().try_for_each(|(expander, site, path)| {
-            expander
-                .check(site, relations)
-                .map_err(|(inside, error)| match path {
-                    Some(path) => ([path.as_slice(), &inside].concat(), error),
-                    None => (
-                        node_at(site, &inside)
-                            .and_then(|part| placed(tree, part))
-                            .unwrap_or_default(),
-                        error,
-                    ),
-                })
-        });
-        if let Err(refusal) = checked {
-            phased.refuse(at, &written[at], refusal);
+        for (expander, site, path) in &macros {
+            for (inside, error) in expander.refusals(site, relations) {
+                let place = match path {
+                    Some(path) => [path.as_slice(), &inside].concat(),
+                    None => node_at(site, &inside)
+                        .and_then(|part| placed(tree, part))
+                        .unwrap_or_default(),
+                };
+                phased.refuse(at, &written[at], (place, error));
+                posting.insert(at);
+            }
         }
     }
     for at in primitives {
         if phased.refused.contains_key(&at) {
             continue;
         }
-        if let Err(refusal) = super::view::primitive_commands(&trees[at], relations) {
+        for refusal in super::view::primitive_commands(&trees[at], relations) {
             phased.refuse(at, &written[at], refusal);
+            posting.insert(at);
         }
     }
     for (at, tree) in trees.iter().enumerate() {
-        if phased.claims.contains(&at) || phased.refused.contains_key(&at) {
+        // A form whose handlers are refused is read on for what is wrong
+        // with its premises.
+        if phased.claims.contains(&at)
+            || (phased.refused.contains_key(&at) && !posting.contains(&at))
+        {
             continue;
         }
         // `(retract rule:…)`, a stored rule's entity alone: the rule
@@ -1276,66 +1344,67 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         // A select is lowered first, so a fault in its premises is refused
         // as the select's, in its words, before the rule a fold of it lays
         // over the same premises is resolved.
+        let mut refused = false;
+        let judged = match posting.contains(&at) {
+            true => Judged::Parts,
+            false => Judged::Whole,
+        };
         let mut asked = match ask::lower(tree, relations) {
             Ok(asked) => asked,
-            Err(refusal) => {
-                phased.refuse(at, tree, refusal);
-                continue;
+            Err(refusals) => {
+                refused = true;
+                phased.refuse_each(at, &written[at], tree, refusals);
+                None
             }
         };
         // The rules its folding reads derive by, each its primitive form.
         if let Some(lifted) = folds.get(&at) {
-            let resolved = lifted
-                .iter()
-                .map(|rule| {
-                    rules.expand_all(rule).and_then(|cores| {
-                        cores
-                            .iter()
-                            .map(|core| {
-                                resolve::resolve(core, relations)
-                                    .map(|resolved| resolved.primitive.form())
-                            })
-                            .collect::<Result<Vec<_>, _>>()
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>();
-            match resolved {
-                Ok(resolved) => {
-                    let mut laid: Vec<Syntax> = resolved.into_iter().flatten().collect();
-                    if let Some((mut claim, (fold, domain, name))) = heads.remove(&at) {
-                        let the = format!("{domain}/{name}");
-                        let named = super::fold::named(
-                            &fold,
-                            &the,
-                            &mut claim,
-                            &mut laid,
-                            asked.as_mut(),
-                            relations,
-                        )
-                        .map_err(|error| (Path::new(), error))
-                        .and_then(|named| Ok((named, Claim::read(&claim)?)));
-                        match named {
-                            Ok((named, claim)) => {
-                                relations.declare_transient(claim, named.clone());
-                                relations.answer_fold(named, domain, name);
-                            }
-                            Err(refusal) => {
-                                phased.refuse(at, tree, refusal);
-                                continue;
-                            }
-                        }
-                    } else {
-                        for (read, stored) in super::fold::renamed_by_rule(&mut laid, relations) {
-                            relations.store_fold(read, stored);
-                        }
+            let mut laid: Vec<Syntax> = Vec::new();
+            for rule in lifted {
+                match resolved(rule, rules, relations, judged) {
+                    Ok(resolved) => {
+                        laid.extend(resolved.iter().map(|resolved| resolved.primitive.form()));
                     }
-                    phased.folds.insert(at, laid);
-                }
-                Err(refusal) => {
-                    phased.refuse(at, tree, refusal);
-                    continue;
+                    Err(refusals) => {
+                        refused = true;
+                        phased.refuse_each(at, &written[at], rule, refusals);
+                    }
                 }
             }
+            if !refused {
+                if let Some((mut claim, (fold, domain, name))) = heads.remove(&at) {
+                    let the = format!("{domain}/{name}");
+                    let named = super::fold::named(
+                        &fold,
+                        &the,
+                        &mut claim,
+                        &mut laid,
+                        asked.as_mut(),
+                        relations,
+                    )
+                    .map_err(|error| (Path::new(), error))
+                    .and_then(|named| Ok((named, Claim::read(&claim)?)));
+                    match named {
+                        Ok((named, claim)) => {
+                            relations.declare_transient(claim, named.clone());
+                            relations.answer_fold(named, domain, name);
+                        }
+                        Err(refusal) => {
+                            phased.refuse(at, tree, refusal);
+                            continue;
+                        }
+                    }
+                } else {
+                    for (read, stored) in super::fold::renamed_by_rule(&mut laid, relations) {
+                        relations.store_fold(read, stored);
+                    }
+                }
+                phased.folds.insert(at, laid);
+            }
+        }
+        // What a select reads is read above, whether it is refused or not.
+        if refused && tree.applies() == Some("select") {
+            continue;
         }
         if let Some(lowered) = asked {
             phased
@@ -1345,13 +1414,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
         }
         // A form may stand for several rules, each its primitive form,
         // and each said to be the form's.
-        let resolved = rules.expand_all(tree).and_then(|cores| {
-            cores
-                .iter()
-                .map(|core| resolve::resolve(core, relations))
-                .collect::<Result<Vec<_>, _>>()
-        });
-        match resolved {
+        match resolved(tree, rules, relations, judged) {
             Ok(resolved) if resolved.is_empty() => {
                 phased.refuse(at, tree, (Path::new(), Error::Unknown(tree.to_string())));
             }
@@ -1370,7 +1433,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, rules: &mut Rule
                         .collect(),
                 );
             }
-            Err(refusal) => phased.refuse(at, tree, refusal),
+            Err(refusals) => phased.refuse_each(at, &written[at], tree, refusals),
         }
     }
     phased

@@ -82,6 +82,72 @@ use crate::written::{Path, Segment};
 /// A refusal of a phase, at the way into the form as written.
 pub type Refusal = (Path, Error);
 
+/// Why a form is refused: every problem of it that is one by itself, by
+/// the place it is written at. The same ones in every order the form is
+/// written in, one at least.
+///
+/// A problem that only follows from another is not among them: what a
+/// premise that is refused would have bound is not said to be unbound.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Refusals(Box<Refusal>, Vec<Refusal>);
+
+impl Refusals {
+    /// The refusals `found`, an error where there is one.
+    pub(crate) fn gathered(found: Vec<Refusal>) -> Result<(), Refusals> {
+        let mut found = found.into_iter();
+        match found.next() {
+            Some(first) => Err(Refusals::of(first, found)),
+            None => Ok(()),
+        }
+    }
+
+    /// `refusal` and `others`, by the place each is written at, and each
+    /// said once.
+    pub(crate) fn of(refusal: Refusal, others: impl IntoIterator<Item = Refusal>) -> Refusals {
+        let place = |(at, error): &Refusal| (at.clone(), error.to_string());
+        let mut others: Vec<Refusal> = others.into_iter().collect();
+        let mut first = refusal;
+        for other in &mut others {
+            if place(other) < place(&first) {
+                std::mem::swap(&mut first, other);
+            }
+        }
+        others.sort_by_cached_key(place);
+        others.dedup();
+        others.retain(|other| *other != first);
+        Refusals(Box::new(first), others)
+    }
+
+    /// The refusal of the problem written first.
+    pub(crate) fn first(self) -> Refusal {
+        *self.0
+    }
+
+    /// These, each error passed through `say`.
+    pub(crate) fn said(self, say: &dyn Fn(Error) -> Error) -> Refusals {
+        let said = |(at, error)| (at, say(error));
+        Refusals(
+            Box::new(said(*self.0)),
+            self.1.into_iter().map(said).collect(),
+        )
+    }
+}
+
+impl From<Refusal> for Refusals {
+    fn from(refusal: Refusal) -> Self {
+        Refusals(Box::new(refusal), Vec::new())
+    }
+}
+
+impl IntoIterator for Refusals {
+    type Item = Refusal;
+    type IntoIter = std::iter::Chain<std::iter::Once<Refusal>, std::vec::IntoIter<Refusal>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        std::iter::once(*self.0).chain(self.1)
+    }
+}
+
 /// Whether `word` types a value or a collection's key: a type,
 /// `keyword` or `any`, or `position`, the key of a positional relation,
 /// `{position entity}`. Written bare as a map's key it is a key type,
