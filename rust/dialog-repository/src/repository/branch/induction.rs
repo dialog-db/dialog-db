@@ -19,6 +19,11 @@
 //! layer is of the rest of its rules: it names the trees whose rules ran. When
 //! those go away too, it says at which mark they last ran beside.
 //!
+//! An effect a commit on the branch alone installs has met no layer. That is
+//! kept apart, in the `alone` cell, which only a commit that installs or saves
+//! an effect reads: saved again through a stack, the effect runs over what the
+//! branch alone did not show it.
+//!
 //! The cell is replica-local, beside the mark. A release that does not know
 //! it moves the mark and leaves it, so what it holds counts only for the
 //! revision it names: at any other mark nothing is owed.
@@ -27,7 +32,7 @@ use std::sync::Arc;
 
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 
 use dialog_corpus::Entity;
@@ -43,7 +48,54 @@ use crate::{Cell, CommitError, PublishError, ResolveError, Revision, TreeReferen
 /// What is owed at each mark a writer may leave the branch at.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Owed {
+    #[serde(default)]
     marks: Vec<OwedAt>,
+    /// Where the rules of an earlier release stopped here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inherited: Option<Inherited>,
+}
+
+#[cfg(test)]
+impl Owed {
+    /// Whether anything is owed at any mark.
+    pub(crate) fn owes(&self) -> bool {
+        !self.marks.is_empty()
+    }
+}
+
+/// What this replica held when a release that reads this first ran its rules.
+///
+/// A rule an earlier release stored is inert until `Branch::upgrade_rules`
+/// moves it, and the mark moves on meanwhile. What it had met is what the
+/// replica held where the earlier release left the mark, or, where none was
+/// left, what this release adopted as met. Written once a branch, before the
+/// mark first moves, and never moved. A store without it is read as if the
+/// rules stopped at the mark.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Inherited {
+    /// The tree of the primary there: none where the branch held nothing.
+    pub(crate) at: Option<TreeReference>,
+}
+
+impl Inherited {
+    /// Where they stopped, for a commit built on the tree `base` that is
+    /// about to move the mark `standing` on: there, or, where no rule ever
+    /// ran here, at `base`, which this release adopts as met.
+    ///
+    /// None where this release wrote the mark, and so has recorded it. A
+    /// mark it wrote at a head an earlier release minted does not tell, and
+    /// the cell is asked.
+    pub(crate) fn before(
+        standing: Option<&Revision>,
+        base: Option<&TreeReference>,
+    ) -> Option<Self> {
+        let at = match standing {
+            Some(mark) if !matches!(mark.format.level(), Ok(0)) => return None,
+            Some(mark) => Some(&mark.tree),
+            None => base,
+        };
+        Some(Self { at: at.cloned() })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,11 +112,33 @@ pub(crate) struct Owes {
     pub(crate) layers: Vec<Debt>,
     /// The layers whose own rules stand at an earlier mark.
     pub(crate) behind: Vec<Behind>,
+    /// What rules an upgrade moved are owed beside: they were inert while the
+    /// others ran over it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) moved: Vec<Late>,
 }
 
 impl Owes {
     pub(crate) fn is_empty(&self) -> bool {
-        self.layers.is_empty() && self.behind.is_empty()
+        self.layers.is_empty() && self.behind.is_empty() && self.moved.is_empty()
+    }
+}
+
+/// Rules of the primary that an upgrade moved, which stand at the mark with
+/// the others but for some layers: `owed` tells of each over which trees of it
+/// they ran. Of any other layer they are owed what the others are.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Late {
+    pub(crate) rules: BTreeSet<Entity>,
+    pub(crate) owed: Vec<Debt>,
+}
+
+impl Late {
+    /// What they are owed in all, where the others are owed `layers`.
+    pub(crate) fn with(&self, layers: &[Debt]) -> Vec<Debt> {
+        let own = |debt: &&Debt| self.owed.iter().any(|own| own.layer == debt.layer);
+        let others = layers.iter().filter(|debt| !own(debt));
+        self.owed.iter().chain(others).cloned().collect()
     }
 }
 
@@ -238,6 +312,15 @@ pub(crate) struct Owing {
 }
 
 impl Owing {
+    /// `debt`, which a commit that reads no layer leaves as it is.
+    pub(crate) fn still(debt: Debt) -> Self {
+        Self {
+            debt,
+            caught_up: false,
+            stands: Vec::new(),
+        }
+    }
+
     /// The debt once the commit left the layer at the tree `wrote`, where
     /// it wrote into it.
     pub(crate) fn after(self, wrote: Option<TreeReference>) -> Debt {
@@ -277,8 +360,31 @@ pub(crate) struct Lagging {
 pub(crate) struct Outstanding {
     pub(crate) layers: Vec<Owing>,
     pub(crate) behind: Vec<Lagging>,
+    /// The rules an upgrade moved, by what each is left owed beside the
+    /// others ([`Late`]).
+    pub(crate) moved: Vec<(BTreeSet<Entity>, Vec<Owing>)>,
     /// The rules the commit installed itself, which stand with the others.
     pub(crate) installed: BTreeSet<Entity>,
+    pub(crate) alone: Alone,
+}
+
+/// What a commit does to the effects known to have met no layer.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Alone {
+    /// Those it installs on the branch alone.
+    pub(crate) installed: BTreeSet<Entity>,
+    /// Those it runs, or installs, through a stack.
+    pub(crate) met: BTreeSet<Entity>,
+}
+
+impl Alone {
+    /// Do what `next` does after this.
+    pub(crate) fn extend(&mut self, next: Self) {
+        self.met.retain(|rule| !next.installed.contains(rule));
+        self.installed.retain(|rule| !next.met.contains(rule));
+        self.installed.extend(next.installed);
+        self.met.extend(next.met);
+    }
 }
 
 impl Outstanding {
@@ -326,9 +432,16 @@ impl Outstanding {
             }
             behind.push(left);
         }
+        let moved = self.moved.into_iter().filter_map(|(rules, owing)| {
+            let owed = stand(owing).owed;
+            let late = !rules.is_empty() && !owed.is_empty() && owed != now.owed;
+            late.then_some(Late { rules, owed })
+        });
+        let moved = moved.collect();
         Owes {
             layers: now.owed,
             behind,
+            moved,
         }
     }
 }
@@ -343,6 +456,8 @@ pub(crate) struct OwedCell(Arc<Held>);
 struct Held {
     cell: Cell<Owed>,
     clear: Clear,
+    /// The effects installed on the branch alone and in no stack since.
+    alone: Cell<BTreeSet<Entity>>,
 }
 
 /// The tree of the mark at which nothing is known to be owed, which spares
@@ -352,7 +467,12 @@ struct Held {
 /// Every handle of a branch one environment opens shares it, so the first
 /// commit of a handle opened again does not read the cell either.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Clear(Arc<RwLock<Option<TreeReference>>>);
+pub(crate) struct Clear(Arc<RwLock<Option<TreeReference>>>, Arc<RwLock<Moves>>);
+
+/// The rules the bodies of an earlier release in one tree move to, each with
+/// the entities that hold them there. The tree does not change, so it is read
+/// once.
+type Moves = Option<(TreeReference, Arc<BTreeMap<Entity, BTreeSet<Entity>>>)>;
 
 impl Clear {
     /// Whether nothing is known to be owed at the mark of tree `mark`.
@@ -363,12 +483,31 @@ impl Clear {
     fn set(&self, mark: Option<TreeReference>) {
         *self.0.write() = mark;
     }
+
+    /// What the bodies of `tree` move to, where it was read.
+    pub(crate) fn moves(
+        &self,
+        tree: &TreeReference,
+    ) -> Option<Arc<BTreeMap<Entity, BTreeSet<Entity>>>> {
+        let moves = self.1.read();
+        let (at, moves) = moves.as_ref()?;
+        (at == tree).then(|| moves.clone())
+    }
+
+    pub(crate) fn set_moves(
+        &self,
+        tree: TreeReference,
+        moves: Arc<BTreeMap<Entity, BTreeSet<Entity>>>,
+    ) {
+        *self.1.write() = Some((tree, moves));
+    }
 }
 
 impl OwedCell {
     pub(crate) fn of(branch: &BranchReference, clear: Clear) -> Self {
         Self(Arc::new(Held {
             cell: branch.cell("owed"),
+            alone: branch.cell("alone"),
             clear,
         }))
     }
@@ -376,6 +515,54 @@ impl OwedCell {
     /// What the handles of the branch share.
     pub(crate) fn clear(&self) -> Clear {
         self.0.clear.clone()
+    }
+
+    /// The effects installed on the branch alone and in no stack since:
+    /// `None` where the cell is of no form this release reads, which may name
+    /// any. It is left as it is, rather than fail a commit.
+    pub(crate) async fn alone<Env>(
+        &self,
+        env: &Env,
+    ) -> Result<Option<BTreeSet<Entity>>, CommitError>
+    where
+        Env: Provider<Resolve>,
+    {
+        match self.0.alone.resolve().perform(env).await {
+            Ok(_) => Ok(Some(self.0.alone.content().unwrap_or_default())),
+            Err(ResolveError::Decode(reason)) => {
+                tracing::warn!(reason, "the effects that met no layer do not decode");
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Note what a commit does to those effects, `did`, which has read them.
+    /// Nothing is written where that is nothing.
+    pub(crate) async fn note<Env>(&self, did: Alone, env: &Env) -> Result<(), CommitError>
+    where
+        Env: Provider<Publish> + Provider<Resolve>,
+    {
+        loop {
+            let held = self.0.alone.content().unwrap_or_default();
+            let mut alone = held.clone();
+            alone.retain(|rule| !did.met.contains(rule));
+            alone.extend(did.installed.iter().cloned());
+            if alone == held {
+                return Ok(());
+            }
+            match self.0.alone.publish(alone).perform(env).await {
+                Ok(()) => return Ok(()),
+                Err(PublishError::VersionMismatch { .. }) => {
+                    match self.0.alone.resolve().perform(env).await {
+                        Ok(_) => {}
+                        Err(ResolveError::Decode(_)) => return Ok(()),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     /// What is owed at `mark`. Read after the mark was, as it is written
@@ -442,6 +629,15 @@ impl OwedCell {
         Ok(Some((at, owed)))
     }
 
+    /// Where the rules of an earlier release stopped, where it is recorded.
+    pub(crate) async fn inherited<Env>(&self, env: &Env) -> Result<Option<Inherited>, CommitError>
+    where
+        Env: Provider<Resolve>,
+    {
+        self.resolve(env).await?;
+        Ok(self.0.cell.content().and_then(|owed| owed.inherited))
+    }
+
     /// Read the cell. `false` where what it holds is of no form this
     /// release reads: nothing is told from it then, and it is left as it
     /// is, rather than fail every commit.
@@ -471,6 +667,33 @@ impl OwedCell {
             .unwrap_or_default()
     }
 
+    /// Read what [`record`](Self::record) needs of the cell, before the head
+    /// is published: a read that fails then fails a commit that has not
+    /// landed. Gives `inherited` where it is to be recorded.
+    ///
+    /// A commit that owes nothing on a mark this release wrote reads
+    /// nothing.
+    pub(crate) async fn prepare<Env>(
+        &self,
+        inherited: Option<Inherited>,
+        owes: &Owes,
+        env: &Env,
+    ) -> Result<Option<Inherited>, CommitError>
+    where
+        Env: Provider<Resolve>,
+    {
+        // A handle that knows that nothing is owed has not read the cell,
+        // and a write needs it as it stands.
+        let unread = !owes.is_empty() && self.0.cell.content().is_none();
+        if inherited.is_none() && !unread {
+            return Ok(None);
+        }
+        let read = self.resolve(env).await?;
+        let held = self.0.cell.content();
+        let recorded = held.is_some_and(|owed| owed.inherited.is_some());
+        Ok(inherited.filter(|_| read && !recorded))
+    }
+
     /// Record that `owes` is owed at `tip`, the revision the mark, last
     /// seen at `standing`, is about to move to. Nothing is written where
     /// nothing is owed at it.
@@ -478,18 +701,26 @@ impl OwedCell {
     /// What is owed at `standing` is kept, as the mark may never move, and
     /// so is what is owed at a later revision, which another writer is
     /// moving it to.
+    ///
+    /// `inherited` is written with it, where none is recorded.
     pub(crate) async fn record<Env>(
         &self,
         standing: Option<Edition>,
         tip: &Revision,
         owes: Owes,
+        inherited: Option<Inherited>,
         env: &Env,
     ) -> Result<(), CommitError>
     where
         Env: Provider<Publish> + Provider<Resolve>,
     {
-        while self.held(tip) != owes {
+        loop {
             let mut owed = self.0.cell.content().unwrap_or_default();
+            let recorded = inherited.is_none() || owed.inherited.is_some();
+            if recorded && self.held(tip) == owes {
+                break;
+            }
+            owed.inherited = owed.inherited.or_else(|| inherited.clone());
             owed.marks.retain(|owed| {
                 owed.at != *tip && standing.is_none_or(|standing| owed.at.edition >= standing)
             });
@@ -511,6 +742,43 @@ impl OwedCell {
         }
         let clear = owes.is_empty().then(|| tip.tree.clone());
         self.0.clear.set(clear);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use anyhow::Result;
+    use dialog_storage::{CborEncoder, Encoder};
+    use serde::{Deserialize, Serialize};
+
+    use super::{Inherited, Owed};
+
+    /// The cell as a build before `inherited` wrote and read it.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct Before {
+        marks: Vec<()>,
+    }
+
+    /// A cell stored before the field is read, and one stored with it is
+    /// read by a build that does not know the field.
+    #[dialog_common::test]
+    async fn it_reads_a_cell_stored_without_the_inherited_place() -> Result<()> {
+        let (_, bytes) = CborEncoder.encode(&Before { marks: vec![] }).await?;
+        let owed: Owed = CborEncoder.decode(&bytes).await?;
+        assert_eq!(owed, Owed::default());
+
+        let owed = Owed {
+            marks: Vec::new(),
+            inherited: Some(Inherited { at: None }),
+        };
+        let (_, bytes) = CborEncoder.encode(&owed).await?;
+        assert_eq!(CborEncoder.decode::<Owed>(&bytes).await?, owed);
+        let before: Before = CborEncoder.decode(&bytes).await?;
+        assert!(before.marks.is_empty());
         Ok(())
     }
 }
