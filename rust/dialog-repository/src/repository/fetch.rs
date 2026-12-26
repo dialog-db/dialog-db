@@ -37,7 +37,7 @@ use std::task::{Context, Poll};
 
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{FetchBudget, Likelihood, PreloadQueue, PreloadRequest, Selector};
-use futures_util::future::join;
+use futures_util::future::{join, join_all};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{Stream, StreamExt as _};
 
@@ -90,7 +90,7 @@ impl Future for Job<'_> {
 
 /// How many lookups of rows an evaluation holds ([`Likelihood::Needed`])
 /// are walked at once.
-const NEEDED_LIMIT: usize = 256;
+const NEEDED_LIMIT: usize = 1024;
 
 /// A stream that also drives the env's [`PreloadQueue`]: polling it
 /// executes queued preload hints, borrowing `env` for exactly the
@@ -191,11 +191,18 @@ where
             let selector = Arc::new(selector);
             let walked = selector.clone();
             let future = async move {
-                for source in sources {
-                    // Warming is advisory: an error ends this source's
-                    // walk silently, and the demand read that actually
-                    // needs the data owns the failure.
-                    let _ = warm_source(source, &routes, env, &walked, likelihood).await;
+                // Warming is advisory: an error ends a source's walk
+                // silently, and the demand read that actually needs the
+                // data owns the failure.
+                let warm = |source| warm_source(source, &routes, env, &walked, likelihood);
+                if likelihood == Likelihood::Needed {
+                    // What will be read in every source is not guessed at,
+                    // so no source waits for the one before it.
+                    join_all(sources.into_iter().map(warm)).await;
+                } else {
+                    for source in sources {
+                        let _ = warm(source).await;
+                    }
                 }
                 likelihood
             };

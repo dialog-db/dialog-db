@@ -14,6 +14,57 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a range of the values of a one-valued relation waits for no more than it has to
+
+[#1694](https://github.com/dialog-db/dialog-db/issues/1694).
+
+A read of the values in a range, `(?p :v/size ?v) (?v < 100)`, finds its rows
+by their values and then looks up each row's cell for its winner. On a replica
+that holds none of the database each of those lookups can be another block, and
+they were asked for a few at a time: 5,950 of 6,000 rows took 26 round trips
+and 184 blocks where the whole relation takes 3 and 12. The same held for one
+value that many entities have, `(?p :v/state "open")`.
+
+What this changes for you:
+
+- Where something has to be fetched, the index over the range and the index
+  over the relation are read first, side by side. A range that holds as many
+  rows as the relation has leaves is then read as the relation is, all its
+  blocks asked for together: that range takes 2 round trips and 12 blocks.
+- A smaller range looks its cells up beside the relation's others and asks for
+  all of them at once. 50 rows take 3 round trips, where they took up to 6.
+- A relation of eight blocks or fewer is read whole for any range of it, so a
+  range of one row in such a relation may fetch up to eight blocks where it
+  fetched three.
+- Where a relation was read whole, a subscription to the range looks at each
+  change of the relation, and re-derives the entities that changed, in the range
+  or not.
+- Where the query goes on to read more of each entity it found, as
+  `(?p :v/name ?n)` beside the range, each cell is looked up beside what else
+  its entity has. Those are the blocks that are read next, so none is fetched
+  that was not before.
+  5,950 rows with one more field take 8 round trips, where they
+  took 21. Reading the two fields of the whole relation takes 3, as before.
+- The lookups a query holds rows for wait in a queue that kept 1,024 of them
+  and dropped the oldest, so a query of several relations lost the ones it
+  needed next, each then a round trip of its own. It now keeps 2,048 of each
+  relation and 8,192 of all, about 5.5 MB at most for one query while it runs.
+  A range of 5,950 rows read with six other fields took 152 round trips and
+  takes 10.
+- The answers are the same. Their order may differ: a range read as the whole
+  relation gives its rows by entity, not by value. Neither order was promised.
+- Nothing changes where no remote is read from.
+- An environment of your own that queries are evaluated in (`dialog_query::Scope`)
+  provides `dialog_corpus::Measure` too. One that fetches nothing answers
+  `Ok(None)`.
+
+Why: a comparison added to a query made it wait up to thirteen times as long as
+the query without it.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).

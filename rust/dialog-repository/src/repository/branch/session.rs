@@ -13,9 +13,10 @@ use dialog_corpus::history::Edition;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::{
-    AtHand, Changes, DialogCorpusError, Entity, Estimate, Fact, FactStream, FactView, Holding,
-    LayerIndex, Layered, Likelihood, Lookahead, Outlook, Overlaid, Preload, PreloadQueue,
-    PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation, Statement, sort_key,
+    AtHand, Changes, DialogCorpusError, Entity, Estimate, Extent, Fact, FactStream, FactView,
+    Holding, LayerIndex, Layered, Likelihood, Lookahead, Measure, Measuring, Outlook, Overlaid,
+    Preload, PreloadQueue, PreloadRequest, Select, SelectIn, Selector, SortKey, Speculation,
+    Statement, sort_key,
 };
 use dialog_corpus::{Relation as CorpusRelation, Standing, Value};
 use dialog_effects::archive::{ArchiveError, Get, Put};
@@ -962,7 +963,7 @@ pub(crate) struct Ahead {
     /// The lookups of rows the query holds ([`Likelihood::Needed`]). They
     /// are the query's own: no other evaluation drives them, and they end
     /// with it. Made for the first of them, as most queries hold none.
-    needed: OnceLock<Box<PreloadQueue>>,
+    needed: OnceLock<Box<Wanted>>,
     /// How many rows the query's premises hold ahead between them.
     held: AtomicUsize,
 }
@@ -976,8 +977,7 @@ impl Ahead {
 
     /// The next lookup of a row the query holds.
     pub(crate) fn needed(&self) -> Option<Selector<Constrained>> {
-        let (selector, _) = self.needed.get()?.next(true, false)?;
-        Some(selector)
+        self.needed.get()?.take()
     }
 }
 
@@ -2686,6 +2686,29 @@ impl Provider<Estimate> for QueryEnv<'_> {
     }
 }
 
+// The extent of a range, over every line, as the estimate above is. Asked to
+// choose what to fetch, so there is none where nothing can be.
+#[dialog_capability::provider]
+impl Provider<Measure> for QueryEnv<'_> {
+    async fn execute(&self, input: Measuring) -> Result<Option<Extent>, DialogCorpusError> {
+        if !self.fetches() {
+            return Ok(None);
+        }
+        let env: &dyn TreeEnv = self.env;
+        let extents = of_each(&self.sources, |_, source| {
+            let selector = input.selector.clone();
+            crate::Select::from_view(source.as_view(), selector).extent(input.nodes, env)
+        });
+        let mut total: Option<Extent> = None;
+        for extent in extents.await {
+            if let Some(extent) = extent? {
+                total = Some(total.unwrap_or_default().and(extent));
+            }
+        }
+        Ok(total)
+    }
+}
+
 #[dialog_capability::provider]
 impl Provider<AtHand> for QueryEnv<'_> {
     async fn execute(&self, input: Selector<Constrained>) -> bool {
@@ -2728,15 +2751,12 @@ impl Provider<Preload> for QueryEnv<'_> {
         // A lookup of a row this query holds is this query's own: taken
         // where its rows are driven, and by nobody else's queue.
         if input.likelihood == Likelihood::Needed {
-            return self.ahead.ambient.get().is_some()
-                && self
-                    .ahead
-                    .needed
-                    .get_or_init(Box::default)
-                    .preload(PreloadRequest {
-                        likelihood: Likelihood::Likely,
-                        ..input
-                    });
+            if self.ahead.ambient.get().is_none() {
+                return false;
+            }
+            let needed = self.ahead.needed.get_or_init(Box::default);
+            needed.add(input.selector);
+            return true;
         }
         Provider::<Preload>::execute(self.env, input).await
     }
@@ -6743,10 +6763,12 @@ impl Branch {
 /// (committed, head-cached) and transient (overlay, fresh) layers must
 /// satisfy.
 mod keys;
+mod wanted;
 pub(crate) use keys::KeysRequest;
 #[cfg(test)]
 pub(crate) use keys::rows_in_order;
 pub use keys::{CollectionKeys, KeysQuery};
+use wanted::Wanted;
 
 #[cfg(test)]
 mod rule_tests {

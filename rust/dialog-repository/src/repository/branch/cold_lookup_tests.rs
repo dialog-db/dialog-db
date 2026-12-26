@@ -48,6 +48,10 @@ const HELD: usize = 40;
 /// leaves alone take 9.
 const TRIPS: usize = 5;
 
+/// The same of one-valued fields. The rows that hold the text are counted
+/// before they are read, and so asked for all at once.
+const TRIPS_OF_ONE: usize = 4;
+
 /// The same for the commit whose effect reads them.
 const COMMIT_TRIPS: usize = 7;
 
@@ -217,14 +221,14 @@ async fn replica_of(
 
 #[dialog_common::test]
 async fn it_looks_up_the_rows_a_read_holds_together() -> Result<()> {
-    for cardinality in ["many", "one"] {
+    for (cardinality, trips) in [("many", TRIPS), ("one", TRIPS_OF_ONE)] {
         for order in Order::ALL {
             let (env, branch) = cold_replica().await?;
             let source = branch.query();
             let read = source.select(query(cardinality)?).perform(&env);
             let (rows, rounds) = env.rounds(order, read.try_collect::<Vec<_>>()).await;
             assert_eq!(rows?.len(), HELD);
-            assert_eq!(rounds.len(), TRIPS, "{cardinality}, {order:?}: {rounds:?}");
+            assert_eq!(rounds.len(), trips, "{cardinality}, {order:?}: {rounds:?}");
         }
     }
     Ok(())

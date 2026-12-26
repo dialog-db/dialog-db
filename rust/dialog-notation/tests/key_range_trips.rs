@@ -406,6 +406,7 @@ fn most(name: &str, layers: usize) -> (u64, u64) {
 /// are written, whatever names the list and in either order.
 #[tokio::test(start_paused = true)]
 async fn it_waits_for_a_window_alone_however_it_is_written() -> Result<()> {
+    let _alone = crate::COUNTED.lock().await;
     let mut over = Vec::new();
     for layers in [1, 3] {
         let (few, many) = (site(layers, 0).await?, site(layers, ENTRIES).await?);

@@ -1,0 +1,163 @@
+//! Which way a range is read, and that every way answers the same.
+
+use super::super::super::all::AttributeQueryAll;
+use super::super::cell_of;
+use super::{Way, choose};
+use crate::attribute::query::AttributeQuery;
+use crate::planner::Planner;
+use crate::selection::{Match, Selection};
+use crate::session::RuleRegistry;
+use crate::source::test::TestEnv;
+use crate::types::Any;
+use crate::{Cardinality, Entity, Environment, Premise, Proposition, Term, Value, the};
+use dialog_corpus::Selector;
+use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use std::collections::BTreeSet;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+/// More rows than the few leaves a relation is read whole for.
+const SIZE: u64 = 5_000;
+
+/// A second claim of a cell adds this to the first one's number.
+const APART: u64 = 100_000;
+
+fn number(value: u64) -> Value {
+    Value::UnsignedInt(value.into())
+}
+
+/// The rows of a range of a one-valued relation are the winners that lie in
+/// it, whether it is read by the range with all at hand, or, with nothing at
+/// hand, by the range or by the whole relation. Fifty cells hold two claims,
+/// one in some of the ranges and one outside, and which of them wins differs
+/// from cell to cell.
+#[dialog_common::test]
+async fn it_answers_a_range_alike_whichever_way_it_is_read() -> anyhow::Result<()> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &profile).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    let entities: Vec<Entity> = (0..SIZE)
+        .map(|at| format!("item:{}", at * 7_919 % SIZE).parse())
+        .collect::<Result<_, _>>()?;
+    let size = the!("item/size");
+    // Both claims of a cell in one commit stand equal, so the election is
+    // decided by their hashes.
+    let mut claims = branch.transaction();
+    for (entity, at) in entities.iter().zip(0..) {
+        claims = claims.assert(size.clone().of(entity.clone()).is(at));
+        if at % 100 == 0 {
+            claims = claims.assert(size.clone().of(entity.clone()).is(at + APART));
+        }
+    }
+    claims.commit().publish().perform(&operator).await?;
+
+    let held = TestEnv::new(&branch, &operator, RuleRegistry::new());
+    let cold = TestEnv::new(&branch, &operator, RuleRegistry::new()).holding_nothing();
+    let read = async |env: &TestEnv<'_>, bounds: Option<(u64, u64)>, pinned: Option<u64>| {
+        let mut premises = vec![Premise::Assert(Proposition::Attribute(Box::new(
+            AttributeQuery::new(
+                Term::from(size.clone()),
+                Term::<Entity>::var("item"),
+                Term::<Any>::var("size"),
+                Term::blank(),
+                Some(Cardinality::One),
+            ),
+        )))];
+        if let Some((from, to)) = bounds {
+            let var = || Term::<Any>::var("size");
+            premises.push(var().at_least(Term::<Any>::Constant(number(from))));
+            premises.push(var().less_than(Term::<Any>::Constant(number(to))));
+        }
+        let mut given = Match::new();
+        let mut scope = Environment::new();
+        if let Some(value) = pinned {
+            given.bind(&Term::<Any>::var("size"), number(value))?;
+            scope.add("size");
+        }
+        let plan = Planner::from(premises).plan(&scope)?;
+        let found = Selection::try_vec(plan.evaluate(given.seed(), env)).await?;
+        let mut rows = Vec::new();
+        for row in &found {
+            let item = row.lookup(&Term::<Any>::var("item"))?.content()?;
+            let size = row.lookup(&Term::<Any>::var("size"))?.content()?;
+            let (Value::Entity(item), Value::UnsignedInt(size)) = (item, size) else {
+                anyhow::bail!("an item has a number");
+            };
+            rows.push((item.to_string(), size as u64));
+        }
+        let distinct: BTreeSet<_> = rows.iter().cloned().collect();
+        anyhow::ensure!(distinct.len() == rows.len(), "a cell answers once");
+        Ok::<_, anyhow::Error>(distinct)
+    };
+
+    let winners = read(&held, None, None).await?;
+    assert_eq!(winners.len() as u64, SIZE);
+    let second = winners.iter().filter(|(_, size)| *size >= APART).count();
+    assert!((5..45).contains(&second), "each claim wins some: {second}");
+
+    let whole = Selector::new().the(size.clone().into());
+    let ranged = |from, to| {
+        let range = whole.clone();
+        range.is_at_least(number(from)).is_less_than(number(to))
+    };
+    let resolved = AttributeQueryAll::lookup(
+        Term::from(size.clone()),
+        Term::blank(),
+        Term::blank(),
+        Term::blank(),
+    );
+    let beside = |rows| Way::Range {
+        rows: Some(rows),
+        beside: true,
+    };
+    // A key range ends with its bound, so the bound itself is counted too.
+    for (from, to, way) in [
+        (0, SIZE, Way::Whole),
+        (1, SIZE - 1, Way::Whole),
+        (2_500, 2_503, beside(4)),
+        (2_490, 2_530, beside(41)),
+        (APART, 2 * APART, beside(50)),
+        (SIZE, APART, beside(1)),
+    ] {
+        let cell = |row: &_| cell_of(row, &resolved);
+        let (range, whole) = (ranged(from, to), whole.clone());
+        let chosen = choose(&held, range.clone(), Some(whole.clone()), cell).await;
+        assert_eq!(chosen, Way::LOCAL, "{from}..{to}, at hand");
+        let chosen = choose(&cold, range.clone(), Some(whole), cell).await;
+        assert_eq!(chosen, way, "{from}..{to}, to fetch");
+        let followed = choose(&cold, range, None, cell).await;
+        assert!(
+            matches!(
+                followed,
+                Way::Range {
+                    rows: Some(_),
+                    beside: false
+                }
+            ),
+            "{from}..{to}, its entities read on: {followed:?}"
+        );
+
+        let expected: BTreeSet<_> = winners
+            .iter()
+            .filter(|(_, size)| (from..to).contains(size))
+            .cloned()
+            .collect();
+        for (env, said) in [(&held, "at hand"), (&cold, "to fetch")] {
+            let rows = read(env, Some((from, to)), None).await?;
+            assert_eq!(rows, expected, "{from}..{to}, {said}");
+        }
+    }
+    // One value, in cells it wins and cells it loses.
+    for value in [0, 100, 200, 300, 301, APART, APART + 100, APART + 200] {
+        let expected: BTreeSet<_> = winners
+            .iter()
+            .filter(|(_, size)| *size == value)
+            .cloned()
+            .collect();
+        for env in [&held, &cold] {
+            assert_eq!(read(env, None, Some(value)).await?, expected, "{value}");
+        }
+    }
+    Ok(())
+}

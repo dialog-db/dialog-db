@@ -16,6 +16,11 @@
 // a program, so they are here once for each file that does.
 #![allow(clippy::duplicate_mod)]
 
+/// Held by a test that counts what the simulated remote is asked, while it
+/// counts: under `cargo test` the counters are one for all tests.
+#[cfg(not(target_arch = "wasm32"))]
+static COUNTED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[path = "accepted.rs"]
 mod accepted;
 #[path = "answer_places.rs"]
@@ -350,6 +355,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "value_range_trips.rs"]
+mod value_range_trips;
 #[path = "view.rs"]
 mod view;
 #[path = "view_shapes.rs"]

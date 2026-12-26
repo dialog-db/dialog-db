@@ -1,4 +1,5 @@
 use dialog_capability::Command;
+pub use dialog_search_tree::Extent;
 
 use crate::selector::Constrained;
 use crate::{DialogCorpusError, Selector};
@@ -25,6 +26,35 @@ impl Command for Estimate {
     /// when the tree is empty or the estimate is unavailable, in which case a
     /// caller should treat the range as unknown (maximally broad).
     type Output = Result<Option<u64>, DialogCorpusError>;
+}
+
+/// Command for asking how many facts a selector's key range spans and how
+/// many leaves hold them, read from the index alone: no leaf is read.
+///
+/// A scan of the range reads those index nodes before its first leaf, so
+/// asking first adds nothing to what it reads or waits for, where
+/// [`Estimate`] reads the leaves at the range's edges too. For a reader with
+/// two ranges to choose between, by the blocks each would fetch.
+pub struct Measure;
+
+/// What a [`Measure`] is asked of.
+#[derive(Debug, Clone)]
+pub struct Measuring {
+    /// The facts whose range is measured.
+    pub selector: Selector<Constrained>,
+    /// How many index nodes the range covers whole may be read as well, where
+    /// there are no more: 0 to read only those a scan begins with. A reader
+    /// that goes on to look up facts anywhere in the range reads them anyway,
+    /// and here they are read side by side.
+    pub nodes: usize,
+}
+
+impl Command for Measure {
+    type Input = Measuring;
+    /// `None` when the tree is empty, when nothing is known of the range, and
+    /// where nothing can be fetched, so that one read waits for no more than
+    /// the other.
+    type Output = Result<Option<Extent>, DialogCorpusError>;
 }
 
 /// Command for asking whether what a selector reads is held locally, without

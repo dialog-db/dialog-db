@@ -1,5 +1,5 @@
 use super::all::{AttributeQueryAll, Placed, Placement};
-use super::pipelined;
+use super::{pipelined, pipelined_over};
 use crate::Claim;
 use crate::Value;
 use crate::attribute::Relation;
@@ -18,7 +18,10 @@ use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
-use dialog_corpus::{DialogCorpusError, Fact, FactView, LayerIndex, Layered, Select, SelectIn};
+use dialog_corpus::{
+    DialogCorpusError, Fact, FactView, LayerIndex, Layered, Likelihood, Preload, PreloadRequest,
+    Select, SelectIn,
+};
 use futures_util::StreamExt as _;
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -26,6 +29,9 @@ use std::fmt::Display;
 use std::fmt::{Formatter, Result as FmtResult};
 use std::mem::take;
 use std::pin::Pin;
+
+mod way;
+use way::{Way, choose};
 
 /// An election winner: the fact and the standing it was stored with.
 type Winner = (Fact, Option<(Edition, [u8; 32])>);
@@ -85,15 +91,21 @@ fn elect(
 
 /// The `(attribute, entity)` lookup [`challenge`] verifies `candidate`
 /// against: every stored value of the candidate's attribute on its
-/// entity, among which the winner is elected.
+/// entity, among which the winner is elected. They are looked for `beside`
+/// the attribute's facts of other entities where that is what is at hand
+/// ([`Way`]).
 fn challenged(
     source: &Term<Record>,
     candidate: &Match,
     layer: Option<&Term<Entity>>,
+    beside: bool,
 ) -> Result<Selector<Constrained>, EvaluationError> {
     let claim = candidate.prove(source)?;
     let attribute = CorpusRelation::try_from(Value::from(claim.the().clone()))?;
-    let selector = Selector::new().the(attribute).of(claim.of().clone());
+    let mut selector = Selector::new().the(attribute).of(claim.of().clone());
+    if beside {
+        selector = selector.by_attribute();
+    }
     // A read of one layer, and one that binds each row's, elects within
     // the layer: the challengers are the layer's own, the one the read
     // names or the candidate's `in` binding. Any other read elects across
@@ -378,6 +390,20 @@ where
     }
 }
 
+/// The lookup [`challenged`] makes for `row`, one that `scan` found, which
+/// names its relation and binds no layer of its own.
+fn cell_of(row: &FactView, scan: &AttributeQueryAll) -> Option<Selector<Constrained>> {
+    let Term::Constant(the) = scan.the() else {
+        return None;
+    };
+    let the = CorpusRelation::try_from(the.clone()).ok()?;
+    let cell = Selector::new().the(the).of(row.entity().ok()?);
+    Some(match scan.pinned_layer() {
+        Some(layer) => cell.in_layer(layer.clone()),
+        None => cell,
+    })
+}
+
 /// The rows of `resolved`, `selector` with what `base` binds, that a cell's
 /// winner is then checked against. A number another read bound is read anew,
 /// by `selector`'s type; any other value is found as it is. Boxed here, so
@@ -542,6 +568,7 @@ fn challenge<'a, Env>(
     selector: AttributeQueryAll,
     ranking: Option<Ranking>,
     candidate: Match,
+    beside: bool,
 ) -> impl Selection + 'a
 where
     Env: crate::Scope<'a>,
@@ -565,7 +592,7 @@ where
         }
         let challengers = Provider::<Select<'_>>::execute(
             env,
-            challenged(selector.source(), &candidate, selector.elected_layer())?,
+            challenged(selector.source(), &candidate, selector.elected_layer(), beside)?,
         )
         .await?;
 
@@ -611,6 +638,7 @@ fn challenge_range<'a, Env>(
     ranking: Option<Ranking>,
     base: Match,
     candidate: Match,
+    beside: bool,
 ) -> impl Selection + 'a
 where
     Env: crate::Scope<'a>,
@@ -619,7 +647,7 @@ where
         let claim = candidate.prove(selector.source())?;
         let challengers = Provider::<Select<'_>>::execute(
             env,
-            challenged(selector.source(), &candidate, selector.elected_layer())?,
+            challenged(selector.source(), &candidate, selector.elected_layer(), beside)?,
         )
         .await?;
         let mut winner: Option<FactView> = None;
@@ -709,6 +737,14 @@ impl AttributeQueryOnly {
     pub(crate) fn ranged(self) -> Self {
         Self {
             query: self.query.ranged(),
+            ranking: self.ranking,
+        }
+    }
+
+    /// See [`AttributeQueryAll::followed`].
+    pub(crate) fn followed(self) -> Self {
+        Self {
+            query: self.query.followed(),
             ranking: self.ranking,
         }
     }
@@ -847,6 +883,9 @@ impl AttributeQueryOnly {
     /// - **Sliding window**: entity known (EAV), or attribute known without
     ///   value (AEV). Results are grouped by `(attribute, entity)` so we
     ///   pick the winner in a single pass.
+    ///   So is a range on the value where nothing is at hand and the relation
+    ///   is read whole for it, which waits for fewer round trips (see
+    ///   [`choose`]): the winners outside the range are passed over.
     /// - **Challenge**: value known without entity ({is}, {the, is}, {of, is}
     ///   without entity), or a range on the value with the entity free. Each
     ///   candidate is verified by a secondary `(attribute, entity)` lookup
@@ -898,6 +937,13 @@ impl AttributeQueryOnly {
         // so an unboxed input sat in its state twice, and returning the
         // generator unboxed copied the whole state again at every layer
         // that wrapped or boxed it (several KiB per scan step, per row).
+        // For how many more rows which read finds what they ask for is
+        // chosen ([`choose`]). A relation read whole for one row is at hand
+        // for the next, and to read it again costs time and no wait. For few
+        // rows that is less than what their ranges would wait for, and not
+        // for many. None is chosen once a read has nothing to wait for.
+        let mut choices: usize = 16;
+        let mut way = Way::LOCAL;
         // Decided on the first row, not per invocation: a scan probed once
         // per row of the step before it often yields nothing at all.
         let mut placement: Option<Placement> = None;
@@ -931,7 +977,44 @@ impl AttributeQueryOnly {
                     && !resolved.binds_layer()
                     && !resolved.by_place();
 
-                if entity_known || (attribute_known && !value_known && !ranged) {
+                // What an earlier row found at hand, the next one looks for
+                // in the same place.
+                if let Way::Range { rows, .. } = &mut way {
+                    *rows = None;
+                } else {
+                    way = Way::LOCAL;
+                }
+                if attribute_known
+                    && !entity_known
+                    && choices > 0
+                    && (ranged || value_known)
+                    && !resolved.binds_layer()
+                    && !resolved.by_place()
+                {
+                    choices -= 1;
+                    let relation = AttributeQueryAll::lookup(
+                        resolved.the().clone(),
+                        Term::blank(),
+                        Term::blank(),
+                        resolved.cause().clone(),
+                    )
+                    .with_layer(resolved.layer().clone());
+                    way = Box::pin(choose(
+                        env,
+                        selector.selecting(&resolved, &base)?,
+                        (!selector.is_followed())
+                            .then(|| (&relation).try_into())
+                            .transpose()?,
+                        |row| cell_of(row, &resolved),
+                    ))
+                    .await;
+                    if way == Way::LOCAL {
+                        choices = 0;
+                    }
+                }
+
+                let whole = way == Way::Whole;
+                if entity_known || whole || (attribute_known && !value_known && !ranged) {
                     // Sliding window path.
                     let electing = selector.reading(&resolved, &base);
                     let scan = AttributeQueryAll::lookup(
@@ -942,6 +1025,18 @@ impl AttributeQueryOnly {
                     )
                     .with_layer(resolved.layer().clone());
                     let input: Selector<Constrained> = (&scan).try_into()?;
+                    if whole {
+                        // Every leaf of it is read, and the index over them
+                        // is held already: ask for them all at once.
+                        Provider::<Preload>::execute(
+                            env,
+                            PreloadRequest {
+                                selector: input.clone(),
+                                likelihood: Likelihood::Needed,
+                            },
+                        )
+                        .await;
+                    }
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row
@@ -1023,8 +1118,12 @@ impl AttributeQueryOnly {
                     // into the leaf the challenge is already fetching.
                     let source = selector.source().clone();
                     let elected_layer = selector.elected_layer().cloned();
-                    let candidates = Box::pin(pipelined(candidates, env, move |candidate| {
-                        challenged(&source, candidate, elected_layer.as_ref()).ok()
+                    let (rows, beside) = match way {
+                        Way::Range { rows, beside } => (rows, beside),
+                        Way::Whole => (None, false),
+                    };
+                    let candidates = Box::pin(pipelined_over(candidates, env, rows, move |candidate| {
+                        challenged(&source, candidate, elected_layer.as_ref(), beside).ok()
                     }));
                     // Each cell gives one row, and a range can find a cell twice.
                     let mut answered: HashSet<(Relation, Entity, Option<Box<Value>>)> = HashSet::new();
@@ -1079,6 +1178,7 @@ impl AttributeQueryOnly {
                                 ranking.clone(),
                                 base.clone(),
                                 candidate,
+                                beside,
                             ));
                             for await row in verified {
                                 answered.insert(cell.clone());
@@ -1086,7 +1186,7 @@ impl AttributeQueryOnly {
                             }
                             continue;
                         }
-                        let verified = Box::pin(challenge(env, selector.clone(), ranking.clone(), candidate));
+                        let verified = Box::pin(challenge(env, selector.clone(), ranking.clone(), candidate, beside));
                         for await v in verified {
                             yield v?;
                         }

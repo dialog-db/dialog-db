@@ -328,6 +328,23 @@ pub(crate) mod test {
         }
     }
 
+    #[dialog_capability::provider]
+    impl Provider<dialog_corpus::Measure> for TestEnv<'_> {
+        async fn execute(
+            &self,
+            input: dialog_corpus::Measuring,
+        ) -> Result<Option<dialog_corpus::Extent>, DialogCorpusError> {
+            if self.at_hand {
+                return Ok(None);
+            }
+            self.branch
+                .claims()
+                .select(input.selector)
+                .extent_perform(input.nodes, self.operator)
+                .await
+        }
+    }
+
     /// A test environment has no remote: all it reads is at hand, unless it
     /// is told to say otherwise.
     #[dialog_capability::provider]

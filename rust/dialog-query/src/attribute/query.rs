@@ -121,12 +121,30 @@ where
     Env: Provider<Preload> + Provider<Lookahead> + ConditionalSync,
     P: Fn(&Match) -> Option<Selector<Constrained>> + ConditionalSend + 'a,
 {
+    pipelined_over(selection, env, None, probe)
+}
+
+/// [`pipelined`], over a selection known to hold `rows` rows, where that is
+/// given. They are then held all at once and their probes are
+/// [`Likelihood::Needed`] from the first: whoever counted them fetched
+/// something to do it, and has weighed what the probes cost.
+pub(crate) fn pipelined_over<'a, Env, M, P>(
+    selection: M,
+    env: &'a Env,
+    rows: Option<usize>,
+    probe: P,
+) -> impl Selection + 'a
+where
+    M: Selection + 'a,
+    Env: Provider<Preload> + Provider<Lookahead> + ConditionalSync,
+    P: Fn(&Match) -> Option<Selector<Constrained>> + ConditionalSend + 'a,
+{
     try_stream! {
         let mut selection = Box::pin(selection);
         let mut window: VecDeque<Match> = VecDeque::new();
         // What the env takes probes as, once it takes them, and whether it
         // has refused one since.
-        let mut offered = None;
+        let mut offered = rows.map(|_| Likelihood::Needed);
         let mut refused = false;
         let mut taken: usize = 0;
         let mut held = Held { env, rows: 0 };
@@ -144,18 +162,19 @@ where
             if offered.is_none() && !refused {
                 offered = held.outlook().await.likelihood;
             }
-            let hold = match offered {
-                None => 0,
+            let hold = match (offered, rows) {
+                (None, _) => 0,
+                (_, Some(rows)) => rows,
                 // What the reader took to look ahead itself says nothing of
                 // how far it will read: the rows the other premises hold are
                 // left out of what is counted as taken.
-                Some(Likelihood::Needed) => {
+                (Some(Likelihood::Needed), None) => {
                     let others = held.outlook().await.held.saturating_sub(held.rows);
                     let hold = held_ahead(taken, others);
                     held.hold(hold).await;
                     hold
                 }
-                Some(_) => PROBE_LOOKAHEAD - 1,
+                (Some(_), None) => PROBE_LOOKAHEAD - 1,
             };
             // Top the window up without waiting: parking here on a stalled
             // upstream would starve the row in hand, and the hints of those
