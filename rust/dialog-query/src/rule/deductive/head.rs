@@ -116,7 +116,7 @@ impl DeductiveRule {
 
         for (name, field) in self.conclusion().with().iter() {
             let folded = self.reduce().iter().any(|entry| entry.field == name);
-            if field.is_optional() && !folded && self.leaves_absent(name) {
+            if field.is_optional() && !folded && self.leaves_absent(name, &taken) {
                 continue;
             }
             let mut map = Rename::new();
@@ -201,11 +201,15 @@ impl DeductiveRule {
         Ok(heads)
     }
 
-    /// Whether the body leaves the variable `name` absent in every row: its
-    /// reads may each be missing and have no type in common, so they meet
-    /// only where all are. A field of it has no value to derive, and asking
-    /// for one is a contradiction a reader of the relation must not meet.
-    fn leaves_absent(&self, name: &str) -> bool {
+    /// Whether the body, which names the variables `taken`, leaves the
+    /// variable `name` absent in every row: it does not name it, or its reads may each be missing and
+    /// have no type in common, so they meet only where all are. A field of it
+    /// has no value to derive, and asking for one is a contradiction a reader
+    /// of the relation must not meet.
+    fn leaves_absent(&self, name: &str, taken: &BTreeSet<String>) -> bool {
+        if !taken.contains(name) {
+            return true;
+        }
         self.analysis().type_of(name).is_some_and(|kind| {
             let kinds = kind.primitive_part();
             kinds.contains_nothing() && kinds.required().is_empty()
@@ -229,20 +233,9 @@ impl DeductiveRule {
     ) -> Result<Option<Head>, TypeError> {
         if write.optional
             && let Some(name) = write.value().name()
-            && self.leaves_absent(name)
+            && self.leaves_absent(name, taken)
         {
             return Ok(None);
-        }
-        // An optional write of a variable no premise names says nothing of
-        // where its value comes from.
-        if write.optional
-            && let Some(name) = write.value().name()
-            && !taken.contains(name)
-        {
-            return Err(TypeError::UnboundVariable {
-                rule: Box::new(self.clone().into()),
-                variable: name.to_string(),
-            });
         }
         let value = ConceptDescriptor::VALUE.to_string();
         let mut operands: Vec<(String, &Term<Any>)> = vec![
@@ -335,6 +328,7 @@ mod tests {
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::query::ConceptQuery;
     use crate::parameters::Parameters;
+    use crate::rule::DeductiveRuleDescriptor;
     use crate::the;
 
     fn attribute(the: &str, cardinality: Cardinality) -> AttributeDescriptor {
@@ -437,24 +431,34 @@ mod tests {
         })
     }
 
-    /// A field that may be missing, and that no premise names, is refused as
-    /// the rule compiles, naming it, as a field that is always there is.
+    /// A field that may be missing, and that no premise names, is there in no
+    /// row either: the rule compiles, and has no head for it. One that only an
+    /// `unless` names is refused, as every variable of it nothing binds is.
     #[dialog_common::test]
-    fn it_refuses_an_optional_field_no_premise_names() -> anyhow::Result<()> {
-        let descriptor: crate::rule::deductive::descriptor::DeductiveRuleDescriptor =
-            serde_json::from_value(serde_json::json!({
+    fn it_has_no_head_for_an_optional_field_no_premise_names() -> anyhow::Result<()> {
+        let concluding = |unless: Vec<serde_json::Value>| {
+            serde_json::from_value::<DeductiveRuleDescriptor>(serde_json::json!({
                 "deduce": { "with": {
                     "text": { "the": "out/text", "as": "text:" },
                     "w": { "the": "out/v", "as": "text:", "optional": true }
                 } },
-                "when": [reading("doc/note", "text:")]
-            }))?;
-        let refused = descriptor.compile();
+                "when": [reading("doc/note", "text:")],
+                "unless": unless
+            }))
+        };
+        let rule = concluding(Vec::new())?.compile()?;
+        let concluded: Vec<_> = rule
+            .heads()?
+            .iter()
+            .map(|head| head.field.the().to_string())
+            .collect();
+        assert_eq!(concluded, vec!["out/text"]);
+
+        let mut done = reading("doc/done", "text:");
+        done["where"]["v"] = serde_json::json!({ "?": { "name": "w" } });
+        let refused = concluding(vec![done])?.compile();
         assert!(
-            matches!(
-                &refused,
-                Err(TypeError::UnboundVariable { variable, .. }) if variable == "w"
-            ),
+            matches!(&refused, Err(TypeError::RequiredBindings { required }) if required.contains("w")),
             "{refused:?}"
         );
         Ok(())

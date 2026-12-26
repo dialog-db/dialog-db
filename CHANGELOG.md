@@ -4491,11 +4491,11 @@ What this changes for you:
 - A rule concluding an optional field its body always leaves absent concludes
   nothing for it (`DeductiveRule::heads`). Every read of that field's relation
   failed before, whoever wrote the rule.
-- A rule concluding an optional field no premise names is refused as it
-  compiles, with `TypeError::UnboundVariable`, and at the commit. It was taken,
-  and every read of a relation it concludes then failed. So is any deduction one
-  of whose relations cannot be made of it by itself, as one that concludes `-4`
-  for a natural.
+- So does one concluding an optional field no premise names, as in 0.5. Since
+  then every read of a relation it concludes failed.
+- A deduction one of whose relations cannot be made of it by itself, as one that
+  concludes `-4` for a natural, is refused as it compiles, and at the commit. It
+  was taken, and every read of that relation then failed.
 
 Why: which fact is written first says what a select shows, and never whether it
 is answered.
@@ -4504,8 +4504,9 @@ is answered.
 
 - Nothing is rewritten. A stored rule, or a peer's, of a field always absent made
   reads of a relation fail, and is read now.
-- One of a field no premise names is set aside, and `dialog.rule/error` says why.
-  What it concludes for its other fields it never answered.
+- One that concludes a number its relation does not hold is set aside, and
+  `dialog.rule/error` says why. What it concludes for its other relations it
+  never answered.
 - A rule with a record on a side of `=` under `unless` has another identity where
   it is written again. One stored before means what it meant, any record holding
   what is written: retract it and write it again, or write `... _`.
