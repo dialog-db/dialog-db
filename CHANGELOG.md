@@ -14,27 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A live query finds a write in the branch and in every memory layer, or in neither
-
-[#1910](https://github.com/dialog-db/dialog-db/issues/1910).
-
-One write can go into a branch and into memory layers over it. The branch
-showed it first and the layers a moment later. A poll on another thread could
-come between, and answered with the branch's new value beside a layer's old one,
-or the other way round. The next poll put it right.
-
-What this changes for you:
-
-- A poll finds such a write in the branch and in every memory layer it went
-  into, or in none of them.
-- The same holds of a commit that writes into the branch and takes a fact out
-  of its session overlay.
-- What a stack records of where its layers stand, and what a dispatch writes
-  into channels, still follow the write. A query that is not live still reads
-  the branch and the layers one after the other.
-
-Why: an answer made of half a write is one no reader could have been given.
-
 ### Breaking: a number is retracted through its claim's type
 
 [#1901](https://github.com/dialog-db/dialog-db/pull/1901), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
@@ -2520,6 +2499,27 @@ them were one decision written five times.
 - Notation text kept by an app, a script or a page that sends facts, is
   checked again each time it is submitted: rewrite the four spellings
   above in it.
+
+### A live query finds a write in the branch and in every memory layer, or in neither
+
+[#1965](https://github.com/dialog-db/dialog-db/pull/1965), for [#1910](https://github.com/dialog-db/dialog-db/issues/1910).
+
+One write can go into a branch and into memory layers over it. The branch
+showed it first and the layers a moment later. A poll on another thread could
+come between, and answered with the branch's new value beside a layer's old one,
+or the other way round. The next poll put it right.
+
+What this changes for you:
+
+- A poll finds such a write in the branch and in every memory layer it went
+  into, or in none of them.
+- The same holds of a commit that writes into the branch and takes a fact out
+  of its session overlay.
+- What a stack records of where its layers stand, and what a dispatch writes
+  into channels, still follow the write. A query that is not live still reads
+  the branch and the layers one after the other.
+
+Why: an answer made of half a write is one no reader could have been given.
 
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
