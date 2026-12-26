@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
+use dialog_corpus::tree::APPROVED_WITH;
 use dialog_query::rule::canonical::Label;
 
 use crate::Error;
@@ -158,6 +159,11 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
                 .is_some_and(|rest| rest.starts_with('.'));
         if crate::compile::writes_into_dialog(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
+        }
+        // That two rules are approved together is a member's to write,
+        // and no rule's to conclude.
+        if attribute == APPROVED_WITH && matches!(definition.kind, Kind::Deduce | Kind::Induce) {
+            return Err(Error::Approves);
         }
     }
     Ok(())
@@ -904,6 +910,39 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     }
                 }
                 Ok(application(label("coalesce")?, Vec::new(), terms))
+            }
+            // `({:of ?effects :by [:assert _]} collection/partition {:match
+            // ?asserts :rest ?others})`: the engine's partition, its
+            // cells the members of the two records.
+            crate::compile::PARTITION => {
+                let (Syntax::Map(given), Syntax::Map(made)) = (left, right) else {
+                    return Err(Error::Refused(format!(
+                        "{tree}: a partition takes a record and gives one, `({{:of ?all :by \
+                         PATTERN}} collection/partition {{:match ?fitting :rest ?others}})`"
+                    )));
+                };
+                let mut terms = BTreeMap::new();
+                for (entries, cells) in [(given, ["of", "by"]), (made, ["match", "rest"])] {
+                    for (key, part) in entries {
+                        match member(key) {
+                            Some(cell) if cells.contains(&cell) => {
+                                terms.insert(cell.to_string(), part.clone());
+                            }
+                            _ => {
+                                return Err(Error::Refused(format!(
+                                    "{tree}: a partition takes `:{}` and `:{}` there, and {key} \
+                                     is neither",
+                                    cells[0], cells[1]
+                                )));
+                            }
+                        }
+                    }
+                }
+                Ok(application(
+                    label(crate::compile::PARTITION)?,
+                    Vec::new(),
+                    terms,
+                ))
             }
             other => Err(Error::Unsupported(format!(
                 "{tree}: the constraint `{other}` has no spelling in a rule of the notation yet"

@@ -244,7 +244,11 @@ impl Equality {
     /// Returns `Some(cost)` if the constraint can be evaluated (at least one term is bound).
     /// Returns `None` if the constraint cannot be evaluated yet (neither term is bound).
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
-        if self.this.is_bound(env) | self.is.is_bound(env) {
+        // A side that is only ever built, the set of what its parts
+        // are, is no way to bind its variables from the other side.
+        let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
+        if (self.this.is_bound(env) | self.is.is_bound(env)) && ready(&self.this) && ready(&self.is)
+        {
             Some(EQUALITY_COST)
         } else {
             None
