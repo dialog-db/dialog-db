@@ -738,9 +738,9 @@ async fn a_key_is_left_out_only_where_its_claim_is_optional() -> Result<()> {
 }
 
 /// `(option …)` stands around the whole type a claim gives, once, and what
-/// reads the relation reads it as one claimed without it.
+/// reads the relation is typed as one claimed without it.
 #[dialog_common::test]
-async fn a_claim_of_an_optional_type_reads_as_one_of_the_type() -> Result<()> {
+async fn a_claim_of_an_optional_type_is_typed_as_one_of_the_type() -> Result<()> {
     let text = |kind: &str, term: &str| {
         format!(
             "(claim (:app/name text) :demo.app/name)\n\
@@ -748,7 +748,7 @@ async fn a_claim_of_an_optional_type_reads_as_one_of_the_type() -> Result<()> {
              (select (?p :app/name ?m :app/nick {term}))"
         )
     };
-    for term in ["?n", "(option ?n)", "\"A\""] {
+    for term in ["(option ?n)", "\"A\""] {
         let (refused, optional) = checked(&text("(option text)", term)).await?;
         let (_, required) = checked(&text("text", term)).await?;
         assert!(refused.is_empty(), "{term}: {refused:?}");
@@ -756,7 +756,7 @@ async fn a_claim_of_an_optional_type_reads_as_one_of_the_type() -> Result<()> {
         assert_eq!(optional, required, "{term}");
     }
     for kind in ["(option (option text))", "{text (option text)}"] {
-        let (refused, _) = checked(&text(kind, "?n")).await?;
+        let (refused, _) = checked(&text(kind, "(option ?n)")).await?;
         assert!(
             matches!(
                 refused.first(),
@@ -770,6 +770,126 @@ async fn a_claim_of_an_optional_type_reads_as_one_of_the_type() -> Result<()> {
     let (required, _) = checked(&text("text", "1")).await?;
     assert_eq!(refused.len(), required.len());
     assert!(!refused.is_empty());
+    Ok(())
+}
+
+/// What a rule about syntax expands to reads an optional claim as what is
+/// written by hand does: a plain variable is refused at the form, and one
+/// marked in the template comes through marked.
+#[dialog_common::test]
+async fn an_expansion_reads_an_optional_claim_by_its_mark() -> Result<()> {
+    let text = |premises: &str| {
+        format!(
+            "(claim (:app/name text) :demo.app/name)\n\
+             (claim (:app/nick (option text)) :demo.app/nick)\n\
+             (claim (:app/shown text) :demo.app/shown)\n\
+             (deduce (?f :syntax/expansion* `(deduce (?p :app/shown ?n) {premises}))\n  \
+             (?f :syntax/form `(app/show ?p ?n)))\n\
+             (app/show ?who ?nick)"
+        )
+    };
+    let (refused, analyzed) = checked(&text("(?p :app/name _) (?p :app/nick ?n)")).await?;
+    assert!(
+        matches!(refused.as_slice(), [Error::ReadUnmarked(_)]),
+        "{refused:?}"
+    );
+    assert!(analyzed.is_empty(), "{analyzed:?}");
+    let (refused, _) = checked(&text("(?p :app/nick (option ?n)) (text ?n)")).await?;
+    assert!(
+        matches!(refused.as_slice(), [Error::OnlyOptional(..)]),
+        "{refused:?}"
+    );
+    let marked = "(?p :app/name _) (?p :app/nick (option ?n)) (text ?n)";
+    let (refused, analyzed) = checked(&text(marked)).await?;
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(analyzed.len(), 1, "{analyzed:?}");
+    Ok(())
+}
+
+/// A mark says that the key may be missing whatever the form gives: into a
+/// claim that says it is always there it is refused of a variable the form
+/// always gives too, and into one that says it may be it is what was given.
+/// A relation of many values may have none.
+#[dialog_common::test]
+async fn a_mark_fits_a_claim_by_what_the_claim_says() -> Result<()> {
+    let text = |kind: &str, fact: &str| {
+        format!(
+            "(claim (:app/name (option text)) :demo.app/name)\n\
+             (claim (:app/full text) :demo.app/full)\n\
+             (claim (:app/tag* text) :demo.app/tag)\n\
+             (claim (:app/card {{:name {kind} :nick (option text)}}) :demo.app/card)\n\
+             (deduce (?f :syntax/expansion* `(assert {fact}))\n  \
+             (?f :syntax/form `(app/person {{:who ?p :name ?name :nick (option ?nick)}})))\n\
+             (app/person {{:who person:ada :name \"Ada\"}})"
+        )
+    };
+    for (kind, fact) in [
+        ("text", "(?p :app/full (option ?name))"),
+        ("text", "(?p :app/card {:name (option ?name)})"),
+    ] {
+        let (refused, analyzed) = checked(&text(kind, fact)).await?;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [Error::Collected(CollectedError::Required { name, .. })] if &**name == "name"
+            ),
+            "{fact}: {refused:?}"
+        );
+        assert!(analyzed.is_empty(), "{fact}: {analyzed:?}");
+    }
+    for (fact, plain) in [
+        ("(?p :app/name (option ?name))", "(?p :app/name ?name)"),
+        (
+            "(?p :app/card {:name (option ?name)})",
+            "(?p :app/card {:name ?name})",
+        ),
+        (
+            "(?p :app/name ?name :app/tag* (option ?nick))",
+            "(?p :app/name ?name)",
+        ),
+    ] {
+        let (refused, marked) = checked(&text("(option text)", fact)).await?;
+        assert!(refused.is_empty(), "{fact}: {refused:?}");
+        let (_, expected) = checked(&text("(option text)", plain)).await?;
+        assert!(!expected.is_empty(), "{plain}");
+        assert_eq!(marked, expected, "{fact}");
+    }
+    Ok(())
+}
+
+/// Of a set of assertions, one of only what may be missing is left out
+/// beside another, and refused where it is all there is.
+#[dialog_common::test]
+async fn an_assertion_is_left_out_beside_another() -> Result<()> {
+    let pattern = "{:who ?p :name ?name :nick (option ?nick)}";
+    let name = "(assert (?p :app/name ?name))";
+    let nick = "(assert (?p :app/nick (option ?nick)))";
+    comes_to(
+        &rule(pattern, &format!("#{{{name} {nick}}}")),
+        &[
+            (
+                "{:who person:ada :name \"Ada\"}",
+                Some("#{(assert (person:ada :app/name \"Ada\"))}"),
+            ),
+            (
+                "{:who person:bob :name \"Bob\" :nick \"B\"}",
+                Some(
+                    "#{(assert (person:bob :app/name \"Bob\")) (assert (person:bob :app/nick \"B\"))}",
+                ),
+            ),
+        ],
+    )
+    .await?;
+    for template in [nick.to_string(), format!("#{{{nick}}}")] {
+        let why = refused(&rule(pattern, &template))?;
+        assert!(
+            matches!(
+                &why,
+                Error::Collected(CollectedError::NothingAsserted { .. })
+            ),
+            "{template}: {why:?}"
+        );
+    }
     Ok(())
 }
 

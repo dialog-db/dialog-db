@@ -58,6 +58,7 @@ pub(crate) mod ask;
 pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
+pub mod optional;
 pub(crate) mod subject;
 pub(crate) mod view;
 pub(crate) mod whole;

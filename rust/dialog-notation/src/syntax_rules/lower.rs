@@ -74,6 +74,7 @@ use dialog_corpus::tree::APPROVED_WITH;
 
 use super::mark::{Mark, marks};
 use super::spelling::{self, Kept};
+use crate::pattern::optional::expands;
 use crate::pattern::{REST, collected, rest, rest_of};
 use crate::phase::claim::APPROVED;
 use crate::phase::{self, Core, Kind};
@@ -891,15 +892,11 @@ pub(super) struct Read {
 }
 
 impl Read {
-    /// The keys it leaves out of what it asserts where the form gives
-    /// nothing for them.
+    /// The keys it says may be missing in what it asserts.
     pub(super) fn marks(&self) -> Vec<Mark> {
-        let nothing = collected::may_be_nothing(self.core.when.iter().map(|member| &member.form));
-        if nothing.is_empty() {
-            return Vec::new();
-        }
         let said = self.core.assert.iter();
-        said.flat_map(|member| marks(&member.form, &|name| nothing.contains(name)))
+        said.filter(|member| expands(&member.form))
+            .flat_map(|member| marks(&member.form))
             .collect()
     }
 }

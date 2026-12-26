@@ -230,6 +230,29 @@ pub fn resolve(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> 
         .map_err(|(at, error)| (at, given.said(error)))
 }
 
+/// [`resolve`] of what an author wrote, which says which of the values it
+/// reads and writes may be missing ([`super::optional`]). A rule the
+/// notation makes for a fold reads what is there, and says nothing of it.
+pub fn resolve_written(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
+    let premises: Vec<&Syntax> = core.when.iter().map(|member| &member.form).collect();
+    if let Some((at, error)) = super::optional::unsaid(&premises, relations) {
+        return Err((core.when[at].written(&[]), error));
+    }
+    if let Some((at, error)) = super::optional::unfit(core, relations) {
+        return Err((core.assert[at].written(&[Segment::Item(1)]), error));
+    }
+    let core = &super::optional::present(core);
+    let resolved = resolve(core, relations)?;
+    if let Some(error) = super::optional::writes_nothing(core) {
+        return Err((core.assert[0].written(&[]), error));
+    }
+    let keys: Vec<&Syntax> = core.keys.iter().map(|(_, value)| value).collect();
+    match super::optional::unbound(&premises, &keys) {
+        Some((at, error)) => Err((core.when[at].written(&[]), error)),
+        None => Ok(resolved),
+    }
+}
+
 /// [`resolve`], where every fact `core` asserts names its entity.
 fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal> {
     let mut uses = Vec::new();

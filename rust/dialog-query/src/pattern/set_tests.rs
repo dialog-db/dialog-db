@@ -234,6 +234,34 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
             open_map(&[("k", x()), ("b", var("b"))]),
             Crossed,
         ),
+        // A variable under two keys says that they hold one value, which
+        // the other says by a variable, by constants, or not at all,
+        // whichever key either is written under first.
+        (
+            open_map(&[("from", var("x")), ("to", var("x"))]),
+            open_map(&[("by", var("y")), ("from", constant(1u64)), ("to", var("y"))]),
+            Crossed,
+        ),
+        (
+            open_map(&[("a", var("x")), ("c", var("x"))]),
+            open_map(&[("a", var("y")), ("b", x()), ("c", x())]),
+            Crossed,
+        ),
+        (
+            open_map(&[("a", var("x")), ("c", var("x"))]),
+            open_map(&[("a", x()), ("c", x())]),
+            Less,
+        ),
+        (
+            open_map(&[("a", var("x")), ("c", var("x"))]),
+            open_map(&[("a", var("y")), ("c", var("y"))]),
+            Level,
+        ),
+        (
+            open_map(&[("a", var("x")), ("c", tagged("t", &[var("x")]))]),
+            open_map(&[("a", x()), ("c", constant(effect("t", &[text("x")])))]),
+            Less,
+        ),
         // Inside a map and inside a list, where a later item may still
         // decide.
         (
@@ -309,6 +337,67 @@ fn it_tells_the_more_specific_of_two_patterns_from_the_left() {
             same => same,
         };
         assert_eq!(other.specificity(&this), turned, "{other} beside {this}");
+    }
+}
+
+/// One map pattern is more specific than another where it matches fewer maps
+/// and no other, and the two are crossed where each matches a map the other
+/// does not: of every two patterns of three keys, each left out, a constant
+/// or one of two variables, beside every map of those keys.
+#[dialog_common::test]
+fn it_tells_two_maps_apart_by_the_maps_each_matches() {
+    const KEYS: [&str; 3] = ["a", "b", "c"];
+    let places = |ways: usize| {
+        (0..ways * ways * ways).map(move |at| [at % ways, at / ways % ways, at / ways / ways])
+    };
+    let maps: Vec<Value> = places(5)
+        .map(|held| {
+            let entries = KEYS.iter().zip(held).filter(|(_, held)| *held > 0);
+            Composite::map(entries.map(|(key, held)| (text(key), Value::from(held as u64))))
+                .expect("a map")
+                .into()
+        })
+        .collect();
+    let patterns: Vec<(Pattern, Vec<bool>)> = places(5)
+        .map(|asked| {
+            let entries: Vec<(&str, Pattern)> = KEYS
+                .iter()
+                .zip(asked)
+                .filter_map(|(key, asked)| match asked {
+                    0 => None,
+                    1 | 2 => Some((*key, constant(asked as u64))),
+                    3 => Some((*key, var("x"))),
+                    _ => Some((*key, var("y"))),
+                })
+                .collect();
+            let pattern = open_map(&entries);
+            let takes = |map| pattern.take_apart(map, &mut Match::new()).expect("a match");
+            let taken = maps.iter().map(takes).collect();
+            (pattern, taken)
+        })
+        .collect();
+    for (this, takes) in &patterns {
+        for (other, other_takes) in &patterns {
+            let some = |kept: fn(bool, bool) -> bool| {
+                let mut each = takes.iter().zip(other_takes);
+                each.any(|(this, other)| kept(*this, *other))
+            };
+            // Nothing depends on the order of two that no map fits.
+            if !some(|this, other| this && other) {
+                continue;
+            }
+            let (own, others) = (
+                some(|this, other| this && !other),
+                some(|this, other| !this && other),
+            );
+            let expected = match (own, others) {
+                (true, true) => Specificity::Crossed,
+                (true, false) => Specificity::Less,
+                (false, true) => Specificity::More,
+                (false, false) => Specificity::Level,
+            };
+            assert_eq!(this.specificity(other), expected, "{this} beside {other}");
+        }
     }
 }
 

@@ -87,6 +87,59 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     if tree.applies() != Some("select") {
         return Ok(None);
     }
+    let items = tree.operand().map_or(&[][..], |operand| &operand.items);
+    let members = members(items)?;
+    let premises: Vec<&Syntax> = members.iter().map(|member| &member.form).collect();
+    if let Some((at, error)) = super::optional::unsaid(&premises, relations) {
+        return Err((members[at].written(&[]), error));
+    }
+    let lowered = lowered(tree, relations)?;
+    if let Some((at, error)) = super::optional::unbound(&premises, &[]) {
+        return Err((members[at].written(&[]), error));
+    }
+    reported(items)?;
+    Ok(lowered)
+}
+
+/// What must hold together among `items`, a select's parts, each fact of
+/// several relations as one a relation.
+fn members(items: &[Syntax]) -> Result<Vec<Member>, Refusal> {
+    let mut members = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let at = vec![Segment::Item(index)];
+        if is_fact(item) {
+            members.extend(super::read::split(item, &at)?);
+        } else if item.applies() != Some("unless") {
+            members.push(Member::at(item.clone(), at));
+        }
+    }
+    Ok(members)
+}
+
+/// Refuse a first part, which a select reports, that may have no value to
+/// report.
+fn reported(items: &[Syntax]) -> Result<(), Refusal> {
+    let Some(first) = items.first().filter(|first| is_fact(first)) else {
+        return Ok(());
+    };
+    let at = vec![Segment::Item(0)];
+    let may_be_absent = |member: &Member| {
+        super::fact_parts(&member.form).is_some_and(|(_, _, value)| super::option(&value).is_some())
+    };
+    if !super::read::split(first, &at)?.iter().all(may_be_absent) {
+        return Ok(());
+    }
+    Err((
+        at,
+        Error::Refused(format!(
+            "{first} is what this select reports, and it may have no value to report: write what \
+             always holds of the subject first, `(?p :app/name _ :app/nick (option ?nick))`"
+        )),
+    ))
+}
+
+/// [`lower`], of a select whose reads say which values may be missing.
+fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refusal> {
     let asking = Asking {
         relations,
         keys: RefCell::new(super::compile::Keys::default()),

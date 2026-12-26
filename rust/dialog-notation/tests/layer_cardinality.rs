@@ -234,10 +234,13 @@ async fn it_elects_within_each_layer_where_the_layer_is_free() -> Result<()> {
 /// select cannot answer it differently.
 #[dialog_common::test]
 fn it_refuses_an_optional_read_in_a_free_layer() -> Result<()> {
-    let text = "(select (?t :todo/title (option ?x) :in ?layer))";
+    let text = "(select (?t :todo/done _) (?t :todo/title (option ?x) :in ?layer))";
     let checked = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?,
-        &format!("(claim (:todo/title text) :app.todo/title) {text}"),
+        &format!(
+            "(claim (:todo/title text) :app.todo/title) \
+             (claim (:todo/done boolean) :app.todo/done) {text}"
+        ),
     );
     assert!(
         checked
