@@ -40,11 +40,16 @@ What the engine is right about and the inversion is not:
 | 15 | `...` inside a list or a set inside a pattern written after `...`, which the inversion refuses |
 | | one map after `...`, `?x ... {:a ?a}`, which the inversion never matches |
 
-Not settled, the maintainer's to say: whether a pattern of positional parts
-alone fits a call with named parts. `(app/p ... _)` does not fit `(app/p {:a 1})`
-on the engine, since the call has a named part the pattern says nothing of; the
-inversion takes the form and drops the part. But `(app/p ... _)` is what an
-author writes for any use of the word.
+To build (#1876): a pattern of positional parts and `...` fits a call with named
+parts. `(app/p ... _)` does not fit `(app/p {:a 1})` on the engine yet, since the
+call has a named part the pattern says nothing of; the inversion takes the form
+and drops the part. `(app/p ... _)` is what an author writes for any use of the
+word.
+
+A rule that makes values without end, `(?f :my/n* [?x])` of `(?f :my/n* ?x)`, is
+known only once it is evaluated about a form. A stored one then takes no part, with
+a warning, and the others answer (`it_sets_aside_a_stored_rule_that_does_not_end`).
+One in the text itself is refused where it is written.
 
 Difference of words alone: 12, eight rules both ways refuse.
 

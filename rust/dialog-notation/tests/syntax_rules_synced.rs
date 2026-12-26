@@ -2,7 +2,7 @@
 //! second that holds none of its blocks, which expands a form by it as the
 //! first does.
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use dialog_corpus::{
     Cardinality, Changes, Composite, Entity, Relation, Selector, Statement as _, Update as _, Value,
 };
@@ -1061,6 +1061,61 @@ async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
     let there = there.forms[0].as_ref().map_err(Clone::clone)?;
     assert_eq!(there.forms, here.forms);
     assert_eq!(there.forms, trees(&["(app/out #{1 2})"])?);
+    Ok(())
+}
+
+/// A rule that wraps a value again without end is fine to read, and a peer may
+/// store one.
+/// It takes no part, with a warning, and the form comes to what the other
+/// rules say of it. In a text of its own it is refused where it is written.
+#[dialog_common::test]
+async fn it_sets_aside_a_stored_rule_that_does_not_end() -> Result<()> {
+    let claims = trees(&["(claim (:my/depth* any) :my.app/depth)"])?;
+    let written = trees(&[
+        "(deduce {:when   #{(?f :syntax/form `(app/deep _))}
+                  :assert #{(?f :my/depth* 3)}})",
+        "(deduce {:when   #{(?f :syntax/form `(app/deep _)) (?f :my/depth* 3)}
+                  :assert #{(?f :syntax/expansion* `(app/three))}})",
+        "(deduce {:when   #{(?f :syntax/form `(app/deep _)) (?f :my/depth* ?m)}
+                  :assert #{(?f :my/depth* [?m])}})",
+    ])?;
+    let kept = (written.iter())
+        .map(|rule| Ok(stored(rule, &claims)?))
+        .collect::<Result<Vec<_>>>()?;
+    let counts = kept[2].entity().clone();
+    let (env, branch) = replica(kept).await?;
+    let compiled = expand_stored(
+        &trees(&["(app/deep 1)", "(assert (person:ada :app/name 1))"])?,
+        &mut branch.syntax_rules(),
+        &Approvals::default(),
+        &env,
+    )
+    .await?;
+    let texts: Vec<String> = (compiled.forms.into_iter())
+        .map(|form| Ok(form?.forms.iter().map(ToString::to_string).collect()))
+        .collect::<Result<_>>()?;
+    assert_eq!(texts, ["(app/three)", "(assert (person:ada :app/name 1))"]);
+    let aside: Vec<_> = compiled.unread.iter().collect();
+    let [(aside, why)] = aside.as_slice() else {
+        bail!("{aside:?}");
+    };
+    assert_eq!(**aside, counts);
+    assert!(why.contains("give it a condition that ends it"), "{why}");
+
+    let all: Vec<String> = (claims.iter().chain(&written))
+        .map(ToString::to_string)
+        .collect();
+    let text = format!("{}\n(app/deep 1)", all.join("\n"));
+    let checked = check(&Analyzer::new()?, StoredRules::None, &text, &env).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    let [refusal] = refusals.as_slice() else {
+        bail!("{refusals:?}");
+    };
+    assert!(
+        matches!(&refusal.refusal, Some(Error::Refused(why)) if why.contains("give it a condition that ends it")),
+        "{refusal:?}"
+    );
+    assert_eq!(refusal.path, vec![Segment::Item(3)]);
     Ok(())
 }
 

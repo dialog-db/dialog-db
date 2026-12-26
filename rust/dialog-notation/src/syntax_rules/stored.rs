@@ -248,7 +248,18 @@ pub(super) async fn by_steps<E: Reader>(
             mut refused,
             ..
         } = readings.read(rules.rules().collect(), &mut alone)?;
-        let (given, gathered) = together.expand_gathered(forms, approvals, env).await?;
+        let (given, gathered) = match together.expand_gathered(forms, approvals, env).await {
+            // Whoever wrote it, a rule that does not end about these forms
+            // takes no part, and what the others say of them stands.
+            Err(Error::Unsettled(rule, why))
+                if rules.rules().any(|held| *held.entity() == rule)
+                    && !matches!(alone.get(&rule), Some(Some(_))) =>
+            {
+                alone.insert(rule, Some(why));
+                continue;
+            }
+            expanded => expanded?,
+        };
         let known = words.len();
         given
             .iter()

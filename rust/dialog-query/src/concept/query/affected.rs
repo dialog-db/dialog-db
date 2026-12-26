@@ -52,7 +52,7 @@ use crate::attribute::{Cardinality, Relation};
 use crate::concept::descriptor::ConceptDescriptor;
 use crate::concept::query::fixpoint::bind_changed;
 use crate::concept::query::{ConceptQuery, read_within};
-use crate::corpus::Fact;
+use crate::corpus::{CorpusRelation, Fact};
 use crate::error::EvaluationError;
 use crate::negation::Negation;
 use crate::planner::{Conjunction, Planner};
@@ -1002,6 +1002,52 @@ struct Reachable {
     /// of the change does not say.
     picks: bool,
     targets: Vec<Entity>,
+}
+
+/// Every relation read by the rules deriving `roots`, and by those deriving
+/// what they read, whose facts alone decide what they derive. `None` where one
+/// is not named: a premise whose relation is a variable, an entry of a keyed
+/// collection, or one that asks something else than facts.
+pub(crate) async fn relations_read<'a, Env>(
+    roots: Vec<ConceptDescriptor>,
+    env: &'a Env,
+) -> Result<Option<BTreeSet<CorpusRelation>>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
+    let mut relations = BTreeSet::new();
+    let mut found = BTreeSet::new();
+    let mut queue = roots;
+    while let Some(concept) = queue.pop() {
+        if !found.insert(concept.this()) {
+            continue;
+        }
+        let bundle = Provider::<SelectRules>::execute(env, concept).await?;
+        for rule in bundle.rules() {
+            let premises = &rule.analysis().premises;
+            for premise in premises {
+                let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
+                    premise;
+                let query = match proposition {
+                    Proposition::Attribute(query) => &**query,
+                    Proposition::OptionalAttribute(query) => query.query(),
+                    Proposition::Concept(_)
+                    | Proposition::Formula(_)
+                    | Proposition::Constraint(_) => continue,
+                    Proposition::Resolver(_) | Proposition::Shaped(_) => return Ok(None),
+                };
+                match query.the() {
+                    Term::Constant(Value::Symbol(relation)) => {
+                        relations.insert(relation.clone());
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            let reads = reads_of(premises, env).await?;
+            queue.extend(reads.into_iter().map(|read| read.target.concept));
+        }
+    }
+    Ok(Some(relations))
 }
 
 /// What the changed facts moved of the derived rows the premises of each

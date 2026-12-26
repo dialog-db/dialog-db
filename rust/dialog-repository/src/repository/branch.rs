@@ -165,6 +165,8 @@ mod effect_label_tests;
 #[cfg(test)]
 mod elected_number_tests;
 #[cfg(test)]
+mod endless_rule_tests;
+#[cfg(test)]
 mod entity_column_tests;
 #[cfg(test)]
 mod equality_sides_tests;
@@ -319,6 +321,8 @@ mod unfit_value_tests;
 mod unparsed_key_tests;
 #[cfg(test)]
 mod untriggered_effect_tests;
+#[cfg(test)]
+mod upgrade_firing_tests;
 #[cfg(test)]
 mod variable_relation_tests;
 #[cfg(test)]
