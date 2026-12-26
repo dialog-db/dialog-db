@@ -2075,11 +2075,11 @@ error, no expansion, an expansion without the nick) he took the first,
 claim isn't optional in which case that would also produce an error you
 can't pass optional into non-optional".
 
-- The mark is `(option ?v)` where nothing but a key under `(option …)` binds
-  `?v`. Every other `(option ?x)` in a template is a form as it is
-  written: one of a variable the pattern always binds, or of the
-  expansion's own. A template that wrote such a `?v` was refused before, so
-  no rule that worked changes.
+- A key is left out by `(option ?v)` where nothing but a key under
+  `(option …)` binds `?v`. Every other `(option ?x)` in a template is a form
+  as it is written: one of a variable the pattern always binds, or of the
+  expansion's own. It says all the same that the key may be missing, so it is
+  held to the claim too.
 - A plain `?v` as the value of a key is refused (`MayBeNothing`), naming
   the key and the mark to write.
 - The mark stands as the value of a key in what is asserted: a relation of
@@ -2089,7 +2089,10 @@ can't pass optional into non-optional".
   `retract`.
 - A claim types a whole value `(option text)` as well as a member of a
   record. Where the claims known say that the key is always there, the rule
-  is refused (`Required`).
+  is refused (`Required`). A relation of many values, `:app/tag*`, may have
+  none, so its claim says no such thing.
+- Of several assertions, `#{(assert …) (assert …)}`, one with nothing left to
+  assert is left out.
 
 `pattern::optional::settled` reads the marks, for both evaluators: over the
 template before the notation fills it, and over each variant of a rule the
@@ -2097,11 +2100,9 @@ engine alone is given.
 
 Calls taken, to confirm:
 
-1. A read of a relation claimed `(option text)` is the same as of one
-   claimed `text`: `?n` gives no row for a subject with no value, and
-   `(option ?n)` keeps it. The mark on the claim is said to who writes. Not
-   taken: refusing a plain `?n` there, which every select of an optional
-   relation would trip on, though it asks a clear question.
+1. Overturned by the maintainer, 2026-12-26: that a read of a relation
+   claimed `(option text)` is the same as of one claimed `text`. See
+   "Reading what may be missing" below.
 2. A stored rule whose claim now says the key is always there takes part,
    and each form of its word is warned of it. It still means what it says,
    and a peer may have retyped the claim after its author wrote it. A rule
@@ -2120,12 +2121,61 @@ whose pattern leaves it out and that writes "none". The inversion refuses a
 mark whose variable is a part of another form than the one the conclusion
 is about.
 
+### Reading what may be missing
+
+The maintainer, 2026-12-26, of the call above: "optional claims MUST be used
+in conjunction with non-optional because otherwise everything is a match. Also
+when premise is an optional claim it always produces a row either with some
+value or none", and "reading optional needs (option ?n) it was designed so you
+could always see what's optional" (#1800). `phase::optional` holds the checks,
+asked of what an author writes, before it is resolved.
+
+- A premise or a part of a select that reads a plain variable, typed or not,
+  from a relation claimed `(option …)` is refused (`ReadUnmarked`).
+- An `(option …)` premise whose subject no other premise names, and no key of
+  the rule, is refused (`OnlyOptional`). `unless` names nobody. A subject that
+  is the value of another optional premise, `(?p :app/pal (option ?q))
+  (?q :app/nick (option ?n))`, is named by it, and the second premise asks for
+  it: a row with no `?q` is left out, as before.
+- `(option ?n)` written by an effect, an `induce` or an `assert` where the
+  claim is not optional is refused (`WritesOptional`): the maintainer's "you
+  can't pass optional into non-optional", said of a macro and taken to hold
+  of a rule written by hand. Where all that is written may be missing, the
+  rule is refused with the premise to add; the engine refused it before.
+- `OnlyOptional`, and a select that would report what may be missing, are
+  asked last, so what was refused for another reason is refused as it was.
+
+Calls taken, to confirm:
+
+1. Only who has a nick is `(option ?n)` with `(text ?n)` beside it. The type
+   premise does not hold of nothing, and it lets a head conclude `?n`. No new
+   form.
+2. A constant and `_` stand unmarked. They bind no variable that may be
+   empty, and ask for a value that is there. So does a premise under `unless`,
+   where the engine takes no `(option …)`.
+3. A stored rule holds the attribute and not the claim, so one that reads
+   plainly runs on once the claim is optional, a peer's too, and is refused
+   only when written again. No warning is given of it: nothing the branch
+   stores says that its author's claim was another.
+4. A fold, `(count ?t)`, reads what is there and is written as before.
+5. A record or a collection is not `(option …)` whole.
+
+Open, for the maintainer: a member of a record typed `(option text)`, read by
+a plain variable, `(?p :app/card {:nick ?n})`, still skips the records without
+it. By the same words it would need the mark. It was accepted before there
+were optional claims, so refusing it would refuse documents that work.
+
 ### A member in two parts
 
 The maintainer, 2026-12-25, asked where a member with both keys goes in
 `(?p :person/contacts #{... {:email ?e} ... {:phone ?n}})`: "I'd say in
 both groups". Until then the pattern was refused as `EqualSpecificity`.
 
+- Which of two map patterns is more specific is told of the whole map, since
+  its keys have no order. A variable under two keys ties their values, and
+  that says more unless the other pattern ties them too, by a variable or by
+  two equal constants. So `{:a ?x :c ?x ...}` and `{:a ?y :b 1 :c 1 ...}` are
+  crossed, and `{:a 1 :b 1 :c 1}` is in both.
 - A member is in every part it fits, except where another part it fits is
   more specific. So the two rules stand together: `{:email ?e :phone ?n}`
   beside `{:email ?e}` takes a member with both keys, as before; beside

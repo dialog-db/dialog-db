@@ -228,6 +228,8 @@ mod option_select;
 mod option_typed;
 #[path = "optional.rs"]
 mod optional;
+#[path = "optional_claim.rs"]
+mod optional_claim;
 #[path = "optional_layer.rs"]
 mod optional_layer;
 #[path = "optional_layer_live.rs"]

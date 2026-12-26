@@ -981,7 +981,20 @@ impl Claim {
             Some(inner) => (inner.clone(), true),
             None => (value, false),
         };
-        let value = Type::read(&value).map_err(|error| (value_at, error))?;
+        // A record and a collection are always there: what may be missing
+        // is a member of the one, and the other has no entries.
+        let parts = |kind: &Type| matches!(kind, Type::Record(_) | Type::Keyed { .. });
+        // A record's own names read as the mark's, `(option {:t text})`.
+        let named = value.applies() == Some("option")
+            && value
+                .operand()
+                .is_some_and(|operand| !operand.terms.is_empty());
+        let value = match Type::read(&value) {
+            Ok(kind) if may_be_absent && parts(&kind) => Err(optional_whole(&written)),
+            Err(_) if named => Err(optional_whole(&written)),
+            read => read,
+        }
+        .map_err(|error| (value_at, error))?;
         let path = |at: usize| match bare {
             true => vec![Segment::Item(map_at)],
             false => vec![Segment::Item(map_at), Segment::Value(at)],
@@ -1166,19 +1179,17 @@ impl Claim {
     }
 
     /// Whether it says that a subject may have no value, by `(option …)`
-    /// around the type of its value. It is said to who writes: a macro may
-    /// leave the relation out of what it asserts. A read is the same of
-    /// either claim: `?x` reads the subjects that have a value, and
-    /// `(option ?x)` those that have none as well.
+    /// around the type of its value. A macro may then leave the relation
+    /// out of what it asserts, and a premise reads it by `(option ?x)`,
+    /// never by a plain `?x` ([`super::optional`]).
     pub fn optional(&self) -> bool {
-        let head = self
-            .form
-            .operand()
-            .and_then(|operand| operand.items.first());
-        let kind = head
-            .and_then(Syntax::operand)
-            .and_then(|kind| kind.items.last());
-        kind.is_some_and(|kind| option(kind).is_some())
+        self.value_form().is_some_and(|kind| option(kind).is_some())
+    }
+
+    /// The type of its value, as the claim writes it.
+    pub fn value_form(&self) -> Option<&Syntax> {
+        let head = self.form.operand()?.items.first()?;
+        head.operand()?.items.last()
     }
 
     /// Whether its name ends in `*`: it holds many values a subject.
@@ -1455,6 +1466,16 @@ fn head(name: &str, value: &Type) -> Syntax {
             terms: Default::default(),
         },
     )
+}
+
+/// The refusal of the claim `written`, of a record or a collection typed
+/// `(option …)` whole.
+fn optional_whole(written: &Syntax) -> Error {
+    Error::Refused(format!(
+        "{written} types a record or a collection `(option …)` whole: say it of the members of a \
+         record that may be missing, `{{:title text :due (option text)}}`; a collection may \
+         have no entries as it is"
+    ))
 }
 
 /// Have `claim`, a claim's form, declare `value` as its relation's value.

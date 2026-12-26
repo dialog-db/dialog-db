@@ -199,10 +199,15 @@ fn settle(node: &Syntax, there: &dyn Fn(&str) -> Option<bool>) -> Option<Syntax>
         Syntax::Tuple(items) => Syntax::Tuple(items.iter().filter_map(each).collect()),
         Syntax::Map(_) if is_empty_set(node) => node.clone(),
         Syntax::Map(entries) if is_set(node) => {
-            let members: Vec<(Syntax, Syntax)> = entries
+            // Beside another member, an assertion with nothing left to
+            // assert is left out itself.
+            let mut members: Vec<(Syntax, Syntax)> = entries
                 .iter()
                 .filter_map(|(key, member)| Some((key.clone(), each(member)?)))
                 .collect();
+            if members.iter().any(|(_, member)| !asserts_empty(member)) {
+                members.retain(|(_, member)| !asserts_empty(member));
+            }
             match members.is_empty() {
                 true => empty_set(),
                 false => Syntax::Map(members),
@@ -218,14 +223,18 @@ fn settle(node: &Syntax, there: &dyn Fn(&str) -> Option<bool>) -> Option<Syntax>
     })
 }
 
+/// Whether `node` is an assertion of nothing, `(assert #{})`.
+fn asserts_empty(node: &Syntax) -> bool {
+    node.applies() == Some("assert")
+        && node
+            .operand()
+            .is_some_and(|operand| operand.items.iter().any(is_empty_set))
+}
+
 /// Whether something in `node` asserts nothing: `(assert #{})`, or a rule
 /// whose `:assert` is the empty set.
 pub(crate) fn asserts_nothing(node: &Syntax) -> bool {
-    let alone = node.applies() == Some("assert")
-        && node
-            .operand()
-            .is_some_and(|operand| operand.items.iter().any(is_empty_set));
-    alone
+    asserts_empty(node)
         || parts(node, false).into_iter().any(|part| {
             (part.key == Some("assert") && is_empty_set(part.node)) || asserts_nothing(part.node)
         })

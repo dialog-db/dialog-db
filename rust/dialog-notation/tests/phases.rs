@@ -1099,7 +1099,7 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
             r#"(claim (:todo/create {:title text :due (option text)})
                  {:the :app.todo/create})
                (claim (:todo/title text) {:the :app.todo/title :cardinality :one})
-               (claim (:todo/due text) {:the :app.todo/due :cardinality :one})
+               (claim (:todo/due (option text)) {:the :app.todo/due :cardinality :one})
                (claim (:todo/card {:title text :due (option text)})
                  {:the :app.todo/card :cardinality :one})
 
@@ -1117,7 +1117,7 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
         .await?;
     let titles = notebook.submit("(select (?t :todo/title ?x))").await?.0;
     assert_eq!(titles.len(), 2, "{titles:?}");
-    let dues = notebook.submit("(select (?t :todo/due ?d))").await?.0;
+    let dues = notebook.submit("(select (?t :todo/due _))").await?.0;
     assert_eq!(dues.len(), 1, "{dues:?}");
     assert!(dues[0].ends_with(r#":todo/due "today")"#), "{dues:?}");
     let mut cards: Vec<String> = notebook

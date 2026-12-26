@@ -6,7 +6,7 @@ use crate::pattern::optional::{marked, parts};
 use crate::phase::claim::{Claim, Relations, Type};
 use crate::syntax::Syntax;
 
-/// A key a rule about syntax leaves out of what it asserts where its
+/// A key a rule about syntax asserts by `(option ?name)`: left out where the
 /// variable holds nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mark {
@@ -50,33 +50,36 @@ impl Mark {
         }
         let claims = relations.claims(&self.key);
         match claims.first() {
-            Some(claim) if !claims.iter().any(Claim::optional) => refused(claim.value(), claim),
+            // Of many values there may be none.
+            Some(claim)
+                if !claims
+                    .iter()
+                    .any(|claim| claim.optional() || claim.starred()) =>
+            {
+                refused(claim.value(), claim)
+            }
             _ => Ok(()),
         }
     }
 }
 
-/// The marks of `template` whose variable `nothing` says may hold nothing.
-pub(crate) fn marks(template: &Syntax, nothing: &dyn Fn(&str) -> bool) -> Vec<Mark> {
-    fn walk(
-        node: &Syntax,
-        record: Option<&str>,
-        nothing: &dyn Fn(&str) -> bool,
-        found: &mut Vec<Mark>,
-    ) {
-        for part in parts(node, false) {
-            match (part.key, marked(part.node).filter(|name| nothing(name))) {
+/// The marks of what `template` asserts, whether or not the form may leave
+/// out what the variable holds: a key marked is one that may be missing.
+pub(crate) fn marks(template: &Syntax) -> Vec<Mark> {
+    fn walk(node: &Syntax, record: Option<&str>, asserted: bool, found: &mut Vec<Mark>) {
+        for part in parts(node, asserted) {
+            match (part.key, marked(part.node).filter(|_| part.asserted)) {
                 (Some(key), Some(name)) => found.push(Mark {
                     record: record.map(str::to_string),
                     key: key.to_string(),
                     name: name.to_string(),
                 }),
                 // Only a map right under a relation is its record.
-                (key, _) => walk(part.node, key, nothing, found),
+                (key, _) => walk(part.node, key, part.asserted, found),
             }
         }
     }
     let mut found = Vec::new();
-    walk(template, None, nothing, &mut found);
+    walk(template, None, false, &mut found);
     found
 }

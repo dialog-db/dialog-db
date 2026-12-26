@@ -389,7 +389,9 @@ impl Pattern {
     /// - A map has no left. One map pattern is more specific than
     ///   another where it says at least as much under every key and
     ///   more under one; two that each say more than the other
-    ///   somewhere are [`Specificity::Crossed`].
+    ///   somewhere are [`Specificity::Crossed`]. A variable under two of
+    ///   its keys, which says that they hold one value, says more unless
+    ///   the other says that too, by a variable or by constants.
     /// - Two patterns no value fits both of, `["assert", ?a]` and
     ///   `["retract", ?a]`, are [`Specificity::Apart`]. Once a part
     ///   from the left has decided, the parts after it are not read, so
@@ -610,6 +612,10 @@ fn maps<'a>(
 ) -> Specificity {
     let (closed, other_closed) = (this.rest().is_none(), other.rest().is_none());
     let (mut more, mut less, mut unknown) = (false, false, false);
+    // The entries have no order, so a variable is met again under a key
+    // only where the pattern named it before the map. One under two keys
+    // of the map ties their values, which is read of the whole map below.
+    let (before, other_before) = (met.clone(), other_met.clone());
     for (key, part) in this.entries() {
         let optional = part.optional_member().is_some();
         match other.entries().iter().find(|(named, _)| named == key) {
@@ -621,7 +627,12 @@ fn maps<'a>(
                     // that is there.
                     (true, false) => less = true,
                     (false, true) => more = true,
-                    (false, false) => match compare(part, other_part, met, other_met) {
+                    (false, false) => match compare(
+                        part,
+                        other_part,
+                        &mut before.clone(),
+                        &mut other_before.clone(),
+                    ) {
                         Specificity::Apart => return Specificity::Apart,
                         Specificity::More => more = true,
                         Specificity::Less => less = true,
@@ -669,6 +680,8 @@ fn maps<'a>(
         (false, true) => less = true,
         _ => {}
     }
+    more |= ties_more(this, other);
+    less |= ties_more(other, this);
     match (unknown, more, less) {
         (true, _, _) => Specificity::Unknown,
         (false, true, false) => Specificity::More,
@@ -676,6 +689,105 @@ fn maps<'a>(
         (false, true, true) => Specificity::Crossed,
         (false, false, false) => Specificity::Level,
     }
+}
+
+/// What a pattern asks where another names a variable.
+#[derive(Clone, PartialEq)]
+enum Asked {
+    /// What the pattern written there matches.
+    Of(Pattern),
+    /// Nothing that can be told.
+    Untold,
+}
+
+impl Asked {
+    /// Whether what is asked at the two places holds them to one value.
+    fn same(&self, other: &Asked) -> bool {
+        match (self, other) {
+            (Asked::Of(this), Asked::Of(other)) => match (this.as_value(), other.as_value()) {
+                (Some(this), Some(other)) => this == other || this.same_number(&other),
+                // Two blanks match two values, and a type is not read.
+                (None, None) => loose(this) == loose(other) && !this.has_blank(),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Whether `this`, by a variable it names under several keys, says that
+/// two values are one where `other` does not: `{from: ?x, to: ?x}` beside
+/// `{from: 1, to: ?y}`, and not beside `{from: 1, to: 1}`.
+fn ties_more(this: &super::MapPattern, other: &super::MapPattern) -> bool {
+    let mut asked: Vec<(&str, Asked)> = Vec::new();
+    entries_asked(this, other, &mut asked);
+    asked.iter().enumerate().any(|(at, (name, first))| {
+        asked[at + 1..]
+            .iter()
+            .any(|(again, second)| again == name && !first.same(second))
+    })
+}
+
+/// Note what `other` asks under each key of `this`.
+fn entries_asked<'a>(
+    this: &'a super::MapPattern,
+    other: &super::MapPattern,
+    asked: &mut Vec<(&'a str, Asked)>,
+) {
+    for (key, part) in this.entries() {
+        match other.entries().iter().find(|(named, _)| named == key) {
+            Some((_, other_part)) => note(part, other_part, asked),
+            // A member that may be absent, of a key the other cannot hold,
+            // is absent, and ties nothing.
+            None if other.rest().is_none() && part.optional_member().is_some() => {}
+            None => untold(part, asked),
+        }
+    }
+}
+
+/// Note what `other` asks where `this`, written at the same place, names
+/// each of its variables.
+fn note<'a>(this: &'a Pattern, other: &Pattern, asked: &mut Vec<(&'a str, Asked)>) {
+    match (this, other) {
+        (Pattern::Term(term), other) => {
+            if let Some(name) = term.name() {
+                asked.push((name, Asked::Of(other.clone())));
+            }
+        }
+        (Pattern::Map(this), Pattern::Map(other)) => entries_asked(this, other, asked),
+        (Pattern::List(this), Pattern::List(other))
+            if this.kind() == other.kind()
+                && this.run().is_some() == other.run().is_some()
+                && this.items().len() == other.items().len()
+                && this.after().len() == other.after().len() =>
+        {
+            let items = this.items().iter().zip(other.items());
+            for (item, other_item) in items.chain(this.after().iter().zip(other.after())) {
+                note(item, other_item, asked);
+            }
+            if let Some(each) = this.each() {
+                note(each, &run_item(other), asked);
+            }
+        }
+        (this, Pattern::Term(Term::Constant(value))) => {
+            let mut row = Match::new();
+            match loose(this).take_apart(value, &mut row) {
+                Ok(true) => asked.extend(this.variables().into_iter().map(|name| {
+                    let held = row.value_of(name).cloned();
+                    let held = held.map(|held| Asked::Of(Pattern::Term(Term::Constant(held))));
+                    (name, held.unwrap_or(Asked::Untold))
+                })),
+                _ => untold(this, asked),
+            }
+        }
+        _ => untold(this, asked),
+    }
+}
+
+/// Note the variables of `pattern` as asked nothing that can be told.
+fn untold<'a>(pattern: &'a Pattern, asked: &mut Vec<(&'a str, Asked)>) {
+    let names = pattern.variables().into_iter();
+    asked.extend(names.map(|name| (name, Asked::Untold)));
 }
 
 /// The parts a member may be in both of, two and two, by their places.

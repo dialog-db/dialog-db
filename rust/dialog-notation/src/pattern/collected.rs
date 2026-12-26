@@ -198,10 +198,10 @@ pub enum CollectedError {
     /// A rule about syntax leaves out a key the claim of its relation says
     /// is always there.
     #[error(
-        "`:{key} (option ?{name})` leaves `:{key}` out where the form gives no `?{name}`, and \
-         `{claim}` says that it always has a value: something that may be missing cannot be \
-         passed for something that may not. Claim it `(option {kind})`, or write the key of \
-         the pattern without `(option …)`, for the forms that have it"
+        "`:{key} (option ?{name})` says that `:{key}` may be missing, and `{claim}` says that it \
+         always has a value: something that may be missing cannot be passed for something that \
+         may not. Claim it `(option {kind})`, or write `:{key} ?{name}`, in a rule for the forms \
+         that have it"
     )]
     Required {
         /// The variable.

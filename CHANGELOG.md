@@ -71,6 +71,41 @@ optimize, but two expanders aren't the route").
 - Nothing that is stored or synced changes: each of Dialog's words compiles to
   the rule it did, by its identity (`tests/prelude_identities.rs`).
 
+### Breaking: a claim says that a value may be missing, and what reads and writes it says so too
+
+[#1800](https://github.com/dialog-db/dialog-db/issues/1800).
+`design/macros/engine-gaps.md` argues it, under "Reading what may be
+missing".
+
+```clj
+(claim (:app/nick (option text)) :demo.app/nick)
+(select (?p :app/name _ :app/nick (option ?nick)))              ; a row for each name
+(select (?p :app/name _ :app/nick (option ?nick)) (text ?nick)) ; only who has a nick
+```
+
+What this changes for you:
+
+- A plain `?nick` read from a relation claimed `(option …)` is refused
+  (`Error::ReadUnmarked`), and the message says what to write. A constant,
+  `_` and a premise under `unless` bind nothing that may be missing and are
+  written as before. No existing document is refused by this: a whole claim
+  could not be typed `(option …)`.
+- An entity that only optional premises name is refused
+  (`Error::OnlyOptional`). It was refused for a named variable with a message
+  of the engine's, and for `_` when the select ran. A select whose first part
+  may have no value to report is refused saying so.
+- **Breaking.** `(option ?n)` written by an effect, an `induce` or an
+  `assert` into a relation, or a member of a record, claimed without
+  `(option …)` is refused (`Error::WritesOptional`). It wrote the value where
+  there was one. Claim it `(option text)`, and read it so. A relation of many
+  values, `:app/tag*`, takes it.
+- `(option ?n)` reads a relation claimed without `(option …)` as it did, and
+  a plain `?n` skips who has none.
+- A claim of a whole record or a collection as `(option …)` is refused with
+  what to write instead: the members of the record that may be missing.
+
+Why: a plain `?nick` skipped whoever had none and did not say so.
+
 ### Breaking: a macro says which keys of what it asserts may be missing
 
 [#1685](https://github.com/dialog-db/dialog-db/issues/1685).
@@ -90,13 +125,12 @@ A form with no nick asserts the name alone.
 What this changes for you:
 
 - A claim may type its whole value `(option text)`, as it could a member of
-  a record. `Claim::optional` says so. What reads the relation is
-  unchanged: `?n` reads the subjects that have a value, `(option ?n)` the
-  others as well.
+  a record. `Claim::optional` says so.
 - A plain `?nick` there is still refused (`CollectedError::MayBeNothing`,
   which has a new field, `key`), and the message says what to write.
 - The mark is refused where the claim says the key is always there
-  (`CollectedError::Required`), where there is no key to leave out
+  (`CollectedError::Required`), also of a variable every form gives. A
+  relation of many values, `:app/tag*`, takes it. It is refused where there is no key to leave out
   (`NothingLeftOut`), and where nothing else is asserted
   (`NothingAsserted`). A stored macro whose claim was retyped since is used,
   with a warning.
@@ -120,6 +154,10 @@ both take a member with the two keys:
 
 What this changes for you:
 
+- A variable under two keys of a part says that they hold one value. That
+  is weighed against the other part whichever is written first, and whatever
+  constants it writes: `{:from ?x :to ?x ...}` and
+  `{:by ?y :from 1 :to ?y ...}` both take `{:by 1 :from 1 :to 1}`.
 - The pattern was refused with `SetPatternError::EqualSpecificity`, and is
   accepted. A member with neither key still fits no part, so the set does
   not match unless `...` takes the rest.
@@ -171,6 +209,10 @@ check that knew of none refused, or misread, what the branch defines.
 
 #### Compatibility and migration
 
+- What a stored rule reads and writes is kept by the attribute, and a claim's
+  `(option …)` is no part of it. So a rule that reads plainly, or writes what
+  may be missing, runs as it did on any replica once the claim is changed;
+  it is refused only when its text is submitted again. Nothing is rewritten.
 - A macro that marks a key (above) is stored as it is written, in the
   encoding there was. An older release refuses the rule and uses no form by
   it, with a warning at the form. It also refuses a document that claims
