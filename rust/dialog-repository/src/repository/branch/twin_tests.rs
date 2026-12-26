@@ -44,22 +44,22 @@ use crate::{
 };
 
 /// A replica of one repository, on storage of its own.
-struct Replica<S: PeerSpace> {
-    session: Peer<S, Session>,
-    branch: Branch,
+pub(super) struct Replica<S: PeerSpace> {
+    pub(super) session: Peer<S, Session>,
+    pub(super) branch: Branch,
     /// The branch at each remote, in the order of [`World::remotes`].
-    remotes: Vec<ConnectedBranch>,
+    pub(super) remotes: Vec<ConnectedBranch>,
 }
 
 /// One repository, the remotes it is synced through, and the keys its
 /// replicas write under.
-struct World {
+pub(super) struct World {
     seed: Seed,
     remotes: Vec<SiteAddress>,
 }
 
 impl World {
-    async fn new(remotes: usize) -> Result<Self> {
+    pub(super) async fn new(remotes: usize) -> Result<Self> {
         let seed = Seed::new(1832);
         let space = seed.credential("space").await?;
         let mut addresses = Vec::new();
@@ -84,7 +84,11 @@ impl World {
 
     /// A replica with nothing local, that writes as `writer`: two of one
     /// writer mint under one origin, as a backup and its original do.
-    async fn replica<S: PeerSpace>(&self, writer: &str, disk: Disk<S>) -> Result<Replica<S>> {
+    pub(super) async fn replica<S: PeerSpace>(
+        &self,
+        writer: &str,
+        disk: Disk<S>,
+    ) -> Result<Replica<S>> {
         let credential = self.seed.credential(writer).await?;
         let peer = Peer::new(credential.clone())
             .at(Location::new(disk.base.clone(), "home"))
@@ -130,12 +134,12 @@ fn note(of: &str) -> Result<Instruction> {
 }
 
 /// Where a replica keeps what it holds.
-struct Disk<S: Clone> {
+pub(super) struct Disk<S: Clone> {
     storage: Storage<S>,
     base: Directory,
 }
 
-async fn volatile() -> Result<Disk<VolatileSpace>> {
+pub(super) async fn volatile() -> Result<Disk<VolatileSpace>> {
     Ok(Disk {
         storage: test_storage().await,
         base: Directory::Temp,
@@ -143,7 +147,7 @@ async fn volatile() -> Result<Disk<VolatileSpace>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn directory(root: &tempfile::TempDir) -> Result<Disk<NativeSpace>> {
+pub(super) async fn directory(root: &tempfile::TempDir) -> Result<Disk<NativeSpace>> {
     let path = root.path().join(unique_name("disk"));
     fs::create_dir_all(&path)?;
     Ok(Disk {
@@ -153,7 +157,7 @@ async fn directory(root: &tempfile::TempDir) -> Result<Disk<NativeSpace>> {
 }
 
 impl<S: PeerSpace> Replica<S> {
-    async fn write(&self, of: &str) -> Result<()> {
+    pub(super) async fn write(&self, of: &str) -> Result<()> {
         self.branch
             .commit(stream::iter(vec![note(of)?]))
             .perform(&self.session)
@@ -161,7 +165,7 @@ impl<S: PeerSpace> Replica<S> {
         Ok(())
     }
 
-    async fn write_all(&self, who: &str, many: usize) -> Result<Vec<String>> {
+    pub(super) async fn write_all(&self, who: &str, many: usize) -> Result<Vec<String>> {
         let mut written = Vec::new();
         for at in 0..many {
             let of = format!("{who}{at}");
@@ -171,7 +175,7 @@ impl<S: PeerSpace> Replica<S> {
         Ok(written)
     }
 
-    async fn pull(&self, remote: usize) -> Result<Option<Revision>, PullError> {
+    pub(super) async fn pull(&self, remote: usize) -> Result<Option<Revision>, PullError> {
         self.branch
             .pull(Download::MinimalRanges)
             .from(&self.remotes[remote])
@@ -179,7 +183,7 @@ impl<S: PeerSpace> Replica<S> {
             .await
     }
 
-    async fn push(&self, remote: usize) -> Result<Option<Revision>, PushError> {
+    pub(super) async fn push(&self, remote: usize) -> Result<Option<Revision>, PushError> {
         self.branch
             .push()
             .to(&self.remotes[remote])
@@ -188,7 +192,7 @@ impl<S: PeerSpace> Replica<S> {
     }
 
     /// What this replica reads.
-    async fn notes(&self) -> Result<Vec<String>> {
+    pub(super) async fn notes(&self) -> Result<Vec<String>> {
         let mut notes: Vec<String> = self
             .branch
             .claims()
@@ -204,7 +208,7 @@ impl<S: PeerSpace> Replica<S> {
     }
 
     /// Pull and push `remote` as a sync loop does, both of which land.
-    async fn sync(&self, remote: usize) -> Result<()> {
+    pub(super) async fn sync(&self, remote: usize) -> Result<()> {
         self.pull(remote).await?;
         self.push(remote).await?;
         Ok(())

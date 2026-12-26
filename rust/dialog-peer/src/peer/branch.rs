@@ -16,7 +16,6 @@
 
 use super::{Mode, Peer};
 use core::fmt::Display;
-use dialog_capability::history::HistoryError;
 use dialog_capability::{Capability, Fork, Policy, Provider, Subject};
 use dialog_common::Blake3Hash;
 use dialog_common::{ConditionalSend, ConditionalSync};
@@ -158,11 +157,11 @@ where
             // content nobody vouches for, or at nothing.
             match revision.verify() {
                 Ok(()) => {}
-                Err(HistoryError::NewerFormat { .. } | HistoryError::UnknownField { .. }) => {
+                Err(error) if error.is_other_release() => {
                     return Err(BranchError::Refused {
                         name,
                         operation: "created",
-                        reason: "the revision is in a newer format than this release reads",
+                        reason: "the revision was written by another release, and this one does not read it",
                     });
                 }
                 Err(_) => {

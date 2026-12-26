@@ -26,15 +26,18 @@ use dialog_search_tree::{
 };
 use futures_util::future::{Either, join, join_all, ready, try_join, try_join_all};
 use futures_util::{TryStreamExt as _, poll, stream};
+use tracing::warn;
 
 use super::context::{full_context, head_observes, held, own_count, published_context, rival};
-use super::fetch::fetch_one;
+use super::fetch::examine_one;
 use super::migrate::aligned;
 use super::resolve::resolve;
 use super::twin::{self, Doubts, Side, Twins};
+use super::upstream::{HeadSetAside, Target};
 use crate::repository::archive::persist;
 use crate::repository::archive::routes;
 use crate::repository::archive::{TreeEnv, erased};
+use crate::repository::remote::Examined;
 use crate::{
     Branch, Checkpoint, Download, DownloadBranch, Index, PublishError, PullError, Revision,
     TreeReference, Upstream, UpstreamBranch,
@@ -532,30 +535,63 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
         // Resolve the upstream's current revision and, when the
         // upstream is at a peer, keep it so the merge can fall back to
         // the peer's archive for blocks that aren't local.
-        let upstream_revision = fetch_one(branch, &upstream, confirm_upstream, env).await?;
+        //
+        // The trust boundary: this head was minted elsewhere. Before
+        // adopting its tree (fast-forward) or merging it in, it is checked
+        // that the signature is the named issuer's: a forged or tampered
+        // head (wrong tree root, reattributed issuer, adjusted edition) goes
+        // no further, before any of its blocks are walked.
+        let examined = examine_one(branch, &upstream, confirm_upstream, env).await?;
         // The upstream may be one the branch does not track (a one-off
         // pull): lend its route for the prepare, so a block of its tree
         // the walk misses locally hydrates from the peer that holds it.
         let _loan = routes::lend(branch.routes(), branch.of(), &upstream.fallback());
 
-        // Upstream has never received a revision yet — nothing to
-        // merge in, so the pull is a no-op.
-        let Some(upstream_revision) = upstream_revision else {
-            return Ok(PreparedPull::NoOp);
+        let upstream_revision = match examined {
+            Examined::Sound(revision) => revision,
+            // Upstream has never received a revision yet, nothing to
+            // merge in, so the pull is a no-op.
+            Examined::Empty => return Ok(PreparedPull::NoOp),
+            // Surfaced as a fact error, the shape callers (and the
+            // forged-head test) match on.
+            Examined::Refused(error) => return Err(DialogCorpusError::from(error).into()),
+            // No release can use it. Anyone who may write to the remote can
+            // put such a head there, so it must not stop this branch: the
+            // pull goes on as if the upstream had not moved, and says so.
+            Examined::Damaged { version, error } => {
+                let upstream = upstream.target();
+                warn!(?upstream, ?version, %error, "a pull sets a damaged head aside");
+                return Ok(PreparedPull::Aside(Box::new(Aside {
+                    branch,
+                    upstream: upstream.clone(),
+                    aside: Some(HeadSetAside {
+                        upstream,
+                        version,
+                        reason: error.to_string(),
+                    }),
+                })));
+            }
         };
 
-        // The trust boundary: this head was minted elsewhere. Before
-        // adopting its tree (fast-forward) or merging it in, check that
-        // the signature is the named issuer's — a forged or tampered head
-        // (wrong tree root, reattributed issuer, adjusted edition) is
-        // rejected here, before any of its blocks are walked.
-        // Surface head verification as a fact error, the shape callers
-        // (and the forged-head test) match on.
-        upstream_revision
-            .verify()
-            .map_err(dialog_corpus::DialogCorpusError::from)?;
-
-        Box::pin(reconcile(branch, upstream, upstream_revision, None, env)).await
+        let target = upstream.target();
+        let prepared = Box::pin(reconcile(branch, upstream, upstream_revision, None, env)).await?;
+        // A sound head stands where one was set aside, and brings nothing.
+        // One that brings something is recorded as the sync base, which
+        // clears what was set aside too.
+        if matches!(prepared, PreparedPull::NoOp)
+            && branch
+                .based()
+                .aside()
+                .iter()
+                .any(|aside| aside.upstream == target)
+        {
+            return Ok(PreparedPull::Aside(Box::new(Aside {
+                branch,
+                upstream: target,
+                aside: None,
+            })));
+        }
+        Ok(prepared)
     }
 }
 
@@ -2013,6 +2049,20 @@ pub enum PreparedPull<'a> {
     /// A merge to land: advance the head to `new_revision` and the sync-base
     /// marker to `upstream_tree`. Boxed so the no-op variant stays small.
     Merged(Box<Merged<'a>>),
+    /// The upstream's head is one this release cannot use, so nothing is
+    /// pulled: `commit` notes it on the branch
+    /// ([`Branch::heads_set_aside`]) and returns `Ok(None)`. Or a sound head
+    /// that brings nothing stands where one was set aside, and `commit`
+    /// clears the note.
+    Aside(Box<Aside<'a>>),
+}
+
+/// The payload of a [`PreparedPull::Aside`]: the note to make of an
+/// upstream's head.
+pub struct Aside<'a> {
+    branch: &'a Branch,
+    upstream: Target,
+    aside: Option<HeadSetAside>,
 }
 
 /// One revision a pull brings in, as [`PreparedPull::novelty`] lists it.
@@ -2117,7 +2167,7 @@ impl PreparedPull<'_> {
     /// cells, so the branch never points at blocks the store lacks.
     pub fn revision(&self) -> Option<&Revision> {
         match self {
-            PreparedPull::NoOp => None,
+            PreparedPull::NoOp | PreparedPull::Aside(_) => None,
             PreparedPull::Merged(merged) => Some(&merged.new_revision),
         }
     }
@@ -2131,7 +2181,7 @@ impl PreparedPull<'_> {
     /// exactly what it checked, and pulls again for the newer head.
     pub fn upstream(&self) -> Option<&Revision> {
         match self {
-            PreparedPull::NoOp => None,
+            PreparedPull::NoOp | PreparedPull::Aside(_) => None,
             PreparedPull::Merged(merged) => Some(&merged.merges),
         }
     }
@@ -2163,7 +2213,9 @@ impl PreparedPull<'_> {
         Env: ResolveEnv,
     {
         let merged = match self {
-            PreparedPull::NoOp => return Ok(Walked::new(Vec::new(), Vec::new())),
+            PreparedPull::NoOp | PreparedPull::Aside(_) => {
+                return Ok(Walked::new(Vec::new(), Vec::new()));
+            }
             PreparedPull::Merged(merged) => merged,
         };
         let head = merged.branch.revision().map(|head| head.version());
@@ -2191,7 +2243,9 @@ impl PreparedPull<'_> {
         Env: ResolveEnv,
     {
         match self {
-            PreparedPull::NoOp => Ok(Walked::new(Vec::new(), missing.to_vec())),
+            PreparedPull::NoOp | PreparedPull::Aside(_) => {
+                Ok(Walked::new(Vec::new(), missing.to_vec()))
+            }
             PreparedPull::Merged(merged) => merged.revisions(Some(missing), env).await,
         }
     }
@@ -2209,8 +2263,8 @@ impl PreparedPull<'_> {
         Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
     {
         let merged = match self {
-            PreparedPull::NoOp => return Ok(None),
             PreparedPull::Merged(merged) => merged,
+            nothing => return nothing.advance(env).await,
         };
         let writer = merged.branch.writer();
         let _landing = writer.lock().await;
@@ -2235,6 +2289,12 @@ impl PreparedPull<'_> {
             dropped,
         } = match self {
             PreparedPull::NoOp => return Ok(None),
+            PreparedPull::Aside(note) => {
+                note.branch
+                    .record_aside::<_, PullError>(&note.upstream, note.aside, env)
+                    .await?;
+                return Ok(None);
+            }
             PreparedPull::Merged(merged) => *merged,
         };
 

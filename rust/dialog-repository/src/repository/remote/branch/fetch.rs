@@ -1,9 +1,11 @@
 //! Fetch command for remote branches.
 
 use crate::{ConnectedBranch, FetchRemoteBranchError, RemoteSite, Revision};
+use dialog_capability::history::HistoryError;
 use dialog_capability::{Fork, Provider};
 use dialog_common::ConditionalSync;
-use dialog_effects::memory::{Publish, Resolve};
+use dialog_corpus::DialogCorpusError;
+use dialog_effects::memory::{Publish, Resolve, Version};
 
 /// Command to fetch the latest revision from the remote.
 ///
@@ -28,21 +30,75 @@ impl<'a> FetchRemoteBranch<'a> {
         Self { branch }
     }
 
-    /// Execute the fetch.
+    /// Execute the fetch. A head this release does not take is refused
+    /// ([`FetchRemoteBranchError::Fact`]) and not recorded.
     pub async fn perform<Env>(self, env: &Env) -> Result<Option<Revision>, FetchRemoteBranchError>
     where
         Env: Provider<Fork<RemoteSite, Resolve>> + Provider<Publish> + ConditionalSync,
     {
+        match self.examine(env).await? {
+            Examined::Empty => Ok(None),
+            Examined::Sound(revision) => Ok(Some(revision)),
+            Examined::Refused(error) | Examined::Damaged { error, .. } => {
+                Err(DialogCorpusError::from(error).into())
+            }
+        }
+    }
+
+    /// Fetch, and say what the remote's head is: a head this release cannot
+    /// use is an answer here, not a failure. Only a sound head is recorded.
+    pub(crate) async fn examine<Env>(self, env: &Env) -> Result<Examined, FetchRemoteBranchError>
+    where
+        Env: Provider<Fork<RemoteSite, Resolve>> + Provider<Publish> + ConditionalSync,
+    {
         let remote = self.branch.repository().connection(env);
-        self.branch.upstream().resolve().perform(&remote).await?;
+        let untaken = self
+            .branch
+            .upstream()
+            .resolve()
+            .perform_reading(&remote, Revision::read)
+            .await?;
+        if let Some(untaken) = untaken {
+            return Ok(Examined::untaken(untaken.version, untaken.error));
+        }
 
         // Persist the new remote edition if the remote has one.
         let Some(edition) = self.branch.upstream().edition() else {
-            return Ok(None);
+            return Ok(Examined::Empty);
         };
         let revision = edition.content.clone();
         self.branch.cache().publish(edition).perform(env).await?;
 
-        Ok(Some(revision))
+        Ok(Examined::Sound(revision))
+    }
+}
+
+/// What a remote's head is to this release.
+pub(crate) enum Examined {
+    /// The remote has no head for the branch.
+    Empty,
+    /// A head this release can use, its signature checked.
+    Sound(Revision),
+    /// Another release wrote it. It is sound to that release, so nothing
+    /// replaces it.
+    Refused(HistoryError),
+    /// It does not decode, its signature does not hold, or it carries what
+    /// no release writes: no release can use it.
+    Damaged {
+        /// The version of it, for a write that replaces it.
+        version: Version,
+        /// What is wrong with it.
+        error: HistoryError,
+    },
+}
+
+impl Examined {
+    /// What the head at `version` is, that reading it refused with `error`.
+    pub(crate) fn untaken(version: Version, error: HistoryError) -> Self {
+        if error.is_other_release() {
+            Self::Refused(error)
+        } else {
+            Self::Damaged { version, error }
+        }
     }
 }

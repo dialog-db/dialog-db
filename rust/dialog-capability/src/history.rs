@@ -65,4 +65,22 @@ pub enum HistoryError {
         /// The field's code.
         code: u64,
     },
+
+    /// A head is not of a shape this release writes, and says so by what it
+    /// carries: a field this release does not know, a key of another kind,
+    /// or no signature. Another release wrote it.
+    #[error("This head was written by another release of dialog: {0}")]
+    OtherRelease(String),
+}
+
+impl HistoryError {
+    /// Whether this refuses a head because another release wrote it, rather
+    /// than because it is damaged or forged. Such a head is sound to the
+    /// release that wrote it, so it is never set aside or replaced.
+    pub fn is_other_release(&self) -> bool {
+        matches!(
+            self,
+            Self::NewerFormat { .. } | Self::UnknownField { .. } | Self::OtherRelease(_)
+        )
+    }
 }

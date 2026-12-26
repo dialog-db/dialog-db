@@ -2,7 +2,9 @@ use futures_util::future::join_all;
 
 use super::resolve::resolve;
 use crate::ResolveEnv;
-use crate::{Branch, FetchError, RepositoryMemoryExt, Revision, Upstream};
+use crate::repository::remote::Examined;
+use crate::{Branch, FetchError, FetchRemoteBranchError, RepositoryMemoryExt, Revision, Upstream};
+use dialog_corpus::DialogCorpusError;
 
 /// Command fetching the current revision of every branch a branch pulls
 /// from.
@@ -44,9 +46,11 @@ impl Fetch<'_> {
         }
         // Every upstream is fetched, whether or not another can be
         // reached: one that cannot does not hide what the rest are at.
-        let results = join_all(upstreams.iter().map(|upstream| async move {
-            (upstream, fetch_one(branch, upstream, true, env).await)
-        }))
+        let results = join_all(
+            upstreams
+                .iter()
+                .map(|upstream| async move { (upstream, fetch_one(branch, upstream, env).await) }),
+        )
         .await;
         let total = results.len();
         let mut fetched = Vec::new();
@@ -69,14 +73,35 @@ impl Fetch<'_> {
 }
 
 /// The current revision of `upstream`: read locally for a branch on this
-/// replica, fetched from its peer for one on another. Unless `confirm`,
-/// the peer is not asked: the revision last known for its branch answers.
-pub(crate) async fn fetch_one<Env: ResolveEnv>(
+/// replica, fetched from its peer for one on another.
+async fn fetch_one<Env: ResolveEnv>(
+    branch: &Branch,
+    upstream: &Upstream,
+    env: &Env,
+) -> Result<Option<Revision>, FetchError> {
+    match examine_one(branch, upstream, true, env).await? {
+        Examined::Empty => Ok(None),
+        Examined::Sound(revision) => Ok(Some(revision)),
+        Examined::Refused(error) | Examined::Damaged { error, .. } => {
+            let error = DialogCorpusError::from(error);
+            Err(FetchRemoteBranchError::from(error).into())
+        }
+    }
+}
+
+/// What the head of `upstream` is, read as [`fetch_one`] reads it. Unless
+/// `confirm`, the peer is not asked: the revision last known for its branch
+/// answers.
+///
+/// The head of a branch on this replica was examined when it was taken from
+/// another, or minted here. It is still verified, and one that does not
+/// verify is refused rather than set aside.
+pub(crate) async fn examine_one<Env: ResolveEnv>(
     branch: &Branch,
     upstream: &Upstream,
     confirm: bool,
     env: &Env,
-) -> Result<Option<Revision>, FetchError> {
+) -> Result<Examined, FetchError> {
     match upstream {
         Upstream::Local { branch: name, .. } => {
             let upstream = branch
@@ -85,7 +110,13 @@ pub(crate) async fn fetch_one<Env: ResolveEnv>(
                 .load()
                 .perform(env)
                 .await?;
-            Ok(upstream.revision())
+            Ok(match upstream.revision() {
+                None => Examined::Empty,
+                Some(revision) => match revision.verify() {
+                    Ok(()) => Examined::Sound(revision),
+                    Err(error) => Examined::Refused(error),
+                },
+            })
         }
         Upstream::Remote {
             remote,
@@ -94,9 +125,9 @@ pub(crate) async fn fetch_one<Env: ResolveEnv>(
         } => {
             let remote_branch = remote.branch(name.clone()).open().perform(env).await?;
             if !confirm {
-                return Ok(remote_branch.revision());
+                return Ok(remote_branch.recorded());
             }
-            Ok(remote_branch.fetch().perform(env).await?)
+            Ok(remote_branch.fetch().examine(env).await?)
         }
         Upstream::Unreachable { target, reason, .. } => Err(FetchError::Unreachable {
             upstream: target.to_string(),

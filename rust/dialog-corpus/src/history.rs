@@ -109,6 +109,7 @@ impl From<HistoryError> for crate::DialogCorpusError {
                 Self::NewerFormat { level, reads_up_to }
             }
             HistoryError::UnknownField { code } => Self::UnknownField { code },
+            HistoryError::OtherRelease(message) => Self::OtherRelease(message),
         }
     }
 }

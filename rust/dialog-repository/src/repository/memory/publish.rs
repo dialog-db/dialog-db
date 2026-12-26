@@ -35,9 +35,23 @@ where
     where
         Env: Provider<memory::Publish>,
     {
+        let when = self.cache.version();
+        self.expecting(when, env).await
+    }
+
+    /// [`perform`](Self::perform), replacing the version `when` rather than
+    /// the one the cache holds: for a caller that read content the cache
+    /// does not take.
+    pub(crate) async fn expecting<Env>(
+        self,
+        when: Option<memory::Version>,
+        env: &Env,
+    ) -> Result<(), PublishError>
+    where
+        Env: Provider<memory::Publish>,
+    {
         let content = self.cache.encode(&self.content).await?;
         let request = self.cache.request();
-        let when = self.cache.version();
         let version = self
             .capability
             .publish(content, when.clone())

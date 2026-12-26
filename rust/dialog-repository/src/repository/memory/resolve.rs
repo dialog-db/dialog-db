@@ -87,6 +87,42 @@ where
     }
 }
 
+/// What a cell holds that its reader did not take.
+pub(crate) struct Untaken<E> {
+    /// The version of it, for a write that replaces it.
+    pub(crate) version: memory::Version,
+    /// Why it was not taken.
+    pub(crate) error: E,
+}
+
+impl<T, Codec: Clone> Resolve<T, Codec> {
+    /// [`perform`](Resolve::perform), with `read` in place of the codec. What
+    /// it refuses is answered with its version, and the cell keeps what it
+    /// held.
+    pub(crate) async fn perform_reading<Env, E>(
+        self,
+        env: &Env,
+        read: fn(&[u8]) -> Result<T, E>,
+    ) -> Result<Option<Untaken<E>>, ResolveError>
+    where
+        Env: Provider<memory::Resolve>,
+    {
+        let request = self.cache.request();
+        let Some(edition) = self.effect.perform(env).await? else {
+            request.read(None);
+            return Ok(None);
+        };
+        let version = edition.version;
+        match read(&edition.content) {
+            Ok(content) => {
+                request.read(Some(memory::Edition { content, version }));
+                Ok(None)
+            }
+            Err(error) => Ok(Some(Untaken { version, error })),
+        }
+    }
+}
+
 /// Command to resolve a retained cell.
 pub struct RetainResolve<'a, T, Codec: Clone> {
     /// Inner resolve command.

@@ -8,16 +8,19 @@
 //! those types sit above this crate.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
 
 use base58::ToBase58;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::Did;
 
 use super::{Entity, Fields, MINTS};
 use crate::history::{
-    Context, Edition, HistoryError, Origin, Version, Watermark, verify_issuer_signature,
+    Context, Edition, HistoryError, Origin, Version, Watermark, ed25519_key_of,
+    verify_issuer_signature,
 };
 
 /// The raw 32-byte Blake3 hash a [`TreeReference`] wraps. Kept as a
@@ -449,6 +452,31 @@ impl Revision {
         self.format.readable()
     }
 
+    /// Read a head minted elsewhere from its stored `bytes`, and
+    /// [`verify`](Self::verify) it.
+    ///
+    /// Tells a damaged or forged head from one another release wrote
+    /// ([`HistoryError::is_other_release`]) also where the bytes do not
+    /// decode or the signature does not hold: a head that names a format
+    /// this release does not read, a key of another kind, or a field this
+    /// release does not know was written by another release, which may sign
+    /// that field too.
+    pub fn read(bytes: &[u8]) -> Result<Self, HistoryError> {
+        let error = match serde_ipld_dagcbor::from_slice::<Self>(bytes) {
+            Ok(head) => match head.verify() {
+                Ok(()) => return Ok(head),
+                Err(error) => error,
+            },
+            Err(error) => {
+                HistoryError::InvalidReference(format!("the head does not decode: {error}"))
+            }
+        };
+        if error.is_other_release() {
+            return Err(error);
+        }
+        Err(written_by_another_release(bytes).unwrap_or(error))
+    }
+
     /// Verify that the signature is the issuer's Ed25519 signature over
     /// [`Revision::payload`], resolving the key from the issuer's
     /// `did:key`. This is the check a replica runs before adopting a head
@@ -461,7 +489,18 @@ impl Revision {
     /// saturating successor mint the same version twice (breaking the
     /// one-origin-one-sequence rule) while pinning the watermark at a
     /// value that silently drops every future write from that origin.
+    ///
+    /// A head another release wrote is refused as such
+    /// ([`HistoryError::is_other_release`]) before its signature is checked,
+    /// since that release may sign what this one does not know of.
     pub fn verify(&self) -> Result<(), HistoryError> {
+        match self.readable() {
+            Err(error) if error.is_other_release() => return Err(error),
+            _ => {}
+        }
+        if self.signature.is_empty() {
+            return Err(HistoryError::OtherRelease("it is not signed".into()));
+        }
         verify_issuer_signature(self.issuer.as_str(), &self.payload(), &self.signature)?;
         self.readable()?;
         let ceiling = |edition: &Edition, what: &str| {
@@ -548,6 +587,48 @@ impl Revision {
             Ordering::Less | Ordering::Equal => Precedence::Concurrent,
         }
     }
+}
+
+/// The fields a head of this release can carry, as it is stored.
+const FIELDS: [&str; 9] = [
+    "branch",
+    "issuer",
+    "tree",
+    "edition",
+    "context",
+    "region",
+    "count",
+    "format",
+    "signature",
+];
+
+/// Why the head stored as `bytes`, which this release cannot use, is one
+/// another release wrote, or `None` when nothing in it says so. Each part is
+/// read by itself, since another may be what does not read.
+fn written_by_another_release(bytes: &[u8]) -> Option<HistoryError> {
+    #[derive(Deserialize)]
+    struct Format {
+        format: Fields,
+    }
+    #[derive(Deserialize)]
+    struct Signer {
+        issuer: String,
+    }
+    let fields: BTreeMap<String, IgnoredAny> = serde_ipld_dagcbor::from_slice(bytes).ok()?;
+    let format = serde_ipld_dagcbor::from_slice::<Format>(bytes)
+        .ok()
+        .and_then(|head| head.format.readable().err());
+    let signer = serde_ipld_dagcbor::from_slice::<Signer>(bytes)
+        .ok()
+        .and_then(|head| ed25519_key_of(&head.issuer).err());
+    let unknown = fields
+        .keys()
+        .find(|field| !FIELDS.contains(&field.as_str()))
+        .map(|field| HistoryError::OtherRelease(format!("it carries the unknown field {field:?}")));
+    [format, signer, unknown]
+        .into_iter()
+        .flatten()
+        .find(HistoryError::is_other_release)
 }
 
 /// Where one head of a branch stands relative to another, as

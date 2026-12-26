@@ -16,7 +16,7 @@ use dialog_capability::{Did, Provider, Subject};
 use dialog_common::ConditionalSync;
 use dialog_corpus::Entity;
 use dialog_corpus::history::{RevisionRecord, Version};
-use dialog_effects::memory::{Publish, Resolve};
+use dialog_effects::memory::{Publish, Resolve, Version as Edition};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod legacy;
@@ -471,6 +471,23 @@ pub(crate) struct Bases {
     /// what it writes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dropped: Vec<RevisionRecord>,
+    /// The heads pulls set aside. An older release leaves them out of what
+    /// it writes, and the next pull that meets one puts it back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aside: Vec<HeadSetAside>,
+}
+
+/// The head of an upstream that a pull could not use and set aside: it does
+/// not decode, or its signature does not hold. The pull took nothing from it,
+/// and a push replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadSetAside {
+    /// The upstream whose head it is.
+    pub upstream: Target,
+    /// The version of it, as the remote names it.
+    pub version: Edition,
+    /// What is wrong with it.
+    pub reason: String,
 }
 
 /// One upstream's sync base, the revision whose tree it is, and the head
@@ -492,6 +509,17 @@ impl Bases {
     /// Hold `records` as those of the dropped merges.
     pub(crate) fn keep_dropped(&mut self, records: Vec<RevisionRecord>) {
         self.dropped = records;
+    }
+
+    /// The heads set aside.
+    pub(crate) fn aside(&self) -> &[HeadSetAside] {
+        &self.aside
+    }
+
+    /// Hold `aside` as what was set aside of `upstream`, or that nothing is.
+    fn set_aside(&mut self, upstream: &Target, aside: Option<HeadSetAside>) {
+        self.aside.retain(|held| held.upstream != *upstream);
+        self.aside.extend(aside);
     }
 
     /// The revision whose tree `tree` is, as last recorded for `target`,
@@ -534,6 +562,7 @@ impl Bases {
         version: Version,
         held: Version,
     ) {
+        self.set_aside(&target, None);
         match self.bases.iter_mut().find(|base| base.target == target) {
             Some(base) => {
                 base.tree = tree;
@@ -566,6 +595,43 @@ impl Bases {
 }
 
 impl Branch {
+    /// The heads of this branch's upstreams that its last pulls set aside,
+    /// since this release cannot use them: damaged or forged ones. A head
+    /// leaves the list once a pull finds a sound one in its place, or a push
+    /// replaces it.
+    pub fn heads_set_aside(&self) -> Vec<HeadSetAside> {
+        self.based().aside().to_vec()
+    }
+
+    /// Record `aside` as what was set aside of `upstream`, or that nothing
+    /// is. Writes nothing where that is what the record says.
+    pub(crate) async fn record_aside<Env, E>(
+        &self,
+        upstream: &Target,
+        aside: Option<HeadSetAside>,
+        env: &Env,
+    ) -> Result<(), E>
+    where
+        Env: Provider<Publish> + Provider<Resolve> + ConditionalSync + 'static,
+        E: From<PublishError> + From<ResolveError>,
+    {
+        loop {
+            let marker = self.bases.checkpoint();
+            let mut bases = self.based();
+            bases.set_aside(upstream, aside.clone());
+            if bases == self.based() {
+                return Ok(());
+            }
+            match marker.publish(bases, env).await {
+                Ok(_) => return Ok(()),
+                Err(PublishError::VersionMismatch { .. }) => {
+                    self.bases.resolve().perform(env).await?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
     /// held by our head `held`, once the tracking cell records that tree.
     /// `held` also holds every base that `dropped` did, where a pull dropped

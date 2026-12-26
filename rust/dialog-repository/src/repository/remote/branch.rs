@@ -118,6 +118,18 @@ impl ConnectedBranch {
         PublishRemoteBranch::new(self, revision)
     }
 
+    /// The head last recorded for the remote branch, examined: a release
+    /// before heads were examined when fetched recorded any that decoded.
+    pub(crate) fn recorded(&self) -> Examined {
+        match self.cache.content() {
+            None => Examined::Empty,
+            Some(edition) => match edition.content.verify() {
+                Ok(()) => Examined::Sound(edition.content),
+                Err(error) => Examined::untaken(edition.version, error),
+            },
+        }
+    }
+
     /// Record a head of the remote branch observed rather than fetched,
     /// if it is ahead of the head already known.
     pub fn observe(&self, edition: RemoteEdition) -> ObserveRemoteBranch<'_> {
