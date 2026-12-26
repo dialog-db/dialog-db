@@ -641,9 +641,16 @@ where
         let Some(winner) = winner else {
             return;
         };
-        let stamp = match selector.pinned_layer() {
-            Some(layer) => Some(layer.clone()),
-            None => winner.layer().cloned(),
+        // The cell was read in one layer, bare: a read binding each row's
+        // layer has it from the candidate, whose layer it is.
+        let bound = selector.bound_layer().and_then(Term::name);
+        let stamp = match (selector.pinned_layer(), bound) {
+            (Some(layer), _) => Some(layer.clone()),
+            (None, Some(name)) => match candidate.value_of(name) {
+                Some(Value::Entity(layer)) => Some(layer.clone()),
+                _ => None,
+            },
+            (None, None) => winner.layer().cloned(),
         };
         let Some((winner, standing)) = materialize_winner(winner)? else {
             return;
