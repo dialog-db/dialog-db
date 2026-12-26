@@ -706,6 +706,7 @@ async fn it_asks_no_round_trip_of_a_merge() -> Result<()> {
     let _entropy: entropy::Seeded = Seed::new(7).entropy();
     let mut excess = Vec::new();
     let mut expect = |pull: &str, took: (usize, u64), trips: u64| {
+        println!("ZT {pull} {took:?} of {trips}");
         if took.1 > trips {
             excess.push(format!(
                 "{pull} took {took:?}, where {trips} trips are allowed"
