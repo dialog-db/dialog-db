@@ -351,74 +351,6 @@ fn bound_by(variable: &str, others: &[&Syntax]) -> bool {
     })
 }
 
-/// A read among `others` of `variable`, or of a variable an equality
-/// ties to it, at a kind of number other than `kind`'s, with the type it
-/// reads: `(?b :board/limit ?n)` of an integer, beside a count's `?n`.
-///
-/// Such a rule matches nothing though the two may be one number, as
-/// Dialog-DB does not meet a count with a number of another type there. A
-/// longer chain of ties is not refused: it answers in a view and in some
-/// rules.
-fn another_number(
-    variable: &str,
-    kind: &str,
-    others: &[&Syntax],
-    relations: &Relations,
-) -> Option<(String, String)> {
-    let class = |word: &str| crate::primitive::sized(word).0.to_string();
-    let numeric = |word: &str| matches!(class(word).as_str(), "natural" | "integer" | "float");
-    // The variables an equality ties to `variable`, and itself.
-    let mut tied = vec![variable.to_string()];
-    for premise in others {
-        if let Some((Syntax::Variable(left), "=", Syntax::Variable(right))) =
-            super::formula_parts(premise)
-        {
-            if left == variable {
-                tied.push(right.clone());
-            } else if right == variable {
-                tied.push(left.clone());
-            }
-        }
-    }
-    let is_tied = |value: &Syntax| matches!(value, Syntax::Variable(name) if tied.contains(name));
-    for premise in others {
-        if premise.applies() == Some("unless") || folds(premise) {
-            continue;
-        }
-        let Some((Some(_), relation, value)) = fact_parts(premise) else {
-            continue;
-        };
-        let Some(claim) = relation
-            .as_label()
-            .and_then(|name| relations.claims(name).first())
-        else {
-            continue;
-        };
-        let words: Vec<&str> = match (&value, &claim.value) {
-            (Syntax::Map(entries), super::claim::Type::Record(members)) => entries
-                .iter()
-                .filter(|(_, value)| is_tied(value))
-                .filter_map(|(key, _)| {
-                    let name = super::member(key)?;
-                    members
-                        .iter()
-                        .find(|(known, _)| known == name)
-                        .and_then(|(_, field)| field.kind.word())
-                })
-                .collect(),
-            (value, kind) if is_tied(value) => kind.word().into_iter().collect(),
-            _ => Vec::new(),
-        };
-        if let Some(word) = words
-            .into_iter()
-            .find(|word| numeric(word) && class(word) != class(kind))
-        {
-            return Some((premise.to_string(), word.to_string()));
-        }
-    }
-    None
-}
-
 /// A premise among `others` that gives `variable`, or a variable equalities
 /// tie to it, directly or along a chain, a value that is no number, with the
 /// type of it: `(?b :board/title ?n)` of a text, beside a count's `?n`, or a
@@ -1429,13 +1361,11 @@ fn folding(
         return Err(Error::Twofold(format!("{other}"), premise.to_string()));
     }
     binding.push((out.clone(), premise.clone()));
-    // What a fold makes is typed as any value: a count is a natural,
-    // and a read of the variable at another kind of number would
-    // match no count, as Dialog-DB refuses a variable read at two
-    // kinds of number.
+    // What a fold makes is typed as any value: a count is a natural. A
+    // number of any type is compared with it by value, and what is no
+    // number would match no count.
     if identity != "any"
-        && let Some((read, word)) = another_number(out, identity, others, relations)
-            .or_else(|| no_number(out, others, relations))
+        && let Some((read, word)) = no_number(out, others, relations)
     {
         // What a formula makes is of no claim to declare otherwise.
         let made = others

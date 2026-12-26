@@ -2496,6 +2496,50 @@ R48 agreed claims lose `:in`).
   An embedder calls nothing: no stored fact moves, and no
   `Branch::upgrade_rules` is needed.
 
+### Breaking: a count, a length and any other number a premise makes equals a stored number of its value
+
+[#1740](https://github.com/dialog-db/dialog-db/pull/1740), for [#1440](https://github.com/dialog-db/dialog-db/issues/1440).
+
+Numbers of different types are compared by their exact value (#1120), and a
+count was not: `(?b :board/limit ?n) (?b :board/score* (count ?n))` with
+`:board/limit` an `integer` was refused as one that would match nothing. A
+length, `(?w text/length ?n)`, was taken by the check in a select and matched
+no integer and no float, and a rule of it failed as it was applied. Both now
+join as a natural that is read does: a count of 3 is the integer 3 and the
+float 3.0.
+
+What this changes for you:
+
+- A count tied to an `integer`, a `float` or a sized number, by one variable or
+  by `=`, is taken at the check, where it was refused (`Error::Refused`).
+- **Results differ**: a select that ties a `text/length` to an integer or a
+  float answers the rows where they are one number, where it answered none.
+- A rule, a concept or a view of such premises compiles, where
+  the check took some orders of them and the apply failed.
+- A variable that a premise makes a natural and another reads as another number
+  type is written into a claim of either, as one read as both is.
+- What is no number, a text, a boolean, an entity, a symbol or bytes, is still
+  refused beside a count or a length.
+- A select that starts with a count, `(select (?b :board/score* (count ?n))
+  (?b :board/limit ?n) ({:of 6 :by ?n} math/quotient ?q))`, is taken as a rule
+  of its premises is, where it was refused for the order it was written in.
+- A length, a greatest or a least beside a read that may be missing, `(option
+  ?n)`, of an `integer` or a `float` relation is still refused, and the check
+  now says why. A count beside one answers.
+- **Refused that was taken**: a length beside a read of `any`, written into a
+  `float` or a `natural8` claim. What is made is a natural, and is written into
+  a claim of `natural`, `integer` or `any`; a length by itself, and a count,
+  were refused there before. Convert it, or claim the relation so. Such a rule
+  that is stored already goes on answering.
+- As before, a length beside a read of `any` reads the stored number as a
+  natural: a stored `3.5` meets a length of 3 there. So
+  does a count beside `any` in a rule written into an `integer` or a `natural`
+  claim. Into an `any` claim, and in a select, a count meets it by its exact
+  value (#1807).
+
+Why: whether two numbers are one was decided by how each was written, and the
+reason given for the refusal was not true.
+
 ### Breaking: a tie between two values read from different layers is broken by the values alone
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (#1139).
@@ -7226,7 +7270,7 @@ What this changes for you:
 - A premise's `distinct` binds a set, `#{1 3}`, `#{}` for a group of none, as a head's does; a `deduce` whose head folds by `distinct` gives a set too. Before, both answered a list, `[1 3]`, `[]`.
 - A select reporting a fold before what binds its subject answers every subject, a group of none with `0` or `#{}`, as the swapped order does; `(select (b:2 :board/score* (count ?n)))` answers `0`.
 - `(retract rule:…)` of a rule the notation stored for a fold is refused when applied, `ApplyError::Generated` (new). A stored definition reading a fold answers nothing where a peer removed the fold's rule, instead of `0` or `[]` for each subject.
-- A count joined with a value read at another kind of number, `(?b :board/limit ?n) (?b :board/score* (count ?n))` with `:board/limit` an `integer`, is refused at check (`Error::Refused`), as a variable read at two kinds of number is; a count is a `natural`.
+- A count joined with a number of another type, `(?b :board/limit ?n) (?b :board/score* (count ?n))` with `:board/limit` an `integer`, joins where the two are one number; a count is a `natural`.
 - A fold inside `unless`, `(?b :board/limit ?l) (unless (?b :board/score* (count ?l)))`, is accepted and answers: the board whose count is its limit is left out, a board with no score counting `0`. Before, it was refused at check.
 - A fold in the map form of `deduce` or `induce`, `(deduce {:when #{(?b :board/name _) (?b :board/score* (count ?n))} :assert #{(?b :p/n ?n)}})`, answers as the short form does; before, it was refused `ShapeError::Undetermined`.
 - A concept whose claim types a member `any` derives into that claim whatever its body types the member as: two folds on one subject with no other binder, `{:n any :s any}`, are accepted as a group's are. Before, such a claim was refused as declaring no record of the concept's.
@@ -16231,6 +16275,10 @@ and names the rule.
 - A form refused late ([#1648](https://github.com/dialog-db/dialog-db/pull/1648)):
   nothing stored changes, and nothing has to be run.
 
+- **Numbers a premise makes** (#1740): nothing stored changes, and no rule
+  changes its identity. A rule tying a count or a length to a number of another
+  type, written by this release, is set aside and reported by an older one that
+  cannot type it.
 - A stored rule that divides, one stored by 0.5.0 included, keeps its identity,
   and nothing is rewritten or has to be run. It answers by the rules of this release: `1.5` for a
   `natural8` 3 by 2, where it answered `1.0`, and nothing for a division by
