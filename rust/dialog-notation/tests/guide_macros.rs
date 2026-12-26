@@ -99,7 +99,7 @@ async fn it_expands_as_the_chapter_shows() -> Result<()> {
         made(&[GREET], r#"(app/greet person:ada "Hello")"#).await?,
         [r#"(assert (person:ada :app/greeting "Hello"))"#]
     );
-    let bob = r#"(assert (person:bob :app/name "Bob"))"#;
+    let bob = r#"(assert #{(person:bob :app/name "Bob")})"#;
     assert_eq!(
         made(&[PERSON], r#"(app/person person:bob {:name "Bob"})"#).await?,
         [bob]
