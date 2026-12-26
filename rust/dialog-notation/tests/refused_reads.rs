@@ -145,6 +145,8 @@ fn it_refuses_several_reads_in_the_same_words() -> Result<()> {
             "(?q :w/b ?y)",
         ],
         &["(?p :w/t ?x)", "(?x = 4)", "(?q :w/b ?x)"],
+        // Variables tied to two constants.
+        &["(?p :w/t ?y)", "(?x = ?y)", "(?y = \"t\")", "(?y = 1.5)"],
     ];
     for premises in bodies {
         for form in FORMS {

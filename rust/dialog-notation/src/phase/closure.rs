@@ -10,6 +10,7 @@
 //! row, not a binding of it; and a variable only an optional field binds
 //! is never tied, so an equality does not make it required.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
@@ -426,7 +427,7 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
         }
         consumed[at] = true;
     }
-    classes.settle()?;
+    classes.settle(body)?;
     Ok((classes, consumed))
 }
 
@@ -915,14 +916,16 @@ impl Classes {
             .push(constant.clone());
     }
 
-    /// Give each class the one constant its ties make it, every tie being
-    /// read. A class tied to constants that are no one value is refused,
+    /// Give each class the one constant its ties in `body` make it, every tie
+    /// being read. A class tied to constants that are no one value is refused,
     /// naming all its variables and all its constants, so the refusal is
     /// the same in whatever order the ties are written. Each such class is
-    /// refused, by the words of its refusal.
-    fn settle(&mut self) -> Result<(), Vec<Error>> {
+    /// refused, by the words of its refusal, which name its variables by
+    /// where they stand in `body`.
+    fn settle(&mut self, body: &[Syntax]) -> Result<(), Vec<Error>> {
+        let places = LazyCell::new(|| Places::of(body));
         let mut refused = Vec::new();
-        for (root, members) in self.members(&[]) {
+        for (root, mut members) in self.members(&[]) {
             let Some(constants) = self.constants.get(&root) else {
                 continue;
             };
@@ -940,7 +943,10 @@ impl Classes {
                 [one] => {
                     self.constant.insert(root, one.clone());
                 }
-                several => refused.push(apart(&members, several)),
+                several => {
+                    members.sort_by_cached_key(|name| places.of_variable(name));
+                    refused.push(apart(&members, several));
+                }
             }
         }
         in_words(refused)
@@ -1010,12 +1016,11 @@ fn one_constant(held: &Syntax, other: &Syntax) -> Option<Syntax> {
     )
 }
 
-/// Why a class of the variables `members` is refused, tied to `values`,
+/// Why a class of the variables `members`, in this order, is refused, tied to `values`,
 /// constants of which no two are one value: in words that do not follow
 /// the order its ties are written in.
 fn apart(members: &[String], values: &[Syntax]) -> String {
-    let mut named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
-    named.sort();
+    let named: Vec<String> = members.iter().map(|name| format!("?{name}")).collect();
     let mut said: Vec<String> = values.iter().map(ToString::to_string).collect();
     said.sort();
     let said = match said.as_slice() {

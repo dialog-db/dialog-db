@@ -8,13 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::syntax::{Syntax, unwritten};
 
-/// Where a variable stands: its place so far, and each premise it stands in,
-/// with the others placed, beside which of the variables there it is.
-type Stands = (usize, Vec<(String, usize)>);
-
 /// The place of each variable of a body: a number that says where it stands
-/// in the premises, and beside what. Two variables have one place only where
+/// in the premises, and beside what. Two variables have one place where
 /// nothing told them apart, as `?a` and `?b` in `(?a :x/n ?v) (?b :x/n ?v)`.
+/// They may still stand differently: each variable of a ring of six and of
+/// two rings of three has the same beside it, however far one looks.
 pub(crate) struct Places(BTreeMap<String, usize>);
 
 impl Places {
@@ -22,76 +20,62 @@ impl Places {
     /// told apart by the premises it stands in, the others in them placed as
     /// they are so far, until that tells no more of them apart.
     pub(crate) fn of(body: &[Syntax]) -> Self {
-        let occurring: Vec<Vec<String>> = body
+        let occurring: Vec<Vec<String>> = body.iter().map(occurring).collect();
+        let names: BTreeSet<&String> = occurring.iter().flatten().collect();
+        let known: BTreeMap<&String, usize> = names
             .iter()
-            .map(|premise| {
-                let mut found = Vec::new();
-                premise.variables(&mut found);
-                found
-            })
+            .enumerate()
+            .map(|(at, name)| (*name, at))
             .collect();
-        let mut places = Places(
-            occurring
-                .iter()
-                .flatten()
-                .map(|name| (name.clone(), 0))
-                .collect(),
-        );
+        // A premise is printed once, with its variables blank: a number for
+        // what it says of any, and which variable is at each blank.
+        let said: Vec<String> = body.iter().map(blanked).collect();
+        let said = numbered(&said);
+        let premises: Vec<(usize, Vec<usize>)> = said
+            .into_iter()
+            .zip(&occurring)
+            .map(|(said, names)| (said, names.iter().map(|name| known[name]).collect()))
+            .collect();
+        let mut places = vec![0; known.len()];
         let mut apart = 1;
-        while apart < places.0.len() {
-            let mut seen: BTreeMap<&String, Stands> = places
-                .0
+        while apart < places.len() {
+            // What each premise is with its variables placed, by number.
+            let placed: Vec<(usize, Vec<usize>)> = premises
                 .iter()
-                .map(|(name, place)| (name, (*place, Vec::new())))
+                .map(|(said, at)| (*said, at.iter().map(|at| places[*at]).collect()))
                 .collect();
-            for (premise, names) in body.iter().zip(&occurring) {
-                let text = places.text(premise);
-                for (at, name) in names.iter().enumerate() {
-                    if let Some((_, stands)) = seen.get_mut(name) {
-                        stands.push((text.clone(), at));
-                    }
+            let placed = numbered(&placed);
+            // Where each variable stands: its place so far, and each premise
+            // it stands in, beside which of the blanks there it is.
+            let mut stands: Vec<(usize, Vec<(usize, usize)>)> =
+                places.iter().map(|place| (*place, Vec::new())).collect();
+            for ((_, names), premise) in premises.iter().zip(placed) {
+                for (blank, name) in names.iter().enumerate() {
+                    stands[*name].1.push((premise, blank));
                 }
             }
-            for (_, stands) in seen.values_mut() {
-                stands.sort();
+            for (_, stands) in &mut stands {
+                stands.sort_unstable();
             }
-            let kinds: BTreeSet<&Stands> = seen.values().collect();
-            let numbered: BTreeMap<_, usize> = kinds
-                .iter()
-                .enumerate()
-                .map(|(at, kind)| (*kind, at))
-                .collect();
-            let next = seen
-                .iter()
-                .map(|(name, kind)| ((*name).clone(), numbered[kind]))
-                .collect();
-            let told = numbered.len();
-            places = Places(next);
+            places = numbered(&stands);
+            let told = places.iter().max().map_or(0, |last| last + 1);
             if told == apart {
                 break;
             }
             apart = told;
         }
-        places
-    }
-
-    /// `premise` with the place of each variable for its name.
-    fn text(&self, premise: &Syntax) -> String {
-        let named = self
-            .0
-            .iter()
-            .map(|(name, place)| (name.clone(), Syntax::Variable(place.to_string())))
-            .collect();
-        crate::pattern::replaced(premise, &named).to_string()
+        Places(names.into_iter().cloned().zip(places).collect())
     }
 
     /// What `premise` is ordered by among the others: what it says of any
     /// variables, then the places of its own. Two that nothing tells apart go
     /// by their own text.
-    pub(crate) fn of_premise(&self, premise: &Syntax) -> (String, String, String) {
-        let blank = self.0.keys().map(|name| (name.clone(), Syntax::Blank));
-        let said = crate::pattern::replaced(premise, &blank.collect());
-        (said.to_string(), self.text(premise), premise.to_string())
+    pub(crate) fn of_premise(&self, premise: &Syntax) -> (String, Vec<usize>, String) {
+        let places = occurring(premise)
+            .iter()
+            .map(|name| self.0.get(name).copied().unwrap_or(usize::MAX))
+            .collect();
+        (blanked(premise), places, premise.to_string())
     }
 
     /// What the variable `name` is ordered by among the others, those an
@@ -100,6 +84,34 @@ impl Places {
         let place = self.0.get(name).copied().unwrap_or(usize::MAX);
         (unwritten(name), place, name.to_string())
     }
+}
+
+/// The variable at each place of `premise` that holds one.
+fn occurring(premise: &Syntax) -> Vec<String> {
+    let mut found = Vec::new();
+    premise.variables(&mut found);
+    found
+}
+
+/// `premise` as text, with every variable blank.
+fn blanked(premise: &Syntax) -> String {
+    let blanks = occurring(premise)
+        .into_iter()
+        .map(|name| (name, Syntax::Blank))
+        .collect();
+    crate::pattern::replaced(premise, &blanks).to_string()
+}
+
+/// Each of `these` as the number it has among them, those that are equal one
+/// number.
+fn numbered<T: Ord>(these: &[T]) -> Vec<usize> {
+    let kinds: BTreeSet<&T> = these.iter().collect();
+    let numbers: BTreeMap<&T, usize> = kinds
+        .into_iter()
+        .enumerate()
+        .map(|(at, kind)| (kind, at))
+        .collect();
+    these.iter().map(|this| numbers[this]).collect()
 }
 
 #[cfg(test)]

@@ -4056,8 +4056,10 @@ goes by what the premises say now, so one body has one message.
 
 What this changes for you:
 
-- The verdicts and the error variants are as before. The two reads a message
-  names, and the order it lists types in, can differ from what it said until now.
+- The verdicts are as before. The two reads a message names, and the order it
+  lists types and variables in, can differ from what it said until now.
+- The error's variant is one for a body too. A few bodies were `Refused` in
+  one order and `Unsupported` in another.
 - A `_` is said as you wrote it, where a select could say `?_`.
 
 Why: the order of the premises and the names of variables mean nothing, so they
