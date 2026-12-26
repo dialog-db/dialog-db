@@ -5,7 +5,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, answer, check, stage};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, answer, stage};
 use dialog_repository::{LayerDeclaration, LayerType, Stack};
 
 #[path = "support/session.rs"]

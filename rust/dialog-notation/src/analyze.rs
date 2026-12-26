@@ -830,6 +830,17 @@ impl Analyzer {
         checked.edition == self.edition
     }
 
+    /// A copy of this that knows `claims` too, for one check. They are in
+    /// force before the document is, so they are none of what it defines.
+    #[cfg(feature = "repository")]
+    pub(crate) fn beside(&self, claims: impl IntoIterator<Item = crate::phase::Claim>) -> Self {
+        let mut beside = self.clone();
+        for claim in claims {
+            beside.state.relations.declare(claim);
+        }
+        beside
+    }
+
     /// An analyzer of the rules that rules about syntax are lowered to
     /// ([`crate::phase::Words::for_lowered`]).
     #[cfg(feature = "repository")]
