@@ -1557,6 +1557,26 @@ Why: a buffered write is an entry of the tree like any other.
   loss reaches the replicas that pull it. A group is safe once every replica
   in it is upgraded.
 
+### A join over a relation that rules derive looks ahead over its rows
+
+[#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
+
+A read of a relation that a rule derives answered the rows of a join one
+after another and asked for nothing ahead of the row in hand, so a replica
+that holds none of the tree waited for one leaf at a time. It now asks for
+what the next rows will read meanwhile, as a read of a stored relation does.
+
+What this changes for you:
+
+- A cold read that joins relations rules derive takes fewer round trips
+  where the storage fetches ahead: over 5,000 entities 19 in place of 39, and
+  23 in place of 41 over three layers. It fetches the same blocks and
+  answers the same.
+- Read on demand, the same reads take the round trips they took.
+
+Why: a rule between a read and what is stored should not make the read wait
+for each leaf in turn.
+
 ### Breaking: a float has no size
 
 [#1731](https://github.com/dialog-db/dialog-db/pull/1731), for [#1211](https://github.com/dialog-db/dialog-db/issues/1211) and [#1142](https://github.com/dialog-db/dialog-db/issues/1142).
@@ -1628,26 +1648,6 @@ answered at the head it pinned, and a subscription's poll reads the later
 head.
 
 Why: which of two reads ends last is an accident of timing.
-
-### A join over a relation that rules derive looks ahead over its rows
-
-[#1842](https://github.com/dialog-db/dialog-db/pull/1842), for [#1332](https://github.com/dialog-db/dialog-db/issues/1332).
-
-A read of a relation that a rule derives answered the rows of a join one
-after another and asked for nothing ahead of the row in hand, so a replica
-that holds none of the tree waited for one leaf at a time. It now asks for
-what the next rows will read meanwhile, as a read of a stored relation does.
-
-What this changes for you:
-
-- A cold read that joins relations rules derive takes fewer round trips
-  where the storage fetches ahead: over 5,000 entities 19 in place of 39, and
-  23 in place of 41 over three layers. It fetches the same blocks and
-  answers the same.
-- With a storage that fetches on demand only, nothing changes.
-
-Why: a rule between a read and what is stored should not make the read wait
-for each leaf in turn.
 
 ### A rule with many alike premise groups compiles in quadratic time
 
