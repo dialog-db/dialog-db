@@ -4585,6 +4585,25 @@ to, and what is sent is what the `coalesce` gives.
 - Nothing is rewritten. An older build reads the new rule, and a row whose
   value does not fit fails the read there.
 
+### Breaking: a set shows the least key of an entity held under several
+
+[#1791](https://github.com/dialog-db/dialog-db/pull/1791), for [#1561](https://github.com/dialog-db/dialog-db/issues/1561).
+
+A repeat that shows an entity once, though a collection holds it under several
+keys, shows the least of those keys. A keyed repeat did. A set, `... #{ROW}`,
+showed the greatest.
+
+What this changes for you:
+
+- **Results differ**: `[:ul ... #{[:li {:of ?m} ?k]}]` over `(?p :p/log {?k
+  ?m})` shows `a` for an `?m` under `"a"` and `"b"`, where it showed `b`. When
+  `"a"` is retracted it shows `b`. An entity under one key is shown as before.
+- `view::shape::Part` and `view::lower::Level` have a field `least`: what a row
+  shows and its identity leaves open.
+
+Why: the design note says the least key, and the same entity stood under one
+key in a list and under another in a set beside it.
+
 ### Breaking: what an effect is called is a fact beside it, `@name`
 
 [#1556](https://github.com/dialog-db/dialog-db/pull/1556), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481).
@@ -15642,6 +15661,8 @@ and names the rule.
 
 ### Compatibility and migration
 
+- The least key in a set (#1561) rewrites nothing a replica stores. A stored
+  view shows the least key from the first time this release draws it.
 - A stored fold is named by its own rule
   ([#1608](https://github.com/dialog-db/dialog-db/pull/1608)). v0.5.0
   stores no fold, so a replica written by a release has nothing to run. One

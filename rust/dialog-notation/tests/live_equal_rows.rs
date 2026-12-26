@@ -30,7 +30,7 @@ const CLAIMED: &str = "
     (concept (?p :z/top {:n (max ?n)}) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
 
 /// Views of a page that read its log without the key.
-const VIEWS: [&str; 7] = [
+const VIEWS: [&str; 8] = [
     // The entries, and their count.
     "(?p :z/title _) (?p :z/log {?k ?m})
      (?v = [:main [:p (count ?m)] [:ul ... #{[:li {:of ?m}]}]])",
@@ -49,6 +49,8 @@ const VIEWS: [&str; 7] = [
      (?v = [:main [:p (count ?k)] [:b (count ?o)] [:ul ... #{[:li {:of ?q}]}]])",
     // The key shown.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... {?k [:li {:of ?m}]}])",
+    // The key shown, in a set.
+    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... #{[:li {:of ?m} ?k]}])",
 ];
 
 /// Selects of the same read: its rows, and folds of them.

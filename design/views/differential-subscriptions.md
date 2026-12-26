@@ -534,7 +534,8 @@ rule, "accepted is kept"). Data never makes a subscription fail: what
 the check let through is one value a subject by the engine's own
 election, and where data still offers two (a member at two keys of one
 collection, written by two replicas), the row stands once, at its least
-key, on every replica.
+key, on every replica. A set shows that key too, though its rows do not stand
+in the order of it.
 
 **Order comes from the collection the repeat ranges over.** The premise
 that introduces the row's identity, the read whose value or subject is

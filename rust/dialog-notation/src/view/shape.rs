@@ -84,6 +84,10 @@ pub struct Part {
     /// ?t})`: what its rows stand in the order of. Empty where no entry
     /// introduces them, and they stand in the order of their identity.
     pub order: Vec<String>,
+    /// What its row shows or stands in the order of that its identity does
+    /// not determine: the key of an entry that holds the row's entity. An
+    /// entity under several keys has one row, which shows the least.
+    pub least: Vec<String>,
     /// What tells its rows apart, a row's key: its own variables that
     /// nothing above it determines, its order's left out. The root's is
     /// its subject.
@@ -966,6 +970,7 @@ impl Reading {
                     parent: Some(at),
                     children: Vec::new(),
                     order: Vec::new(),
+                    least: Vec::new(),
                     identity: Vec::new(),
                     holes: Vec::new(),
                     premises: Vec::new(),
@@ -1081,6 +1086,7 @@ impl Shaped {
                 parent: None,
                 children: Vec::new(),
                 order: Vec::new(),
+                least: Vec::new(),
                 identity: Vec::new(),
                 holes: Vec::new(),
                 premises: Vec::new(),
@@ -1249,6 +1255,7 @@ impl Shaped {
                         place: *at,
                         layer: *at,
                         key: self.parts[*at].identity.clone(),
+                        least: self.parts[*at].least.clone(),
                         holes: self.parts[*at]
                             .holes
                             .iter()
@@ -2745,6 +2752,12 @@ fn assign(
                 identity.retain(|other| *other != name);
             }
         }
+        let shown = parts[at].holes.iter().filter(|name| !order.contains(name));
+        parts[at].least = order
+            .iter()
+            .chain(shown.filter(|name| own(name) && !known.contains(*name)))
+            .cloned()
+            .collect();
         parts[at].identity = identity;
         parts[at].order = order;
     }
