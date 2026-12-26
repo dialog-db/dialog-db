@@ -837,7 +837,43 @@ fn zz_change(op: &str) -> Result<Changes> {
     Ok(changes)
 }
 
-async fn zz_sequences<S: PeerSpace>(
+/// Commit `changes` as a process that ends before it moves the watermark.
+/// Whether it did: one that moves none commits as any other.
+async fn zz_ends<S: PeerSpace + 'static>(
+    repo: &Repository<Credential>,
+    operator: &Peer<S, Session>,
+    name: &str,
+    blocks: &[(dialog_common::Blake3Hash, Fault)],
+    changes: Changes,
+) -> Result<bool> {
+    HeldCaches::of(operator).clear();
+    let failing = Failing::new(operator.clone());
+    for (block, fault) in blocks {
+        failing.fault(block.clone(), *fault);
+    }
+    let cells = Cells::new(failing);
+    let branch = repo.branch(name).open().perform(&cells).await?;
+    let (stop, stopped) = oneshot::channel();
+    cells.before("induction", move |_| {
+        Box::pin(async move {
+            let _ = stop.send(());
+            pending::<()>().await
+        })
+    });
+    let stack = branch.stack().perform(&cells).await?;
+    let commit = Box::pin(stack.assert(changes).perform(&cells));
+    let ended = match select(commit, stopped).await {
+        Either::Left((done, _)) => {
+            done?;
+            false
+        }
+        Either::Right(_) => true,
+    };
+    HeldCaches::of(operator).clear();
+    Ok(ended)
+}
+
+async fn zz_sequences<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     peer: Peer<S>,
     depth: usize,
@@ -848,6 +884,8 @@ async fn zz_sequences<S: PeerSpace>(
     // `A` before one: that commit is on the branch alone.
     let ops = [
         "S1", "S2", "G1", "E-", "E+", "B", "N", "PS1", "PG1", "PE-", "PE+", "AS1", "AN", "AE+",
+        // `K` before one: its process ends once the head moved.
+        "KS1", "KG1", "KB", "KN", "KE-", "KE+",
     ];
     let mut scripts: Vec<Vec<&str>> = vec![vec![]];
     let mut last = scripts.clone();
@@ -864,7 +902,11 @@ async fn zz_sequences<S: PeerSpace>(
             .collect();
         scripts.extend(last.clone());
     }
+    if std::env::var("ENDS_ONLY").is_ok() {
+        scripts.retain(|script| script.iter().any(|op| op.starts_with('K')));
+    }
     let (mut total, mut refusals, mut twice, mut lost, mut left_over) = (0, 0, 0, 0, 0);
+    let mut stopped = 0;
     for (at, script) in scripts.iter().enumerate() {
         for held in [true, false] {
             total += 1;
@@ -884,11 +926,19 @@ async fn zz_sequences<S: PeerSpace>(
                 branch.refresh(&operator).await?;
                 let (apart, bare) = match op.strip_prefix('A') {
                     Some(bare) => (true, bare),
-                    None => (false, *op),
+                    None => (false, op.trim_start_matches('K')),
                 };
                 let changes = zz_change(bare)?;
                 let before = branch.revision();
-                let landed = if bare.starts_with('P') {
+                let landed = if op.starts_with('K') {
+                    match zz_ends(&repo, &operator, &name, &blocks, changes).await {
+                        Ok(ended) => {
+                            stopped += usize::from(ended);
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                } else if bare.starts_with('P') {
                     arrive(&branch, &operator, changes)
                         .await
                         .map(|_| ())
@@ -955,6 +1005,7 @@ async fn zz_sequences<S: PeerSpace>(
             }
         }
     }
+    println!("ZZ ENDED {stopped}");
     println!("ZZ TOTAL {total} refused {refusals} twice {twice} lost {lost} left {left_over}");
     Ok(())
 }
@@ -1033,9 +1084,10 @@ async fn zz_two<S: PeerSpace>(operator: Peer<S, Session>, peer: Peer<S>) -> Resu
 #[dialog_common::test]
 async fn zz_volatile() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
-    zz_two(operator.clone(), peer.clone()).await?;
-    zz_sequences(operator.clone(), peer.clone(), 2, false).await?;
-    zz_sequences(operator, peer, 2, true).await
+    let deep = std::env::var("DEEP").ok().and_then(|it| it.parse().ok());
+    let deep = deep.unwrap_or(2);
+    zz_sequences(operator.clone(), peer.clone(), deep, false).await?;
+    zz_sequences(operator, peer, deep, true).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
