@@ -1,7 +1,7 @@
 use crate::Parameters;
 use crate::attribute::Relation;
 use crate::attribute::query::AttributeQuery;
-use crate::corpus::{CorpusRelation, Entity, Value, decode_value};
+use crate::corpus::{CorpusRelation, Entity, Value};
 use crate::error::{FieldTypeError, TypeError};
 use crate::schema::{Cardinality, estimate_cost};
 use crate::term::Term;
@@ -176,14 +176,11 @@ impl The {
             return None;
         }
         let interval = key.refinement()?.interval.as_ref()?;
-        if interval.value_type != Type::String {
-            return None;
-        }
         let mut attribute = attribute;
         let mut bounded = false;
         for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
             let Some(bound) = bound else { continue };
-            let Some((Value::String(key), [])) = decode_value(Type::String, &bound.encoded) else {
+            let Some(Value::String(key)) = bound.value() else {
                 continue;
             };
             let Ok(entry) = CorpusRelation::try_from(format!("{}/{key}", domain.as_str())) else {

@@ -781,7 +781,8 @@ async fn it_reads_every_layer_in_each_form_of_a_definition() -> Result<()> {
 /// where the member names none.
 #[dialog_common::test]
 fn it_declares_a_concepts_line_in_the_layer_it_is_written_in() -> Result<()> {
-    use dialog_notation::{Analyzer, Declaration, check};
+    use dialog_notation::compiler::check;
+    use dialog_notation::{Analyzer, Declaration};
     let layer = |said: &str| -> Result<Option<String>> {
         let checked = check(
             &Analyzer::new()?,
