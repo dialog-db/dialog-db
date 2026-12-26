@@ -1451,10 +1451,10 @@ impl Analyzer {
     /// What to warn of each rule kept whose write no definition left of the
     /// concepts it reads fits, where one did before the document last
     /// analyzed: what the write is warned of where it is written after the
-    /// retraction. It is said of each rule retracted whose definition alone,
-    /// were it still there, would fit the write, and where none alone would,
-    /// of each that defined a concept the rule reads, or one such a concept
-    /// is read of. A rule the document itself writes, one kept already
+    /// retraction. It is said of each rule retracted whose definition, were it
+    /// the one the concept has, would fit the write, and where none would, of
+    /// each that defined a concept the rule reads, or one such a concept is
+    /// read of. A rule the document itself writes, one kept already
     /// included, is warned of where it is written.
     fn misfitted(&self) -> Vec<(Entity, String)> {
         use crate::phase::primitive::Definition;
@@ -1467,8 +1467,10 @@ impl Analyzer {
             let mut ruled = self.ruled.iter();
             ruled.any(|ruled| matches!(ruled, Ruled::Keeps { rules: new, .. } if new == rules))
         };
-        // What the relations would be with one definition let go still there,
-        // found once a write is to be told of.
+        // What the relations would be with one definition let go in place of
+        // those its concept has left, found once a write is to be told of.
+        // Beside those left it may fit nothing and still widen what they
+        // bind: a float and a natural are `any` between them.
         let mut with: Vec<Option<crate::phase::Relations>> = vec![None; self.lost.len()];
         let kept = self.stored.iter();
         for (_, tree) in kept.filter(|(rules, _)| before.rules.contains(rules) && !written(rules)) {
@@ -1492,7 +1494,11 @@ impl Analyzer {
                 }
                 let relations = with[at].get_or_insert_with(|| {
                     let mut relations = self.state.relations.clone();
+                    let left = relations.defined().get(concept).cloned();
                     relations.hold(concept, lost);
+                    for other in left.iter().flatten() {
+                        relations.undefine(concept, other);
+                    }
                     relations.reshape(concept);
                     crate::phase::document::settle_reads(&mut relations);
                     relations

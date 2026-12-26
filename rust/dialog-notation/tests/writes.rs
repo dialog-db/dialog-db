@@ -2020,9 +2020,8 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
                         .iter()
                         .map(|said| {
                             let (named, said) = said.split_once(": ").expect("names the rule");
-                            assert!(named.starts_with("a rule kept concludes less without rule"));
-                            // The rule's entity holds a colon too.
-                            said.split_once(": ").expect("then the write").1.to_string()
+                            assert!(named.starts_with("a rule kept concludes less without rule:"));
+                            said.to_string()
                         })
                         .collect();
                     assert_eq!(bare, unmet(&after), "{gone} beside {left}: {write}");
