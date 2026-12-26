@@ -914,7 +914,8 @@ where
     /// depend on nothing `first` brings. They are the ones the changes read
     /// when their turn comes, so no other node is read for it, and what
     /// `first` waits for and what `second` lands in share their round trips.
-    /// Where nothing is waited for, `second` is not touched before its turn.
+    /// Where nothing is waited for, the changes of `second` fill what those of
+    /// `first` leave of its first window, and are applied after them.
     pub async fn integrate_in_turn<Env, First, Second>(
         self,
         first: First,
