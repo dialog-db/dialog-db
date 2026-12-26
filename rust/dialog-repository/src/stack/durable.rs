@@ -1464,11 +1464,8 @@ impl Durables {
                 let held = match held? {
                     Ok(held) => held,
                     Err(why) => {
-                        let early = why.later;
                         self.fault(&tree, why);
-                        if early {
-                            self.early.write().insert(tree);
-                        }
+                        self.early.write().insert(tree);
                         self.held.write().remove(layer);
                         let claims = match &pinned.at {
                             Some(primary) => {

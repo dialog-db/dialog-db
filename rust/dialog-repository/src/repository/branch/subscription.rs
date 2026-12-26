@@ -76,6 +76,7 @@ use dialog_effects::blob::Read as BlobRead;
 use dialog_search_tree::nodes;
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::mem::take;
 use std::ops::RangeInclusive;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1231,9 +1232,17 @@ where
         // another head, which only a head moved outside the stack leaves.
         self.repoint(env, current.as_ref()).await?;
         let demand = Demand::new().counting_on(&self.demand);
-        // A full evaluation says afresh what it leaves out.
-        self.report = Report::default();
-        let results = self.evaluate(env, &demand, &self.query).await?;
+        // A full evaluation says afresh what it leaves out. One that fails
+        // leaves the rows as they were, and so what is said of them: the next
+        // poll finds by it that a layer reads since.
+        let said = take(&mut self.report);
+        let results = match self.evaluate(env, &demand, &self.query).await {
+            Ok(results) => results,
+            Err(error) => {
+                self.report = said;
+                return Err(error);
+            }
+        };
         self.recomputes += 1;
 
         let delta = self.results.replace(results);

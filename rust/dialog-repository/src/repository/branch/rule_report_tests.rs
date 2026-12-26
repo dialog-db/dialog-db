@@ -502,9 +502,29 @@ struct Arrival {
     elsewhere: bool,
     /// A poll comes before a read, or after.
     polls_first: bool,
-    /// Each is asked after every block, in the order the blocks are listed
-    /// or in the other.
-    between: Option<bool>,
+    /// What happens after every block, and the order they come in.
+    between: Between,
+}
+
+/// What happens while the blocks of a layer come.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Between {
+    Nothing,
+    /// A read and a poll after each, in the order the blocks are listed.
+    Listed,
+    /// The same, in the other order.
+    Reversed,
+    /// The order, and what follows each block, drawn from this seed: a read,
+    /// a poll, a commit of another handle or nothing.
+    Drawn(u64),
+}
+
+/// A number below `bound`, the next one drawn from `seed`.
+fn draw(seed: &mut u64, bound: usize) -> usize {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    ((*seed >> 20) % bound as u64) as usize
 }
 
 /// `memory:notes` is pointed at a tree whose blocks are not held here, and
@@ -607,17 +627,45 @@ async fn a_layer_not_held<S: PeerSpace>(
 
     let mut blocks = blocks_of(env, &away.did(), &with).await?;
     assert!(blocks.len() > 3, "{} blocks", blocks.len());
-    if arrival.between == Some(true) {
-        blocks.reverse();
+    let mut seed = 0;
+    match arrival.between {
+        Between::Nothing | Between::Listed => {}
+        Between::Reversed => blocks.reverse(),
+        Between::Drawn(from) => {
+            seed = from;
+            for at in (1..blocks.len()).rev() {
+                blocks.swap(at, draw(&mut seed, at + 1));
+            }
+        }
     }
     let index = ArchiveScope::new(Subject::from(repo.did())).index();
-    for bytes in blocks {
+    for (at, bytes) in blocks.into_iter().enumerate() {
         index.clone().put(bytes).perform(env).await?;
-        if arrival.between.is_some() {
-            // What is there of the layer may be refused, and stops nothing
-            // once the rest is.
-            let _ = read(ANSWERED[0]).await;
-            let _ = subscriptions[0].poll(env).await;
+        // What is there of the layer may be refused, and stops nothing once
+        // the rest is.
+        match arrival.between {
+            Between::Nothing => {}
+            Between::Listed | Between::Reversed => {
+                let _ = read(ANSWERED[0]).await;
+                let _ = subscriptions[0].poll(env).await;
+            }
+            Between::Drawn(_) => {
+                let asked = draw(&mut seed, ANSWERED.len());
+                match draw(&mut seed, 5) {
+                    0 => {
+                        let _ = read(ANSWERED[asked]).await;
+                    }
+                    1 | 2 => {
+                        let _ = subscriptions[asked].poll(env).await;
+                    }
+                    3 => {
+                        let handle = repo.branch("main").open().perform(env).await?;
+                        arrive(&handle, env, said(&format!("doc:other-{at}"))?).await?;
+                        branch.refresh(env).await?;
+                    }
+                    _ => {}
+                }
+            }
         }
     }
     if arrival.commits {
@@ -660,7 +708,7 @@ fn arrivals() -> Vec<Arrival> {
     let mut arrivals = Vec::new();
     for (commits, elsewhere) in [(false, false), (true, false), (false, true)] {
         for polls_first in [true, false] {
-            for between in [None, Some(false), Some(true)] {
+            for between in [Between::Nothing, Between::Listed, Between::Reversed] {
                 arrivals.push(Arrival {
                     commits,
                     elsewhere,
@@ -670,6 +718,13 @@ fn arrivals() -> Vec<Arrival> {
             }
         }
     }
+    let drawn = (1..=12u64).map(|seed| Arrival {
+        commits: false,
+        elsewhere: false,
+        polls_first: seed % 2 == 0,
+        between: Between::Drawn(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+    });
+    arrivals.extend(drawn);
     arrivals
 }
 
