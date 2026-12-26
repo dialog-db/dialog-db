@@ -79,7 +79,7 @@ use super::{ConceptRef, Interval, IntervalBound, NameShape, Primitive, Refinemen
 /// denotes. `option` has no `ValueType`: it is the synthetic absence
 /// atom, and a set containing it alongside others marks the variable
 /// optional.
-const VARIANTS: [(&str, Option<ValueType>); 13] = [
+const VARIANTS: [(&str, Option<ValueType>); 14] = [
     ("bytes", Some(ValueType::Bytes)),
     ("entity", Some(ValueType::Entity)),
     ("boolean", Some(ValueType::Boolean)),
@@ -90,6 +90,7 @@ const VARIANTS: [(&str, Option<ValueType>); 13] = [
     ("decimal", Some(ValueType::Decimal)),
     ("record", Some(ValueType::Record)),
     ("map", Some(ValueType::Map)),
+    ("tuple", Some(ValueType::Tuple)),
     ("list", Some(ValueType::List)),
     ("symbol", Some(ValueType::Symbol)),
     ("option", None),
@@ -1109,7 +1110,7 @@ mod tests {
     }
 
     /// EVERY set of admissible types survives the round trip. This
-    /// walks every subset of the wire's variants (4096 of twelve): a
+    /// walks every subset of the wire's variants (16384 of fourteen): a
     /// variant whose wire name were missing or duplicated would show
     /// up here rather than the first time someone queried for it.
     #[dialog_common::test]
@@ -1589,7 +1590,11 @@ mod tests {
             ),
             (
                 Type::from(ValueType::Composite),
-                Type::from(Primitive::from(ValueType::List).union(Primitive::from(ValueType::Map))),
+                Type::from(
+                    Primitive::from(ValueType::List)
+                        .union(Primitive::from(ValueType::Tuple))
+                        .union(Primitive::from(ValueType::Map)),
+                ),
             ),
             (
                 Type::from(ValueType::CompositeRecord),

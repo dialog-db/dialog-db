@@ -435,9 +435,9 @@ mod tests {
         Pattern::Term(Term::var(name))
     }
 
-    /// The list of `item`, and of what `run` holds after it.
+    /// The tuple of `item`, and of what `run` holds after it.
     fn list(item: &str, run: Option<&str>) -> Pattern {
-        let list = ListPattern::new([leaf(item)]);
+        let list = ListPattern::tuple([leaf(item)]);
         Pattern::List(match run {
             Some(run) => list.with_run(Term::var(run)),
             None => list,

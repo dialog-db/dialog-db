@@ -355,12 +355,10 @@ runs. And if some other premise in the same rule demanded `?age` as a
 `String`, the rule would not compile: there the types were known, and
 they misalign.
 
-Two consequences worth naming. There is no implicit numeric
-promotion: a row mixing unsigned and float inputs in one scheme
-variable is a non-match, not a lossy widening (dialog's value lattice
-has no arbitrary-precision type to promote into, so promotion would
-trade "row excluded" for "row matched with a quietly wrong value").
-Conversions are explicit formulas, parallel to `Coalesce` being the
+Two consequences worth naming. Nothing written converts a type it
+was not given: `-1` beside a natural, or `1.5` beside an integer, is
+refused when the rule compiles, in whatever order its premises are
+written. Conversions are explicit formulas, parallel to `Coalesce` being the
 explicit form of defaulting. And because exclusion is silent by
 design — the excluded fact may be someone else's perfectly valid
 data — the inference is *inspectable*: `TypeEnv::explain()` renders

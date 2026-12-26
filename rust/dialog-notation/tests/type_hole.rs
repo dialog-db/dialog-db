@@ -6,8 +6,9 @@
 //! `float32` in both reads, whatever order the premises are written in,
 //! and arithmetic of such a variable is computed in that type. Two
 //! declared number types on one variable, or a number written out that
-//! the type does not hold, are still refused at the check. A variable
-//! nothing narrows reads values as stored.
+//! the type does not hold, are still refused at the check. A read of `any`
+//! gives a number as it is stored, whatever type narrows its variable, but
+//! for a sized float (#1081).
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -452,14 +453,12 @@ async fn it_reads_an_unnarrowed_hole_as_stored() -> Result<()> {
     Ok(())
 }
 
-/// A relation of no declared type holding `2.5`, read through a variable
-/// an integer read narrows, is read as the integer `2` (a type's view
-/// rounds down, R69), in either premise order: a value the integer read
-/// binds is found among the stored numbers the narrowed read reads as it,
-/// so the join holds of `2.5` and `2` whichever read binds `?v` first,
-/// and whatever the variables are named.
+/// A relation of no declared type gives a number as it is stored, whatever
+/// else reads the variable: `2.5` is not the integer `2` beside it, and `2.0`
+/// is, in either premise order, whichever read binds `?v` first, and whatever
+/// the variables are named (#1081).
 #[dialog_common::test]
-async fn it_reads_a_fraction_through_an_integer_narrowed_hole_as_the_lens_does() -> Result<()> {
+async fn it_reads_a_hole_beside_an_integer_as_the_number_stored() -> Result<()> {
     for (body, head) in [
         ("(?p :a/any ?v) (?q :r/i ?v)", "?p :h/v* ?q"),
         ("(?q :r/i ?v) (?p :a/any ?v)", "?p :h/v* ?q"),
@@ -468,6 +467,7 @@ async fn it_reads_a_fraction_through_an_integer_narrowed_hole_as_the_lens_does()
     ] {
         let mut notebook = notebook(&[
             ("xyz.a/any", "x:1", Value::Float(2.5)),
+            ("xyz.a/any", "x:2", Value::Float(2.0)),
             ("xyz.r/i", "y:1", Value::SignedInt(2)),
         ])
         .await?;
@@ -478,7 +478,7 @@ async fn it_reads_a_fraction_through_an_integer_narrowed_hole_as_the_lens_does()
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let rows = answered(&mut notebook, "(select (?p :h/v* ?q))").await?;
-        assert_eq!(rows, ["(x:1 :h/v* y:1)"], "{body}");
+        assert_eq!(rows, ["(x:2 :h/v* y:1)"], "{body}");
     }
     Ok(())
 }

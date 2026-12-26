@@ -20,6 +20,7 @@
 //! a name, `memory:<name>`, where the name is one a layer can be given,
 //! so a rule can create a layer whose name a person typed.
 
+use dialog_corpus::ValueDataType;
 use dialog_effects::branch::invalid_name;
 use merkle_reference::{Reference, Type};
 
@@ -65,8 +66,8 @@ pub fn record(of: &Value) -> Option<Entity> {
         return None;
     }
     if composite
-        .entries()
-        .any(|(key, _)| !matches!(key, Value::String(_)))
+        .key_types()
+        .any(|kind| kind != ValueDataType::String)
     {
         return None;
     }
@@ -263,7 +264,7 @@ mod tests {
         );
         assert_eq!(record(&numbered), None);
         let listed =
-            Value::Composite(Composite::list([Value::String("todo".into())]).expect("a list"));
+            Value::Composite(Composite::tuple([Value::String("todo".into())]).expect("a list"));
         assert_eq!(record(&listed), None);
     }
 

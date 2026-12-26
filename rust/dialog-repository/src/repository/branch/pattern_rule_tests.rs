@@ -1161,7 +1161,7 @@ fn holding(constant: &Composite) -> Result<Vec<Premise>> {
 /// A list nested in a map: `{"by" ["me" {"at" "home"}] "n" 2}`.
 fn nested() -> Result<Composite> {
     let at: Value = Composite::map([(text("at"), text("home"))])?.into();
-    let by: Value = Composite::list([text("me"), at])?.into();
+    let by: Value = Composite::tuple([text("me"), at])?.into();
     Ok(Composite::map([
         (text("by"), by),
         (text("n"), Value::UnsignedInt(2)),

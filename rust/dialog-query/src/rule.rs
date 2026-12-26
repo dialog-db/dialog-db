@@ -1086,12 +1086,13 @@ fn encodable_constants(
         {
             spelled(Some(type_of.is.clone()))?;
         }
-        // A constant inside a map or a list of terms is stored as one
-        // is anywhere else.
+        // A constant or a type inside a map or a list of terms is stored as
+        // one is anywhere else.
         for (_, pattern) in premise.parameters().shapes() {
             for term in pattern.terms() {
-                if let Term::Constant(value) = term {
-                    refuse(value)?;
+                match term {
+                    Term::Constant(value) => refuse(value)?,
+                    variable => spelled(variable.kind())?,
                 }
             }
         }

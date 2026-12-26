@@ -190,7 +190,7 @@ use dialog_query::ConceptDescriptor;
 use dialog_query::migration::{
     Rewritten, Unmapped, concept_identity_v0, concept_identity_v1, rewrite_body,
 };
-use dialog_query::rule::body::{TERMS_FORMAT, format_of};
+use dialog_query::rule::body::{TERMS_FORMAT, format_of, says_list};
 use dialog_query::rule::statement::RuleFact;
 use dialog_query::rule::statement::{name_attr, source_attr};
 use dialog_query::rule::{DeductiveRule, InductiveRule};
@@ -219,8 +219,9 @@ pub struct RulesUpgraded {
     /// either kind of rule, in its own format or rewritten from an
     /// earlier one, or decodes as a rule whose body, as this release
     /// writes it, a commit refuses (bounds no value of the type lies
-    /// within, once the body writes them). They are left as they are, and
-    /// every other rule is upgraded.
+    /// within, once the body writes them), or, stored under an entity that
+    /// is not its identity, says `list`, which a build of 0.6 wrote for a
+    /// tuple. They are left as they are, and every other rule is upgraded.
     pub undecodable: Vec<Entity>,
     /// Rule entities an earlier release stored whose body reads some
     /// attribute in a way no cardinality reproduces: under `max`, `min`
@@ -657,6 +658,15 @@ impl UpgradeRules<'_> {
                 {
                     upgraded.unknown_layers.push((stored.of.clone(), layer));
                 }
+                left.push(stored.of);
+                continue;
+            }
+            // A build of 0.6 wrote a tuple's pattern under the word a
+            // list's has now, so its body reads as another rule than its
+            // author wrote. It is under an entity that is not that
+            // rule's, and stays there, inert and reported.
+            if rule.identity() != stored.of && says_list(bytes) {
+                upgraded.undecodable.push(stored.of.clone());
                 left.push(stored.of);
                 continue;
             }

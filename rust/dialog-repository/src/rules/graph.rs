@@ -23,12 +23,15 @@
 //! all it concludes and reads, as every commit writes them: where a cycle
 //! of rules types a relation twice and runs through what a written rule
 //! concludes, or through what a rule that waited for a relation a written
-//! rule derives concludes, [`may_type_twice`] says so. It draws every read
+//! rule derives concludes, [`may_be_refused`] says so. So it does of a
+//! cycle that makes a value deeper each time round
+//! ([`ProgramAnalysis::deepening`]), as one of its rules builds a map or a
+//! list. It draws every read
 //! by which the program analysis or an evaluation goes from a rule to
 //! another, with every type a rule or a concept it reads gives, and may
 //! draw more: it counts rules that wait, that are set aside, and that the
 //! commit asked about withdraws. So `false` clears a commit of making,
-//! joining or changing any cycle typed twice, and `true` says only that
+//! joining or changing any such cycle, and `true` says only that
 //! the program has to be looked at. Both hold of graphs that were
 //! asked about the commit's rules first, as `rules_around` does.
 //!
@@ -720,6 +723,17 @@ impl<'g> Program<'g> {
         })
     }
 
+    /// Whether a rule concluding one of `names`, which hold every rule of a
+    /// cycle through them alone, puts a value in a map or a list: a cycle
+    /// that makes one deeper has such a rule.
+    fn builds(&self, names: &HashSet<&'g str>) -> bool {
+        let mut names = names.iter();
+        names.any(|name| {
+            self.listed(|held| held.from.get(*name))
+                .any(RuleNames::builds)
+        })
+    }
+
     /// Leave the names `name` leads to in `to`, alone.
     fn ahead(&self, name: &'g str, to: &mut Vec<&'g str>) {
         to.clear();
@@ -768,13 +782,14 @@ impl<'g> Program<'g> {
 }
 
 /// Whether a commit writing the rules `own` holds beside those `held` may
-/// make a cycle of rules that types a relation twice, or write a rule into
-/// one: see the module. `true` too where a body held does not read as a
-/// rule here, whose names are not known.
-pub(crate) fn may_type_twice(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
+/// make a cycle of rules that types a relation twice or makes a value
+/// deeper each time round, or write a rule into one: see the module. `true`
+/// too where a body held does not read as a rule here, whose names are not
+/// known.
+pub(crate) fn may_be_refused(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
     match recurring(held, own) {
         Recurring::Unknown => true,
-        Recurring::On(program, names) => program.types_twice(&names),
+        Recurring::On(program, names) => program.types_twice(&names) || program.builds(&names),
     }
 }
 

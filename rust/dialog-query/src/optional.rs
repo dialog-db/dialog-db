@@ -215,15 +215,17 @@ impl OptionalAttributeQuery {
 
                 if claimed_absent {
                     // The row claims the value is absent. A fact for
-                    // this entity would contradict that claim; no fact
-                    // confirms it and the row passes through unchanged.
+                    // this entity in the layer read would contradict that
+                    // claim; no fact confirms it and the row passes
+                    // through unchanged.
                     let probe = DynamicAttributeQuery::new(
                         selector.query.the().clone(),
                         selector.query.of().clone(),
                         Term::blank(),
                         Term::blank(),
                         Some(Cardinality::Many),
-                    );
+                    )
+                    .with_layer(selector.query.layer().clone());
                     let inner: Pin<Box<dyn Selection + 'a>> =
                         probe.evaluate_within(env, base.clone().seed(), descent.clone());
                     let mut found = false;

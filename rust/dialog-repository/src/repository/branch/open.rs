@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::repository::archive::routes;
+use crate::repository::branch::induction::OwedCell;
 use crate::{Branch, BranchReference, Ephemeral, HeldCaches, ResolveError};
 use dialog_capability::Provider;
 use dialog_common::Holds;
@@ -61,6 +62,7 @@ impl OpenBranch {
 
         let branch = Branch {
             writer: writer.clone(),
+            owed: OwedCell::of(&self.branch, caches.owed),
             reference: self.branch,
             revision,
             tracking,

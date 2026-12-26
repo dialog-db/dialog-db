@@ -467,16 +467,22 @@ impl Match {
         }
         // The row's own are asked alone: one its frame holds as new costs
         // an entry here, and what is asked of a row is the newest of all.
-        if let Some(newest) = other.newest()
-            && !self.standings.iter().any(|(_, held)| held >= newest)
-        {
-            self.standings.push((READ.clone(), newest.clone()));
+        if let Some(newest) = other.newest() {
+            self.stand_as_new(newest);
         }
         other.each_standing(|_, standing| {
             if standing.layer.is_some() {
                 self.read_from(standing.layer);
             }
         });
+    }
+
+    /// Stand at least as new as `standing`, held under no variable where
+    /// none the row itself cites is as new.
+    pub(crate) fn stand_as_new(&mut self, standing: &Standing) {
+        if !self.standings.iter().any(|(_, held)| held >= standing) {
+            self.standings.push((READ.clone(), standing.clone()));
+        }
     }
 
     /// Record the standing of the fact cited for `term`.
@@ -743,6 +749,13 @@ impl Match {
     /// it is not absent.
     pub fn absent(&self, name: &str) -> bool {
         matches!(self.find_slot(name), Some(Slot::Bound(Binding::Absent)))
+    }
+
+    /// Whether the variable `name` is bound to a `Present` value, or
+    /// `None` where it is not bound: read from the slot, as
+    /// [`Self::absent`] reads it.
+    pub(crate) fn presence(&self, name: &str) -> Option<bool> {
+        self.find_slot(name).map(Slot::is_present)
     }
 
     /// The `Present` value bound to `name`, if any. Used by the merge

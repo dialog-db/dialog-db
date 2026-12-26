@@ -1,0 +1,379 @@
+{
+  "scenario": "numbers",
+  "network": "none",
+  "latency_ms": 0.0,
+  "auth_ms": 0.0,
+  "bandwidth_mbps": 0.0,
+  "connections": null,
+  "fanout_n": 8,
+  "max_segment": 65536,
+  "entities": 32000,
+  "facts": 64000,
+  "commits": 2,
+  "vault_files": 933,
+  "vault_bytes": 40781442,
+  "seed": 6840353898566254593,
+  "seeded_root": "64da8dd9362a80625dff4bd64e2f35b190d92253aad5c0102317bb6b010f8198",
+  "phases": [
+    {
+      "name": "many-16",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 164,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            164,
+            5795776
+          ]
+        ],
+        "requests": 164,
+        "bytes": 5795776
+      }
+    },
+    {
+      "name": "many-16#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 6,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "many-16#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 6,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "many-16-ahead",
+      "virtual_ms": 12,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 164,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            164,
+            5795776
+          ]
+        ],
+        "requests": 164,
+        "bytes": 5795776
+      }
+    },
+    {
+      "name": "many-16-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 6,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "many-16-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 6,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "one-16",
+      "virtual_ms": 24,
+      "rounds": 0.0,
+      "round_trips": 24,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 212,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            212,
+            12208376
+          ]
+        ],
+        "requests": 212,
+        "bytes": 12208376
+      }
+    },
+    {
+      "name": "one-16#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "one-16#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 12,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "one-16-ahead",
+      "virtual_ms": 18,
+      "rounds": 0.0,
+      "round_trips": 18,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 212,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            212,
+            12208376
+          ]
+        ],
+        "requests": 212,
+        "bytes": 12208376
+      }
+    },
+    {
+      "name": "one-16-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "one-16-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 9,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "many-16-rule",
+      "virtual_ms": 22,
+      "rounds": 0.0,
+      "round_trips": 22,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 444,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            444,
+            20490008
+          ]
+        ],
+        "requests": 444,
+        "bytes": 20490008
+      }
+    },
+    {
+      "name": "many-16-rule#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 11,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "many-16-rule#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 11,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "many-16-rule-ahead",
+      "virtual_ms": 20,
+      "rounds": 0.0,
+      "round_trips": 20,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 444,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [
+          [
+            "archive.get",
+            444,
+            20490008
+          ]
+        ],
+        "requests": 444,
+        "bytes": 20490008
+      }
+    },
+    {
+      "name": "many-16-rule-ahead#0",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "name": "many-16-rule-ahead#1",
+      "virtual_ms": 0,
+      "rounds": 0.0,
+      "round_trips": 10,
+      "blob_requests": 0,
+      "blob_bytes": 0,
+      "unique_blocks": 0,
+      "duplicate_requests": 0,
+      "duplicate_bytes": 0,
+      "empty_requests": 0,
+      "given_up": 0,
+      "traffic": {
+        "rows": [],
+        "requests": 0,
+        "bytes": 0
+      }
+    }
+  ]
+}

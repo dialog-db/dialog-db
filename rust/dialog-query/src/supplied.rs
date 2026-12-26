@@ -271,7 +271,7 @@ pub(crate) static EXPAND_CELLS: LazyLock<Cells> = LazyLock::new(|| {
             .the("the form as data, as `syntax/read` gives a form's `tree`")
             .required();
         builder
-            .cell("expanded", Some(Kind::from(ValueType::List)))
+            .cell("expanded", Some(Kind::from(ValueType::Tuple)))
             .the(
                 "the forms it expands to, each as data, in order: the claim it declares \
                  beside its rule, where it declares one, then its core form; empty where \
@@ -279,7 +279,7 @@ pub(crate) static EXPAND_CELLS: LazyLock<Cells> = LazyLock::new(|| {
             )
             .output(0);
         builder
-            .cell("said", Some(Kind::from(ValueType::List)))
+            .cell("said", Some(Kind::from(ValueType::Tuple)))
             .the(
                 "what is refused of it, each a record of `code`, the kind of refusal as \
                  a word, `message` and `path`, the way to the part refused; empty where \
@@ -294,7 +294,7 @@ const EXPAND_OUTPUTS: [&str; 2] = ["expanded", "said"];
 pub(crate) static ANALYZE_CELLS: LazyLock<Cells> = LazyLock::new(|| {
     Cells::define(|builder| {
         builder
-            .cell("forms", Some(Kind::from(ValueType::List)))
+            .cell("forms", Some(Kind::from(ValueType::Tuple)))
             .the(
                 "the document's forms, in the order written, each as data, as \
                  `syntax/read` gives a form's `tree`",
@@ -595,7 +595,7 @@ impl SyntaxAnalyzeQuery {
                     },
                 };
                 let forms: Vec<Value> = match &document {
-                    Value::Composite(list) if list.is_list() => list.items().collect(),
+                    Value::Composite(list) if list.is_tuple() => list.items().collect(),
                     _ => continue,
                 };
                 let produced = checked(

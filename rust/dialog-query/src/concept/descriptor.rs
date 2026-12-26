@@ -2686,7 +2686,7 @@ mod tests {
     #[dialog_common::test]
     fn equal_conclusions_have_one_fingerprint() -> Result<(), Box<dyn Error>> {
         let composite = |items: Vec<Value>| -> Result<Value, Box<dyn Error>> {
-            Ok(Value::Composite(dialog_corpus::Composite::list(items)?))
+            Ok(Value::Composite(dialog_corpus::Composite::tuple(items)?))
         };
         let kinds = vec![
             None,

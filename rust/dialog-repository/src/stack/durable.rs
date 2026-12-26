@@ -95,8 +95,10 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::ops::RangeInclusive;
+use std::mem::take;
+use std::ops::{Deref, RangeInclusive};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base58::{FromBase58 as _, ToBase58 as _};
 use dialog_capability::access::AuthorizationFailure;
@@ -110,8 +112,9 @@ use dialog_corpus::history::{
 use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
 use dialog_corpus::{
-    AttributeKey, AttributeKeyPart, Changes, DialogCorpusError, Entity, EntityKeyPart, Fact, Index,
-    Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value, make_reference,
+    AttributeKey, AttributeKeyPart, Changes, DialogCorpusError, Entity, EntityKey, EntityKeyPart,
+    Fact, Index, Key, KeyViewMut as _, Relation, State, Statement as _, Update as _, Value,
+    make_reference,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -122,7 +125,7 @@ use dialog_effects::memory::Resolve;
 use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
 use futures_util::StreamExt as _;
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all, try_join};
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
@@ -206,12 +209,45 @@ pub(crate) async fn claims(
     of: Option<&Entity>,
     store: &dyn TreeEnv,
 ) -> Result<Vec<(Entity, Value, Vec<Version>)>, DialogCorpusError> {
+    within(archive, root, AttributeKey::claims(the, of), store).await
+}
+
+/// What `root` holds of `the` on `of`, read in its entity index: where a
+/// walk of what changed in that index has read what this asks for.
+pub(crate) async fn on_entity(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    the: &Relation,
+    of: &Entity,
+    store: &dyn TreeEnv,
+) -> Result<Vec<Value>, DialogCorpusError> {
+    let bound = |key: EntityKey<Key>| {
+        key.set_entity(EntityKeyPart::from(of))
+            .set_attribute(AttributeKeyPart::from(the))
+            .into_key()
+    };
+    let range = bound(<EntityKey<Key> as dialog_corpus::KeyViewConstruct>::min())
+        ..=bound(<EntityKey<Key> as dialog_corpus::KeyViewConstruct>::max());
+    Ok(within(archive, root, range, store)
+        .await?
+        .into_iter()
+        .map(|(_, value, _)| value)
+        .collect())
+}
+
+/// The claims of `root` whose keys lie in `range`.
+async fn within(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    range: RangeInclusive<Key>,
+    store: &dyn TreeEnv,
+) -> Result<Vec<(Entity, Value, Vec<Version>)>, DialogCorpusError> {
     let tree = Index::at(
         Subject::from(archive.subject().clone()),
         NodeHash::from(*root.hash()),
     );
     let storage = store;
-    let entries = tree.stream_range(AttributeKey::claims(the, of), &storage);
+    let entries = tree.stream_range(range, &storage);
     futures_util::pin_mut!(entries);
     let mut claims = Vec::new();
     while let Some(entry) = entries.next().await {
@@ -254,8 +290,14 @@ pub(crate) async fn pointed(
     layer: &Entity,
     store: &dyn TreeEnv,
 ) -> Result<Vec<Pointed>, DialogCorpusError> {
-    let revisions = cell(archive, root, &branch_revision_attr(), layer, store).await?;
-    let trees = cell(archive, root, &branch_tree_attr(), layer, store).await?;
+    // Neither depends on the other, and what else the tree holds may put
+    // them in different blocks, so they are asked for together.
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let (revisions, trees) = try_join(
+        cell(archive, root, &the_revision, layer, store),
+        cell(archive, root, &the_tree, layer, store),
+    )
+    .await?;
     let mut pointed = Vec::new();
     for (value, versions) in revisions {
         let Value::Entity(revision) = value else {
@@ -277,6 +319,32 @@ pub(crate) async fn pointed(
         }
     }
     Ok(pointed)
+}
+
+/// Read the first of the pointers `root` holds, of whatever layer, so that
+/// the block they lie in is held when [`pointed`] asks for a layer's. For a
+/// read that has to learn the layers from the same tree first: what else
+/// the tree holds may put the two in different blocks, and one would then
+/// wait for the other. A failure is left for [`pointed`] to say.
+pub(crate) async fn begin_pointed(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    store: &dyn TreeEnv,
+) {
+    let tree = Index::at(
+        Subject::from(archive.subject().clone()),
+        NodeHash::from(*root.hash()),
+    );
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let first = |the| {
+        let (tree, store) = (&tree, &store);
+        async move {
+            let entries = tree.stream_range(AttributeKey::claims(the, None), store);
+            futures_util::pin_mut!(entries);
+            let _ = entries.next().await;
+        }
+    };
+    join(first(&the_revision), first(&the_tree)).await;
 }
 
 /// The range of the attribute index every `dialog.branch/tree` claim of
@@ -490,6 +558,49 @@ pub(crate) fn corrupt(error: &CommitError) -> bool {
 /// read ahead. How a read that failed is asked again to tell a block
 /// that is not here from a storage that failed ([`judge`]).
 pub(crate) struct Local<'a>(pub(crate) &'a dyn TreeEnv);
+
+/// What the nodes of a tree are read through.
+pub(crate) trait Nodes:
+    Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync
+{
+}
+
+impl<T> Nodes for T where
+    T: Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + ?Sized
+{
+}
+
+/// A store that notes a tree node no store holds, the local archive and
+/// what the replica tracks both having answered: one that could not be
+/// asked now is not noted.
+pub(crate) struct Noting<'a> {
+    pub(crate) store: &'a dyn TreeEnv,
+    pub(crate) gone: &'a AtomicBool,
+}
+
+impl Provider<nodes::Read<CorpusNode>> for Noting<'_> {
+    fn execute(
+        &self,
+        read: nodes::Read<CorpusNode>,
+    ) -> Resume<'_, <nodes::Read<CorpusNode> as Command>::Output> {
+        let local = read.local;
+        Provider::<nodes::Read<CorpusNode>>::execute(self.store, read).map(move |answer| {
+            if !local && matches!(answer, Ok(None)) {
+                self.gone.store(true, Ordering::Relaxed);
+            }
+            answer
+        })
+    }
+}
+
+impl Provider<nodes::Preload<CorpusNode>> for Noting<'_> {
+    fn execute(&self, preload: nodes::Preload<CorpusNode>) -> Resume<'_, ()> {
+        Provider::<nodes::Preload<CorpusNode>>::execute(self.store, preload)
+    }
+}
 
 impl Provider<nodes::Read<CorpusNode>> for Local<'_> {
     fn execute(
@@ -1035,6 +1146,64 @@ pub(crate) struct Durables {
     /// ([`fault`](Self::fault)): a claim naming one is an unread claim
     /// until the next sync forgets them or the stack is opened again.
     faults: RwLock<HashMap<TreeReference, Unread>>,
+}
+
+/// The trees one write into a layer finds not to read through, kept beside
+/// what the stack knows until the write is settled.
+///
+/// The writes of a link run together, and are settled in their order: once
+/// one is refused, what the ones behind it found is dropped with them. A
+/// tree they could not read is one this replica may hold a moment later,
+/// and no commit was refused for it, so the layer goes on being read.
+pub(crate) struct Finds<'a> {
+    durables: &'a Durables,
+    found: RwLock<Vec<(TreeReference, Unread)>>,
+}
+
+impl<'a> Finds<'a> {
+    /// Nothing found yet, over what `durables` know.
+    pub(crate) fn over(durables: &'a Durables) -> Self {
+        Self {
+            durables,
+            found: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Hold `tree` as one that does not read through, for `why`, for this
+    /// write alone until it is [settled](Self::settle).
+    pub(crate) fn fault(&self, tree: &TreeReference, why: Unread) {
+        self.found.write().push((tree.clone(), why));
+    }
+
+    /// Why `tree` is held as one that does not read through, by this write
+    /// or by the stack.
+    pub(crate) fn faulted(&self, tree: &TreeReference) -> Option<Unread> {
+        let found = self.found.read();
+        let own = found.iter().rev().find(|(held, _)| held == tree);
+        own.map(|(_, why)| why.clone())
+            .or_else(|| self.durables.faulted(tree))
+    }
+
+    /// Whether `tree` is held as one that does not read through, without
+    /// copying why.
+    pub(crate) fn is_faulted(&self, tree: &TreeReference) -> bool {
+        self.found.read().iter().any(|(held, _)| held == tree) || self.durables.is_faulted(tree)
+    }
+
+    /// Tell the stack what this write found ([`Durables::fault`]).
+    pub(crate) fn settle(&self) {
+        for (tree, why) in take(&mut *self.found.write()) {
+            self.durables.fault(&tree, why);
+        }
+    }
+}
+
+impl Deref for Finds<'_> {
+    type Target = Durables;
+
+    fn deref(&self) -> &Durables {
+        self.durables
+    }
 }
 
 impl Durables {
@@ -1886,7 +2055,15 @@ pub(crate) async fn merge<Env: MintEnv + TreeEnv>(
     env: &Env,
 ) -> Result<Changes, CommitError> {
     let mut changes = Changes::new();
-    let merged = Box::pin(merge_claims(durables, layer, claims, unread, ours, env)).await?;
+    let merged = Box::pin(merge_claims(
+        &Finds::over(durables),
+        layer,
+        claims,
+        unread,
+        ours,
+        env,
+    ))
+    .await?;
     match (&merged.revision, ours) {
         (Some(revision), _) if merged.moved => point(
             &mut changes,
@@ -2014,7 +2191,7 @@ pub(crate) async fn context_of(
 /// merge either, and is among the claims answered as unread. A sync
 /// never fails for a block missing from a tree a peer wrote.
 pub(crate) async fn merge_claims<Env: MintEnv + TreeEnv>(
-    durables: &Durables,
+    durables: &Finds<'_>,
     layer: &Entity,
     claims: &[Pointed],
     unread: &[Pointed],

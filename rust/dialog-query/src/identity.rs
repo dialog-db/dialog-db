@@ -21,11 +21,12 @@
 //! A definition's entity is its type's name followed by its reference in
 //! base58: `the:…`, `concept:…`.
 
+use std::borrow::Cow;
 use std::str::from_utf8;
 
 use merkle_reference::{Reference, Type};
 
-use crate::corpus::Entity;
+use crate::corpus::{Entity, Type as ValueType};
 
 /// The type of attributes.
 pub const ATTRIBUTE: Type = Type::from_reference(Reference::from_hex(
@@ -79,6 +80,22 @@ pub(crate) mod field {
     /// The boolean `true`.
     pub(crate) const TRUE: Reference =
         Reference::from_hex("e3cb54e243b031b0c67199ce21f399b77d32eebb1e598b5390acff770561a829");
+}
+
+/// The name a type has in the identity of what declares or holds it: its
+/// entity (`text:`), but for a tuple and a list.
+///
+/// Builds of 0.6 from before the two were told apart called a tuple a
+/// list, so a tuple keeps the name it was identified by and a list has one
+/// of its own. A definition such a build wrote says `list` and reads as
+/// one over lists: that is another definition than the one its entity
+/// names, and it is set aside.
+pub(crate) fn type_name(kind: ValueType) -> Cow<'static, str> {
+    match kind {
+        ValueType::Tuple => "composite:list".into(),
+        ValueType::List => "composite-list:".into(),
+        kind => kind.uri(),
+    }
 }
 
 /// The entity `scheme` names a definition by: `scheme` followed by the

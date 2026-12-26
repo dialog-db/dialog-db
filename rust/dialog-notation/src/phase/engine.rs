@@ -29,6 +29,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::Error;
 use crate::compile::ENGINE_FORMULAS;
+use crate::pattern::REST;
 use crate::syntax::Syntax;
 
 use super::primitive::{Fact, Premise, Selector, The};
@@ -670,10 +671,14 @@ fn value(written: &Syntax) -> Result<Json, Error> {
     }
 }
 
-/// A variable `name` of the type `word`.
+/// A variable `name` of the type `word`, a sized number type with its size.
 fn variable(name: &str, word: Option<&str>, _optional: bool) -> Result<Json, Error> {
     let name = name.to_string();
-    let term: Term<Any> = match word.map(|word| crate::primitive::sized(word).0) {
+    if let Some(kind) = word.and_then(crate::compile::sized_number) {
+        let term = Term::<Any>::typed_var(name, kind);
+        return serde_json::to_value(&term).map_err(|error| refused("the variable", error));
+    }
+    let term: Term<Any> = match word {
         None => Term::<Any>::var(name),
         Some("text") => Term::<String>::var(name).into(),
         Some("boolean") => Term::<bool>::var(name).into(),
@@ -714,13 +719,13 @@ pub const SHOW_OPEN_MARKER: bool = true;
 
 /// The primitive record or list a pattern of the engine is: a map its
 /// entries, `{:item ?item ... _}` where it takes what it does not name
-/// ([`SHOW_OPEN_MARKER`]), a list its items.
+/// ([`SHOW_OPEN_MARKER`]), a tuple its items.
 fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
     use dialog_query::Pattern;
     let rest = |term: Option<&Term<Any>>| -> Result<Vec<Syntax>, Error> {
         Ok(match term {
             Some(Term::Variable { name: None, .. }) if !SHOW_OPEN_MARKER => Vec::new(),
-            Some(term) => vec![Syntax::Reference(crate::pattern::REST.into()), leaf(term)?],
+            Some(term) => vec![Syntax::Reference(REST.into()), leaf(term)?],
             None => Vec::new(),
         })
     };
@@ -748,6 +753,12 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 .map(shape)
                 .collect::<Result<Vec<_>, _>>()?;
             items.extend(rest(list.run())?);
+            if !list.is_tuple() {
+                return Err(Error::Unsupported(format!(
+                    "the list {pattern}: parentheses are not data without a quote, so a \
+                     pattern of a list has no written form"
+                )));
+            }
             Ok(Syntax::Tuple(items))
         }
     }
@@ -788,7 +799,12 @@ fn leaf(term: &Term<Any>) -> Result<Syntax, Error> {
             false => typed,
         });
     }
-    let typed = match kind.required().as_value_type() {
+    // A sized number type is held as every number, seen through the size.
+    let sized = kind.refinement().and_then(|refined| {
+        let mut views = refined.views.iter();
+        views.next().filter(|_| views.next().is_none())
+    });
+    let typed = match sized.or_else(|| kind.required().as_value_type()) {
         Some(kind) => super::apply(&kind.uri().replace(':', ""), vec![bare]),
         None => bare,
     };

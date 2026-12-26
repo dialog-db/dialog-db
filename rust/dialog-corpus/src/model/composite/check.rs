@@ -27,7 +27,7 @@ use std::str::from_utf8;
 
 use super::SCAN_LIMIT;
 use super::encode::{TOKEN_REF, scalar};
-use super::layout::{LAYOUT, LIST, MAP, SET, Seq, TABLE, layout_of, read_varint, seq, slot_end};
+use super::layout::{LAYOUT, MAP, SET, Seq, TABLE, layout_of, read_varint, seq, slot_end};
 use crate::{ValueDataType, decode_value};
 
 /// How deep this pass follows nested composites before leaving the bytes
@@ -108,14 +108,14 @@ impl Used {
     }
 }
 
-/// The body at `at`, a map, a list or a set, checked: where it ends, or
+/// The body at `at`, a map, a tuple, a list or a set, checked: where it ends, or
 /// `None` when it is not shown canonical. A set's members are ordered as
 /// a key's values are, each once.
 fn body(bytes: &[u8], at: usize, atoms: usize, used: &mut Used, depth: usize) -> Option<usize> {
     if depth >= DEEPEST {
         return None;
     }
-    let body = seq(bytes, at).filter(|body| matches!(body.kind, MAP | LIST | SET))?;
+    let body = seq(bytes, at).filter(|body| body.kind != TABLE)?;
     items_canonical(bytes, &body)?;
     let mut cursor = body.items;
     // The last entry's key and what its value was: an atom's place, or a

@@ -279,9 +279,10 @@ impl Aggregator {
         let optional = input.is_optional();
         Some(match self {
             Aggregator::Count | Aggregator::CountDistinct => Type::from(ValueType::UnsignedInt),
-            // A list or a set, typed as a list, never optional: the
-            // empty one is its identity.
-            Aggregator::Distinct | Aggregator::List => Type::from(ValueType::List),
+            // A set, which is of the type list, and a tuple: never
+            // optional, since the empty one is the identity of each.
+            Aggregator::Distinct => Type::from(ValueType::List),
+            Aggregator::List => Type::from(ValueType::Tuple),
             Aggregator::Sum => {
                 let integers = Primitive::singleton(ValueType::UnsignedInt)
                     .union(Primitive::singleton(ValueType::SignedInt));
@@ -934,8 +935,8 @@ fn fold_positioned(
         .collect();
     placed.sort_by(|a, b| order_positions(&a.0, &a.1, &b.0, &b.1).then_with(|| a.3.cmp(&b.3)));
     placed.dedup_by(|a, b| a.1 == b.1 && a.3 == b.3);
-    Composite::list(placed.into_iter().map(|(_, _, value, _)| value))
-        .map(|list| Some(Value::Composite(list)))
+    Composite::tuple(placed.into_iter().map(|(_, _, value, _)| value))
+        .map(|tuple| Some(Value::Composite(tuple)))
         .map_err(|error| fault(entry, error.to_string()))
 }
 
@@ -993,8 +994,8 @@ fn fold_values(entry: &ReduceEntry, values: Vec<Value>) -> Result<Option<Value>,
                 .collect();
             values.sort_by(|a, b| a.0.cmp(&b.0));
             values.dedup_by(|a, b| a.0 == b.0);
-            Composite::list(values.into_iter().map(|(_, value)| value))
-                .map(|list| Some(Value::Composite(list)))
+            Composite::tuple(values.into_iter().map(|(_, value)| value))
+                .map(|tuple| Some(Value::Composite(tuple)))
                 .map_err(|error| fault(entry, error.to_string()))
         }
         Aggregator::Sum => fold_sum(entry, values).map(Some),

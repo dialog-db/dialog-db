@@ -146,10 +146,10 @@ async fn it_sets_aside_a_rule_that_decides_on_the_value() -> Result<()> {
     Ok(())
 }
 
-/// A rule that makes a new value of the one it reads may do so without end,
+/// A rule that counts up from the value it reads may do so without end,
 /// about itself or round a loop of parents: it is set aside, and the
-/// relation answers without it. A count, a list that takes one more item
-/// and a record put in a record make one.
+/// relation answers without it. One that puts the value in a record is
+/// refused when it is saved (#1563), and the relation answers as before.
 #[dialog_common::test]
 async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result<()> {
     let loops = "(assert (p:1 :p/lo 3)) (assert (p:1 :p/up p:2)) (assert (p:2 :p/up p:1))";
@@ -173,9 +173,18 @@ async fn it_sets_aside_a_rule_that_makes_a_value_of_the_one_it_reads() -> Result
         ),
     ] {
         let claim = format!("(claim (:k/a {kind}) :app.k/a)");
-        let mut notebook = opened(&[CLAIMS, &claim, BASE, loops, step]).await?;
+        let mut notebook = opened(&[CLAIMS, &claim, BASE, loops]).await?;
+        let aside = usize::from(kind == "integer");
+        let saved = notebook.submitted(step).await;
+        match saved {
+            Ok(_) => assert_eq!(aside, 1, "{step} is refused"),
+            Err(refused) => assert!(
+                aside == 0 && format!("{refused:#}").contains("deepens: "),
+                "{step}: {refused:#}"
+            ),
+        }
         let (errors, _) = notebook.submit(ERRORS).await?;
-        assert_eq!(errors.len(), 1, "{step}: {errors:?}");
+        assert_eq!(errors.len(), aside, "{step}: {errors:?}");
         let (rows, _) = notebook.submit(VALUES).await?;
         assert_eq!(rows, ["(p:1 :k/a 3)"], "{step}");
     }
@@ -252,8 +261,9 @@ fn orders<'a>(rules: &[&'a str]) -> Vec<Vec<&'a str>> {
 }
 
 /// Rules that make another value of the one they read, and one that passes it
-/// along, over one relation: those that make one are set aside and no other,
-/// in every order they are saved, in one document as well as one each.
+/// along, over one relation: one that counts is set aside, and one that puts
+/// the value in a record refused (#1563), and no other, in every order they
+/// are saved. In one document as well, where a refusal saves none of it.
 #[dialog_common::test]
 async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
     let record = "(deduce (?p :k/a {:at ?t}) (?p :p/w ?q) (?q :k/a ?t))";
@@ -271,18 +281,30 @@ async fn it_keeps_a_rule_beside_one_that_makes_a_value() -> Result<()> {
             let together = rules.join("\n");
             for documents in [rules.clone(), vec![&*together]] {
                 let mut notebook = opened(&[CLAIMS, &claims]).await?;
+                let refused = |document: &str| kind == "any" && making.contains(&document);
+                let whole = documents.len() == 1 && kind == "any";
                 for document in &documents {
-                    notebook.submit(document).await?;
+                    let saved = notebook.submitted(document).await;
+                    match saved {
+                        Ok(_) => assert!(!whole && !refused(document), "{document}"),
+                        Err(error) => assert!(
+                            (whole || refused(document))
+                                && format!("{error:#}").contains("deepens: "),
+                            "{documents:?}: {document}: {error:#}"
+                        ),
+                    }
                 }
                 notebook.submit(facts).await?;
+                let aside = if kind == "any" { 0 } else { making.len() };
                 let (errors, _) = notebook.submit(ERRORS).await?;
-                assert_eq!(errors.len(), making.len(), "{documents:?}: {errors:?}");
+                assert_eq!(errors.len(), aside, "{documents:?}: {errors:?}");
+                let answered: &[&str] = if whole { &[] } else { &["p:1", "p:2", "p:4"] };
+                let answered: Vec<String> = answered
+                    .iter()
+                    .map(|thing| format!("({thing} :k/a 3)"))
+                    .collect();
                 let (rows, _) = notebook.submit(VALUES).await?;
-                assert_eq!(
-                    rows,
-                    ["p:1", "p:2", "p:4"].map(|thing| format!("({thing} :k/a 3)")),
-                    "{documents:?}"
-                );
+                assert_eq!(rows, answered, "{documents:?}");
             }
         }
     }

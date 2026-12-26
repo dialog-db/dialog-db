@@ -22,7 +22,7 @@ fn entity(uri: &str) -> Value {
 
 /// A list of `items`.
 fn list(items: impl IntoIterator<Item = Value>) -> Value {
-    Value::Composite(Composite::list(items).expect("a list"))
+    Value::Composite(Composite::tuple(items).expect("a list"))
 }
 
 /// A map from text keys.
