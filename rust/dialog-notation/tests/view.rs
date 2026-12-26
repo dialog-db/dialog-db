@@ -1806,8 +1806,8 @@ async fn it_repeats_a_field_read_through_its_starred_claim() -> Result<()> {
 async fn it_shows_one_title_where_two_are_stored_and_one_is_read() -> Result<()> {
     let notebook = people(
         r#"(induce {:when   #{(todo:1 :todo/label* "home")}
-                    :assert #{(:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
-                              (:memory claim/many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
+                    :assert #{(:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy milk"})
+                              (:memory claim-many {:the :xyz.todo/title :of todo:1 :is "Buy bread"})}})
            (assert (todo:1 :todo/label* "home"))"#,
     )
     .await?;

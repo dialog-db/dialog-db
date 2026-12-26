@@ -14,34 +14,60 @@ says how to cut a release.
 
 ## Unreleased
 
-### A head and an older snapshot, read in turn, keep a rule set each
+### Breaking: a name with no slash is short for the same name under `dialog/`
 
-[#1875](https://github.com/dialog-db/dialog-db/pull/1875), for [#1284](https://github.com/dialog-db/dialog-db/issues/1284).
+[#1893](https://github.com/dialog-db/dialog-db/pull/1893), for [#1871](https://github.com/dialog-db/dialog-db/issues/1871).
 
-A branch kept one assembled rule set for each spelling of a concept, so a read
-of a snapshot took the place of the head's, and the next read of the head
-assembled it again, with every rule read and, for the rules left out, every
-name. A state read again after a newer one took its place now keeps its set
-beside the newer one's.
+An author writes a formula by a name with no slash, and a stored definition
+holds the full one:
+
+```clj
+({:of ?a :with ?b} math-sum ?c)          ; an author's
+({:of ?0 :with ?1} dialog/math-sum ?2)   ; stored
+```
+
+So `math/sum` is now `math-sum`, `text/upper-case` `text-upper-case`,
+`entity/from` `entity-from`, `syntax/read` `syntax-read`, and `dialog/position`
+may be written `position`. A pick in a primitive form is `claim-one`,
+`claim-many`, `claim-max` or `claim-min`. `=`, `<`, `starts-with` and
+`coalesce` are written as before, and stored as `dialog/=` and so on.
+`view/html` keeps its name. Entries below this one use the names of before.
 
 What this changes for you:
 
-- Reads that go back and forth between a branch and one snapshot of it cost
-  what reads of one of them do, once the first of the two was read a second
-  time. When the branch's rules change, the snapshot read last before keeps its
-  set. More than two states read in turn assemble the rules at every read, as
-  before.
-- While two states are read in turn, a branch holds a second assembled rule
-  set for each spelling of a concept: about 6 KiB for each rule of the concept,
-  and 1 KiB for each rule left out (6 MiB for 1,000 rules). It goes
-  at the second change of the branch's rules after the snapshot was last read. A
-  branch read at its head alone holds one, as before.
+- Text of the notation that says `math/sum` or `claim/one` is refused,
+  `Error::UnknownFormula`, and the message gives the new name.
+  `scripts/rename-formulas.py PATH` in the repository respells files.
+- Any other formula there is none of is refused as `Error::UnknownFormula` too,
+  with the names there are. It was `Error::Unsupported`. In the answers of
+  `syntax-analyze` its code is `unknown-formula`.
+- `Definition::write` gives the full names and `Definition::read` takes no
+  others: a short name, or one of before, is `ReadError::Spelling`.
+  `definition::Formula::name` is the full name.
+- `dialog_notation::supplied::{READ, EXPAND, ANALYZE}` are the notation's names,
+  `syntax-read` and so on. The engine's are in `dialog_query::supplied`.
+- A macro's premises are stored with the full names too, and one with a formula
+  this replica has none of is set aside with a warning, as a rule of a newer
+  version is. What a pattern or a template says stays as it is written.
+- `dialog_query::formula::name` turns one spelling into another.
+- The JSON form of a premise is as it was: `"assert": "math/sum"`.
 
-Why: a read should cost what it has to read.
+Why: one rule says whose a name is. Dialog's are those with no slash and those
+under `dialog/`, so a formula added later takes no name of an author's.
 
 #### Compatibility and migration
 
-- Nothing stored or synced changes, and there is nothing to run.
+- No rule stored by a release or on this branch is rewritten, and none changes
+  its identity: rule bodies hold the JSON form, whose names stay. A rule stored
+  from text of before answers as it did, and is shown back with the new names.
+- Text of the notation kept in a space, such as the source of a notebook's cell,
+  is not rewritten. It is refused when it is next checked, and has to be
+  respelled.
+- The canonical value of a rule ([#1613](https://github.com/dialog-db/dialog-db/issues/1613))
+  changes for every rule. A stored macro is kept and named by it, so one stored
+  from this branch before this change is read no more: it is set aside with a
+  warning, and an approval that names it names nothing. Store it again from its
+  text. No release stored one.
 
 ### Breaking: a relation named in a macro means what the macro's author claims
 
@@ -274,6 +300,12 @@ What this changes for you:
   `_` and a premise under `unless` bind nothing that may be missing and are
   written as before. No existing document is refused by this: a whole claim
   could not be typed `(option …)`.
+- **Breaking.** So is one read from a member of a record claimed
+  `(option …)`, `(?p :app/card {:nick ?n})`
+  ([#1878](https://github.com/dialog-db/dialog-db/issues/1878)). It skipped
+  the records without the member. Write `{:nick (option ?n)}`, and `(text ?n)`
+  beside it for the records that have it. A concept that no claim is written
+  for is read as before.
 - An entity that only optional premises name is refused
   (`Error::OnlyOptional`). It was refused for a named variable with a message
   of the engine's, and for `_` when the select ran.
@@ -393,9 +425,9 @@ check that knew of none refused, or misread, what the branch defines.
 #### Compatibility and migration
 
 - What a stored rule reads and writes is kept by the attribute, and a claim's
-  `(option …)` is no part of it. So a rule that reads plainly, or writes what
-  may be missing, runs as it did on any replica once the claim is changed;
-  it is refused only when its text is submitted again. Nothing is rewritten.
+  `(option …)` is no part of it, of a whole value or of a member. So a rule
+  that reads plainly, or writes what may be missing, runs as it did on any
+  replica; it is refused only when its text is submitted again. Nothing is rewritten.
 - A macro that marks a key (above) is stored as it is written, in the
   encoding there was. An older release refuses the rule and uses no form by
   it, with a warning at the form. It also refuses a document that claims
@@ -1971,6 +2003,31 @@ it admits, and nothing said which one it was.
 - A history that 0.5.0 wrote with such a hole is opened, read, pulled and
   merged past it.
 
+### A poll of a live query answers as of one head
+
+[#1827](https://github.com/dialog-db/dialog-db/pull/1827), for [#678](https://github.com/dialog-db/dialog-db/issues/678).
+
+A poll that finds many entities touched evaluates its query once for each.
+Each evaluation read the branch at the head it stood at by then, and a stack's
+layers likewise, so a commit landing in the middle gave rows of two heads in
+one answer. The next poll put it right.
+
+What this changes for you:
+
+- What a poll answers held at one head: the one it found when it began. A
+  commit, or a write into a memory layer or into the session overlay, that
+  lands while it reads is answered by the next poll.
+- Through a stack each durable layer is read where that head points it, and
+  each memory layer as it stood then.
+- A write of the branch and of a memory layer together, made on another thread
+  while a poll begins, can still be met half done: the poll then answers with
+  one of the two, and the next poll puts it right. Where writes and polls run
+  on two threads this is met more often than before
+  ([#1910](https://github.com/dialog-db/dialog-db/issues/1910)).
+- A poll asks the store for what it asked before.
+
+Why: an answer made of two heads is one no reader could have been given.
+
 ### Breaking: a stored fold is named by its own rule, and nothing else answers under its name
 
 [#1608](https://github.com/dialog-db/dialog-db/pull/1608), for
@@ -2984,6 +3041,35 @@ and not in another.
   use `concept_identity_v1_of` with the sizes, `SizedFloats`.
 - A rule a development build of 0.6 stored under a sized float answers nothing
   until `Branch::upgrade_rules` is run.
+
+### A head and an older snapshot, read in turn, keep a rule set each
+
+[#1875](https://github.com/dialog-db/dialog-db/pull/1875), for [#1284](https://github.com/dialog-db/dialog-db/issues/1284).
+
+A branch kept one assembled rule set for each spelling of a concept, so a read
+of a snapshot took the place of the head's, and the next read of the head
+assembled it again, with every rule read and, for the rules left out, every
+name. A state read again after a newer one took its place now keeps its set
+beside the newer one's.
+
+What this changes for you:
+
+- Reads that go back and forth between a branch and one snapshot of it cost
+  what reads of one of them do, once the first of the two was read a second
+  time. When the branch's rules change, the snapshot read last before keeps its
+  set. More than two states read in turn assemble the rules at every read, as
+  before.
+- While two states are read in turn, a branch holds a second assembled rule
+  set for each spelling of a concept: about 6 KiB for each rule of the concept,
+  and 1 KiB for each rule left out (6 MiB for 1,000 rules). It goes
+  at the second change of the branch's rules after the snapshot was last read. A
+  branch read at its head alone holds one, as before.
+
+Why: a read should cost what it has to read.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
 
 ### A fact can be retracted from a layer where rules derive its relation on a cycle
 
