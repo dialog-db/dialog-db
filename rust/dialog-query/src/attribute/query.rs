@@ -228,6 +228,14 @@ where
         self.window.is_empty() && matches!(self.ended, Some(Ok(())))
     }
 
+    /// This, looking ahead only where its reader has something to ask for:
+    /// otherwise the rows are passed on one by one, and the env is not told
+    /// that any is held.
+    pub(crate) fn only_where(mut self, asks: bool) -> Self {
+        self.refused = !asks;
+        self
+    }
+
     /// The next row, with the rows at hand after it buffered.
     pub(crate) async fn next(&mut self) -> Result<Option<Match>, EvaluationError> {
         let base = match (self.window.pop_front(), &self.ended) {

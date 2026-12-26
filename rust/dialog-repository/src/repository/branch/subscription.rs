@@ -81,7 +81,9 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::placement::{branch_revision_attr, branch_tree_attr, is_discovery, layer_type_attr};
+use crate::placement::{
+    branch_revision_attr, branch_tree_attr, is_discovery, layer_type_attr, memory_layer,
+};
 use crate::repository::fetch::Driven;
 use dialog_capability::{Fork, Provider};
 use dialog_common::Blake3Hash as NodeHash;
@@ -2042,7 +2044,7 @@ where
             let results = Box::pin(query.clone().perform(&query_env));
             Driven::new(
                 results,
-                vec![reading.primary.clone()],
+vec![(memory_layer(), reading.primary.clone())],
                 env,
                 queue,
                 query_env.ahead(),
@@ -2104,7 +2106,7 @@ where
             let results = Box::pin(self.query.clone().perform(&query_env));
             Driven::new(
                 results,
-                vec![reading.primary.clone()],
+vec![(memory_layer(), reading.primary.clone())],
                 env,
                 queue,
                 query_env.ahead(),

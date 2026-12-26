@@ -438,14 +438,13 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                 // resolution all share one implementation.
                 let mut composite = composite.unwrap_or_else(|| Composite::of(view.into_source()));
                 let layers = named(layers, &mut composite, &overlay, env).await?;
-                let sources = composite.sources.clone();
                 let query_env =
                     QueryEnv::reporting(composite, overlay, env, reporting).with_layers(layers);
                 let results = Box::pin(query.perform(&query_env));
                 // Mid-transaction queries drive the ambient preload queue
                 // like any other evaluation (see `crate::repository::fetch`).
                 let queue = Provider::<dialog_corpus::Speculation>::execute(env, ()).await;
-                let driven = crate::repository::fetch::Driven::new(results, sources, env, queue, query_env.ahead());
+                let driven = crate::repository::fetch::Driven::new(results, query_env.named_lines(), env, queue, query_env.ahead());
                 for await result in driven {
                     yield result?;
                 }
