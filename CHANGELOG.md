@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a derived value is as new as the newest fact that contributed to it
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1852](https://github.com/dialog-db/dialog-db/issues/1852).
+[#1885](https://github.com/dialog-db/dialog-db/pull/1885), for [#1852](https://github.com/dialog-db/dialog-db/issues/1852).
 
 Where a relation of one value holds a stored value and a rule derives another,
 or two rules derive two, a read gives the newest. A derived value now is as
