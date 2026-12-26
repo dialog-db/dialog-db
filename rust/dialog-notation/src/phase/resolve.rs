@@ -4334,12 +4334,17 @@ pub(crate) fn tied_to_what_no_unless_holds(
             let mut names = Vec::new();
             value.variables(&mut names);
             let tied = names.into_iter().find(|name| class(name) == held)?;
-            // The claim is asked of the constant alone: a type written on the
-            // variable, `(natural ?k)`, hides it otherwise. The type itself
-            // may be none of the constant's: `(text ?k)` of what an `any`
-            // claim holds asks whether it is text, and refuses nothing.
-            let bare = super::compile::substitute(&untyped(&value), &tied, constant);
-            let misfit = claim.value.misfit(&bare)?;
+            // The claim, and each type written on the variable, `(natural
+            // ?k)`, is asked of the constant alone.
+            let mut types = Vec::new();
+            let bare = untyped(&value, &mut types);
+            types.retain(|(name, _)| class(name) == held);
+            types.sort_by_cached_key(|(_, kind)| kind.form().to_string());
+            let bare = super::compile::substitute(&bare, &tied, constant);
+            let misfit = claim.value.misfit(&bare).or_else(|| {
+                let mut types = types.iter();
+                types.find_map(|(_, kind)| kind.misfit(constant))
+            })?;
             Some(format!(
                 "`{constant}` is tied to what `:{name}` reads under `unless`, and {misfit}: the \
                  read would leave nothing out"
@@ -4353,28 +4358,36 @@ pub(crate) fn tied_to_what_no_unless_holds(
 }
 
 /// `value` with each type written on a variable left out, `?k` for
-/// `(natural ?k)`, wherever in it.
-fn untyped(value: &Syntax) -> Syntax {
+/// `(natural ?k)` or `([:a :b] ?k)`, wherever in it, each put into `types`
+/// by its variable.
+fn untyped(value: &Syntax, types: &mut Vec<(String, Type)>) -> Syntax {
+    if let Some((word, variable @ Syntax::Variable(name))) = written_type(value) {
+        let kind = match (listing(value), word) {
+            (Some((cases, _)), _) => Type::Enum(cases.into_iter().map(str::to_string).collect()),
+            (None, "keyword") => Type::Keyword,
+            (None, "any") => Type::Any,
+            (None, word) => Type::Word(word.to_string()),
+        };
+        types.push((name.clone(), kind));
+        return variable.clone();
+    }
     match value {
         Syntax::Application(operator, operand) => {
-            if let (Syntax::Reference(word), [variable @ Syntax::Variable(_)]) =
-                (operator.as_ref(), operand.items.as_slice())
-                && super::is_type_word(word)
-            {
-                return variable.clone();
-            }
             let mut operand = operand.clone();
-            operand.items = operand.items.iter().map(untyped).collect();
-            operand.terms.values_mut().for_each(|it| *it = untyped(it));
+            for part in operand.items.iter_mut().chain(operand.terms.values_mut()) {
+                *part = untyped(part, types);
+            }
             Syntax::Application(operator.clone(), operand)
         }
         Syntax::Map(entries) => Syntax::Map(
             entries
                 .iter()
-                .map(|(key, held)| (key.clone(), untyped(held)))
+                .map(|(key, held)| (key.clone(), untyped(held, types)))
                 .collect(),
         ),
-        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(untyped).collect()),
+        Syntax::Tuple(items) => {
+            Syntax::Tuple(items.iter().map(|item| untyped(item, types)).collect())
+        }
         other => other.clone(),
     }
 }
