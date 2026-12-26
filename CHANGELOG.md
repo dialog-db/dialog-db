@@ -1815,6 +1815,21 @@ Why: `=` gives two variables one type. A sized whole number is read from a
 number of any type, so what it shared with the float of a quotient was a float
 read as a whole number.
 
+### A premise on a counted head is refused with what to write
+
+[#1947](https://github.com/dialog-db/dialog-db/pull/1947), for [#1568](https://github.com/dialog-db/dialog-db/issues/1568).
+
+A concept or a view whose head gathers, `(concept (?x :k/size {:n (count ?v)}) …)`,
+is read by a select alone and by a concept whose head is a record. A premise of
+anything else is refused, as before.
+
+What this changes for you:
+
+- The refusal says what to write in its place, `(?s :domain/name* (count ?n))`,
+  or the same with `distinct`, and no longer says that no concept reads it.
+
+Why: the refusal was true of most premises and helped with none.
+
 ### Breaking: a rule's types come from its own text and from written claims, never from a definition it reads
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344), for [#1295](https://github.com/dialog-db/dialog-db/issues/1295).
@@ -1974,21 +1989,6 @@ finish reading.
 
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
-
-### A premise on a counted head is refused with what to write
-
-[#1947](https://github.com/dialog-db/dialog-db/pull/1947), for [#1568](https://github.com/dialog-db/dialog-db/issues/1568).
-
-A concept or a view whose head gathers, `(concept (?x :k/size {:n (count ?v)}) …)`,
-is read by a select alone and by a concept whose head is a record. A premise of
-anything else is refused, as before.
-
-What this changes for you:
-
-- The refusal says what to write in its place, `(?s :domain/name* (count ?n))`,
-  or the same with `distinct`, and no longer says that no concept reads it.
-
-Why: the refusal was true of most premises and helped with none.
 
 ### A field that may be missing is missing for every read of its type
 
