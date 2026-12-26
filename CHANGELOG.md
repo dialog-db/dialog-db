@@ -827,6 +827,38 @@ Why: it is what a set pattern is made of, said as a premise for a rule that
 wants one part and what is left, and for a collection a rule has bound some
 other way than by a pattern.
 
+### A record whose only member is `:of` is stored as that record
+
+[#1916](https://github.com/dialog-db/dialog-db/pull/1916), for [#1865](https://github.com/dialog-db/dialog-db/issues/1865).
+
+`(assert (:app/sum {:of 3}))` stored `3`. A record of any other member, and
+the same record written with a subject, was kept. What a fact, a command, a
+rule's conclusion or a rule about syntax says is now what is written.
+
+What this changes for you:
+
+- Under `(claim (:app/sum {:of integer}) …)`, `(:app/sum {:of 3})` stores
+  `{:of 3}`, and `(:app/sum 3)` is refused. The claim was taken as one of an
+  `integer`, so the record was refused where a subject was written.
+- Under a claim of `integer`, `(:app/sum {:of 3})` is refused. It was taken
+  as `3`.
+- `(todo {:of 3})`, a call of anything but a relation, is `(todo 3)` as
+  before.
+
+Why: a value that is changed on its way in is found wrong only when it is
+read.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A value stored as `3` where `{:of 3}` was
+  written stays `3`.
+- A claim whose record has the one member `:of` was stored as a claim of that
+  member's type. Submitting it again adds the claim as written beside the old
+  one, and from then on `(select (?e :app/sum ?v))` is refused as fitting both:
+  say the type, `(integer ?v)`, or the record, `{:of ?v}`.
+- The entity of a fact with no subject is derived from its value, so the
+  record's is another than the bare value's.
+
 ### A list pattern says what each item of a list is
 
 A list pattern (`dialog-query`, `ListPattern`) may give a pattern for each
