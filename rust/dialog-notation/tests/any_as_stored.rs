@@ -275,6 +275,158 @@ async fn it_asks_a_type_of_the_number_whichever_read_binds_it() -> Result<()> {
     Ok(())
 }
 
+/// Every order of `premises`.
+fn orders(premises: &[&str]) -> Vec<String> {
+    if premises.is_empty() {
+        return vec![String::new()];
+    }
+    let mut all = Vec::new();
+    for at in 0..premises.len() {
+        let mut rest = premises.to_vec();
+        let first = rest.remove(at);
+        all.extend(
+            orders(&rest)
+                .into_iter()
+                .map(|rest| format!("{first} {rest}")),
+        );
+    }
+    all
+}
+
+/// The subject and the number of each of `rows`, `(x:1 :o/r 1.5)` or
+/// `(x:1 :c/z {:r 1.5})`.
+fn numbers(rows: &[String]) -> Result<Vec<(String, f64)>> {
+    let mut read = Vec::new();
+    for row in rows {
+        let words: Vec<&str> = row
+            .split(|c: char| c.is_whitespace() || "(){}".contains(c))
+            .collect();
+        let words: Vec<&str> = words.into_iter().filter(|word| !word.is_empty()).collect();
+        let (of, is) = (words[0].to_string(), words[words.len() - 1].parse()?);
+        read.push((of, is));
+    }
+    read.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(read)
+}
+
+/// A number written out tied to a variable that a read of `any` and one of
+/// `float` read, and arithmetic of it, are taken in every order of the
+/// premises, as a select, a `deduce` and a `concept` (#1211). Each finds the
+/// rows whose two numbers are one, and computes of them what it does of the
+/// `float` alone: `2^53 + 1` is `2^53` of a float, whichever read ran first.
+#[dialog_common::test]
+async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()> {
+    const GREAT: u128 = 1 << 53;
+    let held = [
+        ("x:half", Value::Float(0.5), Value::Float(0.5)),
+        ("x:one", Value::UnsignedInt(1), Value::Float(1.0)),
+        ("x:whole", Value::Float(1.0), Value::UnsignedInt(1)),
+        ("x:less", Value::SignedInt(-3), Value::Float(-3.0)),
+        (
+            "x:great",
+            Value::UnsignedInt(GREAT),
+            Value::UnsignedInt(GREAT),
+        ),
+        ("x:apart", Value::Float(1.5), Value::Float(1.0)),
+        (
+            "x:rounds",
+            Value::UnsignedInt(GREAT + 1),
+            Value::UnsignedInt(GREAT + 1),
+        ),
+        ("x:text", Value::String("1".into()), Value::Float(1.0)),
+    ];
+    let meets = |of: &str| !["x:apart", "x:rounds", "x:text"].contains(&of);
+    let facts: Vec<_> = held
+        .iter()
+        .flat_map(|(of, any, float)| {
+            [
+                ("xyz.a/u", *of, any.clone()),
+                ("xyz.x/s", *of, float.clone()),
+            ]
+        })
+        .collect();
+    let claims = "(claim (:a/u any) :xyz.a/u) (claim (:x/s float) :xyz.x/s) \
+                  (claim (:o/r any) :xyz.o/r)";
+    let (any, float) = ("(?p :a/u ?v)", "(?p :x/s ?v)");
+    let mut wrong = Vec::new();
+    for (last, made) in [
+        ("(?v = 0.5)", "?v"),
+        ("(?v = 1)", "?v"),
+        ("({:of ?v :with 1} math/sum ?r)", "?r"),
+        ("({:of ?v :with 0.5} math/sum ?r)", "?r"),
+        ("({:of ?v :by 3} math/quotient ?r)", "?r"),
+        ("({:of ?v :with ?v} math/sum ?r)", "?r"),
+        (
+            "({:of ?v :with 1} math/sum ?r) (unless ({:of ?v :with 0.5} math/sum 1))",
+            "?r",
+        ),
+    ] {
+        let rule = |body: &str| {
+            [
+                format!("(deduce (?p :o/r {made}) {body})"),
+                "(select (?p :o/r ?r))".to_string(),
+            ]
+        };
+        let mut alone = notebook(claims, &facts).await?;
+        let mut expected = Vec::new();
+        for document in rule(&format!("{float} {last}")) {
+            expected = alone.submit(&document).await?.0;
+        }
+        let mut expected = numbers(&expected)?;
+        expected.retain(|(of, _)| meets(of));
+        assert!(!expected.is_empty(), "{last}");
+        for body in [
+            orders(&[any, float, last]),
+            orders(&[any, "(?p :x/s ?w)", "(?v = ?w)", last]),
+        ]
+        .concat()
+        {
+            for form in ["select", "deduce", "concept"] {
+                // A select begins with a read, and its rows hold what that
+                // read does.
+                if form == "select" && !body.starts_with("(?p") {
+                    continue;
+                }
+                let documents = match form {
+                    "select" => vec![format!("(select {body})")],
+                    "deduce" => rule(&body).to_vec(),
+                    _ => vec![
+                        format!("(concept (?p :c/z {{:r {made}}}) {body})"),
+                        "(select (?p :c/z ?r))".to_string(),
+                    ],
+                };
+                let mut notebook = notebook(claims, &facts).await?;
+                let mut rows = Vec::new();
+                for document in &documents {
+                    let (found, said) = notebook.submit(document).await?;
+                    if let Some(said) = said.iter().find(|said| said.refusal.is_some()) {
+                        wrong.push(format!("{document}: {said:?}"));
+                    }
+                    rows = found;
+                }
+                let found = numbers(&rows)?;
+                let same = match form {
+                    "select" => found
+                        .iter()
+                        .map(|(of, _)| of)
+                        .eq(expected.iter().map(|(of, _)| of)),
+                    _ => found == expected,
+                };
+                if !same {
+                    wrong.push(format!("{form} {body}: {found:?}, not {expected:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
 /// Two reads that round a number in different ways each round it in their own,
 /// and meet by value: a stored `1.5` is the `1` a `natural8` reads of it and
 /// the `1.5` a `float` does, so the two do not meet, however the body is

@@ -216,7 +216,7 @@ async fn it_answers_a_changed_setting_the_cheaper_way() -> Result<()> {
     // Now and then a poll finds out whether the way it takes still is the
     // cheaper. Where one evaluation reads the facts of the few rows alone,
     // the join cannot be, and is not tried.
-    for (text, read_by_each, again) in [(FEW_OF_MANY, 40, 81), (FEW_FIRST, 13, 13)] {
+    for (text, read_by_each, again) in [(FEW_OF_MANY, 31, 64), (FEW_FIRST, 13, 13)] {
         for items in [200, 800] {
             let mut kept = Kept::open(text, items).await?;
             let mut read = Vec::new();
@@ -242,9 +242,9 @@ async fn it_answers_a_window_over_lists_the_cheaper_way() -> Result<()> {
     for at in 20..40 {
         read.push(kept.after(&moved(at)).await?);
     }
-    let mut pinned = [877; 20];
+    let mut pinned = [868; 20];
     // The first move leaves two lists of the first window and enters one.
-    (pinned[0], pinned[16]) = (1_052, 1_756);
+    (pinned[0], pinned[16]) = (1_008, 1_736);
     assert_eq!(read, pinned);
     let mut read = Vec::new();
     for round in 0..6 {

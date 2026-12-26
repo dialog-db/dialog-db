@@ -324,6 +324,8 @@ impl Error {
             Error::Concluded(a) => Error::Concluded(say(&a)),
             Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
+            // The word is shown as written.
+            Error::SizedFloat(a) => Error::SizedFloat(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             // The code is the author's, as written.
             Error::Coded(code, a) => Error::Coded(code, say(&a)),
@@ -927,6 +929,13 @@ pub enum Error {
          `(?e :relation value)`, or of any, `(:relation value)`"
     )]
     Subjectless(String),
+    /// A sized float written where a type is, the word as written,
+    /// `float32` or `float64`: there is one type of floats, `float`.
+    #[error(
+        "`{0}` is no type: a float has no size, so write `float`, which holds the number as it \
+         is stored"
+    )]
+    SizedFloat(String),
     /// A form is understood and not allowed.
     #[error("{0}")]
     Refused(String),
