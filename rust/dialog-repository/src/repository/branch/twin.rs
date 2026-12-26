@@ -28,7 +28,7 @@ use std::future::ready;
 use std::sync::Arc;
 
 use dialog_corpus::history::{
-    Context, Edition, History as _, Origin, TreeHistory, Version, Watermark, context_in,
+    Context, Edition, History as _, Origin, TreeHistory, Version, Watermark, region_in,
 };
 use dialog_corpus::{
     COVERAGE_KEY_TAG, Datum, DialogCorpusError, HISTORY_KEY_TAG, Key, State, history_key_version,
@@ -38,6 +38,7 @@ use dialog_search_tree::{Change, Differential, Prefetch};
 use futures_util::TryStreamExt as _;
 use tracing::warn;
 
+use super::context::{Whose, region_context};
 use super::migrate::aligned;
 use super::pull::raced;
 use crate::repository::archive::TreeEnv;
@@ -97,8 +98,8 @@ pub(super) async fn context_of(
     if !head.region {
         return Ok(None);
     }
-    let context = head.context_from_region(context_in(tree, &store).await?)?;
-    Ok(Some(context))
+    let known = region_context(head, Whose::Theirs, tree, &store).await?;
+    Ok(Some(Arc::unwrap_or_clone(known.context)))
 }
 
 /// What another writer's head claims of keys that did not sign it: for each
@@ -315,7 +316,8 @@ impl Twins {
     }
 
     /// What the base holds of the writers `shared` names, and maybe of
-    /// others.
+    /// others. An entry that does not read is left out: more is then compared
+    /// than has to be.
     async fn settled(
         &self,
         branch: &Branch,
@@ -326,14 +328,14 @@ impl Twins {
             return Ok(Context::new());
         };
         let Some(version) = version else {
-            return context_in(tree, &store).await;
+            return Ok(region_in(tree, &store).await?.context);
         };
         if let Some(context) = branch.contexts().cached(version).await {
             return Ok(Context::clone(&context));
         }
         let mut context = match shared {
             [(origin, _)] if *origin == version.origin => Context::new(),
-            _ => context_in(tree, &store).await?,
+            _ => region_in(tree, &store).await?.context,
         };
         // The region holds where the head's own chain began. The count only
         // weighs which side of a merge is smaller, and it is at most this.

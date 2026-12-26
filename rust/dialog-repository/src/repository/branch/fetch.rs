@@ -81,7 +81,7 @@ async fn fetch_one<Env: ResolveEnv>(
 ) -> Result<Option<Revision>, FetchError> {
     match examine_one(branch, upstream, true, env).await? {
         Examined::Empty => Ok(None),
-        Examined::Sound(revision) => Ok(Some(revision)),
+        Examined::Sound { revision, .. } => Ok(Some(revision)),
         Examined::Refused(error) | Examined::Damaged { error, .. } => {
             let error = DialogCorpusError::from(error);
             Err(FetchRemoteBranchError::from(error).into())
@@ -113,7 +113,10 @@ pub(crate) async fn examine_one<Env: ResolveEnv>(
             Ok(match upstream.revision() {
                 None => Examined::Empty,
                 Some(revision) => match revision.verify() {
-                    Ok(()) => Examined::Sound(revision),
+                    Ok(()) => Examined::Sound {
+                        revision,
+                        version: None,
+                    },
                     Err(error) => Examined::Refused(error),
                 },
             })

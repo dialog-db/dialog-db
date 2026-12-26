@@ -124,7 +124,10 @@ impl ConnectedBranch {
         match self.cache.content() {
             None => Examined::Empty,
             Some(edition) => match edition.content.verify() {
-                Ok(()) => Examined::Sound(edition.content),
+                Ok(()) => Examined::Sound {
+                    revision: edition.content,
+                    version: Some(edition.version),
+                },
                 Err(error) => Examined::untaken(edition.version, error),
             },
         }

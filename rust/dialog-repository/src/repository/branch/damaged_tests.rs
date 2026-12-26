@@ -15,7 +15,6 @@ use dialog_corpus::DialogCorpusError;
 use dialog_corpus::history::{Context, EDITION_CEILING, Edition};
 use dialog_effects::authority::Attest;
 use dialog_effects::memory;
-use dialog_effects::memory::prelude::*;
 use dialog_peer::PeerSpace;
 use ipld_core::ipld::Ipld;
 
@@ -111,6 +110,7 @@ async fn damaged<S: PeerSpace>(peer: &Replica<S>) -> Result<Vec<(&'static str, V
             "a signature that does not hold",
             peer.forged(|head| head.signature[7] ^= 1)?,
         ),
+        ("no signature", peer.forged(|head| head.signature.clear())?),
         (
             "a signature cut short",
             peer.forged(|head| head.signature.truncate(63))?,
@@ -200,7 +200,6 @@ async fn of_other_releases<S: PeerSpace>(
                 }
             })?,
         ),
-        ("no signature", peer.forged(|head| head.signature.clear())?),
     ])
 }
 

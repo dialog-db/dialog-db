@@ -18,7 +18,7 @@ use dialog_search_tree::nodes;
 use dialog_effects::MethodExt as _;
 use dialog_effects::archive::prelude::ArchiveExt as _;
 use dialog_effects::blob::prelude::{ArchiveBlobExt as _, ReadBlobExt as _};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
 use crate::contact;
@@ -1844,10 +1844,22 @@ async fn it_refuses_to_push_onto_a_remote_head_at_a_newer_format(s3: S3Address) 
     );
 
     let remote = origin.branch("main").open().perform(&operator).await?;
-    remote.fetch().perform(&operator).await?;
+    let fetched = remote.fetch().perform(&operator).await;
+    assert!(
+        matches!(
+            &fetched,
+            Err(crate::FetchRemoteBranchError::Fact(
+                DialogCorpusError::NewerFormat { .. }
+            ))
+        ),
+        "a fetch refuses it too: {fetched:?}"
+    );
+    let connection = remote.repository().connection(&operator);
+    let kept = remote.upstream().resolve().effect;
+    let kept = kept.perform(&connection).await?.context("a head")?;
     assert_eq!(
-        remote.revision(),
-        Some(required),
+        kept.content,
+        serde_ipld_dagcbor::to_vec(&required)?,
         "the remote keeps its head"
     );
     Ok(())
@@ -8780,13 +8792,14 @@ async fn it_refuses_a_push_that_lost_to_another_head_at_a_remote_that_does_not_s
 /// that read's error: it is not taken for landed, and its sync point does
 /// not move.
 ///
-/// The remote's head cell is made to hold bytes that are no revision,
-/// written there as any writer of the cell could, so the push's one read
-/// of it fails to decode.
+/// The remote's head cell is made to hold a head another release wrote, so
+/// the push's one read of it is refused. Bytes no release writes, put there
+/// as any writer of the cell could, are replaced instead.
 #[dialog_common::test]
 async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_what_it_holds(
     s3: S3Address,
 ) -> Result<()> {
+    use dialog_corpus::DialogCorpusError;
     use dialog_effects::memory::prelude::{
         CellExt as _, MemoryExt as _, PublishCellExt as _, SpaceExt as _,
     };
@@ -8807,14 +8820,18 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
         .cache()
         .content()
         .context("the author recorded the remote's head")?;
-    remote
+    let cell = remote
         .did()
         .writer()
         .memory()
         .space(format!("branch/{branch}"))
-        .cell("revision")
-        .publish(b"not a revision".to_vec(), Some(recorded.version))
-        .perform(&remote.connection(&devices.operator))
+        .cell("revision");
+    let connection = remote.connection(&devices.operator);
+    let newer = serde_ipld_dagcbor::to_vec(&BTreeMap::from([("digest", 1)]))?;
+    let planted = cell
+        .clone()
+        .publish(newer, Some(recorded.version))
+        .perform(&connection)
         .await?;
 
     let target = devices
@@ -8832,7 +8849,10 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
         .perform(&devices.env)
         .await;
     assert!(
-        matches!(&failed, Err(crate::PushError::FetchRemoteBranch(_))),
+        matches!(
+            &failed,
+            Err(crate::PushError::Fact(DialogCorpusError::OtherRelease(_)))
+        ),
         "the push fails with the read's error, not as landed: {failed:?}"
     );
     assert_eq!(
@@ -8840,6 +8860,18 @@ async fn it_reports_a_failed_read_after_losing_at_a_remote_that_does_not_say_wha
         before,
         "a failed push does not move the sync point"
     );
+
+    cell.publish(b"not a revision".to_vec(), Some(planted))
+        .perform(&connection)
+        .await?;
+    devices
+        .bob
+        .push()
+        .assuming_upstream()
+        .perform(&devices.env)
+        .await?;
+    let ours = devices.bob.revision().map(|head| head.tree);
+    assert_eq!(devices.bob.tracked().tree(&target), ours, "it landed");
     Ok(())
 }
 

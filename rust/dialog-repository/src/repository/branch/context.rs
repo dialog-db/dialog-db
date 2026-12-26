@@ -14,15 +14,16 @@ use std::sync::Arc;
 
 use dialog_capability::{Provider, Subject};
 use dialog_common::Blake3Hash as NodeHash;
-use dialog_common::{ConditionalSync, Holds};
+use dialog_common::{ConditionalSend, ConditionalSync, Holds};
 use dialog_corpus::history::{
-    Context, ContextCache, Held, History, RevisionRecord, Version, Watermark, context_in,
-    region_entry, region_writes,
+    Context, ContextCache, Held, History, RevisionRecord, TreeHistory, Version, Watermark,
+    context_of, region_entry, region_in, region_writes,
 };
 use dialog_corpus::{Datum, DialogCorpusError, Key, State, context_entry};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::blob::Load as BlobLoad;
 use dialog_search_tree::Cache;
+use tracing::warn;
 
 use crate::repository::branch::dropped::Dropped;
 use crate::{Index, Revision};
@@ -30,7 +31,29 @@ use crate::{Index, Revision};
 #[cfg(test)]
 use crate::repository::source::Live;
 #[cfg(test)]
-use dialog_corpus::history::context_of;
+use dialog_corpus::history::context_in;
+
+/// The full context of a head, and where it was read.
+#[derive(Clone)]
+pub(crate) struct Known {
+    /// The context.
+    pub(crate) context: Arc<Context>,
+    /// Whether the head publishes it. Otherwise what the head keeps in its
+    /// tree's region is not what any head writes, and the context is worked
+    /// out from its records: a tree minted from that one starts from its
+    /// repair (see [`repaired`](super::repair::repaired)).
+    pub(crate) sound: bool,
+}
+
+/// Whose head a context is read of.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Whose {
+    /// This branch's. It may be one another replica minted, adopted by its
+    /// root with its context unread, and the branch must go on from it.
+    Ours,
+    /// An upstream's, which can be set aside.
+    Theirs,
+}
 
 /// The full context `head` publishes, or `None` for a head minted before
 /// heads carried one.
@@ -38,19 +61,20 @@ use dialog_corpus::history::context_of;
 /// Answered from `contexts` when remembered. A head carrying its whole
 /// context inline (one minted before the region) is taken as it is, at no
 /// read. Otherwise the head's tree (a root in `catalog`) has its context
-/// region read through `store` (its root plus the few leaves the clustered
-/// region occupies)
-/// and the head's own entry derived from its edition
-/// ([`Revision::context_from_region`]), which refuses a region no head
-/// minted. Whatever is resolved is remembered under the head's version.
+/// region read through `store` (see [`region_context`]). A context the head
+/// publishes is remembered under the head's version. One worked out from its
+/// records is not, so that whoever builds on the head learns that its region
+/// does not hold it.
 pub(crate) async fn published_context<S>(
     head: &Revision,
+    whose: Whose,
     contexts: &ContextCache,
     subject: &Subject,
     store: &S,
-) -> Result<Option<Arc<Context>>, DialogCorpusError>
+) -> Result<Option<Known>, DialogCorpusError>
 where
     S: Provider<ArchiveLoad>
+        + ConditionalSend
         + Provider<nodes::Write<CorpusNode>>
         + ConditionalSync
         + Provider<nodes::Read<CorpusNode>>
@@ -63,18 +87,117 @@ where
 {
     let version = head.version();
     if let Some(context) = contexts.cached(&version).await {
-        return Ok(Some(context));
+        return Ok(Some(Known {
+            context,
+            sound: true,
+        }));
     }
-    let context = match head.inline_context() {
-        Some(context) => Arc::new(context.clone()),
+    let known = match head.inline_context() {
+        Some(context) => Known {
+            context: Arc::new(context.clone()),
+            sound: true,
+        },
         None if !head.region => return Ok(None),
         None => {
             let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
-            Arc::new(head.context_from_region(context_in(&tree, store).await?)?)
+            region_context(head, whose, &tree, store).await?
         }
     };
-    contexts.insert(version, context.clone());
-    Ok(Some(context))
+    if known.sound {
+        contexts.insert(version, known.context.clone());
+    }
+    Ok(Some(known))
+}
+
+/// The full context of `head`, from the region of `tree`, its tree: its root
+/// plus the few leaves the clustered region occupies, and the head's own
+/// entry derived from its edition ([`Revision::context_from_region`]).
+///
+/// A region no head minted says nothing that can be relied on. The records
+/// in the same tree do: each is signed by its writer and names its parents,
+/// so the context is worked out from them, as for a head minted before heads
+/// carried one. That reads one record for each revision of the ancestry.
+///
+/// Where the ancestry cannot be followed to its end, the records say less
+/// than the head has seen, and a merge by them could bring back what was
+/// retracted. `Whose::Theirs` is then refused as
+/// [`DialogCorpusError::MalformedContext`]. `Whose::Ours` cannot be refused,
+/// or the branch would never merge again: it goes by the records there are,
+/// and the entries of the region that read.
+pub(crate) async fn region_context<S>(
+    head: &Revision,
+    whose: Whose,
+    tree: &Index,
+    store: &S,
+) -> Result<Known, DialogCorpusError>
+where
+    S: Provider<ArchiveLoad>
+        + ConditionalSend
+        + Provider<nodes::Write<CorpusNode>>
+        + ConditionalSync
+        + Provider<nodes::Read<CorpusNode>>
+        + Provider<nodes::Preload<CorpusNode>>
+        + ConditionalSync
+        + Provider<BlobLoad>
+        + Holds
+        + ConditionalSync
+        + Clone,
+{
+    let region = region_in(tree, store).await?;
+    let entries = region.context;
+    let malformed = match region.malformed.into_iter().next() {
+        Some((_, error)) => error,
+        None => match head.context_from_region(entries.clone()) {
+            Ok(context) => {
+                return Ok(Known {
+                    context: Arc::new(context),
+                    sound: true,
+                });
+            }
+            Err(error) => error.to_string(),
+        },
+    };
+    warn!(
+        head = %head.version(),
+        issuer = %head.issuer,
+        error = %malformed,
+        "a head's context is malformed; it is worked out from the revision records"
+    );
+    let history = TreeHistory::new(tree.clone(), store.clone());
+    let (mut context, unknown) = match context_of(&head.version(), &history).await {
+        Ok(walked) => {
+            let (context, missing) = walked.into_parts();
+            let hostile = context
+                .iter()
+                .any(|(_, watermark)| watermark.check().is_err());
+            match hostile {
+                true => (Context::new(), true),
+                false => (context, !missing.is_empty()),
+            }
+        }
+        Err(
+            DialogCorpusError::InvalidSignature(_)
+            | DialogCorpusError::InvalidValue(_)
+            | DialogCorpusError::InvalidKey(_)
+            | DialogCorpusError::OtherRelease(_),
+        ) => (Context::new(), true),
+        Err(error) => return Err(error),
+    };
+    if unknown {
+        if whose == Whose::Theirs {
+            return Err(DialogCorpusError::MalformedContext(format!(
+                "{malformed}, and its records do not say what it has seen"
+            )));
+        }
+        context.merge(&entries);
+        if !context.observes(&head.version()) {
+            context.record(head.version());
+        }
+    }
+    Ok(Known {
+        context: Arc::new(context),
+        sound: false,
+    })
 }
 
 /// Whether `theirs` is a rival of `head`: another revision minted under
@@ -102,8 +225,8 @@ pub(crate) fn rival(head: &Revision, theirs: &Revision) -> bool {
 }
 
 /// Whether `head` has seen `version`, answered as cheaply as the head's
-/// shape allows, or `None` for a head minted before heads carried a
-/// context, whose answer only the ancestry walk gives.
+/// shape allows, or `None` where only its full context answers: for a head
+/// minted before heads carried a context, and one whose entry is malformed.
 ///
 /// A version does not tell two revisions minted under it apart, so a
 /// caller holding the other head checks it is not a [`rival`] first, and
@@ -131,6 +254,7 @@ pub(crate) async fn head_observes<S>(
 ) -> Result<Option<bool>, DialogCorpusError>
 where
     S: Provider<ArchiveLoad>
+        + ConditionalSend
         + Provider<nodes::Write<CorpusNode>>
         + ConditionalSync
         + Provider<nodes::Read<CorpusNode>>
@@ -160,14 +284,18 @@ where
         return Ok(Some(true));
     }
     let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
-    Ok(Some(
-        region_entry(&tree, &version.origin, store)
-            .await?
-            .is_some_and(|watermark| watermark.edition >= version.edition),
-    ))
+    match region_entry(&tree, &version.origin, store).await {
+        Ok(watermark) => {
+            Ok(Some(watermark.is_some_and(|watermark| {
+                watermark.edition >= version.edition
+            })))
+        }
+        Err(DialogCorpusError::MalformedContext(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
-/// The full context of `head`: the one it publishes (see
+/// The full context of `head`, this branch's: the one it publishes (see
 /// [`published_context`]), or, for a head minted before heads carried
 /// one, the one the O(ancestry) walk over `history` derives.
 pub(crate) async fn full_context<S, H>(
@@ -176,9 +304,10 @@ pub(crate) async fn full_context<S, H>(
     subject: &Subject,
     store: &S,
     history: &H,
-) -> Result<Arc<Context>, DialogCorpusError>
+) -> Result<Known, DialogCorpusError>
 where
     S: Provider<ArchiveLoad>
+        + ConditionalSend
         + Provider<nodes::Write<CorpusNode>>
         + ConditionalSync
         + Provider<nodes::Read<CorpusNode>>
@@ -190,9 +319,12 @@ where
         + Clone,
     H: History,
 {
-    match published_context(head, contexts, subject, store).await? {
-        Some(context) => Ok(context),
-        None => contexts.context_of(&head.version(), history).await,
+    match published_context(head, Whose::Ours, contexts, subject, store).await? {
+        Some(known) => Ok(known),
+        None => Ok(Known {
+            context: contexts.context_of(&head.version(), history).await?,
+            sound: true,
+        }),
     }
 }
 
@@ -254,6 +386,7 @@ pub(crate) async fn successor<S, H>(
 ) -> Result<Successor, DialogCorpusError>
 where
     S: Provider<ArchiveLoad>
+        + ConditionalSend
         + Provider<nodes::Write<CorpusNode>>
         + ConditionalSync
         + Provider<nodes::Read<CorpusNode>>
@@ -301,7 +434,18 @@ where
             });
         }
         let tree = Index::at(subject.clone(), NodeHash::from(*parent.tree.hash()));
-        let held = region_entry(&tree, &version.origin, store).await?;
+        let held = match region_entry(&tree, &version.origin, store).await {
+            // The commit writes this entry anew, so what the others hold can
+            // wait for the merge that needs them.
+            Err(DialogCorpusError::MalformedContext(_)) => {
+                full_context(parent, contexts, subject, store, &history())
+                    .await?
+                    .context
+                    .get(&version.origin)
+                    .copied()
+            }
+            held => held?,
+        };
         let carried = dropped.since(held.as_ref().map(|held| held.edition), &version);
         let ours = Watermark {
             edition: version.edition,
@@ -320,8 +464,14 @@ where
             context: None,
         });
     }
-    let before = match remembered {
-        Some(context) => context,
+    let Known {
+        context: before,
+        sound,
+    } = match remembered {
+        Some(context) => Known {
+            context,
+            sound: true,
+        },
         None => full_context(parent, contexts, subject, store, &history()).await?,
     };
     let mut context = Context::clone(&before);
@@ -331,7 +481,8 @@ where
         carried,
         count: context.get(&version.origin).map_or(1, |own| own.count),
         region,
-        context: Some(Arc::new(context)),
+        // Not remembered over a region that does not hold it.
+        context: sound.then(|| Arc::new(context)),
     })
 }
 
@@ -378,14 +529,15 @@ where
         .revision()
         .cloned()
         .ok_or_else(|| DialogCorpusError::InvalidKey("the line has no head".into()))?;
-    full_context(
+    let known = full_context(
         &head,
         &source.contexts(),
         &source.subject(),
         &env,
         &source.history(env),
     )
-    .await
+    .await?;
+    Ok(known.context)
 }
 
 /// Check what `source`'s head keeps in its tree's context region, as a

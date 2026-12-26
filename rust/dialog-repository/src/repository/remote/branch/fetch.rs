@@ -38,7 +38,7 @@ impl<'a> FetchRemoteBranch<'a> {
     {
         match self.examine(env).await? {
             Examined::Empty => Ok(None),
-            Examined::Sound(revision) => Ok(Some(revision)),
+            Examined::Sound { revision, .. } => Ok(Some(revision)),
             Examined::Refused(error) | Examined::Damaged { error, .. } => {
                 Err(DialogCorpusError::from(error).into())
             }
@@ -66,10 +66,10 @@ impl<'a> FetchRemoteBranch<'a> {
         let Some(edition) = self.branch.upstream().edition() else {
             return Ok(Examined::Empty);
         };
-        let revision = edition.content.clone();
+        let (revision, version) = (edition.content.clone(), Some(edition.version.clone()));
         self.branch.cache().publish(edition).perform(env).await?;
 
-        Ok(Examined::Sound(revision))
+        Ok(Examined::Sound { revision, version })
     }
 }
 
@@ -78,7 +78,13 @@ pub(crate) enum Examined {
     /// The remote has no head for the branch.
     Empty,
     /// A head this release can use, its signature checked.
-    Sound(Revision),
+    Sound {
+        /// The head.
+        revision: Revision,
+        /// The version of it at the remote; `None` for a head of a branch on
+        /// this replica.
+        version: Option<Version>,
+    },
     /// Another release wrote it. It is sound to that release, so nothing
     /// replaces it.
     Refused(HistoryError),

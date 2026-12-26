@@ -1032,7 +1032,7 @@ mod tests {
                 &created,
                 Err(BranchError::Refused {
                     operation: "created",
-                    reason: "the revision is in a newer format than this release reads",
+                    reason: "the revision was written by another release, and this one does not read it",
                     ..
                 })
             ),

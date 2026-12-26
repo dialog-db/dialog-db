@@ -106,8 +106,8 @@ use dialog_capability::{Command, Did, Provider, Resume, Subject};
 use dialog_common::Blake3Hash as NodeHash;
 use dialog_common::ConditionalSync;
 use dialog_corpus::history::{
-    CausalityCache, Context, ContextCache, Edition, REVISION_ATTRIBUTE, RevisionRecord,
-    TreeHistory, Version, novelty,
+    CausalityCache, ContextCache, Edition, REVISION_ATTRIBUTE, RevisionRecord, TreeHistory,
+    Version, novelty,
 };
 use dialog_corpus::merge::unacquainted;
 use dialog_corpus::tree::{CorpusNode, WriteScope, fetch_spilled};
@@ -134,7 +134,8 @@ use dialog_capability::identity::Fields;
 use crate::placement::{
     Pointer, SetAsideLayer, branch_revision_attr, branch_tree_attr, layer_type_attr, tree_value,
 };
-use crate::repository::branch::context::{full_context, held};
+use crate::repository::branch::context::{Known, full_context, held};
+use crate::repository::branch::repair::repaired;
 use crate::repository::source::{Caches, Live, Source, Unreadable, View};
 use crate::{Branch, CommitError, RemoteSite, Revision, Snapshot, TreeReference, origin_of};
 use crate::{Integrated, aligned_in, integrate, persist, record_merge};
@@ -1888,7 +1889,7 @@ impl DurableLayer {
 
 /// One side of a durable layer's merge: a revision and its full causal
 /// context.
-type Side = (Revision, Arc<Context>);
+type Side = (Revision, Known);
 
 /// Whether `sides` are rival merges of one history: every revision one
 /// of them holds that another has not seen is a merge. A merge makes no
@@ -1908,7 +1909,7 @@ async fn rivals(
     let mut merges = Vec::new();
     for (index, (ours, ours_context)) in sides.iter().enumerate() {
         for (other, (theirs, theirs_context)) in sides.iter().enumerate() {
-            if other == index || ours_context.divergence(theirs_context) == 0 {
+            if other == index || ours_context.context.divergence(&theirs_context.context) == 0 {
                 continue;
             }
             let mine = TreeHistory::from_root(subject.clone(), ours.tree.hash(), store);
@@ -1947,10 +1948,10 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     store: &dyn TreeEnv,
     env: &Env,
 ) -> Result<Side, CommitError> {
-    if ours_context.observes(&theirs.version()) {
+    if ours_context.context.observes(&theirs.version()) {
         return Ok((ours, ours_context));
     }
-    if theirs_context.observes(&ours.version()) {
+    if theirs_context.context.observes(&ours.version()) {
         return Ok((theirs, theirs_context));
     }
     let subject = durables.subject.clone();
@@ -1958,16 +1959,21 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     let at =
         |revision: &Revision| Index::at(subject.clone(), NodeHash::from(*revision.tree.hash()));
     let base = Index::empty_in(subject.clone());
+    let mut local = at(&ours);
+    if !ours_context.sound {
+        let context = &ours_context.context;
+        local = Box::pin(repaired(&subject, local, &ours, context, store, env)).await?;
+    }
     let upstream = aligned_in(rewrites, at(&theirs), store, env).await?;
-    let local = aligned_in(rewrites, at(&ours), store, env).await?;
-    let strangers = unacquainted(&ours_context, &theirs_context);
+    let local = aligned_in(rewrites, local, store, env).await?;
+    let strangers = unacquainted(&ours_context.context, &theirs_context.context);
     let Integrated {
         mut merged,
         mut delta,
         context,
     } = integrate::<CommitError>(
         (&base, &upstream, local),
-        ours_context.clone(),
+        ours_context.context.clone(),
         strangers,
         None,
         durables.archive(),
@@ -1998,7 +2004,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
             &carried,
         ),
         &context,
-        &[held(&ours, &ours_context)],
+        &[held(&ours, &ours_context.context)],
         (&mut merged, &mut delta),
         store,
         env,
@@ -2007,7 +2013,11 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     persist(&subject, &mut delta, env).await?;
     let context = Arc::new(context);
     contexts.insert(revision.version(), context.clone());
-    Ok((revision, context))
+    let known = Known {
+        context,
+        sound: true,
+    };
+    Ok((revision, known))
 }
 
 /// Settle where `layer` stands: `claims` are the readable pointer claims
@@ -2133,7 +2143,7 @@ pub(crate) async fn context_of(
     contexts: &ContextCache,
     subject: &Subject,
     store: &dyn TreeEnv,
-) -> Result<Arc<Context>, CommitError> {
+) -> Result<Known, CommitError> {
     let history = TreeHistory::from_root(subject.clone(), revision.tree.hash(), store);
     Ok(full_context(revision, contexts, subject, &store, &history).await?)
 }
@@ -2359,8 +2369,8 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
     let subject = durables.subject.clone();
     let mut kept: Vec<(usize, Side)> = Vec::new();
     for (index, (at, (revision, _))) in sides.iter().enumerate() {
-        let seen = sides.iter().enumerate().any(|(other, (_, (_, context)))| {
-            other != index && context.observes(&revision.version())
+        let seen = sides.iter().enumerate().any(|(other, (_, (_, known)))| {
+            other != index && known.context.observes(&revision.version())
         });
         if !seen {
             kept.push((*at, sides[index].1.clone()));
@@ -2373,7 +2383,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
     if let Some(ours) = ours
         && !kept
             .iter()
-            .any(|(_, (_, context))| context.observes(&ours.version()))
+            .any(|(_, (_, known))| known.context.observes(&ours.version()))
     {
         let context = match context_of(ours, contexts, &subject, store).await {
             Ok(context) => Ok(context),
@@ -2400,7 +2410,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
     let first = kept
         .iter()
         .enumerate()
-        .filter_map(|(at, (_, (_, context)))| context.get(&own).map(|mark| (mark.edition, at)))
+        .filter_map(|(at, (_, (_, known)))| known.context.get(&own).map(|mark| (mark.edition, at)))
         .max_by_key(|(edition, at)| (*edition, Reverse(*at)))
         .map_or(0, |(_, at)| at);
     if kept.len() > 1 {
@@ -2417,7 +2427,7 @@ async fn merge_sides<Env: MintEnv + TreeEnv>(
             // Another replica may have taken one of those dropped already.
             // The next revision of its line carries its record (see
             // `dropped`).
-            let contexts = plain.iter().map(|(_, context)| &**context);
+            let contexts = plain.iter().map(|(_, known)| &*known.context);
             durables.caches.dropped.keep(merges, contexts);
             return Ok(Ok(plain
                 .into_iter()

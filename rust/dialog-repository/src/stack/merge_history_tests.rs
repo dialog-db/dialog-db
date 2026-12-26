@@ -29,8 +29,12 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow};
 use base58::ToBase58 as _;
-use dialog_corpus::history::{History as _, TreeHistory};
-use dialog_corpus::{Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value};
+use dialog_common::Blake3Hash as NodeHash;
+use dialog_corpus::history::{Edition, History as _, Origin, TreeHistory, Watermark, region_in};
+use dialog_corpus::{
+    ArchiveDelta, Cardinality, Changes, Entity, Relation, Statement as _, Update as _, Value,
+    context_entry,
+};
 use dialog_peer::helpers::Seed;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::attribute::Relation as QueryRelation;
@@ -41,10 +45,10 @@ use dialog_query::{AttributeQuery, Term};
 use dialog_storage::provider::storage::NativeSpace;
 
 use crate::helpers::arrive;
-use crate::placement::{branch_revision_attr, branch_tree_attr, tree_value};
+use crate::placement::{Pointer, branch_revision_attr, branch_tree_attr, tree_value};
 use crate::stack::durable::{Pointed, elected, pointed};
 use crate::{
-    Branch, CommitError, Download, LayerDeclaration, LayerType, PullError, Repository,
+    Branch, CommitError, Download, Index, LayerDeclaration, LayerType, PullError, Repository,
     RepositoryExt as _, Stack, SyncError, TreeReference,
 };
 
@@ -1862,6 +1866,109 @@ async fn it_merges_a_contested_layer_in_a_sync_that_pulls_nothing_on_the_filesys
         let root = tempfile::tempdir()?;
         let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
         contested_layer_merged(&seed, &operator, &profile).await?;
+    }
+    Ok(())
+}
+
+/// Put an entry no head writes in the context `replica`'s layer keeps, and
+/// point its primary there, as a peer can.
+async fn malform_layer<S: PeerSpace>(replica: &Replica, operator: &Peer<S, Session>) -> Result<()> {
+    let stood = replica.stack.pointed(&notes()).expect("the layer stands");
+    let store = crate::erased(operator);
+    let subject = replica.stack.primary().subject();
+    let tree = Index::at(subject.clone(), NodeHash::from(*stood.tree.hash()));
+    let watermark = Watermark {
+        edition: Edition::new(3),
+        count: 9,
+    };
+    let (key, entry) = context_entry(&Origin::from([0xEE; 32]), &watermark);
+    let edited = tree.edit().insert(key, entry, &store).await?;
+    let mut delta = ArchiveDelta::zero();
+    let edited = edited.persist(delta.nodes())?;
+    crate::persist(&subject, &mut delta, operator).await?;
+    let mut malformed = stood.clone();
+    malformed.tree = TreeReference::from(*edited.root().as_bytes());
+    let mut changes = Changes::new();
+    let layer = &notes();
+    let [before, after] = [&stood, &malformed].map(|revision| Pointer { layer, revision });
+    // The two name one revision, so what the second says of it stands.
+    before.retract(&mut changes);
+    after.assert(&mut changes);
+    replica.stack.pointing(changes).perform(operator).await?;
+    let stands = replica.stack.pointed(&notes()).expect("the layer stands");
+    assert_eq!(
+        stands.tree, malformed.tree,
+        "it stands at the malformed tree"
+    );
+    Ok(())
+}
+
+/// A layer whose context no head writes is merged by what its records say,
+/// whichever side holds it: no write is lost, what was retracted stays so,
+/// and the context the merge leaves is sound (#1864).
+async fn malformed_layer_merged<S: PeerSpace>(
+    seed: &Seed,
+    operator: &Peer<S, Session>,
+    profile: &Peer<S>,
+) -> Result<()> {
+    let repository = repository(seed, operator, profile).await?;
+    let replicas = replicas(operator, &repository, 2).await?;
+    let [a, b] = &replicas[..] else {
+        unreachable!()
+    };
+    let case = format!("seed {}", seed.value());
+    b.write(operator, "gone").await?;
+    b.deliver(operator).await?;
+    a.sync(operator).await?;
+    a.retract(operator, "gone").await?;
+    a.write(operator, "a1").await?;
+    b.write(operator, "b1").await?;
+    malform_layer(b, operator).await?;
+    a.deliver(operator).await?;
+    b.deliver(operator).await?;
+    for replica in [a, b, a] {
+        replica.sync(operator).await?;
+        replica.deliver(operator).await?;
+    }
+    for replica in [a, b] {
+        assert_eq!(replica.read(operator).await?, vec!["a1", "b1"], "{case}");
+        assert!(reports(&replica.stack).is_empty(), "{case}");
+        let stands = replica.stack.pointed(&notes()).expect("the layer stands");
+        let subject = replica.stack.primary().subject();
+        let tree = Index::at(subject, NodeHash::from(*stands.tree.hash()));
+        let region = region_in(&tree, &crate::erased(operator)).await?;
+        assert!(
+            region.malformed.is_empty(),
+            "{case}: {:?}",
+            region.malformed
+        );
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_merges_a_layer_whose_context_no_head_writes() -> Result<()> {
+    for value in 0..8 {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let (operator, profile) = seed.session_with_peer().await;
+        malformed_layer_merged(&seed, &operator, &profile).await?;
+    }
+    Ok(())
+}
+
+/// [`it_merges_a_layer_whose_context_no_head_writes`] on the filesystem
+/// provider. Native only: the filesystem provider is the native one; in the
+/// browser the volatile run pins the same schedule.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_merges_a_layer_whose_context_no_head_writes_on_the_filesystem() -> Result<()> {
+    for value in 0..8 {
+        let seed = Seed::new(value);
+        let _entropy = seed.entropy();
+        let root = tempfile::tempdir()?;
+        let (operator, profile) = seeded_on_the_filesystem(&seed, root.path()).await?;
+        malformed_layer_merged(&seed, &operator, &profile).await?;
     }
     Ok(())
 }

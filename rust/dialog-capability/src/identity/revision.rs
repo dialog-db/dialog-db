@@ -498,9 +498,6 @@ impl Revision {
             Err(error) if error.is_other_release() => return Err(error),
             _ => {}
         }
-        if self.signature.is_empty() {
-            return Err(HistoryError::OtherRelease("it is not signed".into()));
-        }
         verify_issuer_signature(self.issuer.as_str(), &self.payload(), &self.signature)?;
         self.readable()?;
         let ceiling = |edition: &Edition, what: &str| {

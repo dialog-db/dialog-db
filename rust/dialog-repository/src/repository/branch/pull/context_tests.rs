@@ -682,12 +682,14 @@ async fn it_pulls_and_commits_across_heads_minted_before_the_region() -> Result<
 }
 
 /// Validly signed heads whose tree's region no head could have minted are
-/// refused at pull with the specific error, and the puller's head stays:
-/// a region without the head's own origin, and one holding an entry at
-/// the edition ceiling or counting more revisions than its edition leaves
-/// room for. Pulled through a fresh session, so the region is read.
+/// merged by what their records say, and the entry is gone from the merge:
+/// one holding an entry at the edition ceiling, and one counting more
+/// revisions than its edition leaves room for. A head whose records do not
+/// say either (its region is without its own origin, and so is its history)
+/// is refused with the specific error, and the puller's head stays. Pulled
+/// through a fresh session, so the region is read.
 #[dialog_common::test]
-async fn it_refuses_to_pull_a_head_whose_region_no_head_minted() -> Result<()> {
+async fn it_reads_the_records_of_a_head_whose_region_no_head_minted() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let name = unique_name("repo");
     let repo = profile
@@ -706,10 +708,7 @@ async fn it_refuses_to_pull_a_head_whose_region_no_head_minted() -> Result<()> {
         head.branch = stranger.clone();
     });
 
-    let mut cases = vec![(
-        "a region without the head's own origin",
-        "missing".to_string(),
-    )];
+    let mut cases = Vec::new();
     for (why, watermark) in [
         (
             "an entry at the edition ceiling",
@@ -748,21 +747,34 @@ async fn it_refuses_to_pull_a_head_whose_region_no_head_minted() -> Result<()> {
     commit!(puller, &cold, "post:ours");
     let ours = puller.revision();
 
+    let upstream = repo.branch("missing").open().perform(&cold).await?;
+    let pulled = puller
+        .pull(crate::Download::MinimalRanges)
+        .from(&upstream)
+        .perform(&cold)
+        .await;
+    assert!(
+        matches!(
+            pulled,
+            Err(PullError::Fact(DialogCorpusError::MalformedContext(_)))
+        ),
+        "a head nothing tells the context of is refused; got {pulled:?}"
+    );
+    assert_eq!(puller.revision(), ours, "the head stays");
+
     for (why, from) in cases {
         let upstream = repo.branch(from).open().perform(&cold).await?;
-        let pulled = puller
+        let theirs = upstream.revision().expect("a head");
+        puller
             .pull(crate::Download::MinimalRanges)
             .from(&upstream)
             .perform(&cold)
-            .await;
+            .await?;
+        let (_, seen) = region_agrees(&puller, &cold, why).await?;
         assert!(
-            matches!(
-                pulled,
-                Err(PullError::Fact(DialogCorpusError::InvalidKey(_)))
-            ),
-            "{why} must be refused; got {pulled:?}"
+            seen.observes(&theirs.version()),
+            "{why}: the merge holds the head"
         );
-        assert_eq!(puller.revision(), ours, "{why}: the head stays");
     }
     Ok(())
 }

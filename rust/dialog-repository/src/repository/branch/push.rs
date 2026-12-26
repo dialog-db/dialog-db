@@ -365,9 +365,8 @@ async fn holds<Env: ResolveEnv>(
                 return Ok(seen);
             }
             let history = branch.history(env);
-            let context =
-                full_context(head, &branch.contexts(), &subject, &store, &history).await?;
-            Ok::<_, dialog_corpus::DialogCorpusError>(context.observes(version))
+            let known = full_context(head, &branch.contexts(), &subject, &store, &history).await?;
+            Ok::<_, DialogCorpusError>(known.context.observes(version))
         };
         answer.await.map_err(|error| {
             let absent = unreadable_content(&error);
@@ -461,8 +460,10 @@ where
         // sync with is gone from the upstream, and no other replica can read
         // it until some push replaces that head.
         let target = upstream_state.target();
-        let aside = (branch.based().aside().iter()).any(|aside| aside.upstream == target);
-        if Some(&revision.tree) == base.as_ref() && !aside {
+        let aside = (branch.based().aside().iter())
+            .find(|aside| aside.upstream == target)
+            .map(|aside| aside.version.clone());
+        if Some(&revision.tree) == base.as_ref() && aside.is_none() {
             return Ok(Some(revision));
         }
 
@@ -552,7 +553,21 @@ where
                 }
                 let (theirs, damaged) = match examined {
                     Examined::Empty => (None, None),
-                    Examined::Sound(theirs) => (Some(theirs), None),
+                    // A pull found that what this very head says it has seen
+                    // cannot be told, so none can build on it either. Its
+                    // bytes are those its writer signed, and the pull read
+                    // its tree by hash: there is nothing to read again.
+                    Examined::Sound { version, .. }
+                        if version.is_some() && version.as_ref() == aside.as_ref() =>
+                    {
+                        warn!(
+                            upstream = ?upstream_state.target(),
+                            ?version,
+                            "a push replaces a head with a malformed context"
+                        );
+                        (None, version)
+                    }
+                    Examined::Sound { revision, .. } => (Some(revision), None),
                     Examined::Refused(error) => return Err(DialogCorpusError::from(error).into()),
                     Examined::Damaged { version, error } => {
                         warn!(
@@ -695,7 +710,7 @@ where
                         })) => {
                             let held = match upstream.fetch().examine(env).await? {
                                 Examined::Empty => None,
-                                Examined::Sound(head) => Some(head),
+                                Examined::Sound { revision, .. } => Some(revision),
                                 Examined::Refused(error) => {
                                     return Err(DialogCorpusError::from(error).into());
                                 }
