@@ -410,6 +410,7 @@ impl Error {
                 say(&c),
             ),
             Error::Together(places, rules, why) => Error::Together(places, rules, say(&why)),
+            Error::Unsettled(rule, why) => Error::Unsettled(rule, say(&why)),
             Error::Cycle(a, through) => {
                 Error::Cycle(say(&a), through.iter().map(|part| say(part)).collect())
             }
@@ -1158,6 +1159,11 @@ pub enum Error {
             .join(" and ")
     )]
     Together(Vec<usize>, Vec<String>, String),
+    /// A rule about syntax with which a recursion about the forms of the
+    /// document makes values without end, by the entity it is known by, and
+    /// what the engine says of it.
+    #[error("the rule {0} about syntax does not end: {1}")]
+    Unsettled(dialog_query::Entity, String),
     /// A form expands to itself again, through the definitions named,
     /// each by its pattern: its expansion would never end.
     #[error("{form} expands to itself again, through {through}", form = .0, through = .1.join(", then "))]

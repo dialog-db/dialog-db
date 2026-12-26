@@ -3689,3 +3689,29 @@ async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
     )
     .await
 }
+
+/// The engine leaves out a rule with which a recursion makes values without
+/// end, and answers what the others say. A rule about syntax left out would
+/// be a conclusion missing, so the form is refused, and why is said.
+#[dialog_common::test]
+async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
+    let counts = "(claim (:my/depth* integer) :my.form/depth)
+         (deduce (?f :my/depth* 0) (?f :syntax/form `(app/deep _)))
+         (deduce (?f :my/depth* ?n) :name :counts-on
+           (?f :my/depth* ?m) ({:of ?m :with 1} math/sum ?n))
+         (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/deep _)))
+         (deduce (?f :syntax/expansion* `(app/three))
+           (?f :syntax/form `(app/deep _)) (?f :my/depth* 3))";
+    let (operator, _profile) = test_session_with_peer().await;
+    let rules = Rules::read_by(counts, Eval::Engine)?;
+    let refused = rules.expand(&[tree("(app/deep 1)")?], &operator).await;
+    let Err(Error::Unsettled(rule, why)) = refused else {
+        bail!("{refused:?}");
+    };
+    assert_eq!(rule, rules.told()[1]);
+    assert!(
+        why.contains("with the rule concluding :my.form/depth"),
+        "{why}"
+    );
+    Ok(())
+}
