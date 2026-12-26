@@ -135,13 +135,16 @@ impl Match {
     fn stand_for(&mut self, other: &Match) {
         other.each_standing(|name, standing| {
             if name.is_empty() {
-                let newer = standing.version.is_some()
-                    && self.newest().is_none_or(|newest| newest < standing);
+                let newer =
+                    standing.is_versioned() && self.newest().is_none_or(|newest| newest < standing);
                 match newer {
                     true => self.standings.push((READ.clone(), standing.clone())),
                     false => self.read_from(standing.layer),
                 }
-            } else if self.standing_entry(name).is_none_or(|held| held < standing) {
+            } else if self
+                .standing_of(name)
+                .is_none_or(|held| standing.raises(&held))
+            {
                 self.cite_ranked(name, standing);
             } else {
                 self.read_from(standing.layer);
@@ -170,10 +173,7 @@ mod tests {
     fn row(value: u128, edition: u64, layer: Option<&Entity>) -> Result<Match> {
         let mut row = Match::new();
         row.bind(&Term::<Any>::var("x"), Value::UnsignedInt(value))?;
-        let standing = Standing {
-            version: Some((Edition::new(edition), [0; 32])),
-            ..Standing::new(None)
-        };
+        let standing = Standing::new(Some((Edition::new(edition), [0; 32])));
         row.cite_variable_standing(&Arc::from("x"), standing.within(layer));
         Ok(row)
     }
@@ -205,10 +205,10 @@ mod tests {
         let said: Vec<(Option<Value>, Option<u64>, usize)> = kept
             .iter()
             .map(|row| {
+                let at = |edition| Standing::new(Some((Edition::new(edition), [0; 32])));
                 let edition = row
                     .standing_of("x")
-                    .and_then(|standing| standing.version)
-                    .map(|(edition, _)| edition.value());
+                    .and_then(|standing| (0..10).find(|edition| at(*edition) >= standing));
                 (
                     row.value_of("x").cloned(),
                     edition,

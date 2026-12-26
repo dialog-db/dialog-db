@@ -273,22 +273,20 @@ impl Answer {
     /// another derivation of it that [`lies_with`](Self::lies_with) this:
     /// one newer, itself or in a field, or read from a layer this was not.
     fn gains(&self, derived: &Answer) -> bool {
-        derived.standing > self.standing
+        raises(&derived.standing, &self.standing)
             || !self.layers.cover(&derived.layers)
             || derived
                 .fields
                 .iter()
                 .zip(&self.fields)
-                .any(|(derived, held)| derived > held)
+                .any(|(derived, held)| raises(derived, held))
     }
 
     /// Stand each field as the newer of its fact and that of `others`, the
     /// fields of another derivation of this row.
     fn raise_fields(&mut self, others: &[Option<Standing>]) {
         for (held, other) in self.fields.iter_mut().zip(others) {
-            if other > held {
-                held.clone_from(other);
-            }
+            raise(held, other);
         }
     }
 
@@ -308,10 +306,25 @@ impl Answer {
     fn take(&mut self, derived: Answer) {
         self.layers.adopt(&derived.layers);
         self.raise_fields(&derived.fields);
-        if derived.standing > self.standing {
-            self.standing = derived.standing;
-        }
+        raise(&mut self.standing, &derived.standing);
         self.displaced.extend(derived.displaced);
+    }
+}
+
+/// Whether `derived` says more than `held` ([`Standing::raises`]).
+fn raises(derived: &Option<Standing>, held: &Option<Standing>) -> bool {
+    match (derived, held) {
+        (Some(derived), Some(held)) => derived.raises(held),
+        (derived, held) => derived.is_some() && held.is_none(),
+    }
+}
+
+/// Stand `held` as `other` too ([`Standing::raise`]).
+fn raise(held: &mut Option<Standing>, other: &Option<Standing>) {
+    match (held.as_mut(), other) {
+        (Some(held), Some(other)) => held.raise(other),
+        (None, Some(other)) => *held = Some(other.clone()),
+        (_, None) => {}
     }
 }
 
@@ -483,6 +496,7 @@ fn stands_by(places: &Places) -> Answer {
     }
     let mut answer = chosen.clone();
     for other in rest {
+        raise(&mut answer.standing, &other.standing);
         answer.displaced.extend(other.displaced.iter().cloned());
         answer.raise_fields(&other.fields);
     }
@@ -892,17 +906,17 @@ impl AnswerTable for InMemoryAnswerTable {
     }
 }
 
-/// The standing a row projected from `matched` holds: that of the fact
-/// which bound the concept's attribute field, when it is an attribute
-/// concept and a fact did, else the newest fact the match cites. This
-/// is how a rule's row stands outside a cycle, so a value stands the
-/// same whether or not its relation is recursive. What the row
+/// The standing a row projected from `matched` holds: that of the newest
+/// fact the match cites, drawn, for an attribute concept, from the fact
+/// that bound its field ([`Match::derived_standing`]). This is how a
+/// rule's row stands outside a cycle, so a value stands the same whether
+/// or not its relation is recursive. What the row
 /// displaces of its own cell is kept apart ([`Answer::displaced`]) and
 /// ranked at the exit.
 fn standing_of(descriptor: &ConceptDescriptor, matched: &Match) -> Option<Standing> {
     descriptor
         .attribute_field()
-        .and_then(|(name, _)| matched.standing_of(name))
+        .and_then(|(name, _)| matched.derived_standing(name))
         .or_else(|| matched.standing())
 }
 

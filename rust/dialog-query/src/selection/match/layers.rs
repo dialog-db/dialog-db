@@ -131,7 +131,7 @@ mod tests {
         };
         let mut row = citing(&one);
         row.share();
-        row.adopt_citations(&citing(&two));
+        row.adopt_citations(&citing(&two), None);
         row.cite_variable_standing(&name, Standing::new(None).within(Some(&three)));
         row.read_from(Some(LayerId::of(&memory_layer())));
         let row = row.combine(&citing(&one)).expect("the rows agree");

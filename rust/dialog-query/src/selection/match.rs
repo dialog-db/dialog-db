@@ -2,7 +2,7 @@ use crate::concept::query::growth::weight;
 use futures_util::stream::once;
 use std::sync::Arc;
 use std::sync::{LazyLock, OnceLock};
-use std::{iter, mem};
+use std::{iter, mem, ptr};
 
 use crate::Claim;
 use crate::corpus::Value;
@@ -253,6 +253,48 @@ fn probe<'a, T>(entries: &'a [(Arc<str>, T)], key: &str) -> Option<&'a T> {
         .map(|(_, value)| value)
 }
 
+/// The standing of a variable several facts bound, by two a row holds: the
+/// newest, and the one drawn from the newest claim, mostly the same.
+#[derive(Clone, Copy)]
+pub(crate) struct Held<'a> {
+    pub(crate) newest: &'a Standing,
+    drawn: &'a Standing,
+}
+
+impl<'a> Held<'a> {
+    fn of(standing: &'a Standing) -> Self {
+        Held {
+            newest: standing,
+            drawn: standing,
+        }
+    }
+
+    /// The two of these and `other`.
+    fn or(self, other: &'a Standing) -> Self {
+        Held {
+            newest: if *other > *self.newest {
+                other
+            } else {
+                self.newest
+            },
+            drawn: if other.is_drawn_later(self.drawn) {
+                other
+            } else {
+                self.drawn
+            },
+        }
+    }
+
+    /// The one standing the two say.
+    fn standing(self) -> Standing {
+        let mut standing = self.newest.clone();
+        if !ptr::eq(self.newest, self.drawn) {
+            standing.raise(self.drawn);
+        }
+        standing
+    }
+}
+
 impl Match {
     /// Create new empty match.
     pub fn new() -> Self {
@@ -369,7 +411,7 @@ impl Match {
 
     /// Every standing this row cites, its own first, then its frames'
     /// innermost first. A name the row and a frame both cite stands as the
-    /// newest of them ([`standing_entry`](Self::standing_entry)).
+    /// newest of them ([`standing_of`](Self::standing_of)).
     fn standings(&self) -> impl Iterator<Item = &(Arc<str>, Standing)> {
         self.standings
             .iter()
@@ -427,17 +469,25 @@ impl Match {
     }
 
     /// [`standing`](Self::standing), as the row holds it.
-    fn newest(&self) -> Option<&Standing> {
+    pub(crate) fn newest(&self) -> Option<&Standing> {
+        self.newest_among().map(|(newest, _)| newest)
+    }
+
+    /// [`newest`](Self::newest), and whether the row holds other standings.
+    #[inline]
+    fn newest_among(&self) -> Option<(&Standing, bool)> {
         let mut newest: Option<&Standing> = None;
+        let mut held = 0;
         self.each_standing(|name, standing| {
+            held += 1;
             // One held under no variable for its layer alone is no fact's.
-            if (standing.version.is_some() || !name.is_empty())
+            if (!name.is_empty() || standing.is_versioned())
                 && newest.is_none_or(|held| held <= standing)
             {
                 newest = Some(standing);
             }
         });
-        newest
+        newest.map(|newest| (newest, held > 1))
     }
 
     /// The layers this row was read from but the primary, each once, itself
@@ -471,36 +521,57 @@ impl Match {
             .standings()
             .any(|(_, standing)| standing.layer == Some(layer))
         {
-            let read = Standing {
-                layer: Some(layer),
-                ..Standing::new(None)
-            };
+            let mut read = Standing::new(None);
+            read.layer = Some(layer);
             self.standings.push((READ.clone(), read));
         }
     }
 
-    /// The standing cited for `variable`, as this row sees it: the newest
-    /// of its own and its frames'.
-    fn standing_entry(&self, variable: &str) -> Option<&Standing> {
-        // A list holds a name once.
-        let mut newest = probe(&self.standings, variable);
-        let mut next = self.frame.as_deref();
-        while let Some(frame) = next {
-            if let Some(standing) = probe(&frame.standings, variable)
-                && newest.is_none_or(|held| held < standing)
-            {
-                newest = Some(standing);
-            }
-            next = frame.parent.as_deref();
+    /// The standing of a value the row derives from `variable`: as new as
+    /// the newest fact the row cites, since each contributed to it, and
+    /// drawn from the fact that bound the variable, where one did.
+    #[inline]
+    pub(crate) fn derived_standing(&self, variable: &str) -> Option<Standing> {
+        let (newest, others) = self.newest_among()?;
+        // Of a row citing one fact, as most do, that is the one that bound
+        // the variable too, where one did.
+        if !others {
+            return Some(newest.clone());
         }
-        newest
+        Some(match self.held_standing(variable) {
+            Some(own) if *own.newest < *newest => own.drawn.beside(newest),
+            Some(own) => own.standing(),
+            None => newest.clone(),
+        })
+    }
+
+    /// Stand `variable`, which holds a value the row derives, as
+    /// [`derived_standing`](Self::derived_standing) says, and say it.
+    pub(crate) fn stand_derived(&mut self, variable: &Arc<str>) -> Option<Standing> {
+        let newest = self.newest()?;
+        match self.held_standing(variable) {
+            Some(own) if *own.newest < *newest => {
+                let standing = own.drawn.beside(newest);
+                self.cite_ranked(variable, &standing);
+                Some(standing)
+            }
+            // It stands so already.
+            Some(own) => Some(own.standing()),
+            // None is held under the name, so there is none to rank it by.
+            None => {
+                let standing = newest.clone();
+                self.standings.push((variable.clone(), standing.clone()));
+                Some(standing)
+            }
+        }
     }
 
     /// Adopt what `other`, a result leaving a nested scope, was derived
     /// from: every claim it cites that this row does not, every layer, and
     /// the newest standing, so the row it merges into stands as it does. It
     /// is held under no variable, as the scope's are not this row's.
-    pub(crate) fn adopt_citations(&mut self, other: &Match) {
+    /// `cited` is a standing of `other` this row cites already.
+    pub(crate) fn adopt_citations(&mut self, other: &Match, cited: Option<&Standing>) {
         for (name, claim) in other.claims() {
             if !self.cites(name) {
                 self.claims.push((name.clone(), claim.clone()));
@@ -508,7 +579,9 @@ impl Match {
         }
         // The row's own are asked alone: one its frame holds as new costs
         // an entry here, and what is asked of a row is the newest of all.
-        if let Some(newest) = other.newest() {
+        if let Some(newest) = other.newest()
+            && !cited.is_some_and(|cited| ptr::eq(cited, newest))
+        {
             self.stand_as_new(newest);
         }
         other.each_standing(|_, standing| {
@@ -542,7 +615,7 @@ impl Match {
     /// was read from the layer the fact lies in. A variable several premises
     /// bind stands as the newest of their facts, so its standing does not
     /// depend on the order they are joined in.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn cite_variable_standing(&mut self, variable: &Arc<str>, standing: Standing) {
         // A row that cites nothing yet, as each of a plain scan's: nothing
         // to rank against, so nothing is looked up.
@@ -553,11 +626,24 @@ impl Match {
         }
     }
 
+    /// [`cite_variable_standing`](Self::cite_variable_standing) of what
+    /// another row holds.
+    #[inline]
+    pub(crate) fn cite_held_standing(&mut self, variable: &Arc<str>, held: Held<'_>) {
+        if self.standings.is_empty() && self.frame.is_none() {
+            self.standings.push((variable.clone(), held.standing()));
+        } else if ptr::eq(held.newest, held.drawn) {
+            self.cite_ranked(variable, held.newest);
+        } else {
+            self.cite_ranked(variable, &held.standing());
+        }
+    }
+
     /// [`cite_variable_standing`](Self::cite_variable_standing) on a row
     /// that cites something already. Ranked against what the row itself
     /// holds: what a frame holds, which other rows share, stays there and is
     /// ranked where the standing is asked for
-    /// ([`standing_entry`](Self::standing_entry)), which few rows are.
+    /// ([`standing_of`](Self::standing_of)), which few rows are.
     fn cite_ranked(&mut self, variable: &Arc<str>, standing: &Standing) {
         let own = self.standings.iter_mut().find(|(name, _)| name == variable);
         let Some((_, held)) = own else {
@@ -565,9 +651,10 @@ impl Match {
             return;
         };
         let older = match *held < *standing {
-            true => mem::replace(held, standing.clone()).layer,
+            true => held.layer,
             false => standing.layer,
         };
+        held.raise(standing);
         self.read_from(older);
     }
 
@@ -575,7 +662,25 @@ impl Match {
     /// what a value derived from it stands as. `None` when nothing
     /// cited a fact for it, as for a value a formula computed.
     pub fn standing_of(&self, variable: &str) -> Option<Standing> {
-        self.standing_entry(variable).cloned()
+        self.held_standing(variable).map(Held::standing)
+    }
+
+    /// [`standing_of`](Self::standing_of), as the row and its frames hold it.
+    #[inline]
+    pub(crate) fn held_standing(&self, variable: &str) -> Option<Held<'_>> {
+        // A list holds a name once.
+        let mut found = probe(&self.standings, variable).map(Held::of);
+        let mut next = self.frame.as_deref();
+        while let Some(frame) = next {
+            if let Some(held) = probe(&frame.standings, variable) {
+                found = Some(match found {
+                    Some(found) => found.or(held),
+                    None => Held::of(held),
+                });
+            }
+            next = frame.parent.as_deref();
+        }
+        found
     }
 
     /// The binding for `name` along this row's ancestry.
@@ -1337,7 +1442,7 @@ mod tests {
         }
 
         let mut caller = citing(&old);
-        caller.adopt_citations(&citing(&new));
+        caller.adopt_citations(&citing(&new), None);
         assert_eq!(caller.standing_of(&name).as_ref(), Some(&old));
         assert_eq!(caller.standing().as_ref(), Some(&new));
 

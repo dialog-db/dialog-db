@@ -334,6 +334,7 @@ fn merge_parameters(
     exact: &[String],
 ) -> Result<Option<Match>, EvaluationError> {
     let mut merged = base.clone();
+    let mut cited = None;
 
     for (param_name, user_param) in terms.iter() {
         if matches!(user_param, Term::Constant(_)) {
@@ -360,9 +361,10 @@ fn merge_parameters(
             Ok(None) | Ok(Some(false)) => {}
             Ok(Some(true)) => {
                 if let Some(name) = user_param.shared_name()
-                    && let Some(standing) = result.standing_of(param_name)
+                    && let Some(standing) = result.held_standing(param_name)
                 {
-                    merged.cite_variable_standing(name, standing);
+                    merged.cite_held_standing(name, standing);
+                    cited = Some(standing.newest);
                 }
             }
             Err(error) => {
@@ -372,7 +374,7 @@ fn merge_parameters(
             }
         }
     }
-    merged.adopt_citations(result);
+    merged.adopt_citations(result, cited);
 
     Ok(Some(merged))
 }
@@ -1483,6 +1485,7 @@ impl ConceptQuery {
         let lens = lens(&back);
         Box::pin(try_stream! {
             let mut groups: Groups = BTreeMap::new();
+            let derived: Arc<str> = Arc::from(ConceptDescriptor::VALUE);
             let mut matched: HashSet<usize> = HashSet::new();
             let asked = back.get(ConceptDescriptor::VALUE).filter(|_| elect.is_some());
             let elects = elect.as_ref().is_some_and(Election::elects);
@@ -1555,21 +1558,11 @@ impl ConceptQuery {
                 // so no candidate here holds a key.
                 let key = (caller_id, entity_key(&this)?);
                 // A derived value stands as the newest fact its
-                // derivation consumed. It is cited on the value, so the
-                // caller's variable carries it out with the row: a read
-                // further up that picks the newest of these candidates
-                // has their standings to pick by.
-                let standing = result
-                    .standing_of(ConceptDescriptor::VALUE)
-                    .or_else(|| result.standing());
-                if result.standing_of(ConceptDescriptor::VALUE).is_none()
-                    && let Some(standing) = &standing
-                {
-                    result.cite_variable_standing(
-                        &Arc::from(ConceptDescriptor::VALUE),
-                        standing.clone(),
-                    );
-                }
+                // derivation consumed, whichever bound it. It is cited on
+                // the value, so the caller's variable carries it out with
+                // the row: a read further up that picks the newest of these
+                // candidates has their standings to pick by.
+                let standing = result.stand_derived(&derived);
                 groups.entry(key).or_default().push(Entry {
                     standing,
                     value,
@@ -1888,7 +1881,7 @@ impl ConceptQuery {
                                         let mut standing = recall
                                             .value
                                             .name()
-                                            .and_then(|name| row.standing_of(name))
+                                            .and_then(|name| row.derived_standing(name))
                                             .or_else(|| row.standing());
                                         let spelled = spelled_layer(recall.layer.as_deref(), row);
                                         let unbound = unbound && spelled.is_none();
@@ -1952,9 +1945,8 @@ impl ConceptQuery {
                                         if key.as_ref().is_some_and(|key| !matches!(key, Value::String(_))) {
                                             continue;
                                         }
-                                        let mut standing = row
-                                            .standing_of(ConceptDescriptor::VALUE)
-                                            .or_else(|| row.standing());
+                                        let mut standing =
+                                            row.derived_standing(ConceptDescriptor::VALUE);
                                         // The stored scan's row lies where its claim
                                         // was read from; a head's, where its write
                                         // says, or where what it cites lies.
@@ -2038,9 +2030,8 @@ impl ConceptQuery {
                                 value: value.clone(),
                                 key: row.get(key_operand).cloned(),
                                 // A fold that chose one of its inputs stands
-                                // as the fact it chose; one that computed a
-                                // value cites none, and stands below every
-                                // claim.
+                                // as the row it chose; one that computed a
+                                // value, as the newest of those it folded.
                                 standing,
                                 layer,
                                 deduced: true,
@@ -3057,8 +3048,8 @@ fn merge_candidate(
         return Ok(None);
     };
     match &candidate.source {
-        Source::Owned(source) => merged.adopt_citations(source),
-        Source::Shared(rows, index) => merged.adopt_citations(&rows[*index]),
+        Source::Owned(source) => merged.adopt_citations(source, None),
+        Source::Shared(rows, index) => merged.adopt_citations(&rows[*index], None),
         Source::Folded(layers) => merged.read_from_each(layers),
     }
     merged.read_from(candidate.layer);
@@ -3598,8 +3589,8 @@ fn distinct(candidate: &Candidate) -> Result<Vec<u8>, EvaluationError> {
 
 /// The rows a reducing rule folded.
 struct Folded {
-    /// The rows, each standing as the input a selective fold chose and read
-    /// from the layers that input was.
+    /// The rows, each standing as what the fold took it from, and read from
+    /// the layers of the input a selective fold chose.
     rows: Arc<fixpoint::Folded>,
     /// The rule, for what a read reports of a row.
     rule: Option<Entity>,
@@ -4181,14 +4172,6 @@ where
         }
         false => reducer.fold(body).await?,
     };
-    // A folded row cites a standing only for a field a selective fold
-    // bound, from the fact it chose.
-    let chosen = |matched: &Match| {
-        rule.reduce()
-            .iter()
-            .filter_map(|entry| matched.standing_of(&entry.field))
-            .max()
-    };
     let operands = fixpoint::operand_names(rule.conclusion());
     let answers = folded
         .iter()
@@ -4196,7 +4179,7 @@ where
             let row = fixpoint::project_complete(rule.conclusion(), &operands, matched)?;
             Some(fixpoint::Answer {
                 layers: matched.layers(),
-                ..fixpoint::Answer::new(row, chosen(matched))
+                ..fixpoint::Answer::new(row, matched.standing())
             })
         })
         .collect();
