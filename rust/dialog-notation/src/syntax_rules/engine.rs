@@ -32,14 +32,14 @@ use super::{Eval, fit, record, stored};
 use crate::check::check;
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
-use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, optional, row_key};
+use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, optional, rest_of, row_key};
 use crate::phase;
 use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
 use crate::primitive::{FOLDS, LIST, QUASIQUOTE, QUOTE};
 use crate::store::LeftOut;
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
-use crate::{Analyzer, Error, Path, Segment, Step, data};
+use crate::{Analyzer, Error, Path, Segment, Step, data, select};
 
 /// How many characters of what tells a rule from another are said beside
 /// its name.
@@ -2558,6 +2558,25 @@ impl Rules {
             .collect())
     }
 
+    /// The refusal of `form`, which no rule concludes anything of: it names
+    /// the keys a rule of its word would take it with, where it leaves out
+    /// those and fits otherwise.
+    fn unfit(&self, form: &Syntax) -> Error {
+        let patterns = self.written.read.iter().flat_map(lower::Read::patterns);
+        for pattern in patterns.filter(|pattern| pattern.applies() == form.applies()) {
+            let mut keys = Vec::new();
+            let without = lacking(form, pattern, &mut keys);
+            if keys.is_empty() {
+                continue;
+            }
+            let (fits, _) = bounded(FORM_WORK, || every(form, &without, Order::Written));
+            if fits.is_ok_and(|ways| !ways.is_empty()) {
+                return Error::Lacking(form.to_string(), keys.join(" and "));
+            }
+        }
+        Error::Unknown(form.to_string())
+    }
+
     /// Take what the rules concluded about the whole form `chain` of
     /// `walk` is at: each of its expansions is asked about next, on a
     /// chain of its own, and its results are forms it stands for.
@@ -2580,7 +2599,7 @@ impl Rules {
                          {MAX_DEPTH} deep",
                         chain.form
                     )),
-                    false => Error::Unknown(chain.form.to_string()),
+                    false => self.unfit(&chain.form),
                 });
             }
             Outcome::Refused(error) => return Err(error),
@@ -3461,6 +3480,55 @@ fn parts_of(form: &Syntax) -> Box<dyn Iterator<Item = &Syntax> + '_> {
 /// Each of `rules` between backticks, as a refusal lists them.
 fn quoted(rules: Vec<String>) -> Vec<String> {
     rules.into_iter().map(|rule| format!("`{rule}`")).collect()
+}
+
+/// `pattern` without the keys it needs and `form` leaves out, each noted in
+/// `keys`. Parts in order are looked at up to a `...`, where the two no
+/// longer stand side by side.
+fn lacking(form: &Syntax, pattern: &Syntax, keys: &mut Vec<String>) -> Syntax {
+    match (form, pattern) {
+        (Syntax::Application(_, given), Syntax::Application(operator, asked)) => {
+            let mut aligned = true;
+            let mut items = Vec::with_capacity(asked.items.len());
+            for (at, item) in asked.items.iter().enumerate() {
+                aligned &= rest_of(item).is_none();
+                items.push(match given.items.get(at) {
+                    Some(part) if aligned => lacking(part, item, keys),
+                    _ => item.clone(),
+                });
+            }
+            let mut terms = BTreeMap::new();
+            for (label, term) in &asked.terms {
+                let term = match given.terms.get(label) {
+                    Some(part) => lacking(part, term, keys),
+                    None if phase::option(term).is_none() => {
+                        keys.push(format!("`:{label}`"));
+                        continue;
+                    }
+                    None => term.clone(),
+                };
+                terms.insert(label.clone(), term);
+            }
+            Syntax::Application(operator.clone(), Parameters { items, terms })
+        }
+        (Syntax::Map(given), Syntax::Map(asked)) if !select::is_set(pattern) => {
+            let mut entries = Vec::with_capacity(asked.len());
+            for (key, held) in asked {
+                let part = given.iter().find(|(other, _)| other == key);
+                match (part, phase::member(key)) {
+                    (Some((_, part)), _) => {
+                        entries.push((key.clone(), lacking(part, held, keys)));
+                    }
+                    (None, Some(name)) if phase::option(held).is_none() => {
+                        keys.push(format!("`:{name}`"));
+                    }
+                    (None, _) => entries.push((key.clone(), held.clone())),
+                }
+            }
+            Syntax::Map(entries)
+        }
+        _ => pattern.clone(),
+    }
 }
 
 /// The refusal of `form`, whose patterns or whose template ran out of

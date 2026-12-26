@@ -40,11 +40,11 @@ What the engine is right about and the inversion is not:
 | 15 | `...` inside a list or a set inside a pattern written after `...`, which the inversion refuses |
 | | one map after `...`, `?x ... {:a ?a}`, which the inversion never matches |
 
-To build (#1876): a pattern of positional parts and `...` fits a call with named
-parts. `(app/p ... _)` does not fit `(app/p {:a 1})` on the engine yet, since the
-call has a named part the pattern says nothing of; the inversion takes the form
-and drops the part. `(app/p ... _)` is what an author writes for any use of the
-word.
+`(app/p ... _)` fits any use of the word, `(app/p {:a 1})` too (#1876).
+`(app/p ... ?rest)` does not fit `(app/p {:a 1})` on the engine: `?rest` is a list
+of parts, and named parts are none. The inversion's `?rest` holds them, and writes
+them again under `...`. `own/rest/named-is-no-part` in
+`tests/syntax_differential.rs` holds the difference.
 
 A rule that makes values without end, `(?f :my/n* [?x])` of `(?f :my/n* ?x)`, is
 known only once it is evaluated about a form. A stored one then takes no part, with
@@ -2103,8 +2103,12 @@ can't pass optional into non-optional".
   the key and the mark to write.
 - The mark stands as the value of a key in what is asserted: a relation of
   a fact, a member of a record, inside `(assert …)` or a rule's `:assert`.
-  Anywhere else it is refused (`NothingLeftOut`): a part of a form with no
-  key, `(app/greet ?p (option ?nick))`, a member of a list, a premise, a
+  It stands too in the named parts of a form whose word is an author's,
+  `(app/log ?p {:nick (option ?nick)})`, which hands on what may be missing
+  (#1876): a rule of that word that needs the key does not fit a use without
+  it, and the use is refused there. Anywhere else it is refused
+  (`NothingLeftOut`): a part of a form with no key,
+  `(app/greet ?p (option ?nick))`, a member of a list, a premise, a
   `retract`.
 - A claim types a whole value `(option text)` as well as a member of a
   record. Where the claims known say that the key is always there, the rule
