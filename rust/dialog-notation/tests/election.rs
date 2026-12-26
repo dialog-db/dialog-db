@@ -12,14 +12,16 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Context, Result, bail};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Error, Step, check, stage};
+use dialog_notation::{Analyzer, Error, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::{ConceptConclusion, ConceptQuery};
+use dialog_repository::helpers::fail_recursion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 use dialog_storage::provider::storage::VolatileSpace;
 
@@ -2371,10 +2373,55 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_w
     Ok(())
 }
 
+/// A rule that counts without end is left out of every way its relation is
+/// read, in a layer too: each answers what is written.
+#[dialog_common::test]
+async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result<()> {
+    let mut replica = Replica::open(
+        r#"(claim (:todo/climb* integer) :app.todo/climb)
+(claim (:todo/placed* {:at integer}) :app.todo/placed)
+(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math/sum ?m))
+(concept (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))"#,
+    )
+    .await?;
+    replica
+        .write(
+            r#"(assert (t:1 :todo/climb* 1 :in memory:a))
+(assert (t:2 :todo/climb* 7))"#,
+        )
+        .await?;
+    let one = "(t:1 :todo/climb* 1)";
+    let two = "(t:2 :todo/climb* 7)";
+    let placed = |row: &str| {
+        let row = row.replace(":todo/climb* ", ":todo/placed* {:at ");
+        row.replace(')', "})")
+    };
+    for (select, rows) in [
+        ("?n))", vec![two]),
+        ("?n :in memory:a))", vec![one]),
+        ("?n :in _))", vec![one, two]),
+        ("?n :in ?l))", vec![one, two]),
+    ] {
+        let climb = format!("(select (?t :todo/climb* {select}");
+        let concept = climb.replace(":todo/climb* ?n", ":todo/placed* {:at ?n}");
+        let placed: Vec<String> = rows.iter().map(|row| placed(row)).collect();
+        for (select, rows) in [
+            (climb, rows.iter().map(|row| row.to_string()).collect()),
+            (concept, placed),
+        ] {
+            let (answered, said) = replica.warned(&select).await?;
+            assert_eq!(answered, rows, "{select}");
+            assert_eq!(said.len(), 1, "{select}: {said:?}");
+            assert!(said[0].contains("unsettled"), "{select}: {said:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A view or a concept that nothing selects or subscribes to is never
 /// evaluated. Observed by a tripwire: the view `:todo/page` and the
 /// concept `:todo/placed*` read `:todo/climb*`, which a rule derives from
-/// itself plus one, and so fail whenever they run once it holds a number,
+/// itself plus one and the test makes fail, and so fail whenever they run,
 /// with the engine's `EvaluationError::FixpointDivergence`. Beside them, in one document, a view of
 /// other markup over the same facts, `:todo/plain`, is subscribed alone.
 /// Commits that would make the tripwires fail land, the subscription's
@@ -2396,6 +2443,7 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 (view/html (?t :todo/plain [:h1 ?title]) (?t :todo/title ?title :in memory:a))"#,
     )
     .await?;
+    fail_recursion(&replica.branch, "app.todo/climb");
     let mut plain = replica.watch("(select (t:1 :todo/plain ?v))")?;
     plain.poll(&replica).await?;
     assert_eq!(plain.value(), "");

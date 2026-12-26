@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/spellings.rs"]
 mod spellings;
@@ -24,6 +25,9 @@ const CLAIMS: &str = r#"
     (claim (:c/score* integer) :xyz.c/score)
     (claim (:out/n integer) :xyz.out/n)
     (claim (:out/t text) :xyz.out/t)
+    (claim (:c/nick (option text)) :xyz.c/nick)
+    (claim (:c/pal (option entity)) :xyz.c/pal)
+    (claim (:c/alias (option text)) :xyz.c/alias)
     (claim (:app/page {:html any}) :xyz.app/page)
     (claim (:app/save {:t text :n integer}) :xyz.app/save)"#;
 
@@ -366,4 +370,79 @@ fn it_says_two_types_made_of_one_variable_once() -> Result<()> {
         assert_eq!(&said, first.get_or_insert(said.clone()), "{document}");
     }
     Ok(())
+}
+
+/// Each read of what may be missing that does not say so is said, beside
+/// what is wrong with the premises beside it, and each value written as one
+/// that may be missing where there always is one.
+#[dialog_common::test]
+fn it_says_every_value_that_may_be_missing() -> Result<()> {
+    let premises = [
+        "(?c :c/nick ?k)",
+        "(?c :c/alias ?a)",
+        "(?c :no/a ?x)",
+        "(?c :c/pal (option ?p))",
+    ];
+    let parts = ["(?c :c/nick ?k)", "(?c :c/alias ?a)", ":no/a"];
+    assert_refused("(select (?c :c/n ?n) %)", &premises, &parts)?;
+    assert_refused("(deduce (?c :out/n ?n) (?c :c/n ?n) %)", &premises, &parts)?;
+    assert_refused(
+        "(effect (?c :c/n ?n) @name :app/e % (assert (?c :out/n (option ?n))))",
+        &premises,
+        &[&parts[..], &["(option ?n)"]].concat(),
+    )
+}
+
+/// Each read of what may be missing is said whose subject nothing says, and
+/// not one whose subject such a read would have said. Of two that name only
+/// each other's subject, each is.
+#[dialog_common::test]
+fn it_says_every_subject_only_an_optional_read_names() -> Result<()> {
+    let form = "(deduce (?c :out/n ?n) (?c :c/n ?n) %)";
+    assert_refused(
+        form,
+        &[
+            "(?a :c/pal (option ?b))",
+            "(?b :c/nick (option ?k))",
+            "(?d :c/alias (option ?l))",
+        ],
+        &["(?a :c/pal (option ?b))", "(?d :c/alias (option ?l))"],
+    )?;
+    let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
+    assert_refused(form, &circle, &circle)
+}
+
+/// Two reads that name only each other's subject are each said beside a read
+/// that follows from neither, and what follows from the two is not.
+#[dialog_common::test]
+fn it_says_a_circle_of_optional_reads_beside_another_read() -> Result<()> {
+    let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
+    for form in [
+        "(select (?c :c/n ?n) %)",
+        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+    ] {
+        for other in ["(?d :c/alias (option ?l))", "(?d :c/pal (option ?d))"] {
+            let each = [&circle[..], &[other]].concat();
+            assert_refused(form, &each, &each)?;
+        }
+        let tail = [&circle[..], &["(?b :c/nick (option ?k))"]].concat();
+        assert_refused(form, &tail, &circle)?;
+    }
+    Ok(())
+}
+
+/// A fact that does not read is said beside what else is wrong, in a select
+/// as in a rule.
+#[dialog_common::test]
+fn it_says_a_fact_that_does_not_read_beside_the_others() -> Result<()> {
+    assert_refused(
+        "(select (?c :c/n ?n) %)",
+        &[
+            "(?c :c/t ?t :c/m)",
+            "(?c :c/t ?u :c/n)",
+            "(?c :c/nick ?k)",
+            "(?c :no/a ?x)",
+        ],
+        &[":c/m", ":c/n", "(?c :c/nick ?k)", ":no/a"],
+    )
 }

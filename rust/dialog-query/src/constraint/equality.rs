@@ -100,10 +100,15 @@ fn read_in(meet: &Kind, value: &Value) -> Option<Value> {
 /// the rule meets by value (#1078); then the number `into`'s type holds
 /// exactly (the float `3.0` into an integer is `3`), or none (the float
 /// `3.5` is no integer), as `Equality::holds` compares the two when both
-/// are bound. A constant `from` is read at planning (`read_literals`).
+/// are bound. A number written out is carried as the number it is, or not
+/// at all where `into`'s type does not hold it ([`Kind::holds_written`]):
+/// `?x = 1.5` gives a natural `?x` no value, and not `1`.
 fn propagated(from: &Term<Any>, into: &Term<Any>, value: Value) -> Option<Value> {
     match (from, into.kind()) {
         (Term::Variable { .. }, Some(kind)) if from.kind().is_some() => read_in(&kind, &value),
+        (Term::Constant(_), Some(kind)) if value.data_type().is_number() => {
+            kind.holds_written(&value)
+        }
         _ => Some(value),
     }
 }
@@ -239,7 +244,11 @@ impl Equality {
     /// Returns `Some(cost)` if the constraint can be evaluated (at least one term is bound).
     /// Returns `None` if the constraint cannot be evaluated yet (neither term is bound).
     pub fn estimate(&self, env: &Environment) -> Option<usize> {
-        if self.this.is_bound(env) | self.is.is_bound(env) {
+        // A side that is only ever built, the set of what its parts
+        // are, is no way to bind its variables from the other side.
+        let ready = |side: &Pattern| side.is_bound(env) || !side.builds_only();
+        if (self.this.is_bound(env) | self.is.is_bound(env)) && ready(&self.this) && ready(&self.is)
+        {
             Some(EQUALITY_COST)
         } else {
             None
@@ -370,7 +379,7 @@ impl Equality {
         if absent(this) || absent(is) {
             return Ok(None);
         }
-        let (value, other) = match (this.build(&base), is.build(&base)) {
+        let (value, other) = match (this.make(&base)?, is.make(&base)?) {
             // Two numbers of one value are equal whatever types they
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.

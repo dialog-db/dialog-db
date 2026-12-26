@@ -186,3 +186,26 @@ fn it_names_reads_nothing_tells_apart_in_one_order() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn zz_tied() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, "(claim (:c/n integer) :xyz.c/n) (claim (:c/t text) :xyz.c/t) (claim (:c/nick (option text)) :xyz.c/nick) (claim (:c/pet (option text)) :xyz.c/pet) (claim (:out/n integer) :xyz.out/n)");
+    assert_eq!(claims.refusals().next(), None);
+    analyzer.applied(&claims);
+    for (a, b, c) in [
+        ("(?c :c/nick ?t1)", "(?c :c/t ?t2)", "(?t1 = ?t2)"),
+        ("(?c :c/nick ?t1)", "(?c :c/pet ?t2)", "(?t1 = ?t2)"),
+    ] {
+        for body in [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]] {
+            let body = body.join(" ");
+            for text in [format!("(deduce (?c :out/n ?n) (?c :c/n ?n) {body})"), format!("(select (?c :c/n ?n) {body})")] {
+                println!("ZZ {text}");
+                for said in check(&analyzer, &text).refusals() {
+                    println!("ZZ      {}", format!("{said:?}").replace('\n', " "));
+                }
+            }
+        }
+    }
+    Ok(())
+}
