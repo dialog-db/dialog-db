@@ -25,6 +25,7 @@ dialog-common = { workspace = true, features = ["helpers"] }
 dialog-credentials = { workspace = true }
 dialog-effects = { workspace = true }
 dialog-peer = { workspace = true, features = ["helpers"] }
+dialog-notation = { path = "../dialog-notation" }
 dialog-query = { workspace = true }
 dialog-remote-fs = { workspace = true }
 dialog-repository = { workspace = true }
