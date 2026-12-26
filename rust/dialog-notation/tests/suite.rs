@@ -445,3 +445,5 @@ fn it_names_every_file() -> anyhow::Result<()> {
     );
     Ok(())
 }
+#[path = "zz_of.rs"]
+mod zz_of;
