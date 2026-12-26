@@ -34,14 +34,16 @@ use dialog_corpus::{
     COVERAGE_KEY_TAG, Datum, DialogCorpusError, HISTORY_KEY_TAG, Key, State, history_key_version,
     merge,
 };
+use dialog_effects::authority::{Identify, OperatorExt as _};
 use dialog_search_tree::{Change, Differential, Prefetch};
 use futures_util::TryStreamExt as _;
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use super::migrate::aligned;
 use super::pull::raced;
 use crate::repository::archive::TreeEnv;
-use crate::{Branch, Index, PullError, ResolveEnv, Revision};
+use crate::{Branch, Index, PullError, ResolveEnv, Revision, branch_of, origin_of};
 
 /// One side of a pull: its head, what the head has seen, and its tree.
 pub(super) struct Side {
@@ -76,9 +78,9 @@ impl Side {
 pub(super) struct Twins {
     pub(super) ours: Side,
     pub(super) theirs: Side,
-    /// The sync base: its tree, and the version of the head that held it when
-    /// that is known.
-    pub(super) base: Option<(Index, Option<Version>)>,
+    /// The sync base: its tree, the version of the head that held it when
+    /// that is known, and what was not believed of that head.
+    pub(super) base: Option<(Index, Option<Version>, Option<Doubts>)>,
 }
 
 /// The context `head` publishes, read from the head itself.
@@ -103,7 +105,11 @@ pub(super) async fn context_of(
 
 /// What another writer's head claims of keys that did not sign it: for each
 /// line, the last edition the base holds, past which the claim is doubted.
-#[derive(Clone)]
+///
+/// They hold for as long as that head is a sync base (see `Bases`): its tree
+/// goes on claiming what it claims, and a later pull that took its word would
+/// drop what this one kept.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Doubts {
     lines: Vec<(Origin, Option<Watermark>)>,
 }
@@ -203,7 +209,24 @@ impl Twins {
                 Some((*origin, our.edition.min(their.edition)))
             })
             .collect();
-        if shared.is_empty() {
+        // Of our own line nobody has seen more than we have, unless we were
+        // set back to an older state. Taken at its word, such a claim would
+        // count what we write next as seen.
+        let authority = Identify.perform(env).await?;
+        let line = branch_of(branch.of(), authority.profile(), branch.name());
+        let own = origin_of(&line, &authority.did());
+        let beyond = theirs.context.get(&own).filter(|claimed| {
+            let ours = ours.context.get(&own);
+            ours.is_none_or(|ours| ours.edition < claimed.edition)
+        });
+        let invented = match beyond {
+            Some(claimed) if theirs.head.origin() != own => {
+                let last = Version::new(own, claimed.edition);
+                !self.signed(&last, store).await?
+            }
+            _ => false,
+        };
+        if shared.is_empty() && !invented {
             return Ok(None);
         }
         let settled = self.settled(branch, &shared, store).await?;
@@ -247,6 +270,9 @@ impl Twins {
                 return Err(raced(branch, &ours.head, &theirs.head));
             }
             doubted.push((origin, settled));
+        }
+        if invented && doubted.iter().all(|(origin, _)| *origin != own) {
+            doubted.push((own, ours.context.get(&own).copied()));
         }
         if doubted.is_empty() {
             return Ok(None);
@@ -322,14 +348,18 @@ impl Twins {
         shared: &[(Origin, Edition)],
         store: &dyn TreeEnv,
     ) -> Result<Context, DialogCorpusError> {
-        let Some((tree, version)) = &self.base else {
+        let Some((tree, version, doubts)) = &self.base else {
             return Ok(Context::new());
         };
+        let believed = |context: Context| match doubts {
+            Some(doubts) => doubts.believed(&context),
+            None => context,
+        };
         let Some(version) = version else {
-            return context_in(tree, &store).await;
+            return Ok(believed(context_in(tree, &store).await?));
         };
         if let Some(context) = branch.contexts().cached(version).await {
-            return Ok(Context::clone(&context));
+            return Ok(believed(Context::clone(&context)));
         }
         let mut context = match shared {
             [(origin, _)] if *origin == version.origin => Context::new(),
@@ -344,6 +374,6 @@ impl Twins {
                 count: version.edition.successor().value(),
             },
         );
-        Ok(context)
+        Ok(believed(context))
     }
 }

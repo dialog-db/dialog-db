@@ -590,6 +590,108 @@ async fn it_is_not_stopped_by_a_lying_peer_on_a_filesystem_replica() -> Result<(
     believes_no_lie(async || directory(&root).await).await
 }
 
+/// The head such a peer lied in becomes the sync base, and the peer builds on
+/// it. Pull after pull, with nothing pushed in between, the writer keeps what
+/// it wrote before the lie and since.
+async fn goes_on_disbelieving<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    for (claims, records) in [(1, 0), (2, 0), (3, 0), (50, 0), (1, 1), (3, 2)] {
+        for (before, between) in [(1, 0), (1, 1), (2, 1), (1, 2), (3, 0)] {
+            let lie = Lie { claims, records };
+            let case = format!("{lie:?} of {before} commits, {between} between pulls");
+            let world = World::new(1).await?;
+            let writer = world.replica("writer", disk().await?).await?;
+            let liar = world.replica("other", disk().await?).await?;
+            writer.write("base").await?;
+            writer.push(0).await?;
+            liar.pull(0).await?;
+            let mut expected = all(&[&writer.write_all("mine", before).await?, &[]]);
+            let own = writer.branch.revision().context("a head")?.origin();
+            for round in 0..3 {
+                let theirs = format!("theirs{round}");
+                liar.write(&theirs).await?;
+                if round == 0 {
+                    liar.tell(lie, own).await?;
+                }
+                liar.push(0).await?;
+                expected.push(theirs);
+                writer
+                    .pull(0)
+                    .await
+                    .with_context(|| format!("{case}: pull {round}"))?;
+                expected.sort();
+                assert_eq!(writer.notes().await?, expected, "{case}: pull {round}");
+                let more = writer.write_all(&format!("more{round}"), between).await;
+                expected.extend(more.with_context(|| format!("{case}: after pull {round}"))?);
+                expected.sort();
+            }
+            writer.sync(0).await?;
+            liar.pull(0).await?;
+            assert_eq!(writer.notes().await?, expected, "{case}: pushed");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_its_commits_on_every_pull_of_a_lying_peer() -> Result<()> {
+    goes_on_disbelieving(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_keeps_its_commits_on_every_pull_of_a_lying_peer` pins
+/// the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_its_commits_on_every_pull_of_a_lying_peer_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    goes_on_disbelieving(async || directory(&root).await).await
+}
+
+/// A claim of commits the writer has yet to make is not believed either: at
+/// the pull there is nothing of the writer's it could drop, but what the
+/// writer commits next has a version the claim names. The writer wrote since
+/// the base, so the pull merges; one that adopts the peer's head is #1915.
+#[dialog_common::test]
+async fn it_keeps_a_commit_a_peer_claimed_before_it_was_made() -> Result<()> {
+    for claims in 1..=4 {
+        for behind in 0..=2 {
+            let lie = Lie { claims, records: 0 };
+            let case = format!("{lie:?}, {behind} more pulls before the commit");
+            let world = World::new(1).await?;
+            let writer = world.replica("writer", volatile().await?).await?;
+            let liar = world.replica("other", volatile().await?).await?;
+            writer.write("base").await?;
+            writer.push(0).await?;
+            liar.pull(0).await?;
+            writer.write("mine").await?;
+            let own = writer.branch.revision().context("a head")?.origin();
+            liar.write("theirs").await?;
+            liar.tell(lie, own).await?;
+            liar.push(0).await?;
+            writer.pull(0).await?;
+            let mut expected = all(&[&["mine", "theirs"].map(String::from)]);
+            for at in 0..behind {
+                expected.extend(liar.write_all(&format!("more{at}"), 1).await?);
+                liar.push(0).await?;
+                writer.pull(0).await?;
+            }
+            writer
+                .write("next")
+                .await
+                .with_context(|| format!("{case}: the commit lands"))?;
+            liar.write("last").await?;
+            liar.push(0).await?;
+            writer.pull(0).await?;
+            expected.extend(["next", "last"].map(String::from));
+            expected.sort();
+            assert_eq!(writer.notes().await?, expected, "{case}");
+        }
+    }
+    Ok(())
+}
+
 /// What a lying peer said of a writer is not carried on by the writer's own
 /// head: a replica that has the commits themselves takes it.
 #[dialog_common::test]

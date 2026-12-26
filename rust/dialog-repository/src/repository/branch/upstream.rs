@@ -19,6 +19,8 @@ use dialog_corpus::history::{RevisionRecord, Version};
 use dialog_effects::memory::{Publish, Resolve};
 use serde::{Deserialize, Serialize};
 
+use super::twin::Doubts;
+
 pub(crate) mod legacy;
 
 /// Which branch an upstream is, as the sync record keys it: a branch on
@@ -481,6 +483,10 @@ struct Base {
     tree: TreeReference,
     version: Version,
     held: Version,
+    /// What not to believe of the revision's context (see `twin`). An older
+    /// release leaves it out of what it writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    doubts: Option<Doubts>,
 }
 
 impl Bases {
@@ -525,13 +531,23 @@ impl Bases {
             .map(|base| base.held)
     }
 
+    /// What not to believe of what `target`'s sync base says it has seen, if
+    /// the record is of `tree`.
+    pub(super) fn doubts(&self, target: &Target, tree: &TreeReference) -> Option<&Doubts> {
+        self.bases
+            .iter()
+            .find(|base| base.target == *target && base.tree == *tree)
+            .and_then(|base| base.doubts.as_ref())
+    }
+
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
-    /// held by our head `held`.
-    pub(crate) fn record(
+    /// held by our head `held`, and that `doubts` are what not to believe of
+    /// it.
+    pub(super) fn record(
         &mut self,
         target: Target,
         tree: TreeReference,
-        version: Version,
+        (version, doubts): (Version, Option<Doubts>),
         held: Version,
     ) {
         match self.bases.iter_mut().find(|base| base.target == target) {
@@ -539,12 +555,14 @@ impl Bases {
                 base.tree = tree;
                 base.version = version;
                 base.held = held;
+                base.doubts = doubts;
             }
             None => self.bases.push(Base {
                 target,
                 tree,
                 version,
                 held,
+                doubts,
             }),
         }
     }
@@ -567,7 +585,8 @@ impl Bases {
 
 impl Branch {
     /// Record that `target`'s sync base is `tree`, the tree of `version`,
-    /// held by our head `held`, once the tracking cell records that tree.
+    /// held by our head `held`, once the tracking cell records that tree, and
+    /// what not to believe of that revision.
     /// `held` also holds every base that `dropped` did, where a pull dropped
     /// that merge of ours for it (see [`Bases::replace`]).
     ///
@@ -578,11 +597,11 @@ impl Branch {
     /// again, as the tracking write does, until it lands, unless a
     /// concurrent sync has since moved the tracking cell's tree for
     /// `target`: that sync records its own base.
-    pub(crate) async fn record_base<Env, E>(
+    pub(super) async fn record_base<Env, E>(
         &self,
         target: Target,
         tree: TreeReference,
-        version: Version,
+        (version, doubts): (Version, Option<Doubts>),
         held: Version,
         dropped: Option<&Version>,
         env: &Env,
@@ -597,7 +616,8 @@ impl Branch {
             }
             let marker = self.bases.checkpoint();
             let mut bases = self.based();
-            bases.record(target.clone(), tree.clone(), version, held);
+            let base = (version, doubts.clone());
+            bases.record(target.clone(), tree.clone(), base, held);
             if let Some(dropped) = dropped {
                 bases.replace(dropped, held);
             }
@@ -705,14 +725,14 @@ mod tests {
         let one = Version::new(Origin::from([7; 32]), Edition::GENESIS);
         let two = Version::new(Origin::from([8; 32]), Edition::GENESIS);
         let mut bases = Bases::default();
-        bases.record(main.clone(), TreeReference::from([1; 32]), one, one);
+        bases.record(main.clone(), TreeReference::from([1; 32]), (one, None), one);
         assert_eq!(
             bases.version(&main, &TreeReference::from([1; 32])),
             Some(one)
         );
         assert_eq!(bases.version(&main, &TreeReference::from([2; 32])), None);
         assert_eq!(bases.version(&develop, &TreeReference::from([1; 32])), None);
-        bases.record(main.clone(), TreeReference::from([2; 32]), two, one);
+        bases.record(main.clone(), TreeReference::from([2; 32]), (two, None), one);
         assert_eq!(bases.version(&main, &TreeReference::from([1; 32])), None);
         assert_eq!(
             bases.version(&main, &TreeReference::from([2; 32])),

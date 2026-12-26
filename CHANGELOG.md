@@ -1971,7 +1971,13 @@ What this changes for you:
 - A head of another writer can claim commits under your key that your key did
   not sign. Such a pull goes on: it sets the claim aside, keeps and merges the
   commits you have not pushed, and logs a warning. Before, those commits were
-  dropped without an error.
+  dropped without an error. It is remembered with the sync base, so the next
+  pull does not believe that head either.
+- A peer can copy a record your key did sign, from another remote, and put a
+  false claim beside it. Pulls of the remote that holds such a head, and pushes
+  to it, are refused until its head is replaced; nothing is lost, and reads,
+  commits and other remotes go on
+  ([#1920](https://github.com/dialog-db/dialog-db/issues/1920)).
 - A pull that merges takes no more round trips than it did. A pull of a remote
   that stands at an older head, which this replica has seen by another way and
   whose tree it never read, takes up to three, once for each such head.
@@ -1981,7 +1987,10 @@ an error, and a peer must not be able to stop a replica.
 
 #### Compatibility and migration
 
-- Nothing a replica stores or sends changes, and nothing is rewritten.
+- Nothing a replica sends changes, and nothing is rewritten. Beside the sync
+  base of an upstream a replica now keeps, in the branch's own cell, what it
+  did not believe of that head. An older release ignores it and leaves it out
+  of what it writes, and then believes that head, as it does today.
 - Commits lost this way before are not brought back. A replica that an older
   release let pull past the other writer has the other's head recorded as its
   base, and its next push still replaces that head.
