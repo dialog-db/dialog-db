@@ -84,6 +84,10 @@ impl DeductiveRule {
         let mut heads = Vec::new();
 
         for (name, field) in self.conclusion().with().iter() {
+            let folded = self.reduce().iter().any(|entry| entry.field == name);
+            if field.is_optional() && !folded && self.leaves_absent(name) {
+                continue;
+            }
             let mut map = Rename::new();
             // The body variable named after the head field becomes the
             // attribute concept's value operand; a body variable that
@@ -116,7 +120,7 @@ impl DeductiveRule {
             // body bound one: the relation holds values, never
             // absences, so the value is narrowed to its present
             // shapes, which also drops the rows that lack it.
-            if field.is_optional() && !self.reduce().iter().any(|entry| entry.field == name) {
+            if field.is_optional() && !folded {
                 let present = field
                     .content_type()
                     .map(Kind::from)
@@ -172,6 +176,17 @@ impl DeductiveRule {
 
         Ok(heads)
     }
+
+    /// Whether the body leaves the variable `name` absent in every row: its
+    /// reads may each be missing and have no type in common, so they meet
+    /// only where all are. A field of it has no value to derive, and asking
+    /// for one is a contradiction a reader of the relation must not meet.
+    fn leaves_absent(&self, name: &str) -> bool {
+        self.analysis().type_of(name).is_some_and(|kind| {
+            let kinds = kind.primitive_part();
+            kinds.contains_nothing() && kinds.required().is_empty()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -183,6 +198,7 @@ mod tests {
     use crate::attribute::{AttributeDescriptor, Cardinality, Type};
     use crate::concept::query::ConceptQuery;
     use crate::parameters::Parameters;
+    use crate::rule::deductive::descriptor::DeductiveRuleDescriptor;
     use crate::the;
 
     fn attribute(the: &str, cardinality: Cardinality) -> AttributeDescriptor {
@@ -239,6 +255,46 @@ mod tests {
             .map(|head| head.field.the().to_string())
             .collect();
         assert_eq!(names, vec!["person/name", "employee/role"]);
+        Ok(())
+    }
+
+    /// `?v`, read as two types where either may be missing, is there in no
+    /// row: the rule has a head for its text and none for it.
+    #[dialog_common::test]
+    fn it_has_no_head_for_a_field_always_absent() -> anyhow::Result<()> {
+        let reading = |the: &str, kind: &str| {
+            serde_json::json!({
+                "assert": { "with": {
+                    "title": { "the": "doc/title", "as": "text:" },
+                    "v": { "the": the, "as": kind, "optional": true }
+                } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "title": { "?": { "name": "text" } },
+                    "v": { "?": { "name": "v" } }
+                }
+            })
+        };
+        for (count, done) in [
+            ("natural:", "boolean:"),
+            ("natural:8", "boolean:"),
+            ("boolean:", "integer:16"),
+            ("text:", "float:32"),
+        ] {
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(serde_json::json!({
+                "deduce": { "with": {
+                    "text": { "the": "out/text", "as": "text:" },
+                    "v": { "the": "out/v", "as": "text:", "optional": true }
+                } },
+                "when": [reading("doc/count", count), reading("doc/done", done)]
+            }))?;
+            let heads = descriptor.compile()?.heads()?;
+            let concluded: Vec<_> = heads
+                .iter()
+                .map(|head| head.field.the().to_string())
+                .collect();
+            assert_eq!(concluded, vec!["out/text"], "{count} {done}");
+        }
         Ok(())
     }
 
