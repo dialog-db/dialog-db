@@ -32,7 +32,8 @@
 //! draw more: it counts rules that wait, that are set aside, and that the
 //! commit asked about withdraws. So `false` clears a commit of making,
 //! joining or changing any such cycle, and `true` says only that
-//! the program has to be looked at. Both hold of graphs that were
+//! the program has to be looked at. As much holds of a cycle through a
+//! relation some rule elects by `max` or `min`. Both hold of graphs that were
 //! asked about the commit's rules first, as `rules_around` does.
 //!
 //! A peer may have written a rule and not all of its index facts. No rule
@@ -723,6 +724,14 @@ impl<'g> Program<'g> {
         })
     }
 
+    /// Whether a rule concluding one of `names` says how it elects.
+    fn elects(&self, names: &HashSet<&'g str>) -> bool {
+        names.iter().any(|name| {
+            self.listed(|held| held.from.get(*name))
+                .any(RuleNames::elects)
+        })
+    }
+
     /// Whether a rule concluding one of `names`, which hold every rule of a
     /// cycle through them alone, puts a value in a map or a list: a cycle
     /// that makes one deeper has such a rule.
@@ -782,14 +791,16 @@ impl<'g> Program<'g> {
 }
 
 /// Whether a commit writing the rules `own` holds beside those `held` may
-/// make a cycle of rules that types a relation twice or makes a value
-/// deeper each time round, or write a rule into one: see the module. `true`
-/// too where a body held does not read as a rule here, whose names are not
-/// known.
+/// make a cycle of rules that types a relation twice, reads one it elects or
+/// makes a value deeper each time round, or write a rule into one: see the
+/// module. `true` too where a body held does not read as a rule here, whose
+/// names are not known.
 pub(crate) fn may_be_refused(held: &[Arc<RuleGraph>], own: &RuleGraph) -> bool {
     match recurring(held, own) {
         Recurring::Unknown => true,
-        Recurring::On(program, names) => program.types_twice(&names) || program.builds(&names),
+        Recurring::On(program, names) => {
+            program.types_twice(&names) || program.elects(&names) || program.builds(&names)
+        }
     }
 }
 

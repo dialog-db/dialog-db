@@ -189,7 +189,8 @@ fn singular(
         });
     }
     for fact in &definition.assert {
-        if fact.selector != Selector::One {
+        // The relation's elector is what elects, among every match.
+        if fact.selector != Selector::One || fact.elect.is_some() {
             continue;
         }
         if let Some(hole) =
@@ -472,6 +473,7 @@ fn rules(
         heads.push(Written {
             retract: false,
             read: head(fact)?,
+            elect: fact.elect.clone(),
         });
     }
     for fact in &definition.retract {
@@ -484,6 +486,7 @@ fn rules(
         heads.push(Written {
             retract: true,
             read: head(fact)?,
+            elect: None,
         });
     }
     let kind = match definition.kind {

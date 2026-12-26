@@ -387,6 +387,8 @@ fn word(error: &Error) -> &str {
         Error::ClaimLayer(..) => "claim-layer",
         Error::BangClaim(..) => "bang-claim",
         Error::Misnamed(..) => "misnamed",
+        Error::Electors(..) => "electors",
+        Error::ElectsEvery(..) => "elects-every",
         Error::Disjoint(..) => "disjoint",
         Error::Supplants(..) => "supplants",
         Error::RetractedPart(..) => "retracted-part",

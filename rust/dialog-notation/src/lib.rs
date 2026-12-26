@@ -400,6 +400,8 @@ impl Error {
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::BangClaim(a, b, c) => Error::BangClaim(a, b, c),
             Error::Misnamed(a, b) => Error::Misnamed(a, b),
+            Error::Electors(a, b, c) => Error::Electors(a, b, c),
+            Error::ElectsEvery(a, b) => Error::ElectsEvery(a, b),
             Error::Disjoint(a, b, c) => Error::Disjoint(a, b, c),
             Error::Supplants(a, b, c) => Error::Supplants(a, b, c),
             Error::RetractedPart(a, b) => Error::RetractedPart(a, say(&b)),
@@ -1208,6 +1210,23 @@ pub enum Error {
     /// the second given.
     #[error("{0} is a relation no claim declares; {1} is declared: write {1}")]
     Misnamed(String, String),
+    /// Two definitions of one relation whose heads elect its record
+    /// differently, `{:at (max ?t)}` and `{:at (min ?t)}`, in one document
+    /// or the second in a later one: the relation, how the one that stands
+    /// elects, and how the one refused does.
+    #[error(
+        "{0} elects its record by {1}, and this definition by {2}: how a relation elects is said \
+         once for all its definitions, so write the same elector here or none, or retract the \
+         definition that says {1}"
+    )]
+    Electors(String, String, String),
+    /// A head that elects its record where the relation holds every one:
+    /// the relation, and the elector as written.
+    #[error(
+        "{0} holds every record of its subject, and its head elects one by {1}: name the relation \
+         without the `*`, or leave the elector out"
+    )]
+    ElectsEvery(String, String),
     /// A member of a concept, or a variable, that its premises read by
     /// listings with no case in common, so that it can hold no value: the
     /// head as written, or a read of the variable, the member or the

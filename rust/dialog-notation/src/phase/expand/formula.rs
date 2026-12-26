@@ -50,8 +50,10 @@ const EFFECT: &str = "syntax/effect";
 pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Error> {
     match name {
         BOUND => bound(input),
-        MAX_FIELD => max_field(input),
-        MIN_FIELD => min_field(input),
+        // A head's `(max ?rank)` or `(min ?rank)` is the relation's elector,
+        // which the compiler stores ([`super::super::primitive::Elector`]):
+        // the two clauses that split it match no form.
+        MAX_FIELD | MIN_FIELD => Ok(None),
         EFFECT => effect(input),
         other => Err(Error::Refused(format!(
             "{other} is no formula over syntax: the formulas are {}",
@@ -463,93 +465,4 @@ fn put(premise: &Syntax, variable: &str, list: &Syntax, binding: &Syntax) -> Res
         ));
     }
     Err(refused())
-}
-
-/// `syntax/max-field`: a concept's head record with a field written
-/// `(max ?rank)` (`design/notation-integration.md`, A3), split into
-/// what the election takes: the rank variable, the record with the field
-/// written as that variable, and the two attributes its candidates are
-/// kept under, derived from the relation's name so that every definition
-/// of the relation shares them.
-///
-/// ```clj
-/// ({:relation :todo/visible-title
-///   :record   {:rank (max ?rank) :layer ?layer :title ?title}}
-///  syntax/max-field
-///  [?rank {:rank ?rank :layer ?layer :title ?title} :‹ranks› :‹records›])
-/// ```
-///
-/// A record with no such field gives nothing, and the concept expands as
-/// any other. One with two is refused: which of two maxima orders the
-/// records is not said. So is a `max` of anything but one variable.
-fn max_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
-    elected_field(input, "max")
-}
-
-/// `syntax/min-field`: as [`max_field`], a field written `(min ?rank)`,
-/// the record of the least rank elected.
-fn min_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
-    elected_field(input, "min")
-}
-
-/// The field of `input`'s head record that elects its record by
-/// `elector`, `max` or `min`, split as [`max_field`] says; nothing where
-/// the record elects by no field or by the other elector. Two electing
-/// fields, of either elector, are refused: which orders the records is
-/// not said.
-fn elected_field(input: &Syntax, elector: &str) -> Result<Option<Syntax>, Error> {
-    let Some(Syntax::Map(fields)) = part(input, "record") else {
-        return Ok(None);
-    };
-    let electing = |value: &Syntax| matches!(value.applies(), Some("max" | "min"));
-    let mut rank: Option<(Syntax, Syntax, String)> = None;
-    let mut record = fields.clone();
-    for (key, value) in &mut record {
-        if !electing(value) {
-            continue;
-        }
-        let by = value.applies().unwrap_or_default().to_string();
-        let Some(variable @ Syntax::Variable(_)) = super::super::wrapped(value, &by) else {
-            return Err(Error::Refused(format!(
-                ":{name} {value} elects by something other than one variable: a field elects \
-                 its record as `:{name} ({by} ?rank)`",
-                name = member(key).unwrap_or_default()
-            )));
-        };
-        let variable = variable.clone();
-        if let Some((first, _, _)) = &rank {
-            return Err(Error::Refused(format!(
-                ":{} and :{} both elect: a record is elected by one field, `(max ?rank)` or \
-                 `(min ?rank)`, and which of the two orders the records is not said",
-                member(first).unwrap_or_default(),
-                member(key).unwrap_or_default()
-            )));
-        }
-        rank = Some((key.clone(), variable.clone(), by));
-        *value = variable;
-    }
-    let Some((_, rank, by)) = rank else {
-        return Ok(None);
-    };
-    if by != elector {
-        return Ok(None);
-    }
-    let name = part(input, "relation")
-        .and_then(Syntax::as_label)
-        .ok_or_else(|| {
-            Error::Refused("a record elected by a field is of a named relation".into())
-        })?;
-    // The least and the greatest are kept apart, so two definitions of
-    // one relation electing by each add to no one set.
-    let election = match elector {
-        "max" => "record election",
-        _ => "record election by least",
-    };
-    let domain = crate::syntax::derived(election, name)?;
-    Ok(Some(Syntax::Tuple(vec![
-        rank,
-        Syntax::Map(record),
-        super::super::keyword(&format!("{domain}/rank")),
-        super::super::keyword(&format!("{domain}/record")),
-    ])))
 }

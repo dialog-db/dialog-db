@@ -775,6 +775,12 @@ fn declare_concept(
             if relations.has_concept(name, &value) {
                 return Ok(None);
             }
+            if let Some(rule) = as_deduction(tree, name, &head.form, relations) {
+                return Err(crate::Error::Refused(format!(
+                    "{tree} derives an entry of the keyed collection `:{name}`, which \
+                     `concept` does not define: write it with `deduce`, {rule}"
+                )));
+            }
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
                  declared: declare a claim for it, `(claim (:{name} {}) \
@@ -786,6 +792,25 @@ fn declare_concept(
             )))
         }
     }
+}
+
+/// The `concept` `tree` written as the `deduce` that derives the same
+/// entries, where `name` is claimed as a keyed collection and `head`
+/// concludes entries of it: `(deduce (?p :k/e {"latest" ?t}) …)`.
+fn as_deduction(tree: &Syntax, name: &str, head: &Syntax, relations: &Relations) -> Option<Syntax> {
+    relations
+        .declared(name)
+        .iter()
+        .find(|claim| matches!(claim.value, Type::Keyed { .. }))?;
+    let (Some((_, _, Syntax::Map(_))), Syntax::Application(_, operand)) =
+        (super::fact_parts(head), tree)
+    else {
+        return None;
+    };
+    Some(Syntax::Application(
+        Box::new(Syntax::Reference("deduce".into())),
+        operand.clone(),
+    ))
 }
 
 /// The `:when` of a definition written as a map, as its terms,

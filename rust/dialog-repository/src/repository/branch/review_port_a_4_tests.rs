@@ -51,8 +51,8 @@ const REPORT: &str = "dialog.n.report.qabc123/c0";
 /// A second report relation, which a laid rule derives from `REPORT`.
 const CHAINED: &str = "dialog.n.report.qdef456/c0";
 
-/// A concept's derived field, which a stored rule may conclude.
-const DERIVED: &str = "dialog.n.c.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
+/// A relation of an author's own, which a stored rule may conclude.
+const OWN: &str = "mail/reported";
 
 fn var(name: &str) -> serde_json::Value {
     serde_json::json!({ "?": { "name": name } })
@@ -370,8 +370,8 @@ async fn peer_reads_scenario<S: PeerSpace>(
         "when": [reading("doc/title")],
         "unless": [reading(REPORT)]
     }))?;
-    // A stored rule concluding a concept's derived field from the report.
-    let derived = deducing(DERIVED, REPORT)?;
+    // A stored rule concluding a relation of an author's own from the report.
+    let derived = deducing(OWN, REPORT)?;
     branch
         .transaction()
         .assert(&derived)

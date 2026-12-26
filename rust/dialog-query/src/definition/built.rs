@@ -589,6 +589,9 @@ impl Body {
     }
 
     fn write(&self, write: &EngineWrite, reduced: Option<&ReduceEntry>) -> Said<Write> {
+        if let Some(elect) = &write.elect {
+            return Err(Unsayable::Elect(elect.apply.name().into()));
+        }
         let is = match (&write.fold, reduced) {
             (Some(fold), _) => {
                 let Pattern::Term(of) = &write.is else {

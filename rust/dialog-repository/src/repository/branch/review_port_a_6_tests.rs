@@ -5,9 +5,9 @@
 //!   wholly below or above `dialog.n` skips the per-row filter that hides
 //!   a peer's stored fact under a relation only the notation lays. Every
 //!   range around the namespace's edges, with and without an entity, a
-//!   value and a prefix beside it, still answers no laid fact, and still
-//!   answers the facts under a stored family (`dialog.n.c`), under
-//!   `dialog.notes`, and under relations on either side of the namespace.
+//!   value and a prefix beside it, still answers no laid fact and none
+//!   under a stored family (`dialog.n.f`), and still answers the facts under
+//!   `dialog.notes` and under relations on either side of the namespace.
 //! - 5e8136a1e: a commit writing a value that is not bytes under
 //!   `dialog.rule/source` is refused as a write into what Dialog-DB keeps,
 //!   `CommitError::Fact(ReservedRelation)`, whatever the value, a valid
@@ -54,9 +54,9 @@ const LAID: &[&str] = &[
     "dialog.n.zzz/x",
 ];
 
-/// A concept's derived field: a family of stored rules, under which a
+/// A fold's count: a family of stored rules, under which a
 /// stored fact answers nothing either (#1055).
-const DERIVED: &str = "dialog.n.c.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
+const FOLDED: &str = "dialog.n.f.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
 
 /// A relation that shares `dialog.n`'s first bytes and is no notation's.
 const NOTES: &str = "dialog.notes/x";
@@ -107,7 +107,7 @@ async fn range_edges_scenario<S: PeerSpace>(
     let every: Vec<&str> = LAID
         .iter()
         .copied()
-        .chain([DERIVED, NOTES, BELOW, ABOVE])
+        .chain([FOLDED, NOTES, BELOW, ABOVE])
         .collect();
     for relation in &every {
         let the: dialog_corpus::Relation = relation.parse()?;
@@ -142,13 +142,13 @@ async fn range_edges_scenario<S: PeerSpace>(
             "from just above, exclusive",
             (Some(("dialog.n", false)), None),
         ),
-        ("from a laid family", (Some(("dialog.n.d", true)), None)),
+        ("from a laid family", (Some(("dialog.n.g", true)), None)),
         ("from dialog.n0", (Some(("dialog.n0", true)), None)),
         ("from dialog.n~", (Some(("dialog.n~", false)), None)),
         ("from dialog.na", (Some(("dialog.na", true)), None)),
         (
             "across the namespace",
-            (Some(("dialog.m", true)), Some(("dialog.n.c~", true))),
+            (Some(("dialog.m", true)), Some(("dialog.n.f~", true))),
         ),
         (
             "pinned to one laid relation",
@@ -159,7 +159,7 @@ async fn range_edges_scenario<S: PeerSpace>(
         ),
         (
             "inside the stored family",
-            (Some(("dialog.n.c", true)), Some(("dialog.n.c~", true))),
+            (Some(("dialog.n.f", true)), Some(("dialog.n.f~", true))),
         ),
         (
             "wholly above",
@@ -213,11 +213,11 @@ async fn range_edges_scenario<S: PeerSpace>(
     // range does not, and the other way round.
     for (shape, selector, expected) in [
         (
-            "prefix dialog., range from dialog.n.d",
+            "prefix dialog., range from dialog.n.g",
             Selector::new()
                 .of(doc(9))
                 .the_starting_with("dialog.")
-                .the_at_least("dialog.n.d"),
+                .the_at_least("dialog.n.g"),
             vec![NOTES],
         ),
         (

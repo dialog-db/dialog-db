@@ -995,7 +995,7 @@ fn in_component(
         _ => return Ok(None),
     };
     let target = ProgramAnalysis::node(&query.predicate);
-    if !analysis.in_same_cycle(root, &target) {
+    if !analysis.in_same_cycle(root, &target) || analysis.reads_apart(&query) {
         return Ok(None);
     }
     if absence {
@@ -1779,7 +1779,7 @@ where
 {
     let mut table = InMemoryAnswerTable::default();
     let rows = evaluate_table_within(root, analysis, env, &mut table, descent).await?;
-    elect_fields(root, analysis, &table, rows)
+    Box::pin(elect_fields(root, analysis, &table, rows, env, descent)).await
 }
 
 /// Of `rows`, those `table` holds of `root`, the ones holding in each field
@@ -1790,14 +1790,21 @@ where
 /// concept's own rule, which joins each candidate with every one of the
 /// other fields; a field read from outside the cycle came elected. The
 /// field's relation is a member of the cycle, so its candidates and what
-/// each stands as are in `table`. An attribute concept is its own field,
+/// each stands as are in `table`, and they are elected as a read of the
+/// relation elects them ([`ConceptQuery::elect_component`]): an entry whose
+/// rules say how it elects, by that. An attribute concept is its own field,
 /// elected where it is read.
-fn elect_fields(
+async fn elect_fields<'a, Env>(
     root: &ConceptDescriptor,
     analysis: &ProgramAnalysis,
     table: &InMemoryAnswerTable,
     mut rows: Vec<Answer>,
-) -> Result<Vec<Answer>, EvaluationError> {
+    env: &'a Env,
+    descent: &Descent<'a>,
+) -> Result<Vec<Answer>, EvaluationError>
+where
+    Env: crate::Scope<'a>,
+{
     if root.attribute_field().is_some() {
         return Ok(rows);
     }
@@ -1810,7 +1817,18 @@ fn elect_fields(
             continue;
         }
         let candidates = read_out(table.total(&relation), &attribute);
-        let mut elected = election.elect_component(candidates, ConceptDescriptor::VALUE)?;
+        let rules = Provider::<SelectRules>::execute(env, attribute.clone()).await?;
+        let mut terms = Parameters::new();
+        for operand in ["this", ConceptDescriptor::VALUE, &VALUE_KEY] {
+            terms.insert(operand.to_string(), Term::var(operand));
+        }
+        let read = ConceptQuery {
+            predicate: attribute,
+            terms,
+        };
+        let mut elected = read
+            .elect_component(&rules, candidates, env, descent)
+            .await?;
         hold(&mut elected);
         let cell = |row: &Row, value: &str, key: &str| {
             [row.get("this"), row.get(key), row.get(value)]
@@ -2650,7 +2668,7 @@ impl Continuation {
                 (table, rows)
             }
         };
-        let rows = elect_fields(root, analysis, &table, rows)?;
+        let rows = Box::pin(elect_fields(root, analysis, &table, rows, env, descent)).await?;
         *self.table.lock().expect("fixpoint table lock") = Some(table);
         Ok(rows)
     }

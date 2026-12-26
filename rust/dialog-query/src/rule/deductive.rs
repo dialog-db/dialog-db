@@ -38,7 +38,7 @@ use crate::rule::canonical::{
 use crate::rule::reference;
 use crate::rule::source::{self, SourceMap};
 use crate::rule::statement::Reach;
-use crate::rule::write::{Borrowed, DeduceDescriptor, Polarity, Write, Writes};
+use crate::rule::write::{Borrowed, DeduceDescriptor, Elect, Polarity, Write, Writes};
 use crate::rule::{
     Compile, RuleKind, compile_concept, compile_internal, compile_rule, compile_selective,
     compile_writes, compile_writes_internal, fmt_rule_schema,
@@ -419,7 +419,9 @@ impl DeductiveRule {
             .iter()
             .map(|entry| (entry.field.clone(), ReduceSpec::from(entry)))
             .collect();
-        if !self.is_shaped()
+        // A head that elects says so in its write alone, so it is written
+        // again as it is, though it has the shape of a concept.
+        if (!self.is_shaped() || self.write_elect().is_some())
             && let Some(writes) = self.writes()
         {
             return compile_writes_internal::<Self>(writes.clone(), premises).map(Some);
@@ -781,6 +783,13 @@ impl DeductiveRule {
                 ),
             }
             .expect(SPELLED);
+            // A head split from a rule is compiled from its conclusion and
+            // body, which do not say how the relation elects: two rules
+            // that differ in that alone have heads that do too.
+            let reference = match self.origin().and_then(|_| self.write_elect()) {
+                Some(elect) => reference::electing_head(reference, elect),
+                None => reference,
+            };
             Named {
                 deferred,
                 entity: identity::entity("rule:", reference),
@@ -800,6 +809,16 @@ impl DeductiveRule {
     /// The source this head was split from, when it was.
     pub fn origin(&self) -> Option<&Origin> {
         self.origin.as_deref()
+    }
+
+    /// How the relation this head concludes elects, when the write it
+    /// concludes says so.
+    pub(crate) fn write_elect(&self) -> Option<&Elect> {
+        let (rule, at) = match self.origin() {
+            Some(origin) => (&origin.rule, origin.at),
+            None => (self, 0),
+        };
+        rule.writes()?.assert.get(at)?.elect.as_ref()
     }
 
     /// The layer the write this head concludes spells (`in:`), when it
@@ -826,8 +845,30 @@ impl DeductiveRule {
 
     /// This rule marked as a head split from `origin`.
     pub(crate) fn with_origin(mut self, origin: Origin) -> Self {
-        self.origin = Some(Arc::new(origin));
+        // A head given its source again, rewritten, is the head it was.
+        let split = self.origin.replace(Arc::new(origin)).is_none();
+        // Its identity says how the write it concludes elects, which only
+        // its origin tells. Of a rule with one write it is the rule's own,
+        // as the head of such a rule with no elector has: a rule set aside
+        // is reported by it.
+        if split && self.write_elect().is_some() {
+            self.identity = self
+                .origin()
+                .and_then(|origin| origin.rule.sole_identity())
+                .unwrap_or_default();
+        }
         self
+    }
+
+    /// What names this rule, where it is stored under it and concludes one
+    /// write.
+    fn sole_identity(&self) -> Option<Memo<Named>> {
+        let writes = self.writes()?;
+        let sole = writes.assert.len() == 1 && writes.retract.is_empty();
+        (sole && self.analysis.canonical.is_some()).then(|| {
+            self.named();
+            self.identity.clone()
+        })
     }
 
     /// Bytes identifying this rule within one process: its content
@@ -853,6 +894,9 @@ impl DeductiveRule {
     /// narrowings in a hash-map-dependent order, so a rule set
     /// deduplicates by this rather than by `==`.
     pub fn same(&self, other: &DeductiveRule) -> bool {
+        if self.write_elect() != other.write_elect() {
+            return false;
+        }
         if Arc::ptr_eq(&self.analysis, &other.analysis) {
             return true;
         }
@@ -1312,6 +1356,24 @@ impl From<&ConceptDescriptor> for DeductiveRule {
     }
 }
 
+impl DeductiveRule {
+    /// The implicit rule of the attribute concept `concept`, reading every
+    /// claim stored under the attribute where its field reads the one that
+    /// stands: what a relation that elects by what its candidates hold
+    /// takes from the store. It concludes `concept` as the implicit rule
+    /// does. `None` for any other concept.
+    pub(crate) fn gathering(concept: &ConceptDescriptor) -> Option<Self> {
+        let (_, field) = concept.attribute_field()?;
+        let every = ConceptDescriptor::of_attribute(&ConceptFieldDescriptor::required(
+            field
+                .descriptor()
+                .clone()
+                .with_cardinality(Cardinality::Many),
+        ));
+        compile_concept::<Self>(concept.clone(), concept_premises(&every), Vec::new()).ok()
+    }
+}
+
 /// The variable a field that declares a selective aggregator reads its relation's
 /// claims into when rules derive the relation: the selecting rule folds
 /// it into the field.
@@ -1475,6 +1537,12 @@ impl DeductiveRule {
         // A head of writes that is no concept's is read through its
         // writes, each its own relation.
         if !self.reduce().is_empty() || !self.is_shaped() {
+            return Ok(None);
+        }
+        // Nor is a relation that elects by what its candidates hold: the
+        // cover elects the newest.
+        let elects = |writes: &Writes| writes.assert.iter().any(|write| write.elect.is_some());
+        if self.writes().is_some_and(elects) {
             return Ok(None);
         }
         // A field read in a variable layer (`in: ?where`) asks each row's

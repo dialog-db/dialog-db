@@ -1,10 +1,10 @@
 //! The relations the notation names for itself, under `dialog.n`, by
 //! whether a stored rule may conclude them.
 //!
-//! The notation keeps two families of its own relations as any rule's
-//! conclusions are kept: a concept's derived fields, `dialog.n.c.<hash>`,
-//! and a fold's count, `dialog.n.f.<hash>`, each concluded by a rule it
-//! stores on the branch. Every other relation under `dialog.n` is laid:
+//! The notation keeps one family of its own relations as any rule's
+//! conclusions are kept: a fold's count, `dialog.n.f.<hash>`, concluded by
+//! a rule it stores on the branch. Every other relation under `dialog.n` is
+//! laid:
 //! concluded only by a rule laid over one query or on a session overlay
 //! (a select's report, `dialog.n.report.q<site>`, a select's head fold,
 //! `dialog.n.h.<hash>`), or not concluded by a
@@ -23,7 +23,10 @@ pub mod fold;
 pub const NAMESPACE: &str = "dialog.n";
 
 /// The prefix of a concept's derived field's domain,
-/// `dialog.n.c.<hash>/<field>`: a family a stored rule concludes.
+/// `dialog.n.c.<hash>/<field>`. No rule the notation makes concludes one:
+/// a build before 0.6 stored a concept with `max` or `min` in its head as
+/// two rules, the first of them concluding one, and such a rule is set
+/// aside.
 pub const DERIVED: &str = "dialog.n.c";
 
 /// The prefix of a derived field as the analyzer names it in the trees
@@ -90,16 +93,17 @@ pub const SEVERAL: &str = "dialog.n.several";
 pub const ALL: &str = "dialog.n.all";
 
 /// The families of the notation's relations a stored rule concludes: a
-/// concept's derived fields ([`DERIVED`]) and a fold's count
-/// ([`FOLDED`]). A relation of one is `<family>.<hash>/<name>`.
-pub const STORED: &[&str] = &[DERIVED, FOLDED];
+/// fold's count ([`FOLDED`]). A relation of one is
+/// `<family>.<hash>/<name>`.
+pub const STORED: &[&str] = &[FOLDED];
 
 /// The families of the notation's relations no stored rule concludes: a
 /// select's report, row and head fold, what a write that runs once reads, a view
-/// layer's rows, what `Live` writes on the session overlay, and the words
-/// of its expansions. A family not in [`STORED`] is laid whether listed
-/// here or not.
+/// layer's rows, what `Live` writes on the session overlay, the words
+/// of its expansions, and the derived fields nothing concludes any more. A
+/// family not in [`STORED`] is laid whether listed here or not.
 pub const LAID: &[&str] = &[
+    DERIVED,
     REPORTED,
     ROW,
     HEAD_FOLDED,
@@ -156,13 +160,13 @@ mod tests {
             "dialog.n.unrule/x",
             "dialog.n/x",
             "dialog.n.c/list/label",
+            "dialog.n.c.b75rl5thnpsb33q6hfu35xk5sa/rank",
             "dialog.n.cx.abc/y",
             "dialog.n.anything.new/y",
         ] {
             assert!(is_laid_only(laid), "{laid}");
         }
         for not in [
-            "dialog.n.c.b75rl5thnpsb33q6hfu35xk5sa/rank",
             "dialog.n.f.abc/count",
             "dialog.rule/invalid",
             "dialog.nx/y",

@@ -342,6 +342,9 @@ pub enum Unsayable {
         "it folds with `{0}`, and a rule writes a `count`, a `distinct` or a `list` of a variable"
     )]
     Fold(String),
+    /// An elector: which of a relation's values stands, `max` or `min`.
+    #[error("it elects the `{0}` of its relation, and no write of the form says how one elects")]
+    Elect(String),
     /// The type of a part of a list, where a premise beside it would say
     /// something else: under `unless`, or in what may be absent.
     #[error(

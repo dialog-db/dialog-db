@@ -247,7 +247,6 @@ async fn it_requires_a_field_the_head_concludes_by_itself() -> Result<()> {
         .submit(
             "(claim (:todo/pair any) :app.todo/pair)
              (claim (:todo/copy text) :app.todo/copy)
-             (concept (?t :c/greatest {:x ?x :top (max ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))
              (deduce (?t :todo/copy ?y)
                (?t :c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y}) (?t :todo/pair ?r))",
         )
@@ -256,13 +255,36 @@ async fn it_requires_a_field_the_head_concludes_by_itself() -> Result<()> {
         .submit(r#"(assert (t:1 :todo/pair {:x "with" :y "f"}))"#)
         .await?;
     assert_eq!(
-        notebook.submit("(select (?t :c/greatest ?v))").await?.0,
-        vec![r#"(t:1 :c/greatest {:top "f" :x "with"})"#]
-    );
-    assert_eq!(
         notebook.submit("(select (?t :todo/copy ?v))").await?.0,
         vec![r#"(t:1 :todo/copy "f")"#]
     );
+    Ok(())
+}
+
+/// A member a concept elects by is one of its record as any other: a row
+/// missing it is kept without it, as the same head with no elector keeps it.
+#[dialog_common::test]
+async fn it_keeps_a_row_missing_the_member_a_concept_elects_by() -> Result<()> {
+    for member in ["?y", "(max ?y)", "(min ?y)"] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(DEFINED).await?;
+        notebook.submit(TODOS).await?;
+        notebook
+            .submit(&format!(
+                "(concept (?t :c/top {{:x ?x :top {member}}}) (?t :c/opt {{:x ?x :y (option ?y)}}))"
+            ))
+            .await?;
+        let mut rows = notebook.submit("(select (?t :c/top ?v))").await?.0;
+        rows.sort();
+        assert_eq!(
+            rows,
+            vec![
+                r#"(t:1 :c/top {:top "f" :x "with"})"#,
+                r#"(t:2 :c/top {:x "without"})"#,
+            ],
+            "{member}"
+        );
+    }
     Ok(())
 }
 

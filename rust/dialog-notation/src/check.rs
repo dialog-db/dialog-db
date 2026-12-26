@@ -13,6 +13,7 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+use crate::phase::primitive::{Definition, Elector, The};
 use crate::written::{Segment, Written};
 use dialog_corpus::{Entity, Value};
 
@@ -520,7 +521,14 @@ fn checked_without(
             .iter()
             .any(|rule| laid.contains(&(*origin, rule.clone())))
     });
-    for (origin, error) in clashes(steps.iter().zip(forms.iter().copied()), &trees) {
+    let electing = stored
+        .iter()
+        .map(|(origin, tree, rules)| (*origin, tree, rules.clone()));
+    let electing = electors(&trial, electing);
+    for (origin, error) in clashes(steps.iter().zip(forms.iter().copied()), &trees)
+        .into_iter()
+        .chain(electing)
+    {
         checked.diagnostics.push(Diagnostic::refused(
             trees.get(origin).cloned(),
             vec![Segment::Item(origin)],
@@ -1216,7 +1224,13 @@ fn read_forms(
         let steps = compiled
             .iter()
             .flat_map(|(origin, _, steps)| steps.iter().map(|step| (step, *origin)));
-        late.extend(clashes(steps, &trees).into_iter().map(|(origin, error)| {
+        let electing = compiled
+            .iter()
+            .map(|(origin, tree, steps)| (*origin, tree, installed(steps)));
+        let clashing = clashes(steps, &trees)
+            .into_iter()
+            .chain(electors(analyzer, electing));
+        late.extend(clashing.map(|(origin, error)| {
             let written = trees.get(origin).cloned();
             Diagnostic::refused(written, vec![Segment::Item(origin)], error)
         }));
@@ -1390,6 +1404,74 @@ fn names(trees: &[Syntax]) -> BTreeMap<String, String> {
         .iter()
         .flat_map(crate::syntax::derived_names)
         .collect()
+}
+
+/// Each form of `document` whose rule says a relation elects otherwise
+/// than another of its rules does: one kept before the document, or one of
+/// an earlier form. The later is refused, naming both electors. A rule kept
+/// before and written again is the rule it is, whatever else says how the
+/// relation elects.
+///
+/// A rule the document retracts is not among those `analyzer` keeps
+/// ([`Analyzer::retract_first`]), and one a revoke takes is an `induce`,
+/// whose head never elects.
+fn electors<'t>(
+    analyzer: &Analyzer,
+    document: impl IntoIterator<Item = (usize, &'t Syntax, Vec<dialog_corpus::Entity>)>,
+) -> Vec<(usize, Error)> {
+    let of = |tree: &Syntax| -> Vec<(The, Elector)> {
+        Definition::read(tree)
+            .map(|definition| {
+                let heads = definition.assert.into_iter();
+                heads
+                    .filter_map(|fact| Some((fact.the, fact.elect?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // An entry of a keyed collection is a relation of its own: a key a
+    // rule binds is every entry's.
+    let meet = |one: &The, other: &The| match (one, other) {
+        (
+            The::Entry { domain, key, .. },
+            The::Entry {
+                domain: of,
+                key: at,
+                ..
+            },
+        ) => {
+            let bound = |key: &Syntax| !matches!(key, Syntax::Constant(_) | Syntax::Reference(_));
+            domain == of && (key == at || bound(key) || bound(at))
+        }
+        _ => one == other,
+    };
+    let mut held: Vec<(The, Elector)> = Vec::new();
+    let mut kept: BTreeSet<dialog_corpus::Entity> = BTreeSet::new();
+    for (rules, tree) in analyzer.kept_rules() {
+        held.extend(of(tree));
+        kept.extend(rules.iter().cloned());
+    }
+    let mut document: Vec<_> = document.into_iter().collect();
+    document.sort_by_key(|(origin, _, _)| *origin);
+    let mut clashes = Vec::new();
+    for (origin, tree, rules) in document {
+        if !rules.is_empty() && rules.iter().all(|rule| kept.contains(rule)) {
+            continue;
+        }
+        for (the, elector) in of(tree) {
+            match held
+                .iter()
+                .find(|(known, by)| meet(known, &the) && *by != elector)
+            {
+                Some((_, by)) => clashes.push((
+                    origin,
+                    Error::Electors(the.form().to_string(), by.shown(), elector.shown()),
+                )),
+                None => held.push((the, elector)),
+            }
+        }
+    }
+    clashes
 }
 
 /// Each form of `steps` whose report relation is named as one of an
@@ -1784,6 +1866,8 @@ mod tests {
             Error::ClaimLayer(..) => "claim-layer",
             Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",
+            Error::Electors(..) => "electors",
+            Error::ElectsEvery(..) => "elects-every",
             Error::Disjoint(..) => "disjoint",
             Error::Supplants(..) => "supplants",
             Error::RetractedPart(..) => "retracted-part",

@@ -658,6 +658,7 @@ impl Asking<'_> {
                 at: at.clone(),
                 pair: Some(index),
                 made: false,
+                elect: None,
             };
             // A keyed entry's map is its key and value, no record. A
             // pattern is taken apart as the claim reads it, a member that

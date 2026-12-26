@@ -927,6 +927,12 @@ impl Analyzer {
         self.ruled.push(kept);
     }
 
+    /// The analyzed trees of the rules kept on a branch through this
+    /// analyzer, each with the entities it was installed as.
+    pub(crate) fn kept_rules(&self) -> &[(Vec<dialog_corpus::Entity>, crate::syntax::Syntax)] {
+        &self.stored
+    }
+
     /// Do to the rules kept what `ruled` does.
     fn rule(&mut self, ruled: &Ruled) {
         let (rules, tree, definitions, derivations) = match ruled {

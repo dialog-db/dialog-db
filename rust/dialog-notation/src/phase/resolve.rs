@@ -440,6 +440,11 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
     ] {
         for (at, member) in members.iter().enumerate() {
             if let Some(fact) = primitive_fact(member)? {
+                let fact = Fact {
+                    elect: member.elect.clone(),
+                    ..fact
+                };
+                singly(&fact, member)?;
                 if matches!(role, Role::Write | Role::Retract)
                     && (fact.layer == Syntax::Blank || fact.layer == super::primitive::every())
                 {
@@ -481,6 +486,7 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
                 (role, _) => role,
             };
             let (fact, mut used) = fact(member, relations, role, unmarked)?;
+            singly(&fact, member)?;
             placed(&fact, member)?;
             if set == "assert" {
                 conclusion_layer(&fact, member, core.kind)?;
@@ -2798,6 +2804,23 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
     }
 }
 
+/// Refuse `fact`, a head that says how its relation elects, where the
+/// relation holds every value of a subject: nothing is elected there.
+fn singly(fact: &Fact, member: &Member) -> Result<(), Refusal> {
+    match (&fact.elect, fact.selector) {
+        (None, _) | (Some(_), Selector::One) => Ok(()),
+        (Some(elector), _) => Err((
+            member.written(&[]),
+            Error::ElectsEvery(
+                fact_parts(&member.form)
+                    .and_then(|(_, relation, _)| relation.as_label())
+                    .map_or_else(|| fact.the.form().to_string(), |name| format!(":{name}")),
+                elector.shown(),
+            ),
+        )),
+    }
+}
+
 /// The fact `member`, a fact of one relation in short names, resolves
 /// to as `role`, and its use. A fact written with no entity that was
 /// given none ([`super::subject`]), one a rule retracts, is refused
@@ -3072,6 +3095,7 @@ fn resolved(
         of: subject.clone(),
         is,
         deduced: None,
+        elect: member.elect.clone(),
     };
     let used = Use {
         name: keyword(name),

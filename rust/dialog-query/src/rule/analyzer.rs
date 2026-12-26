@@ -496,7 +496,7 @@ fn head_mismatch(
 /// through the band. Every other type is a stratum of its own: a text
 /// field reads no symbol and no entity. `None` when the body binds
 /// nothing it knows (an empty set) or something the field reads.
-fn disjoint(present: Primitive, target: Primitive) -> Option<ValueType> {
+pub(crate) fn disjoint(present: Primitive, target: Primitive) -> Option<ValueType> {
     let mut readable = target;
     if target.intersect(Primitive::NUMBERS).is_some() {
         readable = readable.union(Primitive::NUMBERS);

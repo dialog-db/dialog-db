@@ -3,7 +3,9 @@
 //! fact with no subject came to be read by the core rather than by rules
 //! about syntax (#1232). A rule is stored under its identity, so one that
 //! moved would leave a replica holding two rules where its author wrote
-//! one: each is what it was.
+//! one: each is what it was. A concept of the greatest or the least is the
+//! exception: it was a pair of rules, and is one that says how its
+//! relation elects (#1237).
 //!
 //! Every shape is written several ways, its premises in another order
 //! and its variables by other names, and every way is one rule.
@@ -203,19 +205,13 @@ const SHAPES: &[Shape] = &[
         "a concept of the greatest",
         &["(concept (?t :xyz.n/best {:x ?x :rank (max ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
-        &[
-            "deduce rule:5pbrRpTzV3rjYDGHi31WvMTpzMQKV7kKLn3M9RjYj7Ed",
-            "deduce rule:4P8dQhpioa4ccy2w3xMdRp8oYyCSKiJXfhJPddk6CMGn",
-        ],
+        &["deduce rule:7v2xtc2MwFK5xEGrxzJncggUCdoHCXn5TfGfzvVj59Au"],
     ),
     (
         "a concept of the least",
         &["(concept (?t :xyz.n/best {:x ?x :rank (min ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
-        &[
-            "deduce rule:8bcMtZ12vTCRX4fxjSFk8aVuf2oxiYSDehzEEqnrpTX8",
-            "deduce rule:8UBUCjmu8qiJ8nhpG6SexewNXktvmUQXcuwYk37XpKdT",
-        ],
+        &["deduce rule:7tF7rrVWKnzmo7Zj1d7KTunLboK265GBAWLfh8VyiLSx"],
     ),
 ];
 

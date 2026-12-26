@@ -69,6 +69,7 @@ pub(crate) fn given(core: &Core) -> Given {
             at: at.at.clone(),
             pair: at.pair,
             made: true,
+            elect: None,
         });
         Some(fact)
     };

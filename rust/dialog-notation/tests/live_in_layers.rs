@@ -93,8 +93,8 @@ fn programs() -> Vec<(String, &'static str)> {
         ),
         // The greatest key of the window.
         (
-            format!("(concept (w:1 :o/row* {{:k (max ?k) :b ?p}}) {WINDOW} (w:1 :w/pre ?p))"),
-            SELECT,
+            format!("(concept (w:1 :o/row {{:k (max ?k) :b ?p}}) {WINDOW} (w:1 :w/pre ?p))"),
+            "(select (?i :o/row {:k ?k :b ?b}))",
         ),
     ]
 }
@@ -406,14 +406,19 @@ async fn it_keeps_a_live_query_where_a_value_moves_to_another_layer() -> Result<
 async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()> {
     let pinned = "(deduce (?x :d/a ?v) (?x :g/a ?v :in memory:a))";
     let body = "(e:0 :g/a ?lo :in ?l) (?x :d/a ?v :in ?l) (?lo <= ?v)";
-    let greatest = format!("{pinned} (concept (?x :o/row* {{:v (max ?v)}}) {body})");
+    let greatest = format!("{pinned} (concept (?x :o/row {{:v (max ?v)}}) {body})");
     let every = format!("{pinned} (concept (?x :o/row* {{:v ?v}}) {body})");
     let through = "(deduce (?x :d/r* ?y) (?x :g/p ?y :in _))
         (deduce (?x :d/b* ?v) (?x :d/r* ?y) (?y :g/a ?v))";
     let facts = "(assert (e:0 :g/a 2 :in :session)) (assert (e:4 :g/a 3 :in memory:a))";
     let row = "(select (?x :o/row* ?r :in memory:a))";
     keeps(&[
-        (&greatest, row, facts, &["(assert (e:0 :g/a 4))"]),
+        (
+            &greatest,
+            "(select (?x :o/row ?r :in memory:a))",
+            facts,
+            &["(assert (e:0 :g/a 4))"],
+        ),
         (&every, row, facts, &["(assert (e:0 :g/a 4))"]),
         (
             through,

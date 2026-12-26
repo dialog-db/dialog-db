@@ -82,6 +82,8 @@ mod effect;
 mod effect_trigger;
 #[path = "election.rs"]
 mod election;
+#[path = "elector.rs"]
+mod elector;
 #[path = "engine_rules.rs"]
 mod engine_rules;
 #[path = "equalities.rs"]

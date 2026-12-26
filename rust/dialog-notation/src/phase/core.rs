@@ -29,7 +29,7 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
-use super::primitive::Fact;
+use super::primitive::{Elector, Fact};
 use super::{Refusal, is_fact, member, members, set, subjectless};
 
 /// Which core form: a rule that deduces, a rule that writes, or a write
@@ -92,6 +92,10 @@ pub struct Member {
     /// written form is it: [`at`](Self::at) is then the form the rule
     /// rewrote, and a way inside the member is said there.
     pub made: bool,
+    /// How the relation elects, where the member is a head that says so,
+    /// `{:at (max ?at)}`: [`form`](Self::form) is then the head without
+    /// it, `{:at ?at}`, which every phase reads as any other.
+    pub elect: Option<Elector>,
 }
 
 impl Member {
@@ -102,7 +106,70 @@ impl Member {
             at,
             pair: None,
             made: false,
+            elect: None,
         }
+    }
+
+    /// This member, a head, with its elector taken out of its form.
+    fn electing(self) -> Result<Self, Refusal> {
+        let taken = |value: &Syntax, at: &[Segment]| {
+            Elector::taken(value).map_err(|error| (self.written(at), error))
+        };
+        let Syntax::Application(subject, operand) = &self.form else {
+            return Ok(self);
+        };
+        let mut operand = operand.clone();
+        let elector = if let Ok(Some(fact)) = Fact::read(&self.form) {
+            let Some((is, elector)) = taken(&fact.is, &[])? else {
+                return Ok(self);
+            };
+            return Ok(Member {
+                form: Fact { is, ..fact }.form(),
+                elect: Some(elector),
+                ..self
+            });
+        } else if is_fact(&self.form) && !subjectless(&self.form) {
+            let Some((value, elector)) = operand
+                .items
+                .get(1)
+                .map(|value| taken(value, &[Segment::Item(1)]))
+                .transpose()?
+                .flatten()
+            else {
+                return Ok(self);
+            };
+            operand.items[1] = value;
+            elector
+        } else {
+            return Ok(self);
+        };
+        Ok(Member {
+            form: Syntax::Application(subject.clone(), operand),
+            elect: Some(elector),
+            ..self
+        })
+    }
+
+    /// The member as it is written, its elector in its value.
+    fn spelled(&self) -> Syntax {
+        let Some(elector) = &self.elect else {
+            return self.form.clone();
+        };
+        if let Ok(Some(fact)) = Fact::read(&self.form) {
+            return Fact {
+                elect: Some(elector.clone()),
+                ..fact
+            }
+            .form();
+        }
+        let mut form = self.form.clone();
+        if let Some(value) = form
+            .operand_mut()
+            .and_then(|operand| operand.items.get_mut(1))
+        {
+            *value = elector.written(value);
+        }
+        form
     }
 
     /// The way, inside the written form, to the part of this member at
@@ -181,9 +248,8 @@ impl Core {
     /// true) :description "…")`; one of a fact of several relations
     /// holds the set of its facts, as the reader gives such a fact.
     pub fn form(&self) -> Syntax {
-        let forms = |members: &[Member]| -> Vec<Syntax> {
-            members.iter().map(|member| member.form.clone()).collect()
-        };
+        let forms =
+            |members: &[Member]| -> Vec<Syntax> { members.iter().map(Member::spelled).collect() };
         if self.kind.once() {
             let mut written = forms(&self.assert);
             written.extend(forms(&self.retract));
@@ -279,6 +345,7 @@ impl Core {
                 at: vec![Segment::Item(0)],
                 pair: several.then_some(pair),
                 made: false,
+                elect: None,
             };
             match kind {
                 Kind::Retract => core.retract.push(member),
@@ -421,6 +488,13 @@ impl Core {
             }
         }
         core.order();
+        if kind == Kind::Deduce {
+            core.assert = core
+                .assert
+                .into_iter()
+                .map(Member::electing)
+                .collect::<Result<_, _>>()?;
+        }
         // A rule is one form or the other, and a deduction is never
         // retracted: it is concluded again the next time it is asked
         // for.
@@ -463,6 +537,7 @@ fn placed(part: &Syntax, path: Path, into: &mut Vec<Member>) {
             at: path.clone(),
             pair: Some(pair),
             made: false,
+            elect: None,
         })),
         None => into.push(Member::at(part.clone(), path)),
     }

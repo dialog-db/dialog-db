@@ -15,9 +15,9 @@
 //! - Every selector shape naming no relation (an entity, a value, an
 //!   attribute prefix reaching `dialog.n`, a name, a name shape, a
 //!   range), through a branch's claims and through a stack reading a
-//!   durable layer, answers no peer's fact under a laid relation, and
-//!   still answers the facts under a stored family (`dialog.n.c`) and
-//!   under a namespace that only shares the first bytes (`dialog.notes`).
+//!   durable layer, answers no peer's fact under a laid relation or a
+//!   stored family (`dialog.n.f`), and still answers the facts under a
+//!   namespace that only shares the first bytes (`dialog.notes`).
 //!
 //! Each runs on the volatile and the filesystem providers, and each
 //! passes at af484046f. With `stored_body`'s `Laid::Only` arm put back to
@@ -70,10 +70,10 @@ const LAID: &[&str] = &[
     "dialog.n.zzz/x",
 ];
 
-/// A concept's derived field: a family of stored rules. No fact is stored
-/// under one on purpose, and a peer's would pass for what the rule derives
-/// (#1055), so a read answers it no more than one under a laid relation.
-const DERIVED: &str = "dialog.n.c.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
+/// A fold's count: a family of stored rules. No fact is stored under one on
+/// purpose, and a peer's would pass for what the rule derives (#1055), so a
+/// read answers it no more than one under a laid relation.
+const FOLDED: &str = "dialog.n.f.aaaaaaaaaaaaaaaaaaaaaaaaaa/title";
 
 /// A relation that shares `dialog.n`'s first bytes and is no notation's.
 const NOTES: &str = "dialog.notes/x";
@@ -411,7 +411,7 @@ async fn wildcard_shapes_scenario<S: PeerSpace>(
     let (repo, branch) = fixture(operator, peer).await?;
     let mut changes = Changes::new();
     let z = Value::String("Z".into());
-    for relation in LAID.iter().chain([&DERIVED, &NOTES]) {
+    for relation in LAID.iter().chain([&FOLDED, &NOTES]) {
         let the: dialog_corpus::Relation = relation.parse()?;
         changes.associate(the.clone(), doc(9), z.clone(), Cardinality::Many);
         changes.associate_in(notes(), the, doc(9), z.clone(), Cardinality::Many);

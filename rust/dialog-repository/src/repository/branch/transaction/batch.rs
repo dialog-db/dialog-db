@@ -2448,8 +2448,12 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// rule the commit brings that reads would set aside so, for any relation
 /// it concludes, is refused, since its author can act on it here.
 ///
-/// So is one closing a cycle that makes a value deeper each time round
-/// (`RuleError::Deepens`), which reads would set a rule aside over. Every
+/// So is a commit writing a rule that puts a relation electing by `max` or
+/// `min` on a cycle of rules (`RuleError::ElectedRecursion`,
+/// [`ElectedCycle`]), whichever rule of the cycle was there first.
+///
+/// So is one closing any other cycle that makes a value deeper each time
+/// round (`RuleError::Deepens`), which reads would set a rule aside over. Every
 /// other cycle through an absence test is accepted, and a rule of it set
 /// aside.
 ///
@@ -2469,6 +2473,7 @@ fn retracts_into_layers(shares: &[(Entity, Changes)]) -> bool {
 /// commit.
 ///
 /// [`QuarantineReason::TypedRecursion`]: dialog_query::session::QuarantineReason::TypedRecursion
+/// [`ElectedCycle`]: dialog_query::session::ElectedCycle
 async fn refuse_recursion(
     composite: &Composite,
     metadata: Ephemeral,

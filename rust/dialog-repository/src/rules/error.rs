@@ -25,7 +25,9 @@ use dialog_corpus::{
 use dialog_query::attribute::The;
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
-use dialog_query::session::{Deepening, ProgramAnalysis, Quarantine, QuarantineReason};
+use dialog_query::session::{
+    Deepening, ElectedCycle, ProgramAnalysis, Quarantine, QuarantineReason,
+};
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
@@ -216,6 +218,27 @@ pub enum RuleError {
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
     },
+    /// The rule would put an elector (`max` or `min` in a rule's head) on
+    /// a cycle of rules: the relation elects by what its candidates hold,
+    /// so which one stands is known once every candidate is derived, and
+    /// here a candidate is derived from the one that stands. A commit
+    /// writing it is refused: the rule elects a relation the cycle reads,
+    /// or concludes on the cycle and reads it, or puts in force one that
+    /// does. The rule refused is the first of the commit's, by identity,
+    /// that does beside those before it.
+    ///
+    /// It is judged of the rules held and written, and not by when any was
+    /// installed. Rules that meet by a pull are refused by nobody: one of
+    /// them is set aside, for [`Cycle`](Self::Cycle).
+    ElectedRecursion {
+        /// The relation the rule concludes that is on the cycle, or the
+        /// least it concludes where none is.
+        concept: Entity,
+        /// The least relation the cycle elects and reads.
+        relation: Entity,
+        /// The concepts of the cycle, sorted.
+        cycle: Vec<Entity>,
+    },
 }
 
 impl RuleError {
@@ -261,6 +284,7 @@ impl RuleError {
             RuleError::Cycle { .. } => "cycle",
             RuleError::ReadsItself { .. } => "reads-itself",
             RuleError::TypedRecursion { .. } => "typed-recursion",
+            RuleError::ElectedRecursion { .. } => "elected-recursion",
         }
     }
 
@@ -278,6 +302,7 @@ impl RuleError {
                 | RuleError::Deepens { .. }
                 | RuleError::ReadsItself { .. }
                 | RuleError::TypedRecursion { .. }
+                | RuleError::ElectedRecursion { .. }
                 | RuleError::Needs { .. }
                 | RuleError::NeedsUnlisted { .. }
         )
@@ -322,6 +347,15 @@ impl RuleError {
             .or(concluded.first())
             .cloned()
             .unwrap_or_else(|| rule.conclusion().this())
+    }
+
+    /// Why `rule`, written, is refused: it puts an elector on `on`.
+    pub(crate) fn elected_recursion(rule: &DeductiveRule, on: ElectedCycle) -> Self {
+        RuleError::ElectedRecursion {
+            concept: Self::concluded_on(rule, &on.cycle),
+            relation: on.relation,
+            cycle: on.cycle,
+        }
     }
 
     /// This error, naming the rules held that it is refused for though
@@ -388,6 +422,7 @@ impl RuleError {
             | RuleError::Deepens { .. }
             | RuleError::ReadsItself { .. }
             | RuleError::TypedRecursion { .. }
+            | RuleError::ElectedRecursion { .. }
             | RuleError::Needs { .. }
             | RuleError::NeedsUnlisted { .. } => None,
             own => Some(own.to_string()),
@@ -535,6 +570,25 @@ impl Display for RuleError {
                 }
                 Ok(())
             }
+            RuleError::ElectedRecursion {
+                concept,
+                relation,
+                cycle,
+            } => {
+                write!(
+                    f,
+                    "concluding {concept} puts {relation} on a loop of rules through"
+                )?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                write!(
+                    f,
+                    ", and a rule elects {relation} by max or min, which needs every candidate \
+                     before any rule reads the one elected: leave the elector out, or read \
+                     what it elects from in place of {relation}"
+                )
+            }
         }
     }
 }
@@ -663,7 +717,7 @@ fn reserved_conclusion(rule: &DeductiveRule) -> Option<String> {
 /// Whether a rule concludes relations only the notation's laid rules
 /// may conclude ([`dialog_query::notation::is_laid_only`]: a select's
 /// report, a view layer's rows, any relation under `dialog.n` but a
-/// concept's derived fields and a fold's count). A rule laid over a query
+/// fold's count). A rule laid over a query
 /// or on a session overlay may conclude one; one stored on a branch may
 /// not, since it would change what the notation's own answers say
 /// ([`RuleError::Reserved`]).
@@ -742,8 +796,8 @@ pub(crate) fn stored(judged: Result<Hydrated, RuleError>) -> Result<Hydrated, Ru
 
 /// Refuse a commit writing a fact under a relation only the notation's
 /// laid rules conclude ([`is_laid_only`]: a select's report, a view
-/// layer's rows, any relation under `dialog.n` but a concept's derived
-/// fields and a fold's count), into any layer: the primary, a durable
+/// layer's rows, any relation under `dialog.n` but a fold's
+/// count), into any layer: the primary, a durable
 /// layer, a session layer or a channel. What a read of one answers comes
 /// from the rules laid over it alone, and a stored fact there would say
 /// something no rule derived. The primary's tree refuses it as any

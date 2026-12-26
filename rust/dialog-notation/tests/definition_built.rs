@@ -18,7 +18,7 @@ use dialog_query::definition::{BuildError, Definition, Unsayable};
 use dialog_query::proposition::shaped::{Read, Selected, Shaped};
 use dialog_query::resolver::{ResolverQuery, TreeEntryQuery};
 use dialog_query::rule::canonical::Label;
-use dialog_query::rule::write::{Fold, Write, Writes};
+use dialog_query::rule::write::{Elect, Fold, Write, Writes};
 use dialog_query::selective::Selective;
 use dialog_query::type_system::Type as Kind;
 use dialog_query::types::Any;
@@ -1197,6 +1197,38 @@ fn it_refuses_a_rule_the_grammar_does_not_have() {
             "dialog.n.f.abc/count".into()
         )))
     );
+}
+
+/// A rule that names an elector is refused, whether a member ranks or the
+/// value does: the form without it would be another rule, which elects the
+/// newest.
+#[dialog_common::test]
+fn it_refuses_a_rule_that_elects() {
+    let record =
+        MapPattern::new([(Value::from("at".to_string()), var("out").into())]).expect("a pattern");
+    let whole = Elect {
+        apply: Selective::Max,
+        member: None,
+    };
+    let cases: [(Elect, Option<Type>, Pattern, &str); 2] = [
+        (whole, Some(Type::String), var("out").into(), "max"),
+        (Elect::least("at"), None, Pattern::Map(record), "min"),
+    ];
+    for (elect, held, is, named_as) in cases {
+        let write = Write::new(
+            attribute(the!("demo.probe/out"), Cardinality::One, held),
+            var("this"),
+            is,
+        );
+        let rule = DeductiveRule::deduce(vec![write.electing(elect)], vec![named()]);
+        assert_eq!(
+            Definition::try_from(&rule.expect("a rule")),
+            Err(BuildError::Write {
+                the: "demo.probe/out".into(),
+                why: Unsayable::Elect(named_as.into()),
+            })
+        );
+    }
 }
 
 /// The relation of a fold is derived by one rule, which its name is made of,
