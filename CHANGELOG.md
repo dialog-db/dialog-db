@@ -1790,6 +1790,36 @@ and its answers depend on what had arrived.
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
 
+### Breaking: the claim a rule writes into does not decide which numbers meet
+
+[#1944](https://github.com/dialog-db/dialog-db/pull/1944), for [#1807](https://github.com/dialog-db/dialog-db/issues/1807).
+
+`:b/any` is claimed `any` and holds `3.5`, and `:b/two` holds `3`. The premises
+`(?b :b/any ?n) (?b :b/two ?n)` answer nothing in a select, since `3.5` is not
+`3`. In a rule written into an `integer` claim they answered `3`: the claim's
+type was put on the read, which then saw `3.5` as `3` before the two were
+compared. A length of 3 beside a stored `3.5` met it in a select too. Now the
+premises are compared first, by the exact numbers, and the claim then sees the
+number they met in through its type.
+
+What this changes for you:
+
+- **Results differ**: a rule that reads one number twice, or beside a length, a
+  count or another number a premise makes, answers the rows its premises answer
+  in a select. `3.5` beside `3` is no row, whatever claim it is written into.
+- `3.5` read twice and written into an `integer` or a `natural` claim is `3`, as
+  before. Into `any` or `float` it is `3.5`.
+- The same holds under `unless`: `(unless (?b :b/two ?n))` with `3` there does
+  not leave out a `3.5`.
+- It holds for what a rule writes as a member of a record, for an effect, for
+  variables tied by `=`, and for every number type, sized ones among them.
+- What is no number is still not written into a claim of one.
+- A rule that reads its number once, with none of it under `unless`, is as it
+  was, and so is its identity.
+
+Why: which rows a rule has is decided by its premises. A type says how a
+reader sees a number, and the reader here is the claim.
+
 ### A number looked up by its value answers in the layer that holds it
 
 [#1815](https://github.com/dialog-db/dialog-db/pull/1815), for [#1806](https://github.com/dialog-db/dialog-db/issues/1806).
@@ -17692,6 +17722,15 @@ and names the rule.
   changes its identity. A rule tying a count or a length to a number of another
   type, written by this release, is set aside and reported by an older one that
   cannot type it.
+- **Numbers that premises meet in** (#1944): nothing stored is rewritten. A rule
+  or an effect of the notation that reads a number of `any` beside another read
+  of it, or beside a number a premise makes, and writes it into a claim of a
+  number now says the type on what it writes and not on what it reads. Submitted
+  again it is another rule than the one stored before. An effect submitted again
+  under its name replaces the earlier one. A rule with no name stands beside it,
+  and the earlier one goes on answering `3` for `3.5` beside `3` until it is
+  retracted. A rule built in Rust or from JSON, whose reads say `any`, keeps its
+  identity, and answers as this release says from the upgrade on.
 - A stored rule that divides, one stored by 0.5.0 included, keeps its identity,
   and nothing is rewritten or has to be run. It answers by the rules of this release: `1.5` for a
   `natural8` 3 by 2, where it answered `1.0`, and nothing for a division by
