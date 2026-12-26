@@ -1041,6 +1041,26 @@ What this changes for you:
 Why: a row that nothing stored gives any more is a wrong answer, and it
 stayed until the query was opened again.
 
+### A poll of a live query answers as of one head
+
+[#1827](https://github.com/dialog-db/dialog-db/pull/1827), for [#678](https://github.com/dialog-db/dialog-db/issues/678).
+
+A poll that finds many entities touched evaluates its query once for each.
+Each evaluation read the branch at the head it stood at by then, and a stack's
+layers likewise, so a commit landing in the middle gave rows of two heads in
+one answer. The next poll put it right.
+
+What this changes for you:
+
+- What a poll answers held at one head: the one it found when it began. A
+  commit, or a write into a memory layer or into the session overlay, that
+  lands while it reads is answered by the next poll.
+- Through a stack each durable layer is read where that head points it, and
+  each memory layer as it stood then.
+- A poll asks the store for what it asked before.
+
+Why: an answer made of two heads is one no reader could have been given.
+
 ### Breaking: a many-valued read in a free layer answers a row for each layer holding a claim
 
 [#1246](https://github.com/dialog-db/dialog-db/pull/1246) (fixes #1007).
