@@ -176,3 +176,13 @@ async fn zz_twice() -> Result<()> { let pair = test_session_with_peer().await; l
     let q = |the: &str, of: &str, is: &str| -> Result<Premise> { Ok(Premise::Assert(Proposition::Attribute(Box::new(AttributeQuery::new(Term::from(QueryRelation::from(the.parse::<Relation>()?)), Term::<Entity>::var(of), Term::var(is), Term::blank(), Some(dialog_query::Cardinality::Many)))))) };
     let two = PremiseQuery::new(vec![q("dialog.rule/error", "of", "is")?, q("dialog.rule/invalid", "of", "why")?], ["of", "is"])?;
     let s = stack.query(); let (rows, report) = s.select(two).perform(env).try_report().await?; println!("two reports: {} rows, layers left out {}: {:?}", rows.len(), left(&report), report.entries().iter().map(|e| format!("{e:?}").chars().take(120).collect::<String>()).collect::<Vec<_>>()); Ok(()) }
+/// A poll given up after `k` steps once every block is there, then polls that run to their end.
+#[tokio::test(flavor = "multi_thread")]
+async fn zz_drop() -> Result<()> { use std::future::Future; let root = tempfile::tempdir()?; let pair = filesystem_session_with_peer(root.path()).await?; let env = &pair.0; let mut tally = std::collections::BTreeMap::new();
+    for k in 0..60usize { let c = case(&pair, 1, 1, 200).await?; let stack = c.branch.stack().perform(env).await?; let mut sub = stack.subscription(facts("dialog.rule/error", None)?); sub.poll(env).await?; let before = format!("{} rows {} left", sub.results().len(), left(sub.report()));
+        for b in c.blocks.iter().flatten().cloned() { ArchiveScope::new(Subject::from(c.repo.did())).index().put(b).perform(env).await?; }
+        let mut done = false; { let mut poll = Box::pin(sub.poll(env)); for _ in 0..k { if std::future::poll_fn(|cx| std::task::Poll::Ready(poll.as_mut().poll(cx).is_ready())).await { done = true; break } tokio::time::sleep(std::time::Duration::from_millis(3)).await; } }
+        let dropped = format!("{} rows {} left", sub.results().len(), left(sub.report())); let mut after = String::new(); for _ in 0..3 { after = short(sub.poll(env).await, |d| format!("{}", d.is_some())).chars().take(60).collect(); }
+        let q = stack.query(); let a = short(q.select(facts("dialog.rule/error", None)?).perform(env).try_report().await, |(r, p)| format!("{} rows {} left", r.len(), left(&p)));
+        tally.entry(format!("before {before} | {} | {dropped} | after three polls {} rows {} left | a read {a}", if done { "finished" } else { "given up" }, sub.results().len(), left(sub.report()))).or_insert(vec![]).push(k); }
+    for (k, v) in tally { println!("DROP {k}: steps {v:?}"); } Ok(()) }

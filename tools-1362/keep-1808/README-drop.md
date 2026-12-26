@@ -1,0 +1,1 @@
+`zz1808b.rs`, for the head ef8149b4f, as a module `zz1808` of `rust/dialog-repository/src/repository/branch`: `zz_drop` gives a poll up after k steps while the blocks of a layer have just arrived, and asks what the subscription answers after it.
