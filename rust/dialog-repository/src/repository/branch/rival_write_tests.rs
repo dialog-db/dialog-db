@@ -6,7 +6,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_corpus::{Entity, Statement, Value};
-use dialog_peer::helpers::{test_repo, test_session_with_peer};
+use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::query::Output as _;
 use dialog_query::{ConceptQuery, InductiveRule, Parameters, Term, the};
@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::Download;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::test_repo;
 use crate::repository::branch::Branch;
 
 /// `out/label` of whoever is named is the name.
@@ -59,8 +60,8 @@ async fn label<S: PeerSpace>(branch: &Branch, session: &Peer<S, Session>) -> Res
         "with": { "label": { "the": "out/label", "as": "text:" } }
     }))?;
     let query = ConceptQuery { predicate, terms };
-    let rows = branch.query().select(query).perform(session);
-    let rows = rows.try_vec().await?;
+    let answers = branch.query();
+    let rows = answers.select(query).perform(session).try_vec().await?;
     let labels = rows.iter().filter_map(|row| row.source().value_of("label"));
     Ok(labels.cloned().collect())
 }
