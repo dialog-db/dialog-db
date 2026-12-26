@@ -226,10 +226,10 @@ mod number_grid;
 mod number_meet;
 #[path = "numbers.rs"]
 mod numbers;
-#[path = "one_answer.rs"]
-mod one_answer;
 #[path = "older_reports.rs"]
 mod older_reports;
+#[path = "one_answer.rs"]
+mod one_answer;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]

@@ -559,8 +559,9 @@ impl Among {
                 Some(Among::Entities(a.union(b).cloned().collect()))
             }
             (Among::Shapes(a), Among::Shapes(b)) => {
-                let shared: BTreeSet<_> = a.intersection(b).cloned().collect();
-                (!shared.is_empty()).then_some(Among::Shapes(shared))
+                Some(a.intersection(b).cloned().collect::<BTreeSet<_>>())
+                    .filter(|shared| !shared.is_empty())
+                    .map(Among::Shapes)
             }
             _ => None,
         }
