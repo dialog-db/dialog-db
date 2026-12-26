@@ -14,6 +14,51 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a derived value is as new as the newest fact that contributed to it
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1852](https://github.com/dialog-db/dialog-db/issues/1852).
+
+Where a relation of one value holds a stored value and a rule derives another,
+or two rules derive two, a read gives the newest. A derived value now is as
+new as the newest fact its rule read, whichever premise read it, and a count,
+a sum or an average as the newest fact it was computed from. It used to be as
+new as the one fact its value came from, and a computed value was older than
+anything stored.
+
+What this changes for you:
+
+- A stored total gives way to the count once an item is added after it. It
+  used to hide the count for good.
+- A stored label gives way to a derived one once any fact the rule reads is
+  written after it: with a label that is the name of the next item, choosing
+  another next item is enough. Writing the label again puts the stored one
+  back in front.
+- Of two rules that derive one relation, the value of the rule that read the
+  newer fact is given, even where the value itself comes from an older one. So
+  a write to any premise of a rule, a flag say, can change which rule's value
+  is read. Where both read the same newest fact, the value that comes from the
+  newer fact is given, as before.
+- A fact of the `:session` layer is newer than anything committed, so a value
+  derived from one is read before a stored one, even one written later, until
+  the session's fact is gone.
+- `max`, `min`, `top` and `last` choose as before. What they choose is as new
+  as the newest fact of the row it was in, which is the row's, not the group's.
+- A value derived because a fact was retracted, by `unless` or by a count of
+  what is left, is no newer for it: a retraction leaves nothing a read can see.
+  A value stored before it still hides the derived one, as before.
+- `Standing::version` is no longer a public field: build a standing with
+  `Standing::new`, and ask `Standing::is_versioned`.
+
+Why: "the newest is read" has to compare when each value last changed. A
+stored value that was right when it was written stayed in front of a derived
+one that had changed since.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A replica on an
+  older release holds the same facts, and may read another of the competing
+  values from them until it is upgraded.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).

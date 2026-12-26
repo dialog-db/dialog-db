@@ -1965,9 +1965,10 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row_read_in_a_free_laye
 /// A relation of one value that two rules derive answers one and the same
 /// value a subject in every read, where every premise reads every layer.
 /// One commit writes both values, so they stand level, and one rule cites
-/// a second fact of another layer: the tie is broken by the value alone,
-/// as where every fact lies in the primary, and not by which came first or
-/// by what else a rule cited. So the order of the rules and the names of
+/// a second fact of that commit, in this layer or another durable one: the
+/// tie is broken by the value alone, and not by which came first. A fact of
+/// the session stands newer than any commit, so the rule that cites one
+/// there is the newer and wins. The order of the rules and the names of
 /// their variables change nothing, asked once and kept current.
 #[dialog_common::test]
 async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
@@ -1982,6 +1983,7 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
         ]
     };
     let mut answers: Vec<Vec<String>> = Vec::new();
+    let mut beside_session: Vec<Vec<String>> = Vec::new();
     for name in ["x", "zz", "a1"] {
         for swapped in [false, true] {
             for layer in [":memory", ":session", "memory:a"] {
@@ -2016,7 +2018,10 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
                     let rows = replica.rows(&kept.select).await?;
                     assert_eq!(kept.poll(&replica).await?, rows, "{said}, kept");
                     assert_eq!(rows.len(), 8, "{said}");
-                    answers.push(rows);
+                    match layer {
+                        ":session" => beside_session.push(rows),
+                        _ => answers.push(rows),
+                    }
                 }
             }
         }
@@ -2025,6 +2030,10 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
     assert_eq!(answers.len(), 1, "one answer in every read: {answers:?}");
     let of = |letter: char| answers[0].iter().filter(|row| row.contains(letter)).count();
     assert!(of('N') > 0 && of('A') > 0, "neither rule wins every tie");
+    beside_session.dedup();
+    assert_eq!(beside_session.len(), 1, "{beside_session:?}");
+    let newer = |row: &String| row.contains('N');
+    assert!(beside_session[0].iter().all(newer), "{beside_session:?}");
     Ok(())
 }
 

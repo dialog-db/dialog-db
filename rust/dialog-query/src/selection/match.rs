@@ -1,7 +1,7 @@
 use futures_util::stream::once;
 use std::sync::Arc;
 use std::sync::{LazyLock, OnceLock};
-use std::{iter, mem};
+use std::{iter, mem, ptr};
 
 use crate::Claim;
 use crate::corpus::Value;
@@ -245,6 +245,48 @@ fn probe<'a, T>(entries: &'a [(Arc<str>, T)], key: &str) -> Option<&'a T> {
         .map(|(_, value)| value)
 }
 
+/// The standing of a variable several facts bound, by two a row holds: the
+/// newest, and the one drawn from the newest claim, mostly the same.
+#[derive(Clone, Copy)]
+pub(crate) struct Held<'a> {
+    newest: &'a Standing,
+    drawn: &'a Standing,
+}
+
+impl<'a> Held<'a> {
+    fn of(standing: &'a Standing) -> Self {
+        Held {
+            newest: standing,
+            drawn: standing,
+        }
+    }
+
+    /// The two of these and `other`.
+    fn or(self, other: &'a Standing) -> Self {
+        Held {
+            newest: if *other > *self.newest {
+                other
+            } else {
+                self.newest
+            },
+            drawn: if other.is_drawn_later(self.drawn) {
+                other
+            } else {
+                self.drawn
+            },
+        }
+    }
+
+    /// The one standing the two say.
+    fn standing(self) -> Standing {
+        let mut standing = self.newest.clone();
+        if !ptr::eq(self.newest, self.drawn) {
+            standing.raise(self.drawn);
+        }
+        standing
+    }
+}
+
 impl Match {
     /// Create new empty match.
     pub fn new() -> Self {
@@ -328,7 +370,7 @@ impl Match {
 
     /// Every standing this row cites, its own first, then its frames'
     /// innermost first. A name the row and a frame both cite stands as the
-    /// newest of them ([`standing_entry`](Self::standing_entry)).
+    /// newest of them ([`standing_of`](Self::standing_of)).
     fn standings(&self) -> impl Iterator<Item = &(Arc<str>, Standing)> {
         self.standings
             .iter()
@@ -386,11 +428,11 @@ impl Match {
     }
 
     /// [`standing`](Self::standing), as the row holds it.
-    fn newest(&self) -> Option<&Standing> {
+    pub(crate) fn newest(&self) -> Option<&Standing> {
         let mut newest: Option<&Standing> = None;
         self.each_standing(|name, standing| {
             // One held under no variable for its layer alone is no fact's.
-            if (standing.version.is_some() || !name.is_empty())
+            if (standing.is_versioned() || !name.is_empty())
                 && newest.is_none_or(|held| held <= standing)
             {
                 newest = Some(standing);
@@ -430,29 +472,22 @@ impl Match {
             .standings()
             .any(|(_, standing)| standing.layer == Some(layer))
         {
-            let read = Standing {
-                layer: Some(layer),
-                ..Standing::new(None)
-            };
+            let mut read = Standing::new(None);
+            read.layer = Some(layer);
             self.standings.push((READ.clone(), read));
         }
     }
 
-    /// The standing cited for `variable`, as this row sees it: the newest
-    /// of its own and its frames'.
-    fn standing_entry(&self, variable: &str) -> Option<&Standing> {
-        // A list holds a name once.
-        let mut newest = probe(&self.standings, variable);
-        let mut next = self.frame.as_deref();
-        while let Some(frame) = next {
-            if let Some(standing) = probe(&frame.standings, variable)
-                && newest.is_none_or(|held| held < standing)
-            {
-                newest = Some(standing);
-            }
-            next = frame.parent.as_deref();
-        }
-        newest
+    /// The standing of a value the row derives from `variable`: as new as
+    /// the newest fact the row cites, since each contributed to it, and
+    /// drawn from the fact that bound the variable, where one did.
+    pub(crate) fn derived_standing(&self, variable: &str) -> Option<Standing> {
+        let newest = self.newest()?;
+        Some(match self.held_standing(variable) {
+            Some(own) if *own.newest < *newest => own.drawn.beside(newest),
+            Some(own) => own.standing(),
+            None => newest.clone(),
+        })
     }
 
     /// Adopt what `other`, a result leaving a nested scope, was derived
@@ -512,11 +547,22 @@ impl Match {
         }
     }
 
+    /// [`cite_variable_standing`](Self::cite_variable_standing) of what
+    /// another row holds.
+    #[inline]
+    pub(crate) fn cite_held_standing(&mut self, variable: &Arc<str>, held: Held<'_>) {
+        if ptr::eq(held.newest, held.drawn) && self.frame.is_some() | !self.standings.is_empty() {
+            self.cite_ranked(variable, held.newest);
+        } else {
+            self.cite_variable_standing(variable, held.standing());
+        }
+    }
+
     /// [`cite_variable_standing`](Self::cite_variable_standing) on a row
     /// that cites something already. Ranked against what the row itself
     /// holds: what a frame holds, which other rows share, stays there and is
     /// ranked where the standing is asked for
-    /// ([`standing_entry`](Self::standing_entry)), which few rows are.
+    /// ([`standing_of`](Self::standing_of)), which few rows are.
     fn cite_ranked(&mut self, variable: &Arc<str>, standing: &Standing) {
         let own = self.standings.iter_mut().find(|(name, _)| name == variable);
         let Some((_, held)) = own else {
@@ -524,9 +570,10 @@ impl Match {
             return;
         };
         let older = match *held < *standing {
-            true => mem::replace(held, standing.clone()).layer,
+            true => held.layer,
             false => standing.layer,
         };
+        held.raise(standing);
         self.read_from(older);
     }
 
@@ -534,7 +581,25 @@ impl Match {
     /// what a value derived from it stands as. `None` when nothing
     /// cited a fact for it, as for a value a formula computed.
     pub fn standing_of(&self, variable: &str) -> Option<Standing> {
-        self.standing_entry(variable).cloned()
+        self.held_standing(variable).map(Held::standing)
+    }
+
+    /// [`standing_of`](Self::standing_of), as the row and its frames hold it.
+    #[inline]
+    pub(crate) fn held_standing(&self, variable: &str) -> Option<Held<'_>> {
+        // A list holds a name once.
+        let mut found = probe(&self.standings, variable).map(Held::of);
+        let mut next = self.frame.as_deref();
+        while let Some(frame) = next {
+            if let Some(held) = probe(&frame.standings, variable) {
+                found = Some(match found {
+                    Some(found) => found.or(held),
+                    None => Held::of(held),
+                });
+            }
+            next = frame.parent.as_deref();
+        }
+        found
     }
 
     /// The binding for `name` along this row's ancestry.

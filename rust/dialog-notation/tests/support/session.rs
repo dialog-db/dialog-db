@@ -244,7 +244,7 @@ impl<E: dialog_notation::apply::Writer> Notebook<E> {
         Ok((report, applied.diagnostics))
     }
 }
-impl Notebook {
+impl<E> Notebook<E> {
     /// The select `text` of facts or of a concept, checked by what was
     /// submitted so far, as the query [`Live`](dialog_notation::live::Live)
     /// keeps standing or asks once.
@@ -263,7 +263,9 @@ impl Notebook {
             })
             .ok_or_else(|| anyhow::anyhow!("not a select of facts or a concept: {text}"))
     }
+}
 
+impl Notebook {
     /// The select `text` of a concept kept current as a page keeps it,
     /// [`Live::standing`](dialog_notation::live::Live::standing) on the
     /// branch, which lays the rules the query reads on the session's
