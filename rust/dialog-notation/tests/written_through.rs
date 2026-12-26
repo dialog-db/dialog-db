@@ -8,10 +8,12 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
+use dialog_corpus::{Cardinality, Changes, Selector, Update as _, Value};
 use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Kind, engine};
 use dialog_notation::{Analyzer, Step};
 use dialog_query::{DeductiveRule, InductiveRule};
+use futures_util::TryStreamExt as _;
 
 #[path = "support/session.rs"]
 mod session;
@@ -170,6 +172,218 @@ async fn it_writes_the_number_where_its_round_retracts_what_it_reads() -> Result
                 && found != [format!("(p:1 :a/score {after})")]
             {
                 wrong.push(format!("{rules}: {found:?}, not {after}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// An app that reads a stored 4.3 as 4 retracts the 4 it reads, and the 4.3
+/// is gone: that is how it writes a 4 it means (#1510). By an app or a rule,
+/// in one commit or in two. A number the type reads as another stays.
+#[dialog_common::test]
+async fn it_retracts_the_number_its_type_reads() -> Result<()> {
+    let mut wrong = Vec::new();
+    for layer in ["", " :in :session"] {
+        let fact = |of: &str, claim: &str, is: &str| format!("({of} {claim} {is}{layer})");
+        let effect = |at: usize, body: &str| {
+            format!("(effect (_ :p/touch! {{:item ?p :to {at}}}) @name :demo.e/e{at} {body})")
+        };
+        let touch = |at: usize| format!("(:p/touch! {{:item p:1 :to {at}}})");
+        for (claim, number, after, rewritten) in [
+            (":i/score", "4", None, "4"),
+            (":n/score", "4", None, "4"),
+            (":i/score", "5", Some("4.3"), "5"),
+            (":a/score", "4", Some("4.3"), "4"),
+            (":a/score", "4.3", None, "4.3"),
+        ] {
+            let retract = format!("(retract {})", fact("p:1", claim, number));
+            let assert = format!("(assert {})", fact("p:1", claim, number));
+            let retracting = format!("(retract {})", fact("?p", claim, number));
+            let asserting = format!("(assert {})", fact("?p", claim, number));
+            let induce = format!(
+                "(induce {{:when #{{(_ :p/touch! {{:item ?p}})}} :retract #{{{}}} :assert #{{{}}}}})",
+                fact("?p", claim, number),
+                fact("?p", claim, number)
+            );
+            // Two retractions in one round with the write are settled by the
+            // round: a 4.3 also written there stays.
+            let one = Some(rewritten);
+            let ways: Vec<(&str, Vec<String>, Option<&str>)> = vec![
+                ("app, retract", vec![retract.clone()], after),
+                ("app, one text", vec![format!("{retract} {assert}")], one),
+                ("app, two texts", vec![retract, assert], one),
+                (
+                    "effect, retract",
+                    vec![effect(1, &retracting), touch(1)],
+                    after,
+                ),
+                (
+                    "effects, two commits",
+                    vec![
+                        effect(1, &retracting),
+                        effect(2, &asserting),
+                        touch(1),
+                        touch(2),
+                    ],
+                    one,
+                ),
+                (
+                    "effect, one round",
+                    vec![effect(1, &format!("{retracting} {asserting}")), touch(1)],
+                    one,
+                ),
+                ("induce, one round", vec![induce, touch(1)], one),
+            ];
+            for (way, documents, after) in ways {
+                let mut notebook = Notebook::open().await?;
+                notebook.submit(CLAIMS).await?;
+                notebook
+                    .submit(&format!("(assert {})", fact("p:1", ":a/score", "4.3")))
+                    .await?;
+                for document in &documents {
+                    if let Err(error) = notebook.submit(document).await {
+                        wrong.push(format!("{way}: {document}: {error:#}"));
+                    }
+                }
+                let select = format!("(select {})", fact("p:1", ":a/score", "?n"));
+                let found = notebook.submit(&select).await?.0;
+                let right = match after {
+                    None => found.is_empty(),
+                    Some(after) => {
+                        found == [fact("p:1", ":a/score", after)]
+                            || found == [format!("(p:1 :a/score {after})")]
+                    }
+                };
+                if !right {
+                    wrong.push(format!(
+                        "{way}: {number} through {claim}{layer}: {found:?}, not {after:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    Ok(())
+}
+
+/// Puts `numbers` in the cell of `p:1` beside what it holds, a commit each,
+/// as a pull leaves what replicas wrote apart, the last the newest. It is the
+/// one writer of the branch, so no commit loses a race.
+#[allow(deprecated)]
+async fn beside(notebook: &mut Notebook, numbers: &[f64]) -> Result<()> {
+    for number in numbers {
+        let mut changes = Changes::new();
+        changes.associate(
+            "demo.p/score".parse()?,
+            "p:1".parse()?,
+            Value::Float(*number),
+            Cardinality::Many,
+        );
+        let transaction = notebook.branch.transaction().assert(changes);
+        let commit = transaction.commit().publish();
+        commit.perform(&notebook.operator).await?;
+        notebook.branch.refresh(&notebook.operator).await?;
+    }
+    Ok(())
+}
+
+/// Every number the cell of `p:1` stores.
+async fn kept(notebook: &Notebook) -> Result<Vec<String>> {
+    let cell = Selector::new()
+        .the("demo.p/score".parse()?)
+        .of("p:1".parse()?);
+    let rows = notebook.branch.claims().select(cell);
+    let rows: Vec<_> = rows
+        .perform(&notebook.operator)
+        .await?
+        .try_collect()
+        .await?;
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        kept.push(format!("{:?}", row.to_owned()?.is));
+    }
+    kept.sort();
+    Ok(kept)
+}
+
+/// A cell that two replicas wrote apart holds a 4.3 and a 4.7, and an integer
+/// reads the newest as 4. Retracting that 4 takes the claim it was read from,
+/// and the other is read next, a 4 again. An effect a command fires runs for
+/// that command once, so it takes one of the two.
+#[dialog_common::test]
+async fn it_retracts_one_of_two_numbers_its_type_reads_alike() -> Result<()> {
+    const COMMAND: &str =
+        "(effect (_ :p/touch! {:item ?p :to _}) (?p :i/score ?n) @name :demo.e/once
+         (retract (?p :i/score ?n)))";
+    let touch = "(:p/touch! {:item p:1 :to 4})";
+    let mut wrong = Vec::new();
+    for (first, second) in [(4.3, 4.7), (4.7, 4.3)] {
+        for (way, rule, act) in [
+            ("app", None, "(retract (p:1 :i/score 4))"),
+            ("command", Some(COMMAND), touch),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            if let Some(rule) = rule {
+                notebook.submit(rule).await?;
+            }
+            beside(&mut notebook, &[first, second]).await?;
+            for left in [vec![format!("Float({first:?})")], vec![]] {
+                notebook.submit(act).await?;
+                let found = kept(&notebook).await?;
+                if found != left {
+                    wrong.push(format!(
+                        "{way}, {first} then {second}: {found:?}, not {left:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// With no command, the fact read is what fires. An `effect` fires on a fact
+/// that comes to hold and a retraction brings none, so it takes one of the
+/// two and rests, though the other still reads as 4. An `induce` with no
+/// `:on` is read again after a retraction too, and goes on until none is left.
+#[dialog_common::test]
+async fn it_retracts_what_an_effect_reads_until_nothing_fires_it() -> Result<()> {
+    const EFFECT: &str = "(effect (?p :i/score ?n) @name :demo.e/all (retract (?p :i/score ?n)))";
+    const INDUCE: &str = "(induce {:when #{(?p :i/score ?n)} :retract #{(?p :i/score ?n)}})";
+    let mut wrong = Vec::new();
+    for (rule, left) in [(EFFECT, vec!["Float(4.3)".to_string()]), (INDUCE, vec![])] {
+        for pulled in [false, true] {
+            let (mut ours, mut theirs) = Notebook::open_two().await?;
+            ours.submit(CLAIMS).await?;
+            ours.submit("(claim (:t/label text) :demo.t/label)").await?;
+            if pulled {
+                ours.submit(rule).await?;
+                theirs.submit(CLAIMS).await?;
+                beside(&mut theirs, &[4.3, 4.7]).await?;
+                pull(&mut ours, &theirs).await?;
+                ours.branch.refresh(&ours.operator).await?;
+            } else {
+                beside(&mut ours, &[4.3, 4.7]).await?;
+                ours.submit(rule).await?;
+            }
+            // What a pull brought fires at the next commit, whatever that
+            // writes. Those after it touch nothing the rule reads, and run
+            // it no more.
+            for text in ["one", "two"] {
+                ours.submit(&format!("(assert (p:2 :t/label \"{text}\"))"))
+                    .await?;
+                let found = kept(&ours).await?;
+                if found != left {
+                    wrong.push(format!("{rule}, pulled {pulled}, commit {text}: {found:?}"));
+                }
             }
         }
     }

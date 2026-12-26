@@ -362,6 +362,7 @@ impl Error {
             Error::MisplacedSaid(key) => Error::MisplacedSaid(key),
             Error::NameWithin(name) => Error::NameWithin(name),
             Error::Unknown(a) => Error::Unknown(say(&a)),
+            Error::Lacking(a, keys) => Error::Lacking(say(&a), keys),
             // A relation is shown as it was written.
             Error::Undeclared(a) => Error::Undeclared(a),
             Error::Unclaimed(a) => Error::Unclaimed(a),
@@ -374,7 +375,6 @@ impl Error {
             // The fact is shown as written.
             Error::Forged(a) => Error::Forged(a),
             Error::Concluded(a) => Error::Concluded(say(&a)),
-            Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
             // The word is shown as written.
             Error::SizedFloat(a) => Error::SizedFloat(a),
@@ -431,6 +431,7 @@ impl Error {
             // A reserved name is what the document or the tree wrote,
             // and is shown as it wrote it.
             Error::Reserved(a) => Error::Reserved(a),
+            Error::DialogName(a) => Error::DialogName(a),
             Error::Clash(a, b, c) => Error::Clash(say(&a), say(&b), say(&c)),
             Error::Unsafe(a) => Error::Unsafe(say(&a)),
             Error::Unchecked(a) => Error::Unchecked(a),
@@ -736,12 +737,13 @@ fn supplants(claim: &str, earlier: &str, concept: bool) -> String {
     }
 }
 
-/// A write of a relation a concept derives ([`Error::Derived`]).
+/// A write of a relation a view derives, or a concept no claim is declared
+/// for ([`Error::Derived`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Derived {
     /// The write, as written.
     pub write: String,
-    /// The relation written, `:todo/home`: the concept's name.
+    /// The relation written, `:todo/home`: the view's or the concept's name.
     pub relation: String,
     /// The relations the concept's body reads, each once, in the order
     /// it reads them: what a document writes instead. Empty where the
@@ -774,7 +776,7 @@ fn derived(derived: &Derived) -> String {
         ),
     };
     format!(
-        "{} writes `{}`, a concept: a concept is read and never written; {instead}",
+        "{} writes `{}`, which is only derived, and has no place for a fact: {instead}",
         derived.write, derived.relation
     )
 }
@@ -949,6 +951,10 @@ pub enum Error {
     /// No rule says what a form is.
     #[error("nothing says what {0} is")]
     Unknown(String),
+    /// A form, the one given, leaves out what every rule that would take it
+    /// needs: the keys, as written, `:note`.
+    #[error("nothing says what {0} is without {1}: a rule of its word would take it with that")]
+    Lacking(String, String),
     /// A fact names a relation, the one given as written, `:grocery/done`,
     /// that no `claim` declares.
     #[error("{0} is a relation no claim declares: declare it, `{claim}`", claim = declaration(.0))]
@@ -1010,15 +1016,6 @@ pub enum Error {
         "{0} concludes a channel fact: a deduction holds while its premises hold, and a channel fact lasts one invocation"
     )]
     Concluded(String),
-    /// A deduction says where its conclusion goes, the fact as written
-    /// and the layer: a deduced fact is in no layer, so only an inductive
-    /// rule says where what it writes goes.
-    #[error(
-        "{0} says its conclusion goes into {1}: a deduction concludes a fact that holds while \
-         its premises hold and is in no layer; write `(assert …)` where a write goes into a \
-         layer"
-    )]
-    Placed(String, String),
     /// A fact written with no entity, the fact given as written: a send
     /// where a rule retracts. A send writes; a rule reads a fact as a
     /// fact of its subject, and may leave the subject out.
@@ -1132,6 +1129,13 @@ pub enum Error {
     /// A document writes a name the build writes itself, the one given.
     #[error("{0} is a name the notation writes itself, and a document cannot")]
     Reserved(String),
+    /// A claim or a concept named as Dialog's own relations are, with no
+    /// namespace or under `dialog/`: the name as written.
+    #[error(
+        "{0} is a name of Dialog's own, one with no `/`, which is short for the same name under \
+         `dialog/`: name yours in a namespace of your own, such as `:app/greeting`"
+    )]
+    DialogName(String),
     /// A write whose value is a variable its claim types with a listing,
     /// which its premises read only as a wider type: a case the listing
     /// does not list would be stored under the listed type. The write,
@@ -1155,12 +1159,12 @@ pub enum Error {
     #[error("{}", dialog_owned(.0))]
     DialogOwned(String),
     /// A rule that names the approval of two rules about syntax,
-    /// `:syntax/approved-with*`, where it would give it: in what it
+    /// `:syntax-approved-with*`, where it would give it: in what it
     /// concludes or writes, or, for a rule about syntax, anywhere. A
     /// member approves two rules, with an `assert` written out.
     #[error(
-        "`:syntax/approved-with*` says that a member approved two rules together, and no rule \
-         says it: write it yourself, `(assert (rule:… :syntax/approved-with* rule:…))`"
+        "`:syntax-approved-with*` says that a member approved two rules together, and no rule \
+         says it: write it yourself, `(assert (rule:… :syntax-approved-with* rule:…))`"
     )]
     Approves,
     /// A write of a relation a concept derives, `(assert (todo:1
@@ -1355,7 +1359,7 @@ pub enum Error {
     /// concludes, `(?t :todo/open ?o :in :session)`: what is concluded is
     /// in no layer. The relation and the layer, as written.
     #[error(
-        "{0} holds only what a concept or a view concludes, which is in no layer, so no read of \
+        "{0} holds only what a view concludes, which is in :memory, so no read of \
          it `:in {1}` finds any: write `:in {1}` on the premises of its definition, and read \
          {0} with no `:in`"
     )]
@@ -1438,7 +1442,7 @@ pub enum Error {
     #[error("{1}")]
     Builtin(String, String),
     /// A macro word without a namespace defined outside the dialog core,
-    /// `(?f :syntax/form `(toggle …))`: the word, and why. A word without a
+    /// `(?f :syntax-form `(toggle …))`: the word, and why. A word without a
     /// namespace is the core's, the written forms of the notation among them,
     /// and a document's macro carries a namespace, `app/toggle`.
     #[error("{1}")]

@@ -12,7 +12,7 @@
 //!   own test does not name are refused at the check with the specific
 //!   variant, nothing installed.
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use dialog_notation::{Error, Syntax};
 
 #[path = "support/session.rs"]
@@ -174,15 +174,13 @@ async fn what_a_select_answers_reads_back_as_the_same_tree_and_fact() -> Result<
     Ok(())
 }
 
-/// The deduction spellings the slice's own test does not name, each
-/// refused at the check with its variant and the layer as written, and
-/// nothing installed: a named memory, the primary named, the primitive
-/// fact in a named layer or a variable one, `deduce*`'s list of heads,
-/// and a record claim's head with `:in`. (Two of them named their layer
-/// through a claim declared in it, which a claim no longer says, decision
-/// A' of 2026-12-20: they name it on the head.)
+/// Every spelling by which a deduction says where its conclusion goes: a
+/// named memory, the primary named, the primitive fact in a named layer or a
+/// variable one, `deduce*`'s list of heads, and a record claim's head with
+/// `:in`. Each installs its rule, but one into a channel, refused at the check
+/// (`Error::Concluded`) with nothing installed.
 #[dialog_common::test]
-async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_goes() -> Result<()> {
+async fn it_takes_every_spelling_of_where_a_deduction_concludes_but_a_channel() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
@@ -195,59 +193,57 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
         (assert (doc:1 :doc/title "hello"))"#,
         )
         .await?;
-    let before = notebook.branch.revision();
-    for (written, layer) in [
+    for (written, installs) in [
         (
             "(deduce (?d :mail/body ?t :in memory:x) (?d :doc/title ?t))",
-            Some("memory:x"),
+            true,
         ),
         (
             "(deduce (?d :mail/mem ?t :in :memory) (?d :doc/title ?t))",
-            Some(":memory"),
+            true,
         ),
         (
             "(deduce {:when #{(?d :doc/title ?t)} :assert #{(session:x claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
-            Some("session:x"),
+            true,
         ),
         (
             "(deduce {:when #{(?d :doc/title ?t) (?d :doc/layer ?l)} :assert #{(?l claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
-            Some("?l"),
+            true,
         ),
         (
             "(deduce {:when #{(?d :doc/title ?t)} :assert #{(channel:outbox claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
-            None,
+            false,
         ),
         (
             "(deduce* [(?d :mail/body ?t :in session:x)] (?d :doc/title ?t))",
-            Some("session:x"),
+            true,
         ),
         (
             "(deduce* [(?d :mail/body ?t :in channel:outbox)] (?d :doc/title ?t))",
-            None,
+            false,
         ),
         (
             "(deduce* [(?d :mail/body ?t) (?d :mail/kept ?t :in :session)] (?d :doc/title ?t))",
-            Some(":session"),
+            true,
         ),
         (
             "(deduce (?d :mail/card {:text ?t} :in session:x) (?d :doc/title ?t))",
-            Some("session:x"),
+            true,
         ),
     ] {
+        let before = notebook.branch.revision();
         let result = notebook.submit(written).await;
+        if installs {
+            result.with_context(|| written.to_string())?;
+            continue;
+        }
         let refused = result
             .as_ref()
             .map_err(|error| error.downcast_ref::<Error>());
-        match layer {
-            Some(layer) => assert!(
-                matches!(refused, Err(Some(Error::Placed(_, said))) if said == layer),
-                "{written}: {result:?}"
-            ),
-            None => assert!(
-                matches!(refused, Err(Some(Error::Concluded(_)))),
-                "{written}: {result:?}"
-            ),
-        }
+        assert!(
+            matches!(refused, Err(Some(Error::Concluded(_)))),
+            "{written}: {result:?}"
+        );
         assert_eq!(
             notebook.branch.revision(),
             before,

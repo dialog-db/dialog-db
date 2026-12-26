@@ -171,8 +171,8 @@ pub(super) mod tests {
     pub(in crate::syntax_rules) fn greet(relation: &str) -> String {
         format!(
             "(deduce {{
-              :when   #{{(?f :syntax/form `(app/greet ?who ?what))}}
-              :assert #{{(?f :syntax/expansion* `(assert (?who {relation} ?what)))}}}})"
+              :when   #{{(?f :syntax-form `(app/greet ?who ?what))}}
+              :assert #{{(?f :syntax-expansion* `(assert (?who {relation} ?what)))}}}})"
         )
     }
 
@@ -181,7 +181,7 @@ pub(super) mod tests {
         let claim = tree("(claim (:app.loop/a* any) :app.loop/a)")?;
         let rule = format!(
             "(deduce {{
-              :when   #{{(?f :syntax/form `(app/greet ?who ?what)) (?f :app.loop/a* ?x)}}
+              :when   #{{(?f :syntax-form `(app/greet ?who ?what)) (?f :app.loop/a* ?x)}}
               :assert #{{(?f :app.loop/a* {value})}}}})"
         );
         Ok(stored(&tree(&rule)?, &[claim])?)
@@ -191,9 +191,9 @@ pub(super) mod tests {
     fn refused() -> Result<SyntaxRule> {
         let rule = tree(
             "(deduce {
-              :when   #{(?f :syntax/form `(app/greet ?x ?y))
-                        (unless (?f :syntax/expansion* `(app/even ?x)))}
-              :assert #{(?f :syntax/warning* \"odd\")}})",
+              :when   #{(?f :syntax-form `(app/greet ?x ?y))
+                        (unless (?f :syntax-expansion* `(app/even ?x)))}
+              :assert #{(?f :syntax-warning* \"odd\")}})",
         )?;
         assert!(stored(&rule, &[]).is_err());
         let read = lower::read(&rule, &phase::Words::new())?;
@@ -290,7 +290,7 @@ pub(super) mod tests {
         let greeting = stored(&tree(&greet(":app/greeting"))?, &claims)?;
         let name = stored(&tree(&name)?, &claims)?;
         let approved = format!(
-            "(assert ({} :syntax/approved-with* {}))",
+            "(assert ({} :syntax-approved-with* {}))",
             greeting.entity(),
             name.entity()
         );

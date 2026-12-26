@@ -14,6 +14,259 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule concludes in the layer its head says
+
+[#1918](https://github.com/dialog-db/dialog-db/pull/1918), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A `deduce` or a `concept` concludes in `:memory`, or in the layer its head
+names: `:in :session`, or any other memory or session layer. A variable makes
+the rule one of every layer: `(deduce (?d :a/x ?v :in ?l) (?d :a/y ?v :in ?l))`
+concludes each fact in the layer its premise was read in. A rule may read one
+layer and conclude in another. A channel is refused, as before.
+
+This replaces "what a definition derives is in no layer" of
+[#1591](https://github.com/dialog-db/dialog-db/pull/1591), below.
+
+What this changes for you:
+
+- A read `:in ?layer` finds what is derived too, and binds the layer it is in.
+  It found stored facts only.
+- A read of a concept `:in` a layer is accepted, and finds what the concept
+  concludes there. It was refused, `Error::InNoLayer`, which a view's still is.
+- A relation of one value holds one in each layer, so a rule may conclude
+  `(?d :a/title ?t :in ?l)` from `(?d :b/title ?t :in ?l)`.
+- Two fields of one attribute in different layers are a head that runs.
+- A head bound to a text is refused when it is written, and one bound to a
+  channel or to an entity that names no layer concludes nothing while it is.
+- In Rust, `RuleError::Placed` is the refusal of a head naming what is no
+  layer. It was of a head naming any. `Unsayable::LayeredConclusion` is
+  `Unsayable::ChannelConclusion`.
+- A rule that reads itself through a concept of several fields, binding the
+  layer of one, is set aside, as one that reads itself under `unless` is.
+
+Why: rules derive across layers, from a stored fact and a draft in the session,
+and what they conclude has to have a place a reader can name.
+
+#### Compatibility and migration
+
+- A rule whose head names no layer keeps its identity and its answers. Nothing
+  is rewritten, and there is nothing to run.
+- A rule whose head names a layer, which this release set aside until now and
+  0.5.0 refuses to commit, runs once it is read. Release 0.5.0 sets such a rule
+  aside, `placed`, and answers the rest as before.
+
+### A relation a concept derives is written as any other
+
+[#1894](https://github.com/dialog-db/dialog-db/pull/1894), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A claim gives a relation a name, a type and a place for facts. A concept of the
+same name is a rule that concludes it. So `assert`, `retract` and an effect
+write `:grocery/item` beside `(concept (?i :grocery/item …) …)`, as they do
+beside the `(deduce {…})` it stands for.
+
+What this changes for you:
+
+- A write of a relation a concept derives is accepted where a claim declares
+  it. It was refused, `Error::Derived`.
+- A starred relation answers what is written and what is derived. One of one
+  value answers the newer, the same on every replica.
+- A retract takes back what was written. What the concept concludes stands for
+  as long as its premises do.
+- A write of a view's page, and of a concept no claim declares, is refused as
+  before.
+
+Why: a concept and the `deduce` it stands for are one stored rule, and a write
+beside one was refused where beside the other it was accepted.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and there is nothing to run. An older release reads
+  such facts beside the concept as this one does, and refuses to write them.
+
+### Breaking: a derived value is as new as the newest fact that contributed to it
+
+[#1885](https://github.com/dialog-db/dialog-db/pull/1885), for [#1852](https://github.com/dialog-db/dialog-db/issues/1852).
+
+Where a relation of one value holds a stored value and a rule derives another,
+or two rules derive two, a read gives the newest. A derived value now is as
+new as the newest fact its rule read, whichever premise read it, and a count,
+a sum or an average as the newest fact it was computed from. It used to be as
+new as the one fact its value came from, and a computed value was older than
+anything stored.
+
+What this changes for you:
+
+- A stored total gives way to the count once an item is added after it. It
+  used to hide the count for good.
+- A stored label gives way to a derived one once any fact the rule reads is
+  written after it: with a label that is the name of the next item, choosing
+  another next item is enough. Writing the label again puts the stored one
+  back in front.
+- Of two rules that derive one relation, the value of the rule that read the
+  newer fact is given, even where the value itself comes from an older one. So
+  a write to any premise of a rule, a flag say, can change which rule's value
+  is read. Where both read the same newest fact, the value that comes from the
+  newer fact is given, as before.
+- A fact of the `:session` layer is newer than anything committed, so a value
+  derived from one is read before a stored one, even one written later, until
+  the session's fact is gone.
+- `max`, `min`, `top` and `last` choose as before. What they choose is as new
+  as the newest fact of the row it was in, which is the row's, not the group's.
+- A value derived because a fact was retracted, by `unless` or by a count of
+  what is left, is no newer for it: a retraction leaves nothing a read can see.
+  A value stored before it still hides the derived one, as before.
+- `Standing::version` is no longer a public field: build a standing with
+  `Standing::new`, and ask `Standing::is_versioned`.
+
+Why: "the newest is read" has to compare when each value last changed. A
+stored value that was right when it was written stayed in front of a derived
+one that had changed since.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A replica on an
+  older release holds the same facts, and may read another of the competing
+  values from them until it is upgraded.
+
+### Breaking: a number is retracted through its claim's type
+
+[#1901](https://github.com/dialog-db/dialog-db/pull/1901), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
+
+An `integer` claim reads a stored `4.3` as `4`, and retracting that `4` left
+the `4.3`: the retraction named a fact that is not stored. It now takes out
+the number the claim reads as `4`.
+
+What this changes for you:
+
+- `(retract (?p :p/score 4))` under `(claim (:p/score integer) …)` takes out a
+  stored `4.3`. So do a rule, a typed concept or attribute retracted from
+  Rust, and a retraction from any layer.
+- It takes out the one claim the `4` was read from. Where two replicas wrote a
+  `4.3` and a `4.7` apart, the newest is read and goes, and the other is read
+  next, a `4` again: another retraction takes it.
+- An `effect` that retracts what it reads takes one of such a pair each time it
+  fires, and a retraction does not fire it. An `induce` with no `:on` goes on
+  until none is left.
+- An app that reads a relation through `integer` can store a `4` over a `4.3`
+  on purpose: retract the `4` it reads and write `4`, in one commit or two.
+- Under a claim of `any`, and with no declared type, a retraction takes out the
+  number it names and no other, as before. So does undoing a batch
+  (`Changes::retract`).
+- A stored rule says the type it retracts a number through, `(integer 4)`, as
+  it does of a write.
+- `Change` has a new variant, `RetractThrough(…, type)`, which a `match` needs
+  an arm for. A commit names the fact it takes out before it applies it, so
+  `Instruction` has none. `Update` has `dissociate_through` and
+  `dissociate_through_in`, which are `dissociate` and `dissociate_in` where a
+  type implementing it does not say otherwise, and `ConceptField` a method
+  `dissociate`.
+- `Retraction::fact`, what `Transaction::tell` reports, is the fact as the
+  transaction named it, the `4`, and `held` says whether it took one out.
+
+Why: what an app reads is what it can take back. A retraction that leaves what
+the app reads in place cannot be told from one that failed.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no fact is stored in a new form.
+- A rule that retracts a number through a claim of a number type is stored with
+  that type, so it is another rule than the one an earlier release stored for
+  the same document. An effect submitted again under its name replaces the
+  earlier one. An `induce` with no name submitted again stands beside it:
+  retract the earlier one.
+- A rule stored before that retracts a number written out says the type the
+  number was spelled in, `natural` for a `4`, and is now retracted through
+  that. An older release retracts the number the rule names, as it did.
+
+### Breaking: a relation of syntax is written `:syntax-form`
+
+For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
+
+```clj
+(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+  (?form :syntax-form `(app/greet ?who ?text)))
+```
+
+What this changes for you:
+
+- `:syntax/form`, `:syntax/expansion*`, `:syntax/claim*`, `:syntax/induction*`,
+  `:syntax/deduction*`, `:syntax/error*`, `:syntax/warning*`, `:syntax/origin*`
+  and `:syntax/approved-with*` have a `-` for the `/`. A name of before is one of
+  an author's that nobody claims, `Error::Undeclared`. Entries below this one
+  use the names of before.
+- `:syntax-form` is short for `:dialog/syntax-form`, and one rule written both
+  ways is one rule. A keyword that is a value stays as written.
+
+Why: `:syntax/form` read as a name of an author's namespace `syntax`, which is
+now open to authors.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored macro says `:dialog.syntax/form`, as
+  before, and keeps its identity.
+
+### Breaking: a word is Dialog's with no slash or under `dialog/`, and every other is open to macros
+
+For [#1873](https://github.com/dialog-db/dialog-db/issues/1873).
+`design/macros/stored-syntax-rules.md`, call 10, argues it.
+
+What this changes for you:
+
+- A macro may be for a word under `claim/`, `collection/`, `math/`, `syntax/`,
+  `text/` or `view/`, which were Dialog's. `view/html` is the one that stays
+  refused, until it is a rule as others are.
+- A claim and a concept named with no namespace, `:title`, or under `dialog/`
+  is refused, `Error::DialogName`. Name it `:app/title`.
+- A word a host's display expands (`Analyzer::with_macro`, `view/tui`) is that
+  host's: a macro for it is refused there, `Error::Builtin`, and one another
+  replica stored takes no part there. Anywhere else it is a word as any.
+- `dialog_query::definition::syntax::OWN_NAMESPACES` is gone. Ask
+  `is_dialog_operator`.
+- `SyntaxRules::except` leaves out the rules for the words it is given.
+
+Why: a library's `view/tui` or `math/matrix` is a third party's as `app/greet`
+is, and a name Dialog adds later takes none of an author's.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. An older release sets aside a macro for one of
+  the words that are open now, with a warning.
+- A document that claims a name with no namespace has to be respelled. Facts are
+  kept under the attribute the claim says, so none of them move.
+
+### `(app/p ... _)` is any use of a word, and a macro hands on what may be missing
+
+For [#1876](https://github.com/dialog-db/dialog-db/issues/1876) and
+[#1877](https://github.com/dialog-db/dialog-db/issues/1877).
+`design/macros/engine-gaps.md` argues it.
+
+```clj
+(deduce (?f :syntax/expansion* `(app/log ?p {:name ?name :note (option ?note)}))
+  (?f :syntax/form `(app/person ?p {:name ?name :note (option ?note)})))
+```
+
+`(app/person person:bob {:name "Bob"})` comes to
+`(app/log person:bob {:name "Bob"})`.
+
+What this changes for you:
+
+- A pattern `(app/p ... _)` fits `(app/p {:a 1})`. It fitted parts in order
+  alone, and said nothing of the uses it left out. `(app/p ... ?rest)` does not
+  fit it, as before: `?rest` is a list of parts.
+- `(option ?note)` may stand as the value of a key in the named parts of a form
+  whose word is an author's. It was refused there
+  (`CollectedError::NothingLeftOut`). Where the other macro needs the key, the
+  use is refused.
+- A use that leaves out a key a macro of its word needs, and fits otherwise, is
+  refused by `Error::Lacking`, which names the key. It was `Error::Unknown`.
+
+Why: a pattern that reads as open left uses out, and a macro built on another
+could not pass along what it had not been given.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. No release has stored a rule about syntax.
+
 ### Breaking: a name with no slash is short for the same name under `dialog/`
 
 [#1893](https://github.com/dialog-db/dialog-db/pull/1893), for [#1871](https://github.com/dialog-db/dialog-db/issues/1871).
@@ -125,6 +378,30 @@ reader was no one rule.
   text submitted again is another rule.
 - An older release expands nothing by a stored rule, with this key or without.
 
+### A cold read finds stored rules in fewer round trips
+
+Part of [#1410](https://github.com/dialog-db/dialog-db/issues/1410). `design/macros/cold-start/ahead.md` has the numbers.
+
+A replica that holds part of a space asked for the bodies of rules ahead, and
+then read them from another index, so it waited for them once more. It now reads
+them from the blocks it asked for. A branch on which no read has asked ahead,
+such as one that only commits, reads them as before. The first lookup of the rules
+about syntax a document uses asks for all of them beside the index, where they
+lie in four blocks or fewer.
+
+What this changes for you:
+
+- A first read that a rule answers takes one round trip less where it fetches
+  ahead, and more of them less where a chain of rules answers it among hundreds
+  of others. A check of a document whose macros the branch stores takes one
+  less, or up to four where macros expand to other macros.
+- A check alone can fetch a few blocks more than the rules it uses.
+- A commit of a rule on a branch that was read before can take a round trip or
+  two more: 5 of 30 did, right after a peer's commit was merged.
+- No API changes.
+
+Why: on a cold replica each round trip is a wait for the network.
+
 ### Breaking: a number is written through its claim's type
 
 [#1738](https://github.com/dialog-db/dialog-db/pull/1738), for [#1510](https://github.com/dialog-db/dialog-db/issues/1510).
@@ -168,8 +445,8 @@ What this changes for you:
 - An effect that writes a whole number no float is, tied to a variable as in
   `(?k = 9007199254740993)`, into a `float` field keeps the nearest float,
   as it does where the number is written in the field itself.
-- A relation of many values, a member of a record, and a retraction compare
-  numbers as they did, by the number stored.
+- A relation of many values and a member of a record compare numbers as they
+  did, by the number stored.
 
 Why: a type says how an attribute sees a relation several apps share. A write
 that changes nothing the writer can see should change nothing for the others.
@@ -214,6 +491,26 @@ Why: a name is the reader's, and says which of its fields a value is for.
 #### Compatibility and migration
 
 - Nothing stored or synced changes.
+
+### An `unless` that ties a missing value to a record answers
+
+[#1928](https://github.com/dialog-db/dialog-db/pull/1928), for [#1908](https://github.com/dialog-db/dialog-db/issues/1908).
+
+`(?p :k/q (option ?g)) (unless (?g = {:m 1 ... _}))` was accepted, and every
+read of it failed at the first subject that has no `:k/q`. A missing value is
+no record, so the subject is now kept, as it is by `(unless (?g = 1))`.
+
+What this changes for you:
+
+- A select, a `deduce`, a concept or an `induce` with such an `unless` answers
+  where it failed with `Constraint violation: ?~1 == {…}`. The same holds for a
+  tuple, `(unless (?g = [1 _]))`, and with the sides of the `=` turned round.
+- In Rust, `Equality` over a composite gives no row where the other side is
+  missing. `EvaluationError::ConstraintViolation` is left for an equality
+  neither side of which is decided.
+
+Why: what is accepted has to run, and a peer could write such a rule and break
+the reads of its conclusion on every replica that pulled it.
 
 ### Breaking: rules about syntax are evaluated in one place, and the expander is gone
 
@@ -1245,7 +1542,6 @@ What this changes for you:
   steps inside a form are among `Rules::steps`, each with the way to the
   place it applied at.
 
-||||||| base
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
@@ -5701,7 +5997,7 @@ shape that a replica already holds, or that a peer sends, is set aside and
 reported as before. It refuses no commit, not even one that writes it again. A
 new rule that closes such a cycle with it is refused.
 
-### Breaking: a premise of a definition that names no layer reads `:memory`, and what a definition derives is in no layer
+### Breaking: a premise of a definition that names no layer reads `:memory`
 
 [#1591](https://github.com/dialog-db/dialog-db/pull/1591), for [#1261](https://github.com/dialog-db/dialog-db/issues/1261).
 
@@ -5711,12 +6007,9 @@ in `!` reads `:channel`. It is so whatever reads the definition, at any depth,
 in a fold, under `unless`, for an optional premise and on a cycle of rules. It
 read every layer, or the layer the definition was read in.
 
-What a definition derives is stored in no layer. A read finds it that names no
-layer, `:in :memory` or `:in _`; any other layer, and `:in ?layer`, find stored
-facts only. A variable tied to the primary is the primary, so
-`(?l = :memory) (?t :title ?v :in ?l)` finds what is derived, while
-`(?t :at ?l) (?t :title ?v :in ?l)`, whose layer a fact gives, finds stored facts
-only where that layer is `:memory` too.
+What a definition whose head names no layer derives is in the primary. A read
+finds it that names no layer, `:in :memory`, `:in _` or `:in ?layer`, and one of
+any other layer does not.
 
 With the titles `"mem1"` of `t:1` and `"mem2"` of `t:2` in the primary, and
 `"ses1"` of `t:1` and `"ses3"` of `t:3` in the session, a concept of a title:
@@ -5733,10 +6026,8 @@ What this changes for you:
 - A definition that has to see the session, a durable layer or every layer
   says so on its premises, `:in :session` or `:in _`. Writing it on the read of
   the definition does not do it.
-- A read of a definition `:in` a layer other than the primary, or `:in ?layer`,
-  is refused at the check with `Error::InNoLayer` where the relation is
-  only ever a definition's. Where a `claim` lets it hold stored facts, the read
-  finds those.
+- A read of a view `:in` a layer other than the primary, or `:in ?layer`, is
+  refused at the check with `Error::InNoLayer`.
 - A recursive definition follows the primary's facts alone unless its premises
   name another layer. It followed every layer's.
 - A rule built in Rust whose premise names no layer reads every layer, as it

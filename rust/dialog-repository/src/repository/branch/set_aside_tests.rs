@@ -161,7 +161,8 @@ async fn plant_set_aside<S: PeerSpace>(
     match kind {
         "reserved" => rule["deduce"]["with"]["a"]["the"] = json!("dialog.rule/invalid"),
         "channel-conclusion" => rule["deduce"]["with"]["a"]["in"] = json!("channel:"),
-        "placed" => rule["deduce"]["with"]["a"]["in"] = json!("session:x"),
+        // The head's own value, a text, which is no layer.
+        "placed" => rule["deduce"]["with"]["a"]["in"] = var("a"),
         "needs" | "needs-unlisted" => {
             if let Some(when) = rule["when"].as_array_mut() {
                 when.push(premise("q/d", "text:", json!({ "?": {} })));

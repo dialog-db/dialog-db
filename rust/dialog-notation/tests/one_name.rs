@@ -1,0 +1,230 @@
+//! A claim and a concept of one name (#1848). The claim gives the relation a
+//! place for facts, the concept is a rule that concludes it, and what is
+//! written stands beside what is derived: a starred relation answers both,
+//! and one of one value the newer, the same on every replica.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::Error;
+use dialog_notation::live::Live;
+use dialog_repository::{Branch, Download};
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod support {
+    pub mod filesystem;
+}
+
+const CLAIMS: &str = "(claim (:grocery/name text) :demo.grocery/name)
+(claim (:grocery/bought entity) :demo.grocery/bought)
+(claim (:grocery/item {:name text}) :demo.grocery/item)
+(claim (:grocery/label* text) :demo.grocery/label)";
+
+const CONCEPTS: &str = "(concept (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))
+(concept (?i :grocery/label* ?n) (?i :grocery/name ?n))";
+
+const ITEM: &str = "(select (item:milk :grocery/item {:name ?n}))";
+const LABEL: &str = "(select (item:milk :grocery/label* ?n))";
+
+fn item(name: &str) -> String {
+    format!("(item:milk :grocery/item {{:name \"{name}\"}})")
+}
+
+fn labels(names: &[&str]) -> Vec<String> {
+    let label = |name: &&str| format!("(item:milk :grocery/label* \"{name}\")");
+    names.iter().map(label).collect()
+}
+
+/// Writes of a relation a concept derives, each with the item and the
+/// labels read after it.
+fn writes() -> Vec<(String, &'static str, Vec<&'static str>)> {
+    vec![
+        (
+            r#"(assert (item:milk :grocery/name "Milk"))"#.into(),
+            "Milk",
+            vec!["Milk"],
+        ),
+        (
+            format!("(assert {})", item("Oat milk")),
+            "Oat milk",
+            vec!["Milk"],
+        ),
+        (
+            r#"(assert (item:milk :grocery/label* "White"))"#.into(),
+            "Oat milk",
+            vec!["Milk", "White"],
+        ),
+        // The rule's fact is the newer now.
+        (
+            r#"(assert (item:milk :grocery/name "Whole milk"))"#.into(),
+            "Whole milk",
+            vec!["White", "Whole milk"],
+        ),
+        // An effect writes it too.
+        (
+            r#"(effect (?i :grocery/bought _) (assert (?i :grocery/item {:name "Bought"})))
+               (assert (item:milk :grocery/bought shop:x))"#
+                .into(),
+            "Bought",
+            vec!["White", "Whole milk"],
+        ),
+        // What is taken back is what was written; the rule still concludes.
+        (
+            format!(
+                "(retract {}) (retract (item:milk :grocery/label* \"White\"))",
+                item("Bought")
+            ),
+            "Whole milk",
+            vec!["Whole milk"],
+        ),
+    ]
+}
+
+macro_rules! follow {
+    ($open:expr, $documents:expr) => {
+        let mut notebook = $open;
+        for document in $documents {
+            notebook.submit(document).await?;
+        }
+        let env = notebook.operator.clone();
+        let mut kept = Live::new(notebook.branch.clone()).standing(notebook.select(ITEM)?)?;
+        let mut current = Vec::new();
+        for (write, name, named) in writes() {
+            notebook.submit(&write).await?;
+            let read = notebook.submit(ITEM).await?.0;
+            assert_eq!(read, [item(name)], "after {write}");
+            let mut read = notebook.submit(LABEL).await?.0;
+            read.sort();
+            assert_eq!(read, labels(&named), "after {write}");
+            if let Some(rows) = kept.poll(&env).await? {
+                current = rows.iter().map(ToString::to_string).collect();
+            }
+            assert_eq!(current, [item(name)], "kept, after {write}");
+        }
+    };
+}
+
+/// In one document the claims stand before the concepts or after them, and
+/// in two the claims come first.
+#[dialog_common::test]
+async fn it_writes_beside_what_a_concept_derives() -> Result<()> {
+    let first = format!("{CLAIMS}\n{CONCEPTS}");
+    let last = format!("{CONCEPTS}\n{CLAIMS}");
+    for documents in [vec![first.as_str()], vec![&last], vec![CLAIMS, CONCEPTS]] {
+        follow!(Notebook::open().await?, documents);
+    }
+    Ok(())
+}
+
+/// Native only: the filesystem provider is not built for the web, where
+/// `it_writes_beside_what_a_concept_derives` covers the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_writes_beside_what_a_concept_derives_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, branch) = support::filesystem::branch(root.path()).await?;
+    follow!(Notebook::on(session, branch)?, [CLAIMS, CONCEPTS]);
+    Ok(())
+}
+
+/// A concept and the `deduce` it stands for are one rule, and a write beside
+/// either is answered alike.
+#[dialog_common::test]
+async fn it_is_the_rule_a_deduce_writes() -> Result<()> {
+    let deduce =
+        "(deduce {:when #{(?i :grocery/name ?n)} :assert #{(?i :grocery/item {:name ?n})}})";
+    let concept = "(concept (?i :grocery/item {:name ?n}) (?i :grocery/name ?n))";
+    let mut answers = Vec::new();
+    for rule in [concept, deduce] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook.submit(rule).await?;
+        for write in [
+            r#"(assert (item:milk :grocery/name "Milk"))"#.to_string(),
+            format!("(assert {})", item("Oat milk")),
+        ] {
+            notebook.submit(&write).await?;
+            answers.push(notebook.submit(ITEM).await?.0);
+        }
+    }
+    let (concluded, deduced) = answers.split_at(2);
+    assert_eq!(concluded, deduced);
+    assert_eq!(concluded[1], [item("Oat milk")]);
+    Ok(())
+}
+
+/// Of two claims of one name, a write of either is taken, the one a concept
+/// derives into among them. A record another claim's is refused as before.
+#[dialog_common::test]
+async fn it_writes_each_claim_of_a_name() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook
+        .submit(
+            r#"(claim (:item/name text) :xyz.item/name)
+               (claim (:pair/card {:name text}) :xyz.pair/card)
+               (claim (:pair/card {:title text}) :xyz.pair/other)
+               (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
+        )
+        .await?;
+    for fact in [
+        r#"(i:5 :pair/card {:name "plain"})"#,
+        r#"(i:5 :pair/card {:title "written"})"#,
+    ] {
+        notebook.submit(&format!("(assert {fact})")).await?;
+    }
+    let read = notebook
+        .submit("(select (i:5 :pair/card {:title ?t}))")
+        .await?;
+    assert_eq!(read.0, [r#"(i:5 :pair/card {:title "written"})"#]);
+    let refused = notebook
+        .submit(r#"(assert (i:5 :pair/card {:other "x"}))"#)
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(matches!(refused, Err(Ok(_))), "{refused:?}");
+    Ok(())
+}
+
+async fn pull(into: &Notebook, from: &Branch) -> Result<()> {
+    let env = &into.operator;
+    into.branch.set_upstream(from).perform(env).await?;
+    into.branch
+        .pull(Download::MinimalRanges)
+        .perform(env)
+        .await?;
+    Ok(())
+}
+
+/// One replica defines the concept and another writes the relation, neither
+/// knowing of the other: after a sync both read the same.
+#[dialog_common::test]
+async fn it_reads_alike_on_two_replicas() -> Result<()> {
+    let (mut alice, mut bob) = Notebook::open_two().await?;
+    alice.submit(&format!("{CLAIMS}\n{CONCEPTS}")).await?;
+    bob.submit(CLAIMS).await?;
+    alice
+        .submit(r#"(assert (item:milk :grocery/name "Milk"))"#)
+        .await?;
+    bob.submit("(assert (item:eggs :grocery/name \"Eggs\"))")
+        .await?;
+    bob.submit("(assert (item:eggs :grocery/name \"Brown eggs\"))")
+        .await?;
+    bob.submit(&format!("(assert {})", item("Oat milk")))
+        .await?;
+    pull(&alice, &bob.branch).await?;
+    pull(&bob, &alice.branch).await?;
+    for notebook in [&mut alice, &mut bob] {
+        assert_eq!(notebook.submit(ITEM).await?.0, [item("Oat milk")]);
+    }
+    bob.submit(r#"(assert (item:milk :grocery/name "Whole milk"))"#)
+        .await?;
+    pull(&alice, &bob.branch).await?;
+    for notebook in [&mut alice, &mut bob] {
+        assert_eq!(notebook.submit(ITEM).await?.0, [item("Whole milk")]);
+    }
+    Ok(())
+}

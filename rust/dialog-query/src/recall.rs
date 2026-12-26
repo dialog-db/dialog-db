@@ -440,7 +440,7 @@ impl Recall {
                             _ => continue,
                         }
                     }
-                    extension.adopt_citations(row);
+                    extension.adopt_citations(row, None);
                     yield extension;
                 }
             }

@@ -1,7 +1,9 @@
-//! What a rule deduces is in no layer, for a rule as it arrives from a
-//! peer, already written and pulled. A read of its concept naming no layer
-//! or `memory:` finds what it deduces; one naming another layer, or binding
-//! the layer of each fact, finds the facts stored under the relation alone.
+//! What a rule deduces is in the primary where its head names no layer, for
+//! a rule as it arrives from a peer, already written and pulled. A read of
+//! its concept naming no layer or `memory:` finds what it deduces; one
+//! naming another layer finds the facts stored under the relation there;
+//! and one binding the layer of each fact finds both, what is deduced in
+//! `memory:`.
 //! Which layers the rule's own premises read is what they say: a premise
 //! naming none, as every rule an earlier release stored, reads every
 //! layer, and one written `in: memory:` reads the primary, whatever layer
@@ -219,14 +221,16 @@ async fn assert_read<S: PeerSpace>(
         );
     }
     let read = concept_read(Some(variable("where")))?;
-    let placed: Vec<String> = stored
+    let mut placed: Vec<String> = finds_deduced
         .iter()
-        .map(|(row, layer)| format!("{row} {layer}"))
+        .map(|row| format!("{row} memory:"))
+        .chain(stored.iter().map(|(row, layer)| format!("{row} {layer}")))
         .collect();
+    placed.sort();
     assert_eq!(
         answered(stack, session, read, &["this", "shown", "where"]).await?,
         placed,
-        "the layer bound: the stored facts, each with its own"
+        "the layer bound: each fact with its own"
     );
     let session_name = session_layer().to_string();
     let read = concept_read(Some(json!(&session_name)))?;
@@ -275,10 +279,11 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
     assert_eq!(
         answered(&stack, session, read, &["this", "shown", "where"]).await?,
         [
+            "id:a session memory:".to_string(),
             "id:b stored memory:".to_string(),
             format!("id:c stored {session_name}")
         ],
-        "the stored facts alone"
+        "each fact with its layer"
     );
     let read = concept_read(Some(json!(session_name)))?;
     assert_eq!(
@@ -290,17 +295,17 @@ async fn peer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
 }
 
 #[dialog_common::test]
-async fn it_reads_a_peers_concept_in_no_layer_on_a_volatile_branch() -> Result<()> {
+async fn it_reads_a_peers_concept_in_the_primary_on_a_volatile_branch() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
     peer_scenario(&session, &peer).await
 }
 
 /// Native only: the filesystem provider is the native one; the web run of
-/// `it_reads_a_peers_concept_in_no_layer_on_a_volatile_branch`
+/// `it_reads_a_peers_concept_in_the_primary_on_a_volatile_branch`
 /// pins the scenario there.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_reads_a_peers_concept_in_no_layer_on_a_filesystem_branch() -> Result<()> {
+async fn it_reads_a_peers_concept_in_the_primary_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (session, peer) = filesystem_session_with_peer(root.path()).await?;
     peer_scenario(&session, &peer).await
@@ -332,8 +337,8 @@ async fn it_reads_the_primary_for_a_peers_premise_naming_it_on_a_filesystem_bran
 
 /// A peer's rule whose premises each read every layer, over an entity whose
 /// title is in one session layer and whose tag is in another, which have no
-/// order: what it deduces is in no layer, as anything deduced, so a read
-/// finds it as any other and nothing is reported.
+/// order: what it deduces is in the primary, its head naming no layer, so
+/// a read finds it as any other and nothing is reported.
 async fn split_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let stack = peered(session, peer, &[&tagged()?]).await?;
     let layers: [Entity; 2] = ["session:a".parse()?, "session:b".parse()?];

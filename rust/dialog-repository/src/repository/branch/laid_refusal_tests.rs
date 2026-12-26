@@ -1,7 +1,7 @@
 //! A rule laid over a read that the store would refuse for what it
 //! concludes fails the read at once, whatever the read reaches.
 //!
-//! The kinds are a conclusion into a channel, into another layer, and an
+//! The kinds are a conclusion into a channel, into what is no layer, and an
 //! attribute Dialog-DB keeps. The rule's own body tells each, so what a
 //! peer writes changes nothing: a read that answered cannot begin to fail
 //! for a rule its caller laid, and one that fails reads nothing first.
@@ -34,14 +34,14 @@ fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
 }
 
-/// `to` from `from`, the value copied, where `x/layer` binds a layer.
+/// `to` from `from`, the value copied, where `x/layer` binds a text, no layer.
 fn copy(to: Json, from: &str) -> Result<DeductiveRule> {
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": { "with": { "v": to } },
         "when": [{
             "assert": { "with": {
                 "value": { "the": from, "as": "text:" },
-                "layer": { "the": "x/layer", "as": "entity:" }
+                "layer": { "the": "x/layer", "as": "text:" }
             } },
             "where": { "this": var("this"), "value": var("v"), "layer": var("place") }
         }]
@@ -49,8 +49,8 @@ fn copy(to: Json, from: &str) -> Result<DeductiveRule> {
     Ok(descriptor.compile()?)
 }
 
-/// One rule of each kind, and one placed in a layer its body binds, which
-/// the refusal says by the variable's name as written.
+/// One rule of each kind. The one concluding in what its body binds to a
+/// text says the variable by its name as written.
 fn refused() -> Result<Vec<Refused>> {
     let placed = |layer: Json| copy(json!({ "the": "x/v", "as": "text:", "in": layer }), "x/s");
     Ok(vec![
@@ -60,7 +60,7 @@ fn refused() -> Result<Vec<Refused>> {
             "x/v",
             placed(json!("channel:"))?,
         ),
-        ("placed", "in no layer", "x/v", placed(json!("session:x"))?),
+        ("placed", "no layer", "x/v", placed(var("v"))?),
         ("placed", "?place", "x/v", placed(var("place"))?),
         (
             "reserved",
@@ -106,7 +106,7 @@ async fn seeded<S: PeerSpace>(
     branch
         .transaction()
         .assert(the!("x/s").of(alice.clone()).is("one".to_string()))
-        .assert(the!("x/layer").of(alice.clone()).is(crate::session_layer()))
+        .assert(the!("x/layer").of(alice.clone()).is("session:".to_string()))
         .assert(the!("z/o").of(alice).is("own".to_string()))
         .commit()
         .publish()

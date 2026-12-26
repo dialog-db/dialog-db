@@ -444,8 +444,9 @@ impl ReduceEntry {
 
     /// Whether the fold is a selective aggregator, returning one of its
     /// inputs (`min`, `max`, `last`), rather than a computing one, whose
-    /// value none of them is. A selected value stands as the fact it was
-    /// bound from does.
+    /// value none of them is. A selected value stands as the newest fact of
+    /// the row it was selected from, a computed one as the newest of the
+    /// rows it was computed from.
     pub fn is_selective(&self) -> bool {
         matches!(
             self.aggregator,
@@ -557,19 +558,82 @@ pub struct Reduce {
     pub entries: Vec<ReduceEntry>,
 }
 
-/// A present input of a fold: the value, and the standing of the fact it
-/// was bound from, when a fact did.
-type Input = (Value, Option<Standing>);
+/// A present input of a fold that chooses among them.
+#[derive(Debug, Clone)]
+struct Input {
+    value: Value,
+    /// The standing of the fact the value was bound from, when one was:
+    /// what the fold ranks it by.
+    standing: Option<Standing>,
+    /// The standing of the newest fact its row cites, where it is newer
+    /// than the value's own: what a chosen value stands as.
+    newer: Option<Standing>,
+}
 
-/// Buffered per-group state: the decoded key tuple and one column of
-/// present inputs per reduce entry.
+impl Input {
+    /// The input `entry` takes from `row`, which binds it to `value`.
+    fn of(entry: &ReduceEntry, value: Value, row: &Match) -> Self {
+        let standing = entry
+            .input
+            .name()
+            .and_then(|variable| row.standing_of(variable));
+        let newer = row
+            .newest()
+            .filter(|newest| Some(*newest) > standing.as_ref());
+        Self {
+            value,
+            newer: newer.cloned(),
+            standing,
+        }
+    }
+
+    /// Bind the value to `out` in `row`, a fold's, which stands as new as
+    /// the row the input came from.
+    fn bind(&self, out: &str, row: &mut Match) -> Result<(), EvaluationError> {
+        row.bind(&Term::<Any>::var(out), self.value.clone())?;
+        let standing = match (&self.standing, &self.newer) {
+            (Some(own), Some(newer)) => Some(own.beside(newer)),
+            (own, newer) => newer.as_ref().or(own.as_ref()).cloned(),
+        };
+        if let Some(standing) = standing {
+            row.cite_variable_standing(&Arc::from(out), standing);
+        }
+        Ok(())
+    }
+}
+
+/// What a group keeps of the rows one entry folds.
+#[derive(Default)]
+struct Column {
+    /// The present inputs of an entry that chooses among them.
+    inputs: Vec<Input>,
+    /// The present inputs of an entry that computes a value from them.
+    values: Vec<Value>,
+    /// For an entry ordering by a position ([`ReduceEntry::by`]), the
+    /// position of each of `values`, at its index.
+    positions: Vec<Value>,
+    /// The newest fact a row whose input `values` holds cites: what the
+    /// computed value stands as.
+    newest: Option<Standing>,
+    /// The newest fact cited by a row that gave no input, which a value
+    /// computed from no input stands as.
+    absent: Option<Standing>,
+}
+
+/// Raise `held` to the newest fact `row` cites.
+fn raise_to(held: &mut Option<Standing>, row: &Match) {
+    if let Some(newest) = row.newest()
+        && held.as_ref().is_none_or(|held| held < newest)
+    {
+        *held = Some(newest.clone());
+    }
+}
+
+/// Buffered per-group state: the decoded key tuple and one column per
+/// reduce entry.
 struct Group {
     key: Vec<Option<Value>>,
-    columns: Vec<Vec<Input>>,
-    /// For each entry ordering by a position ([`ReduceEntry::by`]), the
-    /// position of each input of its column, at the input's index; empty
-    /// for every other entry.
-    positions: Vec<Vec<Value>>,
+    columns: Vec<Column>,
 }
 
 /// The groups a fold has read so far, by key bytes, each with its
@@ -610,8 +674,7 @@ impl Table {
         let group = match self.groups.entry(key_bytes) {
             Entry::Vacant(vacant) => vacant.insert(Group {
                 key,
-                columns: vec![Vec::new(); entries.len()],
-                positions: vec![Vec::new(); entries.len()],
+                columns: entries.iter().map(|_| Column::default()).collect(),
             }),
             // One number held as two types is one group, whose key reads
             // as the narrowest of them, whatever order its rows arrive in.
@@ -627,31 +690,29 @@ impl Table {
                 group
             }
         };
-        for ((column, positions), entry) in group
-            .columns
-            .iter_mut()
-            .zip(group.positions.iter_mut())
-            .zip(entries)
-        {
+        for (column, entry) in group.columns.iter_mut().zip(entries) {
             // An input with no position has no place in the list.
             if let Some(by) = &entry.by {
                 if let (Binding::Present(value), Binding::Present(position)) =
                     (row.lookup(&entry.input)?, row.lookup(by)?)
                 {
-                    positions.push(position);
-                    column.push((value, None));
+                    column.positions.push(position);
+                    column.values.push(value);
+                    raise_to(&mut column.newest, row);
+                } else {
+                    raise_to(&mut column.absent, row);
                 }
                 continue;
             }
             match row.lookup(&entry.input)? {
-                Binding::Present(value) => {
-                    let standing = entry
-                        .input
-                        .name()
-                        .and_then(|variable| row.standing_of(variable));
-                    column.push((value, standing));
+                Binding::Present(value) if entry.is_selective() => {
+                    column.inputs.push(Input::of(entry, value, row));
                 }
-                Binding::Absent => {}
+                Binding::Present(value) => {
+                    column.values.push(value);
+                    raise_to(&mut column.newest, row);
+                }
+                Binding::Absent => raise_to(&mut column.absent, row),
             }
         }
         Ok(())
@@ -674,24 +735,25 @@ impl Table {
                     None => row.bind_absent(term)?,
                 }
             }
-            for (((entry, read), column), positions) in entries
-                .iter()
-                .zip(&read)
-                .zip(group.columns)
-                .zip(group.positions)
-            {
+            for ((entry, read), column) in entries.iter().zip(&read).zip(group.columns) {
                 let out: Term<Any> = Term::var(entry.field.as_str());
-                let folded = if entry.by.is_some() {
-                    fold_positioned(entry, column, positions)?.map(|value| (value, None))
-                } else {
-                    fold_column(entry, read.as_ref(), column)?
+                // A chosen value stands as the row it was chosen from; a
+                // computed one as the newest of those it was computed from.
+                if entry.is_selective() && entry.by.is_none() {
+                    match choose(entry, read.as_ref(), column.inputs)? {
+                        Some(chosen) => chosen.bind(&entry.field, &mut row)?,
+                        None => row.bind_absent(&out)?,
+                    }
+                    continue;
+                }
+                let folded = match entry.by {
+                    Some(_) => fold_positioned(entry, column.values, column.positions)?,
+                    None => fold_values(entry, column.values)?,
                 };
                 match folded {
-                    Some((value, standing)) => {
+                    Some(value) => {
                         row.bind(&out, value)?;
-                        // A chosen value stands as the fact it was
-                        // bound from; a computed one cites none.
-                        if let Some(standing) = standing {
+                        if let Some(standing) = column.newest.or(column.absent) {
                             row.cite_variable_standing(&Arc::from(entry.field.as_str()), standing);
                         }
                     }
@@ -812,23 +874,6 @@ fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
     }
 }
 
-/// Fold one group's column of present inputs. `None` means the
-/// output field binds Absent (identity-less fold, no present input).
-/// A selective fold returns it with its standing;
-/// one that computes a value returns it with none.
-fn fold_column(
-    entry: &ReduceEntry,
-    read: Option<&Type>,
-    inputs: Vec<Input>,
-) -> Result<Option<Input>, EvaluationError> {
-    if entry.is_selective() {
-        return choose(entry, read, inputs);
-    }
-    let values: Vec<Value> = inputs.into_iter().map(|(value, _)| value).collect();
-    let folded = fold_values(entry, values)?;
-    Ok(folded.map(|value| (value, None)))
-}
-
 /// The input a selective fold returns: the least or the greatest value
 /// (`min`, `max`) or the newest (`last`). Every one falls back on the order a
 /// cardinality-one read elects a cell's claims by
@@ -846,10 +891,18 @@ fn choose(
 ) -> Result<Option<Input>, EvaluationError> {
     if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max) && entry.listed.is_empty() {
         for pair in inputs.windows(2) {
-            if order(&as_read(read, &pair[0].0), &as_read(read, &pair[1].0)).is_none() {
+            if order(
+                &as_read(read, &pair[0].value),
+                &as_read(read, &pair[1].value),
+            )
+            .is_none()
+            {
                 return Err(fault(
                     entry,
-                    format!("cannot order {:?} against {:?}", pair[0].0, pair[1].0),
+                    format!(
+                        "cannot order {:?} against {:?}",
+                        pair[0].value, pair[1].value
+                    ),
                 ));
             }
         }
@@ -860,16 +913,23 @@ fn choose(
             None => candidate,
             Some(incumbent) => {
                 let (ours, theirs) = (
-                    (&candidate.0, candidate.1.as_ref()),
-                    (&incumbent.0, incumbent.1.as_ref()),
+                    (&candidate.value, candidate.standing.as_ref()),
+                    (&incumbent.value, incumbent.standing.as_ref()),
                 );
                 let ahead = prefers(entry, read, ours, theirs);
                 let behind = prefers(entry, read, theirs, ours);
                 // Neither is preferred: values that compare equal and
                 // stand equal (`-0.0` and `0.0`). The smaller encoding
-                // is kept, so the choice is independent of row order.
+                // is kept, and of one fact in two rows the newer row, so
+                // the choice is independent of row order.
                 let tied = !ahead && !behind;
-                if ahead || (tied && encode(&incumbent.0)? > encode(&candidate.0)?) {
+                if ahead
+                    || (tied
+                        && encode(&incumbent.value)?
+                            .cmp(&encode(&candidate.value)?)
+                            .then_with(|| candidate.newer.cmp(&incumbent.newer))
+                            .is_gt())
+                {
                     candidate
                 } else {
                     incumbent
@@ -907,7 +967,7 @@ fn prefers(
 /// refused.
 fn fold_positioned(
     entry: &ReduceEntry,
-    column: Vec<Input>,
+    values: Vec<Value>,
     positions: Vec<Value>,
 ) -> Result<Option<Value>, EvaluationError> {
     if entry.aggregator != Aggregator::List {
@@ -915,8 +975,8 @@ fn fold_positioned(
     }
     let mut placed: Vec<(Value, Vec<u8>, Value, Vec<u8>)> = positions
         .into_iter()
-        .zip(column)
-        .map(|(position, (value, ..))| {
+        .zip(values)
+        .map(|(position, value)| {
             let at = position.identity_key();
             let identity = value.identity_key();
             (position, at, value, identity)
@@ -1219,6 +1279,65 @@ mod tests {
 
     fn dept(name: &str) -> Value {
         Value::String(name.to_string())
+    }
+
+    /// Every fold stands as the newest fact that contributed to it: a
+    /// computed one as the newest row whose input was there, whichever
+    /// premise read that fact, and a chosen one as the row it was chosen
+    /// from. A row with no input counts only where none has one.
+    #[dialog_common::test]
+    async fn it_stands_as_the_newest_fact_it_folded() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: Option<u128>, own: u64, beside: u64| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", x.map(Value::UnsignedInt)),
+                ("beside", Some(Value::Boolean(true))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), at(own));
+            row.cite_variable_standing(&Arc::from("beside"), at(beside));
+            row
+        };
+        let rows = [
+            read(Some(5), 1, 2),
+            read(Some(9), 3, 4),
+            read(Some(7), 5, 6),
+            read(None, 8, 9),
+        ];
+        let stands = |apply: Aggregator, rows: Vec<Match>| async move {
+            let entry = ReduceEntry::new("n", apply, Term::var("x"));
+            let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
+                .fold(selection(rows))
+                .await
+                .unwrap();
+            folded[0].standing_of("n")
+        };
+        for apply in [
+            Aggregator::Count,
+            Aggregator::CountDistinct,
+            Aggregator::Sum,
+            Aggregator::Avg,
+        ] {
+            for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                assert_eq!(stands(apply, rows).await, Some(at(6)), "{apply:?}");
+            }
+        }
+        for (apply, own, beside) in [
+            (Aggregator::Min, 1, 2),
+            (Aggregator::Max, 3, 4),
+            (Aggregator::Last, 5, 6),
+        ] {
+            let chosen = at(own).beside(&at(beside));
+            assert_eq!(
+                stands(apply, rows.to_vec()).await,
+                Some(chosen),
+                "{apply:?}"
+            );
+        }
+        let none = vec![rows[3].clone()];
+        assert_eq!(stands(Aggregator::Count, none).await, Some(at(9)));
     }
 
     /// One number held as two types is one distinct value, and one

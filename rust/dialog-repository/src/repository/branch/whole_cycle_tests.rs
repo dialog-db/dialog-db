@@ -570,7 +570,7 @@ async fn pick_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>)
 /// Two rules conclude a concept from itself, one reading it in the primary
 /// and one in the session, and both call its fields otherwise than the read
 /// asked does. Each finds the facts of its own layer; what a rule concludes
-/// is in no layer, so the rule reading the primary passes it on and the one
+/// is in the primary, so the rule reading the primary passes it on and the one
 /// reading the session does not. The rows are the same standing.
 async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let branch = test_repo(session, peer).await.branch("main");

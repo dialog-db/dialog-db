@@ -1,8 +1,9 @@
 //! Which layer a premise of a definition reads: the one it names, every
 //! layer where it says `:in _`, the channel for a `!`, and the primary,
 //! `:memory`, where it says nothing, whatever reads the definition (#1261).
-//! What a definition concludes is in no layer, so a read `:in` one finds
-//! stored facts alone. Run on the volatile and the filesystem providers.
+//! What a definition concludes is in the primary where its head names no
+//! layer, and a read `:in` one finds what is concluded there beside what is
+//! stored. Run on the volatile and the filesystem providers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -146,10 +147,10 @@ async fn it_reads_the_primary_where_a_premise_names_no_layer() -> Result<()> {
 }
 
 /// A relation a claim stores and a rule concludes into, read `:in` the
-/// session or each layer, answers what is stored there and nothing
-/// concluded; read `:in :memory`, `:in _` or in none, both.
+/// session, answers what is stored there and nothing concluded in the
+/// primary; read `:in :memory`, `:in _`, in each layer or in none, both.
 #[dialog_common::test]
-async fn it_finds_stored_facts_alone_in_a_layer() -> Result<()> {
+async fn it_finds_what_is_concluded_in_the_primary_there() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
@@ -181,18 +182,18 @@ async fn it_finds_stored_facts_alone_in_a_layer() -> Result<()> {
         answers(&mut notebook, "(select (?t :n/name* ?v :in ?l))")
             .await?
             .len(),
-        2,
-        "each stored fact in its layer, and nothing concluded"
+        4,
+        "each fact in its layer, stored or concluded"
     );
     Ok(())
 }
 
-/// A read in a layer another premise binds finds stored facts alone, where
-/// the layer bound is the primary too and in every order of the premises,
-/// under `unless` as well. A variable equal to a constant is that constant,
-/// so `(?l = :memory)` makes the read one `:in :memory`.
+/// A read in a layer another premise binds finds what that layer holds, what
+/// is concluded in the primary where it is the one bound, in every order of
+/// the premises and under `unless` as well. A variable equal to a constant is
+/// that constant, so `(?l = :memory)` makes the read one `:in :memory`.
 #[dialog_common::test]
-async fn it_finds_stored_facts_alone_in_a_bound_layer() -> Result<()> {
+async fn it_finds_what_is_concluded_in_a_bound_layer() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
@@ -209,8 +210,16 @@ async fn it_finds_stored_facts_alone_in_a_bound_layer() -> Result<()> {
         .await?;
     let (at, read) = ("(?t :n/at* ?l)", "(?t :n/name* ?v :in ?l)");
     for (relation, body, expected) in [
-        ("a", format!("{at} {read}"), vec!["beside", "stored"]),
-        ("b", format!("{read} {at}"), vec!["beside", "stored"]),
+        (
+            "a",
+            format!("{at} {read}"),
+            vec!["beside", "derived", "stored"],
+        ),
+        (
+            "b",
+            format!("{read} {at}"),
+            vec!["beside", "derived", "stored"],
+        ),
         (
             "c",
             format!("(?l = :memory) {read}"),
@@ -325,17 +334,17 @@ async fn it_answers_a_rule_beside_a_fold_as_one_beside_its_value() -> Result<()>
             let rows = answers(&mut notebook, "(select (?f :k/w* ?n))").await?;
             assert_eq!(rows.len(), expected, "{placed} {stored} {fold}: {rows:?}");
             let bound = answers(&mut notebook, "(select (?f :k/w* ?n :in ?l))").await?;
-            assert!(bound.is_empty(), "{placed} {stored} {fold}: {bound:?}");
+            assert_eq!(bound, rows, "{placed} {stored} {fold}, the layer bound");
         }
     }
     Ok(())
 }
 
-/// A relation only a concept or a view concludes, read `:in` a layer, is
-/// refused where it is written, a select, a premise and a negated one
-/// alike, and nothing of its document is written.
+/// A relation only a view concludes, read `:in` a layer, is refused where it
+/// is written, and nothing of its document is written. A concept's is read
+/// in one as any relation is: in the primary, where its head names none.
 #[dialog_common::test]
-async fn it_refuses_a_read_of_a_definition_in_a_layer() -> Result<()> {
+async fn it_refuses_a_read_of_a_view_in_a_layer() -> Result<()> {
     let mut notebook = Notebook::open_with(session::renderers()).await?;
     notebook.submit(WIDE).await?;
     notebook
@@ -345,19 +354,8 @@ async fn it_refuses_a_read_of_a_definition_in_a_layer() -> Result<()> {
         )
         .await?;
     for (read, layer) in [
-        ("(select (?t :c/wide* {:v ?v} :in :session))", ":session"),
-        ("(select (?t :c/wide* {:v ?v} :in ?l))", "?l"),
         ("(select (?t :v/card {:html ?h} :in :session))", ":session"),
         ("(select (?t :v/card {:html ?h} :in :channel))", ":channel"),
-        (
-            "(concept (?t :c/beside* {:v ?v}) (?t :c/wide* {:v ?v} :in :session))",
-            ":session",
-        ),
-        (
-            "(concept (?t :c/beside* {:v ?v}) (?t :n/name ?v)
-               (unless (?t :c/wide* {:v ?v} :in :session)))",
-            ":session",
-        ),
     ] {
         let refused = notebook
             .submit(&format!(r#"(assert (t:9 :n/name "beside")) {read}"#))
@@ -373,6 +371,22 @@ async fn it_refuses_a_read_of_a_definition_in_a_layer() -> Result<()> {
         );
         let held = answers(&mut notebook, "(select (t:9 :n/name ?v :in _))").await?;
         assert!(held.is_empty(), "{read}: nothing is written: {held:?}");
+    }
+    for (read, expected) in [
+        ("(select (?t :c/wide* {:v ?v} :in :session))", 0),
+        ("(select (?t :c/wide* {:v ?v} :in :memory))", 2),
+        ("(select (?t :c/wide* {:v ?v} :in ?l))", 2),
+        (
+            "(select (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :session)))",
+            2,
+        ),
+        (
+            "(select (?t :n/name ?v) (unless (?t :c/wide* {:v ?v} :in :memory)))",
+            0,
+        ),
+    ] {
+        let rows = answers(&mut notebook, read).await?;
+        assert_eq!(rows.len(), expected, "{read}: {rows:?}");
     }
     Ok(())
 }

@@ -303,8 +303,9 @@ async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
     space.agrees(SELECT, &writes.map(String::from)).await
 }
 
-/// A derived row is in no layer, so a read `:in` one the select names and
-/// a read in the same one a fact gives find the same: nothing. What the
+/// A row derived in the primary is in no other layer, so a read `:in` one
+/// the select names and a read in the same one a fact gives find the same:
+/// nothing. What the
 /// rule's `unless` reads is the primary, whichever layer is asked.
 #[dialog_common::test]
 async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {

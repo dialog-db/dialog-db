@@ -2082,11 +2082,10 @@ pub(crate) fn rule_of(
                 serde_json::from_value(body).map_err(|error| refused("the rule", error))?;
             descriptor.deduce.when.extend(patterns);
             descriptor.deduce.needs = needs;
-            Step::Deduce(Box::new(
-                descriptor
-                    .compile()
-                    .map_err(|error| rule_refused(error, &first))?,
-            ))
+            let rule = descriptor
+                .compile()
+                .map_err(|error| rule_refused(error, &first))?;
+            Step::Deduce(Box::new(concluding_somewhere(rule)?))
         }
         Kind::Induce => {
             let needs = folds_read(&body);
@@ -4205,7 +4204,18 @@ fn deductive(
     let mut descriptor: DeductiveRuleDescriptor =
         serde_json::from_value(written).map_err(|error| refused("the rule", error))?;
     descriptor.when.extend(patterns);
-    descriptor.compile().map_err(refusal)
+    concluding_somewhere(descriptor.compile().map_err(refusal)?)
+}
+
+/// `rule`, refused where its head names what can be no layer.
+fn concluding_somewhere(rule: DeductiveRule) -> Result<DeductiveRule, Error> {
+    if let Some(layer) = rule.misplaced() {
+        let layer = layer.name().map_or("_".into(), |name| format!("?{name}"));
+        return Err(Error::Refused(format!(
+            "the rule concludes a fact in {layer}, which its premises never bind to a layer"
+        )));
+    }
+    Ok(rule)
 }
 
 /// Dialog-DB's refusal of a rule, said in the author's terms: a binding

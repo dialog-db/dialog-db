@@ -1130,6 +1130,15 @@ impl Claim {
                 format!("{tree} says no `:the`: the attribute its facts are kept under"),
             )
         })?;
+        // The one claim of a name of Dialog's is what Dialog says of it: the
+        // relations of syntax are kept under their own domain.
+        let is_dialogs = name
+            .trim_end_matches('*')
+            .strip_prefix("syntax-")
+            .is_some_and(|short| the.strip_prefix("dialog.syntax/") == Some(short));
+        if dialogs(name) && !is_dialogs {
+            return Err((name_at, Error::DialogName(format!(":{name}"))));
+        }
         let starred = name.ends_with('*');
         let cardinality = match (cardinality, starred) {
             (Some((Cardinality::One, at)), true) => {
@@ -1269,6 +1278,15 @@ impl Claim {
             read: None,
             ..self.clone()
         }
+    }
+}
+
+/// Whether the relation `name` is one Dialog names: with no namespace, short
+/// for the same name under `dialog/`, or under that one.
+pub(crate) fn dialogs(name: &str) -> bool {
+    match name.split_once('/') {
+        Some((namespace, _)) => namespace == "dialog",
+        None => !name.contains('.'),
     }
 }
 
@@ -1507,9 +1525,9 @@ pub struct Relations {
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
     folded: BTreeMap<String, (String, String)>,
-    /// Each attribute a concept or a view derives into, with the relation
-    /// it is named by and the relations its definitions read, each once:
-    /// a write of it is refused ([`crate::Error::Derived`]), whichever
+    /// Each attribute a view, or a concept no claim is declared for, derives
+    /// into, with the relation it is named by and the relations its
+    /// definitions read, each once: a write of it is refused ([`crate::Error::Derived`]), whichever
     /// claim, or primitive fact, names it.
     derived: Uncompared<DerivedMap>,
     /// What [`derived`](Self::derived) held before the document being
@@ -1580,6 +1598,17 @@ pub(crate) struct Derivation {
     pub(crate) attribute: String,
     pub(crate) name: String,
     pub(crate) reads: Vec<String>,
+    /// Whether the definition is a view.
+    pub(crate) view: bool,
+}
+
+/// What the definitions that derive into one attribute say: its name, the
+/// relations they read, and whether one is a view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Derived {
+    name: String,
+    reads: Vec<String>,
+    view: bool,
 }
 
 /// A definition of a concept, as what a read of it binds is found from it
@@ -1593,8 +1622,8 @@ pub(crate) struct Defined {
 }
 
 /// The relation a member approves two rules about syntax together by, as
-/// a document names it: `(assert (rule:A :syntax/approved-with* rule:B))`.
-pub(crate) const APPROVED: &str = "syntax/approved-with*";
+/// a document names it: `(assert (rule:A :syntax-approved-with* rule:B))`.
+pub(crate) const APPROVED: &str = "syntax-approved-with*";
 
 /// The claim of [`APPROVED`], which every document has without writing it;
 /// none for any other name. The warning that asks for an approval says the
@@ -1867,11 +1896,12 @@ impl Relations {
             }
             self.rechannel_name(name);
         }
-        for (attribute, (name, reads)) in &declared.derived {
+        for (attribute, derived) in &declared.derived {
             self.derive(&Derivation {
                 attribute: attribute.clone(),
-                name: name.clone(),
-                reads: reads.clone(),
+                name: derived.name.clone(),
+                reads: derived.reads.clone(),
+                view: derived.view,
             });
         }
         self.folded.extend(declared.folded.clone());
@@ -2025,14 +2055,19 @@ impl Relations {
         let kept = self
             .derived
             .entry(derivation.attribute.clone())
-            .or_insert_with(|| (derivation.name.clone(), Vec::new()));
+            .or_insert_with(|| Derived {
+                name: derivation.name.clone(),
+                reads: Vec::new(),
+                view: false,
+            });
+        kept.view |= derivation.view;
         // Of two names, `:k/w` and `:k/w*`, one whichever came first.
-        if derivation.name < kept.0 {
-            kept.0 = derivation.name.clone();
+        if derivation.name < kept.name {
+            kept.name = derivation.name.clone();
         }
         for read in &derivation.reads {
-            if !kept.1.contains(read) {
-                kept.1.push(read.clone());
+            if !kept.reads.contains(read) {
+                kept.reads.push(read.clone());
             }
         }
     }
@@ -2054,19 +2089,19 @@ impl Relations {
         self.derived.remove(attribute);
     }
 
-    /// The relation of `attribute`, `:todo/open`, where a concept or a view
-    /// derives into it ([`derive`](Self::derive)): it holds what is
-    /// concluded, and nothing written.
-    pub(crate) fn concluded(&self, attribute: &str) -> Option<String> {
-        let (name, _) = self.derived.get(attribute)?;
-        Some(format!(":{name}"))
+    /// The relation of `attribute`, `:item/page`, where a view derives into
+    /// it ([`derive`](Self::derive)): it holds the view's page, in the
+    /// primary, and nothing written.
+    pub(crate) fn viewed(&self, attribute: &str) -> Option<String> {
+        let derived = self.derived.get(attribute)?;
+        derived.view.then(|| format!(":{}", derived.name))
     }
 
     /// The refusal of `write`, a write of `attribute`, where a concept or a
     /// view derives into it ([`derive`](Self::derive)): what it names to
     /// write instead leaves out a relation that is itself derived.
     pub(crate) fn derived_write(&self, attribute: &str, write: &Syntax) -> Option<crate::Error> {
-        let (name, reads) = self.derived.get(attribute)?;
+        let Derived { name, reads, .. } = self.derived.get(attribute)?;
         let derived = |read: &str| {
             let short = read.trim_start_matches(':');
             self.claims(short)
@@ -2435,7 +2470,7 @@ pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitiv
 
 /// Each attribute a concept derives into, with the relation it is named
 /// by and the relations its definitions read ([`Relations::derive`]).
-pub(crate) type DerivedMap = BTreeMap<String, (String, Vec<String>)>;
+pub(crate) type DerivedMap = BTreeMap<String, Derived>;
 
 /// A part of [`Relations`] its equality leaves out: what the declaration's
 /// fixpoint compares, pass to pass, is the claims, and what is derived is

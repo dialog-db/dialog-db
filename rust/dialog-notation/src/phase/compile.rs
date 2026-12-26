@@ -171,7 +171,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 
 /// Refuse a deduction of a relation holding one value a subject whose
 /// one definition would give a subject several candidates: a head field
-/// its premises do not determine from the subject is
+/// its premises do not determine from the subject and its layer is
 /// [`ShapeError::Undetermined`](crate::view::shape::ShapeError), as it is
 /// for a view, which is such a rule. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
@@ -198,11 +198,14 @@ fn singular(
         if fact.selector != Selector::One {
             continue;
         }
-        if let Some(hole) =
-            crate::view::shape::undetermined(&fact.of, &fact.is, &premises, &|relation| {
-                functional.contains(relation)
-            })
-        {
+        let hole = crate::view::shape::undetermined(
+            &fact.of,
+            &fact.layer,
+            &fact.is,
+            &premises,
+            &|relation| functional.contains(relation),
+        );
+        if let Some(hole) = hole {
             return Err(crate::view::shape::ShapeError::Undetermined(hole).into());
         }
     }
@@ -473,20 +476,23 @@ fn rules(
         .iter()
         .map(premise)
         .collect::<Result<Vec<_>, _>>()?;
-    let mut heads = Vec::new();
-    for fact in &definition.assert {
+    // How a number is spelled types no write: one a claim of a number type
+    // writes or retracts stands typed by it, and any other is as it is,
+    // compared with nothing but itself (#1510).
+    let write = |fact: &Fact| -> Result<_, Error> {
         let mut read = head(fact)?;
-        // How a number is spelled types no write: one a claim of a number
-        // type writes stands typed by it, and any other is stored as it
-        // is, compared with nothing but itself (#1510).
         if definition.kind != Kind::Deduce && bare_number(&fact.is) {
             for field in &mut read.fields {
                 field.kind = None;
             }
         }
+        Ok(read)
+    };
+    let mut heads = Vec::new();
+    for fact in &definition.assert {
         heads.push(Written {
             retract: false,
-            read,
+            read: write(fact)?,
         });
     }
     for fact in &definition.retract {
@@ -498,7 +504,7 @@ fn rules(
         }
         heads.push(Written {
             retract: true,
-            read: head(fact)?,
+            read: write(fact)?,
         });
     }
     let kind = match definition.kind {

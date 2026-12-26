@@ -1835,9 +1835,10 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row() -> Result<()> {
 /// A relation of one value that two rules derive answers one and the same
 /// value a subject in every read, where every premise reads every layer.
 /// One commit writes both values, so they stand level, and one rule cites
-/// a second fact of another layer: the tie is broken by the value alone,
-/// as where every fact lies in the primary, and not by which came first or
-/// by what else a rule cited. So the order of the rules and the names of
+/// a second fact of that commit, in this layer or another durable one: the
+/// tie is broken by the value alone, and not by which came first. A fact of
+/// the session stands newer than any commit, so the rule that cites one
+/// there is the newer and wins. The order of the rules and the names of
 /// their variables change nothing, asked once and kept current.
 #[dialog_common::test]
 async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
@@ -1852,6 +1853,7 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
         ]
     };
     let mut answers: Vec<Vec<String>> = Vec::new();
+    let mut beside_session: Vec<Vec<String>> = Vec::new();
     for name in ["x", "zz", "a1"] {
         for swapped in [false, true] {
             for layer in [":memory", ":session", "memory:a"] {
@@ -1879,7 +1881,10 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
                     let rows = replica.rows(&kept.select).await?;
                     assert_eq!(kept.poll(&replica).await?, rows, "{said}, kept");
                     assert_eq!(rows.len(), 8, "{said}");
-                    answers.push(rows);
+                    match layer {
+                        ":session" => beside_session.push(rows),
+                        _ => answers.push(rows),
+                    }
                 }
             }
         }
@@ -1888,6 +1893,10 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
     assert_eq!(answers.len(), 1, "one answer in every read: {answers:?}");
     let of = |letter: char| answers[0].iter().filter(|row| row.contains(letter)).count();
     assert!(of('N') > 0 && of('A') > 0, "neither rule wins every tie");
+    beside_session.dedup();
+    assert_eq!(beside_session.len(), 1, "{beside_session:?}");
+    let newer = |row: &String| row.contains('N');
+    assert!(beside_session[0].iter().all(newer), "{beside_session:?}");
     Ok(())
 }
 
@@ -2102,8 +2111,9 @@ async fn a_value_deduced_in_several_ways_is_answered_once_in_any_order() -> Resu
 /// A deduction of facts in two layers no stack orders, `memory:a` and
 /// `memory:b`: with each premise naming its own layer it answers, in a
 /// select and in a view, and with premises naming none it reads the
-/// primary, which holds neither. What it derives is in no layer, so a read
-/// of it in the one a variable names finds stored facts alone.
+/// primary, which holds neither. What it derives is in the primary, so a
+/// read of it in the one a variable names, `memory:a`, finds stored facts
+/// alone.
 #[dialog_common::test]
 async fn a_deduction_reads_each_premise_in_the_layer_it_names() -> Result<()> {
     let mut replica = Replica::open(
@@ -2161,10 +2171,9 @@ async fn a_deduction_reads_each_premise_in_the_layer_it_names() -> Result<()> {
 }
 
 /// A rule that counts without end is left out of every way its relation is
-/// read, in a layer too: each answers what is written. A read of a named layer
-/// or of each layer finds stored facts alone, so it runs no rule and has none
-/// to warn of. What a concept concludes is in no layer, so a read of it names
-/// none, and its premise finds what the primary holds.
+/// read, in a layer too: each answers what is written. The rule concludes in
+/// the primary, so a read of another layer runs no rule and has none to warn
+/// of.
 #[dialog_common::test]
 async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result<()> {
     let mut replica = Replica::open(
@@ -2190,7 +2199,7 @@ async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result
         ("?n))", vec![two], true),
         ("?n :in memory:a))", vec![one], false),
         ("?n :in _))", vec![one, two], true),
-        ("?n :in ?l))", vec![one, two], false),
+        ("?n :in ?l))", vec![one, two], true),
     ] {
         let climb = format!("(select (?t :todo/climb* {select}");
         let concept = climb.replace(":todo/climb* ?n", ":todo/placed* {:at ?n}");

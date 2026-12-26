@@ -741,13 +741,13 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     Ok(())
 }
 
-/// A deduced fact is in no layer: a deduction, `deduce` or a concept, may
-/// not say where its conclusion goes. One that concludes into a channel,
+/// A deduction, `deduce` or a concept, concludes into no channel. One that
+/// does,
 /// the default `:channel` or a named one, through `:in` or through a `!`
 /// name (a claim declared in the channel, until a claim came to say no
-/// layer, decision A' of 2026-12-20), is refused at the check, `Error::Concluded`; into
-/// any other layer, named, the session's, a memory or a variable the body
-/// binds, `Error::Placed`. Nothing is installed. An inductive rule may
+/// layer, decision A' of 2026-12-20), is refused at the check, `Error::Concluded`,
+/// as is one whose layer the body binds to a text, `Error::Refused`; into any
+/// other layer it runs (`derived_layers.rs`). Nothing is installed. An inductive rule may
 /// say where what it asserts goes: one asserting into `channel:outbox`
 /// is accepted and runs.
 #[dialog_common::test]
@@ -787,57 +787,25 @@ async fn it_refuses_a_deduction_concluding_into_a_channel_and_takes_an_induction
             "{written}: nothing is installed"
         );
     }
-    // Nor into any other layer: a deduced fact is in no layer, whether
-    // the layer is named, the session's, a memory, or bound by the body.
-    // Each is `Error::Placed`, nothing installed.
-    for (written, layer) in [
-        (
-            "(deduce (?d :mail/body ?t :in session:draft) (?d :doc/title ?t))",
-            "session:draft",
+    // Nor where the premises bind its layer to what is none.
+    let misplaced = "(deduce (?d :mail/body ?t :in ?t) (?d :doc/title ?t))";
+    let result = notebook.submit(misplaced).await;
+    assert!(
+        matches!(
+            result.as_ref().map_err(|e| e.downcast_ref::<Error>()),
+            Err(Some(Error::Refused(why))) if why.contains("?t")
         ),
-        (
-            "(deduce (?d :mail/body ?t :in :session) (?d :doc/title ?t))",
-            ":session",
-        ),
-        (
-            "(deduce (?d :mail/body ?t :in :memory) (?d :doc/title ?t))",
-            ":memory",
-        ),
-        (
-            "(deduce (?d :mail/body ?t :in ?l) (?d :doc/title ?t) (?d :doc/layer ?l))",
-            "?l",
-        ),
-        (
-            "(deduce (?d :mail/kept ?t :in :session) (?d :doc/title ?t))",
-            ":session",
-        ),
-        (
-            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(?d :mail/body ?t :in session:draft)}})",
-            "session:draft",
-        ),
-    ] {
-        let result = notebook.submit(written).await;
-        assert!(
-            matches!(
-                result.as_ref().map_err(|e| e.downcast_ref::<Error>()),
-                Err(Some(Error::Placed(_, said))) if said == layer
-            ),
-            "{written}: {result:?}"
-        );
-        assert_eq!(
-            notebook.branch.revision(),
-            before,
-            "{written}: nothing is installed"
-        );
-    }
-    // A concept's head is one relation of one subject: it names no layer.
+        "{result:?}"
+    );
+    assert_eq!(notebook.branch.revision(), before, "nothing is installed");
+    // A concept concludes into a channel no more than a `deduce` does.
     let placed = notebook
         .submit("(concept (?d :mail/card {:text ?t} :in channel:outbox) (?d :doc/title ?t))")
         .await;
     assert!(
         matches!(
             placed.as_ref().map_err(|e| e.downcast_ref::<Error>()),
-            Err(Some(Error::Refused(why))) if why.contains("is no head of a concept")
+            Err(Some(Error::Concluded(_)))
         ),
         "{placed:?}"
     );
@@ -1700,8 +1668,8 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 /// `Error::Undeclared`, saying what is missing, and nothing is written.
 #[dialog_common::test]
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
-    let kind = "(deduce {:when #{(?form :syntax/form `(app/memo-kind ?name))}
-                 :assert #{(?form :syntax/expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
+    let kind = "(deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
+                 :assert #{(?form :syntax-expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}
                  :name :app/memo-kind})";
     let rule = "(deduce (?t :out/v ?x) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
@@ -1813,8 +1781,8 @@ async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
     let kind = "(claim (:memo/text text) :xyz.memo/text)
-        (deduce {:when #{(?form :syntax/form `(app/memo-kind ?name))}
-                 :assert #{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}
+        (deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
+                 :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}
                  :name :memo-kind})";
     let card = "(concept (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
     let declare = "(app/memo-kind :memo/note)";
@@ -4015,9 +3983,12 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
             "dialog.rule/invalid",
         ),
         // Into the session, where the engine admits the write, the
-        // check refuses it all the same. A deduction may not say where its
-        // conclusion goes at all (`Error::Placed`, below), so the write
-        // into the session is an induction's.
+        // check refuses it all the same, of a deduction as of an induction.
+        (
+            "(claim (:rule/aside* text) {:the :dialog.rule/set-aside})
+             (deduce (?t :rule/aside* ?n :in :session) (?t :t/n ?n))",
+            "dialog.rule/set-aside",
+        ),
         (
             "(claim (:rule/aside* text) {:the :dialog.rule/set-aside})
              (induce {:when   #{(?t :t/n ?n)}
@@ -4052,21 +4023,6 @@ async fn it_refuses_a_rule_that_writes_into_dialog_and_reads_from_it() -> Result
             "{text}: nothing is written"
         );
     }
-    // A deduction into the session is refused before what it names is
-    // looked at: a deduced fact is in no layer.
-    let placed = dialog_notation::compiler::check(
-        &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-        &format!(
-            "{claims} (claim (:rule/aside* text) {{:the :dialog.rule/set-aside}})
-             (deduce (?t :rule/aside* ?n :in :session) (?t :t/n ?n))"
-        ),
-    );
-    let refusals: Vec<_> = placed.refusals().collect();
-    assert!(
-        matches!(refusals.as_slice(), [refused]
-            if matches!(&refused.refusal, Some(Error::Placed(_, layer)) if layer == ":session")),
-        "{refusals:?}"
-    );
     let read = dialog_notation::compiler::check(
         &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
         "(claim (:rule/invalid text) :dialog.rule/invalid) (select (?r :rule/invalid ?why))",
@@ -4793,8 +4749,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // A concept a rule about syntax expands to, and a view, which
         // defines one, have no claim yet either.
         (
-            "(deduce {:when #{(?form :syntax/form `(app/my-kind ?name))}
-                      :assert #{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
+            "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
+                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
                       :name :app/my-kind})
              (app/my-kind :k/q)
              (select (?t :out/m (max ?v)) (?t :k/q ?v))",
@@ -4807,8 +4763,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "folds ?v, which a concept's read binds",
         ),
         (
-            "(deduce {:when #{(?form :syntax/form `(app/my-kind ?name))}
-                      :assert #{(?form :syntax/expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
+            "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
+                      :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}
                       :name :app/my-kind})
              (app/my-kind :k/q)
              (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
@@ -4907,8 +4863,8 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
          (assert (c:2 :c/v* 2))";
     let beside = |kind: &str, other: &str| {
         format!(
-            "(deduce {{:when #{{(?form :syntax/form `(app/mc ?n ?f ?a))}}
-                       :assert #{{(?form :syntax/expansion* `(claim (?n {kind}) ?f)) (?form :syntax/expansion* `{other})}}
+            "(deduce {{:when #{{(?form :syntax-form `(app/mc ?n ?f ?a))}}
+                       :assert #{{(?form :syntax-expansion* `(claim (?n {kind}) ?f)) (?form :syntax-expansion* `{other})}}
                        :name :app/mc}})
              (app/mc :k/c :xyz.k/c :k/a)"
         )
@@ -5090,13 +5046,12 @@ const HOME: &str = r#"(claim (:todo/name text) :xyz.todo/name)
 (assert (todo:1 :todo/name "Tea"))
 (assert (todo:1 :todo/where "home"))"#;
 
-/// A document that writes a concept's relation is refused at the check,
-/// `Error::Derived`, naming the concept by its relation and the relations
+/// A document that writes the relation of a concept no claim is declared
+/// for is refused at the check, `Error::Derived`, naming the concept by its relation and the relations
 /// its body reads, which are what a document writes instead: a fact
-/// asserted or retracted, and a rule that asserts or retracts it. A
-/// concept is read and never written (the coordinator's call on #1097's
-/// question 2, to confirm: as an IDB relation in Datalog, or a SQL view
-/// that is not updatable). Nothing of a refused document is kept, and
+/// asserted or retracted, and a rule that asserts or retracts it. It has no
+/// place of its own for facts. One with a claim is written: `one_name.rs`.
+/// Nothing of a refused document is kept, and
 /// the concept answers its deduction alone, as before. Before, each was
 /// accepted, and the concept answered the asserted fact beside what it
 /// derives.
@@ -5156,52 +5111,27 @@ async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
     Ok(())
 }
 
-/// The same refusal, `Error::Derived`, whichever way a document names
-/// the attribute a concept or a view derives into:
-/// - a concept or a `view/html` deriving into a claim the document
-///   declares, the usual way a view is written;
-/// - a primitive fact naming the attribute in full;
-/// - a second claim declared over the concept's attribute;
-/// - a retract by pattern, `(retract (i:1 :item/card _))`;
-/// - a write placed in the document before the concept's definition.
-///
-/// Of two claims of one name, only the one the concept derives into is
-/// refused. A deduction concluding into the relation is accepted, and so
-/// is a send of it into the channel, `!`, which the concept never reads.
-///
-/// Nothing of a refused document is kept. A primitive retract of the
-/// attribute is let through, to take away a fact an older release
-/// stored (to confirm).
+/// The same refusal, `Error::Derived`, whichever way a document names the
+/// attribute a view derives into: its claim, a primitive fact naming the
+/// attribute in full, a second claim declared over it, a retract by
+/// pattern; and where the write stands before the definition, here a
+/// concept's no claim is declared for. Nothing of a refused document is
+/// kept. A concept a claim is declared for is written as any relation is:
+/// `one_name.rs`.
 #[dialog_common::test]
 async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()> {
     const DECLARED: &str = r#"(claim (:item/name text) :xyz.item/name)
-(claim (:item/card {:name text}) :xyz.item/card)
 (claim (:item/page {:html any}) :xyz.item/page)
-(concept (?i :item/card {:name ?n}) (?i :item/name ?n))
 (view/html (?i :item/page [:b ?n]) (?i :item/name ?n))
 (assert (i:1 :item/name "one"))"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(DECLARED).await?;
-    let card = vec![r#"(i:1 :item/card {:name "one"})"#];
-    assert_eq!(
-        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
-        card
-    );
-    for (write, relation) in [
-        (r#"(assert (i:2 :item/card {:name "two"}))"#, ":item/card"),
-        (
-            r#"(assert (i:2 :item/page {:html [:b "two"]}))"#,
-            ":item/page",
-        ),
-        (
-            r#"(induce {:assert #{(:memory claim-one {:the :xyz.item/card :of i:2 :is {:name "two"}})}})"#,
-            ":item/card",
-        ),
-        (
-            r#"(claim (:item/alias {:name text}) :xyz.item/card)
-               (assert (i:2 :item/alias {:name "two"}))"#,
-            ":item/card",
-        ),
+    for write in [
+        r#"(assert (i:2 :item/page {:html [:b "two"]}))"#,
+        r#"(induce {:assert #{(:memory claim-one {:the :xyz.item/page :of i:2 :is {:html [:b "two"]}})}})"#,
+        r#"(claim (:item/alias {:html any}) :xyz.item/page)
+           (assert (i:2 :item/alias {:html [:b "two"]}))"#,
+        "(retract (i:1 :item/page _))",
     ] {
         let refused = notebook
             .submit(&format!("(assert (i:3 :item/name \"kept?\"))\n{write}"))
@@ -5211,7 +5141,7 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
                 refused
                     .as_ref()
                     .map_err(|error| error.downcast_ref::<Error>()),
-                Err(Some(Error::Derived(derived))) if derived.relation == relation
+                Err(Some(Error::Derived(derived))) if derived.relation == ":item/page"
                     && derived.reads == [":item/name"]
             ),
             "{write}: {refused:?}"
@@ -5221,102 +5151,7 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
             vec![r#"(i:1 :item/name "one")"#],
             "{write}: nothing of the document is kept"
         );
-        assert_eq!(
-            report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
-            card,
-            "{write}"
-        );
     }
-    // A send of the concept's relation into the channel, `!`, holds for
-    // one round where the concept never reads: it is accepted, so a
-    // handler that sent it before the concept was defined still runs,
-    // and the concept answers as before.
-    notebook.submit(r#"(:item/card! {:name "two"})"#).await?;
-    assert_eq!(
-        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
-        card,
-        "a send leaves the derivation as it was"
-    );
-    // A retract by pattern of the attribute is a write of it.
-    let refused = notebook.submit("(retract (i:1 :item/card _))").await;
-    assert!(
-        matches!(
-            refused
-                .as_ref()
-                .map_err(|error| error.downcast_ref::<Error>()),
-            Err(Some(Error::Derived(derived))) if derived.relation == ":item/card"
-        ),
-        "{refused:?}"
-    );
-    // A deduction concluding into the concept's relation is no write: it
-    // is accepted, a second derivation of the relation.
-    let deduced = notebook
-        .submit("(deduce (?i :item/card {:name ?n}) (?i :item/name ?n))")
-        .await;
-    assert!(deduced.is_ok(), "{deduced:?}");
-    // A primitive retract naming the attribute in full is let through:
-    // it is how a fact an older release stored there is taken away.
-    notebook
-        .submit(
-            r#"(induce {:retract #{(:memory claim-one {:the :xyz.item/card :of i:1 :is {:name "stale"}})}})"#,
-        )
-        .await?;
-    assert_eq!(
-        report(&mut notebook, "(select (?i :item/card {:name ?n}))").await?,
-        card,
-        "the derivation answers as before"
-    );
-    // Two claims of one name, the concept deriving into the second: the
-    // first stays a plain claim, written as before, and the second is
-    // refused.
-    let mut two = Notebook::open().await?;
-    two.submit(
-        r#"(claim (:item/name text) :xyz.item/name)
-           (claim (:pair/card {:name text}) :xyz.pair/card)
-           (claim (:pair/card {:title text}) :xyz.pair/other)
-           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
-    )
-    .await?;
-    two.submit(r#"(assert (i:5 :pair/card {:name "plain"}))"#)
-        .await?;
-    // Two definitions of one name in one document, one into each claim:
-    // both claims are derived.
-    let mut both = Notebook::open().await?;
-    both.submit(
-        r#"(claim (:item/name text) :xyz.item/name)
-           (claim (:pair/card {:name text}) :xyz.pair/card)
-           (claim (:pair/card {:title text}) :xyz.pair/other)
-           (concept (?i :pair/card {:name ?t}) (?i :item/name ?t))
-           (concept (?i :pair/card {:title ?t}) (?i :item/name ?t))"#,
-    )
-    .await?;
-    for write in [
-        r#"(assert (i:5 :pair/card {:name "x"}))"#,
-        r#"(assert (i:5 :pair/card {:title "x"}))"#,
-    ] {
-        let refused = both.submit(write).await;
-        assert!(
-            matches!(
-                refused
-                    .as_ref()
-                    .map_err(|error| error.downcast_ref::<Error>()),
-                Err(Some(Error::Derived(_)))
-            ),
-            "{write}: {refused:?}"
-        );
-    }
-    let refused = two
-        .submit(r#"(assert (i:5 :pair/card {:title "derived"}))"#)
-        .await;
-    assert!(
-        matches!(
-            refused
-                .as_ref()
-                .map_err(|error| error.downcast_ref::<Error>()),
-            Err(Some(Error::Derived(derived))) if derived.relation == ":pair/card"
-        ),
-        "{refused:?}"
-    );
     // Written before the concept in one document: refused alike.
     let mut fresh = Notebook::open().await?;
     let refused = fresh
@@ -5481,9 +5316,9 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
 async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(?form :syntax/form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax/expansion* `(claim (?n {:x natural}) ?f))
-                            (?form :syntax/expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
+         (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
+                  :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
+                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
                   :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
@@ -5524,9 +5359,9 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
 async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(?form :syntax/form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax/expansion* `(claim (?n {:x natural}) ?f))
-                            (?form :syntax/expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
+         (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
+                  :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
+                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
                   :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:y ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
@@ -6008,9 +5843,9 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
 async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()> {
     const BASE: &str = "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
-         (deduce {:when #{(?form :syntax/form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax/expansion* `(claim (?n {:x natural}) ?f))
-                            (?form :syntax/expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
+         (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
+                  :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
+                            (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}
                   :name :app/mc})";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";

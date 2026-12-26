@@ -1,9 +1,9 @@
-//! What a rule concludes is in no layer, whichever layers its premises were
-//! read in: a read that names no layer, or `:memory`, finds it, and one that
-//! binds its layer or names another finds none (#1261, #1423). So one body
-//! answers the same as a select, with its subject named, as a concept and as
-//! a deduction, in every order of its premises, asked anew or kept live, on
-//! the volatile and the filesystem providers.
+//! What a rule concludes is in the layer its head says, `:memory` where it
+//! says none, whichever layers its premises were read in (#1848): a read
+//! finds it as it finds a fact stored there. So one body answers the same as
+//! a select, with its subject named, as a concept and as a deduction, in
+//! every order of its premises, asked anew or kept live, on the volatile and
+//! the filesystem providers.
 //!
 //! So it is where the relation is concluded in a circle of rules and holds
 //! stored facts besides, for a member of the circle and for a reader outside
@@ -20,7 +20,7 @@ use anyhow::{Context as _, Result, ensure};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Query, Step, Syntax, answer, stage};
+use dialog_notation::{Analyzer, Error, Query, Step, Syntax, answer, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::{Branch, Stack};
 
@@ -118,7 +118,7 @@ impl<E: Writer> Space<E> {
 
 /// A rule over a derived relation whose own premise reads every layer, and
 /// one in the primary.
-async fn finds_what_a_chain_concludes_in_no_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
+async fn finds_what_a_chain_concludes<E: Writer>(mut space: Space<E>) -> Result<()> {
     space
         .submit(
             r#"(claim (:p/link* entity) :app.part/link)
@@ -134,8 +134,9 @@ async fn finds_what_a_chain_concludes_in_no_layer<E: Writer>(mut space: Space<E>
         ("(select (e:4 :q/b* ?v))", 1),
         ("(select (?x :q/b* ?v :in :memory))", 1),
         ("(select (e:4 :q/b* ?v :in :memory))", 1),
-        ("(select (?x :q/b* ?v :in ?at))", 0),
-        ("(select (e:4 :q/b* ?v :in ?at))", 0),
+        ("(select (?x :q/b* ?v :in ?at))", 1),
+        ("(select (e:4 :q/b* ?v :in ?at))", 1),
+        ("(select (?x :q/b* ?v :in :session))", 0),
     ]
     .map(|(select, rows)| (select.to_string(), rows))
     .to_vec();
@@ -147,21 +148,21 @@ async fn finds_what_a_chain_concludes_in_no_layer<E: Writer>(mut space: Space<E>
 }
 
 #[dialog_common::test]
-async fn it_finds_what_a_chain_concludes_in_no_layer() -> Result<()> {
+async fn it_finds_what_a_chain_concludes() -> Result<()> {
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
-    finds_what_a_chain_concludes_in_no_layer(Space::over(env, branch).await?).await
+    finds_what_a_chain_concludes(Space::over(env, branch).await?).await
 }
 
 /// Native only: the filesystem provider is not built for the web, where
-/// `it_finds_what_a_chain_concludes_in_no_layer` covers the same.
+/// `it_finds_what_a_chain_concludes` covers the same.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_finds_what_a_chain_concludes_in_no_layer_on_the_filesystem() -> Result<()> {
+async fn it_finds_what_a_chain_concludes_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (env, branch) = support::filesystem::branch(root.path()).await?;
-    finds_what_a_chain_concludes_in_no_layer(Space::over(env, branch).await?).await
+    finds_what_a_chain_concludes(Space::over(env, branch).await?).await
 }
 
 /// Bodies over a derived relation and, as the control, over a stored one,
@@ -181,9 +182,9 @@ async fn answers_one_body_alike_however_it_is_asked<E: Writer>(mut space: Space<
         ("(?d :doc/every* ?n :in :memory)", 1),
         ("(?d :doc/every* ?n :in :session)", 0),
         ("(?d :doc/every* ?n :in memory:none)", 0),
-        ("(?d :doc/every* ?n :in ?l)", 0),
-        ("(?d :doc/pick ?l) (?d :doc/every* ?n :in ?l)", 0),
-        ("(?d :doc/every* ?n :in ?l) (?d :doc/pick ?l)", 0),
+        ("(?d :doc/every* ?n :in ?l)", 1),
+        ("(?d :doc/pick ?l) (?d :doc/every* ?n :in ?l)", 1),
+        ("(?d :doc/every* ?n :in ?l) (?d :doc/pick ?l)", 1),
         // The layer is bound, and a stored fact in it is found.
         ("(?d :doc/pick ?l) (?d :doc/s* ?n :in ?l)", 1),
         ("(?d :doc/s* ?n :in ?l) (?d :doc/pick ?l)", 1),
@@ -255,7 +256,7 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
     let members = [
         (
             "(?x :d/link* ?y :in ?l) (?y :o/reach@* ?v :in ?l)".to_string(),
-            "2-7",
+            "1-3 1-7 2-7",
         ),
         (
             format!("{link} (?y :o/reach@* ?v :in ?l) (?l = :session)"),
@@ -330,10 +331,13 @@ async fn reads_a_circle_in_the_layer_a_member_names<E: Writer>(mut space: Space<
 async fn reads_a_circle_from_outside_in_a_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
     let claim = ":session claim-many {:the :app.o/reach :of ?x";
     let reads = [
-        ("(?x :o/reach* ?v :in ?l)".to_string(), "3-7 3-8"),
+        (
+            "(?x :o/reach* ?v :in ?l)".to_string(),
+            "1-2 1-3 1-7 2-3 2-7 3-7 3-8",
+        ),
         (
             "(?x :o/reach* _ :in ?v)".to_string(),
-            "3-:memory 3-:session",
+            "1-:memory 2-:memory 3-:memory 3-:session",
         ),
         ("(?x :o/reach* ?v :in :session)".to_string(), "3-8"),
         (
@@ -423,4 +427,201 @@ async fn it_reads_a_circle_from_outside_in_a_layer_on_the_filesystem() -> Result
     let root = tempfile::tempdir()?;
     let (env, branch) = support::filesystem::branch(root.path()).await?;
     reads_a_circle_from_outside_in_a_layer(Space::over(env, branch).await?).await
+}
+
+/// Rules that conclude in a layer of their own: a named one, the one their
+/// premise was read in, and one a fact names. `d:1` holds a note in the
+/// primary and another in the session.
+async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> Result<()> {
+    space
+        .submit(
+            r#"(claim (:doc/note* text) :app.doc/note)
+               (claim (:doc/title text) :app.doc/title)
+               (claim (:doc/pick entity) :app.doc/pick)
+               (claim (:o/plain* text) :app.o/plain)
+               (claim (:o/tab* text) :app.o/tab)
+               (claim (:o/same* text) :app.o/same)
+               (claim (:o/one text) :app.o/one)
+               (claim (:o/count natural) :app.o/count)
+               (claim (:o/picked* text) :app.o/picked)
+               (claim (:o/lost* text) :app.o/lost)
+               (claim (:o/again* text) :app.o/again)
+               (claim (:o/card* {:n text}) :app.o/card)
+               (deduce (?d :o/plain* ?n) (?d :doc/note* ?n :in :session))
+               (deduce (?d :o/tab* ?n :in :session) (?d :doc/note* ?n :in :memory))
+               (deduce (?d :o/same* ?n :in ?l) (?d :doc/note* ?n :in ?l))
+               (deduce (?d :o/one ?n :in ?l) (?d :doc/title ?n :in ?l))
+               (deduce (?d :o/count (count ?n) :in ?l) (?d :doc/note* ?n :in ?l))
+               (deduce (?d :o/picked* ?n :in ?l) (?d :doc/note* ?n) (d:1 :doc/pick ?l))
+               (deduce (?d :o/lost* ?n :in ?l) (?d :doc/note* ?n) (d:2 :doc/pick ?l))
+               (deduce (?d :o/again* ?n) (?d :o/tab* ?n :in :session))
+               (concept (?d :o/card* {:n ?n} :in ?l) (?d :doc/note* ?n :in ?l))"#,
+        )
+        .await?;
+    // The rows of a read of every layer, of one naming none or `:memory`, of
+    // one in `:session` and of one binding the layer.
+    let counts = [
+        (":o/plain*", [1, 1, 0, 1]),
+        (":o/tab*", [1, 0, 1, 1]),
+        (":o/same*", [2, 1, 1, 2]),
+        (":o/one", [1, 1, 1, 2]),
+        (":o/count", [1, 1, 1, 2]),
+        (":o/picked*", [1, 0, 0, 1]),
+        (":o/lost*", [0, 0, 0, 0]),
+        (":o/again*", [1, 1, 0, 1]),
+        (":o/card*", [2, 1, 1, 2]),
+    ];
+    let mut definitions = String::new();
+    let mut selects = Vec::new();
+    for (at, (name, rows)) in counts.into_iter().enumerate() {
+        for (layer, rows) in [" :in _", " :in :memory", " :in :session", " :in ?l"]
+            .into_iter()
+            .zip(rows)
+        {
+            let nth = selects.len();
+            let kind = match at {
+                4 => "natural",
+                _ => "text",
+            };
+            let value = match name {
+                ":o/card*" => "{:n ?n}",
+                _ => "?n",
+            };
+            definitions += &format!(
+                "(claim (:x/out{nth}* {kind}) :app.x/out{nth})
+                 (deduce (?d :x/out{nth}* ?n) (?d {name} {value}{layer}))\n"
+            );
+            selects.push((format!("(select (?d {name} {value}{layer}))"), rows));
+            selects.push((format!("(select (d:1 {name} {value}{layer}))"), rows));
+            // One that keeps no layer says each value once.
+            let values = match at {
+                4 => rows.min(1),
+                _ => rows,
+            };
+            selects.push((format!("(select (?d :x/out{nth}* ?n))"), values));
+        }
+    }
+    space.submit(&definitions).await?;
+    let facts = [
+        "(assert (d:1 :doc/pick session:draft))",
+        "(assert (d:2 :doc/pick channel:gone))",
+        r#"(assert (d:1 :doc/note* "stored")) (assert (d:1 :doc/title "a"))"#,
+        r#"(assert (d:1 :doc/note* "shown" :in :session))"#,
+        r#"(assert (d:1 :doc/title "b" :in :session))"#,
+    ];
+    space.counts(selects, &facts).await
+}
+
+/// A circle of rules that keeps to the layer it reads: links n:1 to n:2 to
+/// n:3 in the primary and n:3 to n:4 to n:5 in the session.
+async fn reaches_within_each_layer<E: Writer>(mut space: Space<E>) -> Result<()> {
+    space
+        .submit(
+            "(claim (:d/link* entity) :app.d/link)
+             (claim (:o/reach* entity) :app.o/reach)
+             (claim (:o/ends* entity) :app.o/ends)
+             (deduce (?x :o/reach* ?y :in ?l) (?x :d/link* ?y :in ?l))
+             (deduce (?x :o/reach* ?z :in ?l)
+               (?x :d/link* ?y :in ?l) (?y :o/reach* ?z :in ?l))
+             (deduce (?x :o/ends* ?y :in ?l)
+               (?x :o/reach* ?y :in ?l) (unless (?y :d/link* _ :in ?l)))",
+        )
+        .await?;
+    let memory = "1-2 1-3 2-3";
+    let session = "3-4 3-5 4-5";
+    let every = "1-2 1-3 2-3 3-4 3-5 4-5";
+    let reads = [
+        ("(?x :o/reach* ?y)", memory),
+        ("(?x :o/reach* ?y :in _)", every),
+        ("(?x :o/reach* ?y :in :memory)", memory),
+        ("(?x :o/reach* ?y :in :session)", session),
+        ("(?x :o/reach* ?y :in ?l)", every),
+        ("(?x :o/reach* n:5 :in ?l)", "3-5 4-5"),
+        ("(?x :o/ends* ?y)", "1-3 2-3"),
+        ("(?x :o/ends* ?y :in _)", "1-3 2-3 3-5 4-5"),
+        ("(?x :o/ends* ?y :in :session)", "3-5 4-5"),
+    ];
+    let selects: Vec<_> = reads
+        .iter()
+        .map(|(read, _)| format!("(select {read})"))
+        .collect();
+    let facts = [
+        "(assert (n:2 :d/link* n:3)) (assert (n:3 :d/link* n:4 :in :session))",
+        "(assert (n:1 :d/link* n:2))",
+        "(assert (n:4 :d/link* n:5 :in :session))",
+    ];
+    let answers = space.answers(&selects, &facts).await?;
+    for ((read, expected), rows) in reads.iter().zip(answers) {
+        let mut rows: Vec<_> = rows.iter().map(|row| said(row, false)).collect();
+        rows.sort();
+        assert_eq!(rows.join(" "), *expected, "{read}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_concludes_in_the_layer_a_head_says() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    concludes_in_the_layer_a_head_says(Space::over(env, branch).await?).await
+}
+
+/// Native only: the filesystem provider is not built for the web, where
+/// `it_concludes_in_the_layer_a_head_says` covers the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_concludes_in_the_layer_a_head_says_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (env, branch) = support::filesystem::branch(root.path()).await?;
+    concludes_in_the_layer_a_head_says(Space::over(env, branch).await?).await
+}
+
+#[dialog_common::test]
+async fn it_reaches_within_each_layer() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    reaches_within_each_layer(Space::over(env, branch).await?).await
+}
+
+/// Native only: the filesystem provider is not built for the web, where
+/// `it_reaches_within_each_layer` covers the same.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reaches_within_each_layer_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (env, branch) = support::filesystem::branch(root.path()).await?;
+    reaches_within_each_layer(Space::over(env, branch).await?).await
+}
+
+/// A concept that elects its record by a field, `(max ?rank)`, elects among
+/// all that match, in memory. One that names a layer besides is refused at
+/// the check; without the layer, or without the
+/// election, it is accepted.
+#[dialog_common::test]
+fn it_refuses_an_electing_concept_that_names_a_layer() -> Result<()> {
+    let concept = |rank: &str, layer: &str| {
+        format!(
+            "(claim (:a/rank integer) :xyz.a/rank)
+             (claim (:a/best {{:rank integer}}) :xyz.a/best)
+             (concept (?t :a/best {{:rank {rank}}}{layer}) (?t :a/rank ?r))"
+        )
+    };
+    let checked = check(&Analyzer::new()?, &concept("(max ?r)", " :in :session"));
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refusals.as_slice(), [refused]
+            if matches!(&refused.refusal, Some(Error::Refused(said)) if said.contains("elects a record"))),
+        "{refusals:?}"
+    );
+    for (rank, layer) in [("(max ?r)", ""), ("?r", " :in :session")] {
+        let checked = check(&Analyzer::new()?, &concept(rank, layer));
+        assert!(
+            checked.refusals().next().is_none(),
+            "{:?}",
+            checked.diagnostics()
+        );
+    }
+    Ok(())
 }

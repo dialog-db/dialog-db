@@ -123,7 +123,7 @@ pub(crate) fn reserved(tree: &Syntax) -> Option<(Path, String)> {
 }
 
 /// The relation a rule about syntax reads the form it is about by.
-const FORM: &str = "syntax/form";
+const FORM: &str = "syntax-form";
 
 /// Whether a fact of `tree`, a rule, reads a form as a rule about syntax
 /// does, outside a backtick and a quote.
@@ -596,11 +596,13 @@ fn infer(
     }
     for (at, Expanded { cores, claims }) in &expanded {
         let (at, tree) = (*at, &trees[*at]);
+        // A display macro's form is a view.
+        let view = words.walked(tree).steps.iter().any(|step| step.builtin);
         for core in cores {
             let declared = owned(claims, core);
             let concept = declare_concept(tree, core, declared, relations);
             if let Ok(found) = &concept {
-                keep_derived(at, core, found.as_ref(), relations);
+                keep_derived(at, core, found.as_ref(), view, relations);
             }
             let kept = inferred.len();
             match concept {
@@ -628,7 +630,19 @@ fn infer(
 /// a document declares, with the relations its body reads, each once in
 /// the order read: a write of the attribute is refused, naming them
 /// ([`Relations::derived_write`]).
-fn keep_derived(at: usize, core: &super::Core, found: Option<&Claim>, relations: &mut Relations) {
+///
+/// Where a claim gives the relation a place for facts, the concept adds a
+/// derivation beside what is written there, as a `deduce` does, and nothing
+/// is kept: a write is accepted, and a read elects between the two (#1848).
+/// What stays unwritten is a view's page, and a concept no claim is declared
+/// for, whose attribute is made of its name.
+fn keep_derived(
+    at: usize,
+    core: &super::Core,
+    found: Option<&Claim>,
+    view: bool,
+    relations: &mut Relations,
+) {
     if core.kind != super::core::Kind::Deduce {
         return;
     }
@@ -657,6 +671,14 @@ fn keep_derived(at: usize, core: &super::Core, found: Option<&Claim>, relations:
             }
         }
     };
+    let made = |attribute: &str| {
+        attribute
+            .strip_prefix(super::claim::INFERRED)
+            .is_some_and(|rest| rest.starts_with('.'))
+    };
+    if !view && !made(&attribute) {
+        return;
+    }
     let mut reads: Vec<String> = Vec::new();
     for member in &core.when {
         let Some((_, relation, _)) = super::fact_parts(&member.form) else {
@@ -673,6 +695,7 @@ fn keep_derived(at: usize, core: &super::Core, found: Option<&Claim>, relations:
         attribute,
         name,
         reads,
+        view,
     };
     relations.derive_fresh(at, derivation);
 }
@@ -710,6 +733,9 @@ fn declare_concept(
         .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
     {
         return Err(crate::Error::Concluded(head.form.to_string()));
+    }
+    if super::claim::dialogs(name) {
+        return Err(crate::Error::DialogName(format!(":{name}")));
     }
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.

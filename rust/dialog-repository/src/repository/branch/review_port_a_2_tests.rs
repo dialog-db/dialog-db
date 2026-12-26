@@ -1,11 +1,11 @@
 //! Review probes for port A, fix round 3 (`wip/m1-port-a-cloud`,
-//! 94e754337..62491ad7d): a deduction whose head names any layer is no
-//! rule (`RuleError::Placed`), from the sides the round's own tests and
-//! the earlier probes leave open.
+//! 94e754337..62491ad7d): a deduction whose head names what is no layer
+//! is no rule (`RuleError::Placed`), from the sides the round's own tests
+//! and the earlier probes leave open. Until a deduction could say the layer
+//! it concludes in, the round refused every head naming one.
 //!
 //! - Laid over a query by its caller, on a branch and on a stack, a
-//!   deduction into `session:x`, `memory:` or a layer a variable binds
-//!   fails the query with `EvaluationError::RefusedRule` (`placed`), and
+//!   deduction into what a variable binds to a text fails the query with `EvaluationError::RefusedRule` (`placed`), and
 //!   so does a query that reads it only through another laid rule.
 //! - A commit holding a valid deduction beside a placed one, or one rule
 //!   whose head has a placed field beside an unplaced one, is refused
@@ -18,11 +18,8 @@
 //!   `RulesUpgraded::set_aside`, reported under `dialog.rule/invalid`,
 //!   can be retracted, and a rule beside it answers throughout.
 //!
-//! The laid-query and mixed-commit probes fail at 62491ad7d for the
-//! variable layer alone: `RuleError::Placed` names the layer `?~1`, the
-//! compiled rule's own name for the variable, where its doc and the
-//! CHANGELOG say `?name`, the name the rule was written with (`?layer`).
-//! Every constant layer passes on every path.
+//! `RuleError::Placed` names the variable by the name the rule was written
+//! with (`?layer`), not the compiled rule's own (`?~1`).
 //!
 //! Each runs on the volatile and the filesystem providers.
 
@@ -55,28 +52,24 @@ fn title_premise() -> serde_json::Value {
     })
 }
 
-/// The premise reading `doc/layer` into `?layer`.
-fn layer_premise() -> serde_json::Value {
+/// The premise reading `doc/layer` as `kind` into `?layer`.
+fn layer_premise(kind: &str) -> serde_json::Value {
     serde_json::json!({
-        "assert": { "with": { "layer": { "the": "doc/layer", "as": "entity:" } } },
+        "assert": { "with": { "layer": { "the": "doc/layer", "as": kind } } },
         "where": { "this": var("this"), "layer": var("layer") }
     })
 }
 
 /// A deduction concluding `mail/body` from `doc/title`, its head in
-/// `layer`: a constant, or `?layer`, bound by reading `doc/layer`.
-fn placed(layer: serde_json::Value) -> Result<DeductiveRule> {
-    let mut when = vec![title_premise()];
-    if layer.is_object() {
-        when.push(layer_premise());
-    }
+/// `?layer`, bound to a text by reading `doc/layer`: no layer.
+fn placed() -> Result<DeductiveRule> {
     Ok(serde_json::from_value(serde_json::json!({
-        "deduce": { "with": { "text": { "the": "mail/body", "as": "text:", "in": layer } } },
-        "when": when
+        "deduce": { "with": { "text": { "the": "mail/body", "as": "text:", "in": var("layer") } } },
+        "when": [title_premise(), layer_premise("text:")]
     }))?)
 }
 
-/// A deduction concluding `mail/subject` from `doc/title`, in no layer.
+/// A deduction concluding `mail/subject` from `doc/title`, naming no layer.
 fn unplaced() -> Result<DeductiveRule> {
     Ok(serde_json::from_value(serde_json::json!({
         "deduce": { "with": { "text": { "the": "mail/subject", "as": "text:" } } },
@@ -86,11 +79,7 @@ fn unplaced() -> Result<DeductiveRule> {
 
 /// Each placed deduction by the layer its refusal names.
 fn placed_deductions() -> Result<Vec<(&'static str, DeductiveRule)>> {
-    Ok(vec![
-        ("session:x", placed("session:x".into())?),
-        ("memory:", placed("memory:".into())?),
-        ("?layer", placed(var("layer"))?),
-    ])
+    Ok(vec![("?layer", placed()?)])
 }
 
 /// The query of what `rule` concludes, its fields as variables.
@@ -108,7 +97,7 @@ fn conclusion_query(rule: &DeductiveRule) -> ConceptQuery {
 
 /// The reason a laid placed deduction is refused with.
 fn placed_reason(layer: &str) -> String {
-    format!("placed: the rule concludes a fact in {layer}, and a deduced fact is in no layer")
+    format!("placed: the rule concludes a fact in {layer}, which is no layer")
 }
 
 /// A branch holding `doc:1`'s title and its layer, `session:x`.
@@ -153,7 +142,7 @@ async fn laid_placed_scenario<S: PeerSpace>(
         let (_repo, branch) = seeded(operator, peer).await?;
         let stack = branch.stack().perform(operator).await?;
         let before = branch.revision();
-        // A rule reading `mail/body` in no layer, concluding `mail/seen`.
+        // A rule reading `mail/body` in any layer, concluding `mail/seen`.
         let reader: DeductiveRule = serde_json::from_value(serde_json::json!({
             "deduce": { "with": { "seen": { "the": "mail/seen", "as": "text:" } } },
             "when": [{
@@ -251,8 +240,8 @@ async fn it_refuses_a_laid_placed_deduction_on_a_branch_and_a_stack_on_a_filesys
 
 /// One commit asserting a valid deduction and a placed one is refused,
 /// `RuleError::Placed` with the layer, and writes neither; one rule
-/// whose head has a field in `session:x` beside one in no layer is
-/// refused alike; and a stack's write of a placed deduction is refused,
+/// whose head has such a field beside one naming no layer is refused
+/// alike; and a stack's write of a placed deduction is refused,
 /// nothing written.
 async fn mixed_commit_scenario<S: PeerSpace>(
     operator: &Peer<S, Session>,
@@ -317,13 +306,13 @@ async fn mixed_commit_scenario<S: PeerSpace>(
     let before = branch.revision();
     let half: DeductiveRule = serde_json::from_value(serde_json::json!({
         "deduce": { "with": {
-            "text": { "the": "mail/body", "as": "text:", "in": "session:x" },
+            "text": { "the": "mail/body", "as": "text:", "in": var("layer") },
             "subject": { "the": "mail/subject", "as": "text:" }
         } },
         "when": [{
             "assert": { "with": { "title": { "the": "doc/title", "as": "text:" } } },
             "where": { "this": var("this"), "title": var("text") }
-        }, {
+        }, layer_premise("text:"), {
             "assert": "==",
             "where": { "this": var("text"), "is": var("subject") }
         }]
@@ -341,7 +330,7 @@ async fn mixed_commit_scenario<S: PeerSpace>(
             Err(crate::CommitError::InvalidRule {
                 reason: crate::RuleError::Placed { layer },
                 ..
-            }) if layer == "session:x"
+            }) if layer == "?layer"
         ),
         "a head with one placed field: {committed:?}"
     );
@@ -380,7 +369,7 @@ async fn inductive_layers_scenario<S: PeerSpace>(
     ] {
         let mut when = vec![title_premise()];
         if layer.is_object() {
-            when.push(layer_premise());
+            when.push(layer_premise("entity:"));
         }
         let rule: InductiveRule = serde_json::from_value(serde_json::json!({
             "assert!": { "with": { "text": { "the": "mail/body", "as": "text:", "in": layer } } },
