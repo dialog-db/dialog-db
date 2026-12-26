@@ -1794,6 +1794,57 @@ async fn it_names_the_rules_left_out_once_on_a_filesystem_branch() -> Result<()>
     named_once_scenario(&session, &peer).await
 }
 
+/// A head and an older snapshot, read in turn, each assemble their rule set
+/// and read the names of the rules left out once, whether they hold the same
+/// rule facts or not.
+async fn read_in_turn_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let every = vec!["?layer"; LEFT_OUT];
+    for same in [true, false] {
+        let (branch, _) = peered(operator, peer, 1).await?;
+        let snapshot = branch.snapshot().expect("a head");
+        let mut newer = every.clone();
+        if same {
+            write_bodies(&branch, operator, 1, "second").await?;
+        } else {
+            let rule = placed_from("doc/title-newer", "layer", "text")?;
+            arrive(&branch, operator, facts_of(&rule)).await?;
+            branch.refresh(operator).await?;
+            newer.push("?layer");
+        }
+        let cache = branch.rule_cache();
+        let cost = || (cache.assembled(), cache.names_read.load(Ordering::Relaxed));
+        let in_turn = async || -> Result<()> {
+            assert_eq!(read_leaving_out(branch.query(), operator).await?, newer);
+            assert_eq!(read_leaving_out(snapshot.query(), operator).await?, every);
+            Ok(())
+        };
+        in_turn().await?;
+        let first = cost();
+        for _ in 0..3 {
+            in_turn().await?;
+        }
+        assert_eq!(cost(), first, "same rule facts: {same}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_reads_a_head_and_a_snapshot_in_turn_on_a_volatile_branch() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    read_in_turn_scenario(&session, &peer).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_reads_a_head_and_a_snapshot_in_turn_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (session, peer) = filesystem_session_with_peer(root.path()).await?;
+    read_in_turn_scenario(&session, &peer).await
+}
+
 /// A storage failure while a rule's names are read fails no query whose
 /// rows need none: the rows are the same, the rule is said in its stored
 /// names, and the report says that they could not be read, to a

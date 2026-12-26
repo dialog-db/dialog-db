@@ -14,6 +14,28 @@ says how to cut a release.
 
 ## Unreleased
 
+### A head and an older snapshot, read in turn, keep a rule set each
+
+For [#1284](https://github.com/dialog-db/dialog-db/issues/1284).
+
+A branch kept one assembled rule set for each spelling of a concept, so a read
+of a snapshot took the place of the head's, and the next read of the head
+assembled it again, with every rule read and, for the rules left out, every
+name. It keeps two.
+
+What this changes for you:
+
+- Reads that go back and forth between a branch and one snapshot of it cost
+  what reads of one of them do, from the second read of each on. More than two
+  states read in turn assemble the rules at every read, as before.
+- A branch may hold up to twice as many assembled rule sets in memory.
+
+Why: a read should cost what it has to read.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
