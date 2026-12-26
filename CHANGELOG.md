@@ -503,6 +503,28 @@ finish reading.
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
 
+### A field that may be missing is missing for every read of its type
+
+[#1817](https://github.com/dialog-db/dialog-db/pull/1817) · [#1777](https://github.com/dialog-db/dialog-db/issues/1777)
+
+`(option ?y)` keeps a row without `?y` where the fact is of another type
+than the claim says. A second such read of the same `?y`, beside a concept
+that had read it already, dropped that row: it asked whether there was any
+fact of the relation, and there was one. It now asks for a value it would
+have found itself, as a read of a row that says nothing of `?y` does.
+
+What this changes for you:
+
+- A rule or a select that reads `(option ?y)` twice, once through a concept,
+  answers for an entity whose fact is of another type, as it does with one
+  read. It had no row for it.
+- A second read of any type still finds the fact, so such a row still goes.
+- `OptionalAttributeQuery` on a row whose value is bound absent keeps the
+  row where the only facts are of another type than its `is`.
+
+Why: how often a rule says that a field may be missing decided which
+entities it answered for, and so did the order of its premises.
+
 ### A premise that reads a member of a record holds only where the record has it
 
 [#1344](https://github.com/dialog-db/dialog-db/pull/1344) and
