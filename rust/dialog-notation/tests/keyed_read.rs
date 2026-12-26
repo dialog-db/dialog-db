@@ -438,7 +438,7 @@ async fn a_rule_reads_concluded_entries_at_odd_keys_as_a_select_does() -> Result
 }
 
 /// A positional collection whose members a rule places, each at the
-/// position `dialog/position` makes: a concept reading it at every
+/// position `position` makes: a concept reading it at every
 /// position answers each member a select of the collection answers, at
 /// the same position.
 #[dialog_common::test]
@@ -452,7 +452,7 @@ async fn a_rule_reads_the_members_another_rule_places_in_a_positional_collection
                  (?l :list/item* {?at ?r}))
                (deduce (?l :list/item* {?at ?t})
                  (?t :todo/on ?l)
-                 ({:member ?t :after "" :before ""} dialog/position ?at))
+                 ({:member ?t :after "" :before ""} position ?at))
                (assert (todo:a :todo/on list:todos))
                (assert (todo:b :todo/on list:todos))"#,
         )

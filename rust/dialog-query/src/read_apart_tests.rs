@@ -553,7 +553,7 @@ async fn it_sees_what_two_reads_meet_in_through_the_type_concluded() -> Result<(
     ];
     let heads = &reads[..5];
     let mut wrong = Vec::new();
-    let mut asked = 0;
+    let (mut asked, mut refused) = (0, 0);
     for one in reads {
         let first = ask("any", vec![direct("m/c", "o", one)]).await?;
         let first = first.map_err(anyhow::Error::msg)?;
@@ -618,13 +618,10 @@ async fn it_sees_what_two_reads_meet_in_through_the_type_concluded() -> Result<(
                     let found = ask(head, when).await?;
                     let (alone, found) = match (&alone, found) {
                         (Ok(alone), Ok(found)) => (alone, found),
-                        // Two reads of types no value is of are refused.
-                        (_, Err(refused)) => {
-                            println!("REF {head} of {one} and {other}: {refused}");
-                            continue;
-                        }
-                        (Err(refused), Ok(_)) => {
-                            println!("ALONE {head} of {one}, not with {other}: {refused}");
+                        // Reads of types no one value is of, or a head no
+                        // number of theirs is: with nothing to compare.
+                        _ => {
+                            refused += 1;
                             continue;
                         }
                     };
@@ -654,12 +651,12 @@ async fn it_sees_what_two_reads_meet_in_through_the_type_concluded() -> Result<(
             }
         }
     }
-    println!("ASKED {asked}");
     assert!(
         wrong.is_empty(),
         "{} wrong\n{}",
         wrong.len(),
         wrong.join("\n")
     );
+    assert_eq!((asked, refused), (0, 0));
     Ok(())
 }

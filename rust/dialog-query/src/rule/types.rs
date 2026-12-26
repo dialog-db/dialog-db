@@ -345,9 +345,21 @@ impl TypeEnv {
                 // or a concept's optional field.
                 let slot_kind: Kind = match field.content_type() {
                     Some(t) => t.clone(),
+                    // Two variables set equal hold one value, or both are
+                    // missing: the equality requires neither. What does,
+                    // another premise or the head, reaches both where the
+                    // equalities are settled.
+                    None if Self::set_equal(premise).is_some() && !required(var_name) => {
+                        Kind::from(Primitive::ALL).optional()
+                    }
                     None => Kind::from(Primitive::ALL),
                 };
-                if slot_kind.is_optional() && !widened.iter().any(|(name, _)| name == var_name) {
+                // An equality lets its variables be missing and declares
+                // none of them optional.
+                if slot_kind.is_optional()
+                    && Self::set_equal(premise).is_none()
+                    && !widened.iter().any(|(name, _)| name == var_name)
+                {
                     widened.push((var_name.to_string(), premise.to_string()));
                 }
                 let var = ctx.var_for_name(var_name);
@@ -1169,6 +1181,24 @@ impl TypeEnv {
         }
     }
 
+    /// The two variables `premise` sets equal, where that is what it says.
+    /// One that reads the other as a float ([`Self::reads_as_float`]) is an
+    /// operand of a formula, which needs a value.
+    fn set_equal(premise: &Premise) -> Option<(&str, &str)> {
+        let Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) = premise
+        else {
+            return None;
+        };
+        match (&equality.this, &equality.is) {
+            (Pattern::Term(this), Pattern::Term(is))
+                if !Self::reads_as_float(this) && !Self::reads_as_float(is) =>
+            {
+                this.name().zip(is.name())
+            }
+            _ => None,
+        }
+    }
+
     /// Whether `term` is a variable that reads the value it is set equal to
     /// as a float ([`Primitive::FRACTIONAL`]).
     fn reads_as_float(term: &Term<Any>) -> bool {
@@ -1178,6 +1208,10 @@ impl TypeEnv {
     /// What two variables set equal are both read as, or `None` where they
     /// are read apart, each through its own type.
     ///
+    /// Two that may be missing and share no type of a value are equal where
+    /// both are missing, or where they are one number, so they are read
+    /// apart.
+    ///
     /// A sized whole number is read from a number of any type, so what it
     /// shares with a type that holds floats and no whole number is a float
     /// read as a whole one, of which no value is. The two are read apart, as
@@ -1186,8 +1220,11 @@ impl TypeEnv {
     fn shared(a: &Kind, b: &Kind) -> Option<Kind> {
         let whole = Primitive::singleton(ValueType::UnsignedInt)
             .union(Primitive::singleton(ValueType::SignedInt));
+        let missing = Primitive::NOTHING;
         a.intersect(b).filter(|shared| {
-            shared.sized_view().is_none() || shared.primitive_part().intersect(whole).is_some()
+            shared.primitive_part() != missing
+                && (shared.sized_view().is_none()
+                    || shared.primitive_part().intersect(whole).is_some())
         })
     }
 
@@ -1449,6 +1486,7 @@ impl TypeEnv {
     /// has `required` is not optional for being such a member. A record that
     /// is read holds each member its pattern names with no type, so a
     /// variable that is such a member is not among them ([`read_members`]).
+    /// One that an equality ties to any of these is.
     fn declared_optional(premises: &[Premise], required: &dyn Fn(&str) -> bool) -> HashSet<String> {
         let mut optional = HashSet::new();
         let mut members = HashSet::new();
@@ -1478,6 +1516,17 @@ impl TypeEnv {
         members.retain(|name| !required(name));
         optional.extend(members);
         if !optional.is_empty() {
+            // One set equal to an optional variable is missing where it is.
+            let tied: Vec<(&str, &str)> = premises.iter().filter_map(Self::set_equal).collect();
+            while let Some(name) = tied.iter().find_map(|(this, is)| {
+                match (optional.contains(*this), optional.contains(*is)) {
+                    (true, false) => Some(is.to_string()),
+                    (false, true) => Some(this.to_string()),
+                    _ => None,
+                }
+            }) {
+                optional.insert(name);
+            }
             for name in read_members(premises) {
                 optional.remove(&name);
             }

@@ -64,7 +64,7 @@ pub enum CollectedError {
         "`?{name}` is collected by `{part}`, what it took of each member, and `{premise}` \
          names it as well: a variable of `... PATTERN` is written only under `...` in what \
          the rule concludes. To read each member in a premise, take them as one value with \
-         `... ?rest` and write `(?rest collection/member ?member)`"
+         `... ?rest` and write `(?rest collection-member ?member)`"
     )]
     Premise {
         /// The variable.
