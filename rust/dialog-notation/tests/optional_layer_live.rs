@@ -56,7 +56,7 @@ impl<E: Writer> Replica<E> {
     }
 
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&self.analyzer, text);
+        let checked = check(&self.analyzer, &self.branch, text, &self.operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
@@ -79,7 +79,7 @@ impl<E: Writer> Replica<E> {
 
     /// The rows `select` answers asked anew, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
-        let checked = check(&self.analyzer, select);
+        let checked = check(&self.analyzer, &self.branch, select, &self.operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
@@ -95,8 +95,9 @@ impl<E: Writer> Replica<E> {
     }
 
     /// `select`, kept current.
-    fn keep(&self, select: &str) -> Result<Standing> {
-        let query = check(&self.analyzer, select)
+    async fn keep(&self, select: &str) -> Result<Standing> {
+        let query = check(&self.analyzer, &self.branch, select, &self.operator)
+            .await?
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -146,10 +147,18 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
     for (rule, read) in RULES {
         for layer in ["", " :in memory:a", " :in session:s"] {
             let mut replica = Replica::open(&format!("{CLAIMS} {rule}")).await?;
-            let selects = ["", " :in _", " :in ?in"].map(|at| format!("(select {read}{at}))"));
+            // A read of a concept in a layer a variable names is refused.
+            let reads: &[&str] = match rule.starts_with("(concept") {
+                true => &["", " :in _"],
+                false => &["", " :in _", " :in ?in"],
+            };
+            let selects: Vec<String> = reads
+                .iter()
+                .map(|at| format!("(select {read}{at}))"))
+                .collect();
             let mut kept = Vec::new();
             for select in &selects {
-                kept.push((replica.keep(select)?, Vec::new()));
+                kept.push((replica.keep(select).await?, Vec::new()));
             }
             for write in [
                 format!("(assert (n:3 :n/w* 1{layer}))"),

@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/spellings.rs"]
 mod spellings;
@@ -24,6 +25,10 @@ const CLAIMS: &str = r#"
     (claim (:c/score* integer) :xyz.c/score)
     (claim (:out/n integer) :xyz.out/n)
     (claim (:out/t text) :xyz.out/t)
+    (claim (:c/nick (option text)) :xyz.c/nick)
+    (claim (:c/pal (option entity)) :xyz.c/pal)
+    (claim (:c/alias (option text)) :xyz.c/alias)
+    (claim (:c/card {:name text :nick (option text) :age (option integer)}) :xyz.c/card)
     (claim (:app/page {:html any}) :xyz.app/page)
     (claim (:app/save {:t text :n integer}) :xyz.app/save)"#;
 
@@ -130,7 +135,7 @@ fn it_says_the_cause_alone() -> Result<()> {
         &[
             "(?c :no/a ?x)",
             "(?c :c/t ?t)",
-            "({:of ?x :with 1} math/sum ?r)",
+            "({:of ?x :with 1} math-sum ?r)",
         ],
         &[":no/a"],
     )?;
@@ -288,8 +293,8 @@ fn it_says_every_value_of_two_types_and_every_mixed_sum() -> Result<()> {
                 );
             }
         }
-        let first = format!("({{:of ?n :with ?f}} math/sum {p})");
-        let second = format!("({{:of ?f :times ?n}} math/product {q})");
+        let first = format!("({{:of ?n :with ?f}} math-sum {p})");
+        let second = format!("({{:of ?f :times ?n}} math-product {q})");
         assert_refused(
             "(select (?c :c/tag ?g) %)",
             &["(?c :c/n ?n)", "(?c :c/f ?f)", &first, &second],
@@ -352,8 +357,8 @@ fn it_says_two_types_made_of_one_variable_once() -> Result<()> {
     let premises = [
         "(?c :c/n ?n)",
         "(?c :c/f ?f)",
-        "({:of ?n :with 1} math/sum ?r)",
-        "({:of ?f :with 1} math/sum ?r)",
+        "({:of ?n :with 1} math-sum ?r)",
+        "({:of ?f :with 1} math-sum ?r)",
     ];
     let mut first = None;
     for order in orders(&premises) {
@@ -366,4 +371,111 @@ fn it_says_two_types_made_of_one_variable_once() -> Result<()> {
         assert_eq!(&said, first.get_or_insert(said.clone()), "{document}");
     }
     Ok(())
+}
+
+/// Each read of what may be missing that does not say so is said, beside
+/// what is wrong with the premises beside it, and each value written as one
+/// that may be missing where there always is one.
+#[dialog_common::test]
+fn it_says_every_value_that_may_be_missing() -> Result<()> {
+    let premises = [
+        "(?c :c/nick ?k)",
+        "(?c :c/alias ?a)",
+        "(?c :no/a ?x)",
+        "(?c :c/pal (option ?p))",
+    ];
+    let parts = ["(?c :c/nick ?k)", "(?c :c/alias ?a)", ":no/a"];
+    assert_refused("(select (?c :c/n ?n) %)", &premises, &parts)?;
+    assert_refused("(deduce (?c :out/n ?n) (?c :c/n ?n) %)", &premises, &parts)?;
+    assert_refused(
+        "(effect (?c :c/n ?n) @name :app/e % (assert (?c :out/n (option ?n))))",
+        &premises,
+        &[&parts[..], &["(option ?n)"]].concat(),
+    )
+}
+
+/// Each member of a record that may be missing and is read as if it never were
+/// is said, beside the others of the record.
+#[dialog_common::test]
+fn it_says_every_member_that_may_be_missing() -> Result<()> {
+    let card = "(?c :c/card {:name ?m :nick ?k :age ?a})";
+    for form in [
+        "(select (?c :c/n ?n) %)",
+        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+    ] {
+        assert_refused(form, &[card, "(?c :no/a ?x)"], &[card, ":no/a"])?;
+        let said = refused(&form.replace('%', card))?;
+        let missing = |(error, _): &(Error, String)| matches!(error, Error::ReadUnmarked(_));
+        assert_eq!(said.len(), 2, "{said:#?}");
+        assert!(said.iter().all(missing), "{said:#?}");
+    }
+    Ok(())
+}
+
+/// A pick by the name it had is said with the name it has, where it is read and
+/// where it is written.
+#[dialog_common::test]
+fn it_says_every_pick_by_an_old_name() -> Result<()> {
+    let said = refused(
+        "(deduce {:when #{(_ claim/one {:the :xyz.t/a :of ?x :is ?a})} \
+         :assert #{(_ claim/one {:the :xyz.t/c :of ?x :is ?a})}})",
+    )?;
+    let renamed = |(error, _): &(Error, String)| matches!(error, Error::UnknownFormula(_, _, instead) if instead.contains("`claim-one`"));
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(said.iter().all(renamed), "{said:#?}");
+    Ok(())
+}
+
+/// Each read of what may be missing is said whose subject nothing says, and
+/// not one whose subject such a read would have said. Of two that name only
+/// each other's subject, each is.
+#[dialog_common::test]
+fn it_says_every_subject_only_an_optional_read_names() -> Result<()> {
+    let form = "(deduce (?c :out/n ?n) (?c :c/n ?n) %)";
+    assert_refused(
+        form,
+        &[
+            "(?a :c/pal (option ?b))",
+            "(?b :c/nick (option ?k))",
+            "(?d :c/alias (option ?l))",
+        ],
+        &["(?a :c/pal (option ?b))", "(?d :c/alias (option ?l))"],
+    )?;
+    let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
+    assert_refused(form, &circle, &circle)
+}
+
+/// Two reads that name only each other's subject are each said beside a read
+/// that follows from neither, and what follows from the two is not.
+#[dialog_common::test]
+fn it_says_a_circle_of_optional_reads_beside_another_read() -> Result<()> {
+    let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
+    for form in [
+        "(select (?c :c/n ?n) %)",
+        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+    ] {
+        for other in ["(?d :c/alias (option ?l))", "(?d :c/pal (option ?d))"] {
+            let each = [&circle[..], &[other]].concat();
+            assert_refused(form, &each, &each)?;
+        }
+        let tail = [&circle[..], &["(?b :c/nick (option ?k))"]].concat();
+        assert_refused(form, &tail, &circle)?;
+    }
+    Ok(())
+}
+
+/// A fact that does not read is said beside what else is wrong, in a select
+/// as in a rule.
+#[dialog_common::test]
+fn it_says_a_fact_that_does_not_read_beside_the_others() -> Result<()> {
+    assert_refused(
+        "(select (?c :c/n ?n) %)",
+        &[
+            "(?c :c/t ?t :c/m)",
+            "(?c :c/t ?u :c/n)",
+            "(?c :c/nick ?k)",
+            "(?c :no/a ?x)",
+        ],
+        &[":c/m", ":c/n", "(?c :c/nick ?k)", ":no/a"],
+    )
 }
