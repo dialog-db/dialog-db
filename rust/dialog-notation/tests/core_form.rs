@@ -51,7 +51,7 @@ fn rules(retag: &str) -> String {
         r#"
 (app/assert-each #{{(?i :item/name ?n) (?i :item/tag* "new")}} :name :add :doc "an item, tagged new"
   (_ :item/add! {{:name ?n}})
-  ({{:name ?n}} entity/from ?i))
+  ({{:name ?n}} entity-from ?i))
 (app/derive (?i :item/fresh ?n)
   (?i :item/name ?n)
   (?i :item/tag* "new"))
@@ -72,7 +72,7 @@ const RETAG_KEYS: &str = r#"(app/do {:assert #{(?i :item/tag* ?b)} :retract #{(?
 
 /// The primitive core forms `text` comes to, as text, after `ITEMS`:
 /// each `induce` and `deduce` of the items, every fact written
-/// `(layer claim/one {:the … :of … :is …})`.
+/// `(layer claim-one {:the … :of … :is …})`.
 fn expanded(shape: &str, text: &str) -> Result<Vec<String>> {
     let analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &format!("{ITEMS}\n{shape}\n{text}"));
@@ -145,9 +145,9 @@ fn it_expands_the_core_form_and_the_forms_over_it_to_a_core_form_for_each_kind()
         // The `do` retagging: one `induce`, asserting one tag and
         // retracting the other.
         assert!(
-            forms[3].contains(":assert #{(:memory claim/many {:the :xyz.item/tag :of ?i :is ?b})}")
+            forms[3].contains(":assert #{(:memory claim-many {:the :xyz.item/tag :of ?i :is ?b})}")
                 && forms[3].contains(
-                    ":retract #{(:memory claim/many {:the :xyz.item/tag :of ?i :is ?a})}"
+                    ":retract #{(:memory claim-many {:the :xyz.item/tag :of ?i :is ?a})}"
                 ),
             "{forms:#?}"
         );
@@ -241,12 +241,12 @@ fn it_hands_the_keyword_pairs_after_the_effects_to_the_do_as_keys() -> Result<()
     );
     let rules = expanded(
         &format!("(claim (:item/made {{:doc text :name entity}}) :xyz.item/made)\n{keeps}"),
-        r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))"#,
+        r#"(app/assert-each #{(?i :item/name ?n)} :name :add :doc "an item" (_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i))"#,
     )?;
     assert_eq!(
         rules,
         vec![
-            r#"(induce {:assert #{(:memory claim/one {:the :xyz.item/made :of x:1 :is {:doc "an item" :name :add}})}})"#
+            r#"(induce {:assert #{(:memory claim-one {:the :xyz.item/made :of x:1 :is {:doc "an item" :name :add}})}})"#
         ],
     );
     Ok(())

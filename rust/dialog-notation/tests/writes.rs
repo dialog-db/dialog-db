@@ -455,7 +455,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
         ("(concept (?x :k/w ?v) (?x :c/v* (count ?v)))", 2),
         ("(concept (?x :k/w ?v) (?x :c/n ?v))", 4),
         (
-            "(concept (?x :k/w ?v) (?x :c/n ?n) ({:of ?n :with 1} math/sum ?v))",
+            "(concept (?x :k/w ?v) (?x :c/n ?n) ({:of ?n :with 1} math-sum ?v))",
             5,
         ),
         (

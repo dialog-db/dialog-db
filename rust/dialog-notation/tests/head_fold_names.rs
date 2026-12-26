@@ -99,7 +99,7 @@ const SELECTS: &[(&str, &[&str])] = &[
         &[
             "(?t :c/v* ?a)",
             "(?t :c/w* ?b)",
-            "({:of ?a :with ?b} math/sum ?n)",
+            "({:of ?a :with ?b} math-sum ?n)",
         ],
     ),
     // Premises alike but for how their variables join them.
@@ -144,8 +144,8 @@ const SELECTS: &[(&str, &[&str])] = &[
         "(select (?t :out/m (max ?v)) %)",
         &[
             "(?t :c/v* ?v) (?t :c/f* ?f)",
-            "({:of ?f :with 1} math/sum ?a)",
-            "({:of ?f :with 1.0} math/sum ?b)",
+            "({:of ?f :with 1} math-sum ?a)",
+            "({:of ?f :with 1.0} math-sum ?b)",
         ],
     ),
     (

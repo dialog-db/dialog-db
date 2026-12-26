@@ -9,7 +9,7 @@
 //! premise  ::= fact | formula | constraint
 //! fact     ::= (layer selector {:the relation :of term :is value :deduced boolean?})
 //! layer    ::= entity | _ | * | ?name
-//! selector ::= claim/one | claim/many | claim/max | claim/min
+//! selector ::= claim-one | claim-many | claim-max | claim-min
 //! relation ::= keyword | {:domain keyword :name term} | ?name
 //! value    ::= term | (option term) | record
 //! term     ::= ?name | _ | (type ?name) | (type _) | constant
@@ -29,6 +29,7 @@
 //! read in a stored rule yet ([`super::compile`]).
 
 use dialog_corpus::Value;
+use dialog_query::formula::name::short;
 
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
@@ -40,13 +41,13 @@ use super::{Refusal, apply, formula_parts, member, set};
 /// How a fact's claims are read or written: the relation, by reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selector {
-    /// `claim/one`: the newest claim of the cell; a write replaces it.
+    /// `claim-one`: the newest claim of the cell; a write replaces it.
     One,
-    /// `claim/many`: every claim of the cell.
+    /// `claim-many`: every claim of the cell.
     Many,
-    /// `claim/max`: the greatest claim of the cell.
+    /// `claim-max`: the greatest claim of the cell.
     Max,
-    /// `claim/min`: the least.
+    /// `claim-min`: the least.
     Min,
 }
 
@@ -54,20 +55,20 @@ impl Selector {
     /// Its name.
     pub fn name(self) -> &'static str {
         match self {
-            Selector::One => "claim/one",
-            Selector::Many => "claim/many",
-            Selector::Max => "claim/max",
-            Selector::Min => "claim/min",
+            Selector::One => "claim-one",
+            Selector::Many => "claim-many",
+            Selector::Max => "claim-max",
+            Selector::Min => "claim-min",
         }
     }
 
-    /// The selector `name` names.
+    /// The selector `name` names, short or in full, `dialog/claim-one`.
     pub fn of(name: &str) -> Option<Self> {
-        match name {
-            "claim/one" => Some(Selector::One),
-            "claim/many" => Some(Selector::Many),
-            "claim/max" => Some(Selector::Max),
-            "claim/min" => Some(Selector::Min),
+        match short(name) {
+            "claim-one" => Some(Selector::One),
+            "claim-many" => Some(Selector::Many),
+            "claim-max" => Some(Selector::Max),
+            "claim-min" => Some(Selector::Min),
             _ => None,
         }
     }
@@ -274,7 +275,7 @@ pub enum Premise {
     Formula {
         /// Its input.
         input: Syntax,
-        /// Its name, `boolean/not`.
+        /// Its name, `boolean-not`.
         name: String,
         /// Its output.
         output: Syntax,
@@ -296,11 +297,11 @@ pub enum Premise {
         of: Syntax,
     },
     /// A resolver, a read of content-addressed storage:
-    /// `({:of ?n} tree/node {:kind ?k})`.
+    /// `({:of ?n} tree-node {:kind ?k})`.
     Resolver {
         /// Its input.
         input: Syntax,
-        /// Its name, `tree/node`.
+        /// Its name, `tree-node`.
         name: String,
         /// The cells it binds.
         output: Syntax,
@@ -309,11 +310,11 @@ pub enum Premise {
 
 /// The names of the resolvers the engine has.
 pub const RESOLVERS: [&str; 5] = [
-    "tree/node",
-    "tree/span",
-    "tree/entry",
-    "tree/block",
-    "tree/value",
+    "tree-node",
+    "tree-span",
+    "tree-entry",
+    "tree-block",
+    "tree-value",
 ];
 
 impl Premise {
@@ -379,7 +380,7 @@ impl Premise {
             });
         }
         Err(Error::Refused(format!(
-            "{written} is no primitive premise: a fact `(_ claim/one {{:the … :of … :is …}})`, \
+            "{written} is no primitive premise: a fact `(_ claim-one {{:the … :of … :is …}})`, \
              a formula `(input name output)` or a constraint `(term name term)`"
         )))
     }
@@ -439,13 +440,13 @@ impl Definition {
     /// Whether this writes once, when it is applied, and leaves no rule:
     /// an `assert` or a `retract`, and an `induce` whose premises, if it has any, each work out the entity
     /// of what it writes from what is written out, as a send's do,
-    /// `({:relation :app.todo/create :payload {:title "milk"}} entity/from ?invocation)`.
+    /// `({:relation :app.todo/create :payload {:title "milk"}} entity-from ?invocation)`.
     pub(crate) fn writes_once(&self) -> bool {
         (self.kind.once() || self.kind == Kind::Induce)
             && self.unless.is_empty()
             && self.when.iter().all(|premise| {
                 matches!(premise, Premise::Formula { name, output: Syntax::Variable(_), .. }
-                    if name == "entity/from")
+                    if name == "entity-from")
             })
     }
 
@@ -479,7 +480,7 @@ impl Definition {
             Ok(None) => Err((
                 member.written(&[]),
                 Error::Refused(format!(
-                    "{} is no primitive fact: `(:memory claim/one {{:the … :of … :is …}})`",
+                    "{} is no primitive fact: `(:memory claim-one {{:the … :of … :is …}})`",
                     member.form
                 )),
             )),

@@ -1,13 +1,13 @@
 //! The notation's code for the formulas the engine declares and a crate
-//! of dialog's own supplies ([`dialog_query::supplied`]): `syntax/read`,
-//! `syntax/expand` and `syntax/analyze`. The engine owns their names and cells; this
+//! of dialog's own supplies ([`dialog_query::supplied`]): `syntax-read`,
+//! `syntax-expand` and `syntax-analyze`. The engine owns their names and cells; this
 //! module is what they do, held in a query's environment by
 //! [`supply`].
 //!
 //! ```clj
 //! (select (cell/form ?c at: ?n line: ?l character: ?h)
 //!   (cell ?c source: ?s)
-//!   (syntax/read text: ?s at: ?n start-line: ?l start-character: ?h))
+//!   (syntax-read text: ?s at: ?n start-line: ?l start-character: ?h))
 //! ```
 //!
 //! A place is said as an editor speaking LSP says it: a line and a
@@ -16,34 +16,34 @@
 //!
 //! | declared | the notation's code gives a row for |
 //! |---|---|
-//! | `syntax/read` | each form [`parse_document`] reads of the text: `at`, its place among them; `tree`, the form as data ([`Syntax::value`](crate::Syntax::value)); its range |
-//! | `syntax/expand` | the form given as `tree`, expanded by the rules about syntax of the prelude and its built-in `view/html` ([`Rules::prelude`]) alone, no host's macro and no macro's check of a handler's command: `expanded`, the claim it declares beside its rule, where it declares one, then its core form ([`Core::form`](crate::phase::Core::form)), each as data; `said`, the refusal of it, a record of `code`, `message` and `path` |
-//! | `syntax/analyze` | each thing [`Analyzer::analyze`] says of the forms together: `at`, the form it is about; `severity`, `"error"` or `"warning"`; `code`, its kind as a word; `message`; `path`, the way to the part of the form it is about |
+//! | `syntax-read` | each form [`parse_document`] reads of the text: `at`, its place among them; `tree`, the form as data ([`Syntax::value`](crate::Syntax::value)); its range |
+//! | `syntax-expand` | the form given as `tree`, expanded by the rules about syntax of the prelude and its built-in `view/html` ([`Rules::prelude`]) alone, no host's macro and no macro's check of a handler's command: `expanded`, the claim it declares beside its rule, where it declares one, then its core form ([`Core::form`](crate::phase::Core::form)), each as data; `said`, the refusal of it, a record of `code`, `message` and `path` |
+//! | `syntax-analyze` | each thing [`Analyzer::analyze`] says of the forms together: `at`, the form it is about; `severity`, `"error"` or `"warning"`; `code`, its kind as a word; `message`; `path`, the way to the part of the form it is about |
 //!
-//! `syntax/expand` is a function of the form alone: the prelude is
+//! `syntax-expand` is a function of the form alone: the prelude is
 //! compiled in, and a rule about syntax a document defines is not read,
 //! so a form only such a rule expands expands to nothing here. A refusal
 //! is a row, not a failure of the query: a query over the forms of many
 //! texts answers for each, and a form refused is said where it is, as
-//! `syntax/analyze` says it. Its `path` is the way into the form as
-//! given, as `syntax/analyze`'s is.
+//! `syntax-analyze` says it. Its `path` is the way into the form as
+//! given, as `syntax-analyze`'s is.
 //!
 //! ```clj
 //! (select (cell/expanded ?c at: ?n is: ?e said: ?r)
 //!   (cell ?c source: ?s)
-//!   (syntax/read text: ?s at: ?n tree: ?t)
-//!   (syntax/expand tree: ?t expanded: ?e said: ?r))
+//!   (syntax-read text: ?s at: ?n tree: ?t)
+//!   (syntax-expand tree: ?t expanded: ?e said: ?r))
 //! ```
 //!
-//! A document asks `syntax/read` and `syntax/expand` in a `select`, or a `query` a select
+//! A document asks `syntax-read` and `syntax-expand` in a `select`, or a `query` a select
 //! asks, alone: a rule is stored and read back from its body, and the
 //! engine refuses a rule holding a formula whose code is not its own. It
-//! does not ask `syntax/analyze` yet: its `forms` is a list of a
+//! does not ask `syntax-analyze` yet: its `forms` is a list of a
 //! document's trees, and no query a document writes can build one, since
 //! nothing gathers rows into an ordered list and a quoted form is not
 //! built. A query built in Rust gives it a constant list.
 //!
-//! **What `syntax/analyze` does here is temporary.** It analyzes the
+//! **What `syntax-analyze` does here is temporary.** It analyzes the
 //! forms against the definitions the [`Analyzer`] given to [`supply`]
 //! held then, in memory: not the ones the query's revision holds. So
 //! what it says does not move with the branch, a subscription over it
@@ -68,28 +68,25 @@ use crate::phase::Rules;
 use crate::written::{Point, Segment, Span};
 use crate::{Error, Syntax};
 
-pub use dialog_query::supplied::{ANALYZE, EXPAND, READ};
+/// The name an author asks [`Read`] by.
+pub const READ: &str = "syntax-read";
+/// The name an author asks [`Expand`] by.
+pub const EXPAND: &str = "syntax-expand";
+/// The name of [`Analyze`], which no document asks yet.
+pub const ANALYZE: &str = "syntax-analyze";
 
 /// The declared names whose code is the notation's, each a word of the
 /// notation: no concept or query is declared under one.
 pub(crate) const NAMES: [&str; 3] = [READ, EXPAND, ANALYZE];
 
-/// The label a formula of `name` is kept by in an analyzed tree, a
-/// name an entity's scheme may be: `syntax.read`.
-pub(crate) fn keyword(name: &str) -> String {
-    name.replace('/', ".")
-}
-
 /// The declared formula a label of an analyzed tree names, where it
 /// names one whose code is the notation's.
-pub(crate) fn named(keyword: &str) -> Option<&'static str> {
-    NAMES
-        .into_iter()
-        .find(|name| self::keyword(name) == keyword)
+pub(crate) fn named(label: &str) -> Option<&'static str> {
+    NAMES.into_iter().find(|name| *name == label)
 }
 
-/// Hold the notation's code for `syntax/read`, `syntax/expand` and
-/// `syntax/analyze` in `env`, the environment queries run in: the
+/// Hold the notation's code for `syntax-read`, `syntax-expand` and
+/// `syntax-analyze` in `env`, the environment queries run in: the
 /// reader, the expander by the prelude, and an analyzer over what
 /// `analyzer` defines now (temporary, see the module docs). Asking one
 /// where nothing is held fails the query with
@@ -107,7 +104,7 @@ pub fn supply(env: &(impl dialog_common::Holds + ?Sized), analyzer: &Analyzer) {
     );
 }
 
-/// `syntax/read`: the crate's reader.
+/// `syntax-read`: the crate's reader.
 #[derive(Debug)]
 pub struct Read;
 
@@ -117,7 +114,7 @@ impl SyntaxRead for Read {
     }
 }
 
-/// `syntax/expand`: the rules about syntax of the prelude.
+/// `syntax-expand`: the rules about syntax of the prelude.
 #[derive(Debug)]
 pub struct Expand;
 
@@ -127,7 +124,7 @@ impl SyntaxExpand for Expand {
     }
 }
 
-/// `syntax/analyze`, over the definitions an analyzer held when it was
+/// `syntax-analyze`, over the definitions an analyzer held when it was
 /// made: temporary, see the module docs.
 #[derive(Debug)]
 pub struct Analyze {
@@ -140,7 +137,7 @@ impl SyntaxAnalyze for Analyze {
     }
 }
 
-/// A row of `syntax/read` for each form of `text` read.
+/// A row of `syntax-read` for each form of `text` read.
 fn forms(text: &str) -> Vec<Output> {
     let lines = Lines::of(text);
     let parsed = parse_document(text);
@@ -160,9 +157,9 @@ fn forms(text: &str) -> Vec<Output> {
         .collect()
 }
 
-/// The row of `syntax/expand` for `tree`: the forms the prelude expands
+/// The row of `syntax-expand` for `tree`: the forms the prelude expands
 /// it to, or what is refused of it. A value that is no form is said to
-/// be one, as `syntax/analyze` says it.
+/// be one, as `syntax-analyze` says it.
 ///
 /// The rules are the prelude's and its one built-in macro, `view/html`
 /// ([`Rules::prelude`]): a macro a host registers with
@@ -222,7 +219,7 @@ fn list(items: Vec<Value>) -> Value {
     data::tuple(items).unwrap_or_else(|_| Value::String(String::new()))
 }
 
-/// What `syntax/expand` says it refused: a record of its `code`,
+/// What `syntax-expand` says it refused: a record of its `code`,
 /// `message` and `path`.
 fn refusal(code: &str, message: String, path: &[Segment]) -> Value {
     data::record([
@@ -233,7 +230,7 @@ fn refusal(code: &str, message: String, path: &[Segment]) -> Value {
     .unwrap_or_else(|_| Value::String(String::new()))
 }
 
-/// A row of `syntax/analyze` for each thing `analyzer` says of `forms`
+/// A row of `syntax-analyze` for each thing `analyzer` says of `forms`
 /// read together. A value that is no form is said to be one, as a read
 /// refusal at its place.
 ///
@@ -364,6 +361,7 @@ fn word(error: &Error) -> &str {
         Error::Unplaced(_) => "unplaced",
         Error::Sent(_) => "sent",
         Error::UnknownLayer(..) => "unknown-layer",
+        Error::UnknownFormula(..) => "unknown-formula",
         Error::Unkeyed(..) => "unkeyed",
         Error::Unpositioned(..) => "unpositioned",
         Error::Unfolded(..) => "unfolded",

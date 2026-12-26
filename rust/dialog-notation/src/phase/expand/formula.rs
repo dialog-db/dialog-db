@@ -9,10 +9,10 @@
 //!
 //! | formula | gives |
 //! |---|---|
-//! | `syntax/bound` | a concept whose head's field is a variable an `=` among its premises binds to a list written out, as the concept whose head holds the list, put wherever the variable is written ([`bound`]) |
-//! | `syntax/min-field` | as `syntax/max-field`, a field `(min ?rank)` ([`min_field`]) |
-//! | `syntax/max-field` | a concept's head record that elects by a field, `{:rank (max ?rank) …}`: the rank variable, the record, and the attributes the election keeps its candidates under ([`max_field`]) |
-//! | `syntax/effect` | an effect's head and body as the parts of the `induce` it is: the relation it fires on, its premises, and what it asserts and retracts ([`effect`]) |
+//! | `syntax-bound` | a concept whose head's field is a variable an `=` among its premises binds to a list written out, as the concept whose head holds the list, put wherever the variable is written ([`bound`]) |
+//! | `syntax-min-field` | as `syntax-max-field`, a field `(min ?rank)` ([`min_field`]) |
+//! | `syntax-max-field` | a concept's head record that elects by a field, `{:rank (max ?rank) …}`: the rank variable, the record, and the attributes the election keeps its candidates under ([`max_field`]) |
+//! | `syntax-effect` | an effect's head and body as the parts of the `induce` it is: the relation it fires on, its premises, and what it asserts and retracts ([`effect`]) |
 //!
 //! A pattern takes a form apart where its shape says where each part
 //! is. Which field of a head record elects, and which premise binds a
@@ -31,19 +31,19 @@ pub(crate) const FORMULAS: [&str; 4] = [BOUND, MAX_FIELD, MIN_FIELD, EFFECT];
 /// The formula that puts the list a concept's premise binds a field of
 /// its head to in the head, and wherever else the field's variable is
 /// written (`prelude.clj`, `:bound`).
-const BOUND: &str = "syntax/bound";
+const BOUND: &str = "syntax-bound";
 
 /// The formula that splits a head record electing by a field
 /// (`prelude.clj`, `:max-field`).
-const MAX_FIELD: &str = "syntax/max-field";
+const MAX_FIELD: &str = "syntax-max-field";
 
 /// The formula that splits a head record electing by its least field
 /// (`prelude.clj`, `:min-field`).
-const MIN_FIELD: &str = "syntax/min-field";
+const MIN_FIELD: &str = "syntax-min-field";
 
 /// The formula that splits an effect's body into its premises and its
 /// writes (`prelude.clj`, `:effect`).
-const EFFECT: &str = "syntax/effect";
+const EFFECT: &str = "syntax-effect";
 
 /// The formula `name` worked out over `input`: what it gives, `None`
 /// where it gives nothing.
@@ -66,7 +66,7 @@ pub(crate) fn evaluate(name: &str, input: &Syntax) -> Result<Option<Syntax>, Err
 
 /// What working the formula `name` out over `input` walks, for the fuel
 /// it burns ([`crate::pattern::burn`]): `input` once, and for
-/// `syntax/bound` once more for each field of the head's record it may
+/// `syntax-bound` once more for each field of the head's record it may
 /// put a list in, each field compared with the others. Counted no
 /// further than past `most`.
 pub(crate) fn cost(name: &str, input: &Syntax, most: usize) -> usize {
@@ -98,7 +98,7 @@ fn part<'a>(input: &'a Syntax, name: &str) -> Option<&'a Syntax> {
     }
 }
 
-/// `syntax/bound`: a concept whose head's record holds a field that is
+/// `syntax-bound`: a concept whose head's record holds a field that is
 /// a variable one `=` among its premises binds to a list written out,
 /// `(?view = [:ul ... #{[:li ?title]}])`, as the concept whose head holds
 /// the list, its spreads of rows read as the repeats a shape reads
@@ -111,7 +111,7 @@ fn part<'a>(input: &'a Syntax, name: &str) -> Option<&'a Syntax> {
 ///   :body [(?list :list/item* ?todo)
 ///          (?todo :todo/title ?title)
 ///          (?view = [:ul ... #{[:li ?title]}])]}
-///  syntax/bound
+///  syntax-bound
 ///  {:head (?list :list/view {:html [:ul ... #{[:li ?title]}]})
 ///   :body [(?list :list/item* ?todo) (?todo :todo/title ?title)]})
 /// ```
@@ -199,7 +199,7 @@ fn bound(input: &Syntax) -> Result<Option<Syntax>, Error> {
     ])))
 }
 
-/// `syntax/effect`: an effect's head, a fact, and its body, as the parts
+/// `syntax-effect`: an effect's head, a fact, and its body, as the parts
 /// of the `induce` it is: the relation the head is of, `:on`, which the
 /// effect fires on; each `(assert FACT)` of the body under `:assert` and
 /// each `(retract FACT)` under `:retract`, as written; and every other
@@ -208,11 +208,11 @@ fn bound(input: &Syntax) -> Result<Option<Syntax>, Error> {
 ///
 /// ```clj
 /// ({:head (?todo :todo/toggle! {})
-///   :body [(?todo :todo/status ?s) (?s boolean/not ?next)
+///   :body [(?todo :todo/status ?s) (?s boolean-not ?next)
 ///          (assert (?todo :todo/status ?next))]}
-///  syntax/effect
+///  syntax-effect
 ///  {:on :todo/toggle!
-///   :when [(?todo :todo/status ?s) (?s boolean/not ?next)]
+///   :when [(?todo :todo/status ?s) (?s boolean-not ?next)]
 ///   :assert [(?todo :todo/status ?next)]
 ///   :retract []})
 /// ```
@@ -465,7 +465,7 @@ fn put(premise: &Syntax, variable: &str, list: &Syntax, binding: &Syntax) -> Res
     Err(refused())
 }
 
-/// `syntax/max-field`: a concept's head record with a field written
+/// `syntax-max-field`: a concept's head record with a field written
 /// `(max ?rank)` (`design/notation-integration.md`, A3), split into
 /// what the election takes: the rank variable, the record with the field
 /// written as that variable, and the two attributes its candidates are
@@ -475,7 +475,7 @@ fn put(premise: &Syntax, variable: &str, list: &Syntax, binding: &Syntax) -> Res
 /// ```clj
 /// ({:relation :todo/visible-title
 ///   :record   {:rank (max ?rank) :layer ?layer :title ?title}}
-///  syntax/max-field
+///  syntax-max-field
 ///  [?rank {:rank ?rank :layer ?layer :title ?title} :‹ranks› :‹records›])
 /// ```
 ///
@@ -486,7 +486,7 @@ fn max_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
     elected_field(input, "max")
 }
 
-/// `syntax/min-field`: as [`max_field`], a field written `(min ?rank)`,
+/// `syntax-min-field`: as [`max_field`], a field written `(min ?rank)`,
 /// the record of the least rank elected.
 fn min_field(input: &Syntax) -> Result<Option<Syntax>, Error> {
     elected_field(input, "min")

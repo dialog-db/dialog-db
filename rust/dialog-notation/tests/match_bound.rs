@@ -515,7 +515,7 @@ fn it_grants_a_long_string_no_more_fuel_than_a_short_one() -> Result<()> {
     Ok(())
 }
 
-/// `syntax/bound` puts a list wherever its variable is written, and what
+/// `syntax-bound` puts a list wherever its variable is written, and what
 /// it makes burns fuel as it is made: a body of two thousand premises
 /// each naming a list of two thousand parts is refused as `Endless` for
 /// its fuel. Charged only for what it was given, the formula made its
@@ -531,7 +531,7 @@ fn it_refuses_a_bound_formula_whose_output_burns_past_its_fuel() -> Result<()> {
         .join(" ");
     let refused = refusals(&format!(
         "(deduce {{:when #{{(expand (app/bb ?head ?body)) \
-         ({{:head ?head :body ?body}} syntax/bound ?out)}} \
+         ({{:head ?head :body ?body}} syntax-bound ?out)}} \
          :assert #{{(syntax (assert (app:x :app/bb true)))}} :name :app/bb}})\n\
          (app/bb (?p :app/page {{:html ?h}}) [(?h = [:ul {zeros}]) {premises}])"
     ))?;

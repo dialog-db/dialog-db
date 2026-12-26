@@ -500,10 +500,10 @@ pub const FORMS: [&str; 21] = [
     "refusal",
     "quote",
     "distinct",
-    "dialog/position",
-    "syntax/read",
-    "syntax/expand",
-    "syntax/analyze",
+    "position",
+    "syntax-read",
+    "syntax-expand",
+    "syntax-analyze",
 ];
 
 /// Whether a document may not name `name`, a relation or an attribute
@@ -2169,10 +2169,7 @@ mod tests {
                 "(xyz.todo/title {:of todo:1 :is \"Milk\"})",
                 "(xyz.todo/title todo:1 is: \"Milk\")",
             ),
-            (
-                "(dialog/position {:of ?b :after ?a})",
-                "(dialog/position ?b after: ?a)",
-            ),
+            ("(position {:of ?b :after ?a})", "(position ?b after: ?a)"),
             ("(f {:this ?t})", "(f this: ?t)"),
         ] {
             let (trees, written) = crate::parse_written(structured)?;

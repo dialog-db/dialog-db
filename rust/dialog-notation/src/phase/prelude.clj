@@ -49,7 +49,7 @@
 ; relation the trigger, `:on`, which the check resolves to the attribute
 ; its claim keeps; an attribute, `:description "…"`, follows the head;
 ; what it writes is each `(assert FACT)` and `(retract FACT)` among its
-; premises (`syntax/effect`), one fact each, its layer inside the fact,
+; premises (`syntax-effect`), one fact each, its layer inside the fact,
 ; `(assert (?todo :todo/status ?next :in :session))`. What must not hold
 ; is written among its premises too, `(unless (?todo :todo/done true))`.
 ; Its trigger is part of what the rule is. Its name is not: `@name` is
@@ -58,7 +58,7 @@
 ; effect on the trigger by `@name _`.
 (deduce {:when   #{(expand (effect ?head ... {?key ?value} ... ?body))
                    (:fact ?head)
-                   ({:head ?head :body [... ?body]} syntax/effect
+                   ({:head ?head :body [... ?body]} syntax-effect
                     {:on ?on :when [... ?premise] :assert [... ?asserted]
                      :retract [... ?retracted]})}
          :assert #{(syntax (induce {:when    #{?head ... ?premise}
@@ -96,14 +96,14 @@
 ; binds to a list written out, `(concept (?p :app/page {:html ?h}) …
 ; (?h = [:h1 ?t]))`, holds the list in its head, `{:html [:h1 ?t]}`, and
 ; the list is put wherever else the variable is written; the premise
-; goes (`syntax/bound`). Whatever the field is named, written by hand or
+; goes (`syntax-bound`). Whatever the field is named, written by hand or
 ; by a display macro, `(view/html …)`, it is one concept, and one whose
 ; value holds markup is kept as a shape. The field bound twice is
 ; refused, and so is a premise reading it where the list cannot stand.
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    ({:head (?subject ?relation ?value) :body [... ?premise]}
-                    syntax/bound
+                    syntax-bound
                     {:head ?head :body [... ?rest]})}
          :assert #{(syntax (concept ?head ... {?key ?attribute} ... ?rest))}
          :name   :bound})
@@ -122,44 +122,44 @@
 ; a body is a candidate: its rank is kept, many a subject, under an
 ; attribute the relation's name derives, so every definition of the
 ; relation adds to one set; its record is kept under the slot of its
-; subject and rank. The concept reads the greatest rank, `claim/max`,
-; and the record at its slot through `claim/one`: equal ranks fall to
+; subject and rank. The concept reads the greatest rank, `claim-max`,
+; and the record at its slot through `claim-one`: equal ranks fall to
 ; the ordinary election of one value. With no candidate there is no
-; record. Where the record has no such field, `syntax/max-field` gives
+; record. Where the record has no such field, `syntax-max-field` gives
 ; nothing and the rules below apply.
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:keyword ?relation)
-                   ({:relation ?relation :record ?value} syntax/max-field
+                   ({:relation ?relation :record ?value} syntax-max-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
+         :assert #{(syntax (deduce* [(_ claim-many {:the ?ranks :of ?subject :is ?rank})
+                                     (_ claim-many {:the ?records :of ?slot :is ?record})]
                              ... ?premise
-                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+                             ({:subject ?subject :rank ?rank} entity-from ?slot)))
                    (syntax (concept (?subject ?relation ?record)
                              ... {?key ?attribute}
-                             (_ claim/max {:the ?ranks :of ?subject :is ?rank})
-                             ({:subject ?subject :rank ?rank} entity/from ?slot)
-                             (_ claim/one {:the ?records :of ?slot :is ?winner})
+                             (_ claim-max {:the ?ranks :of ?subject :is ?rank})
+                             ({:subject ?subject :rank ?rank} entity-from ?slot)
+                             (_ claim-one {:the ?records :of ?slot :is ?winner})
                              (?winner = ?record)))}
          :name :max-field})
 
 ; As above, a field written `(min ?rank)`: the concept reads the least
-; rank, `claim/min`.
+; rank, `claim-min`.
 (deduce {:when   #{(expand (concept (?subject ?relation ?value)
                              ... {?key ?attribute} ... ?premise))
                    (:keyword ?relation)
-                   ({:relation ?relation :record ?value} syntax/min-field
+                   ({:relation ?relation :record ?value} syntax-min-field
                     [?rank ?record ?ranks ?records])}
-         :assert #{(syntax (deduce* [(_ claim/many {:the ?ranks :of ?subject :is ?rank})
-                                     (_ claim/many {:the ?records :of ?slot :is ?record})]
+         :assert #{(syntax (deduce* [(_ claim-many {:the ?ranks :of ?subject :is ?rank})
+                                     (_ claim-many {:the ?records :of ?slot :is ?record})]
                              ... ?premise
-                             ({:subject ?subject :rank ?rank} entity/from ?slot)))
+                             ({:subject ?subject :rank ?rank} entity-from ?slot)))
                    (syntax (concept (?subject ?relation ?record)
                              ... {?key ?attribute}
-                             (_ claim/min {:the ?ranks :of ?subject :is ?rank})
-                             ({:subject ?subject :rank ?rank} entity/from ?slot)
-                             (_ claim/one {:the ?records :of ?slot :is ?winner})
+                             (_ claim-min {:the ?ranks :of ?subject :is ?rank})
+                             ({:subject ?subject :rank ?rank} entity-from ?slot)
+                             (_ claim-one {:the ?records :of ?slot :is ?winner})
                              (?winner = ?record)))}
          :name :min-field})
 

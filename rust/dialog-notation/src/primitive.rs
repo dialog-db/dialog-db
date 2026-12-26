@@ -330,7 +330,7 @@ pub struct Rule {
 }
 
 /// What the reader makes of `'x`: `(quote x)`. Where a value stands, a
-/// quoted form is the form as data, the value `syntax/read` gives as
+/// quoted form is the form as data, the value `syntax-read` gives as
 /// its tree.
 pub const QUOTE: &str = "quote";
 
@@ -903,7 +903,7 @@ mod tests {
             "(rule (assert (xyz.counter ?c count: (:last (:natural ?next))))
                (xyz.counter.increment _ counter: (:channel ?c))
                (xyz.counter ?c count: (:last (:natural ?n)))
-               (:math/sum of: ?n with: 1 is: ?next))",
+               (:math-sum of: ?n with: 1 is: ?next))",
         )
         .unwrap()
         .remove(0);

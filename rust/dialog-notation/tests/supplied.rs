@@ -1,6 +1,6 @@
 //! The notation's code for the formulas the engine declares and a crate
-//! of dialog's own supplies (`dialog_query::supplied`): `syntax/read`,
-//! the crate's reader, `syntax/expand`, expansion by the prelude, and `syntax/analyze`, for now its analyzer over
+//! of dialog's own supplies (`dialog_query::supplied`): `syntax-read`,
+//! the crate's reader, `syntax-expand`, expansion by the prelude, and `syntax-analyze`, for now its analyzer over
 //! the definitions it holds in memory. Supplied to a query's environment
 //! with [`supply`], read is asked by a document's `select` over texts a
 //! branch holds, a row a form, each place in an editor's terms, a line
@@ -34,18 +34,18 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 const CELLS: &str = r#"
     (claim (:cell/source text) :xyz.cell/source)"#;
 
-/// The forms `syntax/read` reads of each cell's text.
+/// The forms `syntax-read` reads of each cell's text.
 const FORMS: &str = r#"
     (select (?c :cell/form {:at ?n :line ?l :character ?h :to-line ?tl :to-character ?th})
       (?c :cell/source ?s)
-      ({:text ?s} syntax/read {:at ?n :start-line ?l :start-character ?h
+      ({:text ?s} syntax-read {:at ?n :start-line ?l :start-character ?h
                                :end-line ?tl :end-character ?th}))"#;
 
 /// The places of the forms of each cell's text, as a select asks them.
 const PLACES: &str = r#"
     (select (?c :cell/places ?n)
       (?c :cell/source ?s)
-      ({:text ?s} syntax/read {:at ?n}))"#;
+      ({:text ?s} syntax-read {:at ?n}))"#;
 
 /// A branch, the analyzer that read what was applied to it, and who
 /// applies, holding the notation's code for what the engine declares.
@@ -118,7 +118,7 @@ fn utf16_before(text: &str, part: &str) -> usize {
     text[line..at].encode_utf16().count()
 }
 
-/// A premise asking `syntax/read` of the constant `text`, each cell
+/// A premise asking `syntax-read` of the constant `text`, each cell
 /// named as a variable of its own.
 fn read_of(text: &str) -> Result<Premise> {
     let mut terms = Parameters::new();
@@ -146,7 +146,7 @@ fn natural(row: &PremiseRow, cell: &str) -> u128 {
 }
 
 /// The notation's reader, supplied to the environment, answers
-/// `syntax/read` of a constant text asked alone, on a branch that
+/// `syntax-read` of a constant text asked alone, on a branch that
 /// holds nothing: a row a form, its tree the value the crate's parser
 /// gives of the form, and its range where the parser wrote it, the
 /// character in UTF-16 units.
@@ -203,7 +203,7 @@ async fn it_reads_a_constant_text_on_an_empty_branch() -> Result<()> {
     Ok(())
 }
 
-/// `syntax/analyze`, for now the notation's analyzer over the
+/// `syntax-analyze`, for now the notation's analyzer over the
 /// definitions it held when supplied, answers what it says of a
 /// document's forms given as a constant list, asked alone on a branch
 /// that holds nothing: a row a thing said, `at` the form it is about. A
@@ -363,7 +363,7 @@ async fn it_counts_a_character_in_utf16_units() -> Result<()> {
 #[path = "support/premised.rs"]
 mod premised;
 
-/// A select asking `syntax/read` is asked with no rule, and the
+/// A select asking `syntax-read` is asked with no rule, and the
 /// premises it is asked with ([`dialog_notation::Query::premised`]), the
 /// read among them, answer what it answers: a view over parsed text
 /// lowers onto those premises.
@@ -393,7 +393,7 @@ async fn it_answers_a_select_asking_read_through_its_premises() -> Result<()> {
     Ok(())
 }
 
-/// A select asking `syntax/read`, kept standing, answers again as a
+/// A select asking `syntax-read`, kept standing, answers again as a
 /// cell's text is edited: a form written goes, a form added comes.
 #[dialog_common::test]
 async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
@@ -416,7 +416,7 @@ async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
     Ok(())
 }
 
-/// `syntax/read` is asked by a `select` alone: a rule is stored and read
+/// `syntax-read` is asked by a `select` alone: a rule is stored and read
 /// back from its body, and Dialog-DB refuses a rule holding a formula
 /// whose code is the notation's, and a write's premises, a concept and a
 /// view are rules. Every rule, write, concept, and view holding it is
@@ -427,20 +427,20 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for text in [
         "(claim (:cell/bad* natural) :xyz.cell/bad) \
-         (deduce (?c :cell/bad* ?n) (?c :cell/source ?s) ({:text ?s} syntax/read {:at ?n}))",
+         (deduce (?c :cell/bad* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read {:at ?n}))",
         "(assert (x:3 :cell/source \"written\")) \
          (induce {:when   #{(?c :cell/source ?s)
-                            ({:text ?s} syntax/read {:at ?k})}
+                            ({:text ?s} syntax-read {:at ?k})}
                   :assert #{(x:3 :cell/source ?k)}})",
         "(claim (:cell/bad* any) :xyz.cell/bad) \
          (deduce (?c :cell/bad* ?r) (?c :cell/source ?s) \
-           ({:text ?s} syntax/read {:tree ?t}) ({:tree ?t} syntax/expand {:said ?r}))",
+           ({:text ?s} syntax-read {:tree ?t}) ({:tree ?t} syntax-expand {:said ?r}))",
         "(assert (x:3 :cell/source \"written\")) \
-         (concept (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax/read ?n)) \
+         (concept (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read ?n)) \
          (select (?c :cell/place* ?n))",
         "(assert (x:3 :cell/source \"written\")) \
          (claim (:cell/shown {:html any}) :xyz.cell/shown) \
-         (view/html (?c :cell/shown ?v) (?c :cell/source ?s) ({:text ?s} syntax/read ?n) \
+         (view/html (?c :cell/shown ?v) (?c :cell/source ?s) ({:text ?s} syntax-read ?n) \
            (?v = [:p ?n])) \
          (select (?c :cell/shown {:html ?v}))",
     ] {
@@ -453,7 +453,7 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
         };
         assert!(
             matches!(&refused.refusal, Some(Error::Unsupported(why))
-                if why.contains("applies the formula syntax/read")),
+                if why.contains("applies the formula syntax-read")),
             "{text}: {refused:?}"
         );
     }
@@ -466,7 +466,7 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     Ok(())
 }
 
-/// `syntax/analyze` is not asked by a document yet: its `forms` is a
+/// `syntax-analyze` is not asked by a document yet: its `forms` is a
 /// list of a document's trees, and no query a document writes can build
 /// one, since nothing gathers rows into an ordered list and a quoted
 /// form is not built. A select asking it is refused, saying so, and
@@ -477,7 +477,7 @@ async fn it_refuses_syntax_analyze_in_a_document() -> Result<()> {
     let refused = match notebook
         .apply(
             "(claim (:doc/forms any) :xyz.doc/forms)
-             (select (?d :doc/said ?k) (?d :doc/forms ?f) ({:forms ?f} syntax/analyze {:code ?k}))",
+             (select (?d :doc/said ?k) (?d :doc/forms ?f) ({:forms ?f} syntax-analyze {:code ?k}))",
         )
         .await
     {
@@ -486,13 +486,13 @@ async fn it_refuses_syntax_analyze_in_a_document() -> Result<()> {
     };
     assert!(
         matches!(&refused.refusal, Some(Error::Unsupported(why))
-            if why.contains("(syntax/analyze …)") && why.contains("ordered list")),
+            if why.contains("(syntax-analyze …)") && why.contains("ordered list")),
         "{refused:?}"
     );
     Ok(())
 }
 
-/// A premise asking `syntax/expand` of the constant `tree`, or of the
+/// A premise asking `syntax-expand` of the constant `tree`, or of the
 /// variable `?tree` where there is none, each output named as a
 /// variable of its own.
 fn expand_of(tree: Option<Value>) -> Result<Premise> {
@@ -517,7 +517,7 @@ fn items(row: &PremiseRow, cell: &str) -> Vec<Value> {
     }
 }
 
-/// What `form` expands to by the prelude, as `syntax/expand` gives it:
+/// What `form` expands to by the prelude, as `syntax-expand` gives it:
 /// the claim it declares, then its core form, each as data.
 fn expanded_by_the_prelude(form: &str) -> Result<Vec<Value>> {
     let tree = &parse(form)?[0];
@@ -551,7 +551,7 @@ async fn asked(premises: Vec<Premise>, selected: &[&str]) -> Result<Vec<PremiseR
         .await?)
 }
 
-/// `syntax/read` and `syntax/expand` asked in one query: a text in, the
+/// `syntax-read` and `syntax-expand` asked in one query: a text in, the
 /// forms it reads, and each form's expansion by the prelude out, a row a
 /// form. A fact on its own and a `concept` written in full expand to
 /// what the expand phase gives them, the concept to the claim it
@@ -643,7 +643,7 @@ async fn it_says_a_refusal_of_the_prelude_as_a_row() -> Result<()> {
     Ok(())
 }
 
-/// A premise asking `syntax/expand` is held to its cells: its `tree` is
+/// A premise asking `syntax-expand` is held to its cells: its `tree` is
 /// required, and an output given a constant its cell's type does not
 /// admit is refused, each as the declaration's type error.
 #[dialog_common::test]
@@ -665,7 +665,7 @@ fn it_holds_a_premise_asking_expand_to_its_cells() {
     );
 }
 
-/// A query asking `syntax/expand` where the environment holds nothing
+/// A query asking `syntax-expand` where the environment holds nothing
 /// for it fails, naming it, before a row is read: never a query that
 /// answers nothing.
 #[dialog_common::test]
@@ -682,14 +682,14 @@ async fn it_fails_a_query_asking_expand_where_nothing_is_supplied() -> Result<()
         .try_vec()
         .await;
     assert!(
-        matches!(&answered, Err(EvaluationError::Unsupplied { formula }) if formula == "syntax/expand"),
+        matches!(&answered, Err(EvaluationError::Unsupplied { formula }) if formula == "syntax-expand"),
         "{answered:?}"
     );
     Ok(())
 }
 
-/// A document asks `syntax/expand` in a `select`, after `syntax/read`,
-/// as it asks `syntax/read`: a row a form of each cell's text, with what
+/// A document asks `syntax-expand` in a `select`, after `syntax-read`,
+/// as it asks `syntax-read`: a row a form of each cell's text, with what
 /// the form expands to.
 #[dialog_common::test]
 async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
@@ -704,8 +704,8 @@ async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
         .answers(
             r#"(select (?c :cell/expanded {:at ?n :is ?e :said ?r})
                  (?c :cell/source ?s)
-                 ({:text ?s} syntax/read {:at ?n :tree ?t})
-                 ({:tree ?t} syntax/expand {:expanded ?e :said ?r}))"#,
+                 ({:text ?s} syntax-read {:at ?n :tree ?t})
+                 ({:tree ?t} syntax-expand {:expanded ?e :said ?r}))"#,
         )
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");

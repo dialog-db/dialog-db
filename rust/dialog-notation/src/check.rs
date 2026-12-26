@@ -1760,6 +1760,7 @@ mod tests {
             Error::Unplaced(_) => "unplaced",
             Error::Sent(_) => "sent",
             Error::UnknownLayer(..) => "unknown-layer",
+            Error::UnknownFormula(..) => "unknown-formula",
             Error::Unkeyed(..) => "unkeyed",
             Error::Unpositioned(..) => "unpositioned",
             Error::Unfolded(..) => "unfolded",

@@ -59,9 +59,9 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
              before a shape is laid out",
             r#"(deduce (?p :app/page {:html [:p ?a]})
                  (?p :app/source ?s)
-                 ({:text ?s} syntax/read ?a))"#,
+                 ({:text ?s} syntax-read ?a))"#,
             Then::Refused(
-                |error| matches!(error, Error::Unsupported(why) if why.contains("syntax/read")),
+                |error| matches!(error, Error::Unsupported(why) if why.contains("syntax-read")),
             ),
         ),
         (
@@ -122,7 +122,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             r#"(deduce (?p :app/page {:html [:p ?s]})
                  (?p :app/title _)
                  (?p :app/tag* ?x)
-                 (?x text/length ?s))"#,
+                 (?x text-length ?s))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Undetermined(_)))),
         ),
         (

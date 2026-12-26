@@ -751,9 +751,9 @@ async fn it_refuses_a_view_it_cannot_shape_and_writes_nothing() -> Result<()> {
                     (?todo :todo/title ?title)
                     (?view = [:ul ... #{[:li ?title]}]))";
     let primitive = r#"(deduce
-         {:when   #{(_ claim/one {:the :app.list/name :of ?list :is (text ?name)})
+         {:when   #{(_ claim-one {:the :app.list/name :of ?list :is (text ?name)})
                     (?view = [:ul ... #{[:li ?name]}])}
-          :assert #{(_ claim/many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
+          :assert #{(_ claim-many {:the :app.list/view :of ?list :is {:html ?view}})}})"#;
     for text in [inside, primitive] {
         let refused = refusals(&format!("{claim}\n{text}"))?;
         // The rows of a subject only they read are refused as unrooted,

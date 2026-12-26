@@ -445,7 +445,7 @@ const LIST_LEVELS: &[Level] = &[
         "(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?at)
          (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
-         (?done boolean/not ?undone)
+         (?done boolean-not ?undone)
          (?layer :layer/label ?label)",
         &["todo"],
         &["at"],
@@ -459,7 +459,7 @@ const PAGE_LEVELS: &[Level] = &[
         "(cfg:sidebar :todo/item* ?todo) (?todo :todo/position ?at)
          (?todo :todo/visible-title {:layer ?layer :title ?title})
          (?todo :todo/status {:done ?done})
-         (?done boolean/not ?undone)
+         (?done boolean-not ?undone)
          (?layer :layer/label ?label)",
         &["todo"],
         &["at"],

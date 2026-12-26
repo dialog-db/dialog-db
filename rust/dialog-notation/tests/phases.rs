@@ -77,7 +77,7 @@ fn it_reads_the_comment_above_a_form_as_its_description() -> Result<()> {
         one(r#"(effect (_ :grocery/toggle! {:item ?item})
                  :description "Toggling an item flips whether it is done."
                  (?item :grocery/item {:done ?done})
-                 (?done boolean/not ?flipped)
+                 (?done boolean-not ?flipped)
                  (assert (?item :grocery/done ?flipped)))"#)
     );
     Ok(())
@@ -101,7 +101,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
             r#"(induce
                  {:when        #{(_ :grocery/toggle! {:item ?item})
                                  (?item :grocery/item {:done ?done})
-                                 (?done boolean/not ?flipped)}
+                                 (?done boolean-not ?flipped)}
                   :assert      #{(?item :grocery/done ?flipped)}
                   :retract     #{}
                   :on          :grocery/toggle!
@@ -260,7 +260,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
             r#"(induce
                  {:when        #{(_ :grocery/toggle! {:item ?item})
                                  (?item :grocery/item {:done ?done})
-                                 (?done boolean/not ?flipped)}
+                                 (?done boolean-not ?flipped)}
                   :assert      #{(?item :grocery/done ?flipped)}
                   :retract     #{}
                   :on          :grocery/toggle!
@@ -657,7 +657,7 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
     const TOGGLE: &str = r#"(deduce {:when   #{(expand (app/toggle ?flag ?command))}
          :assert #{(syntax (effect (_ ?command {:item ?item})
                              (?item ?flag ?was)
-                             (?was boolean/not ?flipped)
+                             (?was boolean-not ?flipped)
                              (assert (?item ?flag ?flipped))))}
          :name   :grocery/toggle})"#;
     const USE: &str = "(app/toggle :grocery/done :grocery/toggle!)";
@@ -674,14 +674,14 @@ async fn it_expands_a_written_form_a_document_defines() -> Result<()> {
                 "grocery/toggle",
                 vec![],
                 "(effect (_ :grocery/toggle! {:item ?item[0]}) \
-                 (?item[0] :grocery/done ?was[0]) (?was[0] boolean/not ?flipped[0]) \
+                 (?item[0] :grocery/done ?was[0]) (?was[0] boolean-not ?flipped[0]) \
                  (assert (?item[0] :grocery/done ?flipped[0])))"
             ),
             (
                 "effect",
                 vec![],
                 "(induce {:when #{(_ :grocery/toggle! {:item ?item[0]}) (?item[0] :grocery/done \
-                 ?was[0]) (?was[0] boolean/not ?flipped[0])} :assert #{(?item[0] :grocery/done \
+                 ?was[0]) (?was[0] boolean-not ?flipped[0])} :assert #{(?item[0] :grocery/done \
                  ?flipped[0])} :on :grocery/toggle!})"
             ),
         ]
@@ -740,14 +740,14 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
         resolved.primitive.form(),
         core_form(
             r#"(induce
-                 {:when   #{(:channel claim/one
+                 {:when   #{(:channel claim-one
                               {:the :demo.grocery/toggle :of _
                                :is {:item (entity ?item) ... _}})
-                            (:memory claim/one
+                            (:memory claim-one
                               {:the :demo.grocery/item :of ?item
                                :is {:done (boolean ?done) ... _}})
-                            (?done boolean/not ?flipped)}
-                  :assert #{(:memory claim/one
+                            (?done boolean-not ?flipped)}
+                  :assert #{(:memory claim-one
                               {:the :demo.grocery/done :of ?item :is ?flipped})}
                   :on          :demo.grocery/toggle
                   :description "Toggling an item flips whether it is done."})"#
@@ -789,9 +789,9 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
             .form(),
         core_form(
             r#"(deduce
-                 {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                            (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
-                  :assert #{(_ claim/one {:the :demo.grocery/item :of ?item
+                 {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                            (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
+                  :assert #{(_ claim-one {:the :demo.grocery/item :of ?item
                                            :is {:name ?name :done ?done}})}})"#
         )
     );
@@ -835,26 +835,26 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
     let primitive = rules(
         &claims,
         r#"(deduce
-             {:when   #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                        (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
-              :assert #{(_ claim/one {:the :demo.grocery/item :of ?item
+             {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                        (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
+              :assert #{(_ claim-one {:the :demo.grocery/item :of ?item
                                        :is {:name ?name :done ?done}})}})
            (induce
-             {:when   #{(:channel claim/one
+             {:when   #{(:channel claim-one
                           {:the :demo.grocery/toggle :of _
                            :is {:item (entity ?item) ... _}})
-                        (:memory claim/one
+                        (:memory claim-one
                           {:the :demo.grocery/item :of ?item
                            :is {:done (boolean ?done) ... _}})
-                        (?done boolean/not ?flipped)}
-              :assert #{(:memory claim/one
+                        (?done boolean-not ?flipped)}
+              :assert #{(:memory claim-one
                           {:the :demo.grocery/done :of ?item :is ?flipped})}
               :on     :demo.grocery/toggle})
            (deduce
-             {:when   #{(_ claim/one
+             {:when   #{(_ claim-one
                           {:the :demo.grocery/item :of ?item
                            :is {:name (text ?name) :done (boolean ?done) ... _}})}
-              :assert #{(_ claim/one 
+              :assert #{(_ claim-one 
                           {:the :demo.grocery/row :of ?item
                            :is {:html [:li
                                        [:input {:type "checkbox" :checked ?done
@@ -873,7 +873,7 @@ fn it_refuses_a_name_among_the_parts_of_an_induce() -> Result<()> {
     for on in ["", ":on :grocery/toggle!"] {
         let core = phase::expand(&one(&format!(
             "(induce {{:when   #{{(_ :grocery/toggle! {{:item ?item}})
-                                (?item :grocery/done ?done) (?done boolean/not ?flipped)}}
+                                (?item :grocery/done ?done) (?done boolean-not ?flipped)}}
                       :assert #{{(?item :grocery/done ?flipped)}}
                       :name   :grocery/flip {on}}})"
         )))
@@ -933,12 +933,12 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
     assert_eq!(
         resolve("(assert (item:1 :grocery/size \"large\"))").map_err(|(_, e)| e)?,
         core_form(
-            r#"(assert (:memory claim/one {:the :demo.grocery/label :of item:1 :is "large"}))"#
+            r#"(assert (:memory claim-one {:the :demo.grocery/label :of item:1 :is "large"}))"#
         )
     );
     assert_eq!(
         resolve("(assert (item:1 :grocery/size 3))").map_err(|(_, e)| e)?,
-        core_form(r#"(assert (:memory claim/one {:the :demo.grocery/count :of item:1 :is 3}))"#)
+        core_form(r#"(assert (:memory claim-one {:the :demo.grocery/count :of item:1 :is 3}))"#)
     );
     assert_eq!(
         resolve(
@@ -947,8 +947,8 @@ fn it_tells_claims_of_one_name_apart_by_their_signature() -> Result<()> {
         )
         .map_err(|(_, e)| e)?,
         core_form(
-            r#"(induce {:when #{(:memory claim/one {:the :demo.grocery/label :of ?i :is (text ?s)})}
-                        :assert #{(:memory claim/one {:the :demo.grocery/count :of ?i :is 3})}})"#
+            r#"(induce {:when #{(:memory claim-one {:the :demo.grocery/label :of ?i :is (text ?s)})}
+                        :assert #{(:memory claim-one {:the :demo.grocery/count :of ?i :is 3})}})"#
         )
     );
     let ambiguous = resolve(
@@ -1027,19 +1027,19 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
     };
     for (text, expected) in [
         (
-            "(_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})",
+            "(_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})",
             "attribute",
         ),
         (
-            "(:channel claim/one {:the :demo.grocery/toggle :of _ :is ?payload})",
+            "(:channel claim-one {:the :demo.grocery/toggle :of _ :is ?payload})",
             "attribute",
         ),
         (
-            "(_ claim/one {:the :demo.todo/due :of ?todo :is (option (text ?due))})",
+            "(_ claim-one {:the :demo.todo/due :of ?todo :is (option (text ?due))})",
             "optional attribute",
         ),
-        ("(?done boolean/not ?flipped)", "formula"),
-        ("({:of ?n :with 1} math/sum ?total)", "formula"),
+        ("(?done boolean-not ?flipped)", "formula"),
+        ("({:of ?n :with 1} math-sum ?total)", "formula"),
         ("(?a = ?b)", "=="),
         ("(?n < 10)", "<"),
         ("(?n <= 10)", "<="),
@@ -1048,7 +1048,7 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         (r#"(?name starts-with "Oat")"#, "starts-with"),
         ("(text ?name)", "type"),
         ("({:source ?a :fallback ?b} coalesce ?c)", "coalesce"),
-        ("({:of ?node} tree/block {:bytes ?bytes})", "resolver"),
+        ("({:of ?node} tree-block {:bytes ?bytes})", "resolver"),
     ] {
         let premise = Premise::read(&one(text))?;
         let proposition = engine::proposition(&premise)?;
@@ -1065,8 +1065,8 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
     // relation, its value typed as it is written.
     let compiled = phase::compile(
         &phase::Definition::read(&one(
-            "(deduce {:when #{(_ claim/one {:the :demo.grocery/name :of ?item :is (text ?name)})}
-                      :assert #{(_ claim/many {:the :demo.grocery/tag :of ?item :is ?name})}})",
+            "(deduce {:when #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})}
+                      :assert #{(_ claim-many {:the :demo.grocery/tag :of ?item :is ?name})}})",
         ))
         .map_err(|(_, e)| e)?,
     )?;
@@ -1086,16 +1086,16 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
         "{}",
         fact.form()
     );
-    // A record in a fact's value, in what `entity/from` is given, and a
+    // A record in a fact's value, in what `entity-from` is given, and a
     // read of a keyed collection's entry by its key: each one premise
     // holding what was written in its cell, given back as written (the
     // entity a write is about named `?this`, as a stored rule names it).
     let compiled = phase::compile(
         &phase::Definition::read(&one(
-            "(induce {:when #{(_ claim/many {:the :demo.grocery/item :of ?item :is {:name ?name ... _}})
-                              ({:payload {:item ?item}} entity/from ?e)
-                              (_ claim/one {:the {:domain :app.list.item :name ?key} :of ?list :is ?item})}
-                      :assert #{(:memory claim/many {:the :demo.grocery/tag :of ?e :is ?name})}})",
+            "(induce {:when #{(_ claim-many {:the :demo.grocery/item :of ?item :is {:name ?name ... _}})
+                              ({:payload {:item ?item}} entity-from ?e)
+                              (_ claim-one {:the {:domain :app.list.item :name ?key} :of ?list :is ?item})}
+                      :assert #{(:memory claim-many {:the :demo.grocery/tag :of ?e :is ?name})}})",
         ))
         .map_err(|(_, e)| e)?,
     )?;
@@ -1117,9 +1117,9 @@ fn it_spells_every_kind_of_engine_premise_both_ways() -> Result<()> {
     assert_eq!(
         shown,
         [
-            "(_ claim/many {:the :demo.grocery/item :of ?item :is {:name ?name ... _}})",
-            "(_ claim/one {:the {:domain :app.list.item :name ?key} :of ?list :is ?item})",
-            "({:payload {:item ?item}} entity/from ?this)",
+            "(_ claim-many {:the :demo.grocery/item :of ?item :is {:name ?name ... _}})",
+            "(_ claim-one {:the {:domain :app.list.item :name ?key} :of ?list :is ?item})",
+            "({:payload {:item ?item}} entity-from ?this)",
         ]
     );
     Ok(())
@@ -1143,7 +1143,7 @@ async fn it_reads_and_writes_a_member_that_may_be_missing() -> Result<()> {
                  {:the :app.todo/card :cardinality :one})
 
                (induce {:when   #{(_ :todo/create! {:title ?title :due (option ?due)})
-                                  ({:title ?title} entity/from ?todo)}
+                                  ({:title ?title} entity-from ?todo)}
                         :assert #{(?todo :todo/title ?title :todo/due (option ?due))
                                   (?todo :todo/card {:title ?title :due (option ?due)})}})"#,
         )

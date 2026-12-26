@@ -15,22 +15,22 @@
 //! (effect (_ :grocery/toggle! {:item ?item})
 //!   @name :grocery/flip
 //!   (?item :grocery/done ?done)
-//!   (?done boolean/not ?flipped)
+//!   (?done boolean-not ?flipped)
 //!   (assert (?item :grocery/done ?flipped)))
 //!
 //! ; expanded: a core form, short names
 //! (induce {:when #{(_ :grocery/toggle! {:item ?item})
 //!                  (?item :grocery/done ?done)
-//!                  (?done boolean/not ?flipped)}
+//!                  (?done boolean-not ?flipped)}
 //!          :assert #{(?item :grocery/done ?flipped)}
 //!          :on :grocery/toggle!})
 //!
 //! ; resolved: the primitive form
-//! (induce {:when #{(:channel claim/one
+//! (induce {:when #{(:channel claim-one
 //!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
-//!                  (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
-//!                  (?done boolean/not ?flipped)}
-//!          :assert #{(:memory claim/one
+//!                  (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+//!                  (?done boolean-not ?flipped)}
+//!          :assert #{(:memory claim-one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
 //!          :on :demo.grocery/toggle})
 //! ```
@@ -74,6 +74,7 @@ pub use self::read::read;
 pub use self::resolve::{Resolved, Use, resolve};
 
 use dialog_corpus::Value;
+use dialog_query::formula::name::short;
 
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
@@ -138,7 +139,7 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 /// reads as `(:todo/create title: "Buy milk")`, and a member `:of` as the
 /// call's first part. Such a call is the fact of that record
 /// ([`subjectless_value`]), whatever its members are named. A call of a
-/// formula of the older spelling has the same shape, `(:boolean/not ?d
+/// formula of the older spelling has the same shape, `(:boolean-not ?d
 /// is: ?f)`, and is told apart by its name: one of the formulas the
 /// notation compiles ([`formula_name`]) is no fact.
 pub(crate) fn subjectless(tree: &Syntax) -> bool {
@@ -158,9 +159,9 @@ pub(crate) fn subjectless(tree: &Syntax) -> bool {
 }
 
 /// Whether `name` names a formula the notation compiles, called in the
-/// older spelling as `(:boolean/not ?d is: ?f)`: one of Dialog-DB's
+/// older spelling as `(:boolean-not ?d is: ?f)`: one of Dialog-DB's
 /// ([`crate::compile::ENGINE_FORMULAS`]), or one whose code is the
-/// notation's (`syntax/read`, `syntax/expand`, `syntax/analyze`).
+/// notation's (`syntax-read`, `syntax-expand`, `syntax-analyze`).
 pub(crate) fn formula_name(name: &str) -> bool {
     crate::compile::ENGINE_FORMULAS
         .iter()
@@ -234,9 +235,11 @@ pub(crate) fn applied_layer(form: &Syntax) -> Option<&Syntax> {
 }
 
 /// The input, the name and the output of a formula or a constraint
-/// written `(input name output)`: `(?d boolean/not ?f)`, `(?a = ?b)`. A
+/// written `(input name output)`: `(?d boolean-not ?f)`, `(?a = ?b)`. A
 /// list is the input of an equality alone, whose sides say one thing
-/// whichever is written first: `([1 2] = ?a)` is `(?a = [1 2])`.
+/// whichever is written first: `([1 2] = ?a)` is `(?a = [1 2])`. The name
+/// is given short, `boolean-not`, also where it is written in full,
+/// `dialog/boolean-not` ([`dialog_query::formula::name`]).
 pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
     let Syntax::Application(input, operand) = tree else {
         return None;
@@ -247,11 +250,12 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
     let [Syntax::Reference(name), output] = operand.items.as_slice() else {
         return None;
     };
+    let name = short(name);
     match &**input {
         Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Map(_) => {
-            Some((&**input, name.as_str(), output))
+            Some((&**input, name, output))
         }
-        Syntax::Tuple(_) if name == "=" => Some((&**input, name.as_str(), output)),
+        Syntax::Tuple(_) if name == "=" => Some((&**input, name, output)),
         _ => None,
     }
 }

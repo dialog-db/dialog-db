@@ -34,6 +34,7 @@ use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
 use crate::constraint::type_of::{TypeOf, inhabits};
 use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::formula::name::full_of;
 use crate::notation::fold::is_fold;
 use crate::pattern::Pattern;
 use crate::proposition::Proposition;
@@ -436,7 +437,7 @@ impl Body {
                 }
                 Ok(vec![Premise::Formula(Formula {
                     input: record(input),
-                    name: query.name().to_string(),
+                    name: full_of(query.name()),
                     output: given(output),
                 })])
             }
@@ -830,7 +831,7 @@ fn value<T: Typed>(term: &EngineTerm<T>) -> Said<Shape> {
             let (kind, absent) = said(term.kind().as_ref())?;
             let held = match name {
                 Some(name) => Term::Variable {
-                    name: name.to_string(),
+                    name: full_of(name),
                     kind,
                 },
                 None => Term::Blank { kind },
@@ -852,7 +853,7 @@ fn bare<T: Typed>(term: &EngineTerm<T>) -> Said<Term> {
         EngineTerm::Variable {
             name: Some(name), ..
         } => Term::Variable {
-            name: name.to_string(),
+            name: full_of(name),
             kind: None,
         },
     })
@@ -1060,7 +1061,7 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
             1 => input.remove(0).1,
             _ => record(input),
         },
-        name: name.to_string(),
+        name: full_of(name),
         output: match answers_is {
             true => output.remove(0).1,
             false => given(output),
@@ -1125,7 +1126,7 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
                     cell("source", &held.source)?,
                     cell("fallback", &held.fallback)?,
                 ]),
-                name: COALESCE.to_string(),
+                name: full_of(COALESCE),
                 output: Shape::Term(bare(&held.is)?),
             })))
         }

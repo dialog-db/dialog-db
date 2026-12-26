@@ -151,8 +151,8 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
 }
 
 /// A command's rule makes the entity of what it creates with
-/// `entity/from`: the same list and text make one to-do, on every
-/// device, and it is the entity `entity/from` makes of the same list and
+/// `entity-from`: the same list and text make one to-do, on every
+/// device, and it is the entity `entity-from` makes of the same list and
 /// text written.
 #[dialog_common::test]
 async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
@@ -166,7 +166,7 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
                (induce {:when   #{(_ :todo/add! {:list ?l :text ?x})
-                                  ({:list ?l :text ?x} entity/from ?t)}
+                                  ({:list ?l :text ?x} entity-from ?t)}
                         :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})"#,
         )
         .await?;
@@ -182,7 +182,7 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
 
     let named = report(
         &mut notebook,
-        r#"(select (?t :todo/text ?x) ({:list list:home :text "Buy milk"} entity/from ?t))"#,
+        r#"(select (?t :todo/text ?x) ({:list list:home :text "Buy milk"} entity-from ?t))"#,
     )
     .await?;
     let entity = |row: &str| {
@@ -477,7 +477,7 @@ async fn it_compares_with_equality_and_inequality() -> Result<()> {
     Ok(())
 }
 
-/// `dialog/position` makes the key of an entry between two others, so
+/// `position` makes the key of an entry between two others, so
 /// an entry written between two sorts between them.
 #[dialog_common::test]
 async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
@@ -488,7 +488,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
                (claim (:block/insert {{:block entity :notebook entity :after text :before text}})
                  :xyz.block/insert)
                (induce {{:when   #{{(_ :block/insert! {{:block ?x :notebook ?b :after ?lo :before ?hi}})
-                                    ({{:member ?x :after ?lo :before ?hi}} dialog/position ?at)}}
+                                    ({{:member ?x :after ?lo :before ?hi}} position ?at)}}
                         :assert #{{(?b :notebook/entry* {{?at ?x}})}}}})
                (concept (?x :block/between* {{:at ?k}})
                  (?b :notebook/entry* {{?k ?x}})
@@ -580,7 +580,7 @@ async fn command_subject<E: dialog_notation::apply::Writer>(
     notebook
         .submit(
             r#"(induce {:when   #{({:relation :xyz.todo/add :payload {:list list:home :text "Buy milk"}}
-                                   entity/from ?t)}
+                                   entity-from ?t)}
                         :assert #{(?t :todo/tag "made")}})"#,
         )
         .await?;
@@ -703,7 +703,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
     assert_eq!(notebook.branch.revision(), before);
     for written in [
         "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
-        "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity/from ?t))",
+        "(deduce (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity-from ?t))",
         "(deduce (?t :todo/request {:list ?l :text \"d\"} :in :channel) (?t :todo/list ?l))",
         "(deduce (?t :todo/request! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
     ] {
@@ -717,7 +717,7 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
         );
         assert_eq!(notebook.branch.revision(), before);
     }
-    for selector in ["claim/one", "claim/many"] {
+    for selector in ["claim-one", "claim-many"] {
         let written = format!(
             r#"(induce {{:assert #{{(:channel {selector} {{:the :xyz.todo/add :of todo:9 :is {{:list list:home :text "{selector}"}}}})}}}})"#
         );
@@ -889,7 +889,7 @@ async fn it_refuses_an_unlisted_case_through_an_equality_a_formula_or_a_deductio
         ),
         (
             "(induce {:when   #{(?t :k/raw ?r)
-                                ({:relation :xyz.k/raw :payload ?r} entity/from ?l)}
+                                ({:relation :xyz.k/raw :payload ?r} entity-from ?l)}
                       :assert #{(?t :k/lvl ?l)}})",
             "?l",
             "entity",
@@ -1997,7 +1997,7 @@ const COUNTER: &str = "
     (claim (:counter/increment {:counter entity}) :xyz.counter/increment)
     (induce {:when   #{(_ :counter/increment! {:counter ?c})
                        (?c :counter/count ?n)
-                       ({:of ?n :with 1} math/sum ?m)}
+                       ({:of ?n :with 1} math-sum ?m)}
              :assert #{(?c :counter/count ?m)}})";
 
 /// `:counter/increment!` is declared, and sent it is issued: the rule
@@ -2263,7 +2263,7 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
                  (?a :shop/offer {:price (natural ?p)})
                  (?b :shop/offer {:price (natural ?q)})
                  (?p < ?q)
-                 ({:of ?p :with ?q} math/sum ?t))"#,
+                 ({:of ?p :with ?q} math-sum ?t))"#,
         )
         .await?;
 
@@ -2583,14 +2583,14 @@ async fn it_derives_one_entity_from_the_same_values() -> Result<()> {
             r#"(claim (:note/text text) :xyz.note/text)
                (claim (:note/jot {:text text}) :xyz.note/jot)
                (induce {:when   #{(_ :note/jot! {:text ?x})
-                                  ({:text ?x} entity/from ?n)}
+                                  ({:text ?x} entity-from ?n)}
                         :assert #{(?n :note/text ?x)}})"#,
         )
         .await?;
     notebook.submit(r#"(:note/jot! {:text "hi"})"#).await?;
     notebook
         .submit(
-            r#"(induce {:when   #{({:text "hi"} entity/from ?n)}
+            r#"(induce {:when   #{({:text "hi"} entity-from ?n)}
                             :assert #{(?n :note/text "hi")}})"#,
         )
         .await?;
@@ -2622,7 +2622,7 @@ async fn it_elects_one_of_two_writes_of_one_round_whatever_their_order() -> Resu
         assert_eq!(
             report(
                 &mut notebook,
-                "(select (_ claim/many {:the :xyz.todo/state :of ?t :is ?s}))"
+                "(select (_ claim-many {:the :xyz.todo/state :of ?t :is ?s}))"
             )
             .await?,
             vec![
@@ -2831,7 +2831,7 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
                           :assert #{(?n :name/referent concept:b)}})";
     let first = "(:name/first! {:name name:todo})";
     let second = "(:name/second! {:name name:todo})";
-    let every = "(select (_ claim/many {:the :xyz.name/referent :of ?n :is ?r}))";
+    let every = "(select (_ claim-many {:the :xyz.name/referent :of ?n :is ?r}))";
 
     let mut repointed = Notebook::open().await?;
     repointed.submit(rules).await?;
@@ -3188,7 +3188,7 @@ async fn it_reads_a_quoted_form_as_the_form_as_data() -> Result<()> {
     Ok(())
 }
 
-/// The tree `syntax/read` gives of a form's text is the quoted form
+/// The tree `syntax-read` gives of a form's text is the quoted form
 /// kept, so a select joining the two answers it.
 #[dialog_common::test]
 async fn it_reads_the_tree_syntax_read_gives_as_the_quoted_form() -> Result<()> {
@@ -3211,7 +3211,7 @@ async fn it_reads_the_tree_syntax_read_gives_as_the_quoted_form() -> Result<()> 
             &mut notebook,
             r#"(select (?n :note/same {:at ?a})
                  (?n :note/form ?f)
-                 ({:text "(?t :todo/title \"x\")"} syntax/read {:tree ?f :at ?a}))"#
+                 ({:text "(?t :todo/title \"x\")"} syntax-read {:tree ?f :at ?a}))"#
         )
         .await?,
         vec!["(note:1 :note/same {:at 0})"]
@@ -3393,10 +3393,10 @@ async fn it_runs_the_table_on_a_branch() -> Result<()> {
     Ok(())
 }
 
-/// The entity `entity/from` makes in a rule of a number a read gives is
+/// The entity `entity-from` makes in a rule of a number a read gives is
 /// the one it makes of the same number written. A written `1` is a
 /// natural, stored and read as one; and a `1` another writer stores as a
-/// signed integer names the same entity too, since `entity/derive`
+/// signed integer names the same entity too, since `entity-derive`
 /// derives from the value's reference, which is one for the two `1`s.
 #[dialog_common::test]
 async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
@@ -3410,7 +3410,7 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
                  (?t :todo/n ?n))
                (claim (:todo/add {:list entity :n integer}) :xyz.todo/add)
                (induce {:when   #{(_ :todo/add! {:list ?l :n ?n})
-                                  ({:list ?l :n ?n} entity/from ?t)}
+                                  ({:list ?l :n ?n} entity-from ?t)}
                         :assert #{(?t :todo/list ?l :todo/n ?n)}})"#,
         )
         .await?;
@@ -3422,7 +3422,7 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
     assert_eq!(made.len(), 1, "{made:?}");
     let named = report(
         &mut notebook,
-        "(select (?t :todo/n ?n) ({:list list:home :n 1} entity/from ?t))",
+        "(select (?t :todo/n ?n) ({:list list:home :n 1} entity-from ?t))",
     )
     .await?;
     let entity = |row: &str| {
@@ -3467,7 +3467,7 @@ async fn it_reports_a_formula_in_the_head_of_each_rows_own_values() -> Result<()
            (?a :todo/hours ?p)
            (?b :todo/hours ?q)
            (?p < ?q)
-           ({:of ?p :with ?q} math/sum ?t)
+           ({:of ?p :with ?q} math-sum ?t)
            (?t <= 4))
          (select (?a :tour/morning* {:with ?b :total ?t}))",
     )
@@ -4422,7 +4422,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         ),
         // A value a formula makes is a value a premise binds.
         (
-            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) ({:of ?x :with 1} math/sum ?n))",
+            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) ({:of ?x :with 1} math-sum ?n))",
             vec!["(c:1 :out/m 4)", "(c:2 :out/m 8)"],
         ),
         (
@@ -4448,7 +4448,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
         // A formula reading `?v` binds it not: the head elects what it
         // reads, as before.
         (
-            "(select (?t :c/v* (max ?v)) ({:of ?v :with 1} math/sum ?n))",
+            "(select (?t :c/v* (max ?v)) ({:of ?v :with 1} math-sum ?n))",
             vec!["(c:1 :c/v* 3)", "(c:2 :c/v* 7)"],
         ),
         // A value read of `any` that the head's claim does not hold is
@@ -4605,10 +4605,10 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         ),
         (
             "(select (?c :out/m (max ?n)) (?c :c/v* ?n) (?c :c/name ?s)
-               ({:text ?s} syntax/read {:at ?k :tree ?t}))",
+               ({:text ?s} syntax-read {:at ?k :tree ?t}))",
             |error| {
                 matches!(error, Error::Unsupported(why)
-                if why.contains("syntax/read") && why.contains("supplied formula"))
+                if why.contains("syntax-read") && why.contains("supplied formula"))
             },
         ),
         // Only a head of a word folds.
@@ -4718,7 +4718,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             |error| matches!(error, Error::Refused(why) if why.contains("reported of no entity")),
         ),
         (
-            "(select (?t :out/m (max ?n)) (?t :c/k ?x) ({:of ?x :with 1} math/sum ?n))",
+            "(select (?t :out/m (max ?n)) (?t :c/k ?x) ({:of ?x :with 1} math-sum ?n))",
             |error| {
                 matches!(error, Error::Unsupported(why)
                 if why.contains("(?t :out/m (max ?n)) folds ?n") && why.contains("arithmetic"))
@@ -5206,7 +5206,7 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
             ":item/page",
         ),
         (
-            r#"(induce {:assert #{(:memory claim/one {:the :xyz.item/card :of i:2 :is {:name "two"}})}})"#,
+            r#"(induce {:assert #{(:memory claim-one {:the :xyz.item/card :of i:2 :is {:name "two"}})}})"#,
             ":item/card",
         ),
         (
@@ -5270,7 +5270,7 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
     // it is how a fact an older release stored there is taken away.
     notebook
         .submit(
-            r#"(induce {:retract #{(:memory claim/one {:the :xyz.item/card :of i:1 :is {:name "stale"}})}})"#,
+            r#"(induce {:retract #{(:memory claim-one {:the :xyz.item/card :of i:1 :is {:name "stale"}})}})"#,
         )
         .await?;
     assert_eq!(
@@ -5470,7 +5470,7 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
     assert_eq!(report(&mut notebook, select).await?, Vec::<String>::new());
     notebook
         .submit(
-            r#"(induce {:retract #{(:memory claim/one {:the :concept.todo/home :of todo:1 :is "written by a peer"})}})"#,
+            r#"(induce {:retract #{(:memory claim-one {:the :concept.todo/home :of todo:1 :is "written by a peer"})}})"#,
         )
         .await?;
     assert_eq!(
@@ -5707,9 +5707,9 @@ fn it_refuses_a_head_fold_alike_whatever_order_its_blocking_premises_are_in() ->
     let read = "(?h :c/v* ?n)";
     let cases = [
         (
-            "({:text ?s} syntax/read {:at ?k :tree ?t})",
+            "({:text ?s} syntax-read {:at ?k :tree ?t})",
             "(?h :c/v* (option ?z))",
-            "rows, and ({:text ?s} syntax/read {:at ?k :tree ?t}) asks a supplied formula: ",
+            "rows, and ({:text ?s} syntax-read {:at ?k :tree ?t}) asks a supplied formula: ",
         ),
         (
             "(?h :c/v* (option ?z))",
@@ -5742,9 +5742,9 @@ fn it_refuses_a_head_fold_alike_whatever_its_variables_are_named() -> Result<()>
     let read = "(?h :c/v* ?n)";
     let cases = [
         (
-            "({:text ?s} syntax/read {:at ?k :tree ?t})",
-            "({:text ?u} syntax/read {:at ?j :tree ?w})",
-            "rows, and 2 premises of the form `({:text ?} syntax/read {:at ? :tree ?})` ask a \
+            "({:text ?s} syntax-read {:at ?k :tree ?t})",
+            "({:text ?u} syntax-read {:at ?j :tree ?w})",
+            "rows, and 2 premises of the form `({:text ?} syntax-read {:at ? :tree ?})` ask a \
              supplied formula: ",
         ),
         (
@@ -5859,14 +5859,14 @@ fn it_refuses_a_head_fold_alike_whatever_order_a_blocking_premise_is_written_in(
     // Two premises that write one struct's fields in different orders
     // are alike.
     let (one, swapped) = (
-        "({:text ?s} syntax/read {:at ?k :tree ?t})",
-        "({:text ?s} syntax/read {:tree ?t :at ?k})",
+        "({:text ?s} syntax-read {:at ?k :tree ?t})",
+        "({:text ?s} syntax-read {:tree ?t :at ?k})",
     );
     let (other, other_swapped) = (
-        "({:text ?u} syntax/read {:at ?j :tree ?w})",
-        "({:text ?u} syntax/read {:tree ?w :at ?j})",
+        "({:text ?u} syntax-read {:at ?j :tree ?w})",
+        "({:text ?u} syntax-read {:tree ?w :at ?j})",
     );
-    let said = "rows, and 2 premises of the form `({:text ?} syntax/read {:at ? :tree ?})` ask a \
+    let said = "rows, and 2 premises of the form `({:text ?} syntax-read {:at ? :tree ?})` ask a \
                 supplied formula: ";
     assert_head_fold_refused_alike(&[
         (&[read, one, other_swapped], said),

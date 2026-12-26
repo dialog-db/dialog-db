@@ -12,10 +12,10 @@
 //! | a bare head with premises, a field of it a fold, `(count ?t)` | nothing yet: Dialog-DB refuses a fold in a rule that derives |
 //! | `(assert A)`, `(retract A)` with premises | an [`InductiveRule`] |
 //! | `(assert A)` of claims on the channel, with premises | an [`InductiveRule`] over a concept marked to hold one round |
-//! | `(:id domain label: term …)` | the entity `entity/derive` makes of the domain and the record of its parts, each value under its parameter name: of the domain `entity.from`, the engine's `entity/from` of that record |
+//! | `(:id domain label: term …)` | the entity `entity-derive` makes of the domain and the record of its parts, each value under its parameter name: of the domain `entity.from`, the engine's `entity-from` of that record |
 //! | `(report A)` with one read as its premise | a [`ConceptQuery`] |
 //! | `(report A)` with any other premises | a [`DeductiveRule`] deriving the report, and a [`ConceptQuery`] of it |
-//! | `(report A)` whose premises ask `syntax/read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
+//! | `(report A)` whose premises ask `syntax-read` | a [`PremiseQuery`] of them, and no rule: a rule cannot hold it ([`crate::supplied`]) |
 //! | `description: "…"` on a rule Dialog-DB keeps | a [`ConceptStatement`] asserting `syntax.meta/description` of the rule's entity |
 //!
 //! A primitive rule has one head, as a Dialog-DB rule has. What Dialog-DB
@@ -1741,7 +1741,7 @@ pub(crate) struct Written {
 /// leaves the rule's other writes to be made. A retraction of a variable
 /// no premise binds is refused, for `_`.
 ///
-/// A record, in a fact's value, in what `entity/from` is given or in a
+/// A record, in a fact's value, in what `entity-from` is given or in a
 /// value written, is the pattern in the cell it was written in, and
 /// each fact, formula, constraint and write is one member of the rule.
 ///
@@ -2271,7 +2271,7 @@ fn shape(
             // `[a b]` is the tuple of what it holds.
             Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
-            // value `syntax/read` gives as its tree, so a `?t` in it is a
+            // value `syntax-read` gives as its tree, so a `?t` in it is a
             // literal, matched as the form holds it, never bound.
             Syntax::Application(_, operand) if node.applies() == Some(QUOTE) => {
                 match (operand.items.as_slice(), operand.terms.is_empty()) {
@@ -2502,47 +2502,54 @@ fn typed_member(word: &str, name: Option<String>) -> Result<Variable<Any>, Error
     })
 }
 
+/// The engine's name of the formula `name`, as the JSON form of a premise
+/// has it.
+pub(crate) fn engine_name(name: &str) -> Result<&'static str, Error> {
+    dialog_query::formula::name::engine(name)
+        .ok_or_else(|| Error::unknown_formula(&format!("({name} …)"), name))
+}
+
 /// The engine's quotient, which the notation divides floats by
 /// ([`Scope::arithmetic`]).
-const QUOTIENT: &str = "math/quotient";
+const QUOTIENT: &str = "math-quotient";
 
 /// The engine's arithmetic other than its quotient, which the notation
 /// computes on its operands as their claims read them
 /// ([`Scope::arithmetic`]).
 const ARITHMETIC: [&str; 7] = [
-    "math/sum",
-    "math/difference",
-    "math/product",
-    "math/modulo",
-    "math/floor",
-    "math/round",
-    "math/truncate",
+    "math-sum",
+    "math-difference",
+    "math-product",
+    "math-modulo",
+    "math-floor",
+    "math-round",
+    "math-truncate",
 ];
 
 /// Dialog-DB's formulas a rule may name, each with its inputs: the
 /// cells it reads, its value being `is`. A formula of one input takes it
 /// as the part with no parameter name.
 pub(crate) const ENGINE_FORMULAS: [(&str, &[&str]); 20] = [
-    ("math/sum", &["of", "with"]),
-    ("math/difference", &["of", "subtract"]),
-    ("math/product", &["of", "times"]),
-    ("math/quotient", &["of", "by"]),
-    ("math/modulo", &["of", "by"]),
-    ("math/floor", &["of"]),
-    ("math/round", &["of"]),
-    ("math/truncate", &["of"]),
-    ("text/concatenate", &["first", "second"]),
-    ("text/length", &["of"]),
-    ("text/upper-case", &["of"]),
-    ("text/lower-case", &["of"]),
-    ("text/like", &["text", "pattern"]),
-    ("text/from", &["value"]),
-    ("boolean/and", &["left", "right"]),
-    ("boolean/or", &["left", "right"]),
-    ("boolean/not", &["value"]),
-    ("float/parse", &["text"]),
-    ("layer/memory", &["name"]),
-    ("dialog/position", &["member", "after", "before"]),
+    ("math-sum", &["of", "with"]),
+    ("math-difference", &["of", "subtract"]),
+    ("math-product", &["of", "times"]),
+    ("math-quotient", &["of", "by"]),
+    ("math-modulo", &["of", "by"]),
+    ("math-floor", &["of"]),
+    ("math-round", &["of"]),
+    ("math-truncate", &["of"]),
+    ("text-concatenate", &["first", "second"]),
+    ("text-length", &["of"]),
+    ("text-upper-case", &["of"]),
+    ("text-lower-case", &["of"]),
+    ("text-like", &["text", "pattern"]),
+    ("text-from", &["value"]),
+    ("boolean-and", &["left", "right"]),
+    ("boolean-or", &["left", "right"]),
+    ("boolean-not", &["value"]),
+    ("float-parse", &["text"]),
+    ("layer-memory", &["name"]),
+    ("position", &["member", "after", "before"]),
 ];
 
 /// Whether a struct holds a variable, which a rule binds: a struct with
@@ -2931,7 +2938,7 @@ impl Scope {
     /// natural and the integer ([`Self::quotient`]), so it reads a number
     /// as a float and divides floats (the maintainer, 2026-12-15: "it
     /// probably should be inferred as float even if it's / 2"), where the
-    /// engine's own `math/quotient` divides two naturals as naturals. It
+    /// engine's own `math-quotient` divides two naturals as naturals. It
     /// passes every other value, an absent one too, as it is: it never
     /// leaves a row out, and a quotient of a value that is no number fails
     /// as it did. A blank stays as it is.
@@ -2950,7 +2957,7 @@ impl Scope {
     }
 
     /// The one place arithmetic is compiled, written infix, `(+ ?x : 1)`,
-    /// or by the engine's name, `({:of ?x :with 1} math/sum ?r)`, where it
+    /// or by the engine's name, `({:of ?x :with 1} math-sum ?r)`, where it
     /// must hold and where it must not: the engine's formula `selector` of
     /// `cells`, its operands by cell, that is `is`. Each operand of a
     /// quotient is read as a float ([`Self::operand`]), and what it makes
@@ -2976,14 +2983,14 @@ impl Scope {
             computed.insert(cell, operand);
         }
         computed.insert("is".into(), self.made(is));
-        Ok(json!({ "assert": selector, "where": computed }))
+        Ok(json!({ "assert": engine_name(selector)?, "where": computed }))
     }
 
     /// `is`, what arithmetic makes, as the formula is given it: where the
     /// arithmetic must hold and `is` is a variable an author wrote, a
     /// variable of its own that an `==` sets equal to it. Written infix,
     /// `(?r = (+ ?x : 1))`, arithmetic makes a variable of its own that an
-    /// `==` sets equal to `?r`; by name, `({:of ?x :with 1} math/sum ?r)`,
+    /// `==` sets equal to `?r`; by name, `({:of ?x :with 1} math-sum ?r)`,
     /// it is given the same shape, so a stored rule of either, which
     /// reads back by name, compiles to the rule it was. A number written
     /// out, a blank, a variable of the compile's own and what must not
@@ -3011,7 +3018,7 @@ impl Scope {
     }
 
     /// A quotient of `of` by `by` that is `is`, each as written: the
-    /// engine's `math/quotient` of the two read as floats
+    /// engine's `math-quotient` of the two read as floats
     /// ([`Self::arithmetic`]), where a division by `by` is one at all. A
     /// zero divides nothing, of whatever type and however it reaches the
     /// divisor, written out, bound by `=` or read from data.
@@ -3043,7 +3050,7 @@ impl Scope {
         if self.negated {
             if zero {
                 return Ok(json!({
-                    "assert": QUOTIENT,
+                    "assert": engine_name(QUOTIENT)?,
                     "where": { "of": 1, "by": 0, "is": { "?": {} } }
                 }));
             }
@@ -3065,7 +3072,7 @@ impl Scope {
             let reciprocal = self.fresh();
             let divisor = if zero { json!(0) } else { by.clone() };
             self.when.push(json!({
-                "assert": QUOTIENT,
+                "assert": engine_name(QUOTIENT)?,
                 "where": { "of": 1, "by": divisor, "is": variable(&reciprocal) }
             }));
         }
@@ -3268,10 +3275,10 @@ impl Scope {
         Ok(json!({ "assert": { "with": with }, "where": terms }))
     }
 
-    /// One fact of a rule of the primitive forms, `(layer claim/one {:the
+    /// One fact of a rule of the primitive forms, `(layer claim-one {:the
     /// … :of … :is …})`, as the engine's attribute premise of its relation
     /// (`rust/dialog-query/src/proposition/attribute.rs`): its relation,
-    /// its cardinality, the elector a `claim/max` or `claim/min` chooses
+    /// its cardinality, the elector a `claim-max` or `claim-min` chooses
     /// its claim by, whether it may be missing, its entity, its value,
     /// typed where it is written so, `(boolean ?done)`, the layer it
     /// names (`:channel` as any other, `_` for any) and whether it asks
@@ -3338,7 +3345,7 @@ impl Scope {
             }
             // A record read takes the members it names, and any more,
             // `... _` written or not: a record in a fact pattern is open
-            // by default. A record built (`==`, a write, `entity/from`)
+            // by default. A record built (`==`, a write, `entity-from`)
             // is closed.
             (Term::Struct(form), _) => {
                 let pattern = shape(form, true, &mut |name| match name {
@@ -3475,17 +3482,17 @@ impl Scope {
                 let with = self.term(formula.at("").ok_or_else(|| missing("`:` part"))?, None)?;
                 Ok(json!({ "assert": name, "where": { "of": of, "with": with } }))
             }
-            // `(:entity/from {:relation … :payload …} is: ?e)`: the
-            // engine's `entity/from` of the record. A record is built
+            // `(:entity-from {:relation … :payload …} is: ?e)`: the
+            // engine's `entity-from` of the record. A record is built
             // from what the rule binds, the record it says and no more:
             // in a rule of the primitive forms the formula's cell holds
             // its pattern; elsewhere the record stands there as a
             // variable, and the engine's equality with its pattern builds
             // it ([`Self::equalities`]).
-            "entity/from" => {
+            "entity-from" => {
                 if self.negated {
                     return Err(Error::Unsupported(
-                        "`entity/from` inside what must not hold: Dialog-DB negates one \
+                        "`entity-from` inside what must not hold: Dialog-DB negates one \
                          proposition"
                             .into(),
                     ));
@@ -3614,7 +3621,7 @@ impl Scope {
                     return self.arithmetic(engine, cells.into_iter().collect(), is);
                 }
                 cells.insert("is".into(), is);
-                Ok(json!({ "assert": engine, "where": cells }))
+                Ok(json!({ "assert": engine_name(engine)?, "where": cells }))
             }
             _ => Err(Error::Unsupported(format!(
                 "the formula {name}: this proof of concept knows < <= > >= == :value, the types \
@@ -4912,7 +4919,7 @@ mod tests {
     fn it_compiles_a_head_to_a_rule_of_its_kind() {
         let premise = "(xyz.counter ?c count: (:last (:natural ?n)))";
         let asserted = steps(&format!(
-            "(rule (assert (xyz.counter ?c count: (:last (:natural ?next)))) {premise} (:math/sum of: ?n with: 1 is: ?next))"
+            "(rule (assert (xyz.counter ?c count: (:last (:natural ?next)))) {premise} (:math-sum of: ?n with: 1 is: ?next))"
         ))
         .unwrap();
         assert!(matches!(asserted.as_slice(), [Step::Induce(_)]));
@@ -4934,13 +4941,13 @@ mod tests {
     }
 
     /// An assert of claims on the channel issues a command: an `induce`
-    /// whose entity is derived by `entity/from`.
+    /// whose entity is derived by `entity-from`.
     #[test]
     fn it_compiles_a_command_a_rule_issues_to_a_rule_over_a_transient_concept() {
         let steps = steps(
-            "(induce {:when #{(_ claim/one {:the :xyz.counter/count :of ?d :is ?n})
-                             ({:relation :xyz.go/counter :payload {:counter ?d}} entity/from ?c)}
-                      :assert #{(:channel claim/one {:the :xyz.go/counter :of ?c :is {:counter ?d}})}})",
+            "(induce {:when #{(_ claim-one {:the :xyz.counter/count :of ?d :is ?n})
+                             ({:relation :xyz.go/counter :payload {:counter ?d}} entity-from ?c)}
+                      :assert #{(:channel claim-one {:the :xyz.go/counter :of ?c :is {:counter ?d}})}})",
         )
         .unwrap();
         assert!(matches!(steps.as_slice(), [Step::Induce(_)]), "{steps:?}");
@@ -4953,22 +4960,22 @@ mod tests {
             other => panic!("one command issued: {other:?}"),
         };
         let one = issued(
-            r#"(induce {:when #{({:relation :xyz.go/cmd :payload {:a 1 :b "x"}} entity/from ?c)}
-                        :assert #{(:channel claim/one {:the :xyz.go/cmd :of ?c :is {:a 1 :b "x"}})}})"#,
+            r#"(induce {:when #{({:relation :xyz.go/cmd :payload {:a 1 :b "x"}} entity-from ?c)}
+                        :assert #{(:channel claim-one {:the :xyz.go/cmd :of ?c :is {:a 1 :b "x"}})}})"#,
         );
         assert!(one.as_str().starts_with("id:"));
         assert_eq!(
             one,
             issued(
-                r#"(induce {:when #{({:relation :xyz.go/cmd :payload {:b "x" :a 1}} entity/from ?d)}
-                            :assert #{(:channel claim/one {:the :xyz.go/cmd :of ?d :is {:b "x" :a 1}})}})"#,
+                r#"(induce {:when #{({:relation :xyz.go/cmd :payload {:b "x" :a 1}} entity-from ?d)}
+                            :assert #{(:channel claim-one {:the :xyz.go/cmd :of ?d :is {:b "x" :a 1}})}})"#,
             )
         );
         assert_ne!(
             one,
             issued(
-                r#"(induce {:when #{({:relation :xyz.go/cmd :payload {:a 2 :b "x"}} entity/from ?c)}
-                            :assert #{(:channel claim/one {:the :xyz.go/cmd :of ?c :is {:a 2 :b "x"}})}})"#,
+                r#"(induce {:when #{({:relation :xyz.go/cmd :payload {:a 2 :b "x"}} entity-from ?c)}
+                            :assert #{(:channel claim-one {:the :xyz.go/cmd :of ?c :is {:a 2 :b "x"}})}})"#,
             )
         );
     }
@@ -5070,22 +5077,22 @@ mod tests {
             other => panic!("one assertion: {other:?}"),
         };
         let one = entity(
-            r#"(induce {:when #{({:a 1 :b "x"} entity/from ?e)}
-                        :assert #{(:memory claim/one {:the :xyz.n/a :of ?e :is 1})}})"#,
+            r#"(induce {:when #{({:a 1 :b "x"} entity-from ?e)}
+                        :assert #{(:memory claim-one {:the :xyz.n/a :of ?e :is 1})}})"#,
         );
         assert!(one.as_str().starts_with("id:"));
         assert_eq!(
             one,
             entity(
-                r#"(induce {:when #{({:b "x" :a 1} entity/from ?e)}
-                            :assert #{(:memory claim/one {:the :xyz.n/a :of ?e :is 1})}})"#,
+                r#"(induce {:when #{({:b "x" :a 1} entity-from ?e)}
+                            :assert #{(:memory claim-one {:the :xyz.n/a :of ?e :is 1})}})"#,
             )
         );
         assert_ne!(
             one,
             entity(
-                r#"(induce {:when #{({:a 1 :b "y"} entity/from ?e)}
-                            :assert #{(:memory claim/one {:the :xyz.n/a :of ?e :is 1})}})"#,
+                r#"(induce {:when #{({:a 1 :b "y"} entity-from ?e)}
+                            :assert #{(:memory claim-one {:the :xyz.n/a :of ?e :is 1})}})"#,
             )
         );
     }

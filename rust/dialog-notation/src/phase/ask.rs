@@ -19,20 +19,20 @@ use super::claim::Relations;
 use super::core::Member;
 use super::{Refusal, apply, formula_parts, is_fact};
 
-/// Whether `item` is a primitive resolver fact, `(_ claim/one {:the … :of … :is …})`.
+/// Whether `item` is a primitive resolver fact, `(_ claim-one {:the … :of … :is …})`.
 fn is_resolver(item: &Syntax) -> bool {
     matches!(super::primitive::Fact::read(item), Ok(Some(_)))
 }
 
-/// Whether any premise in `items` asks a supplied formula (`syntax/read`,
-/// `syntax/expand`, `syntax/analyze`).
+/// Whether any premise in `items` asks a supplied formula (`syntax-read`,
+/// `syntax-expand`, `syntax-analyze`).
 fn asks_supplied(items: &[Syntax]) -> bool {
     items.iter().any(|item| {
         formula_parts(item).is_some_and(|(_, name, _)| crate::supplied::NAMES.contains(&name))
     })
 }
 
-/// Lowers an infix supplied formula `({:text ?s} syntax/read {:at ?n :tree ?t})`
+/// Lowers an infix supplied formula `({:text ?s} syntax-read {:at ?n :tree ?t})`
 /// in a `select` into the internal keyword-headed application the supplied
 /// evaluator reads (`(:syntax.read text: ?s at: ?n tree: ?t)`).
 fn supplied_formula(
@@ -55,7 +55,7 @@ fn supplied_formula(
     let (Syntax::Map(inputs), Syntax::Map(outputs)) = (input, output) else {
         return Err(Error::Refused(format!(
             "{tree}: `{supplied}` takes a record of inputs and gives a record of outputs, \
-             `({{:text ?s}} syntax/read {{:at ?n :tree ?t}})`"
+             `({{:text ?s}} syntax-read {{:at ?n :tree ?t}})`"
         )));
     };
     let mut parts = BTreeMap::new();
@@ -68,7 +68,7 @@ fn supplied_formula(
         parts.insert(name, value.clone());
     }
     let keyword = Syntax::Constant(dialog_corpus::Value::Entity(
-        dialog_corpus::Entity::try_from(format!("{}:", crate::supplied::keyword(supplied)))
+        dialog_corpus::Entity::try_from(format!("{supplied}:"))
             .map_err(|err| Error::Refused(format!("{tree}: {err}")))?,
     ));
     Ok(Syntax::Application(
@@ -111,7 +111,7 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     if !is_fact(first) && !is_resolver(first) {
         return Err((vec![Segment::Item(0)], Error::Unknown(first.to_string())));
     }
-    // A select asking a supplied formula (`syntax/read`, `syntax/expand`)
+    // A select asking a supplied formula (`syntax-read`, `syntax-expand`)
     // cannot store its shape as a `concept` (Dialog-DB refuses a stored
     // rule holding a supplied formula), so an undeclared single-relation
     // fact head `(?c :cell/form {:at ?n …})` projects the row from what
