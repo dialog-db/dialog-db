@@ -117,6 +117,8 @@ mod float_rereview;
 mod float_ties;
 #[path = "forms.rs"]
 mod forms;
+#[path = "formula_names.rs"]
+mod formula_names;
 #[path = "fresh.rs"]
 mod fresh;
 #[path = "gaps.rs"]
@@ -365,6 +367,8 @@ mod syntax_either;
 mod syntax_identity;
 #[path = "syntax_keyed.rs"]
 mod syntax_keyed;
+#[path = "syntax_names.rs"]
+mod syntax_names;
 #[path = "syntax_origin.rs"]
 mod syntax_origin;
 #[path = "syntax_rule_told.rs"]

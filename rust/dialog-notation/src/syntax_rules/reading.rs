@@ -197,7 +197,7 @@ pub(super) mod tests {
         )?;
         assert!(stored(&rule, &[]).is_err());
         let read = lower::read(&rule, &phase::Words::new())?;
-        Ok(defined(&read.core, &attributes(&[]))?)
+        Ok(defined(&read, &attributes(&[]))?)
     }
 
     pub(in crate::syntax_rules) fn tree(text: &str) -> Result<Syntax> {

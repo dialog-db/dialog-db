@@ -7,7 +7,7 @@
 //! (?item :grocery/done ?done)
 //! ; resolves, through (claim (:grocery/done boolean)
 //! ;                     {:the :demo.grocery/done :cardinality :one}), to
-//! (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+//! (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 //! ```
 //!
 //! - The layer is the claim's, `:channel` for a command; with none, a
@@ -21,7 +21,7 @@
 //!   or a name under one of them: any other names no layer, which the
 //!   engine refuses a rule for at install, and is refused here, read or
 //!   written, [`Error::UnknownLayer`].
-//! - The relation is `claim/one` or `claim/many`, as the claim's
+//! - The relation is `claim-one` or `claim-many`, as the claim's
 //!   cardinality says.
 //! - A read types a variable or a hole by the claim, `(boolean ?done)`;
 //!   a constant carries its own type, and a write's value is what binds
@@ -41,20 +41,20 @@
 //!   refused, [`Error::Subjectless`], or [`Error::Undeclared`] where no
 //!   claim declares its relation.
 //! - The derivation of an invocation, `({:relation :todo/create
-//!   :payload {…}} entity/from ?invocation)`, names its relation by its
+//!   :payload {…}} entity-from ?invocation)`, names its relation by its
 //!   short name; it resolves to the attribute of the claim the payload
 //!   fits, and the payload is typed as the write's value is
 //!   ([`super::claim::invocation`]):
 //!
 //!   ```clj
 //!   (induce {:when   #{({:relation :todo/create :payload {:list list:home
-//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
+//!                        :title "Buy milk" :position "a"}} entity-from ?invocation)}
 //!            :assert #{(?invocation :todo/create
 //!                        {:list list:home :title "Buy milk" :position "a"})}})
 //!   ; resolves to
 //!   (induce {:when   #{({:relation :app.todo/create :payload {:list list:home
-//!                        :title "Buy milk" :position "a"}} entity/from ?invocation)}
-//!            :assert #{(:channel claim/one
+//!                        :title "Buy milk" :position "a"}} entity-from ?invocation)}
+//!            :assert #{(:channel claim-one
 //!                        {:the :app.todo/create :of ?invocation
 //!                         :is {:list list:home :title "Buy milk" :position "a"}})}})
 //!   ```
@@ -68,7 +68,7 @@
 //!   ```clj
 //!   (?view = [:input {:onchange (?invocation :grocery/toggle {:item ?item})}])
 //!   ; resolves to
-//!   (?view = [:input {:onchange (:channel claim/one
+//!   (?view = [:input {:onchange (:channel claim-one
 //!                                 {:the :demo.grocery/toggle :of ?invocation
 //!                                  :is {:item ?item}})}])
 //!   ```
@@ -85,7 +85,7 @@ use crate::written::Segment;
 use super::claim::{Claim, Field, Relations, Type};
 use super::compile::key_name;
 use super::core::{Core, Kind, Member};
-use super::primitive::{CONSTRAINTS, Definition, Fact, Premise, Selector, The};
+use super::primitive::{Definition, Fact, Premise, Selector, The};
 use super::{
     Refusal, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
     written_type,
@@ -605,13 +605,17 @@ fn unread(keys: &[(String, Syntax)], rule: bool) -> Option<Error> {
 }
 
 /// What is refused of the attributes of `core`, a rule about syntax: it
-/// fires on nothing, and nothing reads an attribute but its `:name` and a
-/// `:description` that is text ([`unread`]).
+/// fires on nothing, and nothing reads an attribute but its `:name`, what the
+/// names of its templates mean (`:names`) and a `:description` that is text
+/// ([`unread`]).
 #[cfg(feature = "repository")]
 pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
     match core.key("on") {
         Some(on) => Some(Error::Untriggerable(on.to_string())),
-        None => unread(&core.keys, true),
+        None => {
+            let keys = core.keys.iter().filter(|(key, _)| key != "names");
+            unread(&keys.cloned().collect::<Vec<_>>(), true)
+        }
     }
 }
 
@@ -644,7 +648,7 @@ fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refu
 /// send is, by every premise that binds it ([`super::view::bound_types`]):
 /// a fact's claim, an election or a fold, an `=` to a value, a list or a
 /// record written out, and a formula by what the engine makes of its
-/// inputs, `math/difference` of two naturals an integer. A number is
+/// inputs, `math-difference` of two naturals an integer. A number is
 /// typed by its kind and its size ([`super::claim::number_holds`]): an
 /// integer concluded into a natural, a float into an integer, a natural
 /// into a float, or an unsized value into a sized field, is refused, but
@@ -2486,7 +2490,7 @@ fn unlisted(
                     ),
                     Bound::Read(kind) => Some(kind.form().to_string()),
                     Bound::Constant(constant) => Some(constant.to_string()),
-                    Bound::Output(name) if name == "entity/from" => Some("entity".to_string()),
+                    Bound::Output(name) if name == "entity-from" => Some("entity".to_string()),
                     Bound::Output(name) => Some(format!("the output of `{name}`")),
                 })
                 .chain(shared.clone())
@@ -2514,7 +2518,7 @@ fn unlisted(
 /// assert when the event fires, a fact inside a value
 /// (`guide/src/definitions.md`, "Resolving and inlining", E3). It
 /// resolves through its claim as a fact a rule writes does: the write,
-/// `(:channel claim/one {:the :demo.grocery/toggle :of ?invocation
+/// `(:channel claim-one {:the :demo.grocery/toggle :of ?invocation
 /// :is {:item ?item}})`, stands where the handler was written. What
 /// derives its entity, when it was written with none, is among the
 /// premises already ([`super::subject`]). A refusal of a handler is said at the
@@ -2683,7 +2687,7 @@ pub(crate) fn premise(
 }
 
 /// `premise` with the relation the derivation of an invocation names,
-/// `({:relation :todo/create :payload {…}} entity/from ?invocation)`,
+/// `({:relation :todo/create :payload {…}} entity-from ?invocation)`,
 /// resolved: its short name the attribute of the claim the payload fits,
 /// and the payload typed as a write of that claim holds it
 /// ([`super::claim::invocation`]), with the use of the relation. A
@@ -2702,7 +2706,7 @@ fn derivation(
     else {
         return Ok((premise, None));
     };
-    if name != "entity/from" {
+    if name != "entity-from" {
         return Ok((premise, None));
     }
     let get = |wanted: &str| {
@@ -2766,14 +2770,14 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
     };
     let tree = premise.form();
     match name.as_str() {
-        "entity/from" => match premise {
+        "entity-from" => match premise {
             Premise::Formula {
                 input: Syntax::Map(_),
                 ..
             } => Ok(()),
             Premise::Formula { input, .. } => Err(Error::Refused(format!(
-                "{tree} derives an entity from {input}: `entity/from` takes a record, \
-                 `({{:todo ?t}} entity/from ?e)`"
+                "{tree} derives an entity from {input}: `entity-from` takes a record, \
+                 `({{:todo ?t}} entity-from ?e)`"
             ))),
             _ => Ok(()),
         },
@@ -2784,19 +2788,11 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
              concept, `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
              grouped by the rest of its record"
         ))),
-        other => Err(Error::Unsupported(format!(
-            "{tree} applies the formula {other}: the formulas are {}, `entity/from` and {}",
-            CONSTRAINTS
-                .iter()
-                .map(|name| format!("`{name}`"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            ENGINE_FORMULAS
-                .iter()
-                .map(|(name, _)| format!("`{name}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
+        asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
+            "{tree} applies the formula {asked}, which is asked in a `select` alone: its code is \
+             the notation's, and no stored rule can hold it"
         ))),
+        other => Err(Error::unknown_formula(&tree.to_string(), other)),
     }
 }
 
@@ -3832,7 +3828,7 @@ pub(crate) fn tied_across_number_types(
 /// `(?p :a/n ?x) (?q :a/i ?x)` matches where the integer is the natural,
 /// by exact value (#1078).
 /// What a formula makes and a value written out are values as a read is
-/// (#1288): `({:of ?n :with 1} math/sum ?x) (?p :a/t ?x)` of a text claim
+/// (#1288): `({:of ?n :with 1} math-sum ?x) (?p :a/t ?x)` of a text claim
 /// matches nothing either. A number of any type is one here: which numbers
 /// two number types share is said of claims alone.
 pub(crate) fn read_as_disjoint_types(

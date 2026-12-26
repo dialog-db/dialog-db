@@ -38,7 +38,7 @@
   @name :grocery/flip
 
   (?item :grocery/item {:done ?done})
-  (?done boolean/not ?flipped)
+  (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 
 ; An item as a line of the list.
