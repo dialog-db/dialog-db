@@ -968,10 +968,10 @@ async fn it_leaves_a_record_and_the_other_side_of_unless_to_the_elected_value() 
     Ok(())
 }
 
-/// A concept with no written claim gives its value no type, so a rule may
-/// not write one into a claim that lists cases. A listing written on what
-/// is read says the cases: the rule is taken, for a member and for a plain
-/// value, and a definition that comes later brings in no other case.
+/// A concept with no written claim gives its value no type, so a rule that
+/// writes one into a claim that lists cases reads it by those cases (#1257):
+/// it is the rule with the listing written on what is read, for a member and
+/// for a plain value, and a definition that comes later brings in no other case.
 #[dialog_common::test]
 async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
     for (head, bare, read) in [
@@ -983,12 +983,11 @@ async fn it_reads_the_cases_of_a_concept_with_no_claim() -> Result<()> {
         ),
     ] {
         let first = format!("(concept {head} (?t :c/entity* ?v))");
-        let refused = rules(&format!("{first} (deduce (?t :out/done* ?v) {bare})"))?;
-        assert!(
-            matches!(refused, Err(Some(Error::Unlisted(_)))),
-            "{bare}: {refused:?}"
-        );
         let listed = read.replace("TYPE", "[:done :todo]");
+        let written = |read: &str| rules(&format!("{first} (deduce (?t :out/done* ?v) {read})"));
+        let (plain, typed) = (written(bare)?, written(&listed)?);
+        assert!(matches!(&plain, Ok(rules) if rules.len() == 2), "{plain:?}");
+        assert_eq!(plain.ok(), typed.ok(), "{bare}");
         let keyword = read.replace("TYPE", "keyword");
         let mut notebook = open(&[
             &first,

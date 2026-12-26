@@ -361,7 +361,8 @@ async fn it_judges_a_write_as_after_the_retraction_beside_it() -> Result<()> {
     for into in [":out/s*", ":out/t*"] {
         let write = format!("(deduce {{:when #{{(?t :k/w* ?v)}} :assert #{{(?t {into} ?v)}}}})");
         let alone = verdict(&after, &write);
-        assert!(!alone.is_empty(), "{write}");
+        // The definition left gives cases the listing holds, and no text.
+        assert_eq!(alone.is_empty(), into == ":out/s*", "{write}: {alone:?}");
         for document in [format!("{retract} {write}"), format!("{write} {retract}")] {
             assert_eq!(verdict(&analyzer, &document), alone, "{document}");
         }

@@ -275,13 +275,8 @@ fn resolve_given(core: &Core, relations: &Relations) -> Result<Resolved, Refusal
             let member = near.as_ref().unwrap_or(member);
             let (mut premise, used, kind) =
                 narrowed_premise(member, relations, &demanded, &types, unmarked)?;
-            if let (Premise::Fact(fact), Some((kind, concept)), "when") = (&mut premise, kind, set)
-            {
-                // What a claim says is `any` is refused into a listing
-                // ([`unsaid`]); what a concept says nothing of is read by case.
-                if concept {
-                    fact.is = guarded(&fact.is, &kind, &guards, Guard::Open);
-                }
+            if let (Premise::Fact(fact), Some(kind), "when") = (&mut premise, kind, set) {
+                fact.is = guarded(&fact.is, &kind, &guards, Guard::Open);
                 read_as.push((at, kind));
             }
             let premise = match set {
@@ -750,7 +745,8 @@ pub(crate) fn claim_of<'a>(
 /// through bind to a type no value of which is of the type written as it
 /// is: the rule is taken, as a definition that arrives later may bind
 /// another. From the ones known it concludes nothing, or, of a number, that
-/// number read as one of the type written.
+/// number read as one of the type written. Of a claim that lists its cases,
+/// each case known that it does not list is said, as it is not concluded.
 fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
     let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
     let concepts: std::collections::BTreeSet<String> = premises
@@ -785,6 +781,17 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
             };
             if misfit.never() {
                 said.insert(misfit.unmet(&concepts));
+                continue;
+            }
+            // What the read leaves out ([`guarded`]).
+            if let (Type::Enum(listing), Some(super::view::Bound::Typed(Type::Enum(cases)))) =
+                (&kind, types.get(&name))
+            {
+                let left: std::collections::BTreeSet<&String> = cases
+                    .iter()
+                    .filter(|case| !listing.contains(case))
+                    .collect();
+                said.insert(misfit.left_out(&concepts, &left));
             }
         }
     }
@@ -987,7 +994,7 @@ fn guards(
 /// Which reads [`guarded`] types.
 #[derive(Clone, Copy, PartialEq)]
 enum Guard {
-    /// Those of a concept that no claim is written for, which nothing types.
+    /// Those of `any`, which nothing else types.
     Open,
     /// Those of an entity, a keyword or a listing.
     Listed,
@@ -1463,14 +1470,14 @@ fn typed_coalesce(
 /// [`premise`], with each read of a relation typed `any`, and each value of
 /// `any` an equality takes apart, narrowed to the type the writes of its
 /// definition ask of what it binds ([`narrowed`]). With the type its claim
-/// gives the value and whether that is a concept's, where a write asks a type.
+/// gives the value, where a write asks a type.
 fn narrowed_premise(
     member: &Member,
     relations: &Relations,
     demanded: &Demands,
     types: &std::collections::BTreeMap<String, super::view::Bound>,
     unmarked: Unmarked,
-) -> Result<(Premise, Option<Use>, Option<(Type, bool)>), Refusal> {
+) -> Result<(Premise, Option<Use>, Option<Type>), Refusal> {
     let unread = |(premise, used)| (premise, used, None);
     if let Some(form) = narrowed_equality(&member.form, demanded, types)
         .map_err(|error| (member.written(&[]), error))?
@@ -1492,7 +1499,7 @@ fn narrowed_premise(
     };
     fact.is =
         narrowed(&fact.is, kind, &demanded.always).map_err(|error| (member.written(&[]), error))?;
-    let read = (kind.clone(), claim.concept);
+    let read = kind.clone();
     Ok((Premise::Fact(Box::new(fact)), Some(used), Some(read)))
 }
 
