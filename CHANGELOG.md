@@ -2973,9 +2973,8 @@ What this changes for you:
 - That holds where another premise reads the variable too: `(?p :a/i ?x)
   (unless (?p :a/n ?x)) (?x = -3)` was answered by a select and a `deduce`.
 - So is an `unless` read of what is no entity, `(unless (?k :n/int _)) (?k = 4)`.
-- A type written under `unless` still refuses nothing where the claim holds the
-  constant: `(unless (?n :n/any (text ?k))) (?k = 3)` of an `any` claim asks
-  whether what is stored is text.
+- So is one of a type written there that the constant is not of, `(unless (?n
+  :n/any (text ?k))) (?k = 3)`, which every form took.
 
 Why: each is almost always a slip, and its author heard of it in one form and
 not in the next.
@@ -13167,7 +13166,7 @@ What this changes for you:
   answered.
 - A type within `unless` leaves the reads outside it as they are, also where
   `=` ties its variable to a constant: `(?t :c/n ?v) (?v = :a) (unless (?t
-  :c/one (text ?v)))` reads `:a` as it does without the `unless`.
+  :c/one (keyword ?v)))` reads `:a` as it does without the `unless`.
 - A type on a `_`, or on a variable nothing else reads, is asked of a value a
   rule concludes too: `(deduce (?t :out/v* 1) (?t :d/one (text _)))` concluded
   for a `:d/one` that is no text, where another rule concludes `:d/one`.
