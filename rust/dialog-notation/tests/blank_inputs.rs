@@ -1,0 +1,186 @@
+//! A premise that needs a value and holds a blank, `(?a > _)`, is refused in
+//! every form (#1903). A blank has no value, so the premise failed every read
+//! of what the rule holding it concludes, the stored facts included.
+
+use anyhow::Result;
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
+
+#[path = "support/session.rs"]
+mod session;
+
+use session::Notebook;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+const CLAIMS: &str = "(claim (:c/v natural) :xyz.c/v) (claim (:o/r* any) :xyz.o/r) \
+    (claim (:c/m natural) :xyz.c/m) (claim (:c/l any) :xyz.c/l)";
+
+/// Each form that holds premises, one of them at the `%`.
+const FORMS: [&str; 5] = [
+    "(select (?e :c/v ?a) %)",
+    "(concept (?e :k/r* ?a) (?e :c/v ?a) %)",
+    "(deduce (?e :o/r* 1) (?e :c/v ?a) %)",
+    "(induce {:when #{(?e :c/v ?a) %} :assert #{(?e :o/r* 1)}})",
+    "(effect (?e :c/v ?a) @name :xyz.e/f % (assert (?e :o/r* 1)))",
+];
+
+/// Premises that need a value where a blank stands.
+const BLANK: [&str; 9] = [
+    "(?a > _)",
+    "(_ < ?a)",
+    "(_ >= 3)",
+    "(_ <= _)",
+    "(_ = _)",
+    "(natural _)",
+    "({:source _ :fallback 1} coalesce _)",
+    "({:of _ :with 1} math-sum _)",
+    "({:of _ :by [1 _]} collection-partition {:match _ :rest _})",
+];
+
+/// An `=` neither side of which is ever a value: each holds a blank, at some
+/// depth. `?a` has a value and `?m` may have none.
+const PATTERNS: [&str; 18] = [
+    "([_ _] = _)",
+    "(_ = [_ _])",
+    "([_ _] = [_ _])",
+    "([_] = [_])",
+    "([[_]] = _)",
+    "([?a _] = _)",
+    "(_ = [?a _])",
+    "([?a _] = [?a _])",
+    "([1 _] = [_ 2])",
+    "([_ ... _] = _)",
+    "([?a ... _] = _)",
+    "([?a ...] = _)",
+    "({:k _} = _)",
+    "(_ = {:k _})",
+    "({:k _} = {:k _})",
+    "({:k _ ...} = _)",
+    "({:k 1 ...} = _)",
+    "({:k 1 ... _} = _)",
+];
+
+/// The same under `unless` alone, where a map is open and so holds a blank
+/// for the entries it does not name.
+const OPEN: [&str; 4] = [
+    "({:k ?a} = _)",
+    "({:k ?a} = {:k _})",
+    "({:k ?m} = _)",
+    "({:k (option ?m)} = _)",
+];
+
+fn refusals(text: &str) -> Result<Vec<Error>> {
+    let mut analyzer = Analyzer::new()?;
+    let claims = check(&analyzer, CLAIMS);
+    assert_eq!(claims.refusals().next(), None);
+    analyzer.applied(&claims);
+    Ok(check(&analyzer, text)
+        .refusals()
+        .filter_map(|diagnostic| diagnostic.refusal.clone())
+        .collect())
+}
+
+#[dialog_common::test]
+fn it_refuses_a_blank_where_a_value_is_needed() -> Result<()> {
+    for form in FORMS {
+        for premise in BLANK {
+            for premise in [premise.to_string(), format!("(unless {premise})")] {
+                let text = form.replace('%', &premise);
+                let found = refusals(&text)?;
+                assert!(
+                    matches!(found.as_slice(), [Error::Refused(why)] if why.contains("blank")),
+                    "{text}: {found:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
+    let asserted = PATTERNS.iter().map(|premise| premise.to_string());
+    let unless = PATTERNS
+        .iter()
+        .chain(&OPEN)
+        .map(|premise| format!("(unless {premise})"));
+    let mut wrong = Vec::new();
+    for premise in asserted.chain(unless) {
+        for form in FORMS {
+            // `?m` is read as a value that may be missing.
+            let optional = match premise.contains("?m") {
+                true => format!("(?e :c/m (option ?m)) {premise}"),
+                false => premise.clone(),
+            };
+            let text = form.replace('%', &optional);
+            let found = refusals(&text)?;
+            // The premises of a `select` are planned first, and the plan
+            // refuses an asserted one for want of a binding.
+            let planned = form.starts_with("(select") && !premise.starts_with("(unless");
+            if !matches!(found.as_slice(), [Error::Refused(why)]
+                if why.contains("a blank has none") || (planned && why.contains("do not bind")))
+            {
+                wrong.push(format!("{text}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// The refused document writes nothing, and the relation it would have
+/// concluded into answers what is stored.
+#[dialog_common::test]
+async fn it_writes_nothing_of_a_document_with_one() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(CLAIMS).await?;
+    notebook
+        .submit("(assert (c:1 :c/v 3)) (assert (c:2 :o/r* 9))")
+        .await?;
+    let submitted = notebook
+        .submit("(assert (c:3 :o/r* 8)) (deduce (?e :o/r* 1) (?e :c/v ?a) (?a > _))")
+        .await
+        .map_err(|error| error.downcast::<Error>());
+    assert!(
+        matches!(&submitted, Err(Ok(Error::Refused(_)))),
+        "{submitted:?}"
+    );
+    let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+    assert_eq!(answered.0, ["(c:2 :o/r* 9)"]);
+    Ok(())
+}
+
+/// One blank side of an equality takes the value of the other, and a
+/// `coalesce` whose fallback is a blank passes the rows whose source has a
+/// value.
+#[dialog_common::test]
+async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
+    for premise in [
+        "(?a = _)",
+        "(_ = ?a)",
+        "({:source ?a :fallback _} coalesce _)",
+        "({:source ?a :fallback 1} coalesce _)",
+        "(?e :c/l ?l) (?l = [_ _])",
+        "(?e :c/l ?l) ([_ _] = ?l)",
+        "(?e :c/l ?l) (?l = [_ ...])",
+        "([1 2] = [_ 2])",
+        "([_ 2] = [1 2])",
+        "([?a 2] = _)",
+        "({:k ?a} = _)",
+        "(unless ([?a 2] = [_ 3]))",
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(CLAIMS).await?;
+        notebook
+            .submit("(assert (c:1 :c/v 3)) (assert (c:1 :c/l [1 2]))")
+            .await?;
+        notebook
+            .submit(&format!("(deduce (?e :o/r* 1) (?e :c/v ?a) {premise})"))
+            .await?;
+        let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
+        assert_eq!(answered.0, ["(c:1 :o/r* 1)"], "{premise}");
+    }
+    Ok(())
+}
