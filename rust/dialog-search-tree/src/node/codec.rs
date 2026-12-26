@@ -148,12 +148,28 @@ impl<'a> KeyCursor<'a> {
     /// Creates a cursor over `stream`, starting at byte `offset` (a restart
     /// offset, or 0 for the whole stream).
     pub fn new(prefix: &[u8], stream: &'a [u8], offset: usize) -> Self {
-        Self {
+        let mut cursor = Self {
             prefix_length: prefix.len(),
             stream,
             position: offset,
-            key: prefix.to_vec(),
-        }
+            key: Vec::new(),
+        };
+        // Sized for the first key, which every reader decodes: at the
+        // prefix's own length the buffer would be reallocated for it. A
+        // record that does not read is left for `advance` to refuse.
+        let suffix = cursor.first_suffix().unwrap_or(0);
+        cursor.key.reserve_exact(prefix.len() + suffix);
+        cursor.key.extend_from_slice(prefix);
+        cursor
+    }
+
+    /// The length of the suffix the first record holds, if the stream holds
+    /// it whole. So it is never more than the block's own bytes.
+    fn first_suffix(&self) -> Option<usize> {
+        let (_, at) = read_varint(self.stream, self.position).ok()?;
+        let (length, at) = read_varint(self.stream, at).ok()?;
+        let length = length as usize;
+        (length <= self.stream.len().checked_sub(at)?).then_some(length)
     }
 
     /// Whether the cursor has consumed the whole stream.

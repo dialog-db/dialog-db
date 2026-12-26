@@ -61,7 +61,9 @@ use dialog_search_tree::{
 use futures_util::future::try_join_all;
 
 use crate::Value;
-use crate::history::{Context, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version};
+use crate::history::{
+    Context, Edition, Origin, REVISION_ATTRIBUTE, RevisionRecord, VERSION_LENGTH, Version,
+};
 use crate::key::value_reference;
 use crate::key::varkey::{ValueRef, build_key, parse_key, parse_key_ref, record_cell, unparsed};
 use crate::model::decode_value;
@@ -111,6 +113,27 @@ fn top_key() -> Key {
 /// coverage work.
 pub fn history_scope() -> [RangeInclusive<Key>; 2] {
     [tag_span(HISTORY_KEY_TAG), tag_span(COVERAGE_KEY_TAG)]
+}
+
+/// The key range of the history records that `origin` wrote after its edition
+/// `after`, or from its first one, up to its edition `last` inclusive.
+///
+/// Two trees that both hold these revisions of one writer hold the same
+/// records in it.
+pub fn written_scope(
+    origin: &Origin,
+    after: Option<Edition>,
+    last: Edition,
+) -> RangeInclusive<Key> {
+    let bound = |edition| {
+        let mut key = vec![HISTORY_KEY_TAG];
+        key.extend(version_prefix(&Version::new(*origin, edition)));
+        key
+    };
+    let lo = bound(after.map_or(Edition::GENESIS, |after| after.successor()));
+    let mut hi = bound(last);
+    hi.extend(repeat_n(u8::MAX, KEY_SPAN_FILLER));
+    Key::from(lo)..=Key::from(hi)
 }
 
 /// The entire key space as one range, for computing an unscoped tree

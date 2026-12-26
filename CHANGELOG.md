@@ -1683,6 +1683,36 @@ What this changes for you:
 Why: no layer's answer depends on another's, so a stack this replica has not
 read yet was as slow as it is deep.
 
+### A head that claims commits that do not exist stops no one from committing
+
+[#1941](https://github.com/dialog-db/dialog-db/pull/1941), for [#1915](https://github.com/dialog-db/dialog-db/issues/1915).
+
+A head says how far it has seen each writer, and a peer can sign one that
+claims more commits of another writer than there are. Taking such a head over
+made that writer's next commit fail, or panic in a debug build, or land under a
+version the claim already named and be dropped by the next pull. No head has
+seen anything at or past its own edition, so an entry that says it has is now
+read as that edition.
+
+A replica that took such a head over also says it has seen commits it does not
+hold. When the real ones arrive its claim now gives way to them; before, the
+pull was refused as two writers under one key, or dropped them.
+
+What this changes for you:
+
+- A commit after a pull of such a head lands, and is kept.
+- `Watermark::believed_of` and `Context::believed_of` cut what a head claims
+  down to what a head at that edition can have seen, and
+  `Revision::context_from_region` applies it.
+
+Why: what a peer writes must not stop a replica from committing.
+
+#### Compatibility and migration
+
+- No format changes, and no honest head reads differently. A replica whose head
+  is such a peer's commits again once it runs this release, and its next head
+  states the entry as it was read, which older releases then read too.
+
 ### A quotient of a sized whole number is the quotient of the number
 
 [#1710](https://github.com/dialog-db/dialog-db/pull/1710), for [#1701](https://github.com/dialog-db/dialog-db/issues/1701).
@@ -3273,6 +3303,58 @@ be acted on.
   earlier check accepted from a concept-first document of the refused
   kind stays stored and keeps deriving; only checking such a document
   again is refused.
+
+### Breaking: a pull between two writers under one key is refused at any edition
+
+[#1847](https://github.com/dialog-db/dialog-db/pull/1847), for [#1832](https://github.com/dialog-db/dialog-db/issues/1832).
+
+Two replicas that write under one key, a backup restored on a second machine
+and its original, say, mint the same versions for commits of their own. A pull
+between them was refused only where both heads were at one version. At unequal
+ones each side took the other's commits for its own, and the commits of the
+side that had fewer were lost on both and on the remote, while every pull and
+push answered that it had succeeded. A pull now compares the commits both heads
+claim under one key, and refuses when they are not the same.
+
+What this changes for you:
+
+- A pull that would have lost commits this way answers
+  `PullError::WriterRacedItself`, and changes nothing. Its two heads may be of
+  different versions now, and `theirs` may be the head of another writer that
+  merged the other replica's commits.
+- A replica of another writer that holds one side's commits, and pulls a head
+  that holds the other's, answers the same, whoever wrote either head.
+- To go on, keep one of the two replicas. In the other, read what it wrote
+  since they parted, and write that again in a replica that has pulled the
+  remote. Give every machine a key of its own.
+- A backup that has written nothing since it was made is no second writer: it
+  pulls and goes on.
+- A head of another writer can claim commits under your key that your key did
+  not sign. Such a pull goes on: it sets the claim aside, keeps and merges the
+  commits you have not pushed, and logs a warning. Before, those commits were
+  dropped without an error. It is remembered with the sync base, so the next
+  pull does not believe that head either.
+- A peer can copy a record your key did sign, from another remote, and put a
+  false claim beside it. Pulls of the remote that holds such a head, and pushes
+  to it, are refused until its head is replaced; nothing is lost, and reads,
+  commits and other remotes go on
+  ([#1920](https://github.com/dialog-db/dialog-db/issues/1920)).
+- A pull that merges takes no more round trips than it did. A pull of a remote
+  that stands at an older head, which this replica has seen by another way and
+  whose tree it never read, takes up to three, once for each such head.
+
+Why: a commit that was reported as written and pushed must not go away without
+an error, and a peer must not be able to stop a replica.
+
+#### Compatibility and migration
+
+- Nothing a replica sends changes, and nothing is rewritten. Beside the sync
+  base of an upstream a replica now keeps, in the branch's own cell, what it
+  did not believe of that head. An older release ignores it and leaves it out
+  of what it writes, and then believes that head, as it does today.
+- Commits lost this way before are not brought back. A replica that an older
+  release let pull past the other writer has the other's head recorded as its
+  base, and its next push still replaces that head.
 
 ### Breaking: revoking a claim makes the effects firing on it dormant, and declaring it again wakes them
 

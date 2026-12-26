@@ -297,6 +297,10 @@ impl Revision {
     /// whose count disagrees with the count the head carries: the head's
     /// signature covers its count, and a region that derives another is
     /// not the one its issuer minted.
+    ///
+    /// An entry of another origin above the head is one its issuer made up.
+    /// It is cut down to the head ([`Watermark::believed_of`]), so that what
+    /// one peer wrote does not stop the others.
     pub fn context_from_region(&self, mut region: Context) -> Result<Context, HistoryError> {
         let version = self.version();
         let refuse = |why: String| Err(HistoryError::InvalidReference(why));
@@ -327,7 +331,7 @@ impl Revision {
             ));
         }
         region.set(version.origin, derived);
-        Ok(region)
+        Ok(region.believed_of(self.edition))
     }
 
     /// The [`Origin`] of this revision: the branch-scoped identity of its
