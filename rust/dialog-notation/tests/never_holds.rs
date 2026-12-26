@@ -2,7 +2,8 @@
 //! out, is refused where it is written, in every form and every order
 //! (#1849, #1274).
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use std::collections::BTreeSet;
 
 #[path = "support/spellings.rs"]
