@@ -1688,30 +1688,65 @@ fn it_refuses_a_layout_it_does_not_read_by_name() {
     }
 }
 
-/// The one-pass check accepts only what the full check accepts, and
-/// accepts what the encoder writes: over every generated composite, and
-/// over random and mutated bytes, `from_bytes` answers as the full check
-/// does, error for error.
+/// Reading bytes by its definition: every part of them made again from the
+/// scalars in it, and the composite written and compared.
+fn by_definition(bytes: &[u8]) -> Result<Vec<u8>, CompositeError> {
+    fn again(value: Value) -> Value {
+        let Value::Composite(composite) = value else {
+            return value;
+        };
+        let items = || composite.items().map(again);
+        let made = match composite.kind() {
+            CompositeKind::Tuple => Composite::tuple(items()),
+            CompositeKind::List => Composite::list(items()),
+            CompositeKind::Set => Composite::set(items()),
+            CompositeKind::Map => {
+                Composite::map(composite.entries().map(|(key, value)| (key, again(value))))
+            }
+        };
+        Value::Composite(made.expect("what reads can be made"))
+    }
+    let read = Composite::from_layout(bytes)?;
+    let Value::Composite(made) = again(Value::Composite(read)) else {
+        unreachable!("a composite is made again as one");
+    };
+    match made.to_bytes().as_ref() == bytes {
+        true => Ok(bytes.to_vec()),
+        false => Err(CompositeError::NotCanonical),
+    }
+}
+
+/// `bytes` read as [`by_definition`], error for error, and what the one pass
+/// shows of them right.
+fn assert_reads_by_definition(bytes: &[u8]) -> Result<(), CompositeError> {
+    let defined = by_definition(bytes);
+    let read = Composite::from_bytes(bytes).map(|read| read.to_bytes().into_owned());
+    assert_eq!(read, defined, "{bytes:?}");
+    match check::canonical(bytes) {
+        Shown::Canonical => assert!(defined.is_ok(), "{bytes:?}"),
+        Shown::Not => assert!(defined.is_err(), "{bytes:?}"),
+        Shown::Beside => {}
+    }
+    defined.map(drop)
+}
+
+/// Bytes are read as their definition says, error for error: what the encoder
+/// writes, and random and mutated bytes.
 #[dialog_common::test]
-fn it_shows_canonical_bytes_as_the_full_check_does() {
+fn it_reads_bytes_by_their_definition() {
     let mut random = Seeded(0x0ca1);
     let mut valid = Vec::new();
-    let mut shown = 0;
     for seed in 1..=2_000 {
         let (_, composite) = generate(&mut Seeded(seed), 3, false);
         let bytes = composite.to_bytes().into_owned();
-        assert!(Composite::from_bytes_fully(&bytes).is_ok());
-        // Every one, but for a key holding two nested composites, which
-        // the encoder orders by their bytes on their own.
-        assert_eq!(
-            check::canonical(&bytes),
-            !two_nested_under_a_key(&composite),
-            "seed {seed}"
-        );
-        shown += check::canonical(&bytes) as usize;
+        assert_eq!(assert_reads_by_definition(&bytes), Ok(()), "seed {seed}");
+        let shown = match two_nested_under_a_key(&composite) {
+            true => Shown::Beside,
+            false => Shown::Canonical,
+        };
+        assert_eq!(check::canonical(&bytes), shown, "seed {seed}");
         valid.push(bytes);
     }
-    assert!(shown > 1_000, "{shown} of 2,000 shown in one pass");
     for round in 0..40_000 {
         let bytes: Vec<u8> = if round % 4 == 0 {
             (0..random.below(64))
@@ -1731,23 +1766,108 @@ fn it_shows_canonical_bytes_as_the_full_check_does() {
             }
             bytes
         };
-        let full = Composite::from_bytes_fully(&bytes).map(|read| read.to_bytes().into_owned());
-        if check::canonical(&bytes) {
-            assert_eq!(
-                full.as_ref().ok(),
-                Some(&bytes),
-                "shown canonical, but not: {bytes:?}"
-            );
+        if layout::layout_of(&bytes) == LAYOUT {
+            let _ = assert_reads_by_definition(&bytes);
         }
-        let quick = Composite::from_bytes(&bytes).map(|read| read.to_bytes().into_owned());
-        if layout::layout_of(&bytes) == 0 {
-            assert_eq!(quick, full, "{bytes:?}");
+    }
+}
+
+/// Composites nested beside each other, in a set and under one key, are read
+/// where they stand in their order, each once, and refused where they do not,
+/// at every level.
+#[dialog_common::test]
+fn it_reads_composites_beside_each_other_only_in_their_order() {
+    // A table of as many scalars as places of one byte reach, and of more.
+    for names in [3, 9, 300] {
+        let (mut read, mut refused) = (0, 0);
+        for seed in 1..=2_000 {
+            let mut random = Seeded(seed);
+            // The bytes of a body whose parts stand in the order they come.
+            fn body(random: &mut Seeded, names: usize, depth: usize) -> Vec<u8> {
+                let kind = [MAP, SET, SET, TUPLE, LIST][random.below(5)];
+                let count = random.below(4);
+                let mut key = 0;
+                let items: Vec<Vec<u8>> = (0..count)
+                    .map(|_| {
+                        let mut item = Vec::new();
+                        if kind == MAP {
+                            key += random.below(2);
+                            layout::varint(key, &mut item);
+                        }
+                        if depth > 0 && random.below(5) > 0 {
+                            item.push(ValueDataType::Composite.byte());
+                            item.extend(body(random, names, depth - 1));
+                        } else {
+                            item.push(TOKEN_REF);
+                            let few = [3, names][random.below(2)];
+                            layout::varint(random.below(few), &mut item);
+                        }
+                        item
+                    })
+                    .collect();
+                let mut out = Vec::new();
+                encode::write_seq(kind, &items, SCAN_LIMIT, &mut out);
+                out
+            }
+            let atoms: Vec<Vec<u8>> = (0..names)
+                .map(|at| scalar(&natural(at as u128)).unwrap())
+                .collect();
+            let all = (0..names).map(|at| {
+                let mut item = vec![TOKEN_REF];
+                layout::varint(at, &mut item);
+                item
+            });
+            // Every scalar is named, so that only the order can be wrong.
+            let mut every = Vec::new();
+            encode::write_seq(TUPLE, &all.collect::<Vec<_>>(), SCAN_LIMIT, &mut every);
+            let nested = [every, body(&mut random, names, 4)].map(|body| {
+                let mut item = vec![ValueDataType::Composite.byte()];
+                item.extend(body);
+                item
+            });
+            let mut bytes = Vec::new();
+            encode::write_seq(TABLE, &atoms, SCAN_LIMIT, &mut bytes);
+            encode::write_seq(LIST, &nested, SCAN_LIMIT, &mut bytes);
+            let answer = assert_reads_by_definition(&bytes);
+            if check::canonical(&bytes) == Shown::Beside {
+                match answer {
+                    Ok(()) => read += 1,
+                    Err(error) => {
+                        assert_eq!(error, CompositeError::NotCanonical);
+                        refused += 1;
+                    }
+                }
+            }
+        }
+        assert!(read > 50 && refused > 50, "{names}: {read}, {refused}");
+    }
+}
+
+/// Composites nest as deep in bytes as they do when they are made.
+#[dialog_common::test]
+fn it_reads_the_deepest_bytes_and_none_deeper() {
+    for beside in [false, true] {
+        let mut body = vec![TUPLE, 0, 0];
+        for depth in 1..=MAX_DEPTH {
+            let mut items = vec![vec![ValueDataType::Composite.byte()]];
+            items[0].extend(&body);
+            if beside && depth > 1 {
+                items.insert(0, vec![ValueDataType::Composite.byte(), TUPLE, 0, 0]);
+            }
+            body.clear();
+            encode::write_seq(SET, &items, SCAN_LIMIT, &mut body);
+            let bytes = [&[TABLE, 0, 0][..], &body].concat();
+            let answer = assert_reads_by_definition(&bytes);
+            match depth < MAX_DEPTH {
+                true => assert_eq!(answer, Ok(()), "{depth}"),
+                false => assert_eq!(answer, Err(CompositeError::TooDeep)),
+            }
         }
     }
 }
 
 /// Whether a map in `composite` holds two nested composites under one
-/// key: what the one-pass check leaves to the full check.
+/// key: whose order the one pass does not tell.
 fn two_nested_under_a_key(composite: &Composite) -> bool {
     fn two_nested(composite: &Composite) -> bool {
         let mut seen: Vec<(Value, usize)> = Vec::new();
@@ -1877,32 +1997,113 @@ fn it_builds_a_draft_as_the_composite_made_a_level_at_a_call() {
     }
 }
 
+/// What a composite written already holds stands in a draft beside more, as if
+/// it were given part by part, whichever of the two is written already and
+/// whether it is the root of its buffer or nested in another.
+#[dialog_common::test]
+fn it_follows_a_draft_with_what_a_composite_holds() {
+    for seed in 1..=1_000 {
+        let mut random = Seeded(seed);
+        let (first, one) = drafted(&mut random, 3);
+        let (second, other) = drafted(&mut random, 3);
+        let holder = Composite::tuple([Value::Composite(other.clone())]).expect("a composite");
+        let Some(Value::Composite(nested)) = holder.items().next() else {
+            panic!("seed {seed}: a tuple holds its item");
+        };
+        let finished = CompositeDraft::from(&one).followed_by(&other);
+        if one.kind() != other.kind() {
+            assert!(matches!(finished, Err(CompositeError::Malformed)));
+            continue;
+        }
+        let joined = match one.is_map() {
+            true => Composite::map(one.entries().chain(other.entries())),
+            false => {
+                let items = one.items().chain(other.items());
+                match one.kind() {
+                    CompositeKind::Tuple => Composite::tuple(items),
+                    CompositeKind::List => Composite::list(items),
+                    _ => Composite::set(items),
+                }
+            }
+        }
+        .expect("a composite");
+        for draft in [
+            finished,
+            first.clone().followed_by(&nested),
+            CompositeDraft::from(&one).followed_by(second),
+        ] {
+            let built = draft.expect("one kind").build().expect("a draft builds");
+            assert_eq!(built.to_bytes(), joined.to_bytes(), "seed {seed}");
+        }
+        // Nested in another draft, it is what it is on its own.
+        let held = CompositeDraft::tuple([first.followed_by(&nested).expect("one kind")]);
+        let whole = Composite::tuple([Value::Composite(joined)]).expect("a composite");
+        assert_eq!(held.expect("a draft").build(), Ok(whole), "seed {seed}");
+    }
+}
+
+/// A tuple or a list between its first items and its last is the one made of
+/// those alone, of one short enough to be walked and of one with offsets.
+#[dialog_common::test]
+fn it_takes_the_items_between_the_first_and_the_last() {
+    for count in [0, 1, 5, 40, 200] {
+        let items: Vec<Value> = (0..count)
+            .map(|at| match at % 3 {
+                0 => Value::Composite(Composite::tuple([natural(at)]).expect("a composite")),
+                _ => natural(at),
+            })
+            .collect();
+        for make in [Composite::tuple, Composite::list] {
+            let whole = make(items.clone()).expect("a composite");
+            for (first, last) in [
+                (0, 0),
+                (1, 0),
+                (0, 1),
+                (2, 3),
+                (17, 20),
+                (100, 100),
+                (150, 60),
+            ] {
+                let end = items.len().checked_sub(last).filter(|end| *end >= first);
+                let wanted = end.map(|end| make(items[first..end].to_vec()).expect("a composite"));
+                assert_eq!(
+                    whole.between(first, last),
+                    wanted,
+                    "{count}: {first}, {last}"
+                );
+            }
+        }
+    }
+    let set = Composite::set([natural(1)]).expect("a composite");
+    assert_eq!(set.between(0, 0), None);
+}
+
 /// A draft refuses what a composite refuses, with the same error: NaN
 /// and a composite key where the part is given, and nesting past the
 /// limit where it is built.
 #[dialog_common::test]
 fn it_refuses_in_a_draft_what_a_composite_refuses() {
-    assert_eq!(
+    assert!(matches!(
         CompositeDraft::tuple([Value::Float(f64::NAN)]),
         Err(CompositeError::NotANumber)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         CompositeDraft::set([Value::Float(f64::NAN)]),
         Err(CompositeError::NotANumber)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         CompositeDraft::map([(text("a"), Value::Float(f64::NAN))]),
         Err(CompositeError::NotANumber)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         CompositeDraft::map([(Value::Float(f64::NAN), natural(1))]),
         Err(CompositeError::NotANumber)
-    );
+    ));
     let key = Value::Composite(Composite::tuple([natural(1)]).expect("a composite"));
-    assert_eq!(
+    assert!(matches!(
         CompositeDraft::map([(key, natural(1))]),
         Err(CompositeError::CompositeKey)
-    );
+    ));
 
     let nested = |depth: usize| {
         let mut draft = CompositeDraft::tuple([natural(1)]);
@@ -1912,15 +2113,18 @@ fn it_refuses_in_a_draft_what_a_composite_refuses() {
         draft
     };
     assert!(nested(MAX_DEPTH).and_then(|draft| draft.build()).is_ok());
-    assert_eq!(nested(MAX_DEPTH + 1), Err(CompositeError::TooDeep));
+    assert!(matches!(
+        nested(MAX_DEPTH + 1),
+        Err(CompositeError::TooDeep)
+    ));
     // A finished composite at the limit, held as a value, is as deep.
     let finished = nested(MAX_DEPTH)
         .and_then(|draft| draft.build())
         .expect("a composite");
-    assert_eq!(
+    assert!(matches!(
         CompositeDraft::set([Value::Composite(finished)]),
         Err(CompositeError::TooDeep)
-    );
+    ));
 }
 
 /// A view compared with itself is the same without a part of it read:

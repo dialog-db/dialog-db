@@ -38,12 +38,47 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Option<(usi
 }
 
 /// The refusal of the first of `premises` that reads what may be missing of
-/// a subject nothing else says, with its place among them. `bound` are other
+/// a subject nothing says, with its place among them. `bound` are other
 /// parts of what is asked that give a variable a value. It is asked of
 /// premises that are refused for nothing else, which says more of them.
+///
+/// What says a subject is any other premise that names it. An optional one
+/// says its value, `(?p :app/pal (option ?q))` for `?q`, once its own subject
+/// is said: two that name only each other's say nothing. A subject is asked
+/// for, as by any premise that reads `?q` plainly, so a row with no `?q` is
+/// left out.
 pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Option<(usize, Error)> {
-    let mut each = premises.iter().enumerate();
-    each.find_map(|(at, premise)| Some((at, alone(at, premise, premises, bound)?)))
+    let mut said: Vec<String> = Vec::new();
+    bound.iter().for_each(|node| node.variables(&mut said));
+    let mut left = Vec::new();
+    for (at, premise) in premises.iter().enumerate() {
+        match fact_parts(premise) {
+            Some((Some(subject), _, value)) if option(&value).is_some() => {
+                left.push((at, subject, value));
+            }
+            _ => premise.variables(&mut said),
+        }
+    }
+    loop {
+        let before = left.len();
+        left.retain(|(_, subject, value)| {
+            let unsaid = match subject {
+                Syntax::Variable(name) => !unwritten(name) && !said.contains(name),
+                // `_` is an entity of its own, which nothing else can name.
+                subject => **subject == Syntax::Blank,
+            };
+            if !unsaid {
+                value.variables(&mut said);
+            }
+            unsaid
+        });
+        if left.len() == before {
+            break;
+        }
+    }
+    let (at, subject, _) = left.first()?;
+    let error = Error::OnlyOptional(premises[*at].to_string(), subject.to_string());
+    Some((*at, error))
 }
 
 /// The refusal of `premise` where it reads into a plain variable a relation
@@ -85,43 +120,6 @@ fn unmarked(premise: &Syntax, relations: &Relations) -> Option<Error> {
 /// `claim` and of none that is missing, where there is one.
 fn only_present(claim: &Claim) -> Option<String> {
     claim.value().word().map(str::to_string)
-}
-
-/// The refusal of `premise`, at `at` of `premises`, where it reads what may
-/// be missing of a variable that no other premise and none of `bound` names.
-///
-/// Another optional premise says which subject this one is of where it reads
-/// it as its value, `(?p :app/pal (option ?q))` for `?q`: a subject is asked
-/// for, as by any premise that reads `?q` plainly, so a row with no `?q` is
-/// left out.
-fn alone(at: usize, premise: &Syntax, premises: &[&Syntax], bound: &[&Syntax]) -> Option<Error> {
-    let (subject, _, value) = fact_parts(premise)?;
-    option(&value)?;
-    let name = match subject? {
-        Syntax::Variable(name) if !unwritten(name) => name,
-        // `_` is an entity of its own, which nothing else can name.
-        Syntax::Blank => return Some(Error::OnlyOptional(premise.to_string(), "_".into())),
-        _ => return None,
-    };
-    let names = |node: &Syntax| {
-        let mut named = Vec::new();
-        node.variables(&mut named);
-        named.contains(name)
-    };
-    let says = |premise: &Syntax| match fact_parts(premise) {
-        // Another that reads what may be missing of the same subject says no
-        // more of which there are.
-        Some((Some(Syntax::Variable(of)), _, value)) if of == name && option(&value).is_some() => {
-            names(&value)
-        }
-        _ => names(premise),
-    };
-    let mut others = premises
-        .iter()
-        .enumerate()
-        .filter(|(other, _)| *other != at);
-    let said = others.any(|(_, other)| says(other)) || bound.iter().any(|node| names(node));
-    (!said).then(|| Error::OnlyOptional(premise.to_string(), format!("?{name}")))
 }
 
 /// The refusal of the first fact `core` writes that gives `(option …)` to

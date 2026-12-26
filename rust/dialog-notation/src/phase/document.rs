@@ -786,6 +786,54 @@ fn when_of(operand: &crate::syntax::Parameters) -> Option<&Syntax> {
         .map(|(_, when)| when)
 }
 
+/// The first `(quote)` of `tree` with nothing in it, outside what is quoted,
+/// refused: a quote holds one form. The driver of rules about syntax writes
+/// one in the rules it lowers to, for the name a set keeps its members
+/// under, which no document may say.
+fn quotes_nothing(tree: &Syntax) -> Option<Refusal> {
+    let mut open = vec![(Path::new(), tree)];
+    while let Some((path, node)) = open.pop() {
+        if let Syntax::Said(form, said) = node {
+            for (at, relation) in said.iter().enumerate() {
+                open.extend(relation.values.iter().enumerate().map(|(of, value)| {
+                    let mut path = path.clone();
+                    path.push(Segment::Said(at, of));
+                    (path, value)
+                }));
+            }
+            open.push((path, form));
+            continue;
+        }
+        match node.applies() {
+            Some(crate::primitive::QUOTE)
+                if node.operand().is_some_and(|operand| {
+                    operand.items.is_empty() && operand.terms.is_empty()
+                }) =>
+            {
+                return Some((
+                    path,
+                    Error::Refused(format!(
+                        "{node} quotes nothing: a quote holds one form, `'(todo ?t)`"
+                    )),
+                ));
+            }
+            Some(crate::primitive::QUASIQUOTE | crate::primitive::QUOTE) => continue,
+            _ => {}
+        }
+        open.extend(
+            super::expand::children(node)
+                .into_iter()
+                .rev()
+                .map(|(step, part)| {
+                    let mut path = path.clone();
+                    path.push(step);
+                    (path, part)
+                }),
+        );
+    }
+    None
+}
+
 /// Whether `tree` equates a list or a record written out to a variable with
 /// it on the left, `([:h1 ?t] = ?h)`, outside what is quoted: what
 /// [`equated_right`] rewrites, asked first so a tree with none, nearly
@@ -883,6 +931,11 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if let Some(error) = super::core::unwritten(tree).or_else(about_syntax) {
             trees[at] = Syntax::Blank;
             refused.push((at, (Path::new(), error)));
+        } else if !words.is_lowered()
+            && let Some(refusal) = quotes_nothing(tree)
+        {
+            trees[at] = Syntax::Blank;
+            refused.push((at, refusal));
         }
     }
     // A read folding in its term reads the relation a rule of its own
@@ -1095,16 +1148,6 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                     .unwrap_or_default();
                 refused.push((at, (path, error)));
                 continue;
-            }
-            // A read of no declared type whose variable a number is tied
-            // to is read through the type the other reads give it, before
-            // the closure makes the number its value (#1071).
-            let lensed = super::resolve::hole_lenses(&body, known);
-            if lensed != body
-                && let Syntax::Application(_, operand) = tree
-            {
-                operand.items.truncate(1);
-                operand.items.extend(lensed);
             }
             // One whose equalities are all it holds, `(?layer = :memory)`
             // beside an `unless`, keeps them: they are what must hold.

@@ -330,7 +330,8 @@ impl Parts {
 }
 
 /// The relations of their authors' own by which `rules` conclude trees: a
-/// template, a part a pattern took, or what such a relation passed on.
+/// template, a form after a quote, a part a pattern took, or what such a
+/// relation passed on.
 pub(super) fn passed_on(rules: &[Read], kept: &Kept) -> BTreeSet<String> {
     let mut passed: BTreeSet<String> = BTreeSet::new();
     loop {
@@ -348,6 +349,7 @@ pub(super) fn passed_on(rules: &[Read], kept: &Kept) -> BTreeSet<String> {
                 // A record or a list of values, some of them parts, is a
                 // value: its members are read as any other's.
                 let tree = held(&value).is_some()
+                    || after_quote(&value).is_some()
                     || matches!(&value, Syntax::Variable(name) if parts.holds(name));
                 if let Some(relation) = relation.as_label()
                     && tree
@@ -430,6 +432,24 @@ fn constants<'a>(rule: &'a Core, parts: &Parts) -> BTreeMap<&'a str, &'a Syntax>
     }
 }
 
+/// The relation `premise` reads and what it asks of the value there, where a
+/// rule passes trees on by that relation and this is asked of a value: a value
+/// written out, `1`, a type, `(integer ?n)`, or a list, a set or a record of
+/// values, `[?one ... _]`.
+fn value_passed(premise: &Syntax, survey: &Survey) -> Option<(Syntax, Syntax)> {
+    if form_premise(premise).is_some() {
+        return None;
+    }
+    let (_, relation, value) = phase::fact_parts(premise)?;
+    let asked = test(&value).is_some()
+        || blank_test(&value).is_some_and(|kind| kind != "any")
+        || (held(&value).is_none()
+            && after_quote(&value).is_none()
+            && (written_out(&value).is_some()
+                || matches!(value, Syntax::Tuple(_) | Syntax::Map(_))));
+    (asked && survey.passes(relation.as_label()?)).then(|| (relation.clone(), value))
+}
+
 /// The refusal of a premise that asks of a tree what is asked of a value.
 fn no_value(premise: &Syntax, name: &str, why: &str) -> Error {
     Error::Refused(format!(
@@ -445,7 +465,8 @@ pub(super) fn tested(
 ) -> Result<(Core, BTreeMap<String, Test>), Error> {
     let mut tests = BTreeMap::new();
     let asks = |member: &phase::Member| {
-        test(&member.form).is_some()
+        value_passed(&member.form, survey).is_some()
+            || test(&member.form).is_some()
             || blank_test(&member.form).is_some()
             || phase::formula_parts(&member.form).is_some()
     };
@@ -520,6 +541,14 @@ pub(super) fn tested(
     }
     // What `premise` is read as; `denied`, that it stands under `unless`.
     let mut read = |premise: &Syntax, denied: bool| -> Result<Vec<Syntax>, Error> {
+        if let Some((relation, value)) = value_passed(premise, survey) {
+            return Err(Error::Refused(format!(
+                "{premise}: a rule passes a part of a form on by {relation}, as it is written, \
+                 and {value} is of a value, which it never equals: test the part in the rule \
+                 that takes it from the form, or name it and compare it with what stands \
+                 after a backtick, `(?part = `[1 2])`"
+            )));
+        }
         if let Some((kind, name)) = test(premise) {
             let subject = one(premise, name)?;
             return Ok(vec![asked(&subject, name, Test::Is(kind.to_string()))]);

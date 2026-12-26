@@ -16,6 +16,7 @@ const CLAIMS: &str = "\
 (claim (:app/name text) :demo.app/name)
 (claim (:app/nick (option text)) :demo.app/nick)
 (claim (:app/mood (option [:good :bad])) :demo.app/mood)
+(claim (:app/pal (option entity)) :demo.app/pal)
 (claim (:app/title text) :demo.app/title)
 (claim (:app/shown text) :demo.app/shown)
 (claim (:app/seen boolean) :demo.app/seen)
@@ -105,6 +106,9 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
         "(?p :app/nick (option ?n))",
         "(?p :app/nick (option ?n)) (?p :app/title (option ?t))",
         "(_ :app/nick (option ?n)) (?p :app/name _)",
+        // Two that name only each other's subject, and a chain of them.
+        "(?p :app/pal (option ?q)) (?q :app/pal (option ?p)) (?n = 1)",
+        "(?p :app/pal (option ?q)) (?q :app/nick (option ?n))",
     ];
     for premises in alone {
         for (form, text) in forms(premises) {
@@ -129,6 +133,14 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
     )
     .await?;
     assert!(matches!(error, Error::OnlyOptional(..)), "{error}");
+    // One whose own subject is said says its value, in whatever order.
+    for text in [
+        "(select (?p :app/name _) (?p :app/pal (option ?q)) (?q :app/pal (option ?r)))",
+        "(select (?p :app/name _) (?q :app/pal (option ?r)) (?p :app/pal (option ?q)))",
+        "(select (?p :app/name _) (?p :app/pal (option ?q)) (?q :app/pal (option ?p)))",
+    ] {
+        notebook.submit(text).await.context(text)?;
+    }
     // A command says which entity it is of.
     notebook
         .submit(
@@ -139,20 +151,24 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
     Ok(())
 }
 
-/// A select reports its first part, so one that may have no value to report
-/// is refused, whoever names its subject.
+/// A select reports its first part: where that has no value it reports the
+/// subject alone, once something says which subjects there are.
 #[dialog_common::test]
-async fn it_refuses_a_select_that_reports_what_may_be_missing() -> Result<()> {
+async fn it_reports_a_subject_without_the_value_that_may_be_missing() -> Result<()> {
     let mut notebook = notebook().await?;
-    for text in [
-        "(select (?p :app/nick (option ?n)) (?p :app/name _))",
-        "(select (person:ada :app/nick (option ?n)))",
+    for (text, expected) in [
+        (
+            "(select (?p :app/nick (option ?n)) (?p :app/name _))",
+            vec!["(person:ada)", r#"(person:bob :app/nick "B")"#],
+        ),
+        (
+            "(select (person:ada :app/nick (option ?n)))",
+            vec!["(person:ada)"],
+        ),
     ] {
-        let error = refusal(&mut notebook, text).await?;
-        assert!(
-            matches!(&error, Error::Refused(said) if said.contains("no value to report")),
-            "{text}: {error}"
-        );
+        let (mut rows, _) = notebook.submit(text).await?;
+        rows.sort();
+        assert_eq!(rows, expected, "{text}");
     }
     Ok(())
 }

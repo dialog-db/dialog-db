@@ -78,7 +78,14 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
         Error::Refused(why) => Error::Refused(format!("{rule}: {why}")),
         error => error,
     })?;
-    let forms = told([&stored])?;
+    // Its author knows the rule by what it says, and not by its entity.
+    let forms = told([&stored]).map_err(|error| match error {
+        Error::Unsupported(_) => Error::Unsupported(format!(
+            "{rule}: a rule about syntax that says what no text does once stored, such as a variable \
+             or a blank after `'`, is not stored yet"
+        )),
+        error => error,
+    })?;
     Rules::of(&forms)?;
     Ok(stored)
 }
@@ -241,7 +248,18 @@ pub(super) async fn by_steps<E: Reader>(
             mut refused,
             ..
         } = readings.read(rules.rules().collect(), &mut alone)?;
-        let (given, gathered) = together.expand_gathered(forms, approvals, env).await?;
+        let (given, gathered) = match together.expand_gathered(forms, approvals, env).await {
+            // Whoever wrote it, a rule that does not end about these forms
+            // takes no part, and what the others say of them stands.
+            Err(Error::Unsettled(rule, why))
+                if rules.rules().any(|held| *held.entity() == rule)
+                    && !matches!(alone.get(&rule), Some(Some(_))) =>
+            {
+                alone.insert(rule, Some(why));
+                continue;
+            }
+            expanded => expanded?,
+        };
         let known = words.len();
         given
             .iter()
@@ -463,16 +481,50 @@ pub(super) fn form(rule: &SyntaxRule) -> Result<Syntax, Error> {
         return Err(unread());
     };
     let mut text = String::from("(deduce {");
-    for key in ["when", "assert"] {
+    let mut ties = Vec::new();
+    // The premises are last, so that what a number of either is tied by is
+    // among them.
+    for key in ["assert", "when"] {
         let Some(Value::Composite(members)) = body.first(&Value::String(key.into())) else {
             return Err(unread());
         };
-        let members: Option<Vec<String>> = members.items().map(|part| fact(&part)).collect();
-        let members = members.ok_or_else(unread)?.join("\n    ");
+        let mut written = Vec::new();
+        for member in members.items() {
+            let member = tied(&member, &mut ties)?;
+            written.push(fact(&member).ok_or_else(unread)?);
+        }
+        if key == "when" {
+            written.append(&mut ties);
+        }
+        let members = written.join("\n    ");
         text.push_str(&format!(":{key} #{{{members}}}\n  "));
     }
     text.push_str("})");
     one(&text)
+}
+
+/// `value`, of a member of a stored rule, with a variable of its own in the
+/// place of each number with a type, and in `ties` the premise that ties the
+/// one to the other: `(integer 4)` is `(integer ?held0)` beside
+/// `(?held0 = 4)`. The stored form alone says the two as one, and stores this
+/// as it. What is quoted is data.
+fn tied(value: &Value, ties: &mut Vec<String>) -> Result<Value, Error> {
+    let Value::Composite(held) = value else {
+        return Ok(value.clone());
+    };
+    if let Some([opens, of]) = items(value).as_deref() {
+        match word(opens) {
+            Some(QUOTE | QUASIQUOTE) => return Ok(value.clone()),
+            Some(_) if of.data_type().is_number() => {
+                let name = format!("?held{}", ties.len());
+                let number = Syntax::Constant(of.clone()).printed()?;
+                ties.push(format!("({name} = {number})"));
+                return list(vec![opens.clone(), symbol(&name)?]);
+            }
+            _ => {}
+        }
+    }
+    each(held, &mut |part| tied(part, ties))
 }
 
 /// The one form `text` says.
@@ -584,7 +636,10 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
                 Err(unsupported(written, "a comparison with a name"))
             }
             None if !is_type() => Err(unsupported(written, "this premise")),
-            _ => data(&written.form()),
+            _ => match data(&written.form())? {
+                value if quotes_a_value(&value) => Err(unsupported(written, QUOTED_VALUE)),
+                value => Ok(value),
+            },
         };
     };
     if phase::applied_layer(written).is_some() {
@@ -609,6 +664,10 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
             )));
         }
     };
+    let is = data(&value.form())?;
+    if !attribute.starts_with(KEPT) && quotes_a_value(&is) {
+        return Err(unsupported(written, QUOTED_VALUE));
+    }
     let pick = if many { "claim/many" } else { "claim/one" };
     list(vec![
         symbol("_")?,
@@ -616,7 +675,7 @@ fn premise(written: &Syntax, kept: &Kept) -> Result<Value, Error> {
         map(vec![
             ("the", data(&Form::Label(attribute))?),
             ("of", data(&subject.form())?),
-            ("is", data(&value.form())?),
+            ("is", is),
         ])?,
     ])
 }
@@ -803,12 +862,11 @@ fn fact(value: &Value) -> Option<String> {
         return None;
     }
     let the = keyword(&the)?;
-    Some(format!(
-        "({} :{} {})",
-        text(&of)?,
-        called(the, many),
-        operand(&is)?
-    ))
+    let is = match the.starts_with(KEPT) {
+        true => tree(&is),
+        false => operand(&is),
+    };
+    Some(format!("({} :{} {})", text(&of)?, called(the, many), is?))
 }
 
 /// The text of a formula or a constraint of three parts. An `=` is stored with
@@ -847,16 +905,131 @@ fn called(the: &str, many: bool) -> String {
     }
 }
 
-/// The text of what a member names. A tree with no variable is stored as a
-/// constant, `(quote tree)`, and written after a backtick, as the driver
-/// reads a tree. `None` where a name in it would be a variable there.
-fn operand(value: &Value) -> Option<String> {
+/// The text of what a relation of syntax holds. A tree with no variable is
+/// stored as a constant, `(quote tree)`, and written after a backtick, as the
+/// driver reads a tree. `None` where a name in it would be a variable there.
+fn tree(value: &Value) -> Option<String> {
     match items(value).as_deref() {
         Some([opens, tree]) if word(opens) == Some(QUOTE) => {
             let written = text(tree).filter(|_| !holds_variable(tree))?;
             Some(format!("`{written}"))
         }
         _ => text(value),
+    }
+}
+
+/// The text of what any other member names, or a side of a comparison.
+/// Stored, a constant is quoted wherever it stands: one that is a value,
+/// `[4 5]`, is written as the value, since [`stored`] takes no such tree
+/// after a backtick or a quote. One that holds a list or a name, which no
+/// value does unquoted, is a tree.
+fn operand(value: &Value) -> Option<String> {
+    tree(&unquoted(value).ok()?)
+}
+
+/// `value` with each value in it that is quoted as it is without the quote.
+fn unquoted(value: &Value) -> Result<Value, Error> {
+    let Value::Composite(held) = value else {
+        return Ok(value.clone());
+    };
+    if let Some([opens, quoted]) = items(value).as_deref() {
+        match word(opens) {
+            Some(QUOTE) if is_plain(quoted) => return Ok(quoted.clone()),
+            Some(QUOTE | QUASIQUOTE) => return Ok(value.clone()),
+            _ => {}
+        }
+    }
+    each(held, &mut |part| unquoted(part))
+}
+
+/// `held` with what `made` gives for each item, each member or the value of
+/// each entry of it.
+fn each(
+    held: &Composite,
+    made: &mut dyn FnMut(&Value) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    if held.is_map() {
+        let entries: Result<Vec<_>, Error> = held
+            .entries()
+            .map(|(key, value)| Ok((key, made(&value)?)))
+            .collect();
+        return composite(Composite::map(entries?));
+    }
+    let parts: Result<Vec<_>, Error> = held.items().map(|part| made(&part)).collect();
+    match (held.is_list(), held.is_tuple()) {
+        (true, _) => list(parts?),
+        (_, true) => composite(Composite::tuple(parts?)),
+        _ => set(parts?),
+    }
+}
+
+/// What a rule says that has no stored form of its own: see
+/// [`quotes_a_value`].
+const QUOTED_VALUE: &str = "a value written after `'`";
+
+/// Whether a value stands after a quote in `value`, `'[4 5]`, or a form does
+/// in a part of it that names no variable, `['(a 4) 5]`. A stored constant is
+/// quoted as a whole, so the one would be stored as `[4 5]` and the other as
+/// `'[(a 4) 5]`, which they do not equal.
+fn quotes_a_value(value: &Value) -> bool {
+    let Value::Composite(held) = value else {
+        return false;
+    };
+    if let Some([opens, quoted]) = items(value).as_deref() {
+        match word(opens) {
+            Some(QUOTE) => return is_plain(quoted),
+            Some(QUASIQUOTE) => return false,
+            _ => {}
+        }
+    }
+    parts(held).iter().any(quotes_a_value)
+        || (!held.is_list() && holds_quote(value) && !names_a_variable(value))
+}
+
+/// What `held` holds: of a map its keys as well.
+fn parts(held: &Composite) -> Vec<Value> {
+    match held.is_map() {
+        true => (held.entries())
+            .flat_map(|(key, value)| [key, value])
+            .collect(),
+        false => held.items().collect(),
+    }
+}
+
+/// What a quote or a backtick holds, with which it is.
+fn after_mark(value: &Value) -> Option<(&'static str, Value)> {
+    match items(value)?.as_slice() {
+        [opens, held] if word(opens) == Some(QUOTE) => Some((QUOTE, held.clone())),
+        [opens, held] if word(opens) == Some(QUASIQUOTE) => Some((QUASIQUOTE, held.clone())),
+        _ => None,
+    }
+}
+
+/// Whether a form stands after a quote or a backtick in `value`.
+fn holds_quote(value: &Value) -> bool {
+    after_mark(value).is_some()
+        || matches!(value, Value::Composite(held) if parts(held).iter().any(holds_quote))
+}
+
+/// Whether `value` holds a variable or a blank, and not as data after a
+/// quote.
+fn names_a_variable(value: &Value) -> bool {
+    match (after_mark(value), value) {
+        (Some((QUOTE, _)), _) => false,
+        (Some((_, held)), _) => holds_variable(&held),
+        (None, Value::Composite(held)) => parts(held).iter().any(names_a_variable),
+        (None, value) => holds_variable(value),
+    }
+}
+
+/// Whether `value` holds no list and no name.
+fn is_plain(value: &Value) -> bool {
+    match value {
+        Value::Composite(held) if held.is_map() => held
+            .entries()
+            .all(|(key, value)| is_plain(&key) && is_plain(&value)),
+        Value::Composite(held) => !held.is_list() && held.items().all(|item| is_plain(&item)),
+        value => word(value).is_none(),
     }
 }
 
@@ -967,6 +1140,8 @@ mod tests {
                 "(app/any 1 {?key ?value ... ?rest})",
                 "(app/out ?key ?value {... ?rest})",
             ),
+            ("(app/each ?x ... {:a ?a ... _})", "(app/out ?x [... ?a])"),
+            ("(app/set #{... {:a ?a ... _}})", "(app/out #{... ?a})"),
             (
                 "(app/set #{... (in #{... ?a}) ... ?rest})",
                 "(app/out #{... ?rest})",

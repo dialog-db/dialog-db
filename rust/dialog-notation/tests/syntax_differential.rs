@@ -614,6 +614,73 @@ const OWN: &[(&str, &str, &[&str])] = &[
             "(app/each person:1 #{1})",
         ],
     ),
+    // A set is no map and a map no set, and what `...` took under two keys, or
+    // of two sets, is one.
+    (
+        "set/of-a-map",
+        "(deduce (?f :syntax/expansion* `(app/out #{... ?a})) (?f :syntax/form `(app/p {:c #{... ?a}})))",
+        &["(app/p {:c {:b 1}})", "(app/p {:c {:b 1 :c 1}})", "(app/p {:c {}})", "(app/p {:c #{}})", "(app/p {:c #{1}})"],
+    ),
+    (
+        "set/of-a-map-optional",
+        "(deduce (?f :syntax/expansion* `(app/out #{... ?a})) (?f :syntax/form `(app/p {:a (option #{... ?a}) :b ?b})))",
+        &["(app/p {:b 1 :a {:c 1}})", "(app/p {:b 1})", "(app/p {:b 1 :a #{2}})"],
+    ),
+    (
+        "set/of-a-map-beside",
+        "(deduce (?f :syntax/expansion* `(app/out ?a)) (?f :syntax/form `(app/p #{1 ... _} ?a)))",
+        &["(app/p {:b 1} 2)", "(app/p #{1} 2)", "(app/p #{1 3} 2)"],
+    ),
+    (
+        "set/one-of-a-map",
+        "(deduce (?f :syntax/expansion* `(app/out ?m ?a)) (?f :syntax/form `(app/p #{?m} ?a)))",
+        &["(app/p {:b 1} 2)", "(app/p #{1} 2)"],
+    ),
+    (
+        "set/of-a-map-in-parts",
+        "(deduce (?f :syntax/expansion* `(app/out [... ?x])) (?f :syntax/form `(app/p ... (in ?x #{... _}))))",
+        &["(app/p (in 1 #{1}) (in 2 #{2 3}))", "(app/p (in 1 #{1}) (in 2 {:b 1}))", "(app/p (in 1 #{}))", "(app/p)"],
+    ),
+    (
+        "map/of-a-set",
+        "(deduce (?f :syntax/expansion* `(app/out ?a)) (?f :syntax/form `(app/p {... _} ?a)))",
+        &["(app/p #{1} 2)", "(app/p #{} 2)", "(app/p {} 2)", "(app/p {:b 1} 2)"],
+    ),
+    (
+        "map/of-a-set-taken",
+        "(deduce (?f :syntax/expansion* `(app/out {... ?r} ?a)) (?f :syntax/form `(app/p {... ?r} ?a)))",
+        &["(app/p #{1} 2)", "(app/p {:b 1} 2)"],
+    ),
+    (
+        "map/of-a-set-all-optional",
+        "(deduce (?f :syntax/expansion* `(app/out {:a (option ?a)} ?b)) (?f :syntax/form `(app/p {:a (option ?a) ... _} ?b)))",
+        &["(app/p #{1} 2)", "(app/p {:c 1} 2)", "(app/p {:a 1} 2)"],
+    ),
+    (
+        "map/of-a-set-in-parts",
+        "(deduce (?f :syntax/expansion* `(app/out [... ?x])) (?f :syntax/form `(app/p ... (in ?x {... _}))))",
+        &["(app/p (in 1 {}) (in 2 {:a 1}))", "(app/p (in 1 {:a 1}) (in 2 #{1}))", "(app/p)"],
+    ),
+    (
+        "optional/one-run-twice",
+        "(deduce (?f :syntax/expansion* `(app/out [... ?a] ?x)) (?f :syntax/form `(app/p {:b (option [... ?a]) :d (option [... ?a]) :x ?x})))",
+        &["(app/p {:x 1})", "(app/p {:x 1 :b [2]})", "(app/p {:x 1 :d [2]})", "(app/p {:x 1 :b [2] :d []})", "(app/p {:x 1 :b [2] :d [2]})", "(app/p {:x 1 :b []})"],
+    ),
+    (
+        "optional/run-in-a-set-too",
+        "(deduce (?f :syntax/expansion* `(app/out #{... ?a})) (?f :syntax/form `(app/p {:b (option #{true ... ?a}) :a #{... ?a}})))",
+        &["(app/p {:a #{2}})", "(app/p {:a #{}})", "(app/p {:a #{2} :b #{true 2}})", "(app/p {:a #{} :b #{true}})"],
+    ),
+    (
+        "set/empty-and-rest",
+        "(deduce (?f :syntax/expansion* `(app/out #{... ?a})) (?f :syntax/form `(app/p #{... ?a} #{9 ... ?a})))",
+        &["(app/p #{} #{9})", "(app/p #{1} #{9 1})", "(app/p #{1} #{9})"],
+    ),
+    (
+        "set/two-empty",
+        "(deduce (?f :syntax/expansion* `(app/out #{... ?a})) (?f :syntax/form `(app/p #{... ?a} #{... ?a})))",
+        &["(app/p #{} #{})", "(app/p #{1} #{1})", "(app/p #{1} #{2})"],
+    ),
     (
         "map/any-key-beside-one",
         "(deduce (?f :syntax/expansion* `(app/is ?key ?value ?a))
@@ -897,6 +964,7 @@ const GAPS: &[(&str, &str)] = &[
     ("own/map/each-key-as-a-fact/1", ANY_KEY),
     ("own/parted/map-of-both", PART_HOLDS_A_MAP),
     ("own/accepted/run-inside-a-run", ONE_WAY_ACCEPTS),
+    ("own/set/of-a-map-in-parts", ONE_WAY_ACCEPTS),
     (
         "what_a_rule_may_not_mean_is_refused_by_name#10/rules",
         WORDING,

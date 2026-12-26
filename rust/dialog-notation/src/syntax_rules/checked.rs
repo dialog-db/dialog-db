@@ -125,7 +125,20 @@ pub async fn check_written<E: Reader>(
     }
     let forms: Vec<Syntax> = others.iter().map(|at| trees[*at].clone()).collect();
     let approvals = Approvals::default().beside(&trees, &Kept::of(&trees));
-    let (expanded, rows) = rules.expand_gathered(&forms, &approvals, env).await?;
+    let (expanded, rows) = match rules.expand_gathered(&forms, &approvals, env).await {
+        // Said where the rule is written.
+        Err(Error::Unsettled(rule, why)) => {
+            let of = rules.told().iter().position(|told| *told == rule);
+            let at = of.and_then(|of| about.get(of)).copied();
+            let said = Diagnostic::refused(
+                at.map(|at| trees[at].clone()),
+                at.map(Segment::Item).into_iter().collect(),
+                Error::Unsettled(rule, why),
+            );
+            return Ok(refused(analyzer, vec![said], written));
+        }
+        expanded => expanded?,
+    };
     let mut checked = compiled(
         analyzer,
         &trees,

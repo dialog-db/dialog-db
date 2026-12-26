@@ -3590,6 +3590,61 @@ async fn a_run_is_told_from_an_empty_one() -> Result<()> {
     .await
 }
 
+/// What another rule passed on is a tree, which no value written out equals
+/// and no type is of, so a read that asks for one is refused, as the same
+/// said by `=` is. Compared with what stands after a backtick it is found.
+#[dialog_common::test]
+async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
+    let rules = |read: &str| {
+        format!(
+            "(claim (:my/part* any) :my.form/part)
+             (deduce (?f :my/part* ?x) (?f :syntax/form `(app/a ?x)))
+             (deduce (?f :syntax/expansion* `(app/is)) (?f :syntax/form `(app/a _)) {read})
+             (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/a _)))"
+        )
+    };
+    for read in [
+        "(?f :my/part* 1)",
+        "(?f :my/part* \"one\")",
+        "(?f :my/part* {:a 1})",
+        "(?f :my/part* {:a _})",
+        "(?f :my/part* [1 2])",
+        "(?f :my/part* [?one ... _])",
+        "(?f :my/part* #{1 ... _})",
+        "(?f :my/part* (integer ?n))",
+        "(?f :my/part* (integer _))",
+        "(?f :my/part* ?n) (?n = 1)",
+        "(unless (?f :my/part* 1))",
+    ] {
+        for eval in BOTH {
+            let given = Rules::read_by(&rules(read), eval);
+            assert!(
+                matches!(given, Err(Error::Refused(_))),
+                "{read}: {:?}",
+                given.err()
+            );
+        }
+    }
+    // A form after a quote is a tree as well.
+    for passed in ["'(foo 1)", "'sym"] {
+        let rules =
+            rules("(?f :my/part* 1)").replace(":my/part* ?x", &format!(":my/part* {passed}"));
+        assert!(
+            matches!(Rules::read_by(&rules, Eval::Engine), Err(Error::Refused(_))),
+            "{passed}"
+        );
+    }
+    let quoted = rules("(?f :my/part* ?p) (?p = `1)");
+    comes_to(
+        &BOTH,
+        &[
+            (&quoted, "(app/a 1)", Ok(&["(app/any)", "(app/is)"])),
+            (&quoted, "(app/a 2)", Ok(&["(app/any)"])),
+        ],
+    )
+    .await
+}
+
 /// A part another rule passed on is a tree, and is compared with what
 /// stands after a backtick or a quote.
 #[dialog_common::test]
@@ -3633,4 +3688,30 @@ async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
         ],
     )
     .await
+}
+
+/// The engine leaves out a rule with which a recursion makes values without
+/// end, and answers what the others say. A rule about syntax left out would
+/// be a conclusion missing, so the form is refused, and why is said.
+#[dialog_common::test]
+async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
+    let counts = "(claim (:my/depth* integer) :my.form/depth)
+         (deduce (?f :my/depth* 0) (?f :syntax/form `(app/deep _)))
+         (deduce (?f :my/depth* ?n) :name :counts-on
+           (?f :my/depth* ?m) ({:of ?m :with 1} math/sum ?n))
+         (deduce (?f :syntax/expansion* `(app/any)) (?f :syntax/form `(app/deep _)))
+         (deduce (?f :syntax/expansion* `(app/three))
+           (?f :syntax/form `(app/deep _)) (?f :my/depth* 3))";
+    let (operator, _profile) = test_session_with_peer().await;
+    let rules = Rules::read_by(counts, Eval::Engine)?;
+    let refused = rules.expand(&[tree("(app/deep 1)")?], &operator).await;
+    let Err(Error::Unsettled(rule, why)) = refused else {
+        bail!("{refused:?}");
+    };
+    assert_eq!(rule, rules.told()[1]);
+    assert!(
+        why.contains("with the rule concluding :my.form/depth"),
+        "{why}"
+    );
+    Ok(())
 }

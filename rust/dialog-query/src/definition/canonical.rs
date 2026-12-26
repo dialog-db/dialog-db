@@ -3,6 +3,8 @@
 //!
 //! First each part that can be said in several ways is said in one:
 //!
+//! - A number with a type is the one the type has: a float the nearest, so
+//!   `(float 9007199254740993)` is `(float 9007199254740992)`.
 //! - A composite with no variable in it is a constant: `[1 2]` is `'[1 2]`.
 //! - A comparison has a constant after what is none, and else is `<` or `<=`.
 //!   Of the other sides of an `=` the one with the lesser reference is first,
@@ -14,8 +16,19 @@
 //!   is what tells its member from another, and two members that are `_` are
 //!   one.
 //! - `:deduced _` is left out.
+//! - A number tied to a variable by `=` stands in the place of the variable,
+//!   with the type the variable has in that place, and the `=` is left out:
+//!   `{:is (integer ?0)}` beside `(?0 = 4)` is `{:is (integer 4)}`. So is an
+//!   `=` of a number with itself. The variable stays where it stands anywhere
+//!   that is no place of a number: as an entity, a layer, a key or a rest,
+//!   under `option`, in a set, in what each part after `...` is, in a fold, in
+//!   a type or a kind of node alone, with a type of no number, or under
+//!   `claim/max` or `claim/min`, which pick first and compare after. It stays
+//!   too where it is tied to two numbers, where its type is said in the
+//!   `=`, and where no premise would be left that must hold.
 //!
-//! What an `=` ties is not put in its place yet (#1526).
+//! Another constant that `=` ties, and two variables it ties, are not put in
+//! place yet (#1526).
 //!
 //! A set has no order, so what is left to decide is the names of the
 //! variables. They are `?0`, `?1`, … by what each does in the rule. This is

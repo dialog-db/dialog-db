@@ -81,3 +81,38 @@ async fn it_refuses_a_code_with_no_namespace_where_the_rule_is_read() -> Result<
     }
     Ok(())
 }
+
+/// `(quote)` with nothing in it is the name a set keeps its members under
+/// in the rules the driver writes. No document says it, in a write, a read,
+/// a rule, a rule about syntax or what one expands to; a quoted one is a
+/// form like any other.
+#[dialog_common::test]
+async fn it_refuses_a_quote_of_nothing_where_it_is_written() -> Result<()> {
+    const CLAIMS: &str = "(claim (:q/any any) :xyz.q/any) (claim (:q/seen any) :xyz.q/seen)";
+    for form in [
+        "(assert (person:q :q/any (quote)))",
+        "(assert (person:q :q/any [1 (quote)]))",
+        "(select (?p :q/any (quote)))",
+        "(concept (?p :q/seen ?v) (?p :q/any ?v) (unless (?p :q/any (quote))))",
+        "(concept (?f :syntax/expansion* `(assert (person:q :q/any (quote))))
+           (?f :syntax/form `(app/q)))
+         (app/q)",
+    ] {
+        let given = refusals(&format!("{CLAIMS} {form}")).await?;
+        assert!(
+            matches!(given.as_slice(), [Error::Refused(why)] if why.contains("(quote) quotes nothing")),
+            "{form}: {given:?}"
+        );
+    }
+    // A rule about syntax compares with no quoted form yet, this one neither.
+    let compared = "(concept (?f :syntax/expansion* `(assert (person:q :q/any 1)))
+           (?f :syntax/form `(app/q ?part)) (?part = (quote)))";
+    let given = refusals(&format!("{CLAIMS} {compared}")).await?;
+    assert!(
+        matches!(given.as_slice(), [Error::Unsupported(_)]),
+        "{given:?}"
+    );
+    let quoted = format!("{CLAIMS} (assert (person:q :q/any '(quote)))");
+    assert_eq!(refusals(&quoted).await?, []);
+    Ok(())
+}

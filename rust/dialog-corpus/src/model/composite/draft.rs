@@ -18,13 +18,13 @@
 
 use std::borrow::Borrow;
 
-use super::encode::{Atom, Node, canonical, node, scalar};
+use super::encode::{Atom, Node, node, scalar};
 use super::{Composite, CompositeError, MAX_DEPTH};
 use crate::Value;
 
 /// A map, a tuple, a list or a set that is not written yet: what
 /// [`CompositeDraft::build`] makes a [`Composite`] of.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct CompositeDraft {
     content: Node,
     /// How deep the content nests, itself counted: never past
@@ -34,9 +34,9 @@ pub struct CompositeDraft {
 
 /// One value in a [`CompositeDraft`]: a finished value, or a draft of a
 /// composite nested in it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum CompositePart {
-    /// A value as it is. A composite is held as its content.
+    /// A value as it is. A composite stays in the buffer it is in.
     Value(Value),
     /// A composite not written yet.
     Draft(CompositeDraft),
@@ -56,7 +56,7 @@ impl From<CompositeDraft> for CompositePart {
 
 impl From<&Composite> for CompositeDraft {
     fn from(composite: &Composite) -> Self {
-        let content = composite.node();
+        let content = Node::Held(composite.clone());
         let depth = content.depth();
         CompositeDraft { content, depth }
     }
@@ -169,9 +169,10 @@ impl CompositeDraft {
     /// Refused, as [`CompositeError::Malformed`], for two that are not one
     /// kind. Given a [`Composite`], none of what it holds is decoded.
     pub fn followed_by(self, after: impl Into<CompositeDraft>) -> Result<Self, CompositeError> {
-        let CompositeDraft { mut content, depth } = self;
+        let CompositeDraft { content, depth } = self;
+        let mut content = content.opened();
         let after = after.into();
-        match (&mut content, after.content) {
+        match (&mut content, after.content.opened()) {
             (Node::Map(own), Node::Map(more)) => own.extend(more),
             (Node::Tuple(own), Node::Tuple(more))
             | (Node::List(own), Node::List(more))
@@ -188,6 +189,6 @@ impl CompositeDraft {
     /// building each nested draft and holding it as a value. Refused
     /// only for bytes that would not fit a composite.
     pub fn build(&self) -> Result<Composite, CompositeError> {
-        Ok(Composite::root(canonical(&self.content)?.into()))
+        Composite::of(&self.content)
     }
 }

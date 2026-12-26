@@ -97,7 +97,6 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     if let Some((at, error)) = super::optional::unbound(&premises, &[]) {
         return Err((members[at].written(&[]), error));
     }
-    reported(items)?;
     Ok(lowered)
 }
 
@@ -114,28 +113,6 @@ fn members(items: &[Syntax]) -> Result<Vec<Member>, Refusal> {
         }
     }
     Ok(members)
-}
-
-/// Refuse a first part, which a select reports, that may have no value to
-/// report.
-fn reported(items: &[Syntax]) -> Result<(), Refusal> {
-    let Some(first) = items.first().filter(|first| is_fact(first)) else {
-        return Ok(());
-    };
-    let at = vec![Segment::Item(0)];
-    let may_be_absent = |member: &Member| {
-        super::fact_parts(&member.form).is_some_and(|(_, _, value)| super::option(&value).is_some())
-    };
-    if !super::read::split(first, &at)?.iter().all(may_be_absent) {
-        return Ok(());
-    }
-    Err((
-        at,
-        Error::Refused(format!(
-            "{first} is what this select reports, and it may have no value to report: write what \
-             always holds of the subject first, `(?p :app/name _ :app/nick (option ?nick))`"
-        )),
-    ))
 }
 
 /// [`lower`], of a select whose reads say which values may be missing.
@@ -196,7 +173,7 @@ fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refus
         }
     }
     // A select reports its first part, and a report holds a value in each
-    // field: a `_` in the value of a fact reported, `(select (?p :a/f32
+    // field: a `_` in the value of a fact reported, `(select (?p :a/f
     // _))`, is a variable of its own, which the report keeps and the
     // author asked nothing of. A `_` subject is left as it is: a read of
     // no one subject, which an election in it elects across.
@@ -228,7 +205,9 @@ fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refus
             operand.items.insert(1 + at, taken.clone());
         }
     }
-    let check_from = usize::from(projected.is_some());
+    // The report of a group is no read of what it reports: the premises bind
+    // that, and are checked as those of a rule are.
+    let check_from = usize::from(projected.is_some() || reports_a_group(&operand.items));
     let checked = &operand.items[check_from..];
     // Arithmetic whose operands are no one kind of number is refused at
     // the formula, as in a rule (`super::resolve::resolve`).
@@ -248,10 +227,6 @@ fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refus
             .unwrap_or_default();
         return Err((at, error));
     }
-    // A read of no declared type whose variable a number is tied to is
-    // read through the type the other reads give it, as in a rule (#1071).
-    operand.items = super::resolve::hole_lenses(&operand.items, relations);
-    let checked = &operand.items[check_from..];
     // A number tied to a variable read as a number type that cannot hold
     // it, as in a rule (#1078).
     if let Some((tie, error)) =
@@ -318,7 +293,8 @@ fn lowered(tree: &Syntax, relations: &Relations) -> Result<Option<Syntax>, Refus
             }
         }
     }
-    let mut read = asking.premises(&operand.items, check_from, &Path::new())?;
+    let read_from = usize::from(projected.is_some());
+    let mut read = asking.premises(&operand.items, read_from, &Path::new())?;
     // A select reports its first part. A fact of several relations asked
     // on its own reports each relation and reads them all. A fact
     // reported beside other premises is read too, as every other fact of

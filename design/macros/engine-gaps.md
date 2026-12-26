@@ -25,7 +25,11 @@ Refused by the engine and in no compared case: an `(option PATTERN)` whose
 pattern is neither one variable nor all after `...`, for a key of a map or of a
 form inside the form, or more than three of them in one form
 (`(option [?a ?b])`); two entries of a map whose keys are both variables;
-what is left of a map beside such an entry, read elsewhere.
+what is left of a map beside such an entry, read elsewhere; a map with a key
+and `...`, inside a pattern written after `...` or in a part of a set
+(`... {:a ?a ... _}`, `#{... {:a ?a ... _}}`); what takes the entries of a map two
+such patterns deep; and what one `...` of a set inside such a pattern took, read
+by another pattern too.
 
 What the engine is right about and the inversion is not:
 
@@ -33,8 +37,19 @@ What the engine is right about and the inversion is not:
 |---|---|
 | 9 | a variable for a map key beside other entries, `{:a ?a ?key ?value}` and `{?key ?value ... _}`: the inversion takes it in a map of that entry alone |
 | 13 | keyword pairs are the pairs from the first keyword of a form on, whatever place a pattern names; the inversion counts from where the pattern says |
-| 15 | `...` inside a pattern written after `...`, which the inversion refuses |
-| | a form with a named part the pattern says nothing of fits no pattern of its positional parts; the inversion drops the part |
+| 15 | `...` inside a list or a set inside a pattern written after `...`, which the inversion refuses |
+| | one map after `...`, `?x ... {:a ?a}`, which the inversion never matches |
+
+To build (#1876): a pattern of positional parts and `...` fits a call with named
+parts. `(app/p ... _)` does not fit `(app/p {:a 1})` on the engine yet, since the
+call has a named part the pattern says nothing of; the inversion takes the form
+and drops the part. `(app/p ... _)` is what an author writes for any use of the
+word.
+
+A rule that makes values without end, `(?f :my/n* [?x])` of `(?f :my/n* ?x)`, is
+known only once it is evaluated about a form. A stored one then takes no part, with
+a warning, and the others answer (`it_sets_aside_a_stored_rule_that_does_not_end`).
+One in the text itself is refused where it is written.
 
 Difference of words alone: 12, eight rules both ways refuse.
 
@@ -50,6 +65,11 @@ Also filled, found by running the whole notation suite with the engine as the
 default: a quoted form inside a pattern (10); the named parts of a call spread
 into a map, `` `(… (put {... ?keys})) ``; and `(unless (?all collection/member
 _))` for what a key that may be left out holds.
+
+Found by the second review of #1776 and put right: a set is told from a map, by
+the key its members are kept under; what one `...` took under two keys that may
+be left out is nothing where either is; and the empty set leaves no member
+beside another set that shares what `...` took.
 
 How: an `(option …)` of one variable, or of parts all after `...`, is one rule
 whichever way the form is, by a record field that may be absent and `coalesce`,
@@ -1977,9 +1997,8 @@ lowered.
    holds that list under a key is matched by writing it quoted,
    `{:a '(option x)}` (`phase::under_key`). So a form that holds the quoted
    list itself, `'(option x)`, is not matched by writing it.
-9. A part without `...` that is a number read through a sized type,
-   `(float32 0.1)`, is refused as `VariablePart`. The message does not fit
-   it. Left.
+9. Gone with the sized float types (#1731). Was: `(float32 0.1)` as a part
+   without `...` is refused as `VariablePart`.
 10. F11 of the review: a rule's reference now includes `deduced` of a
     pattern read when it is a constant, so the rule that asks for deduced
     facts and the one that does not are two entities.

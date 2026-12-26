@@ -36,6 +36,7 @@ use crate::phase;
 use crate::phase::claim::APPROVED;
 use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
 use crate::primitive::{FOLDS, LIST, QUASIQUOTE, QUOTE};
+use crate::store::LeftOut;
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, data};
 
@@ -155,6 +156,9 @@ struct Compiled {
     /// a premise of its own or through a relation such a rule concludes:
     /// it answers the later query.
     later: bool,
+    /// The rule about syntax it is of, by its place in `lowered`; `None`
+    /// for one the driver lays for itself.
+    owner: Option<usize>,
 }
 
 /// What the rules about syntax of a text were read from.
@@ -462,6 +466,9 @@ fn together(
                 ),
             )
         }
+        // Found by an evaluation over facts alone, and this asks of none.
+        // The rules an evaluation leaves out are refused where it answers.
+        QuarantineReason::Unsettled { .. } => return Ok(None),
     };
     // Of the rules that conclude one of those relations, no more than it
     // takes: a rule the others fail without is not of the cause.
@@ -1208,6 +1215,7 @@ impl Rules {
                     needs,
                     origin: laid.copies.contains(&at),
                     later: laid.later.contains(&at),
+                    owner: laid.owners.get(&at).copied(),
                 }
             })
             .collect();
@@ -1936,6 +1944,29 @@ impl Rules {
             .collect())
     }
 
+    /// The error that `left`, which the engine left out of an answer, is:
+    /// of a rule with which a recursion does not end, the rule about syntax
+    /// it is of and why.
+    fn left_out(&self, left: &LeftOut) -> Error {
+        let (rule, reason) = match left {
+            LeftOut::Rule { rule, reason, .. } => (rule, reason),
+            LeftOut::Other(what) => {
+                return Error::Refused(format!(
+                    "the engine left something out of what the rules about syntax answer: {what}"
+                ));
+            }
+        };
+        // A relation is laid under a name of the driver's.
+        let reason = reason.replace("on:", ":");
+        let laid = (self.compiled.iter()).find(|compiled| compiled.rule.this() == *rule);
+        match laid.and_then(|compiled| compiled.owner) {
+            Some(owner) => Error::Unsettled(self.told_of(owner).clone(), reason),
+            None => Error::Refused(format!(
+                "the engine left a rule about syntax out of its answer: {reason}"
+            )),
+        }
+    }
+
     /// The rows `select` answers over `memory` and the rules `asking`
     /// lays: each conclusion of a copy about a form, as the engine gave
     /// it, with the rule the copy says.
@@ -1959,9 +1990,7 @@ impl Rules {
             // A rule the engine left out would be a conclusion missing
             // with nothing said.
             if let Some(left) = crate::store::left_out_of(report.entries()).first() {
-                return Err(Error::Refused(format!(
-                    "the engine left a rule about syntax out of its answer: {left:?}"
-                )));
+                return Err(self.left_out(left));
             }
             let unread = |what: &str| {
                 Error::Read(format!(

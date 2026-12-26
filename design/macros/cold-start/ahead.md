@@ -23,6 +23,9 @@ then the bodies the index names.
   name only begins as the rule's. This starts once a read on the branch asked for
   that region and something took the request (`RuleCache::bodies_of`). Before
   that, and where requests are refused, a body is read by entity as it was.
+- That first read also asks for what the space holds by the entities of its
+  rules, where it lies in four blocks or fewer (`bring_rules`). See "The
+  blocks by entity".
 - The first lookup of rules about syntax asks for all definitions
   (`dialog.rule/source` of `deduce:…`) beside the index, where they lie in four
   blocks or fewer (`Select::read_few`). Where the index nodes show more, it asks
@@ -36,7 +39,7 @@ syntax; on demand alone, and with reading ahead at 100 Mbps, 30 ms of latency
 and 50 ms to authorize. (Loads at 20 Mbps ran only with a first version.)
 
 94 loads take fewer trips, 34 the same and none more. The bytes of all of them
-are 699,022 KiB before and 699,643 after. Trips with reading ahead:
+are 699,022 KiB before and 701,250 after. Trips with reading ahead:
 
 | | Before | After |
 |---|---|---|
@@ -53,19 +56,18 @@ the queries need most of those anyway.
 
 Chains of ordinary rules, which those loads do not have, are in `chains.txt`: a
 chain of five rules read on a fresh replica, and the commit of a rule that reads
-its end. Mean trips where requests are taken, over 60 names of the chain (16
-at 2000 rules):
+its end. Mean trips where requests are taken, over 24 names of the chain:
 
 | Rules held | 60 | 300 | 2000 |
 |---|---|---|---|
-| The read, before | 2.4 | 4.8 | 7.9 |
-| The read, after | 2.4 | 3.3 | 4.1 |
-| The commit, before | 4.1 | 6.1 | 9.8 |
-| The commit, after | 4.1 | 6.1 | 9.6 |
+| The read, before | 2.3 | 4.8 | 7.9 |
+| The read, after | 2.3 | 3.2 | 4.2 |
+| The commit, before | 4.1 | 6.1 | 9.7 |
+| The commit, after | 4.1 | 6.2 | 9.8 |
 
 Runs differ by up to two trips from one another, since the keys of the peers do.
 What it costs: beside 60 rules, the first read after a commit of a rule on a
-fresh replica takes 0.5 trips where it took 0.2. The commit has
+fresh replica takes 0.4 trips where it took 0.2. The commit has
 read the bodies by entity, and the read asks for them by attribute. At 300 and
 2000 rules there is no such difference.
 
@@ -81,28 +83,55 @@ stored as definitions too (#1630), the two regions are one. Then a space of 1500
 rules has more than four blocks of them and a check there reads as it does today
 without the request: `FEW_BLOCKS` is the number to look at again.
 
+## The blocks by entity
+
+The first version of this change read rule bodies by attribute and nothing else.
+`it_fetches_for_judging_what_the_recursion_reads` (#1482) then failed: a cold
+read of `n/count`, by a rule that also reads `n/more`, made three fetches alone
+in a row in place of two. The rule's body and the facts of `n/more` lie in one
+block of the index by entity. The read of the body used to bring it. Without
+that, the facts waited for it later.
+
+So a first look for a rule that asks ahead also reads the entities `rule:`,
+beside the index, where they lie in four blocks or fewer (`bring_rules`). The
+exact trips of that test's reads:
+
+| | Before | Bodies by attribute only | With `bring_rules` |
+|---|---|---|---|
+| A recursion that ends | 5 | 5 | 4 |
+| One without an end | 4 | 3 | 3 |
+
+It costs 0.3% more bytes over the 128 loads, at most 198 KB in one of them. With
+1500 rules there are more than four such blocks, and nothing is read.
+
 ## A commit that waits once more
 
-Found by the review of #1792 and open: the maintainer decides it, by
-`round-trips.md`. A replica of 135 rules checks a document and reads, takes a
-peer's commit, and commits a rule. Of 60 such commits 47 take the same trips, 12
-one more, 1 two more and none fewer. Before it the replica has saved two trips.
+Found by the review of #1792. A commit of a rule writes into the index by entity
+and into the one by attribute. Reads of bodies by entity brought some blocks of
+the first by accident. `bring_rules` brings most of them, not all.
 
-A commit writes into the index by entity and into the one by attribute. The
-request ahead brought blocks of the second, and reads of bodies by entity
-brought some of the first by accident. Now nothing brings those.
+A replica of 135 rules checks a document and reads, takes a peer's commit, and
+commits a rule. Of 40 such commits:
 
-Two designs without the flag were tried, both reading every body by entity as
-before (`RuleCache::bodies_of` and its flag go away):
+| | Same trips | One more | Two more | Mean |
+|---|---|---|---|---|
+| Bodies by attribute only | 31 | 7 | 2 | 2.80 |
+| With `bring_rules` | 35 | 4 | 1 | 2.67 |
+
+Before this change the mean was 2.52. The reads before that commit take 2.0
+trips where they took 3.9, and the check of a nested macro none where it took
+one, so over the session the replica waits less.
+
+Two designs that read every body by entity, as before, were tried on the first
+version:
 
 | | Trips of the reads | Commits, of 46 | Bytes of the 128 loads |
 |---|---|---|---|
 | Ask ahead by entity in place of by attribute | as here, or one more | 35 take one more | not measured |
 | Ask ahead for both | as here | 1 takes one more, 4 one fewer | 10% more |
 
-Asking for both costs up to 2.3 MB a load beside 1500 rules. On broadband those
-loads take 1229 ms on average, 1207 before any change and 1130 with this one.
-Beside 135 rules they take 1027, 1114 and 1001.
+Asking for both costs up to 2.3 MB a load beside 1500 rules, where such a load on
+broadband then takes longer than before any change (1229 ms, and 1207).
 
 ## What a new layout could still save
 

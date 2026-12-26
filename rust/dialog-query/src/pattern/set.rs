@@ -46,7 +46,8 @@ use std::fmt;
 
 use thiserror::Error;
 
-use super::{Pattern, unify_leaf};
+use super::{Pattern, Unmade, unify_leaf};
+use crate::concept::query::growth::largest;
 use crate::corpus::{Composite, Value};
 use crate::error::EvaluationError;
 use crate::selection::Match;
@@ -1118,7 +1119,8 @@ impl SetPattern {
         // is nothing a set says.
         if self.built {
             let built = self
-                .members(row)
+                .members(row, &mut largest(false))
+                .ok()
                 .and_then(|members| CompositeDraft::set(members).ok())
                 .and_then(|draft| draft.build().ok());
             return Ok(built.is_some_and(|built| built == *composite));
@@ -1162,34 +1164,38 @@ impl SetPattern {
         Ok(true)
     }
 
-    /// The members this pattern is under `row`, not yet written: `None`
-    /// where a variable of it has no value there, or a run holds what
-    /// is no set.
-    pub(super) fn members(&self, row: &Match) -> Option<Vec<CompositePart>> {
+    /// The members this pattern is under `row`, not yet written, of
+    /// parts that weigh no more than `room`: no value where a variable of
+    /// it has none there, or a run holds what is no set.
+    pub(super) fn members(
+        &self,
+        row: &Match,
+        room: &mut usize,
+    ) -> Result<Vec<CompositePart>, Unmade> {
         let mut members = Vec::with_capacity(self.parts.len());
         for part in &self.parts {
             if !part.run {
-                members.push(part.pattern.draft(row)?);
+                members.push(part.pattern.draft(row, room)?);
                 continue;
             }
             match &part.pattern {
                 Pattern::Term(run) => {
-                    let Value::Composite(others) = Pattern::leaf(run, row)? else {
-                        return None;
+                    let Value::Composite(others) = Pattern::leaf_within(run, row, room)? else {
+                        return Err(Unmade::NoValue);
                     };
                     // What a set pattern takes of a set is a set. The
                     // set of what its parts are also holds the items of
                     // a tuple, which is what a run of a pattern binds.
                     let held = others.is_set() || (self.built && !others.is_map());
                     if !held {
-                        return None;
+                        return Err(Unmade::NoValue);
                     }
                     members.extend(others.items().map(CompositePart::Value));
                 }
-                each => members.extend(each.repeated(row)?),
+                each => members.extend(each.repeated(row, room)?),
             }
         }
-        Some(members)
+        Ok(members)
     }
 
     /// Whether every leaf of this pattern has a value under `row`.

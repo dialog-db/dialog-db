@@ -39,7 +39,7 @@ use crate::report::Entry;
 use crate::repository::archive::erased;
 use crate::repository::branch::asset::store_assets;
 use crate::repository::branch::commit::{Amended, Mint, Minted, Outcome};
-use crate::repository::branch::induction::{Asleep, Outstanding, OwedCell};
+use crate::repository::branch::induction::{Asleep, Inherited, Outstanding, OwedCell};
 use crate::repository::branch::resolve_readable;
 use crate::repository::branch::session::{Composite, Erased, QueryEnv, leaves, shared_metadata};
 use crate::repository::branch::transaction::{DurableLayer, StackContext};
@@ -86,6 +86,7 @@ use dialog_query::query::Output as _;
 use dialog_query::{AttributeQuery, Cardinality, DeductiveRule, Relation, Term};
 use dialog_search_tree::Cache;
 use dialog_search_tree::nodes;
+use futures_util::future::try_join;
 use futures_util::{StreamExt as _, stream};
 use std::iter::once;
 use std::iter::repeat_n;
@@ -652,7 +653,7 @@ impl BatchPublish {
             base_version,
             induction,
             owed,
-            owing,
+            mut owing,
             bases,
             chain,
             context,
@@ -676,6 +677,7 @@ impl BatchPublish {
             declared,
         } = self.batch;
         let tip = snapshot.revision();
+        let alone = take(&mut owing.alone);
         // Where the chain left each layer the rules owe something, known
         // before the layers are settled.
         let owing = owing.after(&tip, |layer| {
@@ -758,8 +760,11 @@ impl BatchPublish {
             let stands = induction.read(|mark| mark.tree.clone());
             if stood == stands || stands.as_ref() != Some(&tip.tree) {
                 let edition = standing.map(|(edition, _)| edition);
-                owed.record(edition, &tip, owing, env).await?;
+                let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+                let inherited = owed.prepare(inherited, &owing, env).await?;
+                owed.record(edition, &tip, owing, inherited, env).await?;
             }
+            owed.note(alone, env).await?;
             advance_watermark(&induction, &tip, Some(tip.version()), env).await?;
             settle()?;
             let wrote = writes(&shares);
@@ -787,7 +792,19 @@ impl BatchPublish {
         // that drops them.
         let dropped = &snapshot.caches().dropped;
         dropped.save::<_, CommitError>(&bases, env).await?;
-        head.publish(tip.clone(), env).await?;
+        let inherited = Inherited::before(induction.content().as_ref(), root.as_ref());
+        let inherited = owed.prepare(inherited, &owing, env).await?;
+        // An effect that met no layer is noted before the mark moves. Where
+        // another writer moved the head and the commit is lost, the note says
+        // nothing of a rule nobody holds, and goes once one is installed.
+        let published = async { Ok::<_, CommitError>(head.publish(tip.clone(), env).await?) };
+        match alone.installed.is_empty() {
+            true => published.await?,
+            false => {
+                let noted = owed.note(alone.clone(), env);
+                try_join(published, noted).await?;
+            }
+        }
         settle()?;
         // The memory layers take their shares only now that the primary's
         // commit is published: a refused publish shows in no layer. Each
@@ -824,7 +841,8 @@ impl BatchPublish {
         // first: a crash between the two leaves the watermark, which the
         // next inducing instant catches up from.
         let standing = induction.read(|mark| mark.edition);
-        owed.record(standing, &tip, owing, env).await?;
+        let recorded = owed.record(standing, &tip, owing, inherited, env);
+        try_join(recorded, owed.note(alone, env)).await?;
         advance_watermark(&induction, &tip, base, env).await?;
 
         land()?;
@@ -1428,6 +1446,7 @@ impl TransactionCommit<TransactionBatch> {
         };
         batch.durables = durables;
         batch.owing.installed.extend(owing.installed);
+        batch.owing.alone.extend(owing.alone);
         if batch.stack.is_some() {
             batch.landing = Some(landing(&dispatched, &induced));
         }
@@ -2203,6 +2222,7 @@ where
             stacked: stack.is_some(),
             asleep,
             declarations: written.declarations(),
+            restates: written.restates(),
         },
         &mut changes,
         transients,

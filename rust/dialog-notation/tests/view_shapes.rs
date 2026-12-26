@@ -259,7 +259,7 @@ fn a_time_stamp_fills_a_float_field_only() -> Result<()> {
             "{kind}: {refused:?}"
         );
     }
-    for kind in ["float", "float32", "any"] {
+    for kind in ["float", "any"] {
         refused_none(&stamped(kind))?;
     }
     Ok(())

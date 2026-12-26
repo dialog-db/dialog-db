@@ -33,6 +33,7 @@
 //! A pattern that holds a blank cannot be built, since a blank is never
 //! bound. It can only take a value apart.
 
+use crate::concept::query::growth::{largest, outgrown, weight};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
@@ -321,6 +322,24 @@ impl ListPattern {
     /// takes. None where the pattern has no run.
     pub fn after(&self) -> &[Pattern] {
         self.run.as_deref().map_or(&[], |run| &run.after)
+    }
+}
+
+/// Why a pattern is no value under a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unmade {
+    /// A variable has no value there, or the parts make none.
+    NoValue,
+    /// The value would be too large, or nest too deep.
+    Outgrown,
+}
+
+impl From<CompositeError> for Unmade {
+    fn from(error: CompositeError) -> Self {
+        match error {
+            CompositeError::TooDeep | CompositeError::TooLarge => Unmade::Outgrown,
+            _ => Unmade::NoValue,
+        }
     }
 }
 
@@ -722,23 +741,39 @@ impl Pattern {
     /// makes no value.
     ///
     /// A variable of a refined type that reads some numbers as others
-    /// ([`reads_several`]), a member of a `float32` or a
-    /// `natural:8` field, is built as its value read through the type:
-    /// the nearest `float32`, the whole number below. The record holds
+    /// ([`reads_several`]), a member of a `natural:8`
+    /// field, is built as its value read through the type: the whole
+    /// number below. The record holds
     /// what the member's type reads, however the variable was bound.
     pub fn build(&self, row: &Match) -> Option<Value> {
+        self.build_within(row, &mut largest(false)).ok()
+    }
+
+    /// [`build`](Self::build), for a row of a rule on a cycle that makes
+    /// values: `Err` where the value is too large or nests too deep, which
+    /// ends the recursion. For any other row it makes no value there either.
+    pub(crate) fn make(&self, row: &Match) -> Result<Option<Value>, EvaluationError> {
+        match self.build_within(row, &mut largest(row.is_bounded())) {
+            Ok(value) => Ok(Some(value)),
+            Err(Unmade::Outgrown) if row.is_bounded() => Err(outgrown()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// [`build`](Self::build), of parts that weigh no more than `room`.
+    fn build_within(&self, row: &Match, room: &mut usize) -> Result<Value, Unmade> {
         // A pattern a variable of which has no value yet is no value,
         // and is asked for one each time its premise is tried: said
         // here before any part of it is put together.
         if !self.built_by(row) {
-            return None;
+            return Err(Unmade::NoValue);
         }
-        let value = match self.draft(row)? {
+        let value = match self.draft(row, room)? {
             CompositePart::Value(value) => value,
             // Written once, whatever nests in it: a map built of built
             // maps would read each back and write it again at every
             // level above it.
-            CompositePart::Draft(draft) => draft.build().ok().map(Value::Composite)?,
+            CompositePart::Draft(draft) => Value::Composite(draft.build()?),
         };
         // A set pattern says which members each of its parts holds. A
         // set put together from what a row binds may part another way,
@@ -746,9 +781,9 @@ impl Pattern {
         // value of the pattern, which would not bind the row taking it
         // apart.
         if self.holds_set() && !matches!(self.take_apart(&value, &mut row.clone()), Ok(true)) {
-            return None;
+            return Err(Unmade::NoValue);
         }
-        Some(value)
+        Ok(value)
     }
 
     /// Whether this pattern is, or holds, a set pattern that is not one
@@ -812,6 +847,13 @@ impl Pattern {
         }
     }
 
+    /// [`Self::leaf`], taking what the value weighs from `room`.
+    fn leaf_within(term: &Term<Any>, row: &Match, room: &mut usize) -> Result<Value, Unmade> {
+        let value = Self::leaf(term, row).ok_or(Unmade::NoValue)?;
+        *room = room.checked_sub(weight(&value)).ok_or(Unmade::Outgrown)?;
+        Ok(value)
+    }
+
     /// Whether every leaf of this pattern has a value under `row`: a
     /// constant, or a variable bound to one. A member of a map that is
     /// absent, and may be, needs none. What [`Self::build`] cannot make
@@ -850,10 +892,11 @@ impl Pattern {
     }
 
     /// What this pattern is under `row`, a map or a list not yet
-    /// written: [`Self::build`] writes the whole of it once.
-    fn draft(&self, row: &Match) -> Option<CompositePart> {
+    /// written: [`Self::build`] writes the whole of it once. Its parts
+    /// weigh no more than `room`.
+    fn draft(&self, row: &Match, room: &mut usize) -> Result<CompositePart, Unmade> {
         match self {
-            Pattern::Term(term) => Self::leaf(term, row).map(CompositePart::Value),
+            Pattern::Term(term) => Self::leaf_within(term, row, room).map(CompositePart::Value),
             Pattern::Map(map) => {
                 let mut entries: Vec<(Cow<'_, Value>, CompositePart)> =
                     Vec::with_capacity(map.entries.len());
@@ -863,59 +906,53 @@ impl Pattern {
                     if pattern.absent_member(row) {
                         continue;
                     }
-                    entries.push((Cow::Borrowed(key), pattern.draft(row)?));
+                    entries.push((Cow::Borrowed(key), pattern.draft(row, room)?));
                 }
                 if let Some(rest) = map.rest.as_deref() {
-                    let Value::Composite(others) = Self::leaf(rest, row)? else {
-                        return None;
+                    let Value::Composite(others) = Self::leaf_within(rest, row, room)? else {
+                        return Err(Unmade::NoValue);
                     };
                     if !others.is_map() || entries.iter().any(|(key, _)| others.has(key)) {
-                        return None;
+                        return Err(Unmade::NoValue);
                     }
-                    return CompositeDraft::map(entries)
-                        .and_then(|own| own.followed_by(&others))
-                        .ok()
-                        .map(CompositePart::Draft);
+                    let own = CompositeDraft::map(entries)?;
+                    return Ok(CompositePart::Draft(own.followed_by(&others)?));
                 }
-                CompositeDraft::map(entries).ok().map(CompositePart::Draft)
+                Ok(CompositePart::Draft(CompositeDraft::map(entries)?))
             }
             Pattern::List(list) => {
-                let drafted = |items: Vec<CompositePart>| {
-                    match list.tuple {
-                        true => CompositeDraft::tuple(items),
-                        false => CompositeDraft::list(items),
-                    }
-                    .ok()
+                let drafted = |items: Vec<CompositePart>| match list.tuple {
+                    true => CompositeDraft::tuple(items),
+                    false => CompositeDraft::list(items),
                 };
                 let mut items = Vec::with_capacity(list.items.len() + list.after().len());
                 for pattern in &list.items {
-                    items.push(pattern.draft(row)?);
+                    items.push(pattern.draft(row, room)?);
                 }
                 let mut run = None;
                 if let Some(each) = list.each() {
-                    items.extend(each.repeated(row)?);
+                    items.extend(each.repeated(row, room)?);
                 } else if let Some(term) = list.run() {
-                    let Value::Composite(others) = Self::leaf(term, row)? else {
-                        return None;
+                    let Value::Composite(others) = Self::leaf_within(term, row, room)? else {
+                        return Err(Unmade::NoValue);
                     };
                     if others.kind() != list.kind() {
-                        return None;
+                        return Err(Unmade::NoValue);
                     }
-                    run = Some(drafted(take(&mut items))?.followed_by(&others).ok()?);
+                    run = Some(drafted(take(&mut items))?.followed_by(&others)?);
                 }
                 for pattern in list.after() {
-                    items.push(pattern.draft(row)?);
+                    items.push(pattern.draft(row, room)?);
                 }
                 let last = drafted(items)?;
-                match run {
-                    Some(run) => run.followed_by(last).ok(),
-                    None => Some(last),
-                }
-                .map(CompositePart::Draft)
+                Ok(CompositePart::Draft(match run {
+                    Some(run) => run.followed_by(last)?,
+                    None => last,
+                }))
             }
-            Pattern::Set(set) => CompositeDraft::set(set.members(row)?)
-                .ok()
-                .map(CompositePart::Draft),
+            Pattern::Set(set) => Ok(CompositePart::Draft(CompositeDraft::set(
+                set.members(row, room)?,
+            )?)),
         }
     }
 
@@ -934,39 +971,40 @@ impl Pattern {
 
     /// The items this pattern, each item of a run, is under `row`: the
     /// pattern built once for every place of the tuples its variables
-    /// hold. `None` where it names no variable, one of them holds no
+    /// hold. No value where it names no variable, one of them holds no
     /// tuple, or two hold tuples of different lengths.
-    fn repeated(&self, row: &Match) -> Option<Vec<CompositePart>> {
+    fn repeated(&self, row: &Match, room: &mut usize) -> Result<Vec<CompositePart>, Unmade> {
         let names = self.variables();
         let mut held = Vec::with_capacity(names.len());
         for name in &names {
-            let Value::Composite(list) = row.value_of(name)? else {
-                return None;
+            let Value::Composite(list) = row.value_of(name).ok_or(Unmade::NoValue)? else {
+                return Err(Unmade::NoValue);
             };
             if list.kind() != CompositeKind::Tuple {
-                return None;
+                return Err(Unmade::NoValue);
             }
             held.push(list.items());
         }
-        let count = match row.value_of(names.first()?)? {
-            Value::Composite(list) => list.len(),
-            _ => return None,
+        let count = match names.first().and_then(|name| row.value_of(name)) {
+            Some(Value::Composite(list)) => list.len(),
+            _ => return Err(Unmade::NoValue),
         };
         let each = self.untyped();
         let mut items = Vec::with_capacity(count);
         for _ in 0..count {
             let mut one = Match::new();
             for (name, values) in names.iter().zip(held.iter_mut()) {
-                one.bind(&Term::var(name.to_string()), values.next()?)
-                    .ok()?;
+                let value = values.next().ok_or(Unmade::NoValue)?;
+                one.bind(&Term::var(name.to_string()), value)
+                    .map_err(|_| Unmade::NoValue)?;
             }
-            items.push(each.draft(&one)?);
+            items.push(each.draft(&one, room)?);
         }
         // A list longer than the first is of another length.
         if held.iter_mut().any(|values| values.next().is_some()) {
-            return None;
+            return Err(Unmade::NoValue);
         }
-        Some(items)
+        Ok(items)
     }
 
     /// Match every one of `items` against this pattern, each item of a
@@ -1189,8 +1227,8 @@ impl Pattern {
 }
 
 /// The type of `term` where it is refined and reads some numbers as
-/// others ([`reads_several`]), a member of a `float32` or a
-/// `natural:8` field: `None` for every other term, which a pattern builds
+/// others ([`reads_several`]), a member of a `natural:8`
+/// field: `None` for every other term, which a pattern builds
 /// and matches as the value it is. Borrowed from the term, so a leaf of
 /// no type, or of a type with no refinement, costs one match and no
 /// call.
@@ -1212,17 +1250,6 @@ fn reading_apart(term: &Term<Any>) -> Option<&Kind> {
 /// it has one, reads, as a variable of that type does. Inside a map or a
 /// list a leaf is matched more narrowly (`Pattern::take_apart`).
 fn unify_leaf(term: &Term<Any>, value: &Value, row: &mut Match) -> bool {
-    // A pin, a number written out read where a sized float stands, takes
-    // only the values that read as it: its type's interval is the scan's
-    // bound, which no type's view checks.
-    if let Some(kind) = reading_apart(term)
-        && let Some(pinned) = kind.pinned()
-        && !kind
-            .view(value.clone())
-            .is_some_and(|read| read.same_number(&pinned))
-    {
-        return false;
-    }
     match term {
         Term::Constant(constant) => value == constant || value.reads_as(constant),
         Term::Variable { name: None, .. } => term
@@ -1937,7 +1964,7 @@ pub fn build<'a, M: Selection + 'a>(shapes: Arc<[Shape]>, selection: M) -> impl 
                 if row.contains(&shape.whole) {
                     continue;
                 }
-                if let Some(value) = shape.pattern.build(&row) {
+                if let Some(value) = shape.pattern.make(&row)? {
                     row.bind(&shape.whole, value)?;
                 }
             }

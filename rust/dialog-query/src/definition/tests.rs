@@ -84,6 +84,9 @@ fn parse(rest: &mut &str) -> Value {
     if let Ok(natural) = word.parse::<u128>() {
         return Value::UnsignedInt(natural);
     }
+    if let Ok(float) = word.parse::<f64>() {
+        return Value::Float(float);
+    }
     match word {
         "true" => Value::Boolean(true),
         "false" => Value::Boolean(false),
@@ -214,6 +217,11 @@ fn it_writes_each_production_as_it_read_it() {
         "_",
         "(natural8 ?0)",
         "(decimal ?0)",
+        "(integer 4)",
+        "(decimal2 4)",
+        "[(natural8 4) ?0]",
+        "{:a (float 4)}",
+        "`((integer 4) ?0)",
         "(decimal0 _)",
         "(decimal2 ?0)",
         "(decimal271291 ?0)",
@@ -968,8 +976,6 @@ fn it_holds_a_type_that_has_a_word() {
     }
     for kind in [
         ValueType::DecimalPlaces(271_292),
-        ValueType::F32,
-        ValueType::F64,
         ValueType::Record,
         ValueType::Number,
         ValueType::List,
@@ -1188,6 +1194,45 @@ fn it_writes_a_composite_of_constants_as_a_constant() {
     assert_eq!(input("[1]"), input("'[1]"));
 }
 
+/// A record is all there is wherever it stands, at any depth, unless it says
+/// `... _`. So one of constants is the constant.
+#[dialog_common::test]
+fn it_reads_a_record_as_all_there_is() {
+    let read = |is: &str| canonical_of(&fact("_", ":a/b", "{0}", is), &names(3, 0));
+    let equal = |is: &str| {
+        let said = fact("_", ":a/b", "{0}", "{1}") + &format!("({{1}} = {is})");
+        canonical_of(&said, &names(3, 0))
+    };
+    for (one, other) in [
+        ("{:k 1}", "'{:k 1}"),
+        ("{}", "'{}"),
+        ("{:k {:m 1}}", "'{:k {:m 1}}"),
+        ("[{:k 1} 2]", "'[{:k 1} 2]"),
+        ("{:k _ ... _}", "{:k _ ... {2}}"),
+    ] {
+        assert_eq!(read(one), read(other), "{one}");
+        assert_eq!(equal(one), equal(other), "{one}");
+    }
+    for (one, other) in [
+        ("{:k 1}", "{:k 1 ... _}"),
+        ("{:k _}", "{:k _ ... _}"),
+        ("{}", "{... _}"),
+        ("{:k {:m _}}", "{:k {:m _ ... _}}"),
+        ("[{:k 1} 2]", "[{:k 1 ... _} 2]"),
+        ("`(a {:k _})", "`(a {:k _ ... _})"),
+    ] {
+        assert_ne!(read(one), read(other), "{one}");
+        assert_ne!(equal(one), equal(other), "{one}");
+    }
+    // A number is put in its place in a record as in any other.
+    let tied = |is: &str| canonical_of(&(fact("_", ":a/b", "{0}", is) + "({1} = 1)"), &names(2, 0));
+    assert_eq!(tied("{:k {1}}"), read("{:k 1}"));
+    assert_eq!(tied("{:k {1} ... _}"), read("{:k 1 ... _}"));
+    // After a backtick `(option ?0)` is what a form may leave out, which the
+    // number says nothing of where the form does.
+    assert_ne!(tied("`(a {:k (option {1})})"), read("`(a {:k (option 1)})"));
+}
+
 /// `5.0`, `5` and a signed `5` are one number, which a fact stores in one way.
 /// So a rule that says one has the bytes of a rule that says another, and is
 /// read back as one that says neither by its spelling.
@@ -1313,6 +1358,318 @@ fn it_says_each_part_in_one_way() {
     ] {
         assert_ne!(with(one), with(other), "{one}");
     }
+}
+
+/// A number says the type it is seen through, and one with it is another rule
+/// than one without: over a stored `4.3`, `(integer 4)` is found and `4` is
+/// not. What is no number has no type, and a number with one is no premise.
+#[dialog_common::test]
+fn it_holds_the_type_of_a_number() {
+    let kind = TypeWord::new(ValueType::SignedInt).expect("a word");
+    let number = Term::Number {
+        kind,
+        value: Value::UnsignedInt(4),
+    };
+    assert_eq!(
+        read_back(&reading("(integer 4)")),
+        Shape::Term(number.clone())
+    );
+    let of = |is: &str| {
+        let canonical = Definition::read(&reading(is)).map(|rule| rule.canonical());
+        canonical.expect("a definition").expect("a value")
+    };
+    assert_ne!(of("(integer 4)"), of("4"));
+    assert_ne!(of("(integer 4)"), of("(natural 4)"));
+    assert_ne!(of("[(integer 4)]"), of("[4]"));
+
+    for (form, part) in [
+        (reading("(text \"a\")"), Part::Term),
+        (reading("(text 4)"), Part::Term),
+        (reading("(integer \"a\")"), Part::Term),
+        (reading("(integer '4)"), Part::Term),
+        (reading("([:done] 4)"), Part::Term),
+        (concluding("(count (integer 4))"), Part::Fold),
+        (holding("(integer 4)"), Part::Premise),
+        (holding("(unless (integer 4))"), Part::Premise),
+    ] {
+        let refused = Definition::read(&form);
+        assert!(
+            matches!(&refused, Err(ReadError::Expected { expected, .. }) if *expected == part),
+            "{form:?}: {refused:?}"
+        );
+    }
+
+    let text = TypeWord::new(ValueType::String).expect("a word");
+    for (kind, value) in [
+        (text, Value::UnsignedInt(4)),
+        (kind, Value::String("a".into())),
+    ] {
+        let refused = with_shape(Shape::Term(Term::Number { kind, value })).write();
+        assert!(
+            matches!(
+                refused,
+                Err(WriteError::Unwritable {
+                    expected: Part::Term,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+    }
+    let listed = Shape::List(items(vec![variable("1"), Shape::Term(number)]));
+    let refused = with_shape(listed).write();
+    assert!(matches!(refused, Err(WriteError::Quoted(_))), "{refused:?}");
+}
+
+/// Two rules that read alike have one name: a number seen through `float` is
+/// the float nearest to it. `read` takes the other spelling, and it is not
+/// the one that is stored. With no type the two are two numbers.
+#[dialog_common::test]
+fn it_says_a_number_of_a_type_as_the_one_the_type_has() {
+    let read = |is: &str| fact(":memory", ":a/n", "?p", is);
+    let of = |premises: &str, is: &str| ruled(premises, is);
+    let (given, near) = ("9007199254740993", "9007199254740992");
+    let (typed, kept) = (format!("(float {given})"), format!("(float {near})"));
+    assert_eq!(of(&read(&typed), &typed), of(&read(&kept), &kept));
+    assert_ne!(of(&read(given), "true"), of(&read(near), "true"));
+    // Inside a value, where it is said twice, and through a tie.
+    assert_eq!(
+        of(&read(&format!("{{:k [{typed}]}}")), "true"),
+        of(&read(&format!("{{:k [{kept}]}}")), "true")
+    );
+    let one = of(&read(&kept), "true");
+    assert_eq!(of(&(read(&typed) + &read(&kept)), "true"), one);
+    let tied = read("(float ?n)") + &format!("(?n = {given})");
+    assert_eq!(of(&tied, "true"), one);
+    assert_eq!(of(&tied, "(float ?n)"), of(&read(&kept), &kept));
+    // Its place with no type has the number as it was given.
+    assert_eq!(of(&tied, "?n"), of(&read(&kept), given));
+
+    let mut parts = Vec::new();
+    collect(&one, &mut parts);
+    let near = near.parse::<u128>().expect("a number");
+    let at = parts
+        .iter()
+        .position(|part| part.same_number(&Value::UnsignedInt(near)));
+    let other = replaced(&one, &Value::UnsignedInt(near + 1), &mut at.expect("it"));
+    let other = other.expect("a rule");
+    assert!(Definition::read(&other).is_ok());
+    assert!(matches!(
+        Definition::read_canonical(&other),
+        Err(CanonicalError::Other)
+    ));
+}
+
+/// A type that does not have a number refuses it where the rule is written,
+/// and rounds none.
+#[dialog_common::test]
+fn it_refuses_a_number_its_type_does_not_have() {
+    for (kind, number) in [
+        ("natural", Value::Float(4.3)),
+        ("natural", Value::SignedInt(-4)),
+        ("natural8", Value::UnsignedInt(300)),
+        ("integer", Value::Float(4.3)),
+        ("integer8", Value::SignedInt(-129)),
+        ("integer", Value::UnsignedInt(u128::MAX)),
+        ("decimal1", Value::Float(4.36)),
+    ] {
+        let kind = TypeWord::read(kind).expect("a word");
+        let term = Term::Number {
+            kind,
+            value: number.clone(),
+        };
+        let rule = with_shape(Shape::Term(term));
+        assert!(
+            matches!(rule.write(), Err(WriteError::NotHeld(_))),
+            "{kind} {number:?}"
+        );
+        assert!(
+            matches!(
+                rule.canonical(),
+                Err(CanonicalError::Write(WriteError::NotHeld(_)))
+            ),
+            "{kind} {number:?}"
+        );
+        // Through a tie as well.
+        let here = Value::UnsignedInt(424_242);
+        let tied = holding(&(fact("_", ":a/n", "?p", &format!("({kind} ?n)")) + "(?n = 424242)"));
+        let mut parts = Vec::new();
+        collect(&tied, &mut parts);
+        let mut at = parts.iter().position(|part| *part == here).expect("it");
+        let tied = replaced(&tied, &number, &mut at).expect("a rule");
+        let tied = Definition::read(&tied).expect("a definition");
+        assert!(
+            matches!(
+                tied.canonical(),
+                Err(CanonicalError::Write(WriteError::NotHeld(_)))
+            ),
+            "{kind} {number:?} by a tie"
+        );
+    }
+    for (kind, number) in [
+        ("natural8", "255"),
+        ("natural", "4.0"),
+        ("integer8", "-128"),
+        ("decimal2", "4.36"),
+        ("float", "4.3"),
+    ] {
+        let typed = format!("({kind} {number})");
+        ruled(&fact(":memory", ":a/n", "?p", &typed), &typed);
+    }
+}
+
+/// The canonical value of the rule of `premises` that concludes `is`.
+fn ruled(premises: &str, is: &str) -> Value {
+    let rule = value(&format!(
+        "(deduce {{:when #{{(:memory claim/one {{:the :a/go :of ?p :is true}}) {premises}}}
+                  :assert #{{(_ claim/one {{:the :c/d :of ?p :is {is}}})}}}})"
+    ));
+    let definition = Definition::read(&rule).expect("a definition");
+    let canonical = definition.canonical().expect("a canonical value");
+    assert!(
+        Definition::read_canonical(&canonical).is_ok(),
+        "{premises} {is}"
+    );
+    canonical
+}
+
+/// A number tied to a variable by `=` is one rule with the number in the place
+/// of the variable, seen through the type the variable has there.
+#[dialog_common::test]
+fn it_puts_a_tied_number_in_its_place() {
+    let read = |is: &str| fact(":memory", ":a/n", "?p", is);
+    for (premises, is, in_place, written) in [
+        (
+            read("(integer ?n)") + "(?n = 4)",
+            "true",
+            read("(integer 4)"),
+            "true",
+        ),
+        (
+            read("(integer ?n)") + "(4 = ?n)",
+            "(integer ?n)",
+            read("(integer 4)"),
+            "(integer 4)",
+        ),
+        (read("?n") + "(?n = 4)", "?n", read("4"), "4"),
+        (read("?n") + "(?n = 4) (?n = 4.0)", "?n", read("4"), "4"),
+        // Each place has its own type.
+        (
+            read("(integer ?n)") + "(?n = 4)",
+            "(float ?n)",
+            read("(integer 4)"),
+            "(float 4)",
+        ),
+        // Through other variables, either way round.
+        (
+            read("(integer ?n)") + "(?m = ?n) (?m = ?k) (4 = ?k)",
+            "[?m ?k]",
+            read("(integer 4)"),
+            "[4 4]",
+        ),
+        (
+            read("(integer ?n)") + "(?n = 4) (?m = 4) (?m = ?n)",
+            "?m",
+            read("(integer 4)"),
+            "4",
+        ),
+        // In a formula, a comparison, a part of a value and an `unless`.
+        (
+            "({:of ?n :with 1} math/sum ?s) (?s > ?n) (?n = 4)".to_string(),
+            "{:a [?n ?s]}",
+            "({:of 4 :with 1} math/sum ?s) (?s > 4)".to_string(),
+            "{:a [4 ?s]}",
+        ),
+        (
+            format!("(unless {}) (?n = 4)", read("[(integer ?n) ?p]")),
+            "true",
+            format!("(unless {})", read("[(integer 4) ?p]")),
+            "true",
+        ),
+        (
+            read("`(a ?n ?m)") + "(?n = 4)",
+            "`(b ?n ?m)",
+            read("`(a 4 ?m)"),
+            "`(b 4 ?m)",
+        ),
+        // One that says nothing.
+        (read("_") + "(?n = 4)", "true", read("_"), "true"),
+        (read("_") + "(4 = 4.0)", "true", read("_"), "true"),
+    ] {
+        assert_eq!(
+            ruled(&premises, is),
+            ruled(&in_place, written),
+            "{premises} {is}"
+        );
+    }
+}
+
+/// A variable that stands where a number does not keeps its `=`, and so does
+/// one tied to two numbers. The value is the same in any order.
+#[dialog_common::test]
+fn it_keeps_a_tie_where_no_number_can_stand() {
+    let read = |is: &str| fact(":memory", ":a/n", "?p", is);
+    let holds = |canonical: &Value, held: &str| {
+        let mut parts = Vec::new();
+        collect(canonical, &mut parts);
+        let equal = symbol("=");
+        assert!(parts.contains(&equal), "{held}: {canonical:?}");
+    };
+    for (premises, is) in [
+        (fact(":memory", ":a/n", "?n", "?p"), "true"),
+        (fact("?n", ":a/n", "?p", "_"), "true"),
+        (read("[1 ... ?n]"), "true"),
+        (read("(option ?n)"), "true"),
+        (read("(text ?n)"), "true"),
+        (read("([:a] ?n)"), "true"),
+        (read("?n") + "(integer ?n)", "true"),
+        (read("?n"), "(count ?n)"),
+        (read("?m") + "(?n = 5)", "?n"),
+        (
+            "(:memory claim/max {:the :a/n :of ?p :is (integer ?n)})".to_string(),
+            "?n",
+        ),
+        (
+            "(:memory claim/one {:the {:domain :a.list :name ?n} :of ?p :is 1})".to_string(),
+            "true",
+        ),
+    ] {
+        let one = ruled(&format!("{premises} (?n = 4)"), is);
+        holds(&one, &premises);
+        assert_eq!(one, ruled(&format!("(4 = ?n) {premises}"), is));
+    }
+    // A type said in the `=` alone is part of the rule.
+    let typed = ruled(&(read("?n") + "((integer ?n) = 4)"), "true");
+    holds(&typed, "a type in the tie");
+    assert_ne!(typed, ruled(&read("4"), "true"));
+
+    // A rule keeps a premise that must hold.
+    for premises in ["(?n = 4)", "(4 = 4)"] {
+        let rule = value(&format!(
+            "(deduce {{:when #{{{premises}}}
+                      :assert #{{(_ claim/one {{:the :c/d :of a:1 :is 4}})}}}})"
+        ));
+        let canonical = Definition::read(&rule).map(|rule| rule.canonical());
+        holds(
+            &canonical.expect("a definition").expect("a value"),
+            premises,
+        );
+    }
+}
+
+/// A chain of ties is followed once, not once for each of its links.
+#[dialog_common::test]
+fn it_follows_a_long_chain_of_ties() {
+    let links = 2_000;
+    let mut premises = format!("(?v{links} = 4) ");
+    for at in 0..links {
+        premises += &format!("(?v{at} = ?v{}) ", at + 1);
+    }
+    let read = |is: &str| fact(":memory", ":a/n", "?p", is);
+    assert_eq!(
+        ruled(&(premises + &read("(integer ?v0)")), "true"),
+        ruled(&read("(integer 4)"), "true")
+    );
 }
 
 /// Two reads that ask `:deduced` as one variable, one of them with a type, are

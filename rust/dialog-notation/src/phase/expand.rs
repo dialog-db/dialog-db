@@ -656,7 +656,7 @@ fn fresh(form: &Syntax) -> String {
 
 /// The children of `node`, each with the step to it, in the order
 /// [`parts_of`] takes them.
-fn children(node: &Syntax) -> Vec<(Segment, &Syntax)> {
+pub(super) fn children(node: &Syntax) -> Vec<(Segment, &Syntax)> {
     let mut next = Vec::new();
     match node {
         Syntax::Application(operator, operand) => {
@@ -950,6 +950,12 @@ impl Words {
     pub(crate) fn for_lowered(mut self) -> Words {
         self.lowered = true;
         self
+    }
+
+    /// Whether these are for rules the driver lowered
+    /// ([`Words::for_lowered`]) and not for what an author wrote.
+    pub(crate) fn is_lowered(&self) -> bool {
+        self.lowered
     }
 
     /// These rules, and the built-in macro `expander` for the forms of its

@@ -352,6 +352,8 @@ impl Error {
             Error::Concluded(a) => Error::Concluded(say(&a)),
             Error::Placed(a, b) => Error::Placed(a, b),
             Error::Subjectless(a) => Error::Subjectless(a),
+            // The word is shown as written.
+            Error::SizedFloat(a) => Error::SizedFloat(a),
             Error::Refused(a) => Error::Refused(say(&a)),
             Error::SetPattern(a, why) => Error::SetPattern(say(&a), why),
             // The parts are shown as written.
@@ -408,6 +410,7 @@ impl Error {
                 say(&c),
             ),
             Error::Together(places, rules, why) => Error::Together(places, rules, say(&why)),
+            Error::Unsettled(rule, why) => Error::Unsettled(rule, say(&why)),
             Error::Cycle(a, through) => {
                 Error::Cycle(say(&a), through.iter().map(|part| say(part)).collect())
             }
@@ -982,6 +985,13 @@ pub enum Error {
          `(?e :relation value)`, or of any, `(:relation value)`"
     )]
     Subjectless(String),
+    /// A sized float written where a type is, the word as written,
+    /// `float32` or `float64`: there is one type of floats, `float`.
+    #[error(
+        "`{0}` is no type: a float has no size, so write `float`, which holds the number as it \
+         is stored"
+    )]
+    SizedFloat(String),
     /// A form is understood and not allowed.
     #[error("{0}")]
     Refused(String),
@@ -1149,6 +1159,11 @@ pub enum Error {
             .join(" and ")
     )]
     Together(Vec<usize>, Vec<String>, String),
+    /// A rule about syntax with which a recursion about the forms of the
+    /// document makes values without end, by the entity it is known by, and
+    /// what the engine says of it.
+    #[error("the rule {0} about syntax does not end: {1}")]
+    Unsettled(dialog_query::Entity, String),
     /// A form expands to itself again, through the definitions named,
     /// each by its pattern: its expansion would never end.
     #[error("{form} expands to itself again, through {through}", form = .0, through = .1.join(", then "))]
