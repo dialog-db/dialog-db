@@ -274,7 +274,9 @@ async fn it_retracts_the_number_its_type_reads() -> Result<()> {
 }
 
 /// Puts `numbers` in the cell of `p:1` beside what it holds, a commit each,
-/// as a pull leaves what replicas wrote apart, the last the newest.
+/// as a pull leaves what replicas wrote apart, the last the newest. It is the
+/// one writer of the branch, so no commit loses a race.
+#[allow(deprecated)]
 async fn beside(notebook: &mut Notebook, numbers: &[f64]) -> Result<()> {
     for number in numbers {
         let mut changes = Changes::new();
