@@ -1806,6 +1806,7 @@ mod tests {
     use crate::error::TypeError;
     use crate::formula::Formula;
     use crate::formula::math::Sum;
+    use crate::formula::string::Length;
     use crate::negation::Negation;
     use crate::optional::OptionalAttributeQuery;
     use crate::planner::Planner;
@@ -2540,5 +2541,62 @@ mod tests {
                 "{premises:?}"
             );
         }
+    }
+
+    /// What a formula makes of one type meets a read of its variable by
+    /// value, as two reads do (#1440): a length and an integer or a float
+    /// are a natural, in either order. A text and a length are no value, and
+    /// a read that may be missing meets it in its own number type only.
+    #[dialog_common::test]
+    fn it_meets_a_formulas_result_by_value() -> anyhow::Result<()> {
+        let mut parameters = Parameters::new();
+        parameters.insert("of".to_string(), Term::<Any>::var("w"));
+        parameters.insert("is".to_string(), Term::<Any>::var("x"));
+        let length = Length::apply(parameters)?;
+        let length = Premise::Assert(Proposition::Formula(length.into()));
+        let query = |kind: ValueType| {
+            AttributeQuery::new(
+                Term::from(the!("num/n")),
+                Term::<Entity>::var("p"),
+                Term::<Any>::var("x").with_kind(Kind::from(kind)),
+                Term::blank(),
+                Some(Cardinality::One),
+            )
+        };
+        let orders = |read: Premise| {
+            [
+                vec![length.clone(), read.clone()],
+                vec![read, length.clone()],
+            ]
+        };
+        for kind in [
+            ValueType::UnsignedInt,
+            ValueType::SignedInt,
+            ValueType::Float,
+        ] {
+            for premises in orders(query(kind).into()) {
+                let env = TypeEnv::infer(&premises)?;
+                assert_eq!(env.get("x"), Some(&Kind::from(ValueType::UnsignedInt)));
+            }
+        }
+        let optional = OptionalAttributeQuery::new(
+            Term::from(the!("num/n")),
+            Term::<Entity>::var("p"),
+            Term::<Any>::var("x").with_kind(Kind::from(ValueType::SignedInt)),
+            Term::blank(),
+            Some(Cardinality::One),
+        );
+        for refused in [query(ValueType::String).into(), optional.into()] {
+            for premises in orders(refused) {
+                assert!(
+                    matches!(
+                        TypeEnv::infer(&premises),
+                        Err(InferenceError::Conflict { .. })
+                    ),
+                    "{premises:?}"
+                );
+            }
+        }
+        Ok(())
     }
 }

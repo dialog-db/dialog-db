@@ -381,11 +381,10 @@ fn it_checks_a_chain_of_ties_as_a_direct_read() -> Result<()> {
     Ok(())
 }
 
-/// A count tied to a number of another type by one `=`, or read as one
-/// itself, is refused, as it was before ties were followed. Tied by more it
-/// is accepted: the two may be one number, and a view shows it.
+/// A count read as a number of another type, or tied to one, by one `=` or
+/// by more, is taken: the two may be one number (#1440).
 #[dialog_common::test]
-fn it_refuses_a_count_and_another_number_at_one_tie_alone() -> Result<()> {
+fn it_takes_a_count_tied_to_a_number_of_any_type() -> Result<()> {
     let analyzer = analyzer()?;
     let deduce = "(deduce (?c :out/i ?n) %)".to_string();
     for premises in [
@@ -393,12 +392,7 @@ fn it_refuses_a_count_and_another_number_at_one_tie_alone() -> Result<()> {
         &["(?c :c/s* (count ?n))", "(?c :c/i ?b)", "(?n = ?b)"],
     ] {
         for form in [&deduce, &send("n")] {
-            let found = alike(&analyzer, form, premises)?;
-            assert!(
-                matches!(&found, Some((Error::Refused(why), _))
-                    if why.contains("is a count, a natural") && why.contains("reads it as integer")),
-                "{form} {premises:?}: {found:?}"
-            );
+            assert_accepted(&analyzer, form, premises)?;
         }
     }
     let any = "(deduce (?c :out/a ?n) %)".to_string();
@@ -419,9 +413,8 @@ fn it_refuses_a_count_and_another_number_at_one_tie_alone() -> Result<()> {
 }
 
 /// A view that ties a count along a chain to a number of another type shows
-/// it where the two are one number and nowhere else. Whether a rule or a
-/// select of such a tie finds the row still depends on the order its
-/// premises run in, which is the engine's (#1440).
+/// it where the two are one number and nowhere else. `computed_numbers` asks
+/// the same of a select, a rule and an effect.
 #[dialog_common::test]
 async fn it_shows_a_count_tied_to_another_number_along_a_chain() -> Result<()> {
     let facts = "(assert (x:1 :c/label \"one\")) (assert (x:2 :c/label \"two\"))
@@ -978,10 +971,13 @@ fn it_gives_one_verdict_of_a_number_read_as_two_types() -> Result<()> {
             "({:of ?n :by 2} math/quotient ?r)",
         ],
     )?;
-    assert_accepted(
+    // A length is a natural beside a read of `any` too, and no float.
+    assert_mistyped(
         &analyzer,
         "(deduce (?c :out/f ?n) %)",
         &["(?c :c/a ?n)", "(?c :c/t ?a)", "(?a text/length ?n)"],
+        "(?c :out/f ?n)",
+        "natural",
     )
 }
 
