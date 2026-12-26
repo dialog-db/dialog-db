@@ -14,6 +14,23 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule concluding a field that is always absent stops no read
+
+For [#1888](https://github.com/dialog-db/dialog-db/issues/1888).
+
+A rule may conclude an optional field that its body leaves absent in every row,
+as one read as a natural and as a boolean where either may be missing. The rule
+compiled and was stored, and then every read of a relation it concludes failed,
+on each replica that pulled it.
+
+What this changes for you:
+
+- Such a rule concludes its other fields, and nothing for that one. Every other
+  rule and fact of the relation answers.
+- No rule is refused that was taken.
+
+Why: no rule another replica stored may stop a read.
+
 ### A head states its format level, and a head at a level this release does not read is refused by its level
 
 A branch head (`Revision`) carries format fields, `Revision::format`:
