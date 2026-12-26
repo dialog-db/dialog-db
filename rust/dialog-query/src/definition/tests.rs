@@ -4,6 +4,8 @@ use dialog_corpus::helpers::{composite_bytes_encoded, composite_decodes};
 use std::collections::BTreeSet;
 use std::mem::take;
 
+mod numbers;
+
 /// The value `text` says: `( )` a list, `[ ]` a tuple, `#{ }` a set, `{ }` a
 /// map whose `:name` keys are text. `'x`, `` `x `` and `~x` are the lists they
 /// abbreviate, `:name` is an entity and any other word a symbol.
@@ -1307,6 +1309,54 @@ fn it_says_each_part_in_one_way() {
     }
 }
 
+/// Two reads that ask `:deduced` as one variable, one of them with a type, are
+/// two, though each is left out where the variable is named nowhere else.
+#[dialog_common::test]
+fn it_tells_apart_the_types_deduced_is_asked_with() {
+    let read =
+        |asked: &str| format!("(_ claim/one {{:the :x/y :of {{0}} :is _ :deduced {asked}}}) ");
+    let of = |said: String| canonical_of(&said, &names(2, 0));
+    let bound = "(unless ({1} = 1))";
+    let (bare, typed) = (read("{1}"), read("(boolean {1})"));
+    assert_ne!(
+        of(format!("{bare} {typed} {bound}")),
+        of(format!("{bare} {bound}"))
+    );
+    assert_ne!(
+        of(format!("{typed} {bound}")),
+        of(format!("{bare} {bound}"))
+    );
+    assert_eq!(of(typed), of(bare));
+}
+
+/// A step that leaves a premise or a variable out can lead to the next, and a
+/// peer can write a rule of nothing else. Each looks at what it changes and
+/// not at the whole rule.
+#[dialog_common::test]
+fn it_follows_each_step_without_going_over_the_rule_again() {
+    // Each premise is the one before with one more of its places blank, so
+    // each is the next once that one variable is named by it alone.
+    let count = 300;
+    let mut premises = String::new();
+    for from in 0..=count {
+        let parts: Vec<String> = (0..=count)
+            .map(|at| match at < from {
+                true => "_".to_string(),
+                false => format!("?s{at}"),
+            })
+            .collect();
+        premises += &format!(
+            "(_ claim/many {{:the :r/list :of ?0 :is [{}]}}) ",
+            parts.join(" ")
+        );
+    }
+    let rule = Definition::read(&holding(&premises)).expect("a definition");
+    let blanks = vec!["_"; count + 1].join(" ");
+    let last = format!("(_ claim/many {{:the :r/list :of ?0 :is [{blanks}]}})");
+    let settled = super::settle::settled(&rule).expect("a definition");
+    assert_eq!(settled.write(), Ok(holding(&last)));
+}
+
 /// The numbers are part of the format, so they do not move.
 #[dialog_common::test]
 fn it_numbers_as_the_format_says() {
@@ -1380,7 +1430,7 @@ fn it_numbers_many_variables_that_do_the_same() {
     for (premises, count) in [
         tagged(1, 12, false),
         tagged(1, 8, true),
-        apart(40),
+        apart(25),
         rings(&[3, 4, 5, 6, 7, 8, 9]),
         rings(&[100]),
         (branches + &items, count),
@@ -1388,6 +1438,98 @@ fn it_numbers_many_variables_that_do_the_same() {
         let one = canonical_of(&premises, &names(count, 0));
         assert_eq!(canonical_of(&premises, &names(count, 5)), one);
     }
+}
+
+/// A rule of `count` variables, each beside each of `steps` further on, taken
+/// around, and beside those it is so far from.
+fn around(count: usize, steps: &[usize]) -> (String, usize) {
+    let mut said = String::new();
+    for at in 0..count {
+        for step in steps {
+            for other in [(at + step) % count, (at + count - step) % count] {
+                said.push_str(&fact(
+                    "_",
+                    ":r/beside",
+                    &format!("{{{at}}}"),
+                    &format!("{{{other}}}"),
+                ));
+            }
+        }
+    }
+    (said, count)
+}
+
+/// The rule of `premises` by the `names` given.
+fn named_by(premises: &str, names: &[String]) -> Definition {
+    let mut said = premises.to_string();
+    for (at, name) in names.iter().enumerate() {
+        said = said.replace(&format!("{{{at}}}"), &format!("?{name}"));
+    }
+    Definition::read(&holding(&said)).expect("a definition")
+}
+
+/// How much is done for the names an author gave differs from one to another,
+/// on both sides of the bound. Whether the rule is refused does not: it is
+/// decided by the canonical value.
+#[dialog_common::test]
+fn it_refuses_a_rule_by_any_name_or_by_none() {
+    let (mut crossed, mut refused) = (0, 0);
+    for (count, steps) in [
+        (200, &[1][..]),
+        (120, &[1]),
+        (80, &[1, 2]),
+        (50, &[1, 5, 9]),
+    ] {
+        let (premises, count) = around(count, steps);
+        let answers: Vec<_> = (0..12)
+            .map(|turn| {
+                let definition = named_by(&premises, &names(count, turn));
+                let value = settle::settled(&definition).unwrap().write().unwrap();
+                let within = canonical::numbered(&value, number::BOUND).is_ok();
+                (within, definition.canonical())
+            })
+            .collect();
+        let (_, first) = &answers[0];
+        assert!(
+            answers.iter().all(|(_, answer)| answer == first),
+            "{count} {steps:?}"
+        );
+        let within = answers.iter().filter(|(within, _)| *within).count();
+        crossed += usize::from(within > 0 && within < answers.len());
+        match first {
+            Ok(value) => {
+                let read = Definition::read_canonical(value).expect("a canonical value");
+                assert_eq!(read.canonical().as_ref(), Ok(value));
+            }
+            Err(error) => {
+                assert_eq!(error, &CanonicalError::Alike);
+                refused += 1;
+            }
+        }
+    }
+    assert!(crossed > 1, "{crossed}");
+    assert!(refused > 0);
+}
+
+/// A value that says a rule in another way than its canonical one is not taken
+/// for it.
+#[dialog_common::test]
+fn it_reads_a_canonical_value_alone() {
+    let (premises, count) = rings(&[3, 4]);
+    let definition = named_by(&premises, &names(count, 3));
+    let canonical = definition.canonical().expect("a canonical value");
+    assert!(
+        Definition::read_canonical(&canonical)
+            .is_ok_and(|read| read.write().as_ref() == Ok(&canonical))
+    );
+    assert_eq!(
+        Definition::read_canonical(&definition.write().expect("a value")),
+        Err(CanonicalError::Other)
+    );
+    assert!(matches!(
+        Definition::read_canonical(&Value::Boolean(true)),
+        Err(CanonicalError::Read(_))
+    ));
 }
 
 /// What is done to number one rule has a bound.
@@ -1404,5 +1546,9 @@ fn it_refuses_a_rule_that_takes_too_much_to_number() {
         ));
     }
     let definition = Definition::read(&holding(&said)).expect("a definition");
+    assert_eq!(definition.canonical(), Err(CanonicalError::Alike));
+    // Forty items, no two of them the same.
+    let (premises, count) = apart(40);
+    let definition = named_by(&premises, &names(count, 0));
     assert_eq!(definition.canonical(), Err(CanonicalError::Alike));
 }

@@ -243,6 +243,14 @@ pub(super) fn bare(value: &Value) -> bool {
     !matches!(value, Value::Composite(_)) && !word::is_mark(value)
 }
 
+/// `held` as it is written, for a message.
+pub(super) fn spelled(held: &Term) -> String {
+    match term(held).and_then(|held| held.value().map_err(WriteError::from)) {
+        Ok(value) => super::error::shown(&value),
+        Err(error) => error.to_string(),
+    }
+}
+
 fn term(term: &Term) -> Result<Draft, WriteError> {
     match term {
         Term::Variable { name, kind } => typed(kind.as_ref(), variable(name)?),
@@ -253,7 +261,7 @@ fn term(term: &Term) -> Result<Draft, WriteError> {
 }
 
 /// `held` as the grammar writes it, or why it cannot be written.
-pub(super) fn spelled(held: &Shape) -> String {
+pub(super) fn spelled_shape(held: &Shape) -> String {
     match shape(held).and_then(|held| held.value().map_err(WriteError::from)) {
         Ok(value) => super::error::shown(&value),
         Err(error) => error.to_string(),

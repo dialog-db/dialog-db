@@ -266,7 +266,7 @@ impl From<&Value> for Found {
 
 impl From<&Shape> for Found {
     fn from(shape: &Shape) -> Self {
-        Found(super::write::spelled(shape))
+        Found(super::write::spelled_shape(shape))
     }
 }
 

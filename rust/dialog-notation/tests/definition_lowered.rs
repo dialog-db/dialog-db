@@ -92,3 +92,54 @@ fn it_lowers_a_member_that_may_be_missing_as_the_notation_does() {
         assert_eq!(compiled(word).this(), lowered(kind).this(), "{word}");
     }
 }
+
+/// The rule the notation compiles, taken as its definition and lowered, is
+/// that rule.
+#[dialog_common::test]
+fn it_lowers_the_definition_of_a_rule_to_the_rule() {
+    let claims = "(claim (:c/t text) :xyz.c/t) (claim (:c/n natural) :xyz.c/n)
+         (claim (:c/e entity) :xyz.c/e) (claim (:c/many* natural) {:the :xyz.c/many :cardinality :many})
+         (claim (:c/r {:k natural :m (option text)}) :xyz.c/r) (claim (:c/out any) :xyz.c/out)
+         (claim (:c/outs* any) {:the :xyz.c/outs :cardinality :many})";
+    let mut moved = Vec::new();
+    for body in [
+        "(deduce (?p :c/out ?n) (?p :c/n ?n))",
+        "(deduce (?p :c/out ?t) (?p :c/n 3) (?p :c/t ?t))",
+        "(deduce (?p :c/out {:n ?n :t ?t}) (?p :c/n ?n) (?p :c/t (option ?t)))",
+        "(deduce (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t _)))",
+        "(deduce (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t \"a\")))",
+        "(deduce (?p :c/out ?k) (?p :c/r {:k ?k}))",
+        "(deduce (?p :c/out ?k) (?p :c/r {:k ?k :m (option ?m)}))",
+        "(deduce (?p :c/out ?n) (?p :c/n ?n) (?n > 2) (unless (?n = 5)))",
+        "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math/sum ?s))",
+        "(deduce (?p :c/out ?l) (?p :c/t ?t) (?t text/length ?l))",
+        "(deduce (?q :c/outs* ?n) (?p :c/n ?n) (?p :c/e ?q))",
+        "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math/sum ?m) ({:of ?m :times 2} math/product ?s))",
+        "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :by 2} math/quotient ?s) (?s > 1.0))",
+        "(deduce (?p :c/outs* ?n) (?p :c/many* ?n))",
+        "(deduce (?p :c/out (count ?n)) (?p :c/many* ?n))",
+        "(deduce (?p :c/out [?n ?t]) (?p :c/n ?n) (?p :c/t ?t))",
+    ] {
+        let analyzer = Analyzer::new().expect("an analyzer");
+        let checked = check(&analyzer, &format!("{claims} {body}"));
+        let Some(rule) = checked.steps().iter().find_map(|step| match step {
+            Step::Deduce(rule) => Some(rule.as_ref().clone()),
+            _ => None,
+        }) else {
+            moved.push(format!("{body}\n  {:?}", checked.diagnostics()));
+            continue;
+        };
+        let written = Definition::try_from(&rule).expect("a definition");
+        let canonical = written.canonical().expect("a value");
+        let canonical = Definition::read(&canonical).expect("a definition");
+        match canonical.lower() {
+            Ok(Lowered::Deduce(lowered)) => {
+                if lowered.this() != rule.this() {
+                    moved.push(format!("{body}\n  {canonical:?}"));
+                }
+            }
+            other => moved.push(format!("{body}\n  {other:?}")),
+        }
+    }
+    assert!(moved.is_empty(), "{}", moved.join("\n"));
+}
