@@ -100,8 +100,10 @@ use super::number::{Atom, BOUND, Graph, Numbered};
 use super::settle::settled;
 use super::word::{self, symbol, word};
 use super::{CanonicalError, Definition, WriteError};
-use crate::corpus::{Composite, Draft, Value};
+use crate::corpus::{CompositeKind, Draft, Value};
+use merkle_reference::Type;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::{replace, swap};
 
 pub(super) type Colour = [u8; 32];
 
@@ -121,10 +123,11 @@ impl Definition {
     /// names of its variables, in the order of its parts, or in a way to say
     /// one of them that the module names, has the same.
     pub fn canonical(&self) -> Result<Value, CanonicalError> {
-        let value = settled(self)?.write()?;
-        let (value, shared) = numbered(&value, usize::MAX)?;
+        let mut parts = settled(self)?.draft()?;
+        let shared = numbered(&mut parts, usize::MAX)?;
+        let value = parts.value()?;
         if shared {
-            numbered(&value, BOUND)?;
+            numbered(&mut opened(&value), BOUND)?;
         }
         Ok(value)
     }
@@ -135,21 +138,51 @@ impl Definition {
     /// as the value is large, and numbers it within the bound.
     pub fn read_canonical(value: &Value) -> Result<Self, CanonicalError> {
         let definition = Self::read(value)?;
-        let settled = settled(&definition)?.write()?;
-        if numbered(&settled, BOUND)?.0 != *value {
+        let mut parts = opened(&settled(&definition)?.write()?);
+        numbered(&mut parts, BOUND)?;
+        if parts.value()? != *value {
             return Err(CanonicalError::Other);
         }
         Ok(definition)
     }
 }
 
-/// `value` with its variables numbered, and whether some of them had to be
+/// Numbers the variables of `value`, and gives whether some of them had to be
 /// told apart by more than their colours. All that is done looks at no more
 /// than `most`.
-pub(super) fn numbered(value: &Value, most: usize) -> Result<(Value, bool), CanonicalError> {
+///
+/// It goes over the parts of a value that is not made yet: each step into one
+/// that is made copies what it steps into.
+pub(super) fn numbered(value: &mut Draft, most: usize) -> Result<bool, CanonicalError> {
     let rule = Rule::new(value)?;
     let Numbered { order, shared } = rule.graph.number(most)?;
-    Ok((rule.written(value, &order)?, shared))
+    rule.write(value, &order)?;
+    Ok(shared)
+}
+
+/// `value` in its parts, the members of a set in the order it holds them in.
+pub(super) fn opened(value: &Value) -> Draft {
+    let Value::Composite(held) = value else {
+        return Draft::Value(value.clone());
+    };
+    let items = || held.items().map(|item| opened(&item)).collect();
+    match held.kind() {
+        CompositeKind::Map => {
+            let entries = held.entries();
+            Draft::Map(entries.map(|(key, held)| (key, opened(&held))).collect())
+        }
+        CompositeKind::Tuple => Draft::Tuple(items()),
+        CompositeKind::List => Draft::List(items()),
+        CompositeKind::Set => Draft::Set(items()),
+    }
+}
+
+/// The word `draft` is, where it is one.
+fn said(draft: &Draft) -> Option<&str> {
+    match draft {
+        Draft::Value(value) => word(value),
+        _ => None,
+    }
 }
 
 /// How the parts of a value are read.
@@ -161,181 +194,204 @@ enum Mode {
     Quoted,
 }
 
-/// A variable's name and the steps to it, to what stands in its place.
-type Named<'a> = &'a mut dyn FnMut(&str, &[Value]) -> Result<Draft, WriteError>;
+/// A step of a path.
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Item(usize),
+    Key(&'a Value),
+}
 
-/// `value`, a member of a set of a definition, with each variable replaced.
-fn renamed(
-    value: &Value,
+/// The reference of the tuple of the steps of `path`.
+fn reference_of(path: &[Step]) -> Colour {
+    let steps = path.iter().map(|step| match step {
+        Step::Item(at) => Value::UnsignedInt(*at as u128).reference(),
+        Step::Key(key) => key.reference(),
+    });
+    *Type::LIST.list(steps.collect::<Vec<_>>()).as_bytes()
+}
+
+/// The name of the variable `value` is.
+fn variable(value: &Value) -> Option<&str> {
+    word(value).and_then(|word| word.strip_prefix('?'))
+}
+
+/// What is done with a variable, given the steps to it.
+type Each<'a> = &'a mut dyn FnMut(&mut Value, &[Step]) -> Result<(), WriteError>;
+
+/// Does `each` with every variable of `value`, a member of a set of a
+/// definition.
+fn variables<'a>(
+    value: &'a mut Draft,
     mode: Mode,
-    path: &mut Vec<Value>,
-    name: Named<'_>,
-) -> Result<Draft, WriteError> {
-    let Value::Composite(composite) = value else {
-        return match word(value).and_then(|word| word.strip_prefix('?')) {
-            Some(variable) => name(variable, path),
-            None => Ok(Draft::Value(value.clone())),
-        };
-    };
-    if composite.is_map() {
-        let mut entries = Vec::new();
-        for (key, held) in composite.entries() {
-            path.push(key.clone());
-            entries.push((key, renamed(&held, mode, path, name)?));
-            path.pop();
-        }
-        return Ok(Draft::Map(entries));
+    path: &mut Vec<Step<'a>>,
+    each: Each<'_>,
+) -> Result<(), WriteError> {
+    if let Draft::Value(held @ Value::Composite(_)) = value {
+        *value = opened(held);
     }
-    let items: Vec<Value> = composite.items().collect();
-    let opens = items.first().and_then(word);
-    let inside = match (mode, opens) {
-        _ if !composite.is_list() => mode,
-        (Mode::Plain, Some(word::QUOTE)) => return Ok(Draft::Value(value.clone())),
-        (Mode::Plain, Some(word::QUASIQUOTE)) => Mode::Quoted,
+    let mode = match value {
+        Draft::List(items) if mode == Mode::Plain => match items.first().and_then(said) {
+            Some(word::QUOTE) => return Ok(()),
+            Some(word::QUASIQUOTE) => Mode::Quoted,
+            _ => mode,
+        },
         _ => mode,
     };
-    let mut replaced = Vec::with_capacity(items.len());
-    for (at, item) in items.iter().enumerate() {
-        path.push(Value::UnsignedInt(at as u128));
-        replaced.push(renamed(item, inside, path, name)?);
-        path.pop();
+    match value {
+        Draft::Value(held) => {
+            if variable(held).is_some() {
+                each(held, path)?;
+            }
+        }
+        Draft::Map(entries) => {
+            for (key, held) in entries {
+                path.push(Step::Key(key));
+                variables(held, mode, path, each)?;
+                path.pop();
+            }
+        }
+        Draft::Tuple(items) | Draft::List(items) | Draft::Set(items) => {
+            for (at, item) in items.iter_mut().enumerate() {
+                path.push(Step::Item(at));
+                variables(item, mode, path, each)?;
+                path.pop();
+            }
+        }
     }
-    Ok(match composite.is_list() {
-        true => Draft::List(replaced),
-        false => Draft::Tuple(replaced),
+    Ok(())
+}
+
+/// The members of the sets of a definition, each with the key it is under.
+fn members(value: &mut Draft) -> impl Iterator<Item = (&Value, &mut Draft)> {
+    let parts = match value {
+        Draft::List(parts) => parts.as_mut_slice(),
+        _ => &mut [],
+    };
+    let bodies = parts.iter_mut().filter_map(|part| match part {
+        Draft::Map(body) => Some(body),
+        _ => None,
+    });
+    bodies.flatten().flat_map(|(key, held)| {
+        let set = match held {
+            Draft::Set(set) => set.as_mut_slice(),
+            _ => &mut [],
+        };
+        let key = &*key;
+        set.iter_mut().map(move |member| (key, member))
     })
 }
 
-/// The value of a definition with each member of its sets as `change` makes
-/// it, given the key it is under.
-fn changed(
-    value: &Value,
-    mut change: impl FnMut(&Value, &Value) -> Result<Draft, WriteError>,
-) -> Result<Draft, WriteError> {
-    let Value::Composite(form) = value else {
-        return Ok(Draft::Value(value.clone()));
-    };
-    let mut parts = Vec::new();
-    for part in form.items() {
-        let Value::Composite(body) = &part else {
-            parts.push(Draft::Value(part));
-            continue;
-        };
-        let mut entries = Vec::new();
-        for (key, held) in body.entries() {
-            let held = match &held {
-                Value::Composite(set) => Draft::Set(
-                    set.items()
-                        .map(|member| change(&key, &member))
-                        .collect::<Result<_, _>>()?,
-                ),
-                _ => Draft::Value(held),
-            };
-            entries.push((key, held));
-        }
-        parts.push(Draft::Map(entries));
-    }
-    Ok(Draft::List(parts))
-}
-
 /// The reference of `value` with each variable in it as `?`.
-pub(super) fn blanked(value: &Value) -> Result<Colour, WriteError> {
-    let blank = renamed(value, Mode::Plain, &mut Vec::new(), &mut |_, _| blank())?;
-    Ok(reference(&blank.value()?))
+pub(super) fn blanked(value: &Draft) -> Result<Colour, WriteError> {
+    let (mut value, blank) = (value.clone(), numbered_word("")?);
+    variables(&mut value, Mode::Plain, &mut Vec::new(), &mut |held, _| {
+        *held = blank.clone();
+        Ok(())
+    })?;
+    Ok(reference(&value.value()?))
 }
 
-fn blank() -> Result<Draft, WriteError> {
-    let blank = symbol("?").map(Draft::Value);
-    blank.ok_or_else(|| WriteError::Name(String::new()))
+/// The variable `number`.
+fn numbered_word(number: &str) -> Result<Value, WriteError> {
+    symbol(&format!("?{number}")).ok_or_else(|| WriteError::Name(number.to_string()))
 }
 
 /// Where the sides of `member` are, if it is an `=` whose sides differ in
 /// their variables alone: under `unless`, or not.
-fn twins(member: &Value) -> Result<Option<usize>, WriteError> {
-    let parts = |value: &Value| match value {
-        Value::Composite(held) if held.is_list() => held.items().collect::<Vec<_>>(),
-        _ => Vec::new(),
+fn twins(member: &Draft) -> Result<Option<usize>, WriteError> {
+    fn parts(value: &Draft) -> &[Draft] {
+        match value {
+            Draft::List(held) => held,
+            _ => &[],
+        }
+    }
+    let (depth, held) = match parts(member) {
+        [opens, held] if said(opens) == Some(word::UNLESS) => (1, parts(held)),
+        held => (0, held),
     };
-    let (depth, held) = match parts(member).as_slice() {
-        [opens, held] if word(opens) == Some(word::UNLESS) => (1, parts(held)),
-        _ => (0, parts(member)),
-    };
-    Ok(match held.as_slice() {
-        [left, is, right] if word(is) == Some("=") && blanked(left)? == blanked(right)? => {
+    Ok(match held {
+        [left, is, right] if said(is) == Some("=") && blanked(left)? == blanked(right)? => {
             Some(depth)
         }
         _ => None,
     })
 }
 
-/// A member that [`twins`] holds of, numbered, with its sides in one order.
-fn ordered(member: Draft) -> Result<Draft, WriteError> {
-    let Draft::List(mut parts) = member else {
-        return Ok(member);
-    };
-    match parts.len() {
-        2 => {
-            let held = parts.pop().map(ordered).transpose()?;
-            parts.extend(held);
-        }
-        3 if reference(&parts[2].value()?) < reference(&parts[0].value()?) => parts.swap(0, 2),
-        _ => {}
+/// Puts the sides of a member that [`twins`] holds of, numbered, in one order.
+fn order(member: &mut Draft) -> Result<(), WriteError> {
+    match member {
+        Draft::List(parts) => match parts.as_mut_slice() {
+            [_, held] => order(held),
+            [left, _, right] => {
+                if reference(&right.value()?) < reference(&left.value()?) {
+                    swap(left, right);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        },
+        _ => Ok(()),
     }
-    Ok(Draft::List(parts))
 }
 
 /// A rule as what its variables are told apart by.
 struct Rule {
-    /// The names its author gave them. A variable is its index here.
-    variables: Vec<String>,
+    /// The variable at each place of the rule, in the order [`members`] and
+    /// [`variables`] meet them in.
+    places: Vec<usize>,
     graph: Graph,
-    /// Which members of the sets [`twins`] holds of, in the order they are in.
+    /// Which of the members [`twins`] holds of.
     twins: Vec<bool>,
 }
 
 impl Rule {
-    fn new(value: &Value) -> Result<Self, WriteError> {
+    /// The rule `value` is, which is left with each variable as `?`.
+    fn new(value: &mut Draft) -> Result<Self, WriteError> {
         type Slot = (usize, Colour, String);
+        let blank = numbered_word("")?;
         let mut found: Vec<(Colour, Vec<Slot>)> = Vec::new();
         let mut twinned = Vec::new();
-        changed(value, |key, member| {
+        let mut names = Vec::new();
+        for (key, member) in members(value) {
             let twins = twins(member)?;
             twinned.push(twins.is_some());
             let mut slots: Vec<Slot> = Vec::new();
-            let blanked = renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, path| {
-                let mut path = path.to_vec();
-                let mut side = 0;
+            variables(member, Mode::Plain, &mut Vec::new(), &mut |held, path| {
+                let name = variable(held).unwrap_or_default().to_string();
+                *held = blank.clone();
+                let (mut side, mut path) = (0, path.to_vec());
                 if let Some(at) = twins
-                    && path.get(at) == Some(&Value::UnsignedInt(2))
+                    && let Some(step @ Step::Item(2)) = path.get_mut(at)
                 {
-                    path[at] = Value::UnsignedInt(0);
+                    *step = Step::Item(0);
                     side = 1;
                 }
-                let path = Value::Composite(Composite::tuple(path)?);
-                slots.push((side, reference(&path), name.to_string()));
-                blank()
+                names.push(name.clone());
+                slots.push((side, reference_of(&path), name));
+                Ok(())
             })?;
             if !slots.is_empty() {
-                let shape = Draft::List(vec![Draft::Value(key.clone()), blanked]).value()?;
+                let held = replace(member, Draft::Tuple(Vec::new()));
+                let said = Draft::List(vec![Draft::Value(key.clone()), held]);
+                let shape = said.value()?;
+                if let Draft::List(mut said) = said {
+                    said.pop().into_iter().for_each(|held| *member = held);
+                }
                 slots.sort();
                 found.push((reference(&shape), slots));
             }
-            Ok(Draft::Value(member.clone()))
-        })?;
-        let names: BTreeSet<&String> = found
-            .iter()
-            .flat_map(|(_, slots)| slots.iter().map(|(_, _, name)| name))
-            .collect();
-        let variables: Vec<String> = names.into_iter().cloned().collect();
+        }
+        // A set holds a member once, and a draft of one may say it twice.
+        let mut held = BTreeSet::new();
+        found.retain(|member| held.insert(member.clone()));
+        let variables: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        let variables: BTreeMap<&str, usize> = variables.into_iter().zip(0..).collect();
         let mut atoms = Vec::new();
         for (shape, slots) in &found {
             let mut sides: Vec<Vec<(usize, Colour)>> = Vec::new();
             for (side, path, name) in slots {
-                let Ok(variable) = variables.binary_search(name) else {
-                    continue;
-                };
                 sides.resize(sides.len().max(side + 1), Vec::new());
-                sides[*side].push((variable, joined([shape, path])));
+                sides[*side].push((variables[name.as_str()], joined([shape, path])));
             }
             atoms.push(Atom {
                 shape: *shape,
@@ -344,31 +400,29 @@ impl Rule {
         }
         Ok(Rule {
             graph: Graph::new(variables.len(), atoms),
-            variables,
+            places: names.iter().map(|name| variables[name.as_str()]).collect(),
             twins: twinned,
         })
     }
 
-    /// `value`, which this is of, with its variables numbered in `order`.
-    fn written(&self, value: &Value, order: &[usize]) -> Result<Value, WriteError> {
-        let numbers: BTreeMap<&str, usize> = order
-            .iter()
-            .enumerate()
-            .map(|(number, at)| (self.variables[*at].as_str(), number))
-            .collect();
-        let mut twins = self.twins.iter();
-        let numbered = changed(value, |_, member| {
-            let numbered = renamed(member, Mode::Plain, &mut Vec::new(), &mut |name, _| {
-                let number = numbers.get(name).copied().unwrap_or_default();
-                symbol(&format!("?{number}"))
-                    .map(Draft::Value)
-                    .ok_or_else(|| WriteError::Name(name.to_string()))
+    /// Numbers the variables of `value`, which [`Self::new`] left, in `order`.
+    fn write(&self, value: &mut Draft, order: &[usize]) -> Result<(), WriteError> {
+        let mut words = vec![None; order.len()];
+        for (number, at) in order.iter().enumerate() {
+            words[*at] = Some(numbered_word(&number.to_string())?);
+        }
+        let mut places = self.places.iter();
+        for ((_, member), twins) in members(value).zip(&self.twins) {
+            variables(member, Mode::Plain, &mut Vec::new(), &mut |held, _| {
+                if let Some(word) = places.next().and_then(|at| words[*at].as_ref()) {
+                    *held = word.clone();
+                }
+                Ok(())
             })?;
-            match twins.next() {
-                Some(true) => ordered(numbered),
-                _ => Ok(numbered),
+            if *twins {
+                self::order(member)?;
             }
-        })?;
-        Ok(numbered.value()?)
+        }
+        Ok(())
     }
 }

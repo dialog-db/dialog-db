@@ -154,6 +154,9 @@ fn ordered(shape: &mut Shape) {
         Shape::Record { entries, .. } => {
             entries.iter_mut().for_each(|(_, held)| ordered(held));
             // As a value holds them, `1` and `1.0` being one key.
+            if entries.len() < 2 {
+                return;
+            }
             entries.sort_by_cached_key(|(key, _)| {
                 let key = Draft::Tuple(vec![Draft::Value(key.clone())]).value();
                 key.ok().map(|key| *key.reference().as_bytes())
@@ -218,8 +221,8 @@ fn direct(constraint: &mut Constraint) -> Result<(), WriteError> {
             // Where only the names tell the sides apart, they put them in some
             // order, so that a premise said both ways is said twice.
             let key = |side: &Shape| -> Result<_, WriteError> {
-                let side = shape(side)?.value()?;
-                Ok((blanked(&side)?, *side.reference().as_bytes()))
+                let side = shape(side)?;
+                Ok((blanked(&side)?, *side.value()?.reference().as_bytes()))
             };
             key(&constraint.right)? < key(&constraint.left)?
         }
@@ -235,6 +238,9 @@ fn direct(constraint: &mut Constraint) -> Result<(), WriteError> {
 /// Makes a composite that has no variable in it a constant: `[1 2]` is
 /// `'[1 2]`.
 fn settle(shape: &mut Shape) {
+    if matches!(shape, Shape::Term(_)) {
+        return;
+    }
     if let Some(constant) = settled_parts(shape)
         // One that cannot be made is left for `write` to refuse.
         && let Ok(held) = constant.value()
