@@ -20,7 +20,12 @@
 //!   durable layer read through a stack) → the rule set or the tree a
 //!   layer is read at may have changed, which can affect any row: the
 //!   moved pointers are read again, then a full re-evaluation, cover
-//!   re-recorded.
+//!   re-recorded;
+//! - a durable layer the evaluation read no fact in moved → a rule derives
+//!   what it concludes from any layer that holds it, so the layer's trees
+//!   are compared over the ranges of what decided the read, beside the
+//!   diff above, and a rule that came or went there is a full
+//!   re-evaluation too ([`Subscription::rules_moved`]).
 //!
 //! The cover is the *demanded* range, not the touched data: a scan
 //! that came back empty still recorded its range, so absence reads
@@ -77,7 +82,7 @@ use dialog_search_tree::nodes;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::ops::RangeInclusive;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -106,7 +111,8 @@ use dialog_query::source::SelectRules;
 use dialog_query::{ConceptDescriptor, ConceptQuery, Conclusion, Parameters, QueryHash};
 use dialog_search_tree::{Change, KeyRanges};
 use dialog_storage::Blake3Hash;
-use futures_util::stream;
+use futures_util::future::{Either, select};
+use futures_util::stream::{self, FuturesUnordered};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
@@ -557,6 +563,11 @@ pub struct Subscription<Q: Application> {
     /// in the primary are in the demand cover, so the primary's diff
     /// says when it moved (see [`Demand::record_pointer`]).
     memory_sequences: Vec<u64>,
+    /// The tree each of the stack's durable layers stood at when its rules
+    /// were last compared, or the results evaluated: what says which rules
+    /// a layer whose pointer moved has gained or lost. A layer not listed
+    /// held none.
+    placed: Vec<(Entity, Placed)>,
     /// The generation of the stack's layers the retained results were
     /// evaluated at (see [`layout`](crate::stack::layout)): what each
     /// layer name the evaluation read stood for. A poll that finds
@@ -642,6 +653,7 @@ impl<Q: Application> Subscription<Q> {
             // The first poll evaluates, and pins the layers the stack
             // holds then.
             memory_sequences: Vec::new(),
+            placed: Vec::new(),
             generation: 0,
             demand: Demand::new(),
             results: Kept::default(),
@@ -889,6 +901,26 @@ fn rewound(overlay: &Ephemeral, sequence: u64) -> Option<Ephemeral> {
         return Some(overlay.clone());
     }
     Some(overlay.rewound(&instants))
+}
+
+/// Where a durable layer stands, for telling whether its rules changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placed {
+    /// At this tree, or at none yet.
+    At(Option<Blake3Hash>),
+    /// At a claim this replica cannot read.
+    Unread,
+}
+
+/// What a comparison of the durable layers' rules found.
+enum Rules {
+    /// A rule fact the retained results depend on came or went, or a layer
+    /// could not be compared. Where the layers stand is not kept: the
+    /// evaluation that follows may fail, and the next poll has to find the
+    /// same.
+    Moved,
+    /// None did, with the layers where they are given.
+    Stand(Vec<(Entity, Placed)>),
 }
 
 /// What the in-cover changes between two roots touched.
@@ -1184,7 +1216,11 @@ where
             if !(head_moved && self.demand.depends_on_head()) {
                 let mut touched = Touched::Nothing;
                 if head_moved {
-                    touched = touched.merge(self.touched(env, &current).await?);
+                    let (facts, placed) = self.touched_with_rules(env, &current).await?;
+                    touched = touched.merge(facts);
+                    if let Some(placed) = placed {
+                        self.placed = placed;
+                    }
                 }
                 if overlay_moved && !matches!(touched, Touched::Decided) {
                     touched = touched.merge(self.touched_overlay(self.overlay_sequence));
@@ -1228,6 +1264,7 @@ where
         // points them: read again when the stack last read them at
         // another head, which only a head moved outside the stack leaves.
         self.repoint(env, current.as_ref()).await?;
+        let placed = self.placed_now();
         let demand = Demand::new().counting_on(&self.demand);
         // A full evaluation says afresh what it leaves out.
         self.report = Report::default();
@@ -1236,6 +1273,7 @@ where
 
         let delta = self.results.replace(results);
         self.demand = demand;
+        self.placed = placed;
         self.revision = current;
         self.overlay_sequence = sequence;
         self.memory_sequences = sequences;
@@ -1320,6 +1358,134 @@ where
             })?;
         }
         Ok(())
+    }
+
+    /// Where each of the stack's durable layers stands, as the stack last
+    /// read it; none without a stack.
+    fn placed_now(&self) -> Vec<(Entity, Placed)> {
+        let Some(stack) = &self.stack else {
+            return Vec::new();
+        };
+        let durables = stack.durables();
+        let pinned = durables.pinned();
+        let blocked = |index| pinned.blocked.get(index).is_some_and(Option::is_some);
+        let layers = durables.layers().iter().enumerate();
+        layers
+            .map(|(index, layer)| {
+                let tree = pinned.revisions.get(index).cloned().flatten();
+                let placed = match blocked(index) {
+                    true => Placed::Unread,
+                    false => Placed::At(tree_hash(&tree)),
+                };
+                (layer.clone(), placed)
+            })
+            .collect()
+    }
+
+    /// What the changes up to `current` touched ([`touched`](Self::touched)),
+    /// with the rules of the durable layers compared beside it
+    /// ([`rules_moved`](Self::rules_moved)), so that a poll waits for the
+    /// longer of the two and not for one after the other. Answers where the
+    /// layers stand too, where they were compared and no rule moved.
+    async fn touched_with_rules<'a, Env>(
+        &'a self,
+        env: &'a Env,
+        current: &'a Option<Revision>,
+    ) -> Result<(Touched, Option<Vec<(Entity, Placed)>>), EvaluationError>
+    where
+        Env: crate::OpenStackEnv + Provider<BlobRead> + 'static,
+    {
+        // An evaluation that recorded nothing looked for no rule either.
+        if self.stack.is_none() || self.demand.manifest().is_none() {
+            return Ok((self.touched(env, current).await?, None));
+        }
+        let touched = pin!(self.touched(env, current));
+        let rules = pin!(self.rules_moved(env, current.as_ref()));
+        // What one alone says ends the other: a rule that moved decides the
+        // poll, and so does a change among what decided the read.
+        match select(touched, rules).await {
+            Either::Left((touched, rules)) => match touched? {
+                Touched::Decided => Ok((Touched::Decided, None)),
+                touched => match rules.await? {
+                    Rules::Moved => Ok((Touched::Decided, None)),
+                    Rules::Stand(placed) => Ok((touched, Some(placed))),
+                },
+            },
+            Either::Right((rules, touched)) => match rules? {
+                Rules::Moved => Ok((Touched::Decided, None)),
+                Rules::Stand(placed) => Ok((touched.await?, Some(placed))),
+            },
+        }
+    }
+
+    /// Whether a durable layer whose pointer moved, up to `head`, gained or
+    /// lost a rule fact the retained results depend on: the layer's trees,
+    /// before and now, are compared over the ranges of what decided the
+    /// read, and nothing else of them is read. So a write of facts into a
+    /// layer the query reads no fact in evaluates nothing.
+    ///
+    /// A layer that cannot be compared counts as changed: one whose newest
+    /// claim this replica cannot read, before or now, whose tree misses a
+    /// block, or which another release keyed otherwise than the primary.
+    /// The query is then evaluated, and says what is wrong if anything is.
+    ///
+    /// The layers are compared together: how many were written into does not
+    /// add to the round trips.
+    async fn rules_moved<Env>(
+        &self,
+        env: &Env,
+        head: Option<&Revision>,
+    ) -> Result<Rules, EvaluationError>
+    where
+        Env: crate::OpenStackEnv,
+    {
+        self.repoint(env, head).await?;
+        let now = self.placed_now();
+        let before = &self.placed;
+        let Some(manifest) = self.demand.manifest() else {
+            return Ok(Rules::Moved);
+        };
+        let (_, decided) = self.demand.snapshot();
+        let cover = [&*decided];
+        let subject = self.branch.subject();
+        let storage = erased(env);
+        let index_at = |hash: Option<Blake3Hash>| match hash {
+            Some(hash) => Index::at(subject.clone(), NodeHash::from(hash)),
+            None => Index::empty_in(subject.clone()),
+        };
+        let stood = |layer: &Entity| {
+            let found = before.iter().find(|(held, _)| held == layer);
+            found.map_or(Placed::At(None), |(_, placed)| *placed)
+        };
+        // A layer the stack holds no more took its rules with it.
+        let gone = (before.iter())
+            .filter(|(layer, _)| now.iter().all(|(held, _)| held != layer))
+            .map(|(_, placed)| (*placed, Placed::At(None)));
+        let moves = (now.iter()).map(|(layer, placed)| (stood(layer), *placed));
+        let moved = moves.chain(gone).filter(|(from, to)| from != to);
+        let compared = moved.map(async |(from, to)| {
+            let (Placed::At(from), Placed::At(to)) = (from, to) else {
+                return false;
+            };
+            let (previous, next) = (index_at(from), index_at(to));
+            for (root, tree) in [(from, &previous), (to, &next)] {
+                if root.is_some()
+                    && !matches!(tree.manifest(&storage).await, Ok(keyed) if keyed == manifest)
+                {
+                    return false;
+                }
+            }
+            let changes = previous.differentiate_covered(&next, &cover, &storage, &storage);
+            matches!(Box::pin(changes).try_next().await, Ok(None))
+        });
+        let mut compared: FuturesUnordered<_> = compared.collect();
+        while let Some(stands) = compared.next().await {
+            if !stands {
+                return Ok(Rules::Moved);
+            }
+        }
+        drop(compared);
+        Ok(Rules::Stand(now))
     }
 
     /// The revision the primary points each of the stack's durable

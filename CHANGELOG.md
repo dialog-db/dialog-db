@@ -314,6 +314,31 @@ read 3 and its `max` read 5, also after 4 was written over it.
   answers, and an older release reads what this one writes. A document that
   holds such a premise is refused when it is submitted again.
 
+### A live query follows the rules of every layer
+
+[#1708](https://github.com/dialog-db/dialog-db/pull/1708), for [#1636](https://github.com/dialog-db/dialog-db/issues/1636).
+
+A live query through a stack watched the layers it read facts in. A rule may
+lie in another layer: when one arrived there, the query missed the rows it
+derives, and when one left, the query kept them. It now holds what a fresh read
+answers, also for a layer declared after the query was opened.
+
+What this changes for you:
+
+- Rows a rule in another layer derives arrive and leave with the rule.
+- A write of facts into a layer the query reads no fact in evaluates nothing
+  again. The poll compares the rules of a layer that was written into, and those
+  alone. Where their blocks are not held, it waits for them: for up to two
+  round trips more after a pull of the primary alone (the new root of the
+  layer, and the block beside its rules), and for one after `Stack::sync`. More
+  layers add none.
+
+Why: a live query and a fresh read are the same question.
+
+#### Compatibility and migration
+
+Nothing stored changes.
+
 ### A fact written with no subject says its layer
 
 [#1539](https://github.com/dialog-db/dialog-db/pull/1539), for [#1503](https://github.com/dialog-db/dialog-db/issues/1503).

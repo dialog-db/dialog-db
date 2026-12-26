@@ -193,6 +193,8 @@ mod laid_refusal_tests;
 #[cfg(test)]
 mod last_across_layers_tests;
 #[cfg(test)]
+mod layer_rules_tests;
+#[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
 mod log_tests;

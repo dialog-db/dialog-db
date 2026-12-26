@@ -1,0 +1,292 @@
+//! A subscription follows the rules of every durable layer of its stack,
+//! also of one it reads no fact in: a rule derives what it concludes from
+//! whichever layer holds it. Polled as a rule arrives in another layer and
+//! leaves it, it holds what a fresh read answers then (#1636). A write of
+//! facts into that layer evaluates nothing again. Run on the volatile and
+//! the filesystem providers.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_corpus::{
+    Cardinality, Change, Changes, Entity, Relation, Statement as _, Update as _, Value,
+};
+use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::Relation as QueryRelation;
+use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
+use dialog_query::rule::DeductiveRuleDescriptor;
+use dialog_query::{AttributeQuery, DeductiveRule, Premise, Proposition, Term};
+use serde_json::json;
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::helpers::filesystem_session_with_peer;
+use crate::helpers::{Failing, arrive, test_repo};
+use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
+use crate::repository::caches::HeldCaches;
+use crate::{LayerDeclaration, LayerType, Revision};
+
+type Site<S> = (Peer<S, Session>, Peer<S>);
+
+/// `doc/r` read in `layer`, or in every layer.
+fn derived(layer: Option<&Entity>) -> Result<PremiseQuery> {
+    let query = AttributeQuery::new(
+        Term::from(QueryRelation::from("doc/r".parse::<Relation>()?)),
+        Term::<Entity>::var("of"),
+        Term::var("is"),
+        Term::blank(),
+        Some(dialog_query::Cardinality::One),
+    );
+    let query = match layer {
+        Some(layer) => query.with_layer(Term::Constant(Value::Entity(layer.clone()))),
+        None => query,
+    };
+    Ok(PremiseQuery::new(
+        vec![Premise::Assert(Proposition::Attribute(Box::new(query)))],
+        ["of", "is"],
+    )?)
+}
+
+/// `doc/r` deduced from `doc/base`.
+fn rule() -> Result<DeductiveRule> {
+    let concept = |the: &str| json!({ "with": { "v": { "the": the, "as": "boolean:" } } });
+    let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+        "deduce": concept("doc/r"),
+        "when": [{
+            "assert": concept("doc/base"),
+            "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } }
+        }]
+    }))?;
+    Ok(descriptor.compile()?)
+}
+
+fn fact(the: &str) -> Result<Changes> {
+    let mut changes = Changes::new();
+    changes.associate(
+        the.parse()?,
+        "doc:1".parse()?,
+        Value::Boolean(true),
+        Cardinality::One,
+    );
+    Ok(changes)
+}
+
+/// The retraction of everything `changes` asserts.
+fn withdrawn(changes: &Changes) -> Changes {
+    let mut withdrawn = Changes::new();
+    for (of, the, change) in changes.iter() {
+        if let Change::Assert(is, _) = change {
+            withdrawn.dissociate(the.clone(), of.clone(), is.clone());
+        }
+    }
+    withdrawn
+}
+
+/// `layer`'s pointer moved from one revision to another, as a peer moves it.
+fn moved(layer: &Entity, from: Option<&Revision>, to: &Revision) -> Changes {
+    let mut pointer = Changes::new();
+    if let Some(from) = from {
+        pointer.dissociate(branch_revision_attr(), layer.clone(), revision_entity(from));
+        pointer.dissociate(branch_tree_attr(), layer.clone(), tree_value(&from.tree));
+    }
+    for (the, is) in [
+        (branch_revision_attr(), revision_entity(to)),
+        (branch_tree_attr(), tree_value(&to.tree)),
+    ] {
+        pointer.associate(the, layer.clone(), is, Cardinality::One);
+    }
+    pointer
+}
+
+/// When the layer the rule arrives in is declared.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Declared {
+    /// Before the subscription is polled first.
+    Before,
+    /// After, and polled while it stands empty.
+    Polled,
+    /// After, and polled once it holds the rule.
+    Late,
+}
+
+async fn follows<S: PeerSpace>(
+    (env, peer): &Site<S>,
+    declared: Declared,
+    named: bool,
+) -> Result<()> {
+    let repo = test_repo(env, peer).await;
+    let donor = repo.branch("donor").open().perform(env).await?;
+    let mut rules = Changes::new();
+    rule()?.assert(&mut rules);
+    let mut trees = Vec::new();
+    for changes in [
+        fact("doc/base")?,
+        rules.clone(),
+        fact("doc/other")?,
+        withdrawn(&rules),
+        fact("doc/more")?,
+    ] {
+        arrive(&donor, env, changes).await?;
+        donor.refresh(env).await?;
+        trees.push(donor.revision().expect("a revision"));
+    }
+
+    let notes: Entity = "memory:notes".parse()?;
+    let other: Entity = "memory:other".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    let declare = async |layer: &Entity| -> Result<()> {
+        let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+        branch
+            .transaction()
+            .assert(declaration)
+            .commit()
+            .publish()
+            .perform(env)
+            .await?;
+        Ok(())
+    };
+    declare(&notes).await?;
+    if declared == Declared::Before {
+        declare(&other).await?;
+    }
+    arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    let query = || derived(named.then_some(&notes));
+    let mut subscription = stack.subscription(query()?);
+    subscription.poll(env).await?;
+    assert!(subscription.results().is_empty());
+    if declared != Declared::Before {
+        declare(&other).await?;
+    }
+    if declared == Declared::Polled {
+        subscription.poll(env).await?;
+    }
+
+    let mut from = None;
+    for (to, rows, evaluated, when) in [
+        (&trees[1], 1, true, "the rule arrived"),
+        (&trees[2], 1, false, "a fact arrived beside it"),
+        (&trees[3], 0, true, "the rule left"),
+        (&trees[4], 0, false, "a fact arrived after it"),
+    ] {
+        let at = format!("{declared:?}, named {named}, {when}");
+        arrive(&branch, env, moved(&other, from, to)).await?;
+        branch.refresh(env).await?;
+        let before = subscription.recomputes();
+        subscription.poll(env).await?;
+        let read: Vec<PremiseRow> = stack
+            .query()
+            .select(query()?)
+            .perform(env)
+            .try_vec()
+            .await?;
+        assert_eq!(read.len(), rows, "{at}: read");
+        assert_eq!(subscription.results().len(), rows, "{at}: held");
+        // A read naming no layer reads the facts of this one too.
+        if named {
+            assert_eq!(subscription.recomputes() > before, evaluated, "{at}");
+        }
+        from = Some(to);
+    }
+    Ok(())
+}
+
+async fn every<S: PeerSpace>(site: &Site<S>) -> Result<()> {
+    for declared in [Declared::Before, Declared::Polled, Declared::Late] {
+        for named in [true, false] {
+            follows(site, declared, named).await?;
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_follows_the_rules_of_a_layer_it_reads_no_fact_in() -> Result<()> {
+    every(&test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_follows_the_rules_of_a_layer_it_reads_no_fact_in_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    every(&filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// Whichever block of the layer's trees does not read as the rule arrives,
+/// the poll fails or answers what a clean one does, and one that failed
+/// answers so once the store reads again: it does not take the rule for
+/// one it has seen.
+#[dialog_common::test]
+async fn it_meets_the_rule_again_after_a_poll_that_failed() -> Result<()> {
+    let (env, peer) = &test_session_with_peer().await;
+    let repo = test_repo(env, peer).await;
+    let donor = repo.branch("donor").open().perform(env).await?;
+    let mut trees = Vec::new();
+    let mut rules = Changes::new();
+    rule()?.assert(&mut rules);
+    // Enough that the rules and what they read lie in blocks of their own.
+    let mut base = fact("doc/base")?;
+    for index in 0..600 {
+        base.associate(
+            "doc/filler".parse()?,
+            format!("doc:{index}").parse()?,
+            Value::String(format!("{index} {}", "x".repeat(300))),
+            Cardinality::One,
+        );
+    }
+    for changes in [base, rules] {
+        arrive(&donor, env, changes).await?;
+        donor.refresh(env).await?;
+        trees.push(donor.revision().expect("a revision"));
+    }
+    let notes: Entity = "memory:notes".parse()?;
+    let other: Entity = "memory:other".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    for layer in [&notes, &other] {
+        let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+        let declared = branch.transaction().assert(declaration);
+        declared.commit().publish().perform(env).await?;
+    }
+    arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+    arrive(&branch, env, moved(&other, None, &trees[0])).await?;
+    branch.refresh(env).await?;
+
+    // Each has a stack of its own, so none reads what another has.
+    let mut subscriptions = Vec::new();
+    for _ in 0..40 {
+        let stack = branch.stack().perform(env).await?;
+        let mut subscription = stack.subscription(derived(Some(&notes))?);
+        subscription.poll(env).await?;
+        subscriptions.push(subscription);
+    }
+    arrive(&branch, env, moved(&other, Some(&trees[0]), &trees[1])).await?;
+    branch.refresh(env).await?;
+
+    let cold = || HeldCaches::of(env).release(branch.of());
+    cold();
+    let recording = Failing::new(env.clone());
+    let mut clean = subscriptions.pop().expect("one subscription");
+    clean.poll(&recording).await?;
+    assert_eq!(clean.results().len(), 1);
+    let nodes = recording.asked();
+    assert!(!nodes.is_empty() && nodes.len() <= subscriptions.len());
+    let mut evaluating = 0;
+    for (node, mut subscription) in nodes.into_iter().zip(subscriptions) {
+        cold();
+        let failing = Failing::new(env.clone());
+        failing.fail(node);
+        if let Err(error) = subscription.poll(&failing).await {
+            // One of the evaluation itself, after the rules were compared.
+            let reading = ["layer resolution", "layer pointer", "subscription diff"];
+            let error = error.to_string();
+            evaluating += usize::from(!reading.iter().any(|read| error.contains(read)));
+            failing.heal();
+            subscription.poll(&failing).await?;
+        }
+        assert_eq!(subscription.results(), clean.results());
+    }
+    assert!(evaluating > 0, "some block fails the evaluation alone");
+    Ok(())
+}
