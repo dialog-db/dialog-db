@@ -110,10 +110,10 @@ use futures_util::stream;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::Serialize;
 
-use super::session::{Composite, QueryEnv, QueryLayer, refuse_laid, refused_laid};
+use super::session::{Composite, QueryEnv, QueryLayer, layer_unread, refuse_laid, refused_laid};
 use crate::repository::archive::erased;
 use crate::repository::source::Source;
-use crate::{Branch, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
+use crate::{Branch, Entry, Ephemeral, Index, RemoteSite, Report, Revision, Stack};
 
 mod kept;
 use kept::Kept;
@@ -1161,7 +1161,9 @@ where
                 self.demand.pointers.store(0, Ordering::Relaxed);
             }
         }
-        if self.initialized && !self.relaid && generation == self.generation {
+        // Rows that say which layers they leave out stand while those do.
+        let unread_moved = self.initialized && self.unread_moved(env, current.as_ref()).await?;
+        if self.initialized && !self.relaid && !unread_moved && generation == self.generation {
             let head_moved = current != self.revision;
             let overlay_moved = sequence != self.overlay_sequence;
             let memories_moved = sequences != self.memory_sequences;
@@ -1320,6 +1322,25 @@ where
             })?;
         }
         Ok(())
+    }
+
+    /// Whether the layers that do not read are others than those the report
+    /// of the retained rows names ([`Entry::LayerUnread`]). Where it names
+    /// none, nothing is looked at.
+    async fn unread_moved<Env: crate::OpenStackEnv>(
+        &self,
+        env: &Env,
+        head: Option<&Revision>,
+    ) -> Result<bool, EvaluationError> {
+        let mut said = self.report.entries();
+        said.retain(|entry| matches!(entry, Entry::LayerUnread { .. }));
+        if said.is_empty() {
+            return Ok(false);
+        }
+        self.repoint(env, head).await?;
+        let sources = self.composite().sources;
+        let now: Vec<_> = sources.iter().filter_map(layer_unread).collect();
+        Ok(now.len() != said.len() || now.iter().any(|entry| !said.contains(entry)))
     }
 
     /// The revision the primary points each of the stack's durable

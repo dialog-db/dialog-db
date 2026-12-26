@@ -26,7 +26,7 @@ use serde_json::json;
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Counting, arrive, reachable_blocks, test_repo};
 use crate::placement::{branch_revision_attr, branch_tree_attr, revision_entity, tree_value};
-use crate::{LayerDeclaration, LayerType, QueryLayer, Revision, Subscription};
+use crate::{Entry, LayerDeclaration, LayerType, QueryLayer, Report, Revision, Subscription};
 
 /// What a branch reports of its rules.
 const REPORTS: [&str; 3] = [
@@ -463,61 +463,132 @@ const ANSWERED: [&str; 5] = [
     "dialog.source/invalid",
 ];
 
-/// A layer is pointed at a tree whose blocks are not held here. Every report
-/// says so, to a read and to a subscription, and what lies in the primary
-/// answers. The blocks then arrive, with this stack's own commit after them
-/// (`commits`) or with nothing after them: the stack that was open all along,
+/// The blocks of the tree at `revision` of the space `of`.
+async fn blocks_of<S: PeerSpace>(
+    env: &Peer<S, Session>,
+    of: &Did,
+    revision: &Revision,
+) -> Result<Vec<Vec<u8>>> {
+    let index = ArchiveScope::new(Subject::from(of.clone())).index();
+    let root = Blake3Hash::from(*revision.tree.hash());
+    let mut blocks = Vec::new();
+    for block in reachable_blocks(env, of, [root]).await? {
+        let bytes = index.clone().get(block).perform(env).await?;
+        blocks.push(bytes.expect("the donor holds it"));
+    }
+    Ok(blocks)
+}
+
+/// The layers `report` says were left out, by name.
+fn left_out(report: &Report) -> Vec<String> {
+    let entries = report.entries().into_iter();
+    entries
+        .filter_map(|entry| match entry {
+            Entry::LayerUnread { layer, reason, .. } => {
+                assert!(!reason.is_empty(), "{layer}: why");
+                Some(layer.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// When the blocks of a layer come, and what is asked meanwhile.
+#[derive(Clone, Copy, Debug)]
+struct Arrival {
+    /// This stack commits once they are all there.
+    commits: bool,
+    /// Another handle does.
+    elsewhere: bool,
+    /// A poll comes before a read, or after.
+    polls_first: bool,
+    /// Each is asked after every block, in the order the blocks are listed
+    /// or in the other.
+    between: Option<bool>,
+}
+
+/// `memory:notes` is pointed at a tree whose blocks are not held here, and
+/// `memory:other` at one that reads. Every report answers the rows of the
+/// layers that read and names the one that does not, to a read and to a
+/// subscription. What lies in the primary answers, and a read of the layer
+/// itself fails. The blocks then arrive: the stack that was open all along,
 /// and what was subscribed to through it, answer what one opened then does.
 async fn a_layer_not_held<S: PeerSpace>(
     (env, peer): &(Peer<S, Session>, Peer<S>),
-    commits: bool,
-    polls_first: bool,
+    arrival: Arrival,
 ) -> Result<()> {
     let away = test_repo(env, peer).await;
     let donor = away.branch("donor").open().perform(env).await?;
     arrive(&donor, env, refused()?).await?;
     donor.refresh(env).await?;
+    for at in 0..40 {
+        let mut filler = Changes::new();
+        for row in 0..40 {
+            filler.associate(
+                "doc/said".parse()?,
+                format!("doc:{at}-{row}").parse()?,
+                Value::String("x".repeat(100)),
+                Cardinality::Many,
+            );
+        }
+        arrive(&donor, env, filler).await?;
+        donor.refresh(env).await?;
+    }
     let with = donor.revision().expect("a revision");
     let repo = test_repo(env, peer).await;
-    assert_ne!(repo.did(), away.did());
-    let notes: Entity = "memory:notes".parse()?;
+    let (notes, other): (Entity, Entity) = ("memory:notes".parse()?, "memory:other".parse()?);
+    let near = repo.branch("near").open().perform(env).await?;
+    arrive(&near, env, refused()?).await?;
+    near.refresh(env).await?;
+    let near = near.revision().expect("a revision");
     let branch = repo.branch("main").open().perform(env).await?;
     branch
         .transaction()
         .assert(LayerDeclaration::new(notes.clone(), LayerType::Branch))
+        .assert(LayerDeclaration::new(other.clone(), LayerType::Branch))
         .commit()
         .publish()
         .perform(env)
         .await?;
-    let mut said = at(&notes, None, &with);
-    said.associate(
-        "doc/said".parse()?,
-        "doc:1".parse()?,
-        Value::String("kept".into()),
-        Cardinality::Many,
-    );
-    arrive(&branch, env, said).await?;
+    let said = |of: &str| -> Result<Changes> {
+        let mut said = Changes::new();
+        said.associate(
+            "doc/said".parse()?,
+            of.parse()?,
+            Value::String("kept".into()),
+            Cardinality::Many,
+        );
+        Ok(said)
+    };
+    for changes in [
+        at(&notes, None, &with),
+        at(&other, None, &near),
+        said("doc:1")?,
+    ] {
+        branch.refresh(env).await?;
+        arrive(&branch, env, changes).await?;
+    }
     branch.refresh(env).await?;
 
     let stack = branch.stack().perform(env).await?;
-    let read = async |the: &str| {
+    let read = async |the: &str| -> Result<(Vec<PremiseRow>, Report)> {
         let query = stack.query();
-        let rows = query.select(report_of(the)?).perform(env).try_vec().await;
-        Ok::<Result<Vec<PremiseRow>, _>, anyhow::Error>(rows)
+        let answered = query.select(report_of(the)?).perform(env);
+        Ok(answered.try_report().await?)
     };
-    let unread = |error: &EvaluationError| matches!(error, EvaluationError::UnreadLayer { layer, .. } if *layer == notes);
+    let away_alone = ["memory:notes".to_string()];
     let mut subscriptions = Vec::new();
     for the in ANSWERED {
         let mut subscription = stack.subscription(report_of(the)?);
         for _ in 0..2 {
-            let answered = read(the).await?;
-            assert!(answered.as_ref().is_err_and(unread), "{the}: {answered:?}");
-            let polled = subscription.poll(env).await;
-            assert!(
-                polled.as_ref().is_err_and(unread),
-                "{the}: polled {polled:?}"
-            );
+            let (rows, report) = read(the).await?;
+            assert_eq!(rows.is_empty(), !REPORTS.contains(&the), "{the}");
+            assert_eq!(left_out(&report), away_alone, "{the}");
+            subscription.poll(env).await?;
+            assert_eq!(rows_of(subscription.results()), rows_of(&rows), "{the}");
+            assert_eq!(left_out(subscription.report()), away_alone, "{the}: polled");
         }
+        assert!(subscription.poll(env).await?.is_none(), "{the}: as it was");
         subscriptions.push(subscription);
     }
     let primary: Vec<PremiseRow> = stack
@@ -527,72 +598,96 @@ async fn a_layer_not_held<S: PeerSpace>(
         .try_vec()
         .await?;
     assert_eq!(rows_of(&primary).len(), 1, "the primary answers");
+    let taken = facts_in("doc/said", "memory:notes")?;
+    let taken = stack.query().select(taken).perform(env).try_vec().await;
+    assert!(
+        matches!(&taken, Err(EvaluationError::UnreadLayer { layer, .. }) if *layer == notes),
+        "{taken:?}"
+    );
 
-    let index = |did: Did| ArchiveScope::new(Subject::from(did)).index();
-    let root = Blake3Hash::from(*with.tree.hash());
-    for block in reachable_blocks(env, &away.did(), [root]).await? {
-        let bytes = index(away.did()).get(block).perform(env).await?;
-        let bytes = bytes.expect("the donor holds it");
-        index(repo.did()).put(bytes).perform(env).await?;
+    let mut blocks = blocks_of(env, &away.did(), &with).await?;
+    assert!(blocks.len() > 3, "{} blocks", blocks.len());
+    if arrival.between == Some(true) {
+        blocks.reverse();
     }
-    if commits {
-        let mut said = Changes::new();
-        said.associate(
-            "doc/said".parse()?,
-            "doc:2".parse()?,
-            Value::String("later".into()),
-            Cardinality::Many,
-        );
-        stack.assert(said).perform(env).await?;
+    let index = ArchiveScope::new(Subject::from(repo.did())).index();
+    for bytes in blocks {
+        index.clone().put(bytes).perform(env).await?;
+        if arrival.between.is_some() {
+            // What is there of the layer may be refused, and stops nothing
+            // once the rest is.
+            let _ = read(ANSWERED[0]).await;
+            let _ = subscriptions[0].poll(env).await;
+        }
+    }
+    if arrival.commits {
+        stack.assert(said("doc:2")?).perform(env).await?;
+    }
+    if arrival.elsewhere {
+        let handle = repo.branch("main").open().perform(env).await?;
+        arrive(&handle, env, said("doc:3")?).await?;
+        branch.refresh(env).await?;
     }
     let opened = branch.stack().perform(env).await?;
     // Each reads for itself: what one finds again is held for the next, so a
     // poll comes first for one stack and a read for the other.
     for (subscription, the) in subscriptions.iter_mut().zip(ANSWERED) {
-        let said = |by: &str| format!("{the}: {by}, polls first: {polls_first}");
         let mut held = Vec::new();
-        for polls in [polls_first, !polls_first] {
+        for polls in [arrival.polls_first, !arrival.polls_first] {
             if polls {
                 let polled = subscription.poll(env).await;
-                polled.with_context(|| said("polled"))?;
-                held.push(rows_of(subscription.results()));
+                polled.with_context(|| format!("{the}: polled, {arrival:?}"))?;
+                let left = left_out(subscription.report());
+                held.push((rows_of(subscription.results()), left));
             } else {
-                let answered = read(the).await?;
-                held.push(rows_of(&answered.with_context(|| said("read"))?));
+                let answered = read(the).await;
+                let (rows, report) =
+                    answered.with_context(|| format!("{the}: read, {arrival:?}"))?;
+                held.push((rows_of(&rows), left_out(&report)));
             }
         }
         let fresh = opened.query();
-        let fresh = fresh.select(report_of(the)?).perform(env).try_vec().await;
-        let fresh = rows_of(&fresh.with_context(|| said("opened anew"))?);
-        assert_eq!(!fresh.is_empty(), REPORTS.contains(&the), "{the}");
-        assert_eq!(
-            held,
-            [fresh.clone(), fresh],
-            "{the}: polls first: {polls_first}"
-        );
+        let fresh = fresh.select(report_of(the)?).perform(env).try_vec().await?;
+        let fresh = (rows_of(&fresh), Vec::new());
+        assert_eq!(!fresh.0.is_empty(), REPORTS.contains(&the), "{the}");
+        assert_eq!(held, [fresh.clone(), fresh], "{the}: {arrival:?}");
     }
     Ok(())
 }
 
+/// Every [`Arrival`] a layer is tried with.
+fn arrivals() -> Vec<Arrival> {
+    let mut arrivals = Vec::new();
+    for (commits, elsewhere) in [(false, false), (true, false), (false, true)] {
+        for polls_first in [true, false] {
+            for between in [None, Some(false), Some(true)] {
+                arrivals.push(Arrival {
+                    commits,
+                    elsewhere,
+                    polls_first,
+                    between,
+                });
+            }
+        }
+    }
+    arrivals
+}
+
 #[dialog_common::test]
-async fn it_says_a_layer_is_unread_until_its_blocks_arrive() -> Result<()> {
-    for (commits, polls_first) in [(false, true), (false, false), (true, true), (true, false)] {
-        a_layer_not_held(&test_session_with_peer().await, commits, polls_first).await?;
+async fn it_names_an_unread_layer_beside_a_report_until_its_blocks_arrive() -> Result<()> {
+    for arrival in arrivals() {
+        a_layer_not_held(&test_session_with_peer().await, arrival).await?;
     }
     Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_says_a_layer_is_unread_until_its_blocks_arrive_on_the_filesystem() -> Result<()> {
-    for (commits, polls_first) in [(false, true), (false, false), (true, true), (true, false)] {
+async fn it_names_an_unread_layer_beside_a_report_until_its_blocks_arrive_on_the_filesystem()
+-> Result<()> {
+    for arrival in arrivals() {
         let root = tempfile::tempdir()?;
-        a_layer_not_held(
-            &filesystem_session_with_peer(root.path()).await?,
-            commits,
-            polls_first,
-        )
-        .await?;
+        a_layer_not_held(&filesystem_session_with_peer(root.path()).await?, arrival).await?;
     }
     Ok(())
 }

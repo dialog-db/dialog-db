@@ -217,22 +217,23 @@ What this changes for you:
 
 Why: which children take writes is known before any of them is read.
 
-### Breaking: a report on the rules says when a layer could not be read
+### A report on the rules says which layer it could not read
 
 [#1808](https://github.com/dialog-db/dialog-db/pull/1808), for [#1637](https://github.com/dialog-db/dialog-db/issues/1637).
 
 `dialog.rule/error`, `dialog.rule/invalid`, `dialog.rule/quarantined`,
 `dialog.rule/dormant` and `dialog.source/invalid` are said of the rules every
-layer holds. Over a durable layer this replica does not hold, they answered no
-rows, which reads as "nothing is wrong". They now fail as any other read of
-that layer does.
+layer holds. Over a durable layer this replica does not hold they left that
+layer out and did not say so, which reads as "nothing is wrong there".
 
 What this changes for you:
 
-- A query or a subscription to one of the five fails with
-  `EvaluationError::UnreadLayer`, naming the layer, while a layer of the stack
-  does not read. `Stack::set_aside` says why it does not. A read of the
-  primary's own facts answers as before.
+- A query or a subscription to one of the five answers the rows of the layers
+  that read, as before, and its `Report` now holds an `Entry::LayerUnread` for
+  each layer that does not, with the tree it stands at and why. In a notation
+  document it is a warning. `Entry` is `non_exhaustive`, so no match breaks.
+- A read of the layer itself fails with `EvaluationError::UnreadLayer`, as
+  before.
 - Once the blocks of the layer are in the local archive, an open stack and a
   subscription through it read the layer at their next read or poll. Before,
   only a sync or a stack opened anew did. This holds for every read, not for

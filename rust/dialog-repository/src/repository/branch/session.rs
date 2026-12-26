@@ -4303,6 +4303,22 @@ static SOURCE_INVALID: LazyLock<CorpusRelation> = LazyLock::new(source_invalid_a
 /// The `dialog.rule/dormant` attribute, compared on every select.
 static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
+/// What a report says of `source` when it is a layer that does not read.
+pub(crate) fn layer_unread(source: &Source) -> Option<Entry> {
+    match source.unread()? {
+        DialogCorpusError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        } => Some(Entry::LayerUnread {
+            layer,
+            tree,
+            reason,
+        }),
+        _ => None,
+    }
+}
+
 /// Whether `the` is answered over the rules every layer holds, and nothing
 /// stored under it is read.
 fn is_report(the: &CorpusRelation) -> bool {
@@ -4341,15 +4357,16 @@ impl<'a> QueryEnv<'a> {
     }
 
     /// The rows of a report ([`is_report`]). It is said of the rules every
-    /// layer holds, so one that does not read fails it, naming the layer, as
-    /// it fails a read that takes the layer: rows without that layer's would
-    /// say that nothing is wrong there.
+    /// layer holds that reads. One that does not is said beside the rows
+    /// ([`Entry::LayerUnread`]), which alone would say that nothing is wrong
+    /// there. It fails nothing: a peer can point a layer at a tree nobody
+    /// holds, and that must not take away the reports on every other layer.
     async fn select_report(
         &self,
         input: Selector<Constrained>,
     ) -> Result<FactStream<'a>, DialogCorpusError> {
-        if let Some(unread) = self.sources.iter().find_map(Source::unread) {
-            return Err(unread);
+        for entry in self.sources.iter().filter_map(layer_unread) {
+            self.record(entry);
         }
         match input.attribute() {
             Some(the) if *the == *QUARANTINED => self.select_quarantined(input).await,
