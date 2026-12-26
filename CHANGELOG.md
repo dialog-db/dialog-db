@@ -14,30 +14,6 @@ says how to cut a release.
 
 ## Unreleased
 
-### A select may start with a fact that may be missing
-
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1124](https://github.com/dialog-db/dialog-db/issues/1124).
-
-`(select (?p :a/n (option ?n)) (?p :a/t ?t))` was refused as "Concept declares
-no required attributes", words about a concept nobody wrote, while the same
-two facts the other way around answered.
-
-What this changes for you:
-
-- Such a select answers a row for each subject the other premises find. A
-  subject without the fact is a row that says only the subject, `(x:2)`.
-- A select that reads nothing but facts that may be missing, and names no
-  subject, is still refused: nothing says which subjects to list. The refusal
-  now says that, and what to write.
-- A select of one named subject, `(select (x:2 :a/n (option ?n)))`, answers.
-
-Why: which premise is written first says what a select reports, not whether it
-can be asked.
-
-#### Compatibility and migration
-
-- Nothing stored or synced changes, and there is nothing to run.
-
 ### Breaking: a rule has one verdict in every order of its premises
 
 [#1752](https://github.com/dialog-db/dialog-db/pull/1752), for [#1718](https://github.com/dialog-db/dialog-db/issues/1718).
@@ -132,6 +108,30 @@ is how the first page of every list is asked for.
 
 - Nothing stored or synced changes, no rule's identity moves, and there is
   nothing to run.
+
+### A select may start with a fact that may be missing
+
+[#1803](https://github.com/dialog-db/dialog-db/pull/1803), for [#1124](https://github.com/dialog-db/dialog-db/issues/1124).
+
+`(select (?p :a/n (option ?n)) (?p :a/t ?t))` was refused as "Concept declares
+no required attributes", words about a concept nobody wrote, while the same
+two facts the other way around answered.
+
+What this changes for you:
+
+- Such a select answers a row for each subject the other premises find. A
+  subject without the fact is a row that says only the subject, `(x:2)`.
+- A select that reads nothing but facts that may be missing, and names no
+  subject, is still refused: nothing says which subjects to list. The refusal
+  now says that, and what to write.
+- A select of one named subject, `(select (x:2 :a/n (option ?n)))`, answers.
+
+Why: which premise is written first says what a select reports, not whether it
+can be asked.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
 
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
