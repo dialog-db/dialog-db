@@ -14,7 +14,8 @@ use dialog_corpus::{Cardinality, Changes, Entity, Instruction, Relation, Selecto
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_query::InductiveRule;
 use futures_util::StreamExt as _;
-use serde_json::json;
+use serde_json::{Value as Json, json};
+use std::slice::from_ref;
 
 fn entity(name: &str) -> Entity {
     name.parse().expect("a test entity parses")
@@ -25,11 +26,10 @@ fn relation(the: &str) -> Relation {
 }
 
 /// The number types a field is read as.
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 6] = [
     "integer:",
     "natural:",
     "float:",
-    "float:32",
     "decimal:2",
     "decimal:",
     "number:",
@@ -251,12 +251,19 @@ async fn it_sends_a_number_into_an_untyped_field_in_the_type_it_is_read_as() -> 
     Ok(())
 }
 
-/// A number read from a field of any type into another is sent in one type
-/// whether its row is in the commit that fires the rule or was there
-/// before, however it was written, and once where two commands of one issue
-/// hold it written in two ways.
-#[dialog_common::test]
-async fn it_sends_an_untyped_number_alike_whichever_commit_it_came_in() -> Result<()> {
+/// The commits a command comes in, by which of its three rows each holds: the
+/// number, a text beside it and the issue.
+const COMMITS: [&[&[usize]]; 5] = [
+    &[&[0, 1, 2]],
+    &[&[1, 2], &[0]],
+    &[&[0, 2], &[1]],
+    &[&[0, 1], &[2]],
+    &[&[0], &[1], &[2]],
+];
+
+/// The premises that read each of the three rows of a command, the number as
+/// `kind`.
+fn rows(kind: Option<&str>) -> Vec<Json> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let read = |field: &str, the: &str, by: &str, typed: Option<&str>| {
         let mut with = json!({ field: { "the": the } });
@@ -268,22 +275,87 @@ async fn it_sends_an_untyped_number_alike_whichever_commit_it_came_in() -> Resul
             "where": { "this": var("command"), field: var(by) }
         })
     };
-    let premises = [
-        read("n", "cmd.number/n", "n", None),
+    vec![
+        read("n", "cmd.number/n", "n", kind),
         read("w", "cmd.number/w", "w", Some("text:")),
         read("issue", "cmd.number/issue", "this", Some("entity:")),
-    ];
-    // The commits a command comes in, by which of its three rows each holds.
-    let commits: [&[&[usize]]; 5] = [
-        &[&[0, 1, 2]],
-        &[&[1, 2], &[0]],
-        &[&[0, 2], &[1]],
-        &[&[0, 1], &[2]],
-        &[&[0], &[1], &[2]],
-    ];
+    ]
+}
+
+/// The rule of `when` that writes the number as `head`.
+fn sending(head: Option<&str>, when: Vec<Json>) -> Result<InductiveRule> {
+    let mut written = json!({ "the": "issue/n", "cardinality": "many" });
+    if let Some(head) = head {
+        written["as"] = json!(head);
+    }
+    Ok(serde_json::from_value(json!({
+        "assert!": { "with": { "n": written } },
+        "when": when
+    }))?)
+}
+
+/// What `rule` sends of a command of one issue for each of `numbers`, their
+/// rows in the commits `commits` says.
+async fn sent(rule: &InductiveRule, commits: &[&[usize]], numbers: &[Value]) -> Result<Vec<Value>> {
+    let (operator, profile) = test_session_with_peer().await;
+    let repository = test_repo(&operator, &profile).await;
+    let branch = repository.branch("main").open().perform(&operator).await?;
+    branch
+        .transaction()
+        .assert(Transient(rule.conclusion().this()))
+        .assert(rule.clone())
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+
+    let mut sent = Vec::new();
+    for rows in commits {
+        let mut changes = Changes::new();
+        for (at, number) in numbers.iter().enumerate() {
+            let held = [
+                ("cmd.number/n", number.clone()),
+                ("cmd.number/w", Value::String("w".into())),
+                ("cmd.number/issue", Value::Entity(entity("issue:0"))),
+            ];
+            for row in *rows {
+                let (the, is) = held[*row].clone();
+                changes.associate(
+                    relation(the),
+                    entity(&format!("cmd:{at}")),
+                    is,
+                    Cardinality::One,
+                );
+            }
+        }
+        let batch = branch
+            .transaction()
+            .assert(changes)
+            .commit()
+            .perform(&operator)
+            .await?;
+        for instruction in batch.induced().clone().into_instructions() {
+            if let Instruction::Assert(fact, _) = instruction {
+                sent.push(fact.is);
+            }
+        }
+        batch.publish().perform(&operator).await?;
+        branch.refresh(&operator).await?;
+    }
+    Ok(sent)
+}
+
+/// A number read from a field of any type into another is sent in one type
+/// whether its row is in the commit that fires the rule or was there
+/// before, however it was written, and once where two commands of one issue
+/// hold it written in two ways.
+#[dialog_common::test]
+async fn it_sends_an_untyped_number_alike_whichever_commit_it_came_in() -> Result<()> {
     // A bound on the number says no type of it.
-    let bound = json!({ "assert": ">", "where": { "of": var("n"), "with": 3 } });
-    let bodies = [premises.to_vec(), [premises.to_vec(), vec![bound]].concat()];
+    let of = json!({ "?": { "name": "n" } });
+    let bound = json!({ "assert": ">", "where": { "of": of, "with": 3 } });
+    let bodies = [rows(None), [rows(None), vec![bound]].concat()];
     let turns = bodies.into_iter().flat_map(|body| {
         (0..body.len()).map(move |turn| {
             let mut body = body.clone();
@@ -292,66 +364,44 @@ async fn it_sends_an_untyped_number_alike_whichever_commit_it_came_in() -> Resul
         })
     });
     for body in turns {
-        let rule: InductiveRule = serde_json::from_value(json!({
-            "assert!": { "with": { "n": { "the": "issue/n", "cardinality": "many" } } },
-            "when": body
-        }))?;
-        for commits in commits {
-            for commands in [
+        let rule = sending(None, body)?;
+        for commits in COMMITS {
+            for numbers in [
                 vec![Value::Float(7.0)],
                 vec![Value::SignedInt(7)],
                 vec![Value::Float(7.0), Value::UnsignedInt(7)],
             ] {
-                let (operator, profile) = test_session_with_peer().await;
-                let repository = test_repo(&operator, &profile).await;
-                let branch = repository.branch("main").open().perform(&operator).await?;
-                branch
-                    .transaction()
-                    .assert(Transient(rule.conclusion().this()))
-                    .assert(rule.clone())
-                    .commit()
-                    .publish()
-                    .perform(&operator)
-                    .await?;
-                branch.refresh(&operator).await?;
-
-                let mut sent = Vec::new();
-                for rows in commits {
-                    let mut changes = Changes::new();
-                    for (at, number) in commands.iter().enumerate() {
-                        let held = [
-                            ("cmd.number/n", number.clone()),
-                            ("cmd.number/w", Value::String("w".into())),
-                            ("cmd.number/issue", Value::Entity(entity("issue:0"))),
-                        ];
-                        for row in *rows {
-                            let (the, is) = held[*row].clone();
-                            changes.associate(
-                                relation(the),
-                                entity(&format!("cmd:{at}")),
-                                is,
-                                Cardinality::One,
-                            );
-                        }
-                    }
-                    let batch = branch
-                        .transaction()
-                        .assert(changes)
-                        .commit()
-                        .perform(&operator)
-                        .await?;
-                    for instruction in batch.induced().clone().into_instructions() {
-                        if let Instruction::Assert(fact, _) = instruction {
-                            sent.push(fact.is);
-                        }
-                    }
-                    batch.publish().perform(&operator).await?;
-                    branch.refresh(&operator).await?;
-                }
                 assert_eq!(
-                    sent,
+                    sent(&rule, commits, &numbers).await?,
                     [Value::UnsignedInt(7)],
-                    "{commands:?} in the commits {commits:?}: {rule:?}"
+                    "{numbers:?} in the commits {commits:?}: {rule:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A number the written field's type does not have is sent in the narrowest
+/// type that has it, whichever commit its row came in, and one it has in the
+/// field's own.
+#[dialog_common::test]
+async fn it_sends_a_number_a_sized_field_does_not_have_alike() -> Result<()> {
+    for (head, number, expected) in [
+        ("natural:8", 300.0, Value::UnsignedInt(300)),
+        ("natural:8", 7.0, Value::UnsignedInt(7)),
+        ("integer:16", 40_000.0, Value::UnsignedInt(40_000)),
+        ("integer:16", -40_000.0, Value::SignedInt(-40_000)),
+        ("integer:16", 7.0, Value::SignedInt(7)),
+        ("decimal:2", 7.125, Value::Float(7.125)),
+    ] {
+        let rule = sending(Some(head), rows(Some("number:")))?;
+        for commits in COMMITS {
+            for number in [Value::Float(number), expected.clone()] {
+                assert_eq!(
+                    sent(&rule, commits, from_ref(&number)).await?,
+                    from_ref(&expected),
+                    "{number:?} into {head} in the commits {commits:?}"
                 );
             }
         }

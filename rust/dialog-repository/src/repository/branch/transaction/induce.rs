@@ -3155,8 +3155,9 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
 }
 
 /// `value` as a write of the type `kind` holds it: a number in the type, or
-/// in the narrowest that holds it where `kind` is no one type of number or
-/// nothing says one, and any other value as it is. Never another number.
+/// in the narrowest that holds it where `kind` does not (`300` into
+/// `natural:8`), is no one type of number or nothing says one, and any other
+/// value as it is. Never another number.
 ///
 /// A match holds the number in one type or another: which premise ran first
 /// decides, and whether its row is in this commit, in the type it was
@@ -3188,13 +3189,11 @@ fn held_as(kind: Option<&Kind>, value: Value) -> Value {
             .filter(|number| kind.primitive_part().contains(**number));
         sized(kind) || numbers.count() == 1
     });
-    let viewed = match one {
-        Some(kind) => held(kind),
-        None => NARROWEST_FIRST
-            .into_iter()
-            .find_map(|number| held(&Kind::from(number))),
+    let narrowest = || {
+        let mut numbers = NARROWEST_FIRST.into_iter();
+        numbers.find_map(|number| held(&Kind::from(number)))
     };
-    viewed.unwrap_or(value)
+    one.and_then(&held).or_else(narrowest).unwrap_or(value)
 }
 
 /// Whether applying `instruction` would change the view: asserting a

@@ -4884,7 +4884,8 @@ the rule off, so one command could be sent twice, as the integer `7` and as
 the natural `7`. A number read from one untyped field was sent as `7.0` when
 its row came in the commit that set the rule off, and as `7` when it was there
 before. A number a rule writes is now held in the type the written field
-declares.
+declares, and in the narrowest type that holds it where that type does not:
+`300` written into a `natural:8` is `Value::UnsignedInt(300)`.
 
 What this changes for you:
 
