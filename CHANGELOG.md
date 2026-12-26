@@ -2392,6 +2392,38 @@ switched off what worked before the peer's rule came.
   write, so until every replica is upgraded two may set aside different
   rules of one cycle. Nothing stored differs by it.
 
+### Breaking: two optional reads may not share a layer that nothing else says
+
+[#1963](https://github.com/dialog-db/dialog-db/pull/1963), for [#1929](https://github.com/dialog-db/dialog-db/issues/1929).
+
+A read of what may be missing can name the layer it reads by a variable, the
+cause of the fact it finds, or whether that was deduced. Where two such reads
+share the variable and no other premise binds it, nothing says what it is
+when one of them finds nothing. The rule answered by which read ran first:
+a person with a nickname and no email had a nickname in one order and none
+in the other. Such a rule is refused when it is compiled.
+
+What this changes for you:
+
+- `(?p :app/nick (option ?n) :in ?l) (?p :app/email (option ?e) :in ?l)` is
+  refused in a `deduce`, a `concept` and an `induce`, with
+  `Error::SharedOptional`, in the same words in every order. In the Rust API
+  it is `TypeError::Unsettled`. Add a premise that says `?l`, or use two
+  variables.
+- Where another premise binds the variable, both reads wait for it. They did
+  for a layer, and do for a `cause` and for `deduced` too.
+- One such read alone, whose layer nothing else names, is accepted as before:
+  it has one answer in every order.
+
+Why: no order of the premises may change an answer.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored rule of this shape, which 0.5.0 could
+  write with the Rust API, is set aside when it is read: it concludes nothing,
+  and `dialog.rule/invalid` says why. Submit it again with the premise that
+  says the layer.
+
 ### A merge on a replica that holds part of the tree fetches what the two sides changed
 
 [#1323](https://github.com/dialog-db/dialog-db/pull/1323), for [#1313](https://github.com/dialog-db/dialog-db/issues/1313).
