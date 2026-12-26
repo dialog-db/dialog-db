@@ -561,7 +561,7 @@ impl Wake for Arrival {
 /// fetch the work beside it issues meanwhile belongs to it. Polls, so
 /// what a slow machine does between two of them does not count.
 #[cfg(not(target_arch = "wasm32"))]
-const SETTLED: usize = 64;
+pub(crate) static SETTLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(64);
 /// How often a full round is looked at again before it is answered. Each
 /// look waits for a turn of the browser's event loop, some milliseconds, so
 /// fewer of them give the work beside the round its time.
@@ -639,7 +639,7 @@ impl<'a> InRound<'a> {
                 } else {
                     (settled, joined) = (0, state.open.len());
                 }
-                if settled == SETTLED {
+                if settled >= SETTLED.load(Ordering::SeqCst) {
                     state.answer();
                     return;
                 }
@@ -1670,7 +1670,7 @@ mod tests {
         let (done, waits) = oneshot::channel();
         // Answered from elsewhere, as by the thread that reads a file.
         let elsewhere = async {
-            for _ in 0..SETTLED * 4 {
+            for _ in 0..SETTLED.load(Ordering::SeqCst) * 4 {
                 look_away().await;
             }
             let _ = done.send(());

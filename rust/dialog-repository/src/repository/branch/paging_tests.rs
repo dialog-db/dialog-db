@@ -1375,3 +1375,50 @@ async fn zz_window_trace() -> Result<()> {
     }
     Ok(())
 }
+
+/// A probe of #1897, not to land: how the trips `in_rounds` counts depend on
+/// how long it waits before it answers a round.
+#[dialog_common::test]
+async fn zz_window_settled() -> Result<()> {
+    use crate::helpers::Order as Answered;
+    use crate::repository::branch::cold_lookup_tests::replica_of;
+    for size in [512, 10_000] {
+        for apart in [false, true] {
+            SPLIT.store(apart, std::sync::atomic::Ordering::SeqCst);
+            for settled in [16, 64, 256, 1024, 8192, 0] {
+                let list = List {
+                    shape: Shape::Derived,
+                    model: MODEL.into(),
+                    size,
+                    order: Order::Written,
+                };
+                let lower = size / 2;
+                let (env, branch) = replica_of(async |upstream, operator| {
+                    list.write(upstream, operator).await?;
+                    list.bound(upstream, operator, lower, lower + WIDTH).await?;
+                    let mut transaction = upstream.transaction();
+                    for rule in list.rules(Held::Fact, lower, lower + WIDTH)? {
+                        transaction = transaction.assert(&rule);
+                    }
+                    transaction.commit().publish().perform(operator).await?;
+                    Ok(())
+                })
+                .await?;
+                let mut subscription = branch.subscribe(list.query()?);
+                let trips = if settled == 0 {
+                    let (answered, rounds) =
+                        env.rounds(Answered::ALL[0], subscription.poll(&env)).await;
+                    answered?;
+                    rounds.len() as u64
+                } else {
+                    crate::helpers::SETTLED.store(settled, std::sync::atomic::Ordering::SeqCst);
+                    let env = env.in_rounds();
+                    subscription.poll(&env).await?;
+                    env.round_trips()
+                };
+                println!("ZS {size} apart={apart} settled={settled}: {trips}");
+            }
+        }
+    }
+    Ok(())
+}
