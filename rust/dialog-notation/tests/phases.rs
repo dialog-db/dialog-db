@@ -338,6 +338,8 @@ fn it_has_a_rule_for_each_written_form_and_no_other() {
                 "concept",
                 "concept",
                 "concept",
+                "concept",
+                "concept",
             ],
         ),
     ];

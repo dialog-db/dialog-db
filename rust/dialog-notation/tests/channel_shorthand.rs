@@ -356,7 +356,7 @@ async fn it_refuses_a_claim_declared_under_a_bang_name() -> Result<()> {
     Ok(())
 }
 
-/// A concept's relation has no `!`: a deduced fact is in no layer.
+/// A concept's relation has no `!`: a fact is deduced in no channel.
 #[dialog_common::test]
 fn it_reads_no_bang_of_a_concept() -> Result<()> {
     let checked = check(

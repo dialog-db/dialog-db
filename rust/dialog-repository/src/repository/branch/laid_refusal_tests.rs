@@ -106,11 +106,7 @@ async fn seeded<S: PeerSpace>(
     branch
         .transaction()
         .assert(the!("x/s").of(alice.clone()).is("one".to_string()))
-        .assert(
-            the!("x/layer")
-                .of(alice.clone())
-                .is("session:".to_string()),
-        )
+        .assert(the!("x/layer").of(alice.clone()).is("session:".to_string()))
         .assert(the!("z/o").of(alice).is("own".to_string()))
         .commit()
         .publish()

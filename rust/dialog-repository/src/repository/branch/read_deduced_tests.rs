@@ -351,7 +351,10 @@ async fn layer_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>
         let memory: Entity = "memory:".parse()?;
         for (layer, rows) in [
             (None, vec![a, b, c]),
-            (Some(memory), if head.is_none() { vec![a, b] } else { vec![] }),
+            (
+                Some(memory),
+                if head.is_none() { vec![a, b] } else { vec![] },
+            ),
             (
                 Some(session_layer()),
                 if head.is_none() {
@@ -1114,10 +1117,11 @@ fn read_of(the: &str, layer: Term<Entity>) -> Premise {
 /// Each premise of a deduction reads the layers it says, whichever layer
 /// the deduction is read in: one naming none reads every layer, and one
 /// written `in: memory:` the primary, a premise that is itself deduced and
-/// one under `unless` alike. What is deduced is in no layer, so a read of it
-/// naming none and one naming the primary answer the same rows, those from
-/// facts of several layers among them, and one naming another layer or
-/// binding it answers none and reports nothing.
+/// one under `unless` alike. What is deduced is in the primary, where a head
+/// saying nothing concludes, so a read of any layer, one naming the primary
+/// and one binding the layer answer the same rows, those from facts of
+/// several layers among them, and one naming another layer answers none and
+/// reports nothing.
 async fn premise_layers_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
@@ -1221,10 +1225,10 @@ async fn premise_layers_scenario<S: PeerSpace>(
     ] {
         for (layer, rows) in [
             (Term::blank(), rows.clone()),
-            (Term::from(memory.clone()), rows),
+            (Term::from(memory.clone()), rows.clone()),
             (Term::from(session_name.clone()), vec![]),
             (Term::from(state.clone()), vec![]),
-            (Term::var("where"), vec![]),
+            (Term::var("where"), rows),
         ] {
             let read = read_of(the, layer.clone());
             assert_eq!(

@@ -24,7 +24,7 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
-use crate::{Branch, session_layer};
+use crate::{Branch, memory_layer, session_layer};
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -491,7 +491,8 @@ async fn subscribed_scenario<S: PeerSpace>(
 
 /// [`facts`] on the primary and others on the session, a subject naming
 /// another value there among them, each rule matching in one layer at a
-/// time. What it concludes is in no layer: a read in one finds none.
+/// time. What it concludes is in memory, where its head puts it, whichever
+/// layer it matched in: a read binding the layer finds it there alone.
 async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     let mut failed = Vec::new();
     let (one, many) = (rules_in_each_layer("one")?, rules_in_each_layer("many")?);
@@ -534,7 +535,12 @@ async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
                 .perform(session)
                 .try_vec()
                 .await?;
-            assert!(placed.is_empty(), "{name}, in a layer: {placed:?}");
+            assert!(
+                placed
+                    .iter()
+                    .all(|row| row.get("where") == Some(&Value::Entity(memory_layer()))),
+                "{name}, in a layer: {placed:?}"
+            );
 
             let names = ["this", "value"];
             let premise = Premise::Assert(Proposition::Concept(asking("z/u")?));
@@ -545,6 +551,7 @@ async fn layered_scenario<S: PeerSpace>(session: &Peer<S, Session>, peer: &Peer<
                 .try_vec()
                 .await;
             read.push(rows.map(|rows| {
+                assert_eq!(placed.len(), rows.len(), "{name}, in a layer");
                 let mut listed: Vec<String> = rows
                     .iter()
                     .map(|row| format!("{:?}", names.map(|name| row.get(name))))

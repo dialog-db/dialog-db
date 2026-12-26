@@ -14,6 +14,47 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a rule concludes in the layer its head says
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
+
+A `deduce` or a `concept` concludes in `:memory`, or in the layer its head
+names: `:in :session`, or any other memory or session layer. A variable makes
+the rule one of every layer: `(deduce (?d :a/x ?v :in ?l) (?d :a/y ?v :in ?l))`
+concludes each fact in the layer its premise was read in. A rule may read one
+layer and conclude in another. A channel is refused, as before.
+
+This replaces "what a definition derives is in no layer" of
+[#1591](https://github.com/dialog-db/dialog-db/pull/1591), below.
+
+What this changes for you:
+
+- A read `:in ?layer` finds what is derived too, and binds the layer it is in.
+  It found stored facts only.
+- A read of a concept `:in` a layer is accepted, and finds what the concept
+  concludes there. It was refused, `Error::InNoLayer`, which a view's still is.
+- A relation of one value holds one in each layer, so a rule may conclude
+  `(?d :a/title ?t :in ?l)` from `(?d :b/title ?t :in ?l)`.
+- Two fields of one attribute in different layers are a head that runs.
+- A head bound to a text is refused when it is written, and one bound to a
+  channel or to an entity that names no layer concludes nothing while it is.
+- In Rust, `RuleError::Placed` is the refusal of a head naming what is no
+  layer. It was of a head naming any. `Unsayable::LayeredConclusion` is
+  `Unsayable::ChannelConclusion`.
+- A rule that reads itself through a concept of several fields, binding the
+  layer of one, is set aside, as one that reads itself under `unless` is.
+
+Why: rules derive across layers, from a stored fact and a draft in the session,
+and what they conclude has to have a place a reader can name.
+
+#### Compatibility and migration
+
+- A rule whose head names no layer keeps its identity and its answers. Nothing
+  is rewritten, and there is nothing to run.
+- A rule whose head names a layer, which this release set aside until now and
+  0.5.0 refuses to commit, runs once it is read. Release 0.5.0 sets such a rule
+  aside, `placed`, and answers the rest as before.
+
 ### A relation a concept derives is written as any other
 
 [#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
@@ -4281,7 +4322,7 @@ shape that a replica already holds, or that a peer sends, is set aside and
 reported as before. It refuses no commit, not even one that writes it again. A
 new rule that closes such a cycle with it is refused.
 
-### Breaking: a premise of a definition that names no layer reads `:memory`, and what a definition derives is in no layer
+### Breaking: a premise of a definition that names no layer reads `:memory`
 
 [#1591](https://github.com/dialog-db/dialog-db/pull/1591), for [#1261](https://github.com/dialog-db/dialog-db/issues/1261).
 
@@ -4291,12 +4332,9 @@ in `!` reads `:channel`. It is so whatever reads the definition, at any depth,
 in a fold, under `unless`, for an optional premise and on a cycle of rules. It
 read every layer, or the layer the definition was read in.
 
-What a definition derives is stored in no layer. A read finds it that names no
-layer, `:in :memory` or `:in _`; any other layer, and `:in ?layer`, find stored
-facts only. A variable tied to the primary is the primary, so
-`(?l = :memory) (?t :title ?v :in ?l)` finds what is derived, while
-`(?t :at ?l) (?t :title ?v :in ?l)`, whose layer a fact gives, finds stored facts
-only where that layer is `:memory` too.
+What a definition whose head names no layer derives is in the primary. A read
+finds it that names no layer, `:in :memory`, `:in _` or `:in ?layer`, and one of
+any other layer does not.
 
 With the titles `"mem1"` of `t:1` and `"mem2"` of `t:2` in the primary, and
 `"ses1"` of `t:1` and `"ses3"` of `t:3` in the session, a concept of a title:
@@ -4313,10 +4351,8 @@ What this changes for you:
 - A definition that has to see the session, a durable layer or every layer
   says so on its premises, `:in :session` or `:in _`. Writing it on the read of
   the definition does not do it.
-- A read of a definition `:in` a layer other than the primary, or `:in ?layer`,
-  is refused at the check with `Error::InNoLayer` where the relation is
-  only ever a definition's. Where a `claim` lets it hold stored facts, the read
-  finds those.
+- A read of a view `:in` a layer other than the primary, or `:in ?layer`, is
+  refused at the check with `Error::InNoLayer`.
 - A recursive definition follows the primary's facts alone unless its premises
   name another layer. It followed every layer's.
 - A rule built in Rust whose premise names no layer reads every layer, as it

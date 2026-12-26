@@ -24,8 +24,8 @@ pub use rules::{ConceptRules, Exact, Installed};
 use std::fmt;
 
 use crate::attribute::layer::{HeadLayer, layer_slot};
-use crate::attribute::{LayersRead, The};
 use crate::attribute::query::all::{pushes_interval, read_kind};
+use crate::attribute::{LayersRead, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::corpus::{CorpusRelation, Type, Value};
 use crate::error::TypeError;
@@ -331,6 +331,7 @@ fn merge_parameters(
     exact: &[String],
 ) -> Result<Option<Match>, EvaluationError> {
     let mut merged = base.clone();
+    let mut cited = None;
 
     for (param_name, user_param) in terms.iter() {
         if matches!(user_param, Term::Constant(_)) {
@@ -360,6 +361,7 @@ fn merge_parameters(
                     && let Some(standing) = result.held_standing(param_name)
                 {
                     merged.cite_held_standing(name, standing);
+                    cited = Some(standing.newest);
                 }
             }
             Err(error) => {
@@ -369,7 +371,7 @@ fn merge_parameters(
             }
         }
     }
-    merged.adopt_citations(result);
+    merged.adopt_citations(result, cited);
 
     Ok(Some(merged))
 }
@@ -1999,6 +2001,9 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
+        // A read in a layer no rule concludes in is of stored facts alone, and
+        // on no cycle.
+        let rules = rules.concluding_in(&LayersRead::of(&self.predicate, Some(&self.terms)));
         if rules.recursion().is_some() {
             let asks = self.terms.get(DEDUCED).is_some() || self.terms.get(CAUSE).is_some();
             if asks {
@@ -2874,8 +2879,8 @@ fn merge_candidate(
         return Ok(None);
     };
     match &candidate.source {
-        Source::Owned(source) => merged.adopt_citations(source),
-        Source::Shared(rows, index) => merged.adopt_citations(&rows[*index]),
+        Source::Owned(source) => merged.adopt_citations(source, None),
+        Source::Shared(rows, index) => merged.adopt_citations(&rows[*index], None),
         Source::Folded => {}
     }
     // The value stands as the claim it was elected as, stored or derived,

@@ -249,7 +249,7 @@ fn probe<'a, T>(entries: &'a [(Arc<str>, T)], key: &str) -> Option<&'a T> {
 /// newest, and the one drawn from the newest claim, mostly the same.
 #[derive(Clone, Copy)]
 pub(crate) struct Held<'a> {
-    newest: &'a Standing,
+    pub(crate) newest: &'a Standing,
     drawn: &'a Standing,
 }
 
@@ -480,7 +480,8 @@ impl Match {
     /// from: every claim it cites that this row does not, and
     /// the newest standing, so the row it merges into stands as it does. It
     /// is held under no variable, as the scope's are not this row's.
-    pub(crate) fn adopt_citations(&mut self, other: &Match) {
+    /// `cited` is a standing of `other` this row cites already.
+    pub(crate) fn adopt_citations(&mut self, other: &Match, cited: Option<&Standing>) {
         for (name, claim) in other.claims() {
             if !self.cites(name) {
                 self.claims.push((name.clone(), claim.clone()));
@@ -488,7 +489,9 @@ impl Match {
         }
         // The row's own are asked alone: one its frame holds as new costs
         // an entry here, and what is asked of a row is the newest of all.
-        if let Some(newest) = other.newest() {
+        if let Some(newest) = other.newest()
+            && !cited.is_some_and(|cited| ptr::eq(cited, newest))
+        {
             self.stand_as_new(newest);
         }
     }
@@ -531,10 +534,12 @@ impl Match {
     /// another row holds.
     #[inline]
     pub(crate) fn cite_held_standing(&mut self, variable: &Arc<str>, held: Held<'_>) {
-        if ptr::eq(held.newest, held.drawn) && self.frame.is_some() | !self.standings.is_empty() {
+        if self.standings.is_empty() && self.frame.is_none() {
+            self.standings.push((variable.clone(), held.standing()));
+        } else if ptr::eq(held.newest, held.drawn) {
             self.cite_ranked(variable, held.newest);
         } else {
-            self.cite_variable_standing(variable, held.standing());
+            self.cite_ranked(variable, &held.standing());
         }
     }
 
@@ -1333,7 +1338,7 @@ mod tests {
         }
 
         let mut caller = citing(&old);
-        caller.adopt_citations(&citing(&new));
+        caller.adopt_citations(&citing(&new), None);
         assert_eq!(caller.standing_of(&name).as_ref(), Some(&old));
         assert_eq!(caller.standing().as_ref(), Some(&new));
     }

@@ -750,9 +750,8 @@ impl DynamicAttributeQuery {
     /// collection's attribute concept as a concept premise, and none is
     /// built for it here.
     pub(crate) fn unrewritten_collection_read(&self) -> Option<CollectionRead> {
-        let asks = !self.cause().is_blank()
-            || !self.deduced().is_blank()
-            || self.layer().name().is_some();
+        let asks =
+            !self.cause().is_blank() || !self.deduced().is_blank() || self.layer().name().is_some();
         if matches!(self.the(), Term::Constant(_)) && !asks {
             return None;
         }

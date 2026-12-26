@@ -165,7 +165,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 
 /// Refuse a deduction of a relation holding one value a subject whose
 /// one definition would give a subject several candidates: a head field
-/// its premises do not determine from the subject is
+/// its premises do not determine from the subject and its layer is
 /// [`ShapeError::Undetermined`](crate::view::shape::ShapeError), as it is
 /// for a view, which is such a rule. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
@@ -192,11 +192,14 @@ fn singular(
         if fact.selector != Selector::One {
             continue;
         }
-        if let Some(hole) =
-            crate::view::shape::undetermined(&fact.of, &fact.is, &premises, &|relation| {
-                functional.contains(relation)
-            })
-        {
+        let hole = crate::view::shape::undetermined(
+            &fact.of,
+            &fact.layer,
+            &fact.is,
+            &premises,
+            &|relation| functional.contains(relation),
+        );
+        if let Some(hole) = hole {
             return Err(crate::view::shape::ShapeError::Undetermined(hole).into());
         }
     }

@@ -2230,13 +2230,14 @@ fn determined(
 }
 
 /// The first variable of `value`, the head value of a rule of a relation
-/// holding one value a subject `subject`, that `premises` do not
-/// determine from the subject: one definition would give one subject
-/// several candidates for it. A head that elects, `(max ?rank)` or
+/// holding one value a subject `subject` in each layer, that `premises` do
+/// not determine from the subject and the `layer` the head concludes in: one
+/// definition would give one subject several candidates for it there. A head that elects, `(max ?rank)` or
 /// `(min ?rank)`, picks one whole candidate itself, and has none; an
 /// aggregate gathers what it holds into one value.
 pub(crate) fn undetermined(
     subject: &Syntax,
+    layer: &Syntax,
     value: &Syntax,
     premises: &[Syntax],
     functional: &dyn Fn(&str) -> bool,
@@ -2244,7 +2245,8 @@ pub(crate) fn undetermined(
     if elects(value) {
         return None;
     }
-    let fixed: BTreeSet<String> = names(subject).into_iter().collect();
+    let given = [subject, layer];
+    let fixed: BTreeSet<String> = given.into_iter().flat_map(names).collect();
     let fixed = determined(&fixed, premises, functional);
     let mut shown = Vec::new();
     bare(value, &mut shown);

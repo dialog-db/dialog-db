@@ -19,8 +19,8 @@
 //! So the rule's identity is what it was, and two documents writing one
 //! rule under different names write one rule holding two values of the
 //! attribute. A map carries the names refusals print, names only, for
-//! now: the layer variable of a deduction's head, which a placed refusal
-//! names ([`printed`]). Any other rule holds none. A commit refuses such
+//! now: the layer variable of a deduction's head where it is no layer,
+//! which a placed refusal names ([`printed`]). Any other rule holds none. A commit refuses such
 //! a deduction, so no rule a commit installs stores a map: the commit and
 //! a query a rule is laid over read the map the rule brings with it, and
 //! a stored map is what a peer or another release wrote.
@@ -298,9 +298,10 @@ struct DecodedName {
 /// The variables, as written, a source map of a deduction holds: those
 /// a report about the stored rule prints. One report prints a variable,
 /// a placed refusal (`RuleError::Placed` in dialog-repository), and it
-/// prints the layer variable of a deduction's head (`:in ?layer`). No
-/// report prints an induction's variables, or a variable in a premise,
-/// so those rules write no map. A report that comes to print another
+/// prints the layer variable of a deduction's head (`:in ?layer`) where
+/// its body binds it to no layer. A deduction whose head names a layer is
+/// not refused for it, and no report prints an induction's variables, or a
+/// variable in a premise, so those rules write no map. A report that comes to print another
 /// variable adds it here.
 pub(crate) fn printed(conclusion: &ConceptDescriptor, writes: Option<&Writes>) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
@@ -453,7 +454,8 @@ mod tests {
     }
 
     /// `mail/body` of each titled document: the head written `in` `head`
-    /// (a constant, or a variable `doc/layer` binds) where given, and the
+    /// (a constant, or a variable `doc/layer` binds to a text, which is no
+    /// layer) where given, and the
     /// title read `in` the variable `read` where given.
     fn body(head: Option<serde_json::Value>, read: Option<&str>) -> serde_json::Value {
         let mut title = serde_json::json!({ "the": "doc/title", "as": "text:" });
@@ -468,7 +470,7 @@ mod tests {
         if let Some(head) = head {
             if head.is_object() {
                 when.push(serde_json::json!({
-                    "assert": { "with": { "layer": { "the": "doc/layer", "as": "entity:" } } },
+                    "assert": { "with": { "layer": { "the": "doc/layer", "as": "text:" } } },
                     "where": { "this": var("this"), "layer": head.clone() }
                 }));
             }
@@ -509,11 +511,18 @@ mod tests {
     }
 
     /// A rule naming no variable a report prints has no map: a deduction
-    /// into no layer or a constant one, one reading in a layer variable,
-    /// and an induction into a layer variable.
+    /// into no layer or a constant one, one into a layer its body binds, one
+    /// reading in a layer variable, and an induction into a layer variable.
     #[dialog_common::test]
     fn it_maps_nothing_a_report_does_not_print() {
+        let mut bound = body(Some(var("layer")), None);
+        bound["when"][1]["assert"]["with"]["layer"]["as"] = "entity:".into();
+        let bound: DeductiveRule = serde_json::from_value(serde_json::json!({
+            "deduce": { "with": bound["with"] }, "when": bound["when"]
+        }))
+        .expect("a deduction");
         for rule in [
+            bound,
             deduction(None, None),
             deduction(Some("session:x".into()), None),
             deduction(None, Some("at")),
@@ -557,7 +566,7 @@ mod tests {
                     "where": { "this": var("this"), "title": var(text) }
                 }),
                 serde_json::json!({
-                    "assert": { "with": { "layer": { "the": "doc/layer", "as": "entity:" } } },
+                    "assert": { "with": { "layer": { "the": "doc/layer", "as": "text:" } } },
                     "where": { "this": var("this"), "layer": var(layer) }
                 }),
             ];

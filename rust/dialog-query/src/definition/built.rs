@@ -82,7 +82,9 @@ impl TryFrom<&DeductiveRule> for Definition {
         let assert = body.writes(&mut when, &writes.assert, folds, |layer| match layer {
             // Where a conclusion that says no layer is.
             Layer::Named(layer) if layer == dialog_corpus::memory_layer() => Ok(Layer::Unsaid),
-            Layer::Named(layer) if dialog_corpus::is_channel(&layer) => Err(Unsayable::ChannelConclusion),
+            Layer::Named(layer) if dialog_corpus::is_channel(&layer) => {
+                Err(Unsayable::ChannelConclusion)
+            }
             layer => Ok(layer),
         })?;
         Ok(Definition::Deduce(Deduce { when, assert }))

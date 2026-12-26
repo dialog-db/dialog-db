@@ -2,9 +2,10 @@
 //! the primary where a member names no layer (the maintainer's rule, #1261),
 //! the layer it names, and every layer where it says `:in _` (#1139),
 //! optional, folded, under `unless`, on a cycle of rules, and at any depth
-//! alike. What a concept answers is in no layer, so a read of it naming no
-//! layer, one naming `:memory` and one `:in _` answer the same, and one
-//! naming another layer is refused (`definition_layer`).
+//! alike. What a concept whose head names no layer answers is in the
+//! primary, so a read of it naming no layer, one naming `:memory` and one
+//! `:in _` answer the same, and one naming another layer finds nothing
+//! (`definition_layer`).
 
 #![allow(deprecated)]
 

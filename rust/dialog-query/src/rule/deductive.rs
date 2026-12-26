@@ -304,87 +304,86 @@ impl DeductiveRule {
         // The premises that split a keyed read's attribute into its key,
         // which the read of the collection binds instead.
         let mut splits: BTreeSet<usize> = BTreeSet::new();
-        let mut read = |query: &AttributeQuery,
-                        optional: bool,
-                        at: Option<usize>|
-         -> Option<Proposition> {
-            // A read of written facts alone is the scan it is. A read
-            // asking for a fact's cause, its layer or whether it was deduced
-            // stays an attribute read, which reads the deduced facts
-            // beside the written ones as it is evaluated and binds what
-            // it asks of each (see `AttributeQuery::evaluate`).
-            if query.written_only()
-                || !query.cause().is_blank()
-                || !query.deduced().is_blank()
-                || query.layer().name().is_some()
-            {
-                return None;
-            }
-            // A read of a relation some rule derives reads its attribute
-            // concept. A read of an entry of a keyed collection some rule
-            // concludes entries of reads the collection's, at the key the
-            // entry's attribute names, or at each key where a variable
-            // attribute reads any entry: the key the premise splitting it
-            // off binds, which the collection's read binds instead.
-            let (relation, key) = match query.the() {
-                Term::Constant(the) => {
-                    let relation = The::from(Relation::try_from(the.clone()).ok()?);
-                    if derived(&relation) {
-                        if collections {
-                            return None;
+        let mut read =
+            |query: &AttributeQuery, optional: bool, at: Option<usize>| -> Option<Proposition> {
+                // A read of written facts alone is the scan it is. A read
+                // asking for a fact's cause, its layer or whether it was deduced
+                // stays an attribute read, which reads the deduced facts
+                // beside the written ones as it is evaluated and binds what
+                // it asks of each (see `AttributeQuery::evaluate`).
+                if query.written_only()
+                    || !query.cause().is_blank()
+                    || !query.deduced().is_blank()
+                    || query.layer().name().is_some()
+                {
+                    return None;
+                }
+                // A read of a relation some rule derives reads its attribute
+                // concept. A read of an entry of a keyed collection some rule
+                // concludes entries of reads the collection's, at the key the
+                // entry's attribute names, or at each key where a variable
+                // attribute reads any entry: the key the premise splitting it
+                // off binds, which the collection's read binds instead.
+                let (relation, key) = match query.the() {
+                    Term::Constant(the) => {
+                        let relation = The::from(Relation::try_from(the.clone()).ok()?);
+                        if derived(&relation) {
+                            if collections {
+                                return None;
+                            }
+                            (relation, None)
+                        } else {
+                            let (collection, key) = query.collection()?;
+                            if !derived(&collection) {
+                                return None;
+                            }
+                            (collection, Some(Term::Constant(Value::String(key?))))
                         }
-                        (relation, None)
-                    } else {
-                        let (collection, key) = query.collection()?;
+                    }
+                    Term::Variable {
+                        name: Some(name), ..
+                    } => {
+                        let at = at?;
+                        let (collection, _) = query.collection()?;
                         if !derived(&collection) {
                             return None;
                         }
-                        (collection, Some(Term::Constant(Value::String(key?))))
+                        let (split, key) = key_split(body, self.conclusion(), at, name)?;
+                        splits.extend(split);
+                        (collection, Some(key))
                     }
-                }
-                Term::Variable {
-                    name: Some(name), ..
-                } => {
-                    let at = at?;
-                    let (collection, _) = query.collection()?;
-                    if !derived(&collection) {
-                        return None;
+                    _ => return None,
+                };
+                let value = if optional {
+                    let kind = query
+                        .is()
+                        .kind()
+                        .unwrap_or_else(|| Kind::from(Primitive::ALL))
+                        .optional();
+                    match query.is().name() {
+                        Some(name) => Term::<Any>::typed_var(name, kind),
+                        None => Term::blank(),
                     }
-                    let (split, key) = key_split(body, self.conclusion(), at, name)?;
-                    splits.extend(split);
-                    (collection, Some(key))
+                } else {
+                    query.is().clone()
+                };
+                let mut terms = Parameters::new();
+                terms.insert("this".to_string(), query.of().clone().into());
+                terms.insert(ConceptDescriptor::VALUE.to_string(), value);
+                if let Some(key) = key {
+                    terms.insert(The::key_operand(ConceptDescriptor::VALUE), key);
                 }
-                _ => return None,
-            };
-            let value = if optional {
-                let kind = query
-                    .is()
-                    .kind()
-                    .unwrap_or_else(|| Kind::from(Primitive::ALL))
-                    .optional();
-                match query.is().name() {
-                    Some(name) => Term::<Any>::typed_var(name, kind),
-                    None => Term::blank(),
+                let mut attribute =
+                    AttributeDescriptor::over(relation, "", query.cardinality(), None);
+                if let layer @ Term::Constant(_) = query.layer() {
+                    attribute = attribute.in_layer(layer.clone());
                 }
-            } else {
-                query.is().clone()
+                let field = ConceptFieldDescriptor::required(attribute);
+                Some(Proposition::Concept(ConceptQuery {
+                    terms,
+                    predicate: ConceptDescriptor::of_attribute(&field),
+                }))
             };
-            let mut terms = Parameters::new();
-            terms.insert("this".to_string(), query.of().clone().into());
-            terms.insert(ConceptDescriptor::VALUE.to_string(), value);
-            if let Some(key) = key {
-                terms.insert(The::key_operand(ConceptDescriptor::VALUE), key);
-            }
-            let mut attribute = AttributeDescriptor::over(relation, "", query.cardinality(), None);
-            if let layer @ Term::Constant(_) = query.layer() {
-                attribute = attribute.in_layer(layer.clone());
-            }
-            let field = ConceptFieldDescriptor::required(attribute);
-            Some(Proposition::Concept(ConceptQuery {
-                terms,
-                predicate: ConceptDescriptor::of_attribute(&field),
-            }))
-        };
         let mut rewritten = false;
         let mut premises: Vec<Option<Premise>> = Vec::with_capacity(body.len());
         for (at, premise) in body.iter().enumerate() {
@@ -450,13 +449,19 @@ impl DeductiveRule {
                     .map(String::from),
             )
             .collect();
-        // What it folds is in the layer its body binds, so it folds each
+        // What it concludes is in the layer its body binds, so it folds each
         // layer by itself.
-        if let Some(layer) = self.write_layer().and_then(Term::name)
-            && !reduced(layer)
-            && !groups.iter().any(|group| group == layer)
+        for layer in self
+            .concluded()
+            .iter()
+            .filter_map(|field| field.descriptor().layer())
         {
-            groups.push(layer.to_string());
+            if let Some(layer) = layer.name()
+                && !reduced(layer)
+                && !groups.iter().any(|group| group == layer)
+            {
+                groups.push(layer.to_string());
+            }
         }
         Some(Reduce::new(groups, self.analysis.reduce.clone()))
     }
@@ -974,13 +979,15 @@ impl DeductiveRule {
     /// analysis where the written spelling is the working one) against the
     /// canonical labelling of that spelling. The labelling is not kept: it
     /// is taken again here, and only for a rule whose head names a layer
-    /// variable, the one name a report prints; it is checked to spell the
-    /// rule's identity, so the map names what the stored body holds.
-    /// `None` for every other rule, and for one decoded from a current
-    /// body, which holds no name as written.
+    /// variable that is no layer ([`misplaced`](Self::misplaced)), the one
+    /// name a report prints; it is checked to spell the rule's identity, so
+    /// the map names what the stored body holds. `None` for every other
+    /// rule, and for one decoded from a current body, which holds no name
+    /// as written.
     ///
     /// [`Authored`]: crate::rule::analyzer::Authored
     pub fn source_map(&self) -> Option<SourceMap> {
+        self.misplaced()?;
         let analysis = &*self.analysis;
         let authored = analysis.authored.as_deref();
         let writes = authored
@@ -1488,7 +1495,12 @@ impl DeductiveRule {
             let layer = field.descriptor().layer();
             layer.is_some_and(|layer| layer.name().is_some())
         };
-        if self.conclusion().with().iter().any(|(_, field)| bound(field)) {
+        if self
+            .conclusion()
+            .with()
+            .iter()
+            .any(|(_, field)| bound(field))
+        {
             return Ok(None);
         }
         // A field read in a variable layer (`in: ?where`) asks each row's

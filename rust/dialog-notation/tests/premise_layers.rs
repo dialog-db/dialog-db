@@ -130,10 +130,10 @@ const CHAIN: &str = "(deduce (?t :h/j* ?x) (?t :h/i* ?x))
 (deduce (?t :h/k* ?x) (?t :h/j* ?x :in _))";
 
 /// Each way a read finds what a definition deduces.
-const READS: [&str; 3] = ["", " :in :memory", " :in _"];
+const READS: [&str; 4] = ["", " :in :memory", " :in _", " :in ?l"];
 
 /// Over `rules` and `writes`, each of `relations` answers `7` once to every
-/// read that finds what is deduced, and nothing to one binding the layer.
+/// read that finds what is deduced.
 async fn answers_once(rules: &str, writes: &[&str], relations: &[&str]) -> Result<()> {
     let mut replica = Replica::open(&format!("{CLAIMS}\n{rules}")).await?;
     for write in writes {
@@ -148,9 +148,6 @@ async fn answers_once(rules: &str, writes: &[&str], relations: &[&str]) -> Resul
                 "{select} over\n{rules}\n{writes:?}"
             );
         }
-        let select = format!("(select (?t :{relation} ?x :in ?l))");
-        let placed = replica.rows(&select).await?;
-        assert!(placed.is_empty(), "{select}: {placed:?}");
     }
     Ok(())
 }

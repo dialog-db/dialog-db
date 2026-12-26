@@ -265,7 +265,9 @@ impl Layer {
             Layer::Unsaid => !layered,
             Layer::Variable(_) => true,
             Layer::Named(layer) => {
-                layered || !(*layer == dialog_corpus::memory_layer() || dialog_corpus::is_channel(layer))
+                layered
+                    || !(*layer == dialog_corpus::memory_layer()
+                        || dialog_corpus::is_channel(layer))
             }
         }
     }

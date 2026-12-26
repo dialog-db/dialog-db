@@ -129,8 +129,8 @@ async fn it_drops_what_a_recursive_rule_reaches() -> Result<()> {
 
 /// An `unless` that reads in the layer each row was read in drops a row
 /// only for what that layer answers, and for all it answers: a value two
-/// layers hold drops the rows of both. What a rule deduces is in no layer, so
-/// it drops none. A row says no layer, so a thing is answered while either of
+/// layers hold drops the rows of both. What a rule deduces is in the primary,
+/// so it drops the primary's rows alone. A row says no layer, so a thing is answered while either of
 /// its rows is kept.
 #[dialog_common::test]
 async fn it_drops_in_the_layer_each_row_is_read_in() -> Result<()> {

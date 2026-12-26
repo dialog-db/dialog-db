@@ -26,7 +26,7 @@ use serde_json::{Value as Json, json};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{arrive, test_repo};
-use crate::{Branch, CommitError, RuleError, session_layer};
+use crate::{Branch, CommitError, RuleError, memory_layer, session_layer};
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -430,8 +430,8 @@ async fn subscribed_scenario<S: PeerSpace>(
     Ok(())
 }
 
-/// What `rule` concludes over two layers, sorted. It is in no layer: a read
-/// in one finds none. The primary holds [`seeded`]'s facts and the session holds
+/// What `rule` concludes over two layers, sorted. It is in memory, where
+/// its head puts it: a read binding the layer finds it there alone. The primary holds [`seeded`]'s facts and the session holds
 /// `x/n`, `x/s` and `x/which` of `id:a` as the primary does, `x/s` of it
 /// once more with another value, and `x/s` of `id:b`.
 async fn over_two_layers<S: PeerSpace>(
@@ -484,7 +484,12 @@ async fn over_two_layers<S: PeerSpace>(
         .perform(session)
         .try_vec()
         .await?;
-    assert!(placed.is_empty(), "in a layer: {placed:?}");
+    assert!(
+        placed
+            .iter()
+            .all(|row| row.get("where") == Some(&Value::Entity(memory_layer()))),
+        "in a layer: {placed:?}"
+    );
     let read = Premise::Assert(Proposition::Concept(asking("z/u")?));
     let rows = stack
         .query()
@@ -492,6 +497,7 @@ async fn over_two_layers<S: PeerSpace>(
         .perform(session)
         .try_vec()
         .await?;
+    assert_eq!(placed.len(), rows.len(), "in a layer");
     let mut listed: Vec<String> = rows
         .iter()
         .map(|row| format!("{:?} {:?}", row.get("this"), row.get("value")))

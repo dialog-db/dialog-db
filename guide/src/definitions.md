@@ -218,7 +218,7 @@ The concept takes the same steps. It expands to a `deduce`, since what it derive
    :assert #{(?item :grocery/item {:name ?name :done ?done})}})
 ```
 
-The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in no layer, so the canonical form writes `_` where the layer of its conclusion would stand.
+The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
 If a head holds `(max ?x)`, the concept picks: `(concept (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
 

@@ -472,10 +472,9 @@ impl Display for RuleError {
             RuleError::ChannelConclusion { layer } => {
                 write!(f, "the rule concludes a fact in {layer}, a channel")
             }
-            RuleError::Placed { layer } => write!(
-                f,
-                "the rule concludes a fact in {layer}, which is no layer"
-            ),
+            RuleError::Placed { layer } => {
+                write!(f, "the rule concludes a fact in {layer}, which is no layer")
+            }
             RuleError::NeedsUnread { relation } => write!(
                 f,
                 "the rule needs {relation} derived and does not read it by name: read it in \
@@ -608,9 +607,8 @@ pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError
             if let Some(attribute) = reserved_conclusion(&rule) {
                 return Err(RuleError::Reserved { attribute });
             }
-            // A deduced fact is in no layer: a head naming one, a
-            // constant or a variable a premise binds, is no rule here.
-            // A channel is said as such, its own kind.
+            // A deduction concludes in a layer that holds facts: not in a
+            // channel, which its handlers read, and not in what is no layer.
             if let Some(layer) = rule
                 .concluded()
                 .into_iter()
@@ -875,8 +873,8 @@ pub(crate) fn refuse_invalid_rules(
 
 /// Refuse every source map a commit's writes `written` assert, bound for
 /// the primary or into a session or durable layer. A map is written only
-/// beside a rule whose head names a layer variable ([`SourceMap`]), and
-/// every such rule bound there is refused by [`refuse_body`], which runs
+/// beside a rule whose head names a layer variable that is no layer
+/// ([`SourceMap`]), and every such rule bound there is refused by [`refuse_body`], which runs
 /// first and reads the map to say its refusal as written: so no commit
 /// that reaches this check installs a rule carrying a map there, and a
 /// map it asserts there is a write into what Dialog-DB keeps, a hand-made

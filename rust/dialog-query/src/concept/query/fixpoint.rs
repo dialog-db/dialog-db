@@ -1115,7 +1115,10 @@ fn join_in(
     let mut merged = input.clone();
     for (param, term) in terms.iter() {
         let layer = slot.filter(|(slot, _)| slot == param);
-        match (layer.map(|(_, layer)| layer).or_else(|| row.get(param)), term) {
+        match (
+            layer.map(|(_, layer)| layer).or_else(|| row.get(param)),
+            term,
+        ) {
             (Some(value), Term::Variable { name: Some(_), .. }) => {
                 if merged.bind(term, value.clone()).is_err() {
                     return Ok(None);
@@ -1401,8 +1404,9 @@ struct SplitRule {
     /// its rows hold each number as it is stored.
     stored: bool,
     /// The layers the concept's own rule reads its stored facts in, where the
-    /// cycle reads them in several ways.
-    read: Option<LayersRead>,
+    /// cycle reads them in several ways, with the parameter that read binds
+    /// the layer of each fact under, if it does.
+    read: Option<(LayersRead, Option<String>)>,
     /// The layer an installed rule concludes in.
     head: HeadLayer,
     /// Which reads find what the rule concludes ([`Answer::found`]), where
@@ -1493,10 +1497,10 @@ impl SplitRule {
     /// Which reads find what `row`, a row of the body, concludes
     /// ([`Answer::found`]); `None` where it concludes nothing, being bound to
     /// a layer no conclusion can be in.
-    fn found(&self, concept: &ConceptDescriptor, row: &Match) -> Option<Option<Arc<Found>>> {
+    fn found(&self, row: &Match) -> Option<Option<Arc<Found>>> {
         if self.stored {
             // The fact it copies is in the layer the read binds, if it does.
-            let Some((read, slot)) = self.read.as_ref().zip(layer_slot(concept)) else {
+            let Some((read, Some(slot))) = &self.read else {
                 return Some(self.found.clone());
             };
             let Some(Value::Entity(layer)) = row.value_of(slot) else {
@@ -1825,7 +1829,8 @@ where
                 &mut named,
             )?;
             if stored {
-                split.read = Some(layers.clone());
+                let slot = layer_slot(&descriptor).map(str::to_string);
+                split.read = Some((layers.clone(), slot));
                 split.found = Some(Arc::new(Found::Read(layers.clone(), None)));
             }
             split.installed = since;
@@ -2456,7 +2461,7 @@ fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Optio
         fields: fields_of(&member.descriptor, &row, matched),
         row,
         standing: standing_of(&member.descriptor, matched),
-        found: split.found(&member.descriptor, matched)?,
+        found: split.found(matched)?,
         displaced: displaced_by(member, split, matched),
         held: None,
         repeats: false,
@@ -2932,7 +2937,7 @@ where
                 let Some(row) = project(&member.descriptor, &member.operands, &matched) else {
                     continue;
                 };
-                let Some(found) = split.found(&member.descriptor, &matched) else {
+                let Some(found) = split.found(&matched) else {
                     continue;
                 };
                 let fields = fields_of(&member.descriptor, &row, &matched);

@@ -435,6 +435,7 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
     space
         .submit(
             r#"(claim (:doc/note* text) :app.doc/note)
+               (claim (:doc/title text) :app.doc/title)
                (claim (:doc/pick entity) :app.doc/pick)
                (claim (:o/plain* text) :app.o/plain)
                (claim (:o/tab* text) :app.o/tab)
@@ -448,7 +449,7 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
                (deduce (?d :o/plain* ?n) (?d :doc/note* ?n :in :session))
                (deduce (?d :o/tab* ?n :in :session) (?d :doc/note* ?n :in :memory))
                (deduce (?d :o/same* ?n :in ?l) (?d :doc/note* ?n :in ?l))
-               (deduce (?d :o/one ?n :in ?l) (?d :doc/note* ?n :in ?l))
+               (deduce (?d :o/one ?n :in ?l) (?d :doc/title ?n :in ?l))
                (deduce (?d :o/count (count ?n) :in ?l) (?d :doc/note* ?n :in ?l))
                (deduce (?d :o/picked* ?n :in ?l) (?d :doc/note* ?n) (d:1 :doc/pick ?l))
                (deduce (?d :o/lost* ?n :in ?l) (?d :doc/note* ?n) (d:2 :doc/pick ?l))
@@ -456,15 +457,15 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
                (concept (?d :o/card* {:n ?n} :in ?l) (?d :doc/note* ?n :in ?l))"#,
         )
         .await?;
-    // The rows of a read naming no layer, and of one in `:memory`, in
-    // `:session` and in a layer it binds.
+    // The rows of a read of every layer, of one naming none or `:memory`, of
+    // one in `:session` and of one binding the layer.
     let counts = [
         (":o/plain*", [1, 1, 0, 1]),
         (":o/tab*", [1, 0, 1, 1]),
         (":o/same*", [2, 1, 1, 2]),
         (":o/one", [1, 1, 1, 2]),
         (":o/count", [1, 1, 1, 2]),
-        (":o/picked*", [2, 0, 0, 2]),
+        (":o/picked*", [1, 0, 0, 1]),
         (":o/lost*", [0, 0, 0, 0]),
         (":o/again*", [1, 1, 0, 1]),
         (":o/card*", [2, 1, 1, 2]),
@@ -472,7 +473,7 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
     let mut definitions = String::new();
     let mut selects = Vec::new();
     for (at, (name, rows)) in counts.into_iter().enumerate() {
-        for (layer, rows) in ["", " :in :memory", " :in :session", " :in ?l"]
+        for (layer, rows) in [" :in _", " :in :memory", " :in :session", " :in ?l"]
             .into_iter()
             .zip(rows)
         {
@@ -503,8 +504,9 @@ async fn concludes_in_the_layer_a_head_says<E: Writer>(mut space: Space<E>) -> R
     let facts = [
         "(assert (d:1 :doc/pick session:draft))",
         "(assert (d:2 :doc/pick channel:gone))",
-        r#"(assert (d:1 :doc/note* "stored"))"#,
+        r#"(assert (d:1 :doc/note* "stored")) (assert (d:1 :doc/title "a"))"#,
         r#"(assert (d:1 :doc/note* "shown" :in :session))"#,
+        r#"(assert (d:1 :doc/title "b" :in :session))"#,
     ];
     space.counts(selects, &facts).await
 }
@@ -528,12 +530,14 @@ async fn reaches_within_each_layer<E: Writer>(mut space: Space<E>) -> Result<()>
     let session = "3-4 3-5 4-5";
     let every = "1-2 1-3 2-3 3-4 3-5 4-5";
     let reads = [
-        ("(?x :o/reach* ?y)", every),
+        ("(?x :o/reach* ?y)", memory),
+        ("(?x :o/reach* ?y :in _)", every),
         ("(?x :o/reach* ?y :in :memory)", memory),
         ("(?x :o/reach* ?y :in :session)", session),
         ("(?x :o/reach* ?y :in ?l)", every),
         ("(?x :o/reach* n:5 :in ?l)", "3-5 4-5"),
-        ("(?x :o/ends* ?y)", "1-3 2-3 3-5 4-5"),
+        ("(?x :o/ends* ?y)", "1-3 2-3"),
+        ("(?x :o/ends* ?y :in _)", "1-3 2-3 3-5 4-5"),
         ("(?x :o/ends* ?y :in :session)", "3-5 4-5"),
     ];
     let selects: Vec<_> = reads

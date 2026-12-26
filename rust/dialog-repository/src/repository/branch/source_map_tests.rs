@@ -436,9 +436,7 @@ async fn two_spellings_scenario<S: PeerSpace>(
             errors,
             vec![(
                 entity.clone(),
-                format!(
-                    "placed: the rule concludes a fact in {said}, which is no layer"
-                )
+                format!("placed: the rule concludes a fact in {said}, which is no layer")
             )],
             "{written:?}"
         );
