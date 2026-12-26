@@ -160,7 +160,7 @@ pub struct Answer {
     pub(crate) found: Option<Arc<Found>>,
     /// Whether a rule that reads nothing of the recursion gives the row. It
     /// is there without the recursion, which did not make it.
-    pub given: bool,
+    pub(super) given: bool,
     /// The newest standing of each operand's own fact among the row's
     /// derivations, in the order of `row`, for a row of a concept of several
     /// fields: a field stands as its own fact does, not as a newer one
@@ -218,7 +218,7 @@ impl Answer {
     }
 
     /// Whether a read of its concept in `layers` finds this row.
-    fn is_found(&self, layers: &LayersRead) -> bool {
+    pub(super) fn is_found(&self, layers: &LayersRead) -> bool {
         match self.found.as_deref() {
             Some(Found::Read(read, _)) => read == layers,
             Some(Found::In(layer)) => layers.find(*layer),
@@ -652,7 +652,7 @@ impl InMemoryAnswerTable {
                 _ => {}
             }
         }
-        let beside = |held: &Answer| held.read == answer.read;
+        let beside = |held: &Answer| held.found == answer.found;
         let at = held
             .as_deref()
             .and_then(|held| held.iter().position(beside));
@@ -2625,7 +2625,11 @@ fn finds(members: &HashMap<Entity, Member>) -> Finds {
         for (read, layers) in split.occurrences.iter().zip(&split.layers) {
             let concept = ProgramAnalysis::node(&read.predicate);
             // Nearly always every answer of a concept is found by all.
-            let apart = |member: &Member| member.rules.iter().any(|split| split.read.is_some());
+            let primary = HeadLayer::In(LayerId::primary());
+            let apart = |member: &Member| {
+                let mut rules = member.rules.iter();
+                rules.any(|split| split.read.is_some() || split.head != primary)
+            };
             if members.get(&concept).is_some_and(apart) {
                 let reads = finds.0.entry(concept).or_default();
                 reads.insert(layers.clone());
