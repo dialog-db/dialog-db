@@ -112,20 +112,20 @@ A number inside the range is viewed at the precision of the type. A relation hol
 
 > ℹ️ Writes go through the same lens. Under cardinality one, asserting `4` through an `integer:` attribute does nothing when the value observed through that attribute is already `4`, so a stored `4.3` stays `4.3`. Asserting `5` replaces the `4.3` with `5`.
 
-A rule's result goes through the lens of the field it is written into. A result outside the field's type is not concluded and not written, so no reader of the relation sees it, through any lens. If `?x` is a `natural8` read of `200`, then `(deduce {:when #{(?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r)} :assert #{(?p :total/n8 ?r)}})`, where `:total/n8` is a `natural8` field, concludes nothing for that row: `300` is no `natural8`. Nothing wraps around to `44`, and nothing is clipped to `255`. The rule simply has no result for that row, as a division by zero has none.
+A rule's result goes through the lens of the field it is written into. A result outside the field's type is not concluded and not written, so no reader of the relation sees it, through any lens. If `?x` is a `natural8` read of `200`, then `(deduce {:when #{(?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r)} :assert #{(?p :total/n8 ?r)}})`, where `:total/n8` is a `natural8` field, concludes nothing for that row: `300` is no `natural8`. Nothing wraps around to `44`, and nothing is clipped to `255`. The rule simply has no result for that row, as a division by zero has none.
 
 Every natural is an integer, so arithmetic of a `natural:` and an `integer:` is arithmetic of integers, and so is that of a `natural:` and a negative number written out. What it makes is an integer, which a `natural:` field does not take. With `?n`, a `natural:`, at `7`, and `?i`, an `integer:`, at `-3`:
 
 | formula | result |
 |---|--:|
-| `({:of ?n :with ?i} math/sum ?r)` | `4` |
-| `({:of ?n :subtract ?i} math/difference ?r)` | `10` |
-| `({:of ?i :subtract ?n} math/difference ?r)` | `-10` |
-| `({:of ?n :times ?i} math/product ?r)` | `-21` |
-| `({:of ?n :by ?i} math/modulo ?r)` | `1` |
-| `({:of ?i :by ?n} math/modulo ?r)` | `-3` |
+| `({:of ?n :with ?i} math-sum ?r)` | `4` |
+| `({:of ?n :subtract ?i} math-difference ?r)` | `10` |
+| `({:of ?i :subtract ?n} math-difference ?r)` | `-10` |
+| `({:of ?n :times ?i} math-product ?r)` | `-21` |
+| `({:of ?n :by ?i} math-modulo ?r)` | `1` |
+| `({:of ?i :by ?n} math-modulo ?r)` | `-3` |
 
-The remainder `math/modulo` gives has the sign of the number that is divided:
+The remainder `math-modulo` gives has the sign of the number that is divided:
 
 | | by `3` | by `-3` |
 |---|--:|--:|
@@ -190,14 +190,14 @@ The price comes to `0.67`. With `"floor"` it would come to `0.66`. The differenc
 | `"floor"`, down | `0.12` | `-0.13` |
 | `"truncate"`, toward zero | `0.12` | `-0.12` |
 
-A rule can also say where to round an intermediate result by putting `"places": 2` alongside `"round": "nearest"`. The same choice comes up with `decimal/sum`, `decimal/difference` and `decimal/product` whenever the result might have more places than the field allows. Each formula takes its first number as `of`, its second under its own name, and gives its result as `is`:
+A rule can also say where to round an intermediate result by putting `"places": 2` alongside `"round": "nearest"`. The same choice comes up with `decimal-sum`, `decimal-difference` and `decimal-product` whenever the result might have more places than the field allows. Each formula takes its first number as `of`, its second under its own name, and gives its result as `is`:
 
 | Formula | Computes | Second number |
 |---|---|---|
-| `decimal/sum` | `of` + `with` | `with` |
-| `decimal/difference` | `of` − `subtract` | `subtract` |
-| `decimal/product` | `of` × `times` | `times` |
-| `decimal/quotient` | `of` ÷ `by` | `by` |
+| `decimal-sum` | `of` + `with` | `with` |
+| `decimal-difference` | `of` − `subtract` | `subtract` |
+| `decimal-product` | `of` × `times` | `times` |
+| `decimal-quotient` | `of` ÷ `by` | `by` |
 
 Where Dialog can prove the exact result fits, the rule needs no rounding. Adding two `decimal:2` prices fits `decimal:2`, and their product fits `decimal:4`. Where the field is plain `decimal:`, it says nothing about where to round, so a rule that rounds into it gives `"places"` as well as `"round"`.
 

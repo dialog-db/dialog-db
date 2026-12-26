@@ -327,14 +327,14 @@ fn it_identifies_a_rule_by_the_float_its_numbers_are() {
 #[dialog_common::test]
 fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     let natural = [
-        "(?k = 1.5) (?j = ?k) ({:of ?x :with ?j} math/sum ?r)",
-        "(?k = 1.5) (?j = ?k) (?m = ?j) ({:of ?x :with ?m} math/sum ?r)",
-        "(1.5 = ?k) ({:of ?x :with ?k} math/sum ?r)",
-        "({:of ?x :with ?k} math/sum ?r) (?k = 1.5)",
-        "({:of 1 :with 0.5} math/sum ?k) ({:of ?x :with ?k} math/sum ?r)",
-        "({:of 0.5 :with 0.5} math/sum ?k) ({:of ?x :with ?k} math/sum ?r)",
-        "(?j = 0.5) ({:of 2 :with ?j} math/sum ?k) (?m = ?k) ({:of ?x :with ?m} math/sum ?r)",
-        "(?k = 1.5) ({:of ?k :times ?x} math/product ?r)",
+        "(?k = 1.5) (?j = ?k) ({:of ?x :with ?j} math-sum ?r)",
+        "(?k = 1.5) (?j = ?k) (?m = ?j) ({:of ?x :with ?m} math-sum ?r)",
+        "(1.5 = ?k) ({:of ?x :with ?k} math-sum ?r)",
+        "({:of ?x :with ?k} math-sum ?r) (?k = 1.5)",
+        "({:of 1 :with 0.5} math-sum ?k) ({:of ?x :with ?k} math-sum ?r)",
+        "({:of 0.5 :with 0.5} math-sum ?k) ({:of ?x :with ?k} math-sum ?r)",
+        "(?j = 0.5) ({:of 2 :with ?j} math-sum ?k) (?m = ?k) ({:of ?x :with ?m} math-sum ?r)",
+        "(?k = 1.5) ({:of ?k :times ?x} math-product ?r)",
     ];
     for premises in natural {
         for document in [
@@ -361,14 +361,14 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     // float, which `any` holds. It was `Error::Mistyped` while a quotient
     // of naturals divided naturals.
     for document in [
-        "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math/quotient ?r))",
-        "(select (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math/quotient ?r))",
+        "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math-quotient ?r))",
+        "(select (?p :src/n ?x) (?k = 2.5) ({:of ?x :by ?k} math-quotient ?r))",
     ] {
         let refused = refusals(document);
         assert!(refused.is_empty(), "{document}: {refused:?}");
     }
     let document = "(deduce (?p :dst/any ?r) (?p :src/i ?x) (?k = 0.5) \
-                    ({:of ?x :times ?k} math/product ?r))";
+                    ({:of ?x :times ?k} math-product ?r))";
     let refused = refusals(document);
     assert!(
         matches!(refused.as_slice(), [Error::Mistyped(mistyped)]
@@ -377,7 +377,7 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
     );
     // `-1` beside a natural makes a sum of integers (#1079), which a natural
     // field does not take.
-    let premises = "(?p :src/n ?x) (?k = -1) ({:of ?x :with ?k} math/sum ?r)";
+    let premises = "(?p :src/n ?x) (?k = -1) ({:of ?x :with ?k} math-sum ?r)";
     let refused = refusals(&format!("(deduce (?p :dst/any ?r) {premises})"));
     assert!(refused.is_empty(), "{refused:?}");
     let refused = refusals(&format!("(deduce (?p :dst/n ?r) {premises})"));
@@ -396,14 +396,14 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
 #[dialog_common::test]
 async fn it_adds_an_exact_literal_reaching_arithmetic_through_a_variable() -> Result<()> {
     for (premises, sum) in [
-        ("(?k = 1.0) ({:of ?x :with ?k} math/sum ?r)", 4),
-        ("(?k = 1) (?j = ?k) ({:of ?x :with ?j} math/sum ?r)", 4),
+        ("(?k = 1.0) ({:of ?x :with ?k} math-sum ?r)", 4),
+        ("(?k = 1) (?j = ?k) ({:of ?x :with ?j} math-sum ?r)", 4),
         (
-            "({:of 2 :with 1.0} math/sum ?k) ({:of ?x :with ?k} math/sum ?r)",
+            "({:of 2 :with 1.0} math-sum ?k) ({:of ?x :with ?k} math-sum ?r)",
             6,
         ),
         (
-            "(?j = 1.0) ({:of 2 :with ?j} math/sum ?k) ({:of ?x :with ?k} math/sum ?r)",
+            "(?j = 1.0) ({:of 2 :with ?j} math-sum ?k) ({:of ?x :with ?k} math-sum ?r)",
             6,
         ),
     ] {
@@ -422,7 +422,7 @@ async fn it_adds_an_exact_literal_reaching_arithmetic_through_a_variable() -> Re
 async fn it_concludes_nothing_of_an_inexact_literal_reaching_arithmetic() -> Result<()> {
     let mut notebook = notebook(&[]).await?;
     let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?k = 1.5) (?j = ?k) \
-                ({:of ?x :with ?j} math/sum ?r))";
+                ({:of ?x :with ?j} math-sum ?r))";
     let refused = notebook.submit(rule).await;
     let error = refused.expect_err("refused");
     assert!(

@@ -81,7 +81,7 @@ impl Macro for Html {
             return Err((vec![Segment::Item(at)], error));
         }
         // The markup stays where it is written: a concept puts a list an
-        // `=` binds a field of its head to in the head (`syntax/bound`),
+        // `=` binds a field of its head to in the head (`syntax-bound`),
         // a concept written by hand as much as this.
         Ok(Syntax::Application(
             Box::new(Syntax::Reference("concept".into())),
@@ -806,7 +806,7 @@ pub(crate) fn number_made(premise: &Syntax) -> Option<(&str, String)> {
 /// The type of what Dialog-DB's formula `name` gives, `is`, from
 /// `input`, as the engine declares it (`dialog_query::formula`): every
 /// formula a rule of the notation may name, [`crate::compile::ENGINE_FORMULAS`]
-/// and `entity/from`, has one; `None` for a name that is no formula,
+/// and `entity-from`, has one; `None` for a name that is no formula,
 /// which the compile refuses, and for arithmetic whose inputs are not
 /// typed yet ([`arithmetic`]) unless `settled`, once nothing else will
 /// type them.
@@ -822,17 +822,17 @@ fn formula_result(
         // 2026-12-15: "it probably should be inferred as float even if
         // it's / 2"): `3 / 2` is `1.5`. The compile divides the operands
         // read as floats ([`crate::compile`]).
-        "math/quotient" => match reads_float(input, types) {
+        "math-quotient" => match reads_float(input, types) {
             true => word("float"),
             false => Some(Bound::Float),
         },
-        "math/sum" | "math/product" | "math/modulo" | "math/difference" => {
+        "math-sum" | "math-product" | "math-modulo" | "math-difference" => {
             Some(match arithmetic(name, input, types, settled)? {
                 // The difference is its inputs' kind read as a number
                 // that may be below zero: of two naturals an integer, `3
                 // - 5` being `-2` (`dialog_query::formula::math::Difference`).
                 Arithmetic::Kind(kind)
-                    if name == "math/difference" && number_kind(&kind) == "natural" =>
+                    if name == "math-difference" && number_kind(&kind) == "natural" =>
                 {
                     Bound::Typed(Type::Word("integer".into()))
                 }
@@ -842,16 +842,16 @@ fn formula_result(
                 Arithmetic::Number => Bound::Number,
             })
         }
-        "math/floor" | "math/round" | "math/truncate" => word("integer"),
-        // `text/like` gives the text it matched, not whether it did.
-        "text/concatenate" | "text/upper-case" | "text/lower-case" | "text/like" | "text/from"
-        | "dialog/position" => word("text"),
-        "text/length" => word("natural"),
-        "boolean/and" | "boolean/or" | "boolean/not" => word("boolean"),
-        "float/parse" => word("float"),
-        "entity/from" | "layer/memory" => word("entity"),
+        "math-floor" | "math-round" | "math-truncate" => word("integer"),
+        // `text-like` gives the text it matched, not whether it did.
+        "text-concatenate" | "text-upper-case" | "text-lower-case" | "text-like" | "text-from"
+        | "position" => word("text"),
+        "text-length" => word("natural"),
+        "boolean-and" | "boolean-or" | "boolean-not" => word("boolean"),
+        "float-parse" => word("float"),
+        "entity-from" | "layer-memory" => word("entity"),
         // A member of a collection is whatever the collection holds.
-        "collection/member" => Some(Bound::Typed(Type::Any)),
+        "collection-member" => Some(Bound::Typed(Type::Any)),
         _ => None,
     }
 }
@@ -1084,10 +1084,10 @@ fn computed(
     };
     let of = slot("of")?;
     let result = match name {
-        "math/sum" => of.add(slot("with")?),
-        "math/difference" => of.subtract_signed(slot("subtract")?),
-        "math/product" => of.multiply(slot("times")?),
-        "math/modulo" => of.remainder(slot("by")?),
+        "math-sum" => of.add(slot("with")?),
+        "math-difference" => of.subtract_signed(slot("subtract")?),
+        "math-product" => of.multiply(slot("times")?),
+        "math-modulo" => of.remainder(slot("by")?),
         _ => None,
     }?;
     Some(result.into())
@@ -1097,19 +1097,19 @@ fn computed(
 fn is_arithmetic(name: &str) -> bool {
     matches!(
         name,
-        "math/sum"
-            | "math/difference"
-            | "math/product"
-            | "math/modulo"
-            | "math/quotient"
-            | "math/floor"
-            | "math/round"
-            | "math/truncate"
+        "math-sum"
+            | "math-difference"
+            | "math-product"
+            | "math-modulo"
+            | "math-quotient"
+            | "math-floor"
+            | "math-round"
+            | "math-truncate"
     )
 }
 
 /// Each arithmetic application `tree` holds, in the named-record relation
-/// form `({:of ?x :with 1} math/sum ?r)`, into `into` (or `negations`
+/// form `({:of ?x :with 1} math-sum ?r)`, into `into` (or `negations`
 /// when under `unless`).
 fn applications(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
     fn walk(tree: &Syntax, negated: bool, into: &mut Vec<Syntax>, negations: &mut Vec<Syntax>) {
@@ -1385,7 +1385,7 @@ enum Read {
 /// its result a `float`; and a floor, a rounding or a truncation is the way from a
 /// number to an integer (`dialog_query::formula::math::Floor`), so its
 /// operand is of one type and its result an `integer`. What arithmetic
-/// makes and no claim reads, `?r` of `({:of ?x :with 1} math/sum ?r)` or
+/// makes and no claim reads, `?r` of `({:of ?x :with 1} math-sum ?r)` or
 /// the term of infix inside infix, is of the type the arithmetic makes,
 /// and is read so by the arithmetic it flows into. `premises` and
 /// `types` are what must hold and the types they give.
@@ -1608,7 +1608,7 @@ fn mixed(
             let of = &terms[..terms.len() - 1];
             for reads in choices(&terms, |variable| {
                 let mut each = read(variable, &inferred);
-                if name == "math/quotient" {
+                if name == "math-quotient" {
                     each.iter_mut()
                         .filter(|read| **read != Read::Open)
                         .for_each(|read| *read = divided(variable, read.clone()));
@@ -1678,7 +1678,7 @@ fn mixed(
     // premises say or of nothing.
     let mut found = Vec::new();
     for (formula, written) in formulas {
-        let Some((input, "math/quotient", _)) = formula_parts(formula) else {
+        let Some((input, "math-quotient", _)) = formula_parts(formula) else {
             continue;
         };
         let terms: Vec<&Syntax> = operands(input)
@@ -1846,8 +1846,8 @@ impl Unwritten {
             crate::primitive::sized(made).0,
             crate::primitive::sized(word).0,
         ) {
-            ("float", "integer") => "Convert the float into an integer with math/floor, \
-                                     math/round or math/truncate"
+            ("float", "integer") => "Convert the float into an integer with math-floor, \
+                                     math-round or math-truncate"
                 .to_string(),
             _ => format!("No formula converts between {made} and {word} yet (#1064)"),
         };
@@ -1945,8 +1945,8 @@ fn shape<'a>(
         };
         match (types.is_empty(), base("float"), base("integer")) {
             (true, _, _) => "Write a number the type holds".to_string(),
-            (false, true, true) => "Convert the float into an integer with math/floor, \
-                                    math/round or math/truncate"
+            (false, true, true) => "Convert the float into an integer with math-floor, \
+                                    math-round or math-truncate"
                 .to_string(),
             (false, _, _) => format!(
                 "No formula converts between {} yet (#1064)",
@@ -1960,7 +1960,7 @@ fn shape<'a>(
         .into_iter()
         .map(|(_, operand)| (operand, read(operand)))
         .collect();
-    let same = matches!(name, "math/sum" | "math/product" | "math/modulo");
+    let same = matches!(name, "math-sum" | "math-product" | "math-modulo");
     let result = read(is);
     // How many are what the formula is computed of.
     let of = operands.len();
@@ -2032,12 +2032,12 @@ fn shape<'a>(
         // A difference is of its operands' type read as a number that may
         // be below zero (`dialog_query::formula::math::Difference`): of
         // naturals an integer, `3 - 5` being `-2`.
-        "math/difference" => kind.as_deref().map(|word| match number_kind(word) {
+        "math-difference" => kind.as_deref().map(|word| match number_kind(word) {
             "natural" => "integer".to_string(),
             _ => word.to_string(),
         }),
-        "math/quotient" => Some("float".to_string()),
-        "math/floor" | "math/round" | "math/truncate" => Some("integer".to_string()),
+        "math-quotient" => Some("float".to_string()),
+        "math-floor" | "math-round" | "math-truncate" => Some("integer".to_string()),
         _ => None,
     };
     if let Some(makes) = &makes {
@@ -2057,8 +2057,8 @@ fn shape<'a>(
             }
             Read::One(word) if word != makes => {
                 let what = match name {
-                    "math/quotient" => "a quotient",
-                    "math/difference" => "a difference",
+                    "math-quotient" => "a quotient",
+                    "math-difference" => "a difference",
                     _ => "what it makes",
                 };
                 return Err(Mismatch::new(
@@ -2080,7 +2080,7 @@ fn shape<'a>(
     // A quotient reads its operands as floats ([`crate::compile`]), so a
     // number written among them fits where it is a float's: `?n / 0.5`.
     let read_as = match name {
-        "math/quotient" => kind.as_ref().map(|_| "float"),
+        "math-quotient" => kind.as_ref().map(|_| "float"),
         _ => kind.as_deref(),
     };
     let mut written_out: Vec<(&Syntax, &str, &dialog_corpus::Value)> = Vec::new();
@@ -2155,7 +2155,7 @@ fn misfit(
     // refuses its operand; the engine refuses one of any other
     // arithmetic only where a claim types it. An operand read as a
     // number of any kind, or as `any`, is no misfit.
-    let declared = if name == "math/quotient" {
+    let declared = if name == "math-quotient" {
         "float"
     } else {
         "number"
@@ -2187,7 +2187,7 @@ fn misfit(
     }
     if !matches!(
         name,
-        "math/sum" | "math/difference" | "math/product" | "math/modulo"
+        "math-sum" | "math-difference" | "math-product" | "math-modulo"
     ) {
         return None;
     }
@@ -2265,7 +2265,7 @@ fn misfit(
 /// equated to, `(?k = 1.5)` or `(1.5 = ?k)`, those that reach a variable
 /// it is equated to, `(?j = ?k)`, through as many renamings as there are,
 /// and those that reach the operands of an arithmetic formula making it,
-/// `({:of 0.5 :with 0.5} math/sum ?k)`: the engine types such a formula
+/// `({:of 0.5 :with 0.5} math-sum ?k)`: the engine types such a formula
 /// by its operands, not by the number it computes, so `0.5 + 0.5` is a
 /// float, as `1.5` is. `seen` are the variables already followed.
 fn written_into<'a>(
@@ -2295,7 +2295,7 @@ fn written_into<'a>(
             }
             // A quotient is a float, no number written out reaching
             // what it divides into.
-            (input, "math/sum" | "math/difference" | "math/product" | "math/modulo", term)
+            (input, "math-sum" | "math-difference" | "math-product" | "math-modulo", term)
                 if reaching(term) =>
             {
                 for (_, operand) in operands(input) {
@@ -3601,6 +3601,12 @@ fn handler(name: &str, value: &Syntax) -> Result<Syntax, Error> {
     };
     if !operand.items.is_empty() {
         return Err(refused());
+    }
+    // What a page posts is read later, with the claims of the document it is
+    // posted to, so a name only a macro's author claims would be lost.
+    #[cfg(feature = "repository")]
+    if crate::syntax_rules::is_marked(command) {
+        return Err(Error::Posted(format!(":{command}"), String::new()));
     }
     for (label, term) in &operand.terms {
         match term {

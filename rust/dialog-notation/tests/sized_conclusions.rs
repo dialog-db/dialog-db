@@ -52,8 +52,9 @@ fn read(relation: &str, of: &str, name: &str, kind: Option<&str>) -> Json {
     })
 }
 
+/// The formula `name` of `math`, by the engine's name for it.
 fn formula(name: &str, cells: Json) -> Json {
-    json!({ "assert": name, "where": cells })
+    json!({ "assert": format!("math/{name}"), "where": cells })
 }
 
 /// The writes of a head that holds `?r` of `?of` in `relation`, as `kind`.
@@ -129,7 +130,7 @@ async fn it_reads_a_number_through_the_type_once_it_is_concluded() -> Result<()>
     let g = |name: &str| read("xyz.a/g", "p", name, Some("float"));
     let made = || {
         formula(
-            "math/difference",
+            "difference",
             json!({ "of": var("f"), "subtract": 1, "is": var("r") }),
         )
     };
@@ -146,7 +147,7 @@ async fn it_reads_a_number_through_the_type_once_it_is_concluded() -> Result<()>
             vec![
                 f(),
                 made(),
-                formula("==", json!({ "this": var("q"), "is": var("r") })),
+                json!({ "assert": "==", "where": { "this": var("q"), "is": var("r") } }),
                 g("q"),
             ],
             vec!["x:1"],
@@ -213,7 +214,7 @@ async fn it_reads_each_number_of_a_recursion_through_its_type() -> Result<()> {
         read("xyz.t/after", "a", "b", Some("entity")),
         read("xyz.t/grown", "b", "m", Some("float")),
         formula(
-            "math/product",
+            "product",
             json!({ "of": var("m"), "times": var("by"), "is": var("r") }),
         ),
         read("xyz.t/by", "b", "by", Some("float")),
