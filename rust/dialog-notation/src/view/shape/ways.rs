@@ -1,13 +1,16 @@
 //! Which premises each part of a shape reads, and what tells its rows
 //! apart (`design/views/differential-subscriptions.md`, §2 and §3.1).
 //!
-//! The premises are ways between variables. What a part's row shows, with
-//! what holds a shown value, are the ends its ways lead to; the ways begin
-//! at the rows above it. A part reads the premises on its own ways, and the
-//! conditions that hang on them. What only leads on to something that
-//! another part shows is that part's. A variable that is on a way and is
-//! no end of one is asked for and tells no rows apart: there is one. So
-//! nothing here depends on the order of the premises or on the names of
+//! What tells a part's rows apart is what they show. The premises are ways
+//! between variables: what a row shows, with what holds a shown value, are
+//! the ends its ways lead to, and the ways begin at the rows above it. A
+//! part reads the premises on its own ways, and the conditions that hang on
+//! them. What only leads on to something that a part inside it shows is
+//! that part's; a part beside it is never looked at ([`Ways::give`]). What
+//! the rows of a part determine is asked by that part, unless one inside
+//! shows what it leads to ([`Ways::unasked`]). A variable that is on a way
+//! and is no end of one is asked for and tells no rows apart: there is one.
+//! So nothing here depends on the order of the premises or on the names of
 //! variables.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,8 +26,8 @@ pub(super) struct Reads {
     /// it reads.
     pub premises: BTreeSet<usize>,
     /// The variables that are the part's: what its row shows, what holds a
-    /// value it shows, and what is on its way and on that of a part inside
-    /// it. Those the others determine are among them.
+    /// value it shows, and what it reads once for the parts inside it. Those
+    /// the others determine are among them.
     pub tells: BTreeSet<String>,
     /// The variables on its ways that a part above it does not have, its
     /// own among them.
@@ -412,11 +415,12 @@ impl<'a> Ways<'a> {
     }
 
     /// What each part shows, with what holds a value it shows, that no part
-    /// above it has: the variables that tell its rows apart. And beside that
-    /// what holds one of many values it shows and is not its own, since the
-    /// rows above determine it: the way to that is the part's all the same. A holder that a
+    /// above it has: the variables that tell its rows apart. A holder that a
     /// part inside this one shows is told apart there, so that things stand
     /// under the tag they have in common.
+    ///
+    /// And beside that the holders that the rows above determine: they tell
+    /// nothing apart here, and the way to them is the part's all the same.
     fn tells(
         &self,
         parts: &[Part],
@@ -648,8 +652,9 @@ impl<'a> Ways<'a> {
     }
 
     /// What part `at` reads, whose rows `tells` tells apart and which stands
-    /// under `line`. `shows` is what a row shows and what holds that, and
-    /// `others` what those inside it show and it does not.
+    /// under `line`. `shows` is what a row shows and what holds that,
+    /// `inside` what those inside it show or need and it does not, with how
+    /// far inside, and `theirs` what tells the rows of those apart.
     fn read(
         &self,
         at: usize,
