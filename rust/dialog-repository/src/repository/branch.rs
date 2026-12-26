@@ -169,6 +169,8 @@ mod entity_column_tests;
 #[cfg(test)]
 mod equality_sides_tests;
 #[cfg(test)]
+mod first_entry_rule_tests;
+#[cfg(test)]
 mod first_fact_tests;
 #[cfg(test)]
 mod format_tests;
@@ -188,6 +190,8 @@ mod keys_tests;
 mod laid_conclusion_tests;
 #[cfg(test)]
 mod laid_refusal_tests;
+#[cfg(test)]
+mod last_across_layers_tests;
 #[cfg(test)]
 mod list_rule_tests;
 #[cfg(test)]
@@ -317,6 +321,8 @@ mod unparsed_key_tests;
 mod untriggered_effect_tests;
 #[cfg(test)]
 mod variable_relation_tests;
+#[cfg(test)]
+mod waiting_key_tests;
 #[cfg(test)]
 mod whole_cycle_tests;
 

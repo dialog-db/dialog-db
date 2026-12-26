@@ -97,8 +97,7 @@ What this changes for you:
   could not be typed `(option …)`.
 - An entity that only optional premises name is refused
   (`Error::OnlyOptional`). It was refused for a named variable with a message
-  of the engine's, and for `_` when the select ran. A select whose first part
-  may have no value to report is refused saying so.
+  of the engine's, and for `_` when the select ran.
 - **Breaking.** `(option ?n)` written by an effect, an `induce` or an
   `assert` into a relation, or a member of a record, claimed without
   `(option …)` is refused (`Error::WritesOptional`). It wrote the value where
@@ -1129,6 +1128,31 @@ is how the first page of every list is asked for.
 
 - Nothing stored or synced changes, no rule's identity moves, and there is
   nothing to run.
+
+### A select may start with a fact that may be missing
+
+[#1803](https://github.com/dialog-db/dialog-db/pull/1803), for [#1124](https://github.com/dialog-db/dialog-db/issues/1124).
+
+`(select (?p :a/n (option ?n)) (?p :a/t ?t))` was refused as "Concept declares
+no required attributes", words about a concept nobody wrote, while the same
+two facts the other way around answered.
+
+What this changes for you:
+
+- Such a select answers a row for each subject the other premises find. A
+  subject without the fact is a row that says only the subject, `(x:2)`.
+- A select in which every fact read of a subject may be missing is still
+  refused, unless it names the subject: nothing says which ones to list. The
+  refusal, `Error::OnlyOptional`, now says that of the subject, `?p`, and what
+  to write.
+- A select of one named subject, `(select (x:2 :a/n (option ?n)))`, answers.
+
+Why: which premise is written first says what a select reports, not whether it
+can be asked.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
 
 ### A subscription to what a branch reports of its rules follows the rules of a durable layer
 
@@ -4676,6 +4700,24 @@ replace). It is also the shape revoking an effect by its trigger and name
 is to take, `(retract (effect :app.todo/toggle :name :app/flip))`, which a
 later change builds.
 
+### A subscription follows the first rule for one entry of a keyed collection
+
+[#1479](https://github.com/dialog-db/dialog-db/pull/1479), for
+[#1276](https://github.com/dialog-db/dialog-db/issues/1276).
+
+A rule reads an entry of a collection, `:setting/theme` of `:user/setting*`,
+through the collection's rules while no rule concludes the entry itself. The
+first such rule changes what it reads, and an open subscription now
+re-evaluates when it arrives, committed here or by a peer.
+
+What this changes for you:
+
+- A subscription answers as a new select does after that rule. It kept the old
+  rows, and no later poll repaired them.
+- A select reads what it read. No read makes another round trip.
+
+Why: a subscription and a select of one query agree after every commit.
+
 ### A read of a ranked field costs less
 
 [#1775](https://github.com/dialog-db/dialog-db/pull/1775), for [#1520](https://github.com/dialog-db/dialog-db/issues/1520).
@@ -5512,6 +5554,39 @@ manifest showed with `value_encoding`.
 - Trees are laid out as before: a revision record encodes and is
   signed as an older release's, whatever the head's level, so an older
   release verifies it, and a commit writes the blocks it wrote before.
+
+### A composite is built in memory of its size
+
+[#1793](https://github.com/dialog-db/dialog-db/pull/1793), for [#1781](https://github.com/dialog-db/dialog-db/issues/1781).
+
+To put a composite into another one took it apart, down to each scalar, and
+wrote it again: some 60 bytes of memory for each byte of a value of small
+leaves. A rule that doubles a list up to the 32 MiB a rule may build took
+nearly 2 GB. What is nested is read from its own bytes now, once however often
+it is nested, and a build takes a few bytes for each byte written.
+
+What this changes for you:
+
+- `Composite::list`, `tuple`, `set`, `map`, `after`, `preceded_by`, `with`,
+  `without` and `Draft::value` over composites ask for 3 to 9 bytes for each
+  byte of the result, where it was 25 to 36, and take less time: a list doubled
+  up to 24 MB takes a ninth of it.
+- `Composite::from_bytes` reads or refuses bytes in one or two passes over them
+  and builds nothing, at 2 to 11 bytes for each byte read, where bytes that are
+  not canonical, and sets of composites, took 17 to 61. It refuses 0.5 MB whose
+  table has no offsets in 6 ms, where it took 6 seconds, a time that grew with
+  the square of the size.
+- No result changes: the bytes, the order and every reference are as before, and
+  the same bytes are refused. One error can differ: a table whose offsets are not
+  where its scalars are is `Malformed`, as a body already was, and not
+  `NotCanonical`.
+
+Why: a peer can write such a rule and such bytes, and a browser tab may not be
+given so much.
+
+#### Compatibility and migration
+
+- Nothing is rewritten, and what is written is the same to the byte.
 
 ### Breaking: a fallback is judged only in the rows it is given in
 

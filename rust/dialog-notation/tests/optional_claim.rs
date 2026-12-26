@@ -151,20 +151,24 @@ async fn it_refuses_an_entity_only_optional_premises_name() -> Result<()> {
     Ok(())
 }
 
-/// A select reports its first part, so one that may have no value to report
-/// is refused, whoever names its subject.
+/// A select reports its first part: where that has no value it reports the
+/// subject alone, once something says which subjects there are.
 #[dialog_common::test]
-async fn it_refuses_a_select_that_reports_what_may_be_missing() -> Result<()> {
+async fn it_reports_a_subject_without_the_value_that_may_be_missing() -> Result<()> {
     let mut notebook = notebook().await?;
-    for text in [
-        "(select (?p :app/nick (option ?n)) (?p :app/name _))",
-        "(select (person:ada :app/nick (option ?n)))",
+    for (text, expected) in [
+        (
+            "(select (?p :app/nick (option ?n)) (?p :app/name _))",
+            vec!["(person:ada)", r#"(person:bob :app/nick "B")"#],
+        ),
+        (
+            "(select (person:ada :app/nick (option ?n)))",
+            vec!["(person:ada)"],
+        ),
     ] {
-        let error = refusal(&mut notebook, text).await?;
-        assert!(
-            matches!(&error, Error::Refused(said) if said.contains("no value to report")),
-            "{text}: {error}"
-        );
+        let (mut rows, _) = notebook.submit(text).await?;
+        rows.sort();
+        assert_eq!(rows, expected, "{text}");
     }
     Ok(())
 }

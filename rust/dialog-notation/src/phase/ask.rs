@@ -97,7 +97,6 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
     if let Some((at, error)) = super::optional::unbound(&premises, &[]) {
         return Err((members[at].written(&[]), error));
     }
-    reported(items)?;
     Ok(lowered)
 }
 
@@ -114,28 +113,6 @@ fn members(items: &[Syntax]) -> Result<Vec<Member>, Refusal> {
         }
     }
     Ok(members)
-}
-
-/// Refuse a first part, which a select reports, that may have no value to
-/// report.
-fn reported(items: &[Syntax]) -> Result<(), Refusal> {
-    let Some(first) = items.first().filter(|first| is_fact(first)) else {
-        return Ok(());
-    };
-    let at = vec![Segment::Item(0)];
-    let may_be_absent = |member: &Member| {
-        super::fact_parts(&member.form).is_some_and(|(_, _, value)| super::option(&value).is_some())
-    };
-    if !super::read::split(first, &at)?.iter().all(may_be_absent) {
-        return Ok(());
-    }
-    Err((
-        at,
-        Error::Refused(format!(
-            "{first} is what this select reports, and it may have no value to report: write what \
-             always holds of the subject first, `(?p :app/name _ :app/nick (option ?nick))`"
-        )),
-    ))
 }
 
 /// [`lower`], of a select whose reads say which values may be missing.
