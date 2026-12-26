@@ -283,7 +283,9 @@ async fn a_rule_reading_a_definition_fires_in_the_migration_commit_against_the_n
         .into_instructions()
         .into_iter()
         .filter_map(|instruction| match instruction {
-            Instruction::Assert(fact, _) => Some((fact.the.to_string(), fact.of, fact.is)),
+            Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _) => {
+                Some((fact.the.to_string(), fact.of, fact.is))
+            }
             Instruction::Retract(_) => None,
         })
         .collect();

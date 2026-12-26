@@ -6,6 +6,7 @@ pub mod query;
 pub use descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 pub use query::ConceptQuery;
 
+use crate::attribute::expression::StaticAttributeStatement;
 use crate::attribute::{Attribute, AttributeDescriptor, AttributeStatement};
 use crate::corpus::Type as ValueType;
 use crate::descriptor::Descriptor;
@@ -15,8 +16,9 @@ use crate::selection::Binding;
 use crate::term::Term;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, TypeDescriptor, Typed};
-use crate::{Entity, Parameters, Value};
+use crate::{Entity, Parameters, Statement, Value};
 use dialog_common::ConditionalSend;
+use dialog_corpus::Update;
 use std::fmt::Debug;
 
 /// Concept is a set of attributes associated with entity representing an
@@ -112,7 +114,15 @@ pub trait ConceptField: Sized + Clone {
     ///   becomes `None`.
     fn realize(binding: Binding) -> Result<Self, EvaluationError>;
 
-    /// Push the attribute statement(s) for this field into `buf`.
+    /// Assert this field of `this` into `update`, through the type its
+    /// attribute declares: writing back a number the field read changes
+    /// nothing. A `None` asserts nothing.
+    fn associate(&self, this: Entity, update: &mut impl Update);
+
+    /// Push the attribute statement(s) for this field into `buf`. A
+    /// statement keeps no type, so one asserted on its own writes the number
+    /// it holds, where [`associate`](Self::associate) compares it through
+    /// the attribute's type.
     ///
     /// - Required: always one statement.
     /// - Optional: one if `Some`, none if `None`.
@@ -158,6 +168,10 @@ where
             }
         })?;
         Ok(N::from(inner))
+    }
+
+    fn associate(&self, this: Entity, update: &mut impl Update) {
+        StaticAttributeStatement::<N>::statement(this, self.clone()).assert(update);
     }
 
     fn push_statements(&self, this: Entity, buf: &mut Vec<AttributeStatement>) {
@@ -232,6 +246,12 @@ where
                 Ok(Some(N::from(inner)))
             }
             Binding::Absent => Ok(None),
+        }
+    }
+
+    fn associate(&self, this: Entity, update: &mut impl Update) {
+        if let Some(inner) = self {
+            inner.associate(this, update);
         }
     }
 
