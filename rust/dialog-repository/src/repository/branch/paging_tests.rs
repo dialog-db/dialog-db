@@ -1567,3 +1567,136 @@ async fn zz_window_beside() -> Result<()> {
     }
     Ok(())
 }
+
+/// A probe of #1897, not to land: which messages of a list a rule finds,
+/// where two rules derive a message into two lists, with the item in one
+/// premise and in one for each fact.
+#[dialog_common::test]
+async fn zz_two_lists() -> Result<()> {
+    use crate::repository::branch::cold_lookup_tests::replica_of;
+    use dialog_query::query::Output as _;
+    let model = MODEL;
+    let item = json!({ "with": {
+        "list": { "the": format!("{model}.item/list"), "as": "entity:" },
+        "key": { "the": format!("{model}.item/key"), "as": "natural:" }
+    }});
+    let derive = |from: &str| -> Result<DeductiveRule> {
+        let rule: DeductiveRuleDescriptor = serde_json::from_value(json!({
+            "deduce": item.clone(),
+            "when": [{
+                "assert": { "with": {
+                    "list": { "the": format!("{model}/{from}"), "as": "entity:" },
+                    "key": { "the": format!("{model}/at"), "as": "natural:" }
+                }},
+                "where": {
+                    "this": variable("this"), "list": variable("list"), "key": variable("key")
+                }
+            }]
+        }))?;
+        Ok(rule.compile()?)
+    };
+    for asked in ["any", "list:0", "list:1", "window 0", "window 1"] {
+        for apart in [false, true] {
+            for turned in [false, true] {
+                let head = json!({ "with": {
+                    "list": { "the": format!("{model}.out/list"), "as": "entity:" },
+                    "key": { "the": format!("{model}.out/key"), "as": "natural:" }
+                }});
+                let term = match asked {
+                    "list:0" | "list:1" => json!({ "entity:": asked }),
+                    _ => variable("list"),
+                };
+                let premise = json!({
+                    "assert": item.clone(),
+                    "where": { "this": variable("this"), "list": term, "key": variable("key") }
+                });
+                let mut when = match apart {
+                    true => split(premise),
+                    false => vec![premise],
+                };
+                if let Some(window) = asked.strip_prefix("window ") {
+                    when.push(json!({
+                        "assert": { "with": {
+                            "list": { "the": format!("{model}.window/list"), "as": "entity:" }
+                        }},
+                        "where": {
+                            "this": json!({ "entity:": format!("window:{window}") }),
+                            "list": variable("list")
+                        }
+                    }));
+                }
+                if turned {
+                    when.reverse();
+                }
+                let mut head_terms = Parameters::new();
+                let conclude = match asked {
+                    "list:0" | "list:1" => {
+                        json!({ "with": { "key": head["with"]["key"].clone() } })
+                    }
+                    _ => head.clone(),
+                };
+                for name in conclude["with"].as_object().expect("fields").keys() {
+                    head_terms.insert(name.clone(), Term::var(name.as_str()));
+                }
+                head_terms.insert("this".into(), Term::var("this"));
+                let out: DeductiveRuleDescriptor =
+                    serde_json::from_value(json!({ "deduce": conclude.clone(), "when": when }))?;
+                let (env, branch) = replica_of(async |upstream, operator| {
+                    let entity = |name: &str| -> Result<Entity> { Ok(name.parse()?) };
+                    let mut transaction = upstream.transaction();
+                    for rule in [derive("list")?, derive("second")?, out.compile()?] {
+                        transaction = transaction.assert(&rule);
+                    }
+                    for at in ["0", "1"] {
+                        transaction = transaction.assert(fact(
+                            format!("{model}.window/list"),
+                            &entity(&format!("window:{at}"))?,
+                            Value::Entity(entity(&format!("list:{at}"))?),
+                        )?);
+                    }
+                    transaction.commit().publish().perform(operator).await?;
+                    // Each write in a commit of its own, so the later is newer.
+                    for (who, from, list) in [
+                        ("both-then-1", "list", "list:0"),
+                        ("both-then-1", "second", "list:1"),
+                        ("both-then-0", "list", "list:1"),
+                        ("both-then-0", "second", "list:0"),
+                        ("only-0", "list", "list:0"),
+                        ("only-1", "second", "list:1"),
+                    ] {
+                        let who = entity(&format!("message:{who}"))?;
+                        let list = Value::Entity(entity(list)?);
+                        upstream
+                            .transaction()
+                            .assert(fact(format!("{model}/at"), &who, Value::UnsignedInt(1))?)
+                            .assert(fact(format!("{model}/{from}"), &who, list)?)
+                            .commit()
+                            .publish()
+                            .perform(operator)
+                            .await?;
+                    }
+                    Ok(())
+                })
+                .await?;
+                let query = ConceptQuery {
+                    predicate: serde_json::from_value(conclude)?,
+                    terms: head_terms,
+                };
+                let rows = branch.select(query).perform(&env).try_vec().await?;
+                let mut rows: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        let list = row
+                            .view("list")
+                            .map(|list| format!("{list:?}"))
+                            .unwrap_or_default();
+                        format!("{} {list}", row.entity())
+                    })
+                    .collect();
+                rows.sort();
+                println!("ZL {asked:9} apart={apart:5} turned={turned:5}: {rows:?}");
+            }
+        }
+    }
+    Ok(())
+}
