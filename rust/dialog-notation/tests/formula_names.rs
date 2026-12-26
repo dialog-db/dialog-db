@@ -10,7 +10,7 @@ use dialog_query::definition::{BuildError, Definition, Member, Premise, Unsayabl
 
 /// Every formula an author can write a rule with: its name, as it was written
 /// before, its input, the type of what is read and of what it gives.
-const FORMULAS: [(&str, &str, &str, &str, &str); 23] = [
+const FORMULAS: [(&str, &str, &str, &str, &str); 22] = [
     (
         "math-sum",
         "math/sum",
@@ -105,18 +105,9 @@ const FORMULAS: [(&str, &str, &str, &str, &str); 23] = [
         "text",
         "text",
     ),
-    ("starts-with", "starts/with", "?a", "text", "text"),
 ];
 
 fn checked(input: &str, name: &str, read: &str, gives: &str) -> Checked {
-    let output = match name.ends_with("starts-with") {
-        true => "?b",
-        false => "?c",
-    };
-    let written = match output {
-        "?b" => "?b",
-        _ => "?c",
-    };
     let analyzer = Analyzer::new().expect("an analyzer");
     check(
         &analyzer,
@@ -124,8 +115,8 @@ fn checked(input: &str, name: &str, read: &str, gives: &str) -> Checked {
             "(claim (:t/a {read}) :xyz.t/a)
              (claim (:t/b {read}) :xyz.t/b)
              (claim (:t/c {gives}) :xyz.t/c)
-             (deduce {{:when   #{{(?x :t/a ?a) (?x :t/b ?b) ({input} {name} {output})}}
-                       :assert #{{(?x :t/c {written})}}}})"
+             (deduce {{:when   #{{(?x :t/a ?a) (?x :t/b ?b) ({input} {name} ?c)}}
+                       :assert #{{(?x :t/c ?c)}}}})"
         ),
     )
 }
@@ -159,9 +150,10 @@ fn refused(checked: &Checked) -> Error {
 #[dialog_common::test]
 fn it_stores_each_formula_by_its_full_name() {
     for (name, _, input, read, gives) in FORMULAS {
-        if name == "math-difference" {
-            // The engine types what it gives as any number, and a definition
-            // has no word for that type yet, whatever the formula is called.
+        if matches!(name, "math-difference" | "math-quotient") {
+            // Their rule holds a type of several, any number and all but the
+            // whole ones, and a definition has no word for such a type yet,
+            // whatever the formula is called.
             let refused = built(&checked(input, name, read, gives));
             let is_type = matches!(
                 &refused,
@@ -188,7 +180,6 @@ fn it_stores_each_formula_by_its_full_name() {
         };
         let is_stored = back.when.iter().any(|member| match member {
             Member::Holds(Premise::Formula(formula)) => formula.name == full,
-            Member::Holds(Premise::Constraint(_)) => name == "starts-with",
             _ => false,
         });
         assert!(is_stored, "{name}: {back:?}");
@@ -205,8 +196,8 @@ fn it_refuses_the_spelling_of_before_and_says_the_new_one() {
             panic!("{before}: {error:?}");
         };
         assert_eq!(named, before.trim_start_matches("dialog/"));
-        // The last three were never written another way.
-        if !matches!(name, "position" | "coalesce" | "starts-with") {
+        // The last two were never written another way.
+        if !matches!(name, "position" | "coalesce") {
             assert!(instead.contains(&format!("`{name}`, short for")), "{error}");
         }
     }

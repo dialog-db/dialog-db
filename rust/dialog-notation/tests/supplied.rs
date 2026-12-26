@@ -22,7 +22,7 @@ use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::error::{EvaluationError, TypeError};
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
-use dialog_query::supplied::{SyntaxAnalyzeQuery, SyntaxExpandQuery, SyntaxReadQuery};
+use dialog_query::supplied::{EXPAND, SyntaxAnalyzeQuery, SyntaxExpandQuery, SyntaxReadQuery};
 use dialog_query::{FormulaQuery, Parameters, Premise, Proposition, ResolverQuery, Term};
 use dialog_repository::Branch;
 use dialog_storage::provider::storage::VolatileSpace;
@@ -682,7 +682,7 @@ async fn it_fails_a_query_asking_expand_where_nothing_is_supplied() -> Result<()
         .try_vec()
         .await;
     assert!(
-        matches!(&answered, Err(EvaluationError::Unsupplied { formula }) if formula == "syntax-expand"),
+        matches!(&answered, Err(EvaluationError::Unsupplied { formula }) if formula == EXPAND),
         "{answered:?}"
     );
     Ok(())

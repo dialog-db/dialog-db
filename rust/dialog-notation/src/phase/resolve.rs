@@ -2767,8 +2767,8 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
              grouped by the rest of its record"
         ))),
         asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
-            "{tree}: `{asked}` is asked in a `select` alone, since its code is the notation's and \
-             no stored rule can hold it"
+            "{tree} applies the formula {asked}, which is asked in a `select` alone: its code is \
+             the notation's, and no stored rule can hold it"
         ))),
         other => Err(Error::unknown_formula(&tree.to_string(), other)),
     }
