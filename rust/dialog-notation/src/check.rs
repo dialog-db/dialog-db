@@ -611,7 +611,7 @@ fn checked_without(
         checked.analyzed_forms = analysis.origin.clone();
         checked.repeats = analysis.repeats.clone();
         let before = before.as_ref().unwrap_or(analyzer);
-        checked.landing = trial.landing(before, &trees, &BTreeSet::new());
+        checked.landing = trial.landing(before, &BTreeSet::new());
     }
     checked
 }
@@ -1441,7 +1441,7 @@ fn read_forms(
     // A form passed over defines nothing either: one refused for what is
     // said of it is among them.
     refused.extend(passed);
-    checked.landing = trial.landing(before, &trees, &refused);
+    checked.landing = trial.landing(before, &refused);
     Ok(checked)
 }
 
@@ -1637,12 +1637,6 @@ mod tests {
                 r#"(claim (:meta/description text) :syntax.meta/description)
                    (assert (rule:1 :meta/description "mine"))"#,
                 "syntax.meta",
-            ),
-            (
-                "(deduce {:when #{(?f :syntax/form `(app/mine ?x))}
-                          :assert #{(?f :syntax/expansion* `(claim (:r/x text) :dialog.n.query.row/x))}
-                          :name :app/mine})",
-                "dialog.n.query.row/x",
             ),
         ];
         for (text, name) in refused {
@@ -1931,17 +1925,6 @@ mod tests {
                 "(concept (?t :task/item {:title ?x}) (?t :todo/text ?x))",
                 "(deduce (?t :out/n ?x) (?t :task/item {:title ?x}))",
                 "(select (?t :task/item {:title ?x}))",
-            ],
-            // A claim a macro's expansion declares, read by a rule and
-            // a select of the same document: whatever the order.
-            vec![
-                "(deduce {:when #{(?f :syntax/form `(app/memo-claim ?rel ?the))}
-                          :assert #{(?f :syntax/expansion* `(claim (?rel text) ?the))}
-                          :name :app/memo-claim})",
-                "(app/memo-claim :memo/note :xyz.memo/text)",
-                "(claim (:out/v text) :xyz.out/v)",
-                "(deduce (?t :out/v ?x) (?t :memo/note ?x))",
-                "(select (?t :memo/note ?x))",
             ],
             // A concept over another concept beside what reads it.
             vec![

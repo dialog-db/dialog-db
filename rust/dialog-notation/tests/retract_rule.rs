@@ -23,6 +23,8 @@ use dialog_notation::{Analyzer, ApplyError, Checked, Did, Error, Step, apply, co
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 
@@ -1211,8 +1213,9 @@ async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Re
                                            (?form :syntax/expansion* `(concept (?t ?b {:m ?y}) (?t :c/k ?y)))}})";
     const FORM: &str = "(app/both :k/w* :k/z*)";
     const READS: [&str; 2] = ["(select (?x :k/w* {:m ?v}))", "(select (?x :k/z* {:m ?v}))"];
-    let mut analyzer = having(&[KEPT, BOTH])?;
-    let rules: Vec<_> = landed(&mut analyzer, FORM)
+    let analyzer = having(&[KEPT])?;
+    let rules: Vec<_> = driven::check(&analyzer, &format!("{BOTH} {FORM}"))
+        .await?
         .steps()
         .iter()
         .filter_map(|step| match step {
@@ -1235,8 +1238,8 @@ async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Re
     };
     for uses in ["", READS[0], READS[1]] {
         let text = format!("{FORM} {uses} {retract}");
-        let whole = check(&having(&[KEPT, BOTH])?, &text);
-        let apart = check_forms(&having(&[KEPT, BOTH])?, &text);
+        let whole = driven::check(&analyzer, &format!("{BOTH} {text}")).await?;
+        let apart = driven::check_forms(&analyzer, &format!("{BOTH} {text}")).await?;
         for checked in [&whole, &apart] {
             let refusals: Vec<_> = checked.refusals().map(|refusal| &refusal.refusal).collect();
             assert!(

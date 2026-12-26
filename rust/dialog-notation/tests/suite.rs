@@ -324,8 +324,6 @@ mod sized;
 mod sized_members;
 #[path = "sized_numbers.rs"]
 mod sized_numbers;
-#[path = "spike_engine.rs"]
-mod spike_engine;
 #[path = "star.rs"]
 mod star;
 #[path = "store.rs"]

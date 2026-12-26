@@ -387,6 +387,48 @@ async fn it_withdraws_a_stored_rule_about_syntax() -> Result<()> {
     Ok(())
 }
 
+/// A stored rule leaves out a key it asserts by `(option ?nick)`, as one
+/// of the text does. Beside a claim that now says the key is always there it
+/// still means what it says, so it takes part and the form is warned of it.
+#[dialog_common::test]
+async fn it_leaves_out_what_a_stored_rule_marks() -> Result<()> {
+    let person =
+        "(deduce (?f :syntax/expansion* `(assert (?p :app/name ?name :app/nick (option ?nick))))
+        (?f :syntax/form `(app/person {:who ?p :name ?name :nick (option ?nick)})))";
+    let rule = stored(&tree(person)?, &[])?;
+    let forms = "(app/person {:who person:1 :name \"Ada\"})
+        (app/person {:who person:2 :name \"Bob\" :nick \"B\"})";
+    for (kind, warned) in [("(option text)", 0), ("text", 2)] {
+        let (reader, branch) = replica(vec![rule.clone()]).await?;
+        let mut analyzer = Analyzer::new()?;
+        let text = format!(
+            "(claim (:app/name text) :demo.app/name)
+             (claim (:app/nick {kind}) :demo.app/nick)
+             {forms}"
+        );
+        let checked = check(&analyzer, &branch, &text, &reader).await?;
+        let said = checked.diagnostics();
+        assert!(checked.refusals().next().is_none(), "{kind}: {said:?}");
+        apply(&mut analyzer, &branch, &checked, &reader).await?;
+        assert_eq!(said.len(), warned, "{kind}: {said:?}");
+        for said in said {
+            assert!(
+                said.message.contains("`:app/nick (option ?"),
+                "{}",
+                said.message
+            );
+        }
+        let names = held(&branch, "demo.app/name", &reader).await?;
+        assert_eq!(
+            names,
+            ["person:1 String(\"Ada\")", "person:2 String(\"Bob\")"]
+        );
+        let nicks = held(&branch, "demo.app/nick", &reader).await?;
+        assert_eq!(nicks, ["person:2 String(\"B\")"], "{kind}");
+    }
+    Ok(())
+}
+
 /// A stored rule that takes no part is said at each form that leads to it,
 /// and the document is applied.
 #[dialog_common::test]

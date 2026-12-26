@@ -36,6 +36,86 @@ What this changes for you:
 
 Why: on a cold replica each round trip is a wait for the network.
 
+### Breaking: rules about syntax are evaluated in one place, and the expander is gone
+
+For [#1461](https://github.com/dialog-db/dialog-db/issues/1461). `design/macros/expander-inventory.md` argues it.
+
+A rule about syntax could be evaluated twice over: by the rule engine
+(`dialog_notation::syntax_rules`), and by an expander of the notation's own,
+which matched and rewrote forms with rules of its own, Dialog's words among
+them. The expander is removed. The engine evaluates every rule a library or a
+document writes, and the four words that are Dialog's, `concept`, `effect` and
+the short `deduce` and `deduce*`, are expanded by Rust.
+
+What this changes for you:
+
+- `syntax/analyze` inside a query no longer expands a document's own rules
+  about syntax: it has no branch to evaluate them over. Such a rule is refused
+  there, `Error::Unsupported`, and a use of it is a form nothing says. A check
+  (`check`, `check_forms`, `check_trees`) expands them as before.
+- `dialog_notation::compiler` (feature `inspect`), the compiler alone, refuses
+  them the same way.
+- A document may give a rule any `:name`, `concept` and `effect` among them.
+  Such a name was refused as one of Dialog's rules.
+- A rule about syntax with `:on` is refused, `Error::Untriggerable`, and one
+  with a key nothing reads, `Error::Unread`. The engine's side ignored both.
+- Refusals of `concept`, `effect` and `deduce` read as they did.
+- A refusal of what a rule about syntax made of a form is said at the part of
+  the form its author wrote, where that part can be told. It was said at the
+  whole form.
+- A template that names what only the notation writes, `:dialog.n/x`, refuses
+  its rule where it is written. It was accepted, and each use refused.
+- An expansion written with no backtick is refused saying to write one.
+- Removed: `phase::Rule`, `phase::Rules`, `PRELUDE` and the bounds on matching
+  written rules. `phase::Words` holds Dialog's words and the built-in macros,
+  and `Words::with_macro` adds one, as `Analyzer::with_macro` still does.
+
+Why: two evaluators of one kind of rule had to agree on every case, and each
+change was made twice. A macro defined for the first time costs more than it did
+and a later use of it about 2.5 times the instructions; making that cheaper
+comes after (the maintainer, 2026-12-25: "We can do a slow version then
+optimize, but two expanders aren't the route").
+
+#### Compatibility and migration
+
+- Nothing that is stored or synced changes: each of Dialog's words compiles to
+  the rule it did, by its identity (`tests/prelude_identities.rs`).
+
+### Breaking: a macro says which keys of what it asserts may be missing
+
+[#1685](https://github.com/dialog-db/dialog-db/issues/1685).
+`design/macros/engine-gaps.md` argues it, under "A key a macro may leave
+out". A form may leave a key out by `(option ?nick)` in the macro's pattern.
+What the macro asserts can now say the same:
+
+```clj
+(claim (:app/nick (option text)) :demo.app/nick)
+(concept (?f :syntax/expansion* `(assert (?p :app/name ?name
+                                             :app/nick (option ?nick))))
+  (?f :syntax/form `(app/person ?p {:name ?name :nick (option ?nick)})))
+```
+
+A form with no nick asserts the name alone.
+
+What this changes for you:
+
+- A claim may type its whole value `(option text)`, as it could a member of
+  a record. `Claim::optional` says so. What reads the relation is
+  unchanged: `?n` reads the subjects that have a value, `(option ?n)` the
+  others as well.
+- A plain `?nick` there is still refused (`CollectedError::MayBeNothing`,
+  which has a new field, `key`), and the message says what to write.
+- The mark is refused where the claim says the key is always there
+  (`CollectedError::Required`), where there is no key to leave out
+  (`NothingLeftOut`), and where nothing else is asserted
+  (`NothingAsserted`). A stored macro whose claim was retyped since is used,
+  with a warning.
+- `Lowered` and `Head` of `syntax_rules::lower` have new fields, `marks` and
+  `nothing`.
+
+Why: the pattern said that the nick may be missing, and the assertion read
+as if it never were.
+
 ### A member of a set that fits two records is in both
 
 [#1685](https://github.com/dialog-db/dialog-db/issues/1685). In a rule over
@@ -101,6 +181,10 @@ check that knew of none refused, or misread, what the branch defines.
 
 #### Compatibility and migration
 
+- A macro that marks a key (above) is stored as it is written, in the
+  encoding there was. An older release refuses the rule and uses no form by
+  it, with a warning at the form. It also refuses a document that claims
+  `(option text)` of a whole value. Nothing is rewritten.
 - A stored rule whose set pattern has two such records (above) is written
   in the encoding there was. An older release cannot make its pattern, so
   it sets the rule aside (`dialog.rule/invalid`), and the rule answers
@@ -3222,6 +3306,41 @@ What this changes for you:
 Why: each repeat has markup of its own, so nothing of the first one's node
 is right in the second.
 
+### A signing key on disk is not readable by other users of the machine
+
+[#1750](https://github.com/dialog-db/dialog-db/pull/1750), for [#1747](https://github.com/dialog-db/dialog-db/issues/1747).
+
+On Linux and macOS a signing key and a site secret were written with the
+permissions the process's umask leaves, which with the usual one lets every
+user of the machine read them. They are now made for their owner alone, and
+one that everyone may read is narrowed when it is opened.
+
+What this changes for you:
+
+- Another user can no longer read a key or a site secret, unless they are in a
+  group that may write to a directory above it: a directory shared on purpose
+  keeps working. The file is given to that group where it is of another.
+- A file everyone may read is left so below a directory everyone may write to,
+  and below directories of two groups, since it cannot be told who shares it. A
+  shared directory without the setgid bit, used under umask 002, is such a
+  case.
+- A program that opens these files as another user needs to share a directory
+  so, or to be given the right by hand. One case is a key that root made when
+  something was installed, for a service that runs as a user of its own: once
+  root has opened it with this release the service gets "Permission denied",
+  until it owns the file (`chown`). A file that everyone may not read keeps the
+  permissions it has.
+- Whoever could read a key before may have it still. On a machine others use,
+  consider making a new one.
+
+Why: a key is who its holder is, and nobody chose to share it.
+
+#### Compatibility and migration
+
+- What the files hold is unchanged, and an earlier release opens them as the
+  same user. A key it left readable by everyone is narrowed the first time its
+  owner opens it with this one; there is nothing to run.
+
 ### Breaking: a member written `:in _` reads every layer wherever its definition is read
 
 [#1243](https://github.com/dialog-db/dialog-db/pull/1243) (fixes #1139;
@@ -4626,6 +4745,27 @@ would refuse is refused at the check.
   describes. v0.5.0, and a build of this line from before #1125, cannot
   read its body. They set it aside as `dialog.rule/invalid`, and every
   other rule and fact answers as before. Nothing need be run.
+
+### A rule on a cycle reads a concept whatever its fields are called
+
+[#1675](https://github.com/dialog-db/dialog-db/pull/1675), for [#1635](https://github.com/dialog-db/dialog-db/issues/1635).
+
+A read of a concept of several fields answers the rows a stored rule concludes
+of it from itself. A rule is stored without its author's field names, so unless
+they happened to agree with the names asked, those rows were left out.
+
+What this changes for you:
+
+- Such a read answers the rows it left out. The relations of its fields, asked
+  one by one, had them.
+
+Why: a concept is its attributes, not what its fields are called.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. Two replicas of
+  different releases may answer such a concept differently until both are
+  upgraded.
 
 ### A rule that compares a `float` read finds a number that rounds to the bound
 

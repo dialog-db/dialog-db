@@ -325,6 +325,7 @@ pub(in crate::syntax_rules) fn lowered(rule: &Read, survey: &Survey) -> Result<L
         patterns: Vec::new(),
         heads: Vec::new(),
         tests,
+        marks: rule.marks(),
     })
 }
 
@@ -655,10 +656,25 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
             _ => None,
         }
     }
+    // Those a conclusion writes by the mark `(option ?name)`: the key it
+    // is written under is left out of what the variant without it says.
+    let nothing =
+        crate::pattern::collected::may_be_nothing(rule.when.iter().map(|member| &member.form));
     let mut made = Vec::new();
     'choices: for choice in 0..(1usize << optional.len()) {
         let mut core = rule.clone();
         let mut absent = Vec::new();
+        let there = |name: &str| {
+            let left_out = optional.iter().enumerate().any(|(bit, (_, _, named))| {
+                choice & (1 << bit) != 0 && named.ones.iter().any(|one| one == name)
+            });
+            nothing.contains(name).then_some(!left_out)
+        };
+        if !nothing.is_empty() {
+            for member in &mut core.assert {
+                member.form = crate::pattern::optional::settled(&member.form, &there);
+            }
+        }
         for (bit, (at, key, _)) in optional.iter().enumerate() {
             if choice & (1 << bit) == 0 {
                 // The key is there, and read by the pattern.
@@ -1366,6 +1382,9 @@ impl Lowering {
                 )));
             }
             None => {
+                if let Some(conclusion) = Conclusion::of(label) {
+                    conclusion.written_as_syntax(label, written)?;
+                }
                 self.no_rest_of_a_set(written)?;
                 written.clone()
             }

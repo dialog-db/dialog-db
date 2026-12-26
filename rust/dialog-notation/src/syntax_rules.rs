@@ -22,10 +22,9 @@
 //! 1. Each form of a text is read once by the patterns of its word, as
 //!    the tree it is, and what the rules read of it is held as facts in
 //!    memory, nothing committed. A pattern is matched by the notation's
-//!    matcher, the one today's expander matches by
-//!    ([`every`](crate::pattern::every::every), the one way
-//!    [`matches_in`](crate::pattern::matches_in) fits), so a pattern
-//!    means here what it means there.
+//!    matcher ([`every`](crate::pattern::every::every), the one way
+//!    [`matches_in`](crate::pattern::matches_in) fits), the same that
+//!    reads any pattern of the notation.
 //! 2. The engine is asked one query a relation of the notation's own,
 //!    over every form at once. The query ends: no rule in it makes a
 //!    form that the same query reads.
@@ -37,7 +36,7 @@
 //! The loop of rounds is here, outside the engine, and so are its
 //! bounds: how many expansions one written form may take
 //! ([`STEPS`](crate::phase::expand::STEPS)), and how large it may grow,
-//! the bounds today's expander holds a form to, refused with its errors.
+//! the bounds a form of Dialog's own words is held to.
 //! A form that costs more work to match or to fill than one form is
 //! granted is refused alone, and the other forms of the text stand.
 //!
@@ -144,13 +143,14 @@
 //! every other form is expanded by them; and what the forms come to goes
 //! through the compiler as it is.
 //!
-//! This runs beside today's expander ([`crate::phase::expand`]) and
-//! changes nothing of it. What the rules here give is a core form or a
-//! form of Dialog's own spelling, which the compiler takes as it does a
-//! form a document writes.
+//! No other code evaluates a rule about syntax. What the rules here give
+//! is a core form or a form of one of Dialog's own words
+//! ([`crate::phase::expand`]), which the compiler takes as it does a form
+//! a document writes.
 
 mod apart;
 pub mod lower;
+mod mark;
 mod origin;
 mod stored;
 

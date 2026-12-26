@@ -387,6 +387,12 @@ pub enum CanonicalError {
     /// Its value is not one that reads back.
     #[error("its value does not read back: {0}")]
     Unread(Box<ReadError>),
+    /// It is not a definition.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// It is a value of a rule, and another one is the canonical one.
+    #[error("it says a rule in another way than the one it is stored in")]
+    Other,
 }
 
 impl From<CompositeError> for CanonicalError {

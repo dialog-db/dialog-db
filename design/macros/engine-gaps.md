@@ -1830,8 +1830,10 @@ conclusions of a rule as written, for a rule over data
 (`phase/expand.rs`, every core form after its parts are placed) and for a
 rule about syntax under both evaluators (`syntax_rules::lower::read`), and
 for today's rules about syntax. Its variants are `Premise`, `Bare`,
-`Ordered`, `Whole`, `TwoParts`, `Unaligned` and `MayBeNothing` of
-`CollectedError`, reported as `Error::Collected`.
+`Ordered`, `Whole`, `TwoParts`, `Unaligned`, `MayBeNothing`,
+`NothingLeftOut`, `NothingAsserted` and `Required` of `CollectedError`,
+reported as `Error::Collected`. `Required` asks what the claims say, so it
+is raised where a document is checked (`syntax_rules/checked.rs`).
 
 `rust/dialog-query/src/rule/collected.rs` checks the same of every rule as
 it is compiled from its author's spelling: through the Rust API, from the
@@ -1874,14 +1876,8 @@ lowered.
    (`Binding::Nothing`). Nothing is no form, so `{:a (option ?x) :b ?x}`
    does not fit `{:b 1}`, and a premise that reads `?x` does not hold, so the
    `unless` of one does, as in a rule over data. A
-   conclusion that writes `?x`, where nothing that must hold names it as
-   well, is refused where the rule is defined (`MayBeNothing`), which is
-   what a rule over data does ("only an optional premise binds"). Before
-   the review the inversion wrote a variable of its own making there and
-   the engine alone concluded nothing. Not taken: #1685's proposal that a
-   conclusion that shows it "gives nothing for it". A template has a place
-   to fill, and dropping the place, the entry around it or the whole
-   conclusion are three meanings an author cannot tell apart on the page.
+   conclusion says that what it writes may be missing, by the same mark:
+   "A key a macro may leave out" below.
    A run, `(option #{... ?w})`, still spreads to nothing.
 6. In a rule over data `(option ?x)` under a key is the engine's optional
    member, of any type. `(option PATTERN)` for a larger pattern is refused
@@ -1974,6 +1970,71 @@ One thing reads oddly and is not changed. A rest is a value whose members
 are forms, not the form `[…]`, so a premise takes the rest of a list apart
 by `(?rest = [?first ... _])`, and the same pattern after a backtick fits
 nothing. A member is a form, and is taken apart after a backtick.
+
+### A key a macro may leave out
+
+```clj
+(claim (:app/name text) :demo.app/name)
+(claim (:app/nick (option text)) :demo.app/nick)
+(concept (?f :syntax/expansion* `(assert (?p :app/name ?name
+                                             :app/nick (option ?nick))))
+  (?f :syntax/form `(app/person ?p {:name ?name :nick (option ?nick)})))
+```
+
+`(app/person person:ada {:name "Ada"})` asserts a name and no nick. The
+maintainer, 2026-12-25, of the same macro with a plain `?nick` in what it
+asserts: "I think it's confusing because declarations says ?nick is
+optional, yet assertion makes use of ?nick". Of three readings (a compile
+error, no expansion, an expansion without the nick) he took the first,
+"It's a compile error saying that you have to do `:app/nick (option
+?nick)`", and with the mark written "it all aligns, unless `:app/nick`
+claim isn't optional in which case that would also produce an error you
+can't pass optional into non-optional".
+
+- The mark is `(option ?v)` where nothing but a key under `(option …)` binds
+  `?v`. Every other `(option ?x)` in a template is a form as it is
+  written: one of a variable the pattern always binds, or of the
+  expansion's own. A template that wrote such a `?v` was refused before, so
+  no rule that worked changes.
+- A plain `?v` as the value of a key is refused (`MayBeNothing`), naming
+  the key and the mark to write.
+- The mark stands as the value of a key in what is asserted: a relation of
+  a fact, a member of a record, inside `(assert …)` or a rule's `:assert`.
+  Anywhere else it is refused (`NothingLeftOut`): a part of a form with no
+  key, `(app/greet ?p (option ?nick))`, a member of a list, a premise, a
+  `retract`.
+- A claim types a whole value `(option text)` as well as a member of a
+  record. Where the claims known say that the key is always there, the rule
+  is refused (`Required`).
+
+`pattern::optional::settled` reads the marks, for both evaluators: over the
+template before the notation fills it, and over each variant of a rule the
+engine alone is given.
+
+Calls taken, to confirm:
+
+1. A read of a relation claimed `(option text)` is the same as of one
+   claimed `text`: `?n` gives no row for a subject with no value, and
+   `(option ?n)` keeps it. The mark on the claim is said to who writes. Not
+   taken: refusing a plain `?n` there, which every select of an optional
+   relation would trip on, though it asks a clear question.
+2. A stored rule whose claim now says the key is always there takes part,
+   and each form of its word is warned of it. It still means what it says,
+   and a peer may have retyped the claim after its author wrote it. A rule
+   of the document itself is refused.
+3. A rule that may leave out all it asserts is refused
+   (`NothingAsserted`). `(assert #{})` is no form today, so a use would
+   fail at the form, where the rule's author does not see it.
+4. A relation no claim is known of is not judged: it is refused where a
+   form writes it, as before.
+
+Not done: a fallback, "none" for a missing nick. `coalesce` takes a value,
+and a variable of a pattern holds a form as it is written, so
+`({:source ?nick :fallback "none"} coalesce ?n)` is refused in a rule about
+syntax. Two rules say it: one whose pattern has `:nick ?nick`, and one
+whose pattern leaves it out and that writes "none". The inversion refuses a
+mark whose variable is a part of another form than the one the conclusion
+is about.
 
 ### A member in two parts
 

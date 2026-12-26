@@ -31,10 +31,10 @@ use super::{Eval, fit, record, stored};
 use crate::check::check;
 use crate::live::Reader;
 use crate::pattern::every::{GaveUp, every};
-use crate::pattern::{Binding, Bindings, Order, bounded_with, fill_in, row_key};
+use crate::pattern::{Binding, Bindings, Order, bounded, fill_in, optional, row_key};
 use crate::phase;
 use crate::phase::claim::APPROVED;
-use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, grant, several};
+use crate::phase::expand::{DEEPEST, FORM_WORK, GROWTH, SPARE, STEPS, several};
 use crate::primitive::{FOLDS, LIST, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax, numbered, tagged};
 use crate::{Analyzer, Error, Path, Segment, Step, data};
@@ -77,7 +77,7 @@ pub struct Rules {
     words: BTreeSet<String>,
     /// The notation's own rules, which bring a form a document writes
     /// to its core forms.
-    prelude: phase::Rules,
+    prelude: phase::Words,
     /// Each lowered rule compiled: see [`Compiled`].
     compiled: Vec<Compiled>,
     /// For each rule about syntax, by its place in `lowered`, the first
@@ -202,7 +202,7 @@ impl Laid {
         &mut self,
         index: usize,
         rule: &Lowered,
-        prelude: &phase::Rules,
+        prelude: &phase::Words,
         (eval, said, later): (Eval, &str, bool),
         submitted: &mut Vec<(String, Cow<'a, str>)>,
     ) -> Result<(), Error> {
@@ -920,7 +920,7 @@ impl Rules {
         if let Some(source) = &source {
             record::note(source, &[]);
         }
-        let prelude = phase::Rules::prelude();
+        let prelude = phase::Words::new();
         let mut claims = Vec::new();
         let mut read = Vec::new();
         // The place of each rule among `forms`.
@@ -1518,8 +1518,7 @@ impl Rules {
             held.forms.words.insert(word.to_string());
         }
         // Every pattern of the word, within what one form may spend.
-        let (_, own) = grant(form);
-        let (matched, _) = bounded_with(FORM_WORK, 0, own, || {
+        let (matched, _) = bounded(FORM_WORK, || {
             let mut matched = Vec::with_capacity(indices.len());
             for index in indices {
                 let read = &self.patterns[*index];
@@ -2819,7 +2818,7 @@ impl Rules {
     fn standing(&self, form: &Syntax) -> Vec<Syntax> {
         let mut standing = Vec::new();
         for core in self.cores(form).unwrap_or_default() {
-            if phase::Rule::is(&core) || !matches!(phase::Core::read(&core), Ok(Some(_))) {
+            if !matches!(phase::Core::read(&core), Ok(Some(_))) {
                 continue;
             }
             let mut found = Vec::new();
@@ -3196,9 +3195,19 @@ impl Rules {
                 &written
             }
         };
+        let settled;
+        let template = match head.nothing.is_empty() {
+            true => template,
+            false => {
+                settled = optional::settled(template, &|name| {
+                    let may = head.nothing.contains(name);
+                    may.then(|| !matches!(bindings.get(name), Some(Binding::Nothing) | None))
+                });
+                &settled
+            }
+        };
         // Filling spends what one form may, as matching does.
-        let (_, own) = grant(form);
-        let (filled, ran_out) = bounded_with(FORM_WORK, 0, own, || {
+        let (filled, ran_out) = bounded(FORM_WORK, || {
             fill_in(template, &bindings, "", Order::Written)
         });
         match (filled, ran_out) {
@@ -3992,8 +4001,9 @@ mod tests {
             patterns: Vec::new(),
             heads: Vec::new(),
             tests: BTreeMap::new(),
+            marks: Vec::new(),
         };
-        let prelude = phase::Rules::prelude();
+        let prelude = phase::Words::new();
         for eval in [Eval::Inverted, Eval::Engine] {
             let mut submitted = Vec::new();
             let refused =

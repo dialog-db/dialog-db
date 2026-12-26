@@ -1262,7 +1262,7 @@ fn it_refuses_a_field_the_grammar_does_not_have() {
 #[dialog_common::test]
 fn it_refuses_a_pattern_the_grammar_does_not_have() {
     let member = || Pattern::Term(var("member"));
-    let each = Pattern::List(ListPattern::new([]).with_each(member()));
+    let each = Pattern::List(ListPattern::new([]).with_each(Pattern::tuple([member()])));
     let last = Pattern::List(
         ListPattern::new([])
             .with_run(var("before"))

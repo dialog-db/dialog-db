@@ -101,6 +101,7 @@ mod canonical;
 mod error;
 mod named;
 mod number;
+mod once;
 mod read;
 mod settle;
 pub mod syntax;

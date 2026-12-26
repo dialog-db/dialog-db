@@ -329,6 +329,39 @@ fn it_numbers_what_stands_in_sets_inside_sets() {
     }
 }
 
+/// A variable that is named once is `_`, but in a set it is what tells its
+/// member from another: a set of any two is not a set of any one.
+#[dialog_common::test]
+fn it_keeps_the_names_of_a_set_where_they_stand_once() {
+    let of = |pattern| read(&rule(pattern, "`(y)")).canonical().expect("a value");
+    let two = of("`(app/x #{?a (p ?b)} #{?c ?d})");
+    assert_eq!(two, of("`(app/x #{(p ?1) ?0} #{?3 ?2})"));
+    assert_ne!(two, of("`(app/x #{?a (p ?b)} #{?c})"));
+    assert_eq!(read(&two).canonical().as_ref(), Ok(&two));
+}
+
+/// A premise that reads a set, or that gathers, is said once, whatever order
+/// its members are written in and whatever becomes `_` beside them.
+#[dialog_common::test]
+fn it_says_once_a_premise_with_a_set_and_one_that_gathers() {
+    let form = "(_ claim/one {:the :a/c :of ?e :is `(x #{?0 (p ?1)})})";
+    let turned = "(_ claim/one {:the :a/c :of ?e :is `(x #{(p ?1) ?0})})";
+    let gathers = "(_ claim/many {:the :a/d :of ?f :is (distinct ?all)})";
+    let all = "(_ claim/one {:the :a/e :of ?all :is ?g})";
+    let of = |premises: &[&str]| {
+        read(&reads(&premises.join(" ")))
+            .canonical()
+            .expect("a canonical value")
+    };
+    let once = of(&[form, gathers, all]);
+    assert_eq!(once, of(&[turned, gathers, all]));
+    let again = "(_ claim/one {:the :a/e :of ?all :is ?h})";
+    assert_eq!(once, of(&[form, gathers, all, again]));
+    let other = "(_ claim/many {:the :a/d :of ?f :is (count ?all)})";
+    assert_ne!(once, of(&[form, other, all]));
+    assert_eq!(read(&once).canonical().as_ref(), Ok(&once));
+}
+
 /// A rule that concludes the set of the variables `names`.
 fn rule_of_all(names: [&str; 4]) -> Value {
     let [a, b, c, d] = names;

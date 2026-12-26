@@ -6,15 +6,17 @@
 > concludes), "The relations of syntax are reserved", "Rules about syntax are
 > stored", "How a rule about syntax is evaluated" (new), "What a rule about
 > syntax reads", the security considerations and five conformance cases.
-> Not yet revised, and written for rewriting: "What two rules are compared by",
-> "Ambiguity", the "Algorithm", and the passes of "The rules and claims in
-> force for a source text". Where they differ from "How a rule about syntax is
-> evaluated", that section holds. What is built, on which branch, and what is
-> still his to decide: `design/macros/handover-2026-12-23.md`. Each decision
+> Revised on 2026-12-25, when the expander that rewrote forms was removed
+> (dialog-db#1461) and after his "Warning first" (dialog-db#1692) and "Approve
+> by pair" (dialog-db#1691): invariants 1 and 4, "What two rules are compared
+> by", "Two rules that differ" (it was "Ambiguity"), the "Algorithm", "The
+> rules and claims in force for a source text", and the conformance cases that
+> refused a form as ambiguous. What is built, on which branch, and what is
+> still his to decide: `design/macros/handover-2026-12-24.md`. Each decision
 > with his words: `design/macros/design-clauses.md`.
 >
 > The work is in two stages, by his decision of 2026-12-24. Stage A: such rules
-> replace the expander, read from the source text and the prelude. Stage B:
+> replace the expander, read from the source text. Stage B:
 > they are stored, synced and found on a partial replica. "Rules about syntax
 > are stored" and what it requires elsewhere belong to stage B and wait on the
 > canonical stored form of a definition. The stages order the work and do not
@@ -324,12 +326,12 @@ These premises test the kind of node that a variable is bound to:
 A test holds for the node as it is written. So `(text ?x)` does not hold for a
 variable, because the text says nothing about its value.
 
-Open: the tests of today's prelude. Building the relational spelling kept
+Open: the tests of the prelude of 2026-12-23. Building the relational spelling kept
 `(relation ?r)` for the prelude's rule for `concept`, which needs it, and
 dropped `(send ?x)`, which no rule used. `(vector ?x)` is `(list ?x)`.
 
 Open: how a test of a claim in force is written. An earlier draft wrote
-`(relation ?r)`, after a test of today's prelude that asks whether a relation
+`(relation ?r)`, after a test of the prelude of 2026-12-23 that asks whether a relation
 is written with its full name. No decision stands behind that test.
 
 Open: a test that a part equals a constant, such as a text that is empty,
@@ -479,7 +481,7 @@ library or a peer writes can state a fact of them:
 
 The names of the three relations that a rule concludes carry a star. A starred
 name holds many values of a subject, and an unstarred name holds one, elected.
-Every expansion, error and warning of a form must be seen: an ambiguity is found
+Every expansion, error and warning of a form must be seen: two rules that differ are found
 only when both expansions are, and one rule can give several forms.
 `:syntax/form` carries no star, because a form has one tree.
 
@@ -559,35 +561,37 @@ counts like one that is written. For example, one source text can hold both of t
 (app/greet person:ada "Hello")
 ```
 
-The rules and claims in force for a source text are found in passes:
+The rules and claims in force for a source text are the least set that holds:
 
-- The first pass expands every form of the source text with the stored rules
-  and claims that are in force when compilation starts.
-- Each later pass expands every form of the source text again, with those
-  stored rules and claims, and with the rules about syntax and the claims that
-  the pass before it gave.
-- The passes end when a pass gives the same rules about syntax and the same
-  claims as the pass before it. The source text compiles to the core forms of
-  that last pass.
-- The errors and warnings of the source text are those of the last pass. A form
-  that an earlier pass refused, and that the last pass expands, is not refused.
-- A rule that is refused when it is asserted is in force in no pass.
-- A source text whose passes do not end within a bound is refused. The error
-  names the rules about syntax and the claims that the last two passes do not
-  share.
+- the stored rules about syntax and claims that its forms lead to, as they are
+  when compilation starts;
+- each rule about syntax and each claim that the source text writes;
+- each rule about syntax and each claim that a form of the source text comes to
+  under the rules and claims of this set.
 
-A pass takes the forms of the source text as a set. So the passes are the same for
-every order of the forms.
+What a form comes to is judged once, under the whole set. So an error or a
+warning that holds only under a part of the set is not reported, and the order
+of the forms of the source text makes no difference. A rule that is refused
+when it is asserted is not in the set.
+
+An implementation finds the set in passes: it evaluates the forms under what it
+has, adds the rules and claims that they come to, and evaluates again until
+nothing is added. A source text whose passes do not end within a bound is
+refused, and the error names the rules about syntax and the claims that the
+last two passes do not share.
+
+As built on 2026-12-25, there is one pass. The stored rules, and the rules and
+claims that the source text writes, are in force for every form of it, in every
+order, and so is a claim that a form comes to. A rule about syntax that a form comes to is refused, and not put in
+force: the decision that it is in force for its own source text ("Same
+document", 2026-12-23) is not built.
 
 Open: the value of the bound on passes.
 
-Open: what a form that a pass refuses gives to the next pass. Proposed: errors,
-warnings and ambiguity are judged on the last pass only, and in every pass a
-form gives the rules and the claims of each of its expansions. For example, one rule expands
-`(app/kind ?r)` to a claim for `?r`, and another concludes an error of
-`(app/kind ?r)` when `?r` is claimed. With the proposal, `(app/kind :bug/open)`
-is refused with that error. Without it, the claim comes and goes from pass to
-pass, and the source text is refused at the bound.
+Open: what a form that is refused in one pass gives to the next. A rule that
+one form comes to can conclude an error about that same form. Proposed: errors
+and warnings are judged under the last set only, and in every pass a form gives
+the rules and claims of each of its expansions.
 
 ## Expansion
 
@@ -698,15 +702,16 @@ asks again, until no form has an expansion left, with the bounds of invariant
 7 on that loop. The other way lets rules write each expansion back as a form,
 so that the engine's own rounds are the loop.
 
-The kind of a result is the relation it is concluded under. So invariant 3
-reads: results under different relations stand together. Invariant 4 reads:
-two rules that conclude different values of one relation for one form, where
-the form is meant to have one, refuse the form as ambiguous, and the error
-names both rules.
+The kind of a result is the relation it is concluded under. Each of those
+relations holds many values, so everything that rules conclude of a form
+stands, under one relation or several.
 
-Open: how a form that is meant to give two results of one relation is told
-from two authors who disagree. The driver that is built takes two values from
-one rule as meant, and two values from two rules as a conflict.
+Dialog's own words, `concept`, `effect` and the short `deduce`, are expanded by
+the implementation itself and not by rules about syntax. Irakli, on 2026-12-25:
+"macros for core forms could be builtin to speed those up". What each needs
+before a rule can take its place is written in
+`rust/dialog-notation/src/phase/expand/word.rs`. A rule about syntax may give a
+form of such a word, and is evaluated the same whichever way the word is.
 
 ### Definitions
 
@@ -721,7 +726,7 @@ one rule as meant, and two values from two rules as a conflict.
 
 ### Invariants
 
-1. Order does not matter. The expansion of a form is the same for every order
+1. Order does not matter. What a form comes to is the same for every order
    of the rules in force and of the forms of the source text. So are its errors
    and warnings. They are also the same for every naming of the rules'
    variables, and for every order in which the rules arrived. Irakli, on
@@ -731,12 +736,12 @@ one rule as meant, and two values from two rules as a conflict.
    whichever matches gave them.
 3. Different kinds stand together. When one match ends at a `claim` and another
    ends at a `deduce`, the form becomes both.
-4. One kind, two results, is ambiguous. When two matches both end at core forms
-   of one kind, and those forms differ, the form is refused as ambiguous.
-   Decided by Irakli on 2026-12-22, and again on 2026-12-23 with a way to
-   narrow a rule: "Conflict plus narrowing". No rule is preferred for being
-   newer or for naming more of the form. A preference can be added later
-   without a change to any form that compiled.
+4. Different results of one kind stand together too, and are told of. When two
+   rules conclude different forms of one form, every one of them is compiled,
+   and a warning names the two rules, until a member approves the pair.
+   Decided by Irakli on 2026-12-25, "Warning first" and "Approve by pair", in
+   place of the refusal he decided on 2026-12-22 and 2026-12-23. No rule is
+   preferred for being newer or for naming more of the form.
 5. An error refuses the form. A `:syntax/error*` of a form, from any match,
    refuses the form. A `:syntax/warning*` is reported, and refuses nothing.
 6. Expansion ends at core forms. An expansion is itself a form, and it is
@@ -770,9 +775,20 @@ of the second list of the algorithm, with every chain one step long.
 
 ### What two rules are compared by
 
-Two rules are compared by what their expansions end at, and not by the first
-form that each one gives. Suppose one rule expands `acme/badge` to a `concept`,
-and another expands it to a `deduce`:
+Two rules are compared by what each concludes of one form, and not by what that
+ends at. Compared are the values of `:syntax/expansion*`, `:syntax/claim*`,
+`:syntax/deduction*` and `:syntax/induction*`, whichever of these relations
+each is concluded under. Two rules differ about a form when each concluded such
+a value of it, and one concluded a value that the other did not.
+
+- One rule that concludes several values does not differ from itself, and two
+  rules that differ only in the names of their variables are one rule.
+- Two rules that conclude the same values do not differ, however many.
+- What an error or a warning says is not compared.
+- A rule that concludes nothing of a form is no party to it.
+
+Suppose one rule expands `acme/badge` to a `concept`, and another expands it to
+a `deduce`:
 
 ```clj
 (concept (?p :app/badge "A")
@@ -782,19 +798,23 @@ and another expands it to a `deduce`:
   (?p :app/status ?s))
 ```
 
-The `concept` ends at a `deduce` too, and the two `deduce` forms differ. So the
-form is ambiguous.
+The two differ. The form becomes both rules, and the warning names the two
+rules about syntax. The same is said when the `concept` ends at the very
+`deduce` that the other rule gives. The form then compiles to one record, since
+equal results are one (invariant 2), and the warning is still given.
 
-Two rules for `concept` can stand together when one ends at a `claim` and the
-other ends at a `deduce`. Two rules that each rewrite another part of one form
-agree when both orders of rewriting end at the same core forms.
+The alternative is to follow each rule to the core forms it ends at and compare
+those, as this specification said before. It warns less, but what it says of
+two rules depends on every other rule in force, so an approval of the two could
+stop holding when a third rule arrives.
 
-Every match is followed to its end, and no rule is preferred for naming more
-of the form. Suppose one rule expands `(app/pair 1 ?b)` to `(app/pair 2 ?b)`,
-and another expands `(app/pair ?a ?b)` to a `deduce` that holds `?a`. Both
-match `(app/pair 1 3)`. The first ends at a `deduce` that holds `2`, and the
-second at one that holds `1`, so the form is ambiguous. Rules for one operator
-have to match different forms, or end at the same core forms.
+Every conclusion is followed to its end, and no rule is preferred for naming
+more of the form. Suppose one rule expands `(app/pair 1 ?b)` to `(app/pair 2
+?b)`, and another expands `(app/pair ?a ?b)` to a `deduce` that holds `?a`.
+Both take `(app/pair 1 3)`. The form becomes a `deduce` that holds `2` and one
+that holds `1`, and is warned of. An author who means one of them only writes
+the other rule so that it does not take the form, with the pattern of the first
+under `unless`.
 
 ### Forms inside a form
 
@@ -843,9 +863,9 @@ For example, the only rule for `app/total` has the pattern
 unmatched. A rule that takes any part there has the pattern `(app/total ?p)`.
 It writes `?p` into its expansion, and `?p` is expanded there.
 
-Open: two matches on one form inside. The exploration proposes that they are
-two readings of one place, and that they are compared as invariant 4 states,
-by the core forms that the top-level form ends at under each.
+Two matches on one form inside that expand it differently mean either, where the
+form is a premise, and refuse the form around it where exactly one form must
+stand. The section "Two rules that differ" says which.
 
 Open: a form inside whose operator has rules, none of which matches. The
 exploration proposes that it is refused as unmatched, with the known forms of
@@ -870,35 +890,42 @@ path of that form in the top-level form, followed by the path of the part in
 it. A form that an expansion wrote has no span, and points at the form that
 the expansion replaced.
 
-### Ambiguity
+### Two rules that differ
 
-When two rules expand one form differently, neither one broke when it was
-defined. The form is ambiguous, because nothing says which one the author
-means. This happens when two members of a database each assert a rule for
-`acme/badge`, and the two meet at the next sync.
+When two rules conclude different forms of one form, neither was wrong when it
+was written. This happens when two members of a database each assert a rule for
+`acme/badge`, and the two meet at the next sync. Both may be meant, and it may
+be that neither member knew of the other's rule. So both take part, and the
+form is warned of.
 
-The error for an ambiguous form must:
+The warning must:
 
-- name both rules alike, each by its pattern and by the member who asserted it
+- name both rules alike, each by its entity, and by its name where it has one
 - read the same on every replica, so it names neither rule as the newer one
-- offer to retract either rule
-- suggest renaming the operator of one rule, so that the two no longer meet
+- give the fact that approves the two, as it is to be written
+- say what to do where it is not meant: retract one rule, or have it leave the
+  form to the other
 
-For example:
+A member who means both approves them once, for every form:
 
-```
-(acme/badge (?p :app/status ?s)) is ambiguous: two syntax rules expand it differently
-  - acme/badge, asserted by did:key:…alice
-  - acme/badge, asserted by did:key:…bob
-Retract one of them, or rename one so the two no longer meet.
+```clj
+(assert (rule:A :syntax/approved-with* rule:B))
 ```
 
-The words of the message are an example. The facts it holds are required.
+The fact syncs, and holds whichever of the two it names first. It is about the
+pair and not about a form or an operator. An edited rule has another entity, so
+its pairs are warned of again. No rule may conclude the relation, so an
+approval is always one that a member wrote.
 
-Open: how an error prints the pattern of a rule. Invariant 1 says that an error
-is the same for every naming of the rules' variables. The examples here and in
-the section "Unmatched forms" print the names as they were written. Proposed:
-an error prints a pattern by its canonical form.
+Several expansions of one form are too many in a few places. A form that stands
+as a premise means either of them: it holds where one of them holds, and
+`(unless …)` of it holds where none does. Irakli, on 2026-12-25: "Either
+expansion". Where exactly one form must stand, as the value of a field or the
+head of a rule, several expansions refuse the form, and the error names the
+rules.
+
+Open: who asserted each rule. The warning would help more if it named the two
+members. As built, it names the rules alone.
 
 ### Unmatched forms
 
@@ -928,58 +955,57 @@ when no expansion holds for the form:
 
 ### Algorithm
 
-To expand a form, given a top-level form `F` (a tree), the rules about syntax in
-force `R` (a set) and a count of steps `n` that starts at zero, perform the
-following steps. They return a set of core forms, or the errors that refuse
-`F`.
+What a form comes to is defined by the invariants. This section gives one
+method that reaches it, which an implementation may replace by any that reaches
+the same.
 
-1. If `n` is greater than the bound, return the bound error.
-2. Find every match of a rule in `R` that concludes an expansion of `F`.
-3. Find every match of a rule in `R` that concludes an error or a warning of
-   `F`, with the expansions of step 2 known.
-4. If step 3 found an error, return every error that it found.
-5. If step 2 found a match, then for each match expand every form of its
-   expansion with these steps and the count `n + 1`. The core forms they return
-   are the result of the match. Continue at step 8.
-6. If `F` is not a core form, return the unmatched error.
-7. Expand the forms inside `F` with the steps below and the count `n`. Each
-   tree that they return is a result.
-8. If a step returned an error for a form, return that error.
-9. For each kind of core form, compare the core forms of that kind among the
-   results that hold one. If two results differ, return the ambiguity error for
-   their rules.
-10. Return the core forms of every result, each equal one once, with the
-    occurrence of `F`.
+A chain is a form still to be asked about, with the rules it came through. To
+expand a written form `F`, given the rules about syntax in force `R`, perform
+the following steps. They return a set of core forms and the warnings, or the
+error that refuses `F`.
 
-To expand the forms inside a tree `T`, given `R` and a count of steps `n`,
-perform the following steps. They return a set of trees, or errors.
+1. Let the open chains be one chain, `F` with no rule. Let the result be empty.
+2. While a chain is open, evaluate one round:
+   1. Give the engine the form of every open chain as facts, and evaluate `R`
+      over them. A rule in `R` reads the forms of the round and the claims in
+      force. A rule that reads what other rules conclude of a form is evaluated
+      after those.
+   2. If an error was concluded of a form, return the error. Report every
+      warning that was concluded of one, and every two rules that differ about
+      one and are not approved together.
+   3. For each value of `:syntax/expansion*` of a form, open a chain at that
+      value, with the rule added to those of the chain it came from. If the
+      chain is then longer than the bound, or the value is a form that the
+      chain has been at, return the error for it.
+   4. Add each value of `:syntax/claim*`, `:syntax/deduction*` and
+      `:syntax/induction*` of a form to the result, each equal value once.
+   5. Where nothing was concluded of a form: if `R` has a rule for its
+      operator, return the unmatched error, and otherwise add the form to the
+      result.
+   6. If `F` has grown past the bound on its size, return the bound error.
+3. For each form in the result, find the forms inside it that a rule in `R` may
+   take, outside every backtick and inside no other such form.
+4. While there is a form inside to ask about, evaluate a round over them, as in
+   step 2. Of a form inside:
+   - An error refuses `F`, and a warning is reported.
+   - One expansion stands in its place, and is asked about in the next round.
+   - Several expansions of a premise make one rule for each, or under `unless`
+     one rule with all of them denied. Anywhere else they refuse `F`.
+   - A result refuses `F`, because a claim or a rule stands on its own.
+   - Where nothing was concluded, it stays as it is, and the forms inside it
+     are asked about in the next round.
+5. Return the result.
 
-1. Find the forms inside `T` that stand outside every backtick and inside no
-   other form inside `T`.
-2. For each form `G` that step 1 found, expand it in place with the steps
-   below and the count `n`.
-3. If a step returned an error, return every error.
-4. Return `T` with each `G` replaced by a tree that step 2 returned for it. When
-   step 2 returned more than one tree for a `G`, return one tree for each
-   choice.
+The forms of a source text share their rounds. No round reads what another
+round concluded, so the forms can be taken in any order, together or apart.
 
-To expand a form inside in place, given a form `G`, `R` and a count of steps
-`n`, perform the following steps. They return a set of trees, or errors.
+A form around a form inside is never asked about again. So a rule sees a form
+as its author wrote it, or as an expansion wrote it, and never as the expansion
+of one of its parts left it.
 
-1. If `n` is greater than the bound, return the bound error.
-2. Find every match of a rule in `R` that concludes an expansion of `G`.
-3. Find every match of a rule in `R` that concludes an error or a warning of
-   `G`, with the expansions of step 2 known. If one concludes an error, return
-   every such error.
-4. If step 2 found a match, then for each match expand its expansion in place
-   with these steps and the count `n + 1`. Return every tree that they return.
-5. Otherwise expand the forms inside `G` with the steps above and the count
-   `n`. Return every tree that they return.
-
-No step matches a rule against a tree that step 4 of the second list returned.
-So steps on two forms that stand in different parts of `F` give the same result
-in either order, and an implementation can take them in any order or together.
-It reports the bound as these steps count it.
+A core form that the result holds is given to the compiler, which reads it as
+it reads one that an author wrote. The compiler refuses a form whose operator
+nothing takes.
 
 ## Diagnostics
 
@@ -1047,9 +1073,8 @@ made, and everything else in it keeps working.
 ## Security and privacy considerations
 
 - A peer's rule about syntax can change what Ana's next compile of a form gives,
-  or refuse that form as ambiguous. It cannot change a record that is already
-  compiled. The ambiguity error names both rules and who asserted each, so Ana
-  can retract one.
+  or add to it. It cannot change a record that is already compiled. The warning
+  names both rules, so Ana can approve them or retract one.
 - A peer's rule cannot make compilation run forever. The bound of invariant 7
   refuses a form whose chain of steps is too long, and the bound on passes
   refuses a source text whose rules do not settle.
@@ -1084,7 +1109,8 @@ records, and the same errors and warnings with the same text.
 
 Setup: compile `(app/greet person:ada "Hello")`, then assert a second rule for
 `app/greet` that expands it differently. Pass: the compiled record is
-unchanged. Compiling the form again refuses it as ambiguous.
+unchanged. Compiling the form again gives both assertions and a warning that
+names the two rules.
 
 ### Two equal results give one record
 
@@ -1096,28 +1122,29 @@ their variables. Pass: the form compiles to one record.
 Setup: a rule for `concept` that expands to a `claim`, a second that expands
 the same form to a `deduce`, and the form
 `(concept (?i :app.grocery/item {:name ?n}) (?i :grocery/name ?n))`. Pass: the
-form compiles to one claim and one rule, and nothing is ambiguous.
+form compiles to one claim and one rule, and the warning names the two rules.
 
-### Two results of one kind that differ refuse the form as ambiguous
+### Two results of one kind that differ are both compiled, with a warning
 
 Setup: two members each assert a rule for `acme/badge`. The rules expand
 `(acme/badge (?p :app/status ?s))` to different `deduce` forms. Pass: the form
-is refused as ambiguous, and the error names both rules and both members. The
-error text is the same on two replicas that received the rules in opposite
-orders.
+compiles to both, and one warning names both rules. The text of the warning is
+the same on two replicas that received the rules in opposite orders. After
+`(assert (rule:A :syntax/approved-with* rule:B))` of the two, it is not given.
 
-### Rules that reach one kind through different operators are ambiguous
+### Rules that reach one kind through different operators are both compiled
 
 Setup: one rule expands `(acme/badge (?p :app/status ?s))` to a `concept`, and
-another expands it to a `deduce` with another value. Pass: the form is refused
-as ambiguous, and the error names both rules.
+another expands it to a `deduce` with another value. Pass: the form compiles to
+both, and the warning names both rules.
 
-### Rules that rewrite different parts of one form agree
+### Rules that rewrite different parts of one form give one record
 
 Setup: three rules. The first expands `(app/pair 1 ?b)` to `(app/pair 2 ?b)`.
 The second expands `(app/pair ?a 3)` to `(app/pair ?a 4)`. The third expands
 `(app/pair 2 4)` to a `deduce`. Compile `(app/pair 1 3)`. Pass: the form
-compiles to one record in every order of the rules.
+compiles to one record in every order of the rules. The first two rules differ
+about it, so the warning names them.
 
 ### An error from any match refuses the form
 
@@ -1192,8 +1219,8 @@ with its pattern as written.
 
 Setup: one rule expands `(app/pair 1 ?b)` to `(app/pair 2 ?b)`, and another
 expands `(app/pair ?a ?b)` to a `deduce` that holds `?a`. Compile
-`(app/pair 1 3)`. Pass: the form is refused as ambiguous, and the error names
-both rules.
+`(app/pair 1 3)`. Pass: the form compiles to two rules, one of each value, and
+the warning names both rules about syntax.
 
 ### No rule expands a fact without a subject
 
@@ -1321,7 +1348,7 @@ assertion is refused, and nothing is stored.
 Setup: a rule about syntax for `app/greet` is in force. A peer syncs a stored
 fact that gives `(app/greet person:ada "Hello")` another expansion. Pass: the
 fact is set aside and reported. The form compiles as it did before the sync,
-and it is not ambiguous.
+and no warning is given.
 
 ### The engine alone gives what a faster way gives
 

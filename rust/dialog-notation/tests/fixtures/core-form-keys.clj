@@ -36,20 +36,35 @@
                                     :assert #{... ?deduce}}))}
          :name   :do/both-retracting})
 
-; Deducing alone.
-(deduce {:when   #{(?f :syntax/form `(app/do {:deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
-                   (?deduce collection/member _)}
+; Deducing alone. Every rule that takes a form has its say, so each kind
+; says what it is not for.
+(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
+                   (?deduce collection/member _)
+                   (unless (?assert collection/member _))
+                   (unless (?retract collection/member _))}
          :assert #{(?f :syntax/expansion* `(deduce {:when   #{... ?premise}
                                     :assert #{... ?deduce}}))}
          :name   :do/deduce})
 
-; Writing alone.
+; Writing alone. One that asserts and retracts is taken by both, which say
+; one `induce` of it.
 (deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
-                                :when (option #{... ?premise}) ... _}))}
+                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
+                   (?assert collection/member _)
+                   (unless (?deduce collection/member _))}
          :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
                                     :assert  #{... ?assert}
                                     :retract #{... ?retract}}))}
          :name   :do/write})
+(deduce {:when   #{(?f :syntax/form `(app/do {:assert (option #{... ?assert}) :retract (option #{... ?retract})
+                                :deduce (option #{... ?deduce}) :when (option #{... ?premise}) ... _}))
+                   (?retract collection/member _)
+                   (unless (?deduce collection/member _))}
+         :assert #{(?f :syntax/expansion* `(induce {:when    #{... ?premise}
+                                    :assert  #{... ?assert}
+                                    :retract #{... ?retract}}))}
+         :name   :do/write-retracting})
 
 ; A form over `do` writes its facts, then keyword pairs, then its
 ; premises; the keyword pairs are keys of the `do`.
