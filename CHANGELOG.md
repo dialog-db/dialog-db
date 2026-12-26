@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A write into a layer lands after a commit through the branch
 
-Pull request PRNUM, for [#1886](https://github.com/dialog-db/dialog-db/issues/1886).
+[#1906](https://github.com/dialog-db/dialog-db/pull/1906), for [#1886](https://github.com/dialog-db/dialog-db/issues/1886).
 
 A `StackTransaction` that wrote into a durable layer was refused once after
 any commit through the branch, when the same stack had written the layer
