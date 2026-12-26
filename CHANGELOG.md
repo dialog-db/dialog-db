@@ -1159,6 +1159,40 @@ is how the first page of every list is asked for.
 - Nothing stored or synced changes, no rule's identity moves, and there is
   nothing to run.
 
+### Breaking: what must not hold may be an entry of a collection, at any key
+
+[#1925](https://github.com/dialog-db/dialog-db/pull/1925), fixes
+[#1515](https://github.com/dialog-db/dialog-db/issues/1515).
+
+`(unless (?x :m/e* {_ 3}))` leaves out each subject that holds a `3` under any
+key of the keyed collection `:m/e*`. A read of an entry under `unless` is taken
+where its key is written or `_`, and its value is one term, in every form: a
+`select`, a `concept`, a `deduce`, an `induce` and an effect.
+
+What this changes for you:
+
+- `{_ 3}`, `{_ _}` and `{_ (text _)}` under `unless` were refused with
+  "?app.list-key is in `unless` and no premise binds it: write `_`", of a key
+  that was written `_`.
+- `{:a 3}` under `unless` was taken in a `select` alone. A stored rule says it
+  now too.
+- `{?k 3}` stays refused where nothing binds `?k`, and so does a record or a list
+  as the value in a stored rule.
+- In the engine, a negated read by a key (`dialog_query`, a premise whose `the`
+  is a collection) compiles where the key is a text or blank.
+- A rule that concludes an entry and denies another of the same collection, by
+  its key, answers. One that denies the entry it concludes is set aside and
+  reported, as one of a plain relation is.
+
+Why: an author can ask that nothing is held under a key, and could not ask it of
+all of them.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule's identity moves. An older release
+  that syncs a rule with such an entry under `unless` does not compile it: it sets
+  the rule aside and reports it, and its other rules and facts answer as before.
+
 ### A select may start with a fact that may be missing
 
 [#1803](https://github.com/dialog-db/dialog-db/pull/1803), for [#1124](https://github.com/dialog-db/dialog-db/issues/1124).
