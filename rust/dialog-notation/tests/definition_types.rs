@@ -598,8 +598,8 @@ const TYPES: [&str; 11] = [
     "natural",
     "natural16",
     "integer",
+    "integer8",
     "float",
-    "float32",
     "[:done :todo]",
     "[:done]",
 ];
@@ -912,7 +912,7 @@ fn it_types_a_generic_member_by_the_claim_written() -> Result<()> {
 #[dialog_common::test]
 fn it_holds_a_type_written_on_a_member_against_the_claim_written_into() -> Result<()> {
     const WORDS: [&str; 9] = [
-        "text", "natural", "integer", "float", "float32", "boolean", "entity", "bytes", "any",
+        "text", "natural", "integer", "float", "natural8", "boolean", "entity", "bytes", "any",
     ];
     let mut refusals = 0;
     for written in WORDS.iter().filter(|word| **word != "any") {

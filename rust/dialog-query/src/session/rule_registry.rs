@@ -7,7 +7,8 @@ use crate::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::statement::{Reach, on_entity};
 use crate::source::{
-    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Unplaced,
+    AsideEpoch, DerivesRelation, LeaveOut, MissedCycle, SelectRules, SetAside, Settled, Unplaced,
+    Unsettled, Verdict,
 };
 use dialog_capability::Provider;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -49,14 +50,24 @@ pub struct RuleRegistry {
     /// and [`derives_relation`](Self::derives_relation) asks no more
     /// than the relation's own key.
     collections: Arc<AtomicBool>,
-    /// Bundles assembled per queried concept, keyed by the concept's
-    /// entity and cleared whenever the rule set changes.
-    bundles: Arc<RwLock<HashMap<Entity, ConceptRules>>>,
+    /// Bundles assembled per queried concept, by the concept's entity and
+    /// cleared whenever the rule set changes: one for each spelling of it,
+    /// at most [`SPELLINGS`]. The entity does not tell the names of the
+    /// fields, which a bundle's rules bind.
+    bundles: Arc<RwLock<HashMap<Entity, Vec<Spelled>>>>,
     /// Lazily computed program-level dependency analysis (recursion
     /// and stratification), shared across clones and invalidated by
     /// [`register`](Self::register) / [`extend`](Self::extend).
     analysis: Arc<RwLock<Option<Arc<ProgramAnalysis>>>>,
 }
+
+/// How many spellings of one concept a registry keeps the bundle of, as a
+/// branch does. A query that names the fields in yet another way takes the
+/// place of the oldest.
+const SPELLINGS: usize = 4;
+
+/// The bundle of a concept as one reader spells it.
+type Spelled = (ConceptDescriptor, ConceptRules);
 
 /// The entity a field's relation is indexed under: the `derives`
 /// index's key, shared by every attribute over that relation.
@@ -181,14 +192,19 @@ impl RuleRegistry {
     /// Assemble the rule bundle for `predicate` from the index.
     fn bundle(&self, predicate: &ConceptDescriptor) -> Result<ConceptRules, EvaluationError> {
         let entity = predicate.this();
-        if let Some(bundle) = self.bundles.read().map_err(poisoned)?.get(&entity) {
+        if let Some(spellings) = self.bundles.read().map_err(poisoned)?.get(&entity)
+            && let Some((_, bundle)) = spellings.iter().find(|(spelled, _)| spelled == predicate)
+        {
             return Ok(bundle.clone());
         }
         let bundle = self.assemble(predicate, false)?;
-        self.bundles
-            .write()
-            .map_err(poisoned)?
-            .insert(entity, bundle.clone());
+        let mut bundles = self.bundles.write().map_err(poisoned)?;
+        let spellings = bundles.entry(entity).or_default();
+        spellings.retain(|(spelled, _)| spelled != predicate);
+        if spellings.len() == SPELLINGS {
+            spellings.remove(0);
+        }
+        spellings.push((predicate.clone(), bundle.clone()));
         Ok(bundle)
     }
 
@@ -254,6 +270,7 @@ impl RuleRegistry {
         let index = self.heads.read().map_err(poisoned)?;
         let mut source: Option<DeductiveRule> = None;
         let mut attributes = Vec::new();
+        let mut installed = Vec::new();
         for (_, field) in predicate.with().iter() {
             let key = relation_key(field);
             let read = field.content_type();
@@ -271,6 +288,7 @@ impl RuleRegistry {
                 let Some(origin) = head.origin() else {
                     return Ok(None);
                 };
+                installed.push(head.clone());
                 match &source {
                     None => source = Some(origin.rule.clone()),
                     Some(known) if known.same(&origin.rule) => {}
@@ -283,11 +301,21 @@ impl RuleRegistry {
         // The covering rule is the source's body as the bundle reads it:
         // a derived relation it names through an attribute premise is
         // read through the attribute concept here too.
-        let rule = reading_derived(&rule, &self.derived()?)?;
-        let covering = rule
-            .covering(predicate)
-            .map_err(|error| EvaluationError::Store(error.to_string()))?;
-        Ok(covering.map(|rule| Exact { rule, attributes }))
+        let derived = self.derived()?;
+        let Some(rule) = reading_derived(&rule, &derived)?.covering(predicate) else {
+            return Ok(None);
+        };
+        // Installed as they read a derived relation, which is what the
+        // analysis names them by.
+        let mut source = Vec::with_capacity(installed.len());
+        for head in &installed {
+            source.extend(reading_derived(head, &derived)?.compiled_identity());
+        }
+        Ok(Some(Exact {
+            rule,
+            attributes,
+            source,
+        }))
     }
 
     /// Acquire rules for the given concept. Always returns a
@@ -460,6 +488,18 @@ impl Provider<SetAside> for RuleRegistry {
     }
 }
 
+#[dialog_capability::provider]
+impl Provider<Settled> for RuleRegistry {
+    async fn execute(&self, _: Settled) -> Result<Verdict, EvaluationError> {
+        Ok(Verdict::default())
+    }
+}
+
+#[dialog_capability::provider]
+impl Provider<Unsettled> for RuleRegistry {
+    async fn execute(&self, _: Unsettled) {}
+}
+
 impl Provider<AsideEpoch> for RuleRegistry {
     fn execute(&self, _: ()) -> dialog_capability::Resume<'_, u64> {
         dialog_capability::Resume::now(0)
@@ -480,9 +520,15 @@ mod tests {
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
     use super::*;
-    use crate::Term;
     use crate::attribute::{AttributeDescriptor, Cardinality, Relation, Type};
-    use crate::the;
+    use crate::negation::Negation;
+    use crate::planner::Planner;
+    use crate::source::test::TestEnv;
+    use crate::{ConceptQuery, Environment, Match, Parameters, Premise, Proposition, Term, Value};
+    use crate::{the, types::Any};
+    use anyhow::Context as _;
+    use dialog_peer::helpers::{test_repo, test_session_with_peer};
+    use futures_util::TryStreamExt as _;
 
     fn person_concept() -> ConceptDescriptor {
         ConceptDescriptor::try_from([(
@@ -536,6 +582,142 @@ mod tests {
             ),
         ])
         .unwrap()
+    }
+
+    /// A concept of two relations, `fields` naming the field of each.
+    fn pair(fields: [(&str, &str); 2]) -> ConceptDescriptor {
+        ConceptDescriptor::try_from(fields.map(|(name, the)| {
+            let the: Relation = the.parse().expect("an attribute");
+            let read = AttributeDescriptor::new(the, "", Cardinality::Many, Some(Type::String));
+            (name, read)
+        }))
+        .expect("a concept")
+    }
+
+    /// A read of `concept`, each of its fields as `terms` gives it.
+    fn read(concept: &ConceptDescriptor, terms: [(&str, Term<Any>); 2]) -> Proposition {
+        let mut parameters = Parameters::new();
+        parameters.insert("this".into(), Term::var("this"));
+        for (name, term) in terms {
+            parameters.insert(name.into(), term);
+        }
+        Proposition::Concept(ConceptQuery {
+            terms: parameters,
+            predicate: concept.clone(),
+        })
+    }
+
+    /// Two concepts of the same relations with their fields named the other
+    /// way round are one identity, and each reader is answered by its own
+    /// names (#1801): in every order, in one query, and under `unless`, over
+    /// stored facts and derived ones.
+    #[dialog_common::test]
+    async fn it_answers_a_concept_by_the_names_its_reader_gives() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let mut transaction = branch.transaction();
+        for (the, is) in [("pair/a", "a"), ("pair/b", "b"), ("base/a", "derived")] {
+            transaction = transaction.assert(
+                the.parse::<Relation>()?
+                    .of("id:1".parse::<Entity>()?)
+                    .is(is.to_string()),
+            );
+        }
+        transaction.commit().publish().perform(&operator).await?;
+
+        let one = pair([("x", "pair/a"), ("y", "pair/b")]);
+        let other = pair([("x", "pair/b"), ("y", "pair/a")]);
+        assert_eq!(one.this(), other.this());
+        assert_ne!(one, other);
+
+        for derived in [false, true] {
+            let mut registry = RuleRegistry::new();
+            let mut a = vec!["a"];
+            if derived {
+                let head = ConceptDescriptor::try_from([(
+                    "a",
+                    AttributeDescriptor::new(
+                        the!("pair/a"),
+                        "",
+                        Cardinality::Many,
+                        Some(Type::String),
+                    ),
+                )])?;
+                registry.register(deriving(&head, &[("a", "base/a")]))?;
+                a.push("derived");
+            }
+            let source = TestEnv::new(&branch, &operator, registry);
+            let ask = async |premises: Vec<Premise>, names: [&str; 2]| {
+                let plan = Planner::from(premises).plan(&Environment::new())?;
+                let rows: Vec<Match> = plan
+                    .evaluate(Match::new().seed(), &source)
+                    .try_collect()
+                    .await?;
+                let mut found = Vec::new();
+                for row in &rows {
+                    let [x, y] = names.map(|name| match row.value_of(name) {
+                        Some(Value::String(text)) => Some(text.clone()),
+                        _ => None,
+                    });
+                    found.push((x.context("no x")?, y.context("no y")?));
+                }
+                found.sort();
+                anyhow::Ok(found)
+            };
+            let forward: Vec<(String, String)> =
+                a.iter().map(|a| (a.to_string(), "b".to_string())).collect();
+            let back: Vec<(String, String)> =
+                a.iter().map(|a| ("b".to_string(), a.to_string())).collect();
+            let named = || [("x", Term::var("x")), ("y", Term::var("y"))];
+            // The first asked again: neither takes the place of the other.
+            for (concept, expected) in [(&one, &forward), (&other, &back), (&one, &forward)] {
+                let found = ask(vec![Premise::Assert(read(concept, named()))], ["x", "y"]).await?;
+                assert_eq!(&found, expected, "derived: {derived}");
+            }
+            let both = vec![
+                Premise::Assert(read(&one, named())),
+                Premise::Assert(read(&other, [("x", Term::var("p")), ("y", Term::var("q"))])),
+            ];
+            let mut expected: Vec<(String, String)> = a.iter().flat_map(|_| back.clone()).collect();
+            expected.sort();
+            assert_eq!(ask(both, ["p", "q"]).await?, expected, "derived: {derived}");
+            for (concept, terms, kept) in [
+                (&one, ["a", "b"], false),
+                (&other, ["b", "a"], false),
+                (&one, ["b", "a"], true),
+                (&other, ["a", "b"], true),
+            ] {
+                let [x, y] = terms.map(|text| Term::Constant(Value::String(text.into())));
+                let premises = vec![
+                    Premise::Assert(read(&one, named())),
+                    Premise::Unless(Negation(read(concept, [("x", x), ("y", y)]))),
+                ];
+                let expected = if kept { forward.clone() } else { Vec::new() };
+                assert_eq!(
+                    ask(premises, ["x", "y"]).await?,
+                    expected,
+                    "derived: {derived}, {terms:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A registry keeps so many spellings of one concept, and answers one it
+    /// has let go as it did.
+    #[dialog_common::test]
+    fn it_keeps_a_bundle_for_a_few_spellings_of_a_concept() -> anyhow::Result<()> {
+        let registry = RuleRegistry::new();
+        let names: Vec<String> = (0..=SPELLINGS).map(|at| format!("n{at}")).collect();
+        for name in names.iter().chain(&names[..1]) {
+            let concept = pair([(name, "pair/a"), ("rest", "pair/b")]);
+            let rules = registry.acquire(&concept)?;
+            assert_eq!(rules.implicit().conclusion(), &concept);
+            let kept = registry.bundles.read().expect("the bundles");
+            assert!(kept[&concept.this()].len() <= SPELLINGS);
+        }
+        Ok(())
     }
 
     #[dialog_common::test]
@@ -629,5 +811,64 @@ mod tests {
         a.extend(&b).unwrap();
         let merged = a.acquire(&descriptor).unwrap();
         assert_eq!(merged.installed().len(), 2);
+    }
+
+    /// A rule that tests, under `unless`, for what it concludes is the only
+    /// source of the relation, and covers no read of it: the analysis sets
+    /// it aside, and the shortcut around it goes with it. So where the
+    /// `unless` reads the relation among others, and where it reads one of
+    /// two the rule concludes, whose head tests for what it concludes. The
+    /// same rules testing for another relation cover the reads.
+    #[dialog_common::test]
+    fn it_covers_no_read_by_a_rule_set_aside() -> anyhow::Result<()> {
+        use crate::rule::DeductiveRuleDescriptor;
+        use serde_json::{Map, Value, json};
+
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let concept = |fields: &[(&str, &str)]| {
+            let fields = fields.iter();
+            let with: Map<String, Value> = fields
+                .map(|(name, the)| (name.to_string(), json!({ "the": the, "as": "text:" })))
+                .collect();
+            json!({ "with": with })
+        };
+        let premise = |fields: &[(&str, &str)]| {
+            let mut terms: Map<String, Value> = fields
+                .iter()
+                .map(|(name, _)| (name.to_string(), var(name)))
+                .collect();
+            terms.insert("this".into(), var("this"));
+            json!({ "assert": concept(fields), "where": terms })
+        };
+        let one = [("a", "d/a")];
+        let two = [("a", "d/a"), ("b", "d/b")];
+        for (concludes, tests, covers) in [
+            (&one[..], &[("a", "d/a"), ("b", "s/b")][..], false),
+            (&one[..], &[("a", "d/c"), ("b", "s/b")][..], true),
+            (&two[..], &one[..], false),
+            (&two[..], &[("a", "d/c")][..], true),
+        ] {
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": concept(concludes),
+                "when": [premise(&[("a", "s/a"), ("b", "s/b")])],
+                "unless": [premise(tests)],
+            }))?;
+            let mut registry = RuleRegistry::new();
+            registry.register(descriptor.compile()?)?;
+            for read in [
+                &one[..],
+                &[("a", "d/a"), ("b", "s/b")],
+                &two[..concludes.len()],
+            ] {
+                let predicate: ConceptDescriptor = serde_json::from_value(concept(read))?;
+                let rules = registry.acquire(&predicate)?;
+                assert_eq!(
+                    rules.exact().is_some(),
+                    covers,
+                    "{read:?} of {concludes:?} unless {tests:?}"
+                );
+            }
+        }
+        Ok(())
     }
 }

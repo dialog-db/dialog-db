@@ -44,7 +44,8 @@ pub enum Installed {
     Builtin,
     /// The n-th rule an in-memory registry took.
     Registered(u64),
-    /// Committed, at the standing of the commit that installed it.
+    /// Committed, at the standing of the commit it is installed since:
+    /// one that writes it again while it is installed is not counted.
     Committed(Standing),
     /// Asserted but not yet committed: newer than every committed rule.
     Pending,
@@ -115,6 +116,9 @@ pub struct Exact {
     pub rule: DeductiveRule,
     /// The attributes the rule is the only source of.
     pub attributes: Vec<CorpusRelation>,
+    /// The identities the rule is installed or held under, any of which
+    /// the analysis may set aside ([`ConceptRules::without`]).
+    pub source: Vec<Entity>,
 }
 
 /// The identities the rule `rule` is held under, sorted: those of `held`,
@@ -242,7 +246,7 @@ impl ConceptRules {
 
     /// [`install`](Self::install), recording when the rule was
     /// installed: the program analysis sets the newest rule of a cycle
-    /// aside first. A rule installed again keeps its newest install.
+    /// aside first. A rule installed again keeps its first install.
     pub fn install_at(&mut self, rule: DeductiveRule, installed: Installed) {
         self.install_held(rule, installed, &[]);
     }
@@ -274,7 +278,8 @@ impl ConceptRules {
             _ => rule,
         };
         if let Some(position) = self.installed.iter().position(|known| known.same(&rule)) {
-            if self.installs[position] < installed {
+            // One held already and installed again is no newer for it.
+            if installed < self.installs[position] {
                 self.installs[position] = installed;
             }
             // Two rules held may have one head: both are remembered, the
@@ -308,6 +313,16 @@ impl ConceptRules {
     pub fn without(mut self, quarantined: &[Quarantine]) -> Self {
         if quarantined.is_empty() {
             return self;
+        }
+        // A concept of several fields installs none of the rules deriving
+        // them, so its covering rule is asked about by its source.
+        if let Some(exact) = &self.exact
+            && quarantined.iter().any(|aside| {
+                let mut under = exact.source.iter();
+                under.any(|rule| *rule == aside.rule || aside.held.contains(rule))
+            })
+        {
+            self.exact = None;
         }
         let before = self.installed.len();
         let kept: Vec<bool> = self

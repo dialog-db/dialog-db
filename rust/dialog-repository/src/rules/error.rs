@@ -17,16 +17,18 @@ use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::LazyLock;
 
+use dialog_corpus::MAX_DEPTH;
 use dialog_corpus::tree::is_reserved;
 use dialog_corpus::{
     Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Relation, Selector, Update as _,
     Value,
 };
 use dialog_query::attribute::The;
+use dialog_query::concept::query::growth::{MAX_JOINED, MAX_MADE, MAX_MADE_OF_ONE, MAX_WEIGHT};
 use dialog_query::notation::{fold, is_laid_only};
 use dialog_query::rule::body::{BodyError, FORMAT, Stamp, TERMS_FORMAT};
 use dialog_query::session::{
-    Absence, Deepening, ProgramAnalysis, Quarantine, QuarantineReason, Tested,
+    Absence, Deepening, ProgramAnalysis, Quarantine, QuarantineReason, SelfTest, Tested,
 };
 use dialog_query::types::Type;
 use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
@@ -177,6 +179,19 @@ pub enum RuleError {
         /// The plainest absence test of the cycle.
         tested: Option<Tested>,
     },
+    /// The rule tests, under `unless`, for what it concludes itself, so what
+    /// it concludes of `relation` would take away what it just gave: every
+    /// program sets its head of it aside, whatever other rules it holds
+    /// ([`ProgramAnalysis::tests_itself`](dialog_query::session::ProgramAnalysis::tests_itself)).
+    /// A commit writing one is refused. One a peer wrote is set aside as any
+    /// rule of a cycle is ([`RuleError::Cycle`]), and writing it again
+    /// refuses nothing.
+    TestsItself {
+        /// The relation it concludes and tests for.
+        relation: String,
+        /// The relations its `unless` reads.
+        unless: Vec<String>,
+    },
     /// The rule compiles, and a read went round a cycle through it and
     /// the other rules the branch holds that the program analysis did
     /// not see: the read would have descended without end, so the rule
@@ -186,6 +201,17 @@ pub enum RuleError {
         /// The concept the rule concludes.
         concept: Entity,
         /// The concepts the read went round, sorted.
+        cycle: Vec<Entity>,
+    },
+    /// The rule compiles, and the last read of the recursion it is part of
+    /// left it out, and answered what the other rules derive: with it the
+    /// recursion made or joined more rows than a read may (`MAX_MADE` in all,
+    /// `MAX_MADE_OF_ONE` about one thing, `MAX_JOINED`), as one without end
+    /// does. It lifts once a read finds that the recursion ends with it.
+    Unsettled {
+        /// The concept the rule concludes.
+        concept: Entity,
+        /// The concepts of the recursion, sorted.
         cycle: Vec<Entity>,
     },
     /// The rule compiles, and with the other rules the branch holds it
@@ -277,7 +303,9 @@ impl RuleError {
             RuleError::NeedsUnread { .. } => "needs-unread",
             RuleError::NeedsUnlisted { .. } => "needs-unlisted",
             RuleError::Cycle { .. } => "cycle",
+            RuleError::TestsItself { .. } => "tests-itself",
             RuleError::ReadsItself { .. } => "reads-itself",
+            RuleError::Unsettled { .. } => "unsettled",
             RuleError::TypedRecursion { .. } => "typed-recursion",
         }
     }
@@ -296,6 +324,7 @@ impl RuleError {
                 | RuleError::Deepens { .. }
                 | RuleError::Closes { .. }
                 | RuleError::ReadsItself { .. }
+                | RuleError::Unsettled { .. }
                 | RuleError::TypedRecursion { .. }
                 | RuleError::Needs { .. }
                 | RuleError::NeedsUnlisted { .. }
@@ -306,7 +335,8 @@ impl RuleError {
     /// causes.
     pub(crate) fn typed_recursion(rule: &DeductiveRule, reason: QuarantineReason) -> Self {
         let (QuarantineReason::Cycle { cycle, .. }
-        | QuarantineReason::TypedRecursion { cycle, .. }) = &reason;
+        | QuarantineReason::TypedRecursion { cycle, .. }
+        | QuarantineReason::Unsettled { cycle }) = &reason;
         RuleError::from(&Quarantine {
             rule: rule.this(),
             held: vec![rule.this()],
@@ -334,6 +364,13 @@ impl RuleError {
             cycle,
             tested,
         }
+    }
+
+    /// Why `rule`, written, is refused where it tests for what it concludes
+    /// itself, if it does.
+    pub(crate) fn tests_itself(rule: &DeductiveRule) -> Option<Self> {
+        let SelfTest { relation, unless } = ProgramAnalysis::tests_itself(rule)?;
+        Some(RuleError::TestsItself { relation, unless })
     }
 
     /// The relation `rule` concludes that is on `cycle`, or the least it
@@ -370,6 +407,7 @@ impl RuleError {
         let cycle = match &quarantine.reason {
             QuarantineReason::Cycle { cycle, .. }
             | QuarantineReason::TypedRecursion { cycle, .. } => cycle.clone(),
+            QuarantineReason::Unsettled { .. } => Vec::new(),
         };
         RuleError::ReadsItself {
             concept: quarantine.concept.clone(),
@@ -417,6 +455,7 @@ impl RuleError {
             | RuleError::Deepens { .. }
             | RuleError::Closes { .. }
             | RuleError::ReadsItself { .. }
+            | RuleError::Unsettled { .. }
             | RuleError::TypedRecursion { .. }
             | RuleError::Needs { .. }
             | RuleError::NeedsUnlisted { .. } => None,
@@ -429,6 +468,10 @@ impl From<&Quarantine> for RuleError {
     fn from(quarantine: &Quarantine) -> Self {
         match &quarantine.reason {
             QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
+                concept: quarantine.concept.clone(),
+                cycle: cycle.clone(),
+            },
+            QuarantineReason::Unsettled { cycle } => RuleError::Unsettled {
                 concept: quarantine.concept.clone(),
                 cycle: cycle.clone(),
             },
@@ -577,6 +620,16 @@ impl Display for RuleError {
                      answers it in full",
                 )
             }
+            RuleError::TestsItself { relation, unless } => {
+                write!(
+                    f,
+                    "it concludes {relation} unless what it reads of {} holds, and so tests for \
+                     what it concludes itself: what it says of {relation} never answers. \
+                     Conclude that under another name, or test for a relation the rule does not \
+                     conclude; what else it concludes goes in a rule of its own",
+                    unless.join(" and ")
+                )
+            }
             RuleError::ReadsItself { concept, cycle } => {
                 write!(f, "a read went round a cycle through")?;
                 for concept in cycle {
@@ -585,6 +638,21 @@ impl Display for RuleError {
                 write!(
                     f,
                     " that the analysis did not see, so the rule concluding {concept} is set aside"
+                )
+            }
+            RuleError::Unsettled { concept, cycle } => {
+                write!(f, "a recursion through")?;
+                for concept in cycle {
+                    write!(f, " {concept}")?;
+                }
+                write!(
+                    f,
+                    " goes over what a read may do with the rule concluding {concept}: \
+                     {MAX_MADE} values made in all, {MAX_MADE_OF_ONE} about one thing, \
+                     {MAX_JOINED} pairs of rows joined, {MAX_WEIGHT} bytes of text and \
+                     composites made in all, or \
+                     composites nested {MAX_DEPTH} deep. So the rule is left out; give it a \
+                     condition that ends it sooner"
                 )
             }
             RuleError::TypedRecursion {

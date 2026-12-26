@@ -522,6 +522,12 @@ fn verdict(name: &str, committed: Result<(), CommitError>) -> Verdict {
                     concept: relation, ..
                 },
         }) => Some((rule, relation)),
+        // Refused by itself, whatever it is written with: the rule alone
+        // says which verdict it is.
+        Err(CommitError::InvalidRule {
+            rule,
+            reason: RuleError::TestsItself { .. },
+        }) => Some((rule.clone(), rule)),
         Err(other) => panic!("{name}: no other error: {other:?}"),
     }
 }
