@@ -103,6 +103,136 @@ async fn rows<E: Reader>(
     Ok(rows)
 }
 
+/// Forms a peer's claims give two readings each, that the branch holds the
+/// rules of both of, are told together: each rule is of one of them. So two
+/// claims a peer writes crosswise take none of them out of force, nor what
+/// reads them, in whatever order they are told. Where a rule is of no form
+/// told, one retracted since, none of them is guessed.
+#[dialog_common::test]
+async fn it_tells_forms_that_may_come_to_each_others_rules_together() -> Result<()> {
+    const FORMS: [(&str, &[&str], &[&str]); 5] = [
+        (
+            "(claim (:n/a text) :zz.mine/a) (claim (:n/b text) :zz.mine/b)",
+            &[
+                "(concept (?t :u/r ?p) (?t :n/a ?p))",
+                "(concept (?t :u/r ?p) (?t :n/b ?p))",
+                "(concept (?t :u/s ?p) (?t :u/r ?p))",
+            ],
+            &[
+                "(claim (:n/a text) :zz.mine/b)",
+                "(claim (:n/b text) :zz.mine/a)",
+            ],
+        ),
+        (
+            "(claim (:n/a text) :zz.mine/a) (claim (:n/b text) :zz.mine/b)
+             (claim (:u/r* text) :zz.mine/r)",
+            &[
+                "(deduce (?t :u/r* ?p) (?t :n/a ?p))",
+                "(deduce (?t :u/r* ?p) (?t :n/b ?p))",
+                "(concept (?t :u/s ?t) (?t :u/r* ?p))",
+            ],
+            &[
+                "(claim (:n/a text) :zz.mine/b)",
+                "(claim (:n/b text) :zz.mine/a)",
+            ],
+        ),
+        (
+            "(claim (:n/a natural) :zz.mine/a) (claim (:n/b natural) :zz.mine/b)",
+            &[
+                "(concept (?t :u/r {:m ?p}) (?t :n/a ?p))",
+                "(concept (?t :u/r {:m ?p}) (?t :n/b ?p))",
+                "(concept (?t :u/s ?p) (?t :u/r {:m ?p}))",
+            ],
+            &[
+                "(claim (:n/a natural) :zz.mine/b)",
+                "(claim (:n/b natural) :zz.mine/a)",
+            ],
+        ),
+        (
+            "(claim (:n/a text) :zz.mine/a) (claim (:n/b text) :zz.mine/b)
+             (claim (:n/c text) :zz.mine/c)",
+            &[
+                "(concept (?t :u/r ?p) (?t :n/a ?p))",
+                "(concept (?t :u/r ?p) (?t :n/b ?p))",
+                "(concept (?t :u/r ?p) (?t :n/c ?p))",
+                "(concept (?t :u/s ?p) (?t :u/r ?p))",
+            ],
+            &[
+                "(claim (:n/a text) :zz.mine/b)",
+                "(claim (:n/b text) :zz.mine/c)",
+                "(claim (:n/c text) :zz.mine/a)",
+            ],
+        ),
+        (
+            "(claim (:n/a text) :zz.mine/a) (claim (:n/b natural) :zz.mine/b)",
+            &[
+                "(concept (?t :u/r ?p) (?t :n/a ?p))",
+                "(concept (?t :u/r ?p) (?t :n/b ?p))",
+                "(concept (?t :u/s ?t) (?t :u/r ?p))",
+            ],
+            &[
+                "(claim (:n/a natural) :zz.mine/b)",
+                "(claim (:n/b text) :zz.mine/a)",
+            ],
+        ),
+    ];
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let mut wrong = Vec::new();
+    for (at, (claims, forms, crosswise)) in FORMS.into_iter().enumerate() {
+        for (more, gone) in [(0, false), (9, false), (0, true)] {
+            let name = format!("case-{at}-{more}-{gone}");
+            let branch = repo.branch(&name).open().perform(&operator).await?;
+            let mut mine = vec![claims];
+            mine.extend(forms);
+            let peers: Vec<String> = crosswise
+                .iter()
+                .map(ToString::to_string)
+                .chain((0..more).map(|at| format!("(claim (:n/a text) :zz.peer/x{at})")))
+                .collect();
+            let peers: Vec<&str> = peers.iter().map(String::as_str).collect();
+            land(&branch, &[&mine], &operator).await?;
+            for peer in &peers {
+                land(&branch, &[&[*peer]], &operator).await?;
+            }
+            branch.refresh(&operator).await?;
+            let mut told = mine.clone();
+            if gone {
+                told.remove(1);
+            }
+            told.extend(&peers);
+            let orders = match told.len() > 5 {
+                false => orders(&told),
+                true => {
+                    let mut turned = told.clone();
+                    (0..told.len())
+                        .map(|_| {
+                            turned.rotate_left(1);
+                            turned.clone()
+                        })
+                        .chain([told.iter().rev().copied().collect()])
+                        .collect()
+                }
+            };
+            for told in orders {
+                let mut opened = Analyzer::new()?;
+                let documents = landed(&mut opened, &branch, &told, &operator).await?;
+                let refused: Vec<String> = documents
+                    .iter()
+                    .flat_map(|document| document.refusals())
+                    .map(|refused| refused.message.clone())
+                    .collect();
+                if refused.is_empty() == gone {
+                    wrong.push(format!("{name}: {refused:?}"));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
 /// Every order of `texts`.
 fn orders<'a>(texts: &[&'a str]) -> Vec<Vec<&'a str>> {
     if texts.is_empty() {

@@ -2,7 +2,7 @@
 //! together, so that none depends on the order they are told in.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use dialog_corpus::{Entity, Value};
 use dialog_query::EvaluationError;
@@ -63,7 +63,8 @@ const ANEW: usize = 4;
 /// own claim says. A form that only uses such a name is read by each claim
 /// its author may have known, and the branch says which one that was: the
 /// one under which the form comes to a rule the branch holds, and one held
-/// for no other form given. Where there is none, or several, the form is set
+/// for no other form given. Several forms that may each have come to the same
+/// rules are read so that each of the rules is some form's. Where there is none, or several, the form is set
 /// aside, reported and never guessed, and the rest of its document is in
 /// force. So is a form that reads what no document given defines, or what a
 /// form set aside does, which names the form it began with
@@ -203,6 +204,8 @@ pub async fn landed<E: Reader>(
         if again {
             tied.clear();
         }
+        // Those no one reading of which accounts for all its others do.
+        let mut undecided = Vec::new();
         for (at, mut meant) in tied {
             anew[at] += 1;
             let mut accounted = Vec::new();
@@ -221,7 +224,26 @@ pub async fn landed<E: Reader>(
                 others.clone().count() + 1 == accounted.len()
                     && others.clone().all(|other| other.is_subset(one))
             });
-            if let Some(meant) = most.map(|most| meant.swap_remove(most)) {
+            match most.map(|most| meant.swap_remove(most)) {
+                Some(meant) => {
+                    meant.take(&settled.documents[at], &mut aside[at]);
+                    readings.hidden[at] = Some(meant.hidden);
+                    again = true;
+                }
+                None => undecided.push((at, meant, accounted)),
+            }
+        }
+        // Two forms that may each have come to either of two rules are told
+        // together: one came to the one, and one to the other.
+        if !again && !undecided.is_empty() {
+            undecided.sort_by_key(|(at, ..)| texts[*at]);
+            let known = readings.accounted(&settled.documents, &held);
+            let ways: Vec<_> = undecided.iter().map(|(.., ways)| ways.clone()).collect();
+            let taken = together(ways, &known);
+            for ((at, mut meant, _), taken) in undecided.into_iter().zip(taken) {
+                let Some(meant) = taken.map(|taken| meant.swap_remove(taken)) else {
+                    continue;
+                };
                 meant.take(&settled.documents[at], &mut aside[at]);
                 readings.hidden[at] = Some(meant.hidden);
                 again = true;
@@ -259,6 +281,121 @@ pub async fn landed<E: Reader>(
                 document.diagnostics.retain(|said| !silent(said));
             }
             return Ok(documents);
+        }
+    }
+}
+
+/// Which of its ways each of several documents is read by, where no way of one
+/// accounts for all its others do: `ways` holds, for each document and each
+/// way, the rules all are accounted for by, `known` those that are without.
+///
+/// The documents that could account for the same rules are told together. They
+/// are read so that each of those rules is accounted for, and which document
+/// takes which rule is then no matter: what they define together is what the
+/// rules conclude. Where they are too few for the rules, one of the rules came
+/// of another form or of one retracted since, and none is read.
+fn together(mut ways: Vec<Vec<BTreeSet<Entity>>>, known: &BTreeSet<Entity>) -> Vec<Option<usize>> {
+    // What every way of some document accounts for tells none apart.
+    let mut known = known.clone();
+    for ways in &ways {
+        let mut ways = ways.iter();
+        let common = ways.next().cloned().unwrap_or_default();
+        known.extend(ways.fold(common, |common, way| &common & way));
+    }
+    for way in ways.iter_mut().flatten() {
+        way.retain(|rule| !known.contains(rule));
+    }
+    let mut by: BTreeMap<&Entity, Vec<(usize, usize)>> = BTreeMap::new();
+    for (at, ways) in ways.iter().enumerate() {
+        for (way, rules) in ways.iter().enumerate() {
+            for rule in rules {
+                by.entry(rule).or_default().push((at, way));
+            }
+        }
+    }
+    let mut taken: Vec<Option<usize>> = vec![None; ways.len()];
+    let mut held: BTreeMap<&Entity, usize> = BTreeMap::new();
+    let mut seen: BTreeSet<&Entity> = BTreeSet::new();
+    for rule in by.keys() {
+        if seen.contains(rule) {
+            continue;
+        }
+        // The rules and the documents that hang together with this one.
+        let mut rules = BTreeSet::from([*rule]);
+        let mut group = BTreeSet::new();
+        let mut reached = vec![*rule];
+        while let Some(rule) = reached.pop() {
+            for (at, _) in &by[rule] {
+                if group.insert(*at) {
+                    let more = ways[*at].iter().flatten();
+                    reached.extend(more.filter(|rule| rules.insert(*rule)));
+                }
+            }
+        }
+        seen.extend(&rules);
+        for rule in &rules {
+            cover(rule, &ways, &by, &mut taken, &mut held);
+        }
+        let of = |at: &usize| taken[*at].map(|way| &ways[*at][way]);
+        let covered: BTreeSet<&Entity> = group.iter().filter_map(of).flatten().collect();
+        let all = covered.is_superset(&rules);
+        for at in group {
+            // One whose rules the others account for may be read either way.
+            taken[at] = all.then(|| taken[at].unwrap_or(0));
+        }
+    }
+    taken
+}
+
+/// Have a document of `ways` account for `rule`, by `by`, those that may, and
+/// count it in `held`, how many account for each: one read for another rule is
+/// read for this one where a further document can account for that.
+fn cover<'a>(
+    rule: &'a Entity,
+    ways: &'a [Vec<BTreeSet<Entity>>],
+    by: &BTreeMap<&'a Entity, Vec<(usize, usize)>>,
+    taken: &mut [Option<usize>],
+    held: &mut BTreeMap<&'a Entity, usize>,
+) {
+    if held.get(rule).is_some_and(|held| *held > 0) {
+        return;
+    }
+    // The documents reached, each with the way it is to be read by and the
+    // document that would then be free to do what it does now.
+    let mut reached: BTreeMap<usize, (usize, Option<usize>)> = BTreeMap::new();
+    let mut next = VecDeque::from([(rule, None)]);
+    while let Some((rule, freed)) = next.pop_front() {
+        for (at, way) in &by[rule] {
+            if reached.contains_key(at) {
+                continue;
+            }
+            reached.insert(*at, (*way, freed));
+            // What only this document accounts for, once read otherwise.
+            let now = taken[*at].map(|now| &ways[*at][now]);
+            let lost = now.into_iter().flatten();
+            let mut lost =
+                lost.filter(|rule| held.get(rule) == Some(&1) && !ways[*at][*way].contains(*rule));
+            match (lost.next(), lost.next()) {
+                (None, _) => {
+                    let mut last = Some(*at);
+                    while let Some(at) = last {
+                        let (way, freed) = reached[&at];
+                        for rule in taken[at].iter().flat_map(|now| &ways[at][*now]) {
+                            held.entry(rule).and_modify(|held| *held -= 1);
+                        }
+                        for rule in &ways[at][way] {
+                            *held.entry(rule).or_default() += 1;
+                        }
+                        taken[at] = Some(way);
+                        last = freed;
+                    }
+                    return;
+                }
+                (Some(lost), None) => next.push_back((lost, Some(*at))),
+                // Two others would have to be read for it: not tried, and
+                // where no other document does, the group is left aside.
+                (Some(_), Some(_)) => {}
+            }
         }
     }
 }

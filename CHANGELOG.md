@@ -462,6 +462,10 @@ What this changes for you:
   name again later. Where the branch holds the rule of none of them, or of
   several, the form is set aside and is among the refusals of its document,
   and the rest of the document is in force. Its rules answer as before.
+- Forms that may each have come to the same rules, as where a peer claims your
+  names crosswise, are told together: they are in force where each of the
+  rules can be of one of them. Where there are more rules than forms, one of
+  them came of a form retracted since, and none is guessed.
 - A document that only writes facts or asks is never set aside.
 - A form that reads what a form set aside defines is set aside with it, and
   names the form it began with and why, `Error::Unfounded`, which is new,
