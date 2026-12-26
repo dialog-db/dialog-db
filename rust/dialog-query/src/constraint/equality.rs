@@ -100,10 +100,15 @@ fn read_in(meet: &Kind, value: &Value) -> Option<Value> {
 /// the rule meets by value (#1078); then the number `into`'s type holds
 /// exactly (the float `3.0` into an integer is `3`), or none (the float
 /// `3.5` is no integer), as `Equality::holds` compares the two when both
-/// are bound. A constant `from` is read at planning (`read_literals`).
+/// are bound. A number written out is carried as the number it is, or not
+/// at all where `into`'s type does not hold it ([`Kind::holds_written`]):
+/// `?x = 1.5` gives a natural `?x` no value, and not `1`.
 fn propagated(from: &Term<Any>, into: &Term<Any>, value: Value) -> Option<Value> {
     match (from, into.kind()) {
         (Term::Variable { .. }, Some(kind)) if from.kind().is_some() => read_in(&kind, &value),
+        (Term::Constant(_), Some(kind)) if value.data_type().is_number() => {
+            kind.holds_written(&value)
+        }
         _ => Some(value),
     }
 }
@@ -370,7 +375,7 @@ impl Equality {
         if absent(this) || absent(is) {
             return Ok(None);
         }
-        let (value, other) = match (this.build(&base), is.build(&base)) {
+        let (value, other) = match (this.make(&base)?, is.make(&base)?) {
             // Two numbers of one value are equal whatever types they
             // were read as (see [`Value::same_number`]); a pair of one
             // type compares as it did.
