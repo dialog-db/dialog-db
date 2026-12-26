@@ -1216,6 +1216,12 @@ impl Shaped {
             .collect()
     }
 
+    /// How many chains it has.
+    #[cfg(feature = "repository")]
+    pub(crate) fn count(&self) -> usize {
+        self.chains.len()
+    }
+
     /// Each chain and its levels from the root down.
     pub fn lines(&self) -> Vec<Line> {
         self.chains
@@ -1869,10 +1875,26 @@ impl Subscription {
         live: &crate::live::Live,
         env: &E,
     ) -> Result<(Vec<Syntax>, Vec<crate::store::LeftOut>), crate::live::LiveError> {
-        let mut leveled = self.leveled(live)?;
+        self.answer_from(
+            &mut self.leveled(live)?,
+            env,
+            super::leveled::CHAINS_AT_ONCE,
+        )
+        .await
+    }
+
+    /// [`answer_reported`](Self::answer_reported) of `leveled`, its levels
+    /// not polled yet, `at_once` of its chains polled side by side.
+    #[cfg(feature = "repository")]
+    pub(crate) async fn answer_from<E: crate::live::Reader>(
+        &self,
+        leveled: &mut super::leveled::Leveled,
+        env: &E,
+        at_once: usize,
+    ) -> Result<(Vec<Syntax>, Vec<crate::store::LeftOut>), crate::live::LiveError> {
         let mut mount = super::mount::Mount::new(leveled.chains().to_vec())?;
         let mut host = self.shaped.host();
-        host.apply(&mount.apply(leveled.poll(env).await?)?)?;
+        host.apply(&mount.apply(leveled.poll_at_once(env, at_once).await?)?)?;
         Ok((self.rows(&host), leveled.left_out()))
     }
 }
@@ -2456,8 +2478,8 @@ fn entry(premise: &Syntax) -> Option<(Vec<String>, Vec<String>)> {
 /// inside it; the root's is its subject, and a value it shows that the
 /// subject does not determine is refused ([`ShapeError::Undetermined`]).
 /// Its order is the key of the entry that introduces its rows, left out
-/// of its identity; two such entries are refused
-/// ([`ShapeError::Ordered`]).
+/// of its identity but where the part gathers that key; two such entries
+/// are refused ([`ShapeError::Ordered`]).
 fn assign(
     parts: &mut [Part],
     written: &[Syntax],
@@ -2651,12 +2673,18 @@ fn assign(
         // told apart so far does not determine tells rows apart too; the
         // layer of a read `:in ?layer` of a subject told apart comes
         // first, since with it the read holds one value and determines it
-        // (one row a layer, its value set in place).
+        // (one row a layer, its value set in place). A key that is itself
+        // what is gathered, `(distinct ?k)`, tells its rows apart: a member
+        // under two keys has both.
+        let gathers = |name: &String| {
+            parts[at].gather.is_some() && matches!(&parts[at].row, Shape::Hole(of) if of == name)
+        };
         let mut identity: Vec<String> = Vec::new();
         let mut known = fixed;
         let mut pending = ranged;
         loop {
-            pending.retain(|name| !known.contains(name) && !keyed.contains(name));
+            pending
+                .retain(|name| !known.contains(name) && (!keyed.contains(name) || gathers(name)));
             let layers = free_layers(&parts[at].premises, &known);
             let next = pending
                 .iter()
