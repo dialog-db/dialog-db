@@ -157,96 +157,70 @@ written.
 **How premises are given out among repeats (built, `view/shape.rs`
 `assign` and `view/shape/ways.rs`).** The premises are ways between
 variables: `(?p :p/has* ?m) (?m :m/by ?a)` is a way from `?p` to `?a`
-through `?m`. Each part, the root or a repeat, reads the ways that lead
-from the rows above it to what is its own (#1362, #1393). Neither the order
-of the premises nor how far one thing is from another plays a part.
+through `?m`. Each part, the root or a repeat, reads those that lead from
+the rows above it to what it shows (#1362, #1393). Neither the order of the
+premises nor how far one thing is from another plays a part. Four sentences
+say which rows there are:
 
-1. *What tells a part's rows apart* is what the row shows. The subject's
-   variables are the root's. Where a row shows what a row above it shows,
-   the variable is the one above's, and where two rows beside each other
-   show it, it is of both. What a keyed spread's entry introduces, the key
-   `?k` and the `?m` of `(?c :c/log {?k ?m})` for `... {?k ROW}`, counts as
-   shown by that row, whether or not the row writes it, and so does a value
-   it orders its rows by. A shown value that is no entity brings what holds
-   it, `?m` for the `?x` of `(?m :m/text ?x)`; an entry's key brings whose
-   entry it is and not what is under it. What a formula or `=` gives brings
-   what holds that which it is given, and where two reads give one value both
-   count, so there is a row for each pair. A holder that a repeat inside the
-   row shows is not brought: over `(?p :p/has* ?a) (?a :a/tag ?t)`, `... #{[:p
-   ?t ... #{[:li ?a]}]}` groups the things under one heading a tag.
-2. *What a part reads* is every premise on a way between two of those, or
-   between one of them and the rows above, and what hangs on such a way: a
-   condition, `(?m :m/pin _)`. What only leads on to something that another
-   part shows is that part's. So over `(?p :p/has* ?c) (?c :c/name ?n) (?c
-   :c/has* ?m) (?m :m/text ?x)`, in `... #{[:p ?n ... #{[:li ?x]}]}`, the
-   outer row reads the first two and stands with no message too; written
-   with no list inside it, it is one of the rooms that have a message.
-3. *Everything else on a way is asked for and not kept*: there is one. An
+1. **What tells rows apart is what they show.** A set has one row for each
+   thing it shows, and a list inside the row holds everything that belongs to
+   that thing within the page and the rows around it. Over `(?p :p/has* ?s)
+   (?s :s/has* ?m) (?m :m/by ?w) (?w :w/name ?n)`, in `... #{[:li ?n ...
+   #{[:p ?m]}]}`, an author stands once, with their messages of every
+   section.
+   The subject's variables are the root's. What a row shows that a row above
+   it shows is the one above's. A text or a number stands for what holds it,
+   `?m` for the `?x` of `(?m :m/text ?x)`, and an entry's key for whose entry
+   it is; so two things of one name are two rows. What a formula or `=`
+   gives stands for what holds that which it is given. Where a list inside
+   the row shows the holder, the row is one of the text: `... #{[:p ?t ...
+   #{[:li ?a]}]}` over `(?a :a/tag ?t)` groups the things under each tag. A
+   keyed spread's rows are told apart by its key too, whether or not the row
+   writes it.
+2. **A list's rows follow from the premises, the page and the lists around
+   it, and what is written inside its own row.** A row reads every premise on
+   a way between two things it shows, or from one of them to the rows above,
+   and what hangs on such a way: a condition, `(?m :m/pin _)`. What only a
+   list inside the row shows, or needs for what it shows, is that list's: over
+   `(?p :p/has* ?c) (?c :c/name ?n) (?c :c/has* ?m) (?m :m/text ?x)`, in `...
+   #{[:p ?n ... #{[:li ?x]}]}`, a room stands with no message too, and with
+   no list inside it is one of the rooms that have a message. The row keeps
+   what holds it together and to the row it stands in: where two lists inside
+   it could each take one of the only two ways to it, it asks for both. A list
+   inside a list comes after it, and takes no row of the outer one away.
+3. **What stands beside it changes nothing.** The rooms of the last example
+   beside a list of the messages, `[:ul ... #{[:p ?n]}] [:ul ... #{[:li
+   ?x]}]`, are those that have a message.
+4. **What the page, or a row, determines is asked by that page or row, unless
+   a list inside it shows what it leads to.** *Determines* is told from the
+   claims alone (§3.1): `?c` of `(?p :p/one ?c)` where `:p/one` holds one
+   value, and never of `:p/has*`, whatever is stored. *Shows* is a list inside
+   at any depth, and a count or another fold as well as the thing itself or
+   a text it holds. So over `(?p :p/one ?c) (?c :c/has* ?m) (?c :c/member*
+   ?q)` a page with `... #{[:li ?m]}` is there where the channel has a member,
+   as a filter; with `... #{[:li ?q]}` beside it the page stands with the
+   messages, and the members are empty. `(unless (?c :c/closed _))` is asked
+   by the page. It is the same for a row: of many rooms, `(?p :p/has* ?r)
+   (?r :r/by ?o)`, each determines its owner.
+
+Whether a list shows an entity or a text it holds makes no difference to any
+of the four (`tests/view.rs`,
+`it_draws_the_rows_that_the_four_sentences_say`; `tests/support/model.rs`
+works the rows out from the facts by the same four). What follows from them,
+and what is refused:
+
+5. *Everything else on a way is asked for and not kept*: there is one. An
    author whom two messages lead to stands once in `... #{[:li ?a]}`,
-   whether `:m/by` holds one value or many. Two lists beside each other may
-   go the same way, and neither knows of the other: a way does not go through
-   what a repeat beside shows, unless the repeat would lose a row above it
-   without. Over `(?p :p/block* ?r) (?p :p/has* ?m) (?m :m/to* ?t) (?t
-   :t/by ?r) (?m :m/name ?x)`, in a row of `?r`, the names `?x` stand beside a
-   list of the topics `?t` and are of the room's messages all the same: the
-   page alone would have every message in every room. What the rows
-   above determine is one value, whoever shows it, and a way may go
-   through it, but none begins there. So a premise that ties a
-   repeat to it is read in each repeat whose way it hangs on, `unless` and a
-   comparison too: over `(?p :p/by ?o) (?p :p/to* ?m) (?m :m/by ?o)` a list
-   of `?m` holds the owner's messages, also with a list of `?o` beside it.
-4. *What a repeat inside a row hangs on* is the row's, and tells its rows
-   apart: what is on the row's own way and is the first there that the
-   repeat's way comes to. A row stands once for each. In `... #{[:p ?a ... #{[:b ?t]}]}`
-   over `(?p :p/has* ?m) (?m :m/by ?a) (?m :m/tag* ?t)` the author stands
-   once for each message, each with the tags of its own (to confirm by the
-   maintainer; the other reading is the author once, with the tags of all).
-   Not so where a repeat inside shows it. That one beside shows it makes no
-   difference. Nor so for what lies beyond the thing it hangs on: two tags
-   that a message and an item share make one row of the item, since the
-   repeat needs the message alone. Nor so where all that the row shows hangs
-   together without it, with each other and with the row it stands in, or
-   with the page where it stands in none: the row gives it up to the repeat
-   then, whether there are many of it or the rows above determine it. The
-   page does so too. In the rooms of the third point, a name with its topics
-   inside does not: without the topic, the name would hang on the page alone.
-   Over `(?p :p/has* ?r) (?r :r/by ?o) (?r :r/to* ?m) (?m
-   :m/by ?o) (?m :m/text ?x)`, in `... #{[:p ?r ... #{[:li ?x]}]}`, a room
-   stands once, with the messages its owner wrote and with none too, though
-   its way to `?o` could go through a message.
-   Where a row could give up either of two but not both, it gives up
-   neither, asks for every way there is, and stands once: what it shows
-   never comes apart. So over `(?p
-   :p/has* ?m) (?m :m/by ?a) (?p :p/pins* ?k) (?k :m/by ?a)` an author with
-   the messages `?m` inside has pinned something, and may have written
-   nothing; with a second repeat of `?k` beside it, the author did both. What
-   a row asks for holds for the repeats inside it as well.
-   Of two repeats one inside the other, the outer one comes first: what the
-   inner one needs is given up only where the row holds without that and
-   without what it gave up already. So a repeat put inside another, whose
-   way is the other of two, takes no row away: where the outer one is empty,
-   the row stands and the inner one is not there.
-5. A variable that the rows above determine (§3.1), that a repeat inside goes
-   through and that is no further from what the row above shows than from
-   what the repeat does is read once, by the row (so the chat page keeps its
-   channel `?c` at the root). It makes no difference to which rows there
-   are, only to whether the outer row is drawn where the value is missing.
-   A condition on what it reads for them is asked by each repeat that goes
-   through it, and by the row itself where none does or where its own ways
-   go through it. That two repeats go through one variable is no reason to
-   read it above them: each draws what it draws alone, but for what the other
-   shows, and a second repeat takes neither the row nor a row of the first
-   away (#1769). What a repeat inside shows is that repeat's also where the
-   rows above determine it, so the row stands with an empty repeat where it
-   does not hold.
-6. `unless` and a comparison bind nothing, so they are no way. Each is read
-   where all it names is bound, the outermost such part of a line. What it
-   names that the rows above determine is read there for it.
-7. A premise that no part reads by this is refused as `ShapeError::Crossed`.
-   It would join the rows of two repeats beside each other, each of which
-   holds its own. That is so also for two lists of what nothing above leads
-   to, `?m` in one and its author in the other: neither is found from the
-   other. Nothing written is left out in silence.
+   whether `:m/by` holds one value or many.
+6. A premise between what two lists beside each other show is asked by each,
+   of the things there are: over `(?p :p/has* ?a) (?p :p/to* ?b) (?a :a/block*
+   ?b)` one list holds what blocks some `?b`, the other what some `?a`
+   blocks. `unless` and a comparison bind nothing, so they are no way, and
+   are read the same.
+7. A page reads its subject itself. Where only its lists would, it reads the
+   nearest thing it determines that they go through, `?c` of `(?app
+   :app/channel ?c)`. A premise that no part reads would be refused as
+   `ShapeError::Crossed`, and not left out in silence.
 8. Each repeat reads a premise (`Unread` otherwise), and every variable a
    part shows is bound on its line (`Unbound` otherwise). A repeat tells
    its rows apart by its own variables that nothing above it determines
@@ -301,14 +275,10 @@ Examples, each a test:
 - Two repeats beside each other over the same rows are kept, each
   reading the premises: `[:div [:ul ... #{[:li ?title]}] [:ol
   ... #{[:li ?title]}]]` (`tests/lists.rs`).
-- A premise that joins two repeats beside each other is refused:
-  `{:items [... #{?it}] :tags [... #{?gt}]}` over `(?i
-  :item/tag ?g)`, whose `?i` is the items' alone and `?g` the tags'
-  alone, is `Crossed`. Each repeat holds its own rows, so what joins them
-  is read inside one of them (`it_refuses_a_premise_that_joins_two_repeats_beside_each_other`).
-  The maintainer's sibling requirement, "many lists containing many items
-  containing many items", nests repeats and puts repeats beside each
-  other over their own rows; it needs no such join.
+- A premise between what two repeats beside each other show is read by
+  each: in `{:items [... #{?it}] :tags [... #{?gt}]}` over `(?i :item/tag
+  ?g)` the items are those that have a tag, and the tags those of an item
+  (`it_reads_a_premise_between_two_repeats_beside_each_other_in_each`).
 
 The select `(select (b:1 :board/view ?v))` returns the rows of each
 repeat as a vector, in order:

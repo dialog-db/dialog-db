@@ -212,12 +212,9 @@ pub enum ShapeError {
          does not"
     )]
     Unread(String),
-    /// A premise that joins the rows of two repeats beside each other:
-    /// two of its variables are each of one of them alone.
-    #[error(
-        "{premise} joins the rows of two repeats beside each other: each holds its own rows, so \
-         read what joins them inside one repeat"
-    )]
+    /// A premise that neither the value nor a repeat of it reads. It is
+    /// refused, not left out in silence.
+    #[error("{premise} is read by no row of the value: leave it out, or show what it leads to")]
     Crossed {
         /// The premise.
         premise: String,
@@ -2487,9 +2484,8 @@ fn introduced(parts: &[Part], written: &[Syntax], premises: &[Syntax]) -> Vec<Ve
 /// the outermost where a row shows what a row above it shows. What a keyed
 /// spread's entry introduces counts as shown by its row ([`introduced`]).
 /// A part reads the premises on the ways to what is its own, and the
-/// conditions that hang on them ([`ways`]). A premise no part reads would
-/// join the rows of two repeats beside each other, and is refused as
-/// [`ShapeError::Crossed`].
+/// conditions that hang on them ([`ways`]). A premise no part reads is
+/// refused as [`ShapeError::Crossed`].
 ///
 /// A part's identity is what tells its rows apart that nothing above it and
 /// no read of one value determines ([`determined`]); the root's is its
@@ -3345,21 +3341,18 @@ mod tests {
     }
 
     #[test]
-    fn it_refuses_a_premise_that_joins_two_repeats_beside_each_other() {
-        let refused = shaped(
-            "{:items [... #{?it}] :tags [... #{?gt}]}",
-            &[
-                "(board ?b name: (:one _))",
-                "(item ?i text: (:one ?it))",
-                "(tag ?g text: (:one ?gt))",
-                "(item ?i tag: (:one ?g))",
-            ],
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&refused, ShapeError::Crossed { premise } if premise == "(item ?i tag: (:one ?g))"),
-            "{refused}"
-        );
+    fn it_reads_a_premise_between_two_repeats_beside_each_other_in_each() {
+        let premises = [
+            "(board ?b name: (:one _))",
+            "(item ?i text: (:one ?it))",
+            "(tag ?g text: (:one ?gt))",
+            "(item ?i tag: (:one ?g))",
+        ];
+        let shaped = shaped("{:items [... #{?it}] :tags [... #{?gt}]}", &premises).unwrap();
+        for part in &shaped.parts[1..] {
+            let read: Vec<String> = part.premises.iter().map(ToString::to_string).collect();
+            assert_eq!(read, premises[1..]);
+        }
     }
 
     #[test]

@@ -412,7 +412,9 @@ impl<'a> Ways<'a> {
     }
 
     /// What each part shows, with what holds a value it shows, that no part
-    /// above it has: the variables that tell its rows apart. A holder that a
+    /// above it has: the variables that tell its rows apart. And beside that
+    /// what holds one of many values it shows and is not its own, since the
+    /// rows above determine it: the way to that is the part's all the same. A holder that a
     /// part inside this one shows is told apart there, so that things stand
     /// under the tag they have in common.
     fn tells(
@@ -421,14 +423,16 @@ impl<'a> Ways<'a> {
         shown: &[BTreeSet<String>],
         subject: &[String],
         once: &[BTreeSet<String>],
-    ) -> Vec<BTreeSet<String>> {
+    ) -> (Vec<BTreeSet<String>>, Vec<BTreeSet<String>>) {
         let mut tells: Vec<BTreeSet<String>> = Vec::new();
+        let mut through = vec![BTreeSet::new(); parts.len()];
         // The parts above one stand before it.
         for (at, own) in shown.iter().enumerate() {
             let mut known: BTreeSet<String> = subject.iter().cloned().collect();
             for part in (0..at).filter(|part| above(parts, *part, at)) {
                 known.extend(tells[part].iter().chain(&once[part]).cloned());
             }
+            let one = determined(&known, self.premises, self.functional);
             let entities = own.iter().filter(|name| is_entity(self.premises, name));
             let entities = known.iter().chain(entities).cloned().collect();
             let settled = determined(&entities, self.premises, self.functional);
@@ -438,14 +442,17 @@ impl<'a> Ways<'a> {
                 for (part, _) in within(parts, at) {
                     held.retain(|name| !shown[part].contains(name));
                 }
-                shows.extend(held);
+                // What the rows above determine is theirs, as the page's one
+                // channel is where a list shows its messages.
+                through[at].extend(held.intersection(&one).cloned());
+                shows.extend(held.difference(&one).cloned());
             }
             // A row above may have as what holds its value what this row
             // shows: it is shown here all the same.
             shows.retain(|name| own.contains(name) || !known.contains(name));
             tells.push(shows);
         }
-        tells
+        (tells, through)
     }
 
     /// Which of `ends` hang together, and which on the rows above, whose
@@ -599,7 +606,7 @@ impl<'a> Ways<'a> {
         subject: &[String],
         once: &[BTreeSet<String>],
     ) -> Vec<Reads> {
-        let told = self.tells(parts, shown, subject, once);
+        let (told, through) = self.tells(parts, shown, subject, once);
         let held = self.held(parts, shown, subject, &told);
         let mut given: Vec<Reads> = Vec::new();
         // The parts above one stand before it.
@@ -617,7 +624,8 @@ impl<'a> Ways<'a> {
             let mut tells: BTreeSet<String> = told[at].union(&once[at]).cloned().collect();
             tells.retain(|name| !known.contains(name));
             let inside = within(parts, at).into_iter().flat_map(|(part, far)| {
-                let names = told[part].union(&held[part]);
+                let names = told[part].iter().chain(&held[part]);
+                let names = names.chain(&through[part]);
                 names.map(move |name| (name.clone(), far))
             });
             let mut inside = least(inside);
@@ -1006,7 +1014,7 @@ impl<'a> Ways<'a> {
         once: &[BTreeSet<String>],
         given: &[Reads],
     ) -> BTreeSet<(usize, String)> {
-        let told = self.tells(parts, shown, subject, once);
+        let (told, _) = self.tells(parts, shown, subject, once);
         let held = self.held(parts, shown, subject, &told);
         let had: BTreeSet<String> = given
             .iter()

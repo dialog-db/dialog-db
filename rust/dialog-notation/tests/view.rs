@@ -3453,8 +3453,8 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
             ],
             "<main><div><p><b>e:2</b><div><p>e:3</p></div></p><p><b>e:4</b><div></div></p></div></main>",
         ),
-        // What hangs on a value that the page reads for its one list alone
-        // is asked by that list.
+        // What hangs on a value that the page determines is asked by the page:
+        // its one author has no name.
         (
             r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by e:1)) (assert (e:1 :s/tag* "r"))"#,
             &[
@@ -3464,10 +3464,10 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/tag* ?t)",
                 "(?view = [:main [:div ... #{[:p ?t]}]])",
             ],
-            "<main><div></div></main>",
+            "",
         ),
         // The page comes to a name by itself, and its list by the author who
-        // has it too: the author is the list's, and what hangs on them.
+        // has it too: what hangs on the author is the page's.
         (
             r#"(assert (page:1 :s/title "Home"))
                (assert (page:1 :s/name "n"))
@@ -3485,7 +3485,7 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/tag* ?t)",
                 "(?view = [:main [:b ?n] [:div ... #{[:p ?t]}]])",
             ],
-            "<main><b>n</b><div></div></main>",
+            "",
         ),
         // The same, and the condition is one step off instead of two.
         (
@@ -3503,7 +3503,7 @@ async fn it_keeps_what_a_list_ties_together_whatever_other_lists_use() -> Result
                 "(?a :s/tag* ?t)",
                 "(?view = [:main [:b ?n] [:div ... #{[:p ?t]}]])",
             ],
-            "<main><b>n</b><div></div></main>",
+            "",
         ),
         // A condition on what the page determines, that nothing shows, is the
         // page's: here the row comes to that value itself.
