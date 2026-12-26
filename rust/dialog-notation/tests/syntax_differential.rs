@@ -165,7 +165,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(claim (:t/member* any) :app.t/member)
          (deduce (?f :t/member* ?m)
            (?f :syntax/form `(app/set #{... ?members}))
-           (?members collection/member ?m))
+           (?members collection-member ?m))
          (deduce (?f :syntax/expansion* `(app/members #{... ?all}))
            (?f :syntax/form `(app/set ?any))
            (?f :t/member* (distinct ?all)))",
@@ -176,7 +176,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(claim (:t/member* any) :app.t/member)
          (deduce (?f :t/member* ?m)
            (?f :syntax/form `(app/set #{... ?members}))
-           (?members collection/member ?m))
+           (?members collection-member ?m))
          (deduce (?f :syntax/expansion* `(app/list ... ?all))
            (?f :syntax/form `(app/set ?any))
            (?f :t/member* (distinct ?all)))",
@@ -349,7 +349,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(claim (:t/asserted* any) :app.t/asserted)
          (deduce (?f :t/asserted* ?fact)
            (?f :syntax/form `(app/part #{... ?effects}))
-           (?effects collection/member ?effect)
+           (?effects collection-member ?effect)
            (?effect = `(assert ?fact)))
          (deduce (?f :syntax/expansion* `(app/asserted #{... ?all}))
            (?f :syntax/form `(app/part ?any))
@@ -522,8 +522,8 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(claim (:t/pair* any) :app.t/pair)
          (deduce (?f :t/pair* [?a ?b])
            (?f :syntax/form `(app/pairs #{... ?members}))
-           (?members collection/member ?a)
-           (?members collection/member ?b))
+           (?members collection-member ?a)
+           (?members collection-member ?b))
          (deduce (?f :syntax/expansion* `(app/list ... ?all))
            (?f :syntax/form `(app/pairs ?any))
            (?f :t/pair* (distinct ?all)))",
@@ -534,7 +534,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(claim (:t/member* any) :app.t/member)
          (deduce (?f :t/member* ?m)
            (?f :syntax/form `(app/set #{... ?members}))
-           (?members collection/member ?m))
+           (?members collection-member ?m))
          (deduce (?f :syntax/expansion* `(app/both #{:more ... ?all} [:first ... ?all]))
            (?f :syntax/form `(app/set ?any))
            (?f :t/member* (distinct ?all)))",
@@ -715,7 +715,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "members/expansion-of-each",
         "(deduce (?f :syntax/expansion* `(app/one ?m))
            (?f :syntax/form `(app/any #{... ?members}))
-           (?members collection/member ?m))",
+           (?members collection-member ?m))",
         &["(app/any #{1})", "(app/any #{1 2})"],
     ),
     (
@@ -803,7 +803,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
          (claim (:t/count integer) :app.t/count)
          (deduce (?f :t/item* ?x)
            (?f :syntax/form `(app/bag #{... ?members}))
-           (?members collection/member ?x))
+           (?members collection-member ?x))
          (deduce (?f :t/count ?n)
            (?f :syntax/form `(app/bag ?any))
            (?f :t/item* (count ?n)))
@@ -818,7 +818,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
          (claim (:t/count integer) :app.t/count)
          (deduce (?f :t/item* ?x)
            (?f :syntax/form `(app/bag #{... ?members}))
-           (?members collection/member ?x))
+           (?members collection-member ?x))
          (deduce (?f :t/count ?n)
            (?f :syntax/form `(app/bag ?any))
            (?f :t/item* (count ?n)))
@@ -841,7 +841,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "formula/supplied-in-rule",
         "(deduce (?f :syntax/expansion* `(app/read ?t))
            (?f :syntax/form `(app/parse ?s))
-           ({:text ?s} syntax/read {:at 0 :tree ?t}))",
+           ({:text ?s} syntax-read {:at 0 :tree ?t}))",
         &["(app/parse \"(a 1)\")"],
     ),
     // A rule is told from another by its entity: one rule written more
@@ -895,7 +895,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
         "(claim (:t/member* any) :app.t/member)
          (deduce (?f :t/member* ?m) :name :app/member
            (?f :syntax/form `(app/set #{... ?members}))
-           (?members collection/member ?m))
+           (?members collection-member ?m))
          (deduce (?f :syntax/expansion* `(app/members #{... ?all})) :name :app/gather
            (?f :syntax/form `(app/set ?any))
            (?f :t/member* (distinct ?all)))
@@ -904,7 +904,7 @@ const OWN: &[(&str, &str, &[&str])] = &[
            (?form :syntax/form `(app/set ?whole)))
          (deduce (?form :t/member* ?one)
            (?form :syntax/form `(app/set #{... ?every}))
-           (?every collection/member ?one))",
+           (?every collection-member ?one))",
         &["(app/set #{1 2 3})", "(app/set #{})"],
     ),
     (

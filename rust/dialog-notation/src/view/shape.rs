@@ -277,7 +277,7 @@ pub enum ShapeError {
     /// selected or subscribed to. No document is known to reach it: what
     /// an author can write that a level cannot take is refused before a
     /// shape is laid out, by its own variant (a rule's premise asking a
-    /// formula of the notation's, `syntax/read`, is `Error::Unsupported`).
+    /// formula of the notation's, `syntax-read`, is `Error::Unsupported`).
     /// It is the check's last guard that a shape it keeps is kept.
     #[error("the value cannot be kept by the engine's levels: {0}")]
     Unlowered(String),
@@ -1468,7 +1468,7 @@ pub(crate) fn within(premise: &Syntax, layer: &Syntax) -> Syntax {
     // A formula is written as a read is, `(<= ?lo "": ?k)`: only a read
     // names a layer. A read's operator is a domain, which holds a `.` and
     // no `/` (`phase::claim::attribute_shape`); a formula's is a name,
-    // `math/sum`, or a sign, `<=`.
+    // `math-sum`, or a sign, `<=`.
     if !word.contains('.') || word.contains('/') {
         return premise.clone();
     }
@@ -2219,11 +2219,11 @@ fn one(
 ///   ranges over every subject, and fixes nothing;
 /// - a formula fixes its output, `is:`, once every one of its inputs is
 ///   fixed, whether written as one value or as a record of them;
-/// - `entity/from` fixes its inputs once its output is fixed as well: the
+/// - `entity-from` fixes its inputs once its output is fixed as well: the
 ///   entity it derives is of one record, so the entity gives the record,
 ///   as a subjectless fact's subject gives its value. No other formula
 ///   fixes an input;
-/// - `collection/partition` fixes what it gives, `match:` and `rest:`,
+/// - `collection-partition` fixes what it gives, `match:` and `rest:`,
 ///   once the collection it is given is fixed;
 /// - an equality, `==`, fixes either side once the other is fixed; a
 ///   comparison fixes nothing;
@@ -2276,11 +2276,11 @@ fn fixes(
             false => Vec::new(),
         };
     }
-    // The entity `entity/from` derives is of the record it derives it
+    // The entity `entity-from` derives is of the record it derives it
     // from and of no other: given the entity, the record is given, as a
     // subjectless fact's subject gives its value.
     if let Syntax::Application(operator, operand) = premise
-        && operator.as_label() == Some("entity/from")
+        && operator.as_label() == Some("entity-from")
         && let Some(output) = operand.terms.get("is")
         && all_fixed(output)
     {
@@ -3222,7 +3222,7 @@ mod tests {
                 "(board ?b name: (:one _))",
                 "(todo ?t board: (:one ?b))",
                 "(todo ?t done: (:one ?d))",
-                "(:boolean/not ?d is: ?u)",
+                "(:boolean-not ?d is: ?u)",
             ],
         )
         .unwrap();

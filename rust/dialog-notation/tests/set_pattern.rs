@@ -1,4 +1,4 @@
-//! A set pattern, and `collection/partition`, in rules over data: a set
+//! A set pattern, and `collection-partition`, in rules over data: a set
 //! a fact holds is parted by the patterns of its members, the same in
 //! whatever order the parts are written, and a set pattern whose parts
 //! do not say which of them holds a member is refused where the rule is
@@ -62,7 +62,7 @@ const ORDERS: &str = r#"
 (assert (order:9 :order/record {:a 1}))
 (assert (order:10 :order/record {:a 1 :b 2}))
 (deduce {:when   #{(?o :order/effects #{... ?effects})
-                   (?effects collection/member ?effect)
+                   (?effects collection-member ?effect)
                    (?effect = ["assert" ?a])}
          :assert #{(?o :order/each* ?a)}})
 (deduce {:when   #{(?o :order/effects #{... [?op ?x]})}
@@ -82,10 +82,10 @@ const ORDERS: &str = r#"
   (?o :order/effects #{... ["assert" ?a] ... ?others}))
 (deduce (?o :order/kept ?kept)
   (?o :order/effects ?effects)
-  ({:of ?effects :by ["assert" _]} collection/partition {:match ?kept :rest ?left}))
+  ({:of ?effects :by ["assert" _]} collection-partition {:match ?kept :rest ?left}))
 (deduce (?o :order/left ?left)
   (?o :order/effects ?effects)
-  ({:of ?effects :by ["assert" _]} collection/partition {:match _ :rest ?left}))"#;
+  ({:of ?effects :by ["assert" _]} collection-partition {:match _ :rest ?left}))"#;
 
 /// The rows `select` answers over [`ORDERS`], sorted.
 async fn rows(select: &str) -> Result<Vec<String>> {
@@ -159,7 +159,7 @@ async fn a_run_lets_others_through_and_a_member_written_out_is_there() -> Result
     Ok(())
 }
 
-/// A row for each member is asked for by `collection/member` over the
+/// A row for each member is asked for by `collection-member` over the
 /// set a variable alone took, and an equality that takes the member
 /// apart: a set pattern itself gives one row.
 #[dialog_common::test]
@@ -237,7 +237,7 @@ async fn a_premise_does_not_hold_of_what_a_record_leaves_out() -> Result<()> {
     Ok(())
 }
 
-/// `collection/partition` gives the members that fit its pattern and
+/// `collection-partition` gives the members that fit its pattern and
 /// the others, each a set as what it was given is.
 #[dialog_common::test]
 async fn a_rule_parts_a_set_by_a_pattern_it_names() -> Result<()> {
@@ -332,7 +332,7 @@ fn a_set_pattern_that_cannot_part_a_set_is_refused_at_the_check() -> Result<()> 
         // The message says what to write.
         if matches!(refused.as_slice(), [Error::SetPattern(_, why)] if variable(why)) {
             let said = refused[0].to_string();
-            assert!(said.contains("collection/member"), "{said}");
+            assert!(said.contains("collection-member"), "{said}");
         }
         assert!(
             !checked
@@ -505,7 +505,7 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
     let both = r#"(?o :order/effects #{... ["assert" ?a] ... ["retract" ?r]})"#;
     for (when, concluded, told) in [
         (
-            format!("{asserts} (?a collection/member ?m)"),
+            format!("{asserts} (?a collection-member ?m)"),
             "?m",
             premise,
         ),
@@ -562,7 +562,7 @@ fn a_variable_a_part_collects_is_refused_anywhere_but_under_dots() -> Result<()>
         (r#"(?o :order/steps [... ["assert" ?a]])"#, "[... ?a]"),
         (r#"(?o :order/steps [... ["assert" ?a]])"#, "#{... ?a}"),
         (
-            "(?o :order/effects #{... ?rest}) (?rest collection/member ?m)",
+            "(?o :order/effects #{... ?rest}) (?rest collection-member ?m)",
             "?m",
         ),
     ] {

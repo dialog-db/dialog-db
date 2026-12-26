@@ -553,12 +553,12 @@ fn an_app_cannot_write_or_conclude_the_origin() -> Result<()> {
 fn a_fact_has_no_slot_for_its_rule() -> Result<()> {
     let claims = "(claim (:grocery/label* text) {:the :demo.grocery/label :cardinality :many})\n";
     let select = |by: &str| {
-        format!("(select (_ claim/many {{:the :demo.grocery/label :of ?i :is ?n{by}}}))")
+        format!("(select (_ claim-many {{:the :demo.grocery/label :of ?i :is ?n{by}}}))")
     };
     let deduce = |by: &str| {
         format!(
-            r#"(deduce {{:when   #{{(_ claim/many {{:the :demo.grocery/label :of ?i :is ?n{by}}})}}
-                        :assert #{{(_ claim/many {{:the :demo.grocery/label :of ?i :is "seen"}})}}}})"#
+            r#"(deduce {{:when   #{{(_ claim-many {{:the :demo.grocery/label :of ?i :is ?n{by}}})}}
+                        :assert #{{(_ claim-many {{:the :demo.grocery/label :of ?i :is "seen"}})}}}})"#
         )
     };
     for text in [select(""), deduce("")] {

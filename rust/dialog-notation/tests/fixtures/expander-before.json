@@ -1,13 +1,13 @@
 {
   "cores": {
-    "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
-      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
+    "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} (_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i))": [
+      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
     ],
-    "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} :name :add :doc \"an item, tagged new\" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
-      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
+    "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} :name :add :doc \"an item, tagged new\" (_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i))": [
+      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
     ],
-    "(app/assert-each #{(?i :item/name ?n)} :name :add :doc \"an item\" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
-      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n)}})"
+    "(app/assert-each #{(?i :item/name ?n)} :name :add :doc \"an item\" (_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i))": [
+      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i)} :assert #{(?i :item/name ?n)}})"
     ],
     "(app/derive (?i :item/fresh ?n) (?i :item/name ?n) (?i :item/tag* \"new\"))": [
       "(deduce {:when #{(?i :item/name ?n) (?i :item/tag* \"new\")} :assert #{(?i :item/fresh ?n)}})"
@@ -48,11 +48,11 @@
     ]
   },
   "last": {
-    "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
-      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
+    "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} (_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i))": [
+      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
     ],
-    "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} :name :add :doc \"an item, tagged new\" (_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i))": [
-      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity/from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
+    "(app/assert-each #{(?i :item/name ?n) (?i :item/tag* \"new\")} :name :add :doc \"an item, tagged new\" (_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i))": [
+      "(induce {:when #{(_ :item/add! {:name ?n}) ({:name ?n} entity-from ?i)} :assert #{(?i :item/name ?n) (?i :item/tag* \"new\")}})"
     ],
     "(app/derive (?i :item/fresh ?n) (?i :item/name ?n) (?i :item/tag* \"new\"))": [
       "(deduce {:when #{(?i :item/name ?n) (?i :item/tag* \"new\")} :assert #{(?i :item/fresh ?n)}})"

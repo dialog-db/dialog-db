@@ -81,7 +81,7 @@ An **effect** receives it. Its first fact is its trigger. When a fact of the tri
 ```clj
 (effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
   (?item :grocery/done ?done)
-  (?done boolean/not ?flipped)
+  (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 ```
 
@@ -111,10 +111,10 @@ Several effects can have the same trigger, and all of them run. A command that n
 
 ### Who is the fact about?
 
-The command above names no entity. A fact always has one, so Dialog derives it from the relation and the value, with the formula `entity/from`. In full, the invocation is:
+The command above names no entity. A fact always has one, so Dialog derives it from the relation and the value, with the formula `entity-from`. In full, the invocation is:
 
 ```clj
-({:relation :demo.grocery/toggle :payload {:item item:2}} entity/from ?invocation)
+({:relation :demo.grocery/toggle :payload {:item item:2}} entity-from ?invocation)
 (?invocation :grocery/toggle {:item item:2} :in :channel)
 ```
 
