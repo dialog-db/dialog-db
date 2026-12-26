@@ -1621,6 +1621,13 @@ impl<'a> QueryEnv<'a> {
             .chain(once(&self.overlay))
     }
 
+    /// The numbers the first line's session overlay holds of the cell `the`
+    /// of `of`, the one a read of it returns last.
+    pub(crate) fn overlay_numbers(&self, the: &dialog_corpus::Relation, of: &Entity) -> Vec<Value> {
+        let line = self.sources.first();
+        line.map_or_else(Vec::new, |source| source.overlay().numbers(the, of))
+    }
+
     /// The layers' choosing writes a read of `input` meets, each cell
     /// as the layer's [`ReadSettlement`] leaves it: the settlement the
     /// commit applies, kept per layer and observation and advanced only
@@ -2424,24 +2431,8 @@ impl<'a> QueryEnv<'a> {
         async move {
             #[cfg(test)]
             self.note_selected(&input);
-            if input.attribute() == Some(&*QUARANTINED) {
-                let rows = Box::pin(self.select_quarantined(input)).await?;
-                return Ok(A::rows(in_order(rows, order).await?));
-            }
-            if input.attribute() == Some(&*INVALID) {
-                let rows = Box::pin(self.select_invalid(input)).await?;
-                return Ok(A::rows(in_order(rows, order).await?));
-            }
-            if input.attribute() == Some(&*ERROR) {
-                let rows = Box::pin(self.select_error(input)).await?;
-                return Ok(A::rows(in_order(rows, order).await?));
-            }
-            if input.attribute() == Some(&*SOURCE_INVALID) {
-                let rows = Box::pin(self.select_source_invalid(input)).await?;
-                return Ok(A::rows(in_order(rows, order).await?));
-            }
-            if input.attribute() == Some(&*DORMANT) {
-                let rows = Box::pin(self.select_dormant(input)).await?;
+            if input.attribute().is_some_and(is_report) {
+                let rows = Box::pin(self.select_report(input)).await?;
                 return Ok(A::rows(in_order(rows, order).await?));
             }
             // A relation of the notation's own answers what its rules,
@@ -4687,6 +4678,30 @@ static SOURCE_INVALID: LazyLock<CorpusRelation> = LazyLock::new(source_invalid_a
 /// The `dialog.rule/dormant` attribute, compared on every select.
 static DORMANT: LazyLock<CorpusRelation> = LazyLock::new(dormant_attr);
 
+/// What a report says of `source` when it is a layer that does not read.
+pub(crate) fn layer_unread(source: &Source) -> Option<Entry> {
+    match source.unread()? {
+        DialogCorpusError::UnreadLayer {
+            layer,
+            tree,
+            reason,
+        } => Some(Entry::LayerUnread {
+            layer,
+            tree,
+            reason,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether `the` is answered over the rules every layer holds, and nothing
+/// stored under it is read.
+fn is_report(the: &CorpusRelation) -> bool {
+    [&QUARANTINED, &INVALID, &ERROR, &SOURCE_INVALID, &DORMANT]
+        .iter()
+        .any(|report| *the == ***report)
+}
+
 impl<'a> QueryEnv<'a> {
     /// The rule facts of the layers this query reads rules from.
     fn rule_key(&self) -> RuleKey {
@@ -4713,6 +4728,27 @@ impl<'a> QueryEnv<'a> {
                 .filter_map(held)
                 .collect(),
             earlier: self.earlier(),
+        }
+    }
+
+    /// The rows of a report ([`is_report`]). It is said of the rules every
+    /// layer holds that reads. One that does not is said beside the rows
+    /// ([`Entry::LayerUnread`]), which alone would say that nothing is wrong
+    /// there. It fails nothing: a peer can point a layer at a tree nobody
+    /// holds, and that must not take away the reports on every other layer.
+    async fn select_report(
+        &self,
+        input: Selector<Constrained>,
+    ) -> Result<FactStream<'a>, DialogCorpusError> {
+        for entry in self.sources.iter().filter_map(layer_unread) {
+            self.record(entry);
+        }
+        match input.attribute() {
+            Some(the) if *the == *QUARANTINED => self.select_quarantined(input).await,
+            Some(the) if *the == *INVALID => self.select_invalid(input).await,
+            Some(the) if *the == *ERROR => self.select_error(input).await,
+            Some(the) if *the == *SOURCE_INVALID => self.select_source_invalid(input).await,
+            _ => self.select_dormant(input).await,
         }
     }
 
