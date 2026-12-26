@@ -557,6 +557,26 @@ and its answers depend on what had arrived.
   the earlier one keeps to the type it was given. Retract it by its
   identity if it is not wanted.
 
+### A number looked up by its value answers in the layer that holds it
+
+[#1815](https://github.com/dialog-db/dialog-db/pull/1815), for [#1806](https://github.com/dialog-db/dialog-db/issues/1806).
+
+A read of an attribute that holds one value, `in` a variable, whose number an
+earlier premise binds, elected the number in the right layer and then said the
+row stands in the primary, where the layer is a stored one such as `memory:a`.
+It says the layer that holds the fact now.
+
+What this changes for you:
+
+- Such a read of two layers that both hold the number answers a row in each,
+  where it answered two in the primary.
+- A premise after it that reads the same layer variable finds what that layer
+  holds. It found what the primary holds, so a rule could lose rows or answer
+  with another layer's fact.
+- Compatibility: nothing stored or synced changes.
+
+Why: the cell was elected with a scan of one layer, whose rows do not name it.
+
 ### A document's selects are read side by side
 
 [#1713](https://github.com/dialog-db/dialog-db/pull/1713), for [#1682](https://github.com/dialog-db/dialog-db/issues/1682).
