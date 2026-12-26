@@ -262,6 +262,8 @@ mod phases;
 mod pick_of_one_value;
 #[path = "places.rs"]
 mod places;
+#[path = "plan_order.rs"]
+mod plan_order;
 #[path = "policy.rs"]
 mod policy;
 #[path = "positional.rs"]

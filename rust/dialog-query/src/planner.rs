@@ -2,6 +2,7 @@ mod conjunction;
 mod disjunction;
 mod feasibility;
 pub(crate) mod fit;
+mod order;
 mod plan;
 mod segments;
 
@@ -11,6 +12,7 @@ use feasibility::Needs;
 pub(crate) use feasibility::categorize;
 pub use fit::{Check, PlanChecks};
 use fit::{Fit, Given};
+use order::{Costs, Order, Taken};
 pub(crate) use plan::field_kind;
 pub use plan::*;
 
@@ -35,7 +37,8 @@ use std::sync::Arc;
 ///
 /// Holds the rule's premises and, on [`plan`](Planner::plan), narrows
 /// them to their inferred kinds and repeatedly selects the cheapest
-/// premise that is *feasible* under the variables bound so far; its
+/// premise that is *feasible* under the variables bound so far, one of
+/// several that cost the same by what the rest then costs ([`Order`]); its
 /// feasibility (`feasibility::categorize`) reports the variables it
 /// binds, which extend the bound set for the next round. Cost comes from each premise's `estimate` at the current
 /// scope. The result is an ordered [`Conjunction`].
@@ -177,6 +180,8 @@ impl Planner {
         given: Given<'_>,
         concludes: bool,
     ) -> Result<Conjunction, TypeError> {
+        #[cfg(test)]
+        counted::one();
         // A concept premise that holds a map or a list of
         // terms is planned as the concept over the whole value and an
         // equality between the whole and the pattern. A rule's body
@@ -189,121 +194,37 @@ impl Planner {
         let types = self.narrow()?;
 
         let env = scope.clone();
-        let mut bound = scope.clone();
-        let mut remaining: Vec<Premise> = mem::take(&mut self.premises);
+        let premises: Vec<Premise> = mem::take(&mut self.premises);
         // Shared by every step, and absent for a rule whose comparisons
         // give no range.
         let shared = Ranges::of(self.proved.take(), self.relative.take());
         let proved = shared.as_ref().and_then(|shared| shared.proved.as_ref());
         let relative = Ranges::relative(shared.as_deref()).map(|relative| &**relative);
-        let mut steps = vec![];
+        let mut steps = Vec::with_capacity(premises.len());
         let mut cost: usize = 0;
         let mut fit = Fit::of(types.typed_slots(), |name| scope.contains(name), given);
-        // What each remaining negation was found to be, its cost or, inside,
-        // `None` where it is not feasible, until something more is bound. A
-        // negation binds nothing and has no range, so its verdict is of the
-        // bound set alone, and a rule of many is planned without asking
-        // each of them again after each of them.
-        // Beside it, what each remaining premise needs, read off it once.
-        let mut asked: Vec<(Needs, Option<Option<usize>>)> = remaining
-            .iter()
-            .map(|premise| (Needs::of(premise), None))
-            .collect();
-        // Whether any premise can wait for its layer, asked once: a rule of
-        // none asks nothing of each premise at each step.
-        let layered = remaining.len() > 1
-            && remaining
-                .iter()
-                .any(|premise| widened_layer(premise).is_some());
+        let costs = Costs {
+            planner: &self,
+            premises: &premises,
+            awaited: awaited_layers(&premises),
+            proved,
+            relative,
+        };
+        let (order, bound) = Order::new(costs, scope).plan()?;
+        let mut waiting: Vec<Option<Premise>> = premises.into_iter().map(Some).collect();
 
-        while !remaining.is_empty() {
-            // Pick the cheapest feasible premise under the current
-            // bound set. Feasibility (which vars it binds, or which it
-            // still needs) is the shared `categorize`; cost is the
-            // premise's own estimate over the bound variables.
-            // A read that only widens in a layer another premise binds is
-            // taken after every premise that can run.
-            let mut best: Option<(bool, usize, usize, Environment)> = None;
-            let ranged = Waits::of(&remaining, &asked, &bound, proved, relative);
-            for (index, premise) in remaining.iter().enumerate() {
-                let (needs, asked) = &mut asked[index];
-                if matches!(premise, Premise::Unless(_)) {
-                    let verdict = *asked.get_or_insert_with(|| {
-                        needs
-                            .feasible(&bound)
-                            .is_ok()
-                            .then(|| premise.estimate(&bound).unwrap_or(usize::MAX))
-                    });
-                    // It lets no filter run, so it is taken over another
-                    // premise only where it costs less.
-                    if let Some(cost) = verdict
-                        && best
-                            .as_ref()
-                            .is_none_or(|(waits, least, _, _)| *waits || cost < *least)
-                    {
-                        best = Some((false, cost, index, Environment::new()));
-                    }
-                    continue;
-                }
-                let Ok(binds) = needs.feasible(&bound) else {
-                    continue;
-                };
-                let narrowed = narrowed_cost(premise, &bound, proved)
-                    .or_else(|| proved.and_then(|_| keyed_cost(premise, &bound)));
-                let relative_cost = relative_cost(premise, &bound, relative);
-                // A read that a constant also narrows keeps that cost where
-                // it is lower: the run-time range only adds to it.
-                let cost = match (relative_cost, narrowed) {
-                    (Some(relative), Some(narrowed)) => Some(relative.min(narrowed)),
-                    (relative, _) => relative,
-                };
-                let cost = cost
-                    .or_else(|| self.ranged_cost(premise, &bound))
-                    .or(narrowed)
-                    .or_else(|| premise.estimate(&bound))
-                    .unwrap_or(usize::MAX);
-                let cost = ranged
-                    .as_ref()
-                    .map_or(cost, |waits| waits.cost(index, cost));
-                // Of two premises estimated alike, the one whose bindings
-                // let more of the remaining filters run is taken: the
-                // filters then cut the rows the other is read for. Only
-                // a tie asks, so a rule whose estimates differ plans as
-                // it did, and a tie no filter decides goes to the premise
-                // listed first, as before.
-                let waits = layered && awaits_its_layer(premise, index, &bound, &remaining);
-                let better = match &best {
-                    None => true,
-                    Some((best_waits, _, _, _)) if waits != *best_waits => *best_waits,
-                    Some((_, best_cost, _, _)) if cost < *best_cost => true,
-                    Some((_, best_cost, at, best_binds)) if cost == *best_cost => {
-                        enabled_filters(&remaining, index, &bound, &binds)
-                            > enabled_filters(&remaining, *at, &bound, best_binds)
-                    }
-                    Some(_) => false,
-                };
-                if better {
-                    best = Some((waits, cost, index, binds));
-                }
-            }
-
-            let Some((_, step_cost, index, binds)) = best else {
-                return Self::fail(&remaining, &bound);
+        for Taken {
+            index,
+            cost: step_cost,
+            scope: step_env,
+            binds,
+        } in order
+        {
+            let Some(premise) = waiting[index].take() else {
+                continue;
             };
-
-            let premise = remaining.remove(index);
-            asked.remove(index);
-            if !binds.is_empty() {
-                for (_, verdict) in &mut asked {
-                    *verdict = None;
-                }
-            }
-            // The variables already bound when this step runs, before
-            // it contributes its own binds.
-            let step_env = bound.clone();
             // A premise with no estimate costs `usize::MAX`.
             cost = cost.saturating_add(step_cost);
-            bound.absorb(&binds);
             let viewed = self.viewed(&premise);
             let narrowing = match &premise {
                 Premise::Assert(Proposition::Concept(query)) => query.narrowing(),
@@ -507,7 +428,7 @@ impl Planner {
 
     /// Build a planning error when no remaining premise is feasible:
     /// report the variables the still-blocked premises require.
-    fn fail(remaining: &[Premise], environment: &Environment) -> Result<Conjunction, TypeError> {
+    fn unplannable(remaining: &[Premise], environment: &Environment) -> TypeError {
         for premise in remaining {
             if let Err(Infeasible::NeedsAll(needs)) = premise.feasible(environment)
                 && !needs.is_empty()
@@ -516,7 +437,7 @@ impl Planner {
                 for name in &needs {
                     required.add(name.as_str());
                 }
-                return Err(TypeError::RequiredBindings { required });
+                return TypeError::RequiredBindings { required };
             }
         }
 
@@ -541,25 +462,19 @@ fn widened_layer(premise: &Premise) -> Option<&str> {
     }
 }
 
-/// Whether `premise`, at `at` of `remaining`, is an optional read in a
-/// layer `bound` does not hold yet and another of the premises names.
+/// Of each of `premises`, the layer it waits for: that of an optional read,
+/// where another of the premises names it. Empty where none waits.
 ///
-/// Run first, it reads every layer: it binds the variable to the layer it
-/// found a fact in, or to none, and the other premise then agrees with
+/// Run first, the read reads every layer: it binds the variable to the layer
+/// it found a fact in, or to none, and the other premise then agrees with
 /// neither. The entity with no fact in the layer asked for is lost, where
 /// the read is there to keep it.
-fn awaits_its_layer(
-    premise: &Premise,
-    at: usize,
-    bound: &Environment,
-    remaining: &[Premise],
-) -> bool {
-    let Some(layer) = widened_layer(premise).filter(|layer| !bound.contains(layer)) else {
-        return false;
-    };
-    remaining.iter().enumerate().any(|(index, other)| {
-        if index == at || matches!(other, Premise::Unless(_)) || widened_layer(other) == Some(layer)
-        {
+fn awaited_layers(premises: &[Premise]) -> Vec<Option<&str>> {
+    if premises.len() < 2 || premises.iter().all(|it| widened_layer(it).is_none()) {
+        return Vec::new();
+    }
+    let names = |other: &Premise, layer: &str| {
+        if matches!(other, Premise::Unless(_)) || widened_layer(other) == Some(layer) {
             return false;
         }
         let (binds, requires) = categorize(
@@ -569,7 +484,11 @@ fn awaits_its_layer(
             &Environment::new(),
         );
         binds.contains(layer) || requires.contains(layer)
-    })
+    };
+    let layers = premises.iter().map(widened_layer);
+    layers
+        .map(|layer| layer.filter(|layer| premises.iter().any(|other| names(other, layer))))
+        .collect()
 }
 
 /// How many comparisons among `remaining`, other than the premise at
@@ -731,10 +650,13 @@ struct Waiting {
 }
 
 impl Waits {
-    /// `None` where nothing waits.
+    /// What waits of `premises`, each of which needs what `needs` says, where
+    /// those at `open` are still to plan and `bound` is bound. `None` where
+    /// nothing does.
     fn of(
-        remaining: &[Premise],
-        asked: &[(Needs, Option<Option<usize>>)],
+        premises: &[Premise],
+        needs: &[Needs],
+        open: &[usize],
         bound: &Environment,
         proved: Option<&Environment>,
         relative: Option<&[RelativeBound]>,
@@ -745,7 +667,8 @@ impl Waits {
         }
         let relative = relative.unwrap_or(&[]);
         let mut reads = Vec::new();
-        for (index, premise) in remaining.iter().enumerate() {
+        for index in open.iter().copied() {
+            let premise = &premises[index];
             let awaits = awaits_relative_bound(premise, bound, relative);
             let ranged = awaits
                 || relative_cost(premise, bound, Some(relative)).is_some()
@@ -767,7 +690,14 @@ impl Waits {
             if awaits {
                 for range in relative {
                     if !bound.contains(&range.other) && compares_key_with(premise, range) {
-                        suppliers.extend(supplying(&range.other, index, &values, asked, bound));
+                        suppliers.extend(supplying(
+                            &range.other,
+                            index,
+                            &values,
+                            needs,
+                            open,
+                            bound,
+                        ));
                     }
                 }
             }
@@ -775,13 +705,13 @@ impl Waits {
             if let Some(entity) = entity
                 && !bound.contains(&entity)
             {
-                let entities = supplying(&entity, index, &values, asked, bound);
+                let entities = supplying(&entity, index, &values, needs, open, bound);
                 let shared = |name: &str| {
-                    let mut others = suppliers.iter().flat_map(|at: &usize| asked[*at].0.joins());
+                    let mut others = suppliers.iter().flat_map(|at: &usize| needs[*at].joins());
                     name != entity && (bound.contains(name) || others.any(|other| other == name))
                 };
                 let narrows =
-                    |at: &usize| of_one_entity(&remaining[*at]) || asked[*at].0.joins().any(shared);
+                    |at: &usize| of_one_entity(&premises[*at]) || needs[*at].joins().any(shared);
                 // A bound no variable holds is known of every list alike.
                 let written = !relative
                     .iter()
@@ -792,7 +722,7 @@ impl Waits {
                 }
             }
             if !suppliers.is_empty() {
-                let rivalled = rivalled(index, &values, &suppliers, remaining, asked, bound);
+                let rivalled = rivalled(index, &values, &suppliers, premises, needs, open, bound);
                 let most = match listed {
                     true => RANGE_SCAN_COST - 1,
                     false => RANGE_SCAN_COST,
@@ -807,9 +737,9 @@ impl Waits {
         if reads.is_empty() {
             return None;
         }
-        let feasible = (0..asked.len())
-            .filter(|index| asked[*index].0.feasible(bound).is_ok())
-            .collect();
+        let feasible = open.iter().copied();
+        let feasible = feasible.filter(|index| needs[*index].feasible(bound).is_ok());
+        let feasible = feasible.collect();
         Some(Waits { reads, feasible })
     }
 
@@ -860,14 +790,15 @@ fn supplying(
     name: &str,
     reader: usize,
     values: &[String],
-    asked: &[(Needs, Option<Option<usize>>)],
+    needs: &[Needs],
+    open: &[usize],
     bound: &Environment,
 ) -> Vec<usize> {
     let mut known = bound.clone();
     let mut binders: Vec<(usize, Environment)> = Vec::new();
-    let mut open: Vec<usize> = (0..asked.len())
+    let mut open: Vec<usize> = (open.iter().copied())
         .filter(|index| {
-            let mut names = asked[*index].0.names();
+            let mut names = needs[*index].names();
             *index != reader && !names.any(|name| values.iter().any(|value| value == name))
         })
         .collect();
@@ -877,7 +808,7 @@ fn supplying(
         // written first and however many steps lead to it.
         let now = known.clone();
         let before = open.len();
-        open.retain(|index| match asked[*index].0.feasible(&now) {
+        open.retain(|index| match needs[*index].feasible(&now) {
             Ok(binds) => {
                 known.absorb(&binds);
                 known.remove(name);
@@ -896,7 +827,7 @@ fn supplying(
         for (index, binds) in binders.iter().filter(|(_, binds)| binds.contains(&name)) {
             if !supplying.contains(index) {
                 supplying.push(*index);
-                let reads = asked[*index].0.names();
+                let reads = needs[*index].names();
                 wanted.extend(reads.filter(|name| !binds.contains(name)).map(String::from));
             }
         }
@@ -911,15 +842,16 @@ fn rivalled(
     reader: usize,
     values: &[String],
     suppliers: &[usize],
-    remaining: &[Premise],
-    asked: &[(Needs, Option<Option<usize>>)],
+    premises: &[Premise],
+    needs: &[Needs],
+    open: &[usize],
     bound: &Environment,
 ) -> bool {
-    asked.iter().enumerate().any(|(index, (needs, _))| {
+    open.iter().copied().any(|index| {
         index != reader
             && !suppliers.contains(&index)
-            && members(&remaining[index]).is_some()
-            && needs
+            && members(&premises[index]).is_some()
+            && needs[index]
                 .joins()
                 .any(|name| !bound.contains(name) && values.iter().any(|value| value == name))
     })
@@ -1203,6 +1135,24 @@ impl From<Vec<Premise>> for Planner {
             relative: None,
             sized: Vec::new(),
         }
+    }
+}
+
+/// How many bodies this thread has planned.
+#[cfg(test)]
+pub(crate) mod counted {
+    use std::cell::Cell;
+
+    thread_local! {
+        static PLANS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn one() {
+        PLANS.with(|plans| plans.set(plans.get() + 1));
+    }
+
+    pub fn plans() -> usize {
+        PLANS.with(Cell::get)
     }
 }
 
@@ -1696,11 +1646,11 @@ mod plan_ordering {
         assert_eq!(order[1], "scan");
     }
 
-    /// Each step takes the cheapest premise feasible where it runs, the
-    /// first listed of those alike, with many negations among them bound at
-    /// different steps: what is found of a negation at one step stands for
-    /// the next only while nothing more is bound. Asked of each premise
-    /// afresh at each step, the plan is the one the planner gives.
+    /// Each step takes a premise that costs least of those feasible where
+    /// it runs, with many negations among them bound at different steps:
+    /// what is found of a premise at one step stands for the next only while
+    /// nothing it holds is bound. Asked of each premise afresh at each step,
+    /// none costs less than the one the planner took.
     #[dialog_common::test]
     fn it_takes_the_cheapest_feasible_premise_among_many_negations() {
         let read = |relation, of: &str, is: Term<Any>| {
@@ -1744,22 +1694,21 @@ mod plan_ordering {
         let mut remaining = premises;
         let mut bound = Environment::new();
         for step in &plan.steps {
-            let mut best: Option<(usize, usize, Environment)> = None;
-            for (index, premise) in remaining.iter().enumerate() {
-                let Ok(binds) = premise.feasible(&bound) else {
-                    continue;
-                };
-                let cost = premise.estimate(&bound).unwrap_or(usize::MAX);
-                if best.as_ref().is_none_or(|(least, _, _)| cost < *least) {
-                    best = Some((cost, index, binds));
-                }
-            }
-            let (cost, index, binds) = best.expect("a feasible premise");
-            assert_eq!(step.header().cost, cost, "{step:?}");
-            assert_eq!(
-                step.as_premise().to_string(),
-                remaining.remove(index).to_string()
-            );
+            let least = remaining
+                .iter()
+                .filter(|premise| premise.feasible(&bound).is_ok())
+                .map(|premise| premise.estimate(&bound).unwrap_or(usize::MAX))
+                .min();
+            assert_eq!(Some(step.header().cost), least, "{step:?}");
+            let taken = step.as_premise().to_string();
+            let index = remaining
+                .iter()
+                .position(|premise| premise.to_string() == taken)
+                .expect("a premise not planned yet");
+            let binds = remaining
+                .remove(index)
+                .feasible(&bound)
+                .expect("a premise that can run");
             bound.extend(&binds);
         }
         assert!(remaining.is_empty(), "{remaining:?}");
@@ -2208,10 +2157,11 @@ mod plan_ordering {
         premises: &[Premise],
         relative: &[RelativeBound],
     ) -> usize {
-        let asked: Vec<_> = premises.iter().map(|one| (Needs::of(one), None)).collect();
+        let needs: Vec<_> = premises.iter().map(Needs::of).collect();
+        let open: Vec<usize> = (0..premises.len()).collect();
         let at = premises.iter().position(|one| ptr::eq(one, log));
         let at = at.expect("the read is one of the premises");
-        Waits::of(premises, &asked, bound, None, Some(relative))
+        Waits::of(premises, &needs, &open, bound, None, Some(relative))
             .map_or(1_200, |waits| waits.cost(at, 1_200))
     }
 
@@ -2459,19 +2409,20 @@ mod plan_ordering {
         }
     }
 
-    /// With no comparison, the two concepts of the window estimate as they
-    /// did, so the tie goes to the premise listed first: the narrowed
-    /// estimate changes no plan of a rule that proves no range.
+    /// With no comparison, the two concepts of the window cost the same and
+    /// the rest costs the same after either, so neither is better first.
+    /// The plan is one whichever is listed first: what the premises are
+    /// says which goes before, and not where they stand.
     #[dialog_common::test]
-    fn it_plans_concepts_that_nothing_narrows_as_listed() {
+    fn it_plans_concepts_that_nothing_narrows_alike_however_listed() {
         let (premises, types) = window_premises(false);
-        for (key_first, expected) in [(true, ["key", "body"]), (false, ["body", "key"])] {
-            let plan = Planner::with_types(ordered(&premises, key_first), types.clone())
+        let [one, other] = [true, false].map(|key_first| {
+            Planner::with_types(ordered(&premises, key_first), types.clone())
                 .plan(&Environment::new())
-                .unwrap();
-            assert_eq!(concept_order(&plan), expected.map(String::from).to_vec());
-            assert_eq!(plan.steps[0].cost(), 2_100, "an unnarrowed concept scan");
-        }
+                .unwrap()
+        });
+        assert_eq!(one, other);
+        assert_eq!(one.steps[0].cost(), 2_100, "an unnarrowed concept scan");
     }
 
     /// Every order of `premises`.
@@ -2650,38 +2601,109 @@ mod plan_ordering {
         }
     }
 
-    /// A window whose key a comparison with a constant narrows reads alike
-    /// in every order of its premises: the same reads, in the same order and
-    /// at the same costs, and the same filters. The two comparisons cost the
-    /// same and bind nothing, so the planner orders them as listed: the order
-    /// of two filters on one row, which changes no answer and no row read.
+    /// A window whose key a comparison with a constant narrows has one plan,
+    /// whole, in every order of its premises: the same reads at the same
+    /// costs, and the two comparisons, which cost the same and bind nothing,
+    /// in the same order behind them.
     #[dialog_common::test]
     fn it_plans_a_constant_window_alike_in_every_order_of_its_premises() {
         let (premises, types) = keyed_window_premises(true);
-        let reads_and_filters = |plan: Conjunction| {
-            let (filters, reads): (Vec<Plan>, Vec<Plan>) = plan
-                .steps
-                .into_iter()
-                .partition(|step| matches!(step, Plan::Constraint(..)));
-            let mut filters: Vec<String> = filters
-                .iter()
-                .map(|step| format!("{:?}", step.as_premise()))
-                .collect();
-            filters.sort();
-            (reads, filters)
+        let planned = |order: &[Premise]| {
+            Planner::with_types(order.to_vec(), types.clone())
+                .plan(&Environment::new())
+                .unwrap()
         };
         let orders = permutations(&premises);
-        let first = reads_and_filters(
-            Planner::with_types(orders[0].clone(), types.clone())
-                .plan(&Environment::new())
-                .unwrap(),
-        );
-        assert_eq!(first.1.len(), 2, "both comparisons filter");
+        let first = planned(&orders[0]);
+        let filters = first
+            .steps
+            .iter()
+            .filter(|step| matches!(step, Plan::Constraint(..)));
+        assert_eq!(filters.count(), 2, "both comparisons filter");
         for order in &orders[1..] {
-            let plan = Planner::with_types(order.clone(), types.clone())
-                .plan(&Environment::new())
-                .unwrap();
-            assert_eq!(reads_and_filters(plan), first, "the plan of {order:?}");
+            assert_eq!(planned(order), first, "the plan of {order:?}");
+        }
+    }
+
+    /// Of several reads that cost the same, the one after which the rest
+    /// costs least is taken, in every order they are listed, though it costs
+    /// no less itself and lets no filter run: here never the read of `b`,
+    /// after which `c` is read by its value, where after the others each is
+    /// read by its subject.
+    #[dialog_common::test]
+    fn it_takes_of_premises_that_cost_the_same_the_one_the_rest_costs_least_after() {
+        let read = |relation, of: &str, is: &str| -> Premise {
+            AttributeQuery::new(
+                Term::from(relation),
+                Term::var(of),
+                Term::<Entity>::var(is).into(),
+                Term::blank(),
+                Some(Cardinality::Many),
+            )
+            .into()
+        };
+        let premises = vec![
+            read(the!("test.tie/a"), "x", "p"),
+            read(the!("test.tie/b"), "y", "q"),
+            read(the!("test.tie/c"), "x", "y"),
+        ];
+        let first = Planner::from(premises.clone())
+            .plan(&Environment::new())
+            .unwrap();
+        assert_ne!(
+            format!("{:?}", first.steps[0].as_premise()),
+            format!("{:?}", premises[1])
+        );
+        for order in permutations(&premises) {
+            let plan = Planner::from(order).plan(&Environment::new()).unwrap();
+            assert_eq!(plan, first);
+        }
+    }
+
+    /// What the variables of a body are called decides no more than the
+    /// order it lists its premises in: a chain planned with its variables
+    /// named in any order reads the same relations at the same costs.
+    #[dialog_common::test]
+    fn it_plans_alike_whatever_the_variables_are_called() {
+        let relations = [
+            the!("test.names/a"),
+            the!("test.names/b"),
+            the!("test.names/c"),
+        ];
+        let planned = |names: [&str; 4]| -> Vec<(String, usize)> {
+            let premises: Vec<Premise> = relations
+                .iter()
+                .enumerate()
+                .map(|(at, relation)| {
+                    AttributeQuery::new(
+                        Term::from(relation.clone()),
+                        Term::var(names[at]),
+                        Term::<Entity>::var(names[at + 1]).into(),
+                        Term::blank(),
+                        Some(Cardinality::Many),
+                    )
+                    .into()
+                })
+                .collect();
+            let plan = Planner::from(premises).plan(&Environment::new()).unwrap();
+            plan.steps
+                .iter()
+                .map(|step| {
+                    let read = step.as_premise().to_string();
+                    let relation = ["names/a", "names/b", "names/c"]
+                        .into_iter()
+                        .find(|relation| read.contains(relation));
+                    (relation.unwrap_or_default().to_string(), step.cost())
+                })
+                .collect()
+        };
+        let first = planned(["a", "b", "c", "d"]);
+        for names in [
+            ["d", "c", "b", "a"],
+            ["b", "d", "a", "c"],
+            ["c", "a", "d", "b"],
+        ] {
+            assert_eq!(planned(names), first, "{names:?}");
         }
     }
 }

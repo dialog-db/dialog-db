@@ -86,6 +86,21 @@ impl Constraint {
         "collection/partition",
     ];
 
+    /// The name this constraint is asserted by, one of [`NAMES`](Self::NAMES).
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Constraint::Equality(_) => "==",
+            Constraint::Coalesce(_) => "coalesce",
+            Constraint::TypeOf(_) => "type",
+            Constraint::StartsWith(_) => "starts-with",
+            Constraint::LessThan(_) => "<",
+            Constraint::AtMost(_) => "<=",
+            Constraint::GreaterThan(_) => ">",
+            Constraint::AtLeast(_) => ">=",
+            Constraint::Partition(_) => "collection/partition",
+        }
+    }
+
     /// Returns the schema for this constraint.
     pub fn schema(&self) -> Schema {
         match self {
