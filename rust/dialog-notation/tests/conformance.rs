@@ -18,12 +18,13 @@
 
 use anyhow::{Context, Result, bail};
 use dialog_html::{HtmlMount, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount, RowKey};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{Shape, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Checked, Step, Syntax, check, parse, stage};
+use dialog_notation::{Analyzer, Checked, Step, Syntax, parse, stage};
 use dialog_repository::Stack;
 
 #[cfg(target_arch = "wasm32")]

@@ -38,7 +38,7 @@ impl Replica {
     }
 
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&self.analyzer, text);
+        let checked = check(&self.analyzer, &self.branch, text, &self.operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
@@ -49,7 +49,7 @@ impl Replica {
     /// The rows `select` answers asked anew, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
         let mut analyzer = self.analyzer.clone();
-        let checked = check(&analyzer, select);
+        let checked = check(&analyzer, &self.branch, select, &self.operator).await?;
         let applied = apply(&mut analyzer, &self.branch, &checked, &self.operator).await?;
         let mut rows = Vec::new();
         for form in applied.answers.forms {
@@ -60,8 +60,9 @@ impl Replica {
     }
 
     /// `select`, kept current.
-    fn keep(&self, select: &str) -> Result<Standing> {
-        let query = check(&self.analyzer, select)
+    async fn keep(&self, select: &str) -> Result<Standing> {
+        let query = check(&self.analyzer, &self.branch, select, &self.operator)
+            .await?
             .steps()
             .iter()
             .find_map(|step| match step {
@@ -181,7 +182,7 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
             .map(|premises| format!("(select {premises})"));
         let mut kept = Vec::new();
         for select in paired {
-            let standing = replica.keep(&select)?;
+            let standing = replica.keep(&select).await?;
             kept.push((select, standing, Vec::new()));
         }
         // Entities `:h/i` is written of, and ones it is derived of, among
@@ -243,7 +244,7 @@ async fn it_answers_the_entries_of_a_collection_whatever_keys_others_hold() -> R
                 let rows = replica.rows(&select).await?;
                 assert_eq!(rows.len(), 1, "{keys:?} {select}: {rows:?}");
                 assert!(rows[0].contains("x:2"), "{keys:?} {select}: {rows:?}");
-                let mut kept = replica.keep(&select)?;
+                let mut kept = replica.keep(&select).await?;
                 let mut held = Vec::new();
                 replica.poll(&mut kept, &mut held).await?;
                 assert_eq!(held, rows, "live: {keys:?} {select}");

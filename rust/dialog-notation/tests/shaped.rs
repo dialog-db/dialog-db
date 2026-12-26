@@ -3,8 +3,9 @@
 //! (`design/views/differential-subscriptions.md`, stage 2).
 
 use anyhow::{Result, bail};
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::ShapeError;
-use dialog_notation::{Analyzer, Checked, Error, Step, answer, check, stage};
+use dialog_notation::{Analyzer, Checked, Error, Step, answer, stage};
 use dialog_repository::Stack;
 
 #[cfg(target_arch = "wasm32")]
@@ -271,11 +272,32 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
     Ok(())
 }
 
-/// A repetition is a spread of rows: `...` before a map that is no
-/// spread of rows is refused as malformed, and the removed `(... ROW)`
-/// form is refused by the ordinary value rule; nothing is installed.
+/// A repetition is a spread of rows: `...` before a map that two
+/// variables key is no spread of rows and is refused as malformed, and
+/// the removed `(... ROW)` form is refused by the ordinary value rule;
+/// nothing is installed. `...` before a record, a map whose keys are
+/// written out, is no spread either: it is what each item of a list is,
+/// so one that names what holds a title and no list of them is refused
+/// as any rule whose types disagree is.
 #[dialog_common::test]
 fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    checked(&mut analyzer, TODOS)?;
+    let refused = check(
+        &analyzer,
+        "(deduce (?b :board/titles {:titles [... {?t {:title ?title} ?u {:title ?title}}]})
+           (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title) (?u :todo/board ?b))",
+    );
+    let refusal = refused
+        .refusals()
+        .next()
+        .and_then(|diagnostic| diagnostic.refusal.clone());
+    assert!(
+        matches!(&refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+        "two keys: {refusal:?}"
+    );
+    assert!(refused.steps().is_empty(), "nothing is installed");
+
     let mut analyzer = Analyzer::new()?;
     checked(&mut analyzer, TODOS)?;
     let refused = check(
@@ -289,7 +311,7 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
         .next()
         .and_then(|diagnostic| diagnostic.refusal.clone());
     assert!(
-        matches!(&refusal, Some(Error::Shape(ShapeError::Malformed(_)))),
+        matches!(&refusal, Some(Error::Refused(why)) if why.contains("?title")),
         "[... {{:title ?title}}]: {refusal:?}"
     );
     assert!(refused.steps().is_empty(), "nothing is installed");
