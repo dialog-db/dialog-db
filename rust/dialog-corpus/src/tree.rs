@@ -49,7 +49,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
+use crate::history::named::{ClaimName, Naming};
 use crate::history::{Cause, Claim, Record, RecordEntries, Version};
+use crate::key::claim_of_record;
 use crate::key::value_payload as build_value_payload;
 use crate::{
     ATTRIBUTE_KEY_TAG, ArchiveDelta, AttributeKey, AttributeKeyPart, Cardinality, CorpusWriter,
@@ -113,7 +115,13 @@ impl TreeValue for State<Datum> {
         match self {
             State::Removed => 16,
             State::Added(datum) => {
-                40 + if datum.has_reserved() { 40 } else { 0 }
+                // The slot takes its bytes filled or not. A fact weighs it when
+                // filled, as every release has, so a tree that holds the
+                // per-fact cause keeps its shape. A record that names what it
+                // takes out does not: no release so far has stored one.
+                let names = !datum.supersedes.is_empty() && datum.named().is_some();
+                let cause = datum.has_reserved() && !names;
+                40 + if cause { 40 } else { 0 }
                     + datum.version.as_ref().map_or(0, |_| 48)
                     + 48 * (datum.collapsed.len() + datum.supersedes.len())
                     + datum.blob.as_ref().map_or(0, |blob| 16 + blob.len())
@@ -2201,16 +2209,27 @@ where
     // a stale peer's copy while the graft path did. The fold keeps the
     // later record's polarity and unions the superseded versions: a
     // re-assert citing what it overrode.
+    //
+    // Beside each record goes what it is to say of the claims it takes out.
+    // The buffering answers whether the record would have to name two claims
+    // it replaced, which it cannot.
     let version = stamp.version();
-    let mut history_records: BTreeMap<Key, Record> = BTreeMap::new();
+    let mut history_records: BTreeMap<Key, (Record, Naming)> = BTreeMap::new();
     let mut changed = false;
-    let buffer_record = |records: &mut BTreeMap<Key, Record>, record: Record, version: &Version| {
+    let buffer_record = |records: &mut BTreeMap<Key, (Record, Naming)>,
+                         record: Record,
+                         naming: Naming,
+                         version: &Version| {
         let key = record.key(version, manifest);
-        let record = match records.remove(&key) {
-            None => record,
-            Some(earlier) => fold_record(earlier.claim().cause.versions(), record),
+        let (record, (naming, several)) = match records.remove(&key) {
+            None => (record, (naming, false)),
+            Some((earlier, before)) => (
+                fold_record(earlier.claim().cause.versions(), record),
+                before.then(naming),
+            ),
         };
-        records.insert(key, record);
+        records.insert(key, (record, naming));
+        several
     };
 
     tokio::pin!(instructions);
@@ -2249,7 +2268,7 @@ where
                         is: fact.is.clone(),
                         cause: Cause::genesis(),
                     });
-                    buffer_record(&mut history_records, record, version);
+                    buffer_record(&mut history_records, record, Naming::default(), version);
                 }
 
                 let mut datum = Datum::for_fact(&fact);
@@ -2406,6 +2425,11 @@ where
                 // is, and its versions become the new claim's cause, as a
                 // replacement's superseded versions do.
                 let mut superseded_versions: Vec<Version> = Vec::new();
+                // What the record says of them. The elected claim has a
+                // retraction of its own when the batch had written it, and
+                // is named otherwise.
+                let mut naming = Naming::default();
+                let mut several = false;
                 let written_key = entity_key.into_key();
                 if let Some(index) = elected {
                     let (key, versions, elected_value, _) = priors.swap_remove(index);
@@ -2423,14 +2447,20 @@ where
                             .filter(|withdrawn| *withdrawn != version)
                             .copied()
                             .collect();
+                        let covers = !withdrawn.is_empty();
+                        let retraction = Naming::withdrawing(covers);
+                        naming = Naming::succeeding(covers);
                         let record = Record::Retract(Claim {
                             the: fact.the.clone(),
                             of: fact.of.clone(),
                             is: elected_value,
                             cause: Cause::new(withdrawn),
                         });
-                        buffer_record(&mut history_records, record, version);
+                        buffer_record(&mut history_records, record, retraction, version);
                         replaced.withdraw(&key);
+                    } else if version.is_some() && !versions.is_empty() {
+                        let name = ClaimName::of_value(&key, &elected_value);
+                        naming = Naming::replacing(Some(name));
                     }
                     let (entity_key, attribute_key, value_key) = reproject_index_keys(&key)?;
                     transient = transient.erase(&entity_key, storage).await?;
@@ -2450,7 +2480,10 @@ where
                     transient = transient.erase(&entity_key, storage).await?;
                     transient = transient.erase(&value_key, storage).await?;
                     transient = transient.erase(&attribute_key, storage).await?;
-                    if version.is_some() {
+                    if version.is_some() && !versions.is_empty() {
+                        let (both, two) = naming.then(Naming::replacing(ClaimName::of(&key)));
+                        naming = both;
+                        several |= two;
                         replaced.replace(
                             EntityKey::from_fact(&fact, manifest).into_key(),
                             key,
@@ -2473,7 +2506,10 @@ where
                         is: fact.is.clone(),
                         cause: Cause::new(superseded),
                     });
-                    buffer_record(&mut history_records, record, version);
+                    several |= buffer_record(&mut history_records, record, naming, version);
+                    if several {
+                        replaced.retract_each(&EntityKey::from_fact(&fact, manifest).into_key());
+                    }
                 }
 
                 // The assertion itself, as `Assert` writes one, folding in
@@ -2536,13 +2572,14 @@ where
                         .filter(|withdrawn| *withdrawn != version)
                         .copied()
                         .collect();
+                    let naming = Naming::withdrawing(!withdrawn.is_empty());
                     let record = Record::Retract(Claim {
                         the: fact.the.clone(),
                         of: fact.of.clone(),
                         is: fact.is.clone(),
                         cause: Cause::new(withdrawn),
                     });
-                    buffer_record(&mut history_records, record, version);
+                    buffer_record(&mut history_records, record, naming, version);
                     if standing.versions().any(|standing| standing == version) {
                         replaced.withdraw(&entity_key);
                     }
@@ -2576,26 +2613,48 @@ where
     // the same folded lineage.
     if let Some(version) = &version {
         let mut entries = Vec::with_capacity(history_records.len() * 2);
-        for (key, record) in history_records {
-            // An amended version already has history recorded under it:
-            // fold into the record at this key the way two writes of one
-            // batch fold, so amending a commit records exactly what one
-            // commit making both sets of writes would have.
-            let record = match stamp {
-                Stamp::Amend(_) => match transient.read(&key, storage).await? {
-                    Some(State::Added(stored)) => fold_record(&stored.supersedes, record),
-                    _ => record,
-                },
-                Stamp::Fresh(_) | Stamp::Unversioned => record,
-            };
-            let record = fold_record(&replaced.take(&key), record);
-            if let Some(coverage) = record.coverage_entry(version) {
-                entries.push(coverage);
+        // An amended version already has history recorded under it:
+        // fold into the record at this key the way two writes of one
+        // batch fold, so amending a commit records exactly what one
+        // commit making both sets of writes would have. All of them before
+        // any is written, as this may find claims to retract.
+        if matches!(stamp, Stamp::Amend(_)) {
+            for (key, (record, naming)) in &mut history_records {
+                let Some(State::Added(stored)) = transient.read(key, storage).await? else {
+                    continue;
+                };
+                let covers = !stored.supersedes.is_empty();
+                let before = Naming::stored(stored.retraction, covers, stored.named());
+                let (both, several) = before.then(*naming);
+                *naming = both;
+                if covers {
+                    *record = fold_record(&stored.supersedes, record.clone());
+                }
+                if several && let Some(claim) = claim_of_record(key) {
+                    replaced.retract_each(&claim);
+                }
+            }
+        }
+        for (key, (record, mut naming)) in history_records {
+            let withdrawn = replaced.take(&key);
+            if !withdrawn.is_empty() {
+                (naming, _) = Naming::withdrawing(true).then(naming);
+            }
+            let record = fold_record(&withdrawn, record);
+            let named = naming.settle(!record.is_assertion());
+            if let Some((key, mut entry)) = record.coverage_entry(version) {
+                if let State::Added(datum) = &mut entry {
+                    datum.set_named(named);
+                }
+                entries.push((key, entry));
             }
             // The map key IS the record's history key (that is what the fold
             // deduplicated on), so the write reuses it instead of rebuilding
             // it from the claim.
-            let entry = record.into_datum(version);
+            let mut entry = record.into_datum(version);
+            if let State::Added(datum) = &mut entry {
+                datum.set_named(named);
+            }
             entries.push((key, entry));
         }
         if !replaced.is_settled() {
