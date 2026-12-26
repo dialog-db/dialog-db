@@ -4045,6 +4045,14 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
                             }
                         }
                     }
+                    // The named parts of a call a template spreads in it.
+                    if let Some(terms) = node.get("terms") {
+                        for (label, term) in
+                            data::entries(terms)?.ok_or_else(|| unread("terms"))?.iter()
+                        {
+                            pairs.push((Syntax::Reference(label.to_string()), tree(term)?));
+                        }
+                    }
                     // A template's set says that it is one, so that one
                     // with no member is the empty set and not the empty
                     // map.

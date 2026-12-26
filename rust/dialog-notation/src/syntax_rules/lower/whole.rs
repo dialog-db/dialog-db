@@ -677,12 +677,16 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
     let rule = &rule;
     let apart = written_apart(rule);
     // What a premise under `unless` names, or two such keys, is told by a
-    // rule for each case.
+    // rule for each case. Whether anything is in what `...` took is not:
+    // it is empty where the key is left out, and has no member.
     let mut shared = BTreeSet::new();
     for member in &rule.unless {
         if form_premise(&member.form).is_none() {
             let mut named = Vec::new();
-            member.form.variables(&mut named);
+            match phase::formula_parts(&member.form) {
+                Some((Syntax::Variable(_), MEMBER, item)) => item.variables(&mut named),
+                _ => member.form.variables(&mut named),
+            }
             shared.extend(named);
         }
     }
@@ -921,6 +925,9 @@ fn empty_of(pattern: &Syntax) -> Option<Syntax> {
 /// The variables of each key `node` says a form may leave out, once for
 /// each such key.
 fn left_out_names(node: &Syntax, out: &mut Vec<String>) {
+    if node.applies() == Some(QUOTE) {
+        return;
+    }
     if let Some(inner) = phase::option(node) {
         let mut named = Vec::new();
         inner.variables(&mut named);
@@ -949,8 +956,12 @@ fn left_out_names(node: &Syntax, out: &mut Vec<String>) {
 
 /// `node`, a pattern, with each `(option ?name)` whose variable the rule
 /// asks to hold something written `?name`: only a form that has the key
-/// fits it. `nothing` are the variables that may hold nothing.
+/// fits it. `nothing` are the variables that may hold nothing. After a
+/// quote `(option ?name)` is that list and no mark.
 fn required(node: &Syntax, nothing: &BTreeSet<String>) -> Syntax {
+    if node.applies() == Some(QUOTE) {
+        return node.clone();
+    }
     if let Some(Syntax::Variable(name)) = phase::option(node)
         && !nothing.contains(name)
     {
@@ -1503,7 +1514,12 @@ impl Lowering {
                     survey.placed(&fits, folds)
                 }
                 None => {
-                    self.no_rest_of_a_set(&member.form)?;
+                    if !matches!(
+                        phase::formula_parts(&member.form),
+                        Some((Syntax::Variable(_), MEMBER, _))
+                    ) {
+                        self.no_rest_of_a_set(&member.form)?;
+                    }
                     self.negated(&member.form, survey, folds)?
                 }
             };
@@ -1822,8 +1838,11 @@ impl Lowering {
             }
             Syntax::Blank => Ok(Syntax::Blank),
             Syntax::Application(operator, operand) => {
-                if node.applies() == Some(QUASIQUOTE) || node.applies() == Some(QUOTE) {
-                    return Err(unsupported(format!("{node}: a quote inside a pattern")));
+                if node.applies() == Some(QUASIQUOTE) {
+                    return Err(Error::Refused(format!(
+                        "{node}: a backtick inside a pattern, which is itself syntax after a \
+                         backtick"
+                    )));
                 }
                 let operator = self.pattern(operator)?;
                 let operand = self.operand(operand)?;
@@ -2394,8 +2413,11 @@ impl Lowering {
                 })
             }
             Syntax::Application(operator, operand) => {
-                if node.applies() == Some(QUASIQUOTE) || node.applies() == Some(QUOTE) {
-                    return Err(unsupported(format!("{node}: a quote inside a template")));
+                if node.applies() == Some(QUASIQUOTE) {
+                    return Err(Error::Refused(format!(
+                        "{node}: a backtick inside a template, which is itself syntax after a \
+                         backtick"
+                    )));
                 }
                 let operator = self.template(operator)?;
                 let (items, terms) = match struct_call(operand) {
@@ -2501,14 +2523,27 @@ impl Lowering {
             Syntax::Map(entries) => {
                 let mut pairs = Vec::new();
                 let mut rest = None;
+                let mut terms = None;
                 for (key, value) in entries {
                     if dots(key) {
+                        // The named parts of a call are a record, which the
+                        // engine makes no list of: the node keeps them so,
+                        // and reading it back puts them among the entries.
+                        if self.depth == 0
+                            && matches!(value, Syntax::Variable(name)
+                                if self.holds.get(name) == Some(&Holds::Terms))
+                        {
+                            terms = Some(value.clone());
+                            continue;
+                        }
                         rest = Some(self.spliced(value, &[Holds::Entries], node)?);
                         continue;
                     }
                     pairs.push(list(vec![self.template(key)?, self.template(value)?], None));
                 }
-                Ok(kept("map", vec![("entries", list(pairs, rest))]))
+                let mut said = vec![("entries", list(pairs, rest))];
+                said.extend(terms.map(|terms| ("terms", terms)));
+                Ok(kept("map", said))
             }
             Syntax::Tuple(items) => {
                 let items = self.built(items.iter().collect(), &[Holds::Items], node)?;

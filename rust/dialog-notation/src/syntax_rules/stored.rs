@@ -967,7 +967,6 @@ mod tests {
                 "(app/any 1 {?key ?value ... ?rest})",
                 "(app/out ?key ?value {... ?rest})",
             ),
-            ("(app/quoted '?x)", "(app/out ?x)"),
             (
                 "(app/set #{... (in #{... ?a}) ... ?rest})",
                 "(app/out #{... ?rest})",

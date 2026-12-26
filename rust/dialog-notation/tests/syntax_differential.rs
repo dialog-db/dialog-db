@@ -859,10 +859,6 @@ const READ_AS_ONE: &str = "6. what took the members of a set, read as one value"
 /// that entry alone, and the engine reads it.
 const ANY_KEY: &str = "9. a map key that is a variable, beside other entries";
 
-/// A quote inside a pattern, which the matcher reads as the form it
-/// quotes.
-const QUOTE_IN_PATTERN: &str = "10. a quote inside a pattern";
-
 /// A form's keyword pairs are read out once where the form is kept,
 /// from its first keyword on, and the notation's matcher reads them
 /// from where the pattern says `... {?key ?value}`. The two differ for
@@ -918,10 +914,6 @@ const GAPS: &[(&str, &str)] = &[
         WORDING,
     ),
     (
-        "what_a_rule_may_not_mean_is_refused_by_name#14/rules",
-        WORDING,
-    ),
-    (
         "what_a_rule_may_not_mean_is_refused_by_name#7/rules",
         WORDING,
     ),
@@ -934,7 +926,6 @@ const GAPS: &[(&str, &str)] = &[
         WORDING,
     ),
     ("what_the_engine_could_not_say_is_said#12", READ_AS_ONE),
-    ("what_the_engine_could_not_say_is_said#9", QUOTE_IN_PATTERN),
 ];
 
 /// What one way gives for a case: by the part's name, what it came to

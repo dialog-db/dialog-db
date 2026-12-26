@@ -1131,7 +1131,10 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
         checked.diagnostics()
     );
     for (the, values) in [
-        ("demo.app/name", vec!["person:1 String(\"A\")"]),
+        (
+            "demo.app/name",
+            vec!["person:1 String(\"A\")", "person:3 String(\"C\")"],
+        ),
         (
             "demo.app/greeting",
             vec!["person:1 String(\"hey\")", "person:2 String(\"hi\")"],

@@ -31,7 +31,7 @@ them as 27 entries with 71 forms.
 | | |
 |---|---|
 | Written, and the driver gives the old result, or what a decision says instead | all 25 entries that are written: `view`, `memo-kind`, `memo-claim`, `frob`, `declare-pair`, `pair`, `mc`, `both`, `toggle`, `title`, `title-each`, `mark`, `display-both`, `page`, `pages`, `go-page`, `panel`, `twice`, `endless`, `greet`, `core-form`, `core-form-keys`, `effect`, `concept`, `concept-bound` |
-| Of those, refused by the engine alone (`SYNTAX_EVAL=engine`) | `effect`: a gathered set spread among the members of a set |
+| Of those, refused by the engine alone (the default since 2026-12-26) | none; `effect` was, a gathered set spread among the members of a set |
 | To drop | the rule `bound`, `deduce` of a head, `deduce*`, most of `match_bound.rs` |
 | Cannot be written yet | `max-field`, `min-field`; `view/html` |
 
@@ -42,7 +42,7 @@ text search that takes in comments and refused examples.
 
 | Rule | Uses | As a rule about syntax |
 |---|---|---|
-| `effect` (3) | 199 in 48 files | Written, `corpus.rs` `EFFECT`: one relation a kind of part, each gathered with `distinct`. Passes; not on the engine alone (below). No formula `syntax/effect` is needed after that. |
+| `effect` (3) | 199 in 48 files | Written, `corpus.rs` `EFFECT`: one relation a kind of part, each gathered with `distinct`. Passes, on the engine alone too since 2026-12-26. No formula `syntax/effect` is needed after that. |
 | `deduce` of a head | 1048 in 108 files | **Drop** (#1625): `concept`, or the map form. |
 | `deduce*` (2) | 19 in 8 files | **Drop** (#1625): the map form concludes several facts. |
 | `bound` | a part of `concept` | **Drop.** `(?h = [:h1 ?t])` is an equality, and the compiler closes it. `syntax/bound` goes with it. A field bound twice, and a premise that cannot hold the list, are then for the compiler to refuse. |
@@ -149,7 +149,7 @@ A fault in the driver:
 
 Not built:
 
-2. **On the engine alone, a gathered set beside other members of a set**,
+2. *Done, 2026-12-26.* **On the engine alone, a gathered set beside other members of a set**,
    ``#{(?subject ?on ?value) ... ?premise}`` where `?premise` is gathered
    by `distinct`. `effect` needs it. The other way of evaluating reads it.
 3. **A deep form.** The old expander takes a form nested up to 63 deep, the
@@ -438,7 +438,7 @@ said the same day: "macros for core forms could be builtin to speed those up".
 |---|---|---|
 | A claim for `concept` | `concept` is Rust (`phase/expand/word/concept.rs`) and gives its claim as before | The claim inferred from what the premises read, or a rule that gives one beside its `deduce`; and one of `concept` and `deduce` stays Rust, since rules are written with them |
 | `max-field`, `min-field` | Part of the same module | The elector on the relation's claim (#1413) |
-| `effect` on the engine alone | Rust (`word/effect.rs`) | The engine alone reading a gathered set beside other members |
+| `effect` on the engine alone | Rust (`word/effect.rs`) | Nothing since 2026-12-26 |
 | `deduce` of a head, `deduce*` | Rust (`word/deduce.rs`), until the last use is rewritten | Nothing: they go (#1625) |
 | `view/html` | A built-in macro, as it was (`phase/view.rs`) | A rule that checks a tree of any depth (#1238) |
 | `syntax/expand` inside a query, with no session | Expands Dialog's own words, as before | The rules in force handed to it |
@@ -476,11 +476,7 @@ against a branch:
   endless. The bound of 32 steps is of one chain, so a rule that gives 33 forms
   at once is no longer refused for it; the bound on size holds.
 
-**On the engine alone** (`SYNTAX_EVAL=engine`), seven of the tests moved to the
-driver fail, by limits `engine-gaps.md` lists: a pattern of more than three keys
-a form may leave out, which the core-form fixtures have, a template that writes a
-whole part once for each part, and the words of the refusal of a form nested too
-deep. The driver's usual way passes them all.
+The engine alone is the default since 2026-12-26 and passes them all.
 
 What became of the tests:
 

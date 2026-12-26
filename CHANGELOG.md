@@ -53,8 +53,7 @@ What this changes for you:
 - A pattern takes the entry of a map whatever its key, `{?key ?value}`, beside
   other entries too.
 - What a rule may not say yet is refused where the rule is written, "not yet
-  supported on the engine": a quote inside a pattern, a part of a set pattern
-  that itself holds a set, and `(option PATTERN)` of several variables under a
+  supported on the engine": a part of a set pattern that itself holds a set, and `(option PATTERN)` of several variables under a
   key of a form inside the form. A stored rule of a peer that says one is left
   out and reported, and the others are read.
 - Removed: `phase::Rule`, `phase::Rules`, `PRELUDE` and the bounds on matching

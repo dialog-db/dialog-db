@@ -19,7 +19,6 @@ and the inversion takes:
 | # | What | Smallest |
 |---|---|---|
 | 6 | what took the members of a set, read as one value by a premise that is not about its members | ``(?f :syntax/form `(app/s #{... ?all}))`` with `(?other = ?all)` |
-| 10 | a quote inside a pattern | `` `(app/m '?x) `` |
 | 14 | a part of a set pattern that holds a set, or a map beside other parts of a call | `` `#{... (in #{... ?a}) ... ?rest} `` |
 
 Refused by the engine and in no compared case: an `(option PATTERN)` whose
@@ -47,12 +46,17 @@ of a call, a list or a set (7); the keys or the values of keyword pairs apart
 writes many times, `... (assert (?who ?key ?value))`; and two sets or maps
 written in two orders, or `1` and `1.0`, as one value in the inversion too (11).
 
+Also filled, found by running the whole notation suite with the engine as the
+default: a quoted form inside a pattern (10); the named parts of a call spread
+into a map, `` `(… (put {... ?keys})) ``; and `(unless (?all collection/member
+_))` for what a key that may be left out holds.
+
 How: an `(option …)` of one variable, or of parts all after `...`, is one rule
 whichever way the form is, by a record field that may be absent and `coalesce`,
 or by parting the entries of a map. A rule for each choice, two to the number of
 keys, stays for the other patterns. Where the engine cannot build a list from
 what a template says, it builds a node that says so (`left-out`, `spread`,
-`beside` in `lower.rs`), and the driver reads that back. No premise or formula
+`beside` in `lower.rs`, and `terms` in a map), and the driver reads that back. No premise or formula
 was added to the engine.
 
 Below is the record of the work, piece by piece, as each was written. Where it
