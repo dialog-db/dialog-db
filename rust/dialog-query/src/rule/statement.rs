@@ -460,7 +460,8 @@ impl Statement for RuleFact {
 /// ```
 impl Statement for &DeductiveRule {
     fn assert(self, update: &mut impl Update) {
-        let rule_entity = self.this();
+        probe::install(self);
+        let rule_entity = probe::identity(self);
         update.record(
             conclusion_attr(),
             rule_entity.clone(),
@@ -470,7 +471,7 @@ impl Statement for &DeductiveRule {
         update.record(
             source_attr(),
             rule_entity.clone(),
-            Value::Bytes(self.encode()),
+            Value::Bytes(probe::encode(self)),
             dialog_corpus::Cardinality::Many,
         );
         for reads in reads_entities(self) {
@@ -753,5 +754,60 @@ mod tests {
         )
         .expect("the rule compiles");
         assert_eq!(names(reads_entities(&variable)), ["on:thing/kind"]);
+    }
+}
+
+
+/// What the canonical form of #1630 costs an install, each part a frame of
+/// its own for callgrind. Not to land.
+mod probe {
+    use super::*;
+    use crate::definition::Definition;
+    use std::hint::black_box;
+
+    #[inline(never)]
+    pub fn identity(rule: &DeductiveRule) -> Entity {
+        black_box(rule.this())
+    }
+    #[inline(never)]
+    pub fn encode(rule: &DeductiveRule) -> Vec<u8> {
+        black_box(rule.encode())
+    }
+    #[inline(never)]
+    fn built(rule: &DeductiveRule) -> Definition {
+        black_box(Definition::try_from(rule).expect("a rule the form says"))
+    }
+    #[inline(never)]
+    fn canonical(definition: &Definition) -> Value {
+        black_box(definition.canonical().expect("a canonical form"))
+    }
+    #[inline(never)]
+    fn written(definition: &Definition) -> Value {
+        black_box(definition.write().expect("a value"))
+    }
+    #[inline(never)]
+    fn reference(value: &Value) {
+        black_box(value.reference());
+    }
+    #[inline(never)]
+    fn read(value: &Value) {
+        black_box(Definition::read(value).expect("a rule"));
+    }
+    #[inline(never)]
+    pub fn install(rule: &DeductiveRule) {
+        let mode = std::env::var("PROBE_1630").unwrap_or_default();
+        if mode.is_empty() {
+            return;
+        }
+        let definition = built(rule);
+        let value = canonical(&definition);
+        reference(&value);
+        if mode == "all" {
+            written(&definition);
+            read(&value);
+            if std::env::var("PROBE_SAY").is_ok() {
+                eprintln!("{} bytes now, then {} {value:?}", rule.encode().len(), value.to_bytes().len());
+            }
+        }
     }
 }
