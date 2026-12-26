@@ -1870,6 +1870,7 @@ mod tests {
             Error::EventKey(..) => "event-key",
             Error::EventRead(..) => "event-read",
             Error::Handler(..) => "handler",
+            Error::Posted(..) => "posted",
             Error::Unbuilt(..) => "unbuilt",
             Error::SizedFloat(_) => "sized-float",
             Error::TypesNoRead(..) => "types-no-read",

@@ -89,6 +89,12 @@ fn unmarked(name: &str) -> Option<(String, &str)> {
         .then(|| (format!("{bare}{star}{sent}"), mark))
 }
 
+/// Whether `name` is one the author of a macro claims, and the document it is
+/// used in does not.
+pub(crate) fn is_marked(name: &str) -> bool {
+    unmarked(name).is_some()
+}
+
 /// `node` with each name in it that `rename` gives another written so: a
 /// keyword, wherever it stands, and the key of a map or of a named part.
 fn renamed(node: &Syntax, rename: &mut dyn FnMut(&str) -> Option<String>) -> Syntax {
@@ -511,6 +517,20 @@ impl Meanings {
         }
     }
 
+    /// `name` as it is written, with no mark.
+    pub(super) fn written(&self, name: &str) -> String {
+        self.meaning(name).map_or_else(|| name.into(), |of| of.0)
+    }
+
+    /// The claims `name`, which may have its colon, is marked of, as they are
+    /// written.
+    pub(super) fn claims_of(&self, name: &str) -> String {
+        let claims = self.meaning(name.trim_start_matches(':'));
+        let claims = claims.into_iter().flat_map(|(_, claims)| claims);
+        let claims: Vec<String> = claims.map(|claim| claim.form.to_string()).collect();
+        claims.join(" ")
+    }
+
     /// The names in `text`, marked, each once.
     fn within(&self, text: &str) -> Vec<&String> {
         let named = |name: &&String| text.contains(name.trim_end_matches('*'));
@@ -593,10 +613,12 @@ impl Meanings {
                 if matches!(word, Some(QUOTE | QUASIQUOTE | "claim")) {
                     return self.shown(form);
                 }
-                let sent = phase::subjectless(form);
+                // A handler's send has the parts of its record as its own.
+                let sent = phase::subjectless(form)
+                    || (operator.as_label().is_some() && !phase::is_fact(form));
                 if sent || phase::is_fact(form) {
-                    // A relation, and the value after it, by turns: neither the
-                    // subject nor a value holds a relation.
+                    // A relation, and the value after it, by turns. A value is
+                    // no relation, and what a handler in it sends is.
                     let operator = match sent {
                         true => renamed(operator, named),
                         false => self.shown(operator),
@@ -604,12 +626,12 @@ impl Meanings {
                     let items = operand.items.iter().enumerate();
                     let items = items.map(|(at, item)| match !sent && at % 2 == 0 {
                         true => renamed(item, named),
-                        false => self.shown(item),
+                        false => self.place(item, named),
                     });
                     let items = items.collect();
                     let terms = operand.terms.iter().map(|(key, term)| {
                         let key = self.meaning(key).map_or_else(|| key.clone(), |of| of.0);
-                        (key, self.shown(term))
+                        (key, self.place(term, named))
                     });
                     return Syntax::Application(
                         Box::new(operator),
@@ -634,7 +656,7 @@ impl Meanings {
                 }
                 let terms = operand.terms.iter().map(|(key, term)| {
                     let term = match (key.as_str(), term) {
-                        ("the" | "on", Syntax::Constant(_)) => renamed(term, named),
+                        ("on", Syntax::Constant(_)) => renamed(term, named),
                         _ => self.place(term, named),
                     };
                     let key = self.meaning(key).map_or_else(|| key.clone(), |of| of.0);
@@ -649,7 +671,7 @@ impl Meanings {
             Syntax::Map(entries) => Syntax::Map(
                 (entries.iter())
                     .map(|(key, value)| {
-                        let names = matches!(phase::member(key), Some("the" | "on"))
+                        let names = matches!(phase::member(key), Some("on"))
                             && matches!(value, Syntax::Constant(_));
                         let value = match names {
                             true => renamed(value, named),

@@ -407,6 +407,7 @@ fn word(error: &Error) -> &str {
         Error::EventKey(..) => "event-key",
         Error::EventRead(..) => "event-read",
         Error::Handler(..) => "handler",
+        Error::Posted(..) => "posted",
         Error::Unbuilt(..) => "unbuilt",
         Error::TypesNoRead(..) => "types-no-read",
         Error::Inert(_) => "inert",

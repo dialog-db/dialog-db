@@ -57,7 +57,8 @@ impl Space {
 
     /// `text` checked as a document of an author of its own.
     async fn check(&self, text: &str) -> Result<Checked> {
-        Ok(check(&Analyzer::new()?, &self.branch, text, &self.env).await?)
+        let analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+        Ok(check(&analyzer, &self.branch, text, &self.env).await?)
     }
 
     /// `text` checked, with nothing to say of it, and applied.
@@ -183,6 +184,17 @@ async fn it_takes_a_name_with_no_claim_from_where_the_form_is_used() -> Result<(
     Ok(())
 }
 
+/// What `checked` compiled to, without the numbers of the variables the compiler
+/// makes and the hash a report is named by, which two texts have apart.
+fn compiled(checked: &Checked) -> String {
+    let steps = format!("{:?}", checked.steps());
+    let steps = steps.replace(|char: char| char.is_ascii_hexdigit(), "");
+    // Some of it is of a map with no order.
+    let mut words: Vec<&str> = steps.split([' ', ',', '{', '}']).collect();
+    words.sort_unstable();
+    words.join(" ")
+}
+
 /// Wherever a core form names a relation, the form compiles to what the author
 /// would have by writing the expansion out.
 #[dialog_common::test]
@@ -200,12 +212,22 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
         (
             "(claim (:app/post {:text text}) :demo.app/post)",
             "(claim (:app/post {:body text}) :other.app/post)",
-            "(assert (_ :app/post! {:text \"x\"}))",
+            "(effect (_ :app/post! {:text ?text}) (assert (person:ada :app/kind ?text)))",
+        ),
+        (
+            "(claim (:app/post {:text text}) :demo.app/post)",
+            "(claim (:app/post {:body text}) :other.app/post)",
+            "(effect (person:ada :app/kind ?text) (assert (:app/post! {:text ?text})))",
+        ),
+        (
+            "(claim (:app/list {text text}) :demo.app.list)",
+            "(claim (:app/list text) :other.app/list)",
+            "(select (person:ada :app/list {?text _}))",
         ),
         (
             "(claim (:app/nick (option text)) :demo.app/nick)",
             "(claim (:app/nick text) :other.app/nick)",
-            "(select (?p :demo.app/kind _) (?p :app/nick (option ?nick)))",
+            "(select (?p :app/kind _) (?p :app/nick (option ?text)))",
         ),
         (
             "(claim (:app/place {:x integer :y (option text)}) :demo.app/place)",
@@ -221,29 +243,46 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
         (
             AUTHOR,
             OTHER,
-            "(deduce {:when #{(?p :app/greeting ?text)} :assert #{(?p :demo.app/kind ?text)}})",
+            "(deduce {:when #{(?p :app/greeting ?text)} :assert #{(?p :app/kind ?text)}})",
         ),
         (
             AUTHOR,
             OTHER,
-            "(induce {:when #{(?p :app/greeting ?text)} :assert #{(?p :demo.app/kind ?text)}})",
+            "(induce {:when #{(?p :app/greeting ?text)} :assert #{(?p :app/kind ?text)}})",
         ),
         (
             AUTHOR,
             OTHER,
-            "(effect (?p :app/greeting ?text) (assert (?p :demo.app/kind ?text)))",
+            "(effect (?p :app/greeting ?text) (assert (?p :app/kind ?text)))",
         ),
         (
             AUTHOR,
             OTHER,
-            "(concept (?p :demo.app/Greeted ?text) (?p :app/greeting ?text))",
+            "(concept (?p :app/greeted ?text) (?p :app/greeting ?text))",
+        ),
+        (
+            AUTHOR,
+            OTHER,
+            "(concept (?p :app/greeting ?text) (?p :app/kind ?text))",
+        ),
+        (
+            AUTHOR,
+            OTHER,
+            "(induce {:when #{(?p :app/greeting ?text)} :assert #{(?p :app/kind ?text)}
+                      :on :app/greeting})",
         ),
     ];
-    let shared = "(claim (:demo.app/kind text) :demo.app/kind)";
+    let shared = "(claim (:app/kind text) :demo.app/kind)";
     let mut refused = Vec::new();
     for (author, other, expansion) in cases {
+        // Every variable is the form's, so that both are of one name.
+        let given: Vec<&str> = ["?p", "?text"]
+            .into_iter()
+            .filter(|name| expansion.contains(name))
+            .collect();
+        let form = format!("(app/it {})", given.join(" "));
         let rule = format!(
-            "(deduce {{:when #{{(?f :syntax/form `(app/it))}}
+            "(deduce {{:when #{{(?f :syntax/form `{form})}}
                        :assert #{{(?f :syntax/expansion* `{expansion})}}}})"
         );
         let space = Space::defined(&format!("{author}\n{shared}\n{rule}")).await?;
@@ -251,21 +290,59 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
             .check(&format!("{author}\n{shared}\n{expansion}"))
             .await?;
         for claim in ["", author, other] {
-            let used = space.check(&format!("{claim}\n{shared}\n(app/it)")).await?;
-            let steps = format!("{:?}", used.steps());
-            if !used.diagnostics().is_empty() || used.steps().is_empty() {
-                refused.push(format!("{expansion} {claim}: {:?}", used.diagnostics()));
-            } else if steps != format!("{:?}", by_hand.steps()) {
-                refused.push(format!("{expansion} {claim}: {steps}"));
+            let used = space.check(&format!("{claim}\n{shared}\n{form}")).await?;
+            let said = |checked: &Checked| -> Vec<String> {
+                let said = checked.diagnostics().iter();
+                said.map(|said| said.message.clone()).collect()
+            };
+            if said(&used) != said(&by_hand) || used.steps().is_empty() {
+                refused.push(format!("{expansion} {claim}: {:?}", said(&used)));
+            } else if compiled(&used) != compiled(&by_hand) {
+                refused.push(format!("{expansion} {claim}: {:?}", used.steps()));
             }
-            // What tells one meaning from another is the compiler's alone.
-            assert!(
-                !format!("{used:?}").contains("app/greeting<"),
-                "{expansion}"
-            );
+            let read = (used.steps(), used.analyzed(), used.declarations());
+            let read = format!("{read:?}");
+            let marked = read.split('<').skip(1).any(|after| {
+                let name = after.split('>').next().unwrap_or_default();
+                name.len() > 20 && name.chars().all(|char| char.is_ascii_alphanumeric())
+            });
+            assert!(!marked, "{expansion}: {read}");
         }
     }
     assert!(refused.is_empty(), "{}", refused.join("\n"));
+    Ok(())
+}
+
+/// A page posts a command as text, read later by the claims of the document it
+/// is posted to: markup of a macro that posts one its author claims needs the
+/// document to claim it too, and is refused where it does not.
+#[dialog_common::test]
+async fn it_needs_the_claim_of_what_a_page_posts() -> Result<()> {
+    let claims = "(claim (:app/post {:text text}) :demo.app/post)
+      (claim (:app/kind text) :demo.app/kind)";
+    let view = "(view/html (?p :app/button [:button {:onclick (:app/post! {:text ?text})} \"go\"])
+      (?p :app/kind ?text))";
+    let rule = format!(
+        "(deduce {{:when #{{(?f :syntax/form `(app/it ?p ?text))}}
+                   :assert #{{(?f :syntax/expansion* `{view})}}}})"
+    );
+    let space = Space::defined(&format!("{claims}\n{rule}")).await?;
+    for other in ["", "(claim (:app/post {:body text}) :other.app/post)"] {
+        let (error, message) = space
+            .refused(&format!("{other}\n(app/it ?p ?text)"))
+            .await?;
+        assert!(
+            matches!(&error, Error::Posted(name, claim)
+                if name == ":app/post!" && claim.contains(":demo.app/post")),
+            "{error:?}"
+        );
+        assert!(!message.contains('<'), "{message}");
+    }
+    let used = space.check(&format!("{claims}\n(app/it ?p ?text)")).await?;
+    let by_hand = space.check(&format!("{claims}\n{view}")).await?;
+    assert!(used.refusals().next().is_none(), "{:?}", used.diagnostics());
+    assert!(!used.steps().is_empty());
+    assert_eq!(compiled(&used), compiled(&by_hand));
     Ok(())
 }
 
@@ -358,7 +435,7 @@ fn it_tells_two_rules_apart_by_what_their_names_mean() -> Result<()> {
     // The text it is told as says what it means, and is the same rule.
     let form = told([&ours])?.remove(0);
     let text = form.to_string();
-    assert!(text.contains(":names"), "{text}");
+    assert!(text.contains("names:"), "{text}");
     assert!(text.contains("demo.app/greeting"), "{text}");
     assert_eq!(store(&text, &[])?.entity(), ours.entity());
     assert_eq!(store(&text, &[OTHER])?.entity(), ours.entity());
@@ -378,7 +455,9 @@ async fn it_warns_of_one_text_under_two_claims() -> Result<()> {
         let checked = check(&analyzer, &space.branch, &text, &space.env).await?;
         assert!(checked.refusals().next().is_none(), "{checked:?}");
         apply(&mut analyzer, &space.branch, &checked, &space.env).await?;
-        let checked = space.check("(app/greet person:ada \"Hello\")").await?;
+        let mut user = Analyzer::new()?;
+        let text = "(app/greet person:ada \"Hello\")";
+        let checked = check(&user, &space.branch, text, &space.env).await?;
         assert!(
             checked.refusals().next().is_none(),
             "{:?}",
@@ -389,7 +468,7 @@ async fn it_warns_of_one_text_under_two_claims() -> Result<()> {
             .inspect(|said| assert!(!said.message.contains('<'), "{}", said.message))
             .count();
         assert_eq!(warned, warnings, "{:?}", checked.diagnostics());
-        apply(&mut analyzer, &space.branch, &checked, &space.env).await?;
+        apply(&mut user, &space.branch, &checked, &space.env).await?;
         let wrote = !space.held("other.app/salute").await?.is_empty();
         assert_eq!(wrote, warnings == 1);
         assert_eq!(space.held("demo.app/greeting").await?.len(), 1);

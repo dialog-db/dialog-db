@@ -396,6 +396,7 @@ impl Error {
             // The key, the read and the handler are shown as written.
             Error::EventKey(key, instead) => Error::EventKey(key, instead),
             Error::EventRead(read, instead) => Error::EventRead(read, instead),
+            Error::Posted(name, claim) => Error::Posted(say(&name), say(&claim)),
             Error::Handler(handler, why) => Error::Handler(handler, why),
             Error::Unbuilt(form, what) => Error::Unbuilt(say(&form), what),
             Error::TypesNoRead(form, instead) => Error::TypesNoRead(say(&form), say(&instead)),
@@ -1484,6 +1485,14 @@ pub enum Error {
         attributes = .1.join(" and ")
     )]
     Ambiguous(String, Vec<String>),
+    /// A command a page posts, in markup a macro wrote, that the author of the
+    /// macro claims and the document that uses it does not, and that claim.
+    #[error(
+        "the page posts `{0}`, which the author of the macro claims and this document does not: \
+         what a page posts is read later by the claims of the document, so write the author's \
+         here too, `{1}`"
+    )]
+    Posted(String, String),
     /// A form a macro made, as the rules about it read it, and a short name
     /// it holds twice: as the macro's author claims it, and as it was given
     /// or as another author claims it. A rule that reads the name takes

@@ -951,20 +951,62 @@ fn compiled(
         for diagnostic in &mut said {
             told(diagnostic, meanings, known);
         }
+        shown(&mut checked, meanings);
     }
     checked.diagnostics = said;
     checked
 }
 
+/// What `checked` gives of the text for one to read, each name as it is written:
+/// its trees, and the facts the rows of its queries are said as.
+fn shown(checked: &mut Checked, meanings: &Meanings) {
+    for tree in &mut checked.analyzed {
+        *tree = meanings.shown(tree);
+    }
+    for declared in &mut checked.declarations {
+        if let Declaration::Concept(concept) = declared {
+            concept.name = meanings.written(&concept.name);
+        }
+    }
+    for step in &mut checked.steps {
+        match step {
+            Step::Query(query) => {
+                for (relation, value) in &mut query.said {
+                    *relation = meanings.written(relation);
+                    *value = meanings.shown(value);
+                }
+                for name in query.names.values_mut() {
+                    *name = meanings.written(name);
+                }
+            }
+            Step::Subscribed(subscription) => {
+                if let Some(relation) = &mut subscription.said {
+                    *relation = meanings.written(relation);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// `said` as an author is told it: each name as it is written, and not as it
 /// is marked with what `meanings` say.
 fn told(said: &mut Diagnostic, meanings: &Meanings, relations: &Relations) {
+    said.form = said.form.as_ref().map(|form| meanings.shown(form));
+    if let Some(Error::Posted(name, _)) = &said.refusal {
+        let error = Error::Posted(
+            format!(":{}", meanings.written(name.trim_start_matches(':'))),
+            meanings.claims_of(name),
+        );
+        said.message = error.to_string();
+        said.refusal = Some(error);
+        return;
+    }
     let message = meanings.told(&said.message, relations);
     if message == said.message {
         return;
     }
     said.message = message;
-    said.form = said.form.as_ref().map(|form| meanings.shown(form));
     let tell = |text: &str| meanings.told(text, relations);
     said.refusal = said.refusal.take().map(|error| error.said(&tell));
 }
