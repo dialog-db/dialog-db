@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::{Entity, Relation, Value};
 use dialog_query::concept::descriptor::ConceptStatement;
+use dialog_query::error::TypeError;
 use dialog_query::query::PremiseQuery;
 #[cfg(feature = "repository")]
 use dialog_query::query::PremiseRow;
@@ -4053,14 +4054,12 @@ fn concluding(rule: &Rule, read: &Read, head: &str) -> Result<(Json, Vec<Proposi
 fn deductive(
     written: Json,
     patterns: Vec<Proposition>,
-    read: &Read,
+    refusal: impl FnOnce(TypeError) -> Error,
 ) -> Result<DeductiveRule, Error> {
     let mut descriptor: DeductiveRuleDescriptor =
         serde_json::from_value(written).map_err(|error| refused("the rule", error))?;
     descriptor.when.extend(patterns);
-    descriptor
-        .compile()
-        .map_err(|error| rule_refused(error, read))
+    descriptor.compile().map_err(refusal)
 }
 
 /// Dialog-DB's refusal of a rule, said in the author's terms: a binding
@@ -4068,9 +4067,9 @@ fn deductive(
 /// the notation made for a part of a pattern is left out. A field of
 /// the head it finds unbound is named by the variable the author wrote
 /// there, not by the rule's identity or the field's name alone.
-fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
+fn rule_refused(error: TypeError, read: &Read) -> Error {
     match error {
-        dialog_query::error::TypeError::UnboundVariable { variable, .. } => {
+        TypeError::UnboundVariable { variable, .. } => {
             let field = read.fields.iter().find(|field| {
                 field.label == variable || field.attribute.ends_with(&format!("/{variable}"))
             });
@@ -4089,7 +4088,7 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
                  its premises bind"
             ))
         }
-        dialog_query::error::TypeError::RequiredBindings { required } => {
+        TypeError::RequiredBindings { required } => {
             // A variable is named with its `?`, and a field of the
             // head by its parameter name.
             let mut named: Vec<String> = required
@@ -4110,7 +4109,7 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
         }
         // A key the body binds to a value of no text type: the key's
         // operand, `block/key`, is named by what was written for it.
-        dialog_query::error::TypeError::HeadField {
+        TypeError::HeadField {
             field, inferred, ..
         } if field.ends_with("/key") => {
             let inferred = inferred
@@ -4135,7 +4134,7 @@ fn rule_refused(error: dialog_query::error::TypeError, read: &Read) -> Error {
         }
         // A head variable only an optional premise binds, `(option ?r)`:
         // named as written, not by the rule's identity.
-        dialog_query::error::TypeError::RequiredHeadFromOptional { variable, .. } => {
+        TypeError::RequiredHeadFromOptional { variable, .. } => {
             let name = variable.trim_start_matches('?');
             let written = match crate::syntax::unwritten(name) {
                 true => "a value its head concludes".to_string(),
@@ -4177,7 +4176,8 @@ fn deduce(rule: &Rule, read: &Read) -> Result<Step, Error> {
         )));
     }
     let (written, patterns) = concluding(rule, read, "deduce")?;
-    deductive(written, patterns, read).map(|rule| Step::Deduce(Box::new(rule)))
+    deductive(written, patterns, |error| rule_refused(error, read))
+        .map(|rule| Step::Deduce(Box::new(rule)))
 }
 
 fn induce(rule: &Rule, read: &Read, head: &str) -> Result<InductiveRule, Error> {
@@ -4449,7 +4449,16 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         };
         slots.push((field.label.clone(), key, slot));
     }
-    if columns.is_empty() {
+    // Two columns beside the entity are two fields of it, and two rows
+    // of one entity would be read back crossed, a field of one beside a
+    // field of the other. The row is concluded as one record too, which
+    // is one value, and read back from it. A query's row is one already.
+    let recorded = columns.len() > 1 && read.domain != crate::select::ROW;
+    // A head holds one value that is always there. A row with none, every
+    // part of the fact reported a constant or read where it may be
+    // missing, says that it holds: the row of an entity without the value
+    // is a row.
+    if !recorded && columns.iter().all(|column| column.optional) {
         columns.push(Field {
             label: "holds".into(),
             attribute: format!("{relation}/holds"),
@@ -4465,11 +4474,6 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
             optional: false,
         });
     }
-    // Two columns beside the entity are two fields of it, and two rows
-    // of one entity would be read back crossed, a field of one beside a
-    // field of the other. The row is concluded as one record too, which
-    // is one value, and read back from it. A query's row is one already.
-    let recorded = columns.len() > 1 && read.domain != crate::select::ROW;
     // A query asking a formula whose code is the notation's reads its
     // rows from the variables of its premises, so nothing of it is
     // recorded.
@@ -4563,7 +4567,9 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
     let written = scope.rule("deduce", concept, None);
     let premises = premises(written.clone(), patterns.clone(), Vec::new())?;
     Ok(Step::Query(Box::new(Query {
-        rule: Some(deductive(written, patterns, read)?),
+        rule: Some(deductive(written, patterns, |error| {
+            unlisted_subject(&error, rule, read).unwrap_or_else(|| rule_refused(error, read))
+        })?),
         laid: Vec::new(),
         select,
         domain: read.written.clone().unwrap_or_else(|| read.domain.clone()),
@@ -4576,6 +4582,59 @@ fn report(rule: &Rule, read: &Read, site: &str) -> Result<Step, Error> {
         variables,
         said: Vec::new(),
     })))
+}
+
+/// What to say of `error`, the refusal of the rule of a select of `rule`'s
+/// premises that reports `read`, where what it finds unbound is a subject:
+/// one whose every fact read may be missing, so that nothing says which
+/// subjects there are. `None` for any other refusal.
+fn unlisted_subject(error: &TypeError, rule: &Rule, read: &Read) -> Option<Error> {
+    let TypeError::RequiredBindings { required } = error else {
+        return None;
+    };
+    // The subjects of the reads that may be missing, by name.
+    let subjects: BTreeSet<&str> = rule
+        .when
+        .iter()
+        .filter_map(|premise| match premise {
+            Premise::Read(read)
+                if !read.fields.is_empty() && read.fields.iter().all(|field| field.optional) =>
+            {
+                match &read.entity {
+                    Term::Variable(name) => Some(name.as_str()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let mut unlisted = BTreeSet::new();
+    for name in required.iter() {
+        // The subject the select reports is `this` in its rule.
+        let name = match (&read.entity, name.trim_start_matches('?')) {
+            (Term::Variable(subject), "this") => subject.as_str(),
+            (_, name) => name,
+        };
+        match subjects.get(name) {
+            Some(subject) => unlisted.insert(*subject),
+            // A variable of the notation's own is no word of the author's.
+            None if syntax::unwritten(name) => continue,
+            None => return None,
+        };
+    }
+    let written: Vec<String> = unlisted
+        .into_iter()
+        .filter(|name| !syntax::unwritten(name))
+        .map(|name| format!("?{name}"))
+        .collect();
+    if written.is_empty() {
+        return None;
+    }
+    let subject = written.join(" and ");
+    Some(Error::Refused(format!(
+        "nothing says which {subject} to list: every fact this select reads of it may be \
+         missing, `(option ?v)`; read one without `option`, or name the subject"
+    )))
 }
 
 /// The premises of the rule `written` asked with no rule: its `when`,
