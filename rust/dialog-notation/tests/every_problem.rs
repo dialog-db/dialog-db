@@ -411,3 +411,38 @@ fn it_says_every_subject_only_an_optional_read_names() -> Result<()> {
     let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
     assert_refused(form, &circle, &circle)
 }
+
+/// Two reads that name only each other's subject are each said beside a read
+/// that follows from neither, and what follows from the two is not.
+#[dialog_common::test]
+fn it_says_a_circle_of_optional_reads_beside_another_read() -> Result<()> {
+    let circle = ["(?a :c/pal (option ?b))", "(?b :c/pal (option ?a))"];
+    for form in [
+        "(select (?c :c/n ?n) %)",
+        "(deduce (?c :out/n ?n) (?c :c/n ?n) %)",
+    ] {
+        for other in ["(?d :c/alias (option ?l))", "(?d :c/pal (option ?d))"] {
+            let each = [&circle[..], &[other]].concat();
+            assert_refused(form, &each, &each)?;
+        }
+        let tail = [&circle[..], &["(?b :c/nick (option ?k))"]].concat();
+        assert_refused(form, &tail, &circle)?;
+    }
+    Ok(())
+}
+
+/// A fact that does not read is said beside what else is wrong, in a select
+/// as in a rule.
+#[dialog_common::test]
+fn it_says_a_fact_that_does_not_read_beside_the_others() -> Result<()> {
+    assert_refused(
+        "(select (?c :c/n ?n) %)",
+        &[
+            "(?c :c/t ?t :c/m)",
+            "(?c :c/t ?u :c/n)",
+            "(?c :c/nick ?k)",
+            "(?c :no/a ?x)",
+        ],
+        &[":c/m", ":c/n", "(?c :c/nick ?k)", ":no/a"],
+    )
+}

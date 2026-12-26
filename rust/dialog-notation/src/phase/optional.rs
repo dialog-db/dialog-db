@@ -23,6 +23,8 @@
 //! Since the premise gives every subject a row, it says nothing of which
 //! subjects there are: another premise has to.
 
+use std::collections::BTreeSet;
+
 use super::claim::{Claim, Relations, Type};
 use super::core::{Core, Kind};
 use super::{fact_parts, listing, member, option, written_type};
@@ -49,8 +51,8 @@ pub(crate) fn unsaid(premises: &[&Syntax], relations: &Relations) -> Vec<(usize,
 /// left out.
 ///
 /// One whose subject is what another refused one reads follows from that
-/// one, and is not refused; where each is, as of two that name only each
-/// other's, each is.
+/// one, and is not refused, unless that one follows from it too: of two that
+/// name only each other's, each is, whatever else is refused.
 pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Vec<(usize, Error)> {
     let mut said: Vec<String> = Vec::new();
     bound.iter().for_each(|node| node.variables(&mut said));
@@ -80,19 +82,30 @@ pub(crate) fn unbound(premises: &[&Syntax], bound: &[&Syntax]) -> Vec<(usize, Er
             break;
         }
     }
-    let follows = |(at, subject, _): &(usize, &Syntax, Syntax)| {
-        let Syntax::Variable(name) = subject else {
-            return false;
-        };
-        left.iter().any(|(other, _, value)| {
-            let mut read = Vec::new();
-            value.variables(&mut read);
-            other != at && read.contains(name)
-        })
+    // Those whose value names the subject of `one`, those that say theirs,
+    // and so on: what `one` follows from.
+    let sources = |one: usize| {
+        let mut from = BTreeSet::new();
+        let mut open = vec![one];
+        while let Some(at) = open.pop() {
+            let Syntax::Variable(name) = left[at].1 else {
+                continue;
+            };
+            for (other, (_, _, value)) in left.iter().enumerate() {
+                let mut read = Vec::new();
+                value.variables(&mut read);
+                if read.contains(name) && from.insert(other) {
+                    open.push(other);
+                }
+            }
+        }
+        from
     };
-    let each_follows = left.iter().all(follows);
+    let from: Vec<BTreeSet<usize>> = (0..left.len()).map(sources).collect();
     left.iter()
-        .filter(|read| each_follows || !follows(read))
+        .enumerate()
+        .filter(|(at, _)| from[*at].iter().all(|source| from[*source].contains(at)))
+        .map(|(_, read)| read)
         .map(|(at, subject, _)| {
             let error = Error::OnlyOptional(premises[*at].to_string(), subject.to_string());
             (*at, error)

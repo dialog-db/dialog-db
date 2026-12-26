@@ -89,13 +89,14 @@ pub(crate) fn lower(tree: &Syntax, relations: &Relations) -> Result<Option<Synta
         return Ok(None);
     }
     let items = tree.operand().map_or(&[][..], |operand| &operand.items);
-    let members = members(items)?;
+    let (members, unread) = members(items);
     let premises: Vec<&Syntax> = members.iter().map(|member| &member.form).collect();
     let premise = |(at, error): (usize, Error)| (members[at].written(&[]), error);
     let unsaid = super::optional::unsaid(&premises, relations);
     let mut places = Places::default();
     let lowered = lowered(tree, relations, &mut places).map_err(|found| places.written(found));
-    let lowered = Refusals::beside(unsaid.into_iter().map(premise).collect(), lowered)?;
+    let said = unsaid.into_iter().map(premise).chain(unread).collect();
+    let lowered = Refusals::beside(said, lowered)?;
     let unbound = super::optional::unbound(&premises, &[]);
     Refusals::gathered(unbound.into_iter().map(premise).collect())?;
     Ok(lowered)
@@ -149,18 +150,23 @@ impl Places {
 }
 
 /// What must hold together among `items`, a select's parts, each fact of
-/// several relations as one a relation.
-fn members(items: &[Syntax]) -> Result<Vec<Member>, Refusal> {
+/// several relations as one a relation, and the refusal of each that is no
+/// such fact.
+fn members(items: &[Syntax]) -> (Vec<Member>, Vec<Refusal>) {
     let mut members = Vec::new();
+    let mut unread = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let at = vec![Segment::Item(index)];
         if is_fact(item) {
-            members.extend(super::read::split(item, &at)?);
+            match super::read::split(item, &at) {
+                Ok(each) => members.extend(each),
+                Err(refusal) => unread.push(refusal),
+            }
         } else if item.applies() != Some("unless") {
             members.push(Member::at(item.clone(), at));
         }
     }
-    Ok(members)
+    (members, unread)
 }
 
 /// [`lower`], of a select whose reads say which values may be missing, a
