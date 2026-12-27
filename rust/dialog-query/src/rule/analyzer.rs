@@ -778,10 +778,20 @@ pub(crate) fn analyze_head(
             Some((operand.variable.clone(), declared))
         })
         .collect();
+    // What a `max` or a `min` ranks by, the value itself in `(max ?y)`: a row
+    // without it is not picked, so the head requires it as it does a value
+    // it says.
+    let ranked: Vec<String> = reduce
+        .iter()
+        .filter(|(_, spec)| matches!(spec.apply, Aggregator::Max | Aggregator::Min))
+        .filter_map(|(_, spec)| spec.by.as_ref()?.name())
+        .map(str::to_string)
+        .collect();
     let required = |name: &str| {
-        operands
-            .iter()
-            .any(|operand| !operand.optional && operand.variable == name)
+        ranked.iter().any(|ranked| ranked == name)
+            || operands
+                .iter()
+                .any(|operand| !operand.optional && operand.variable == name)
     };
     let mut types = TypeEnv::infer_requiring(&premises, &head, &required).map_err(|err| {
         AnalysisError::Inference {
@@ -871,15 +881,15 @@ pub(crate) fn analyze_head(
             }
             _ => {}
         }
-        let (by, with) = (spec.by, spec.with);
-        let mut entry =
-            ReduceEntry::try_listed(field.clone(), spec.apply, spec.of, spec.listed, &input_type)
-                .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
-        entry.by = by;
-        entry.with = with;
+        // What orders the inputs says which types the fold takes, so the
+        // entry is whole before its type is asked.
+        let mut entry = ReduceEntry::new(field.clone(), spec.apply, spec.of);
+        entry.listed = spec.listed;
+        entry.by = spec.by;
+        entry.with = spec.with;
         let output = entry
             .output_type(&input_type)
-            .expect("a checked entry has an output type by construction");
+            .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
         // The output's present shapes must inhabit the head field's
         // declared type. The raw output (optionality included) is
         // what enters the TypeEnv, so the required-head check below
@@ -1040,6 +1050,7 @@ pub(crate) fn analyze_head(
             .map(|operand| operand.variable.clone())
             .collect(),
     };
+    let required: Vec<String> = ranked.into_iter().chain(required).collect();
     let absent = |types: &TypeEnv| {
         required
             .iter()
