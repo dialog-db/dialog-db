@@ -719,8 +719,8 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
             .form(),
         core_form(
             r#"(deduce
-                 {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                            (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
+                 {:when   #{(:memory claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                            (:memory claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
                   :assert #{(_ claim-one {:the :demo.grocery/item :of ?item
                                            :is {:name ?name :done ?done}})}})"#
         )
@@ -765,8 +765,8 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
     let primitive = rules(
         &claims,
         r#"(deduce
-             {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                        (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
+             {:when   #{(:memory claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                        (:memory claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})}
               :assert #{(_ claim-one {:the :demo.grocery/item :of ?item
                                        :is {:name ?name :done ?done}})}})
            (induce
@@ -781,7 +781,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
                           {:the :demo.grocery/done :of ?item :is ?flipped})}
               :on     :demo.grocery/toggle})
            (deduce
-             {:when   #{(_ claim-one
+             {:when   #{(:memory claim-one
                           {:the :demo.grocery/item :of ?item
                            :is {:name (text ?name) :done (boolean ?done) ... _}})}
               :assert #{(_ claim-one 
