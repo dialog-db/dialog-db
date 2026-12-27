@@ -3584,7 +3584,7 @@ What this changes for you:
   the same. Where several chains prove a claim, the one it returns can be
   another than before, and with it the time the proof holds for.
 - `prove` looks up all grantors that are as many links away together. A cold
-  proof takes the round trips of its links, however many grants the holder has:
+  proof with up to 16 grantors takes about the round trips of its links alone:
   with eight grantors and chains of four links 14, where it took 44. It asks for
   more at once: at most 16 audiences and the facts of 16 delegations, then 16
   envelopes.
