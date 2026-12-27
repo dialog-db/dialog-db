@@ -16,7 +16,9 @@ use dialog_query::{AttributeQuery, Claim, Term};
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Interposing, Under, test_repo};
 use crate::stack::durable::merge;
-use crate::{CommitError, Download, LayerDeclaration, LayerType, PublishError, Stack};
+use crate::{
+    CommitError, Download, LayerDeclaration, LayerType, PublishError, PullError, Stack, SyncError,
+};
 
 fn notes() -> Entity {
     "memory:notes".parse().expect("an entity")
@@ -141,9 +143,19 @@ where
                     .expect("the commit lands");
             })
         });
-        ours.sync(Download::MinimalRanges)
+        let synced = ours
+            .sync(Download::MinimalRanges)
             .perform(&interposing)
-            .await?;
+            .await;
+        match synced {
+            Ok(()) => {}
+            // It landed while the pull merged the heads, which says so and
+            // moves nothing: the next sync takes both.
+            Err(SyncError::Pull(PullError::Publish(PublishError::VersionMismatch { .. }))) => {
+                ours.sync(Download::MinimalRanges).perform(env).await?;
+            }
+            Err(error) => return Err(error.into()),
+        }
         if !interposing.fired() {
             assert!(at > 1, "a sync reads a block");
             break;
