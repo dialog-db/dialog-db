@@ -14,6 +14,27 @@ says how to cut a release.
 
 ## Unreleased
 
+### A check ends where a rule about syntax writes a view of a host's own
+
+[#2014](https://github.com/dialog-db/dialog-db/pull/2014).
+
+Checking a document never ended where a rule about syntax it uses writes a word
+that the host expands itself, one given to `Analyzer::with_macro` such as
+`view/lines`. The check looked for the rules of that word, of which it takes none,
+again and again. A rule another replica stored could do so too.
+
+What this changes for you:
+
+- Such a document is checked, and the host's macro expands what the rule wrote.
+- `SyntaxRules::holds` is true of an operator given to `SyntaxRules::except`.
+- `view/html`, and a host with no macro of its own, were not affected.
+
+Why: no rule a peer can write may stop a replica from working.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+
 ### A premise that needs a value refuses a blank
 
 [#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
