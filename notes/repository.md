@@ -1,14 +1,14 @@
 # Credentials
 
-Credentials enable authorization of operations on a repository through a three-layer identity model: **account**, **profile**, and **operator**.
+Credentials enable authorization of operations on a repository through a three-layer identity model: **persona**, **profile**, and **operator**.
 
 ## Identity Layers
 
-### Account
+### Persona
 
-An optional persistent identity backed by a passkey, hardware key, or paper key. It has no storage of its own; it exists purely as a recovery point and delegation target. You may have multiple accounts for different purposes (e.g. work, personal). When recovering access on a new device, you authenticate to the account and selectively delegate from it to that device's profile, choosing which capabilities to grant rather than delegating everything. Account creation can be deferred until you need to sync or share across devices.
+An optional persistent identity backed by a passkey, hardware key, or paper key. It has no storage of its own; it exists purely as a recovery point and delegation target. You may have several personas for different purposes (e.g. work, personal). When recovering access on a new device, you authenticate to the persona and selectively delegate from it to that device's profile, choosing which capabilities to grant rather than delegating everything. Persona creation can be deferred until you need to sync or share across devices.
 
-In the type system, Account is represented as an `Option<Did>` field on the `Profile` attenuation, not as a standalone type.
+In the type system, Persona is represented as an `Option<Did>` field on the `Profile` attenuation, not as a standalone type.
 
 ### Profile
 
@@ -17,7 +17,7 @@ A named user identity on a specific device. A device may have multiple profiles 
 The profile is represented in the capability chain as:
 
 ```
-Subject -> Profile { profile: Did, account: Option<Did> } -> Operator { operator: Did }
+Subject -> Profile { profile: Did, persona: Option<Did> } -> Operator { operator: Did }
 ```
 
 ### Operator
@@ -26,11 +26,11 @@ An ephemeral key representing the immediate invoker of a capability in a specifi
 
 ## Authorization Chain
 
-Invoking a capability on a repository requires a delegation chain from the subject back to the operator. The chain always includes the profile layer; the account layer is optional:
+Invoking a capability on a repository requires a delegation chain from the subject back to the operator. The chain always includes the profile layer; the persona layer is optional:
 
 ### Local
 
-No account is configured. The subject delegates directly to the profile:
+No persona is configured. The subject delegates directly to the profile:
 
 ```
 subject -> profile -> operator
@@ -40,19 +40,19 @@ Access is tied to this device. If the device is lost, access cannot be recovered
 
 ### Recovered
 
-An account is present, meaning access has been delegated through a persistent identity that survives device loss:
+A persona is present, meaning access has been delegated through a persistent identity that survives device loss:
 
 ```
-subject -> account -> profile -> operator
+subject -> persona -> profile -> operator
 ```
 
-Or directly, if the repository was created after the account already existed on the device:
+Or directly, if the repository was created after the persona already existed on the device:
 
 ```
-subject -> account -> operator
+subject -> persona -> operator
 ```
 
-The profile is the stable identity on each device. The account, when present, is the anchor for recovery and cross-device delegation.
+The profile is the stable identity on each device. The persona, when present, is the anchor for recovery and cross-device delegation.
 
 ## Capability Domains
 
@@ -164,5 +164,5 @@ Delegations are imported via `profile.access().save(chain).perform(&operator)`. 
 Invoking `authority::Identify` returns the current delegation chain as `Capability<Operator>`, which encodes:
 
 - The **subject** DID (from the chain root)
-- The **profile** DID and optional **account** DID (from `Profile` in the chain)
+- The **profile** DID and optional **persona** DID (from `Profile` in the chain)
 - The **operator** DID (from `Operator` in the chain)

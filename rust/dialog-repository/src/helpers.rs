@@ -185,12 +185,12 @@ pub async fn connect<Env: PeersEnv>(
         .await?)
 }
 
-/// Fill `branch` with what a tonk profile's account branch carries, at a
+/// Fill `branch` with what a tonk profile's persona branch carries, at a
 /// scale that makes a cold clone do real work.
 ///
 /// Modelled on what a real profile carries (see `tonk-account` and
 /// `onboarding.rs`), which is SMALL: a few delegations -- passkey
-/// recovery, account recovery, device grants -- each decomposing into
+/// recovery, persona recovery, device grants -- each decomposing into
 /// facts plus a signed envelope blob, alongside a handful of device-link
 /// rows. A profile is not a data store; its branch holds definitions and
 /// authority, not bulk.
@@ -206,7 +206,7 @@ pub async fn connect<Env: PeersEnv>(
 /// Returns the number of delegations retained, so a caller can assert
 /// the envelope blobs actually shipped.
 #[cfg(test)]
-pub async fn fill_account_branch<Env>(
+pub async fn fill_persona_branch<Env>(
     branch: &crate::Branch,
     scale: usize,
     env: &Env,

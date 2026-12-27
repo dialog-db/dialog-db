@@ -320,7 +320,7 @@ mod tests {
         let profile = signer(1).await;
         let vault_key = [7u8; 32];
 
-        // The account holds only the profile's DID.
+        // The persona holds only the profile's DID.
         let sealed = profile
             .ed25519_did()
             .secret(VAULT)
@@ -335,7 +335,7 @@ mod tests {
 
     #[dialog_common::test]
     async fn seals_to_a_did_with_no_prior_interaction() {
-        // The whole point: the account parses a DID string and can seal to it.
+        // The whole point: the persona parses a DID string and can seal to it.
         let profile = signer(2).await;
         let did: Ed25519Verifier = profile.ed25519_did().to_string().parse().unwrap();
 
@@ -740,7 +740,7 @@ mod session_tests {
             let profile = Ed25519Signer::generate().await.unwrap();
             let did = profile.ed25519_did().to_string();
             let export = profile.export().await.unwrap();
-            // The account seals to the DID it was given; it never sees the key.
+            // The persona seals to the DID it was given; it never sees the key.
             let sealed = did
                 .parse::<Ed25519Verifier>()
                 .unwrap()

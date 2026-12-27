@@ -3,25 +3,25 @@
 //! carried from another branch of the peer's space.
 //!
 //! Every key is opened, used and dropped inside `perform`: the peer's own
-//! copy opens it, or the account's, through a custodian of the account the
+//! copy opens it, or the persona's, through a custodian of the persona the
 //! principal is held for. Nothing here hands a key out.
 
 use super::{
-    ACCOUNT, SpaceVaultExt as _, Vault, VaultKey, copy, held_context, opened, reissue, retain,
-    seal_key, sealable, session_writes_nothing, unavailable, unopened,
+    SpaceVaultExt as _, Vault, VaultKey, copy, held_context, opened, reissue, retain, seal_key,
+    sealable, session_writes_nothing, unavailable, unopened,
 };
 use crate::peer::{Mode, Peer, PeerSpace};
 use dialog_credentials::secret::SealedSecret;
 use dialog_credentials::{Ed25519Signer, SignerCredential};
 use dialog_effects::credential::CredentialError;
-use dialog_repository::secrets::{self, HeldPrincipal};
+use dialog_repository::secrets::{self, HeldPrincipal, PERSONA};
 use dialog_repository::{Branch, BranchReference, RepositoryMemoryExt as _};
 use dialog_ucan::UcanDelegation;
 use dialog_varsig::{Did, Principal as _};
 
 impl<S: PeerSpace, M: Mode> Peer<S, M> {
     /// The principal `principal`, whose key this peer holds: a space it
-    /// created or adopted, or another principal held for its account.
+    /// created or adopted, or another principal held for its persona.
     pub fn held_principal(&self, principal: &Did) -> HeldReference {
         HeldReference {
             principal: principal.clone(),
@@ -147,7 +147,7 @@ pub struct HeldShare {
 }
 
 impl HeldShare {
-    /// Open the principal's key through the account `custodian` guards,
+    /// Open the principal's key through the persona `custodian` guards,
     /// when the peer keeps no copy of its own.
     pub fn via(mut self, custodian: &SignerCredential) -> Self {
         self.via = Some(custodian.clone());
@@ -178,7 +178,7 @@ pub struct HeldRevoke {
 }
 
 impl HeldRevoke {
-    /// Open the principal's key through the account `custodian` guards,
+    /// Open the principal's key through the persona `custodian` guards,
     /// when the peer keeps no copy of its own.
     pub fn via(mut self, custodian: &SignerCredential) -> Self {
         self.via = Some(custodian.clone());
@@ -206,8 +206,8 @@ impl HeldRevoke {
 /// The principal is shared with the new holder before it is revoked from
 /// the old, so a hand-over that stops part-way leaves it shared, never
 /// held by no one. A copy of a space's key a peer keeps for itself is not
-/// handed over: it stays with the peer, as it does through an account's
-/// hand-over, until the account is rotated without the peer.
+/// handed over: it stays with the peer, as it does through a persona's
+/// hand-over, until the persona is rotated without the peer.
 pub struct HeldHandOver {
     principal: Did,
     holder: Did,
@@ -215,7 +215,7 @@ pub struct HeldHandOver {
 }
 
 impl HeldHandOver {
-    /// Open the principal's key through the account `custodian` guards,
+    /// Open the principal's key through the persona `custodian` guards,
     /// when the peer keeps no copy of its own.
     pub fn via(mut self, custodian: &SignerCredential) -> Self {
         self.via = Some(custodian.clone());
@@ -243,7 +243,7 @@ pub(super) struct Held {
 }
 
 impl Held {
-    /// `principal`, whose key `vault` holds in `held`: the account, opened,
+    /// `principal`, whose key `vault` holds in `held`: the persona, opened,
     /// revealing the key of a principal held for it.
     pub(super) async fn revealed(
         vault: &Vault,
@@ -280,7 +280,7 @@ impl Held {
 }
 
 /// The key of `principal`, open: through the peer's own copy, or through
-/// the copy held for the account `via` guards.
+/// the copy held for the persona `via` guards.
 async fn open<S: PeerSpace, M: Mode>(
     branch: &Branch,
     principal: &Did,
@@ -308,19 +308,19 @@ async fn open<S: PeerSpace, M: Mode>(
             peer.did()
         )));
     };
-    let account = branch
-        .vault(ACCOUNT)
+    let persona = branch
+        .vault(PERSONA)
         .load()
         .via(custodian)
         .perform(peer)
         .await?;
-    if held.to != *account.did() {
+    if held.to != *persona.did() {
         return Err(CredentialError::Withheld(format!(
-            "the key of {principal} is held for {}, not the account",
+            "the key of {principal} is held for {}, not the persona",
             held.to
         )));
     }
-    Held::revealed(&account, principal, &held).await
+    Held::revealed(&persona, principal, &held).await
 }
 
 /// How a holder's copy of a principal's key is recorded.
@@ -328,7 +328,7 @@ async fn open<S: PeerSpace, M: Mode>(
 enum Record {
     /// A copy beside those it has, as a vault member's.
     Copy,
-    /// The holder the account-level operations act on, in place of the
+    /// The holder the persona-level operations act on, in place of the
     /// one before.
     Row,
 }
@@ -389,7 +389,7 @@ async fn share<S: PeerSpace, M: Mode>(
 }
 
 /// Revoke `held` from `holder`, refusing the last holder. The holder the
-/// account-level operations act on, when it is `holder`, becomes another.
+/// persona-level operations act on, when it is `holder`, becomes another.
 pub(super) async fn revoke<S: PeerSpace, M: Mode>(
     branch: &Branch,
     held: &Held,
@@ -428,7 +428,7 @@ pub(super) async fn revoke<S: PeerSpace, M: Mode>(
     Ok(())
 }
 
-/// Hand `held` over to `holder`: share it as the holder the account-level
+/// Hand `held` over to `holder`: share it as the holder the persona-level
 /// operations act on, then revoke it from the one before.
 pub(super) async fn hand_over<S: PeerSpace, M: Mode>(
     branch: &Branch,
@@ -498,7 +498,7 @@ mod tests {
     /// A volatile space whose memory loses the publishes it is told to.
     type FlakySpace = Space<Volatile, Flaky, Volatile, Volatile, Volatile>;
 
-    /// An onboarded peer on `storage`, with the custodian of its account.
+    /// An onboarded peer on `storage`, with the custodian of its persona.
     async fn onboarded<S: PeerSpace>(
         storage: Storage<S>,
     ) -> anyhow::Result<(Peer<S>, SignerCredential)> {
@@ -629,9 +629,9 @@ mod tests {
         };
         let workspace = open("workspace").await?;
         let custodian = onboard(&workspace).await?;
-        let account = open("main").await?;
-        onboard(&account).await?;
-        Ok((workspace, custodian, account))
+        let persona = open("main").await?;
+        onboard(&persona).await?;
+        Ok((workspace, custodian, persona))
     }
 
     /// A space held through one branch is unknown to the peer on another
@@ -642,7 +642,7 @@ mod tests {
     /// is left as it was, and carrying again writes nothing.
     #[dialog_common::test]
     async fn it_carries_a_space_from_another_branch() -> anyhow::Result<()> {
-        let (workspace, custodian, account) = on_two_branches().await?;
+        let (workspace, custodian, persona) = on_two_branches().await?;
         let space = created(&workspace).await?;
         let root = holder().await?;
         workspace
@@ -656,43 +656,43 @@ mod tests {
             .expect("the workspace holds the space");
         assert_eq!(source.to, root);
         assert!(
-            secrets::held_principal(account.state(), &space, &account)
+            secrets::held_principal(persona.state(), &space, &persona)
                 .await?
                 .is_none(),
             "the other branch knows nothing of the space"
         );
-        assert!(proves(&account, &root, &space).await.is_err());
+        assert!(proves(&persona, &root, &space).await.is_err());
 
         let left = head(&workspace).await?;
-        account
+        persona
             .held_principal(&space)
             .carry_from("workspace")
-            .perform(&account)
+            .perform(&persona)
             .await?;
 
-        let carried = secrets::held_principal(account.state(), &space, &account)
+        let carried = secrets::held_principal(persona.state(), &space, &persona)
             .await?
             .expect("the space is held here now");
         assert_eq!(carried, source, "held for whom it was, sealed as it was");
-        proves(&account, &root, &space).await?;
+        proves(&persona, &root, &space).await?;
         // The copy of the key the peer keeps for itself came too, so the
         // peer on this branch opens the key with no custodian.
         let other = holder().await?;
-        account
+        persona
             .held_principal(&space)
             .share(other.clone())
-            .perform(&account)
+            .perform(&persona)
             .await?;
-        proves(&account, &other, &space).await?;
+        proves(&persona, &other, &space).await?;
         assert_eq!(head(&workspace).await?, left, "the source is untouched");
 
-        let before = head(&account).await?;
-        account
+        let before = head(&persona).await?;
+        persona
             .held_principal(&space)
             .carry_from("workspace")
-            .perform(&account)
+            .perform(&persona)
             .await?;
-        assert_eq!(head(&account).await?, before, "nothing was written");
+        assert_eq!(head(&persona).await?, before, "nothing was written");
         Ok(())
     }
 
@@ -700,38 +700,38 @@ mod tests {
     /// peer's own branch is not somewhere to carry from. Neither writes.
     #[dialog_common::test]
     async fn it_carries_nothing_that_is_not_held_there() -> anyhow::Result<()> {
-        let (workspace, _, account) = on_two_branches().await?;
-        let space = created(&account).await?;
+        let (workspace, _, persona) = on_two_branches().await?;
+        let space = created(&persona).await?;
         let stranger = holder().await?;
-        let before = head(&account).await?;
+        let before = head(&persona).await?;
         let left = head(&workspace).await?;
 
-        let missing = account
+        let missing = persona
             .held_principal(&stranger)
             .carry_from("workspace")
-            .perform(&account)
+            .perform(&persona)
             .await;
         assert!(
             matches!(missing, Err(CredentialError::NotFound(_))),
             "{missing:?}"
         );
         // Held here, not there.
-        let elsewhere = account
+        let elsewhere = persona
             .held_principal(&space)
             .carry_from("workspace")
-            .perform(&account)
+            .perform(&persona)
             .await;
         assert!(
             matches!(elsewhere, Err(CredentialError::NotFound(_))),
             "{elsewhere:?}"
         );
-        let own = account
+        let own = persona
             .held_principal(&space)
             .carry_from("main")
-            .perform(&account)
+            .perform(&persona)
             .await;
         assert!(matches!(own, Err(CredentialError::Storage(_))), "{own:?}");
-        assert_eq!(head(&account).await?, before, "nothing was written");
+        assert_eq!(head(&persona).await?, before, "nothing was written");
         assert_eq!(head(&workspace).await?, left, "nothing was written");
         Ok(())
     }
@@ -807,7 +807,7 @@ mod tests {
         Ok(())
     }
 
-    /// Sharing a space keeps it held for its account and adds a holder:
+    /// Sharing a space keeps it held for its persona and adds a holder:
     /// both prove authority over it, the new holder with a copy of its key
     /// and the space's delegation, which is what sharing yields. Sharing
     /// again yields the same delegation and writes nothing.
@@ -815,7 +815,7 @@ mod tests {
     async fn it_shares_a_space_with_another_holder() -> anyhow::Result<()> {
         let (peer, _) = onboarded(test_storage().await).await?;
         let space = created(&peer).await?;
-        let account = peer.authority().await?;
+        let persona = peer.authority().await?;
         let other = holder().await?;
 
         let unshared = head(&peer).await?;
@@ -827,7 +827,7 @@ mod tests {
         assert_ne!(head(&peer).await?, unshared, "sharing writes");
         assert_eq!(delegation.chain().audience(), &other);
         assert_eq!(delegation.chain().issuer(), &space);
-        proves(&peer, &account, &space).await?;
+        proves(&peer, &persona, &space).await?;
         proves(&peer, &other, &space).await?;
         assert_eq!(
             secrets::keys_of(peer.state(), &space, &other, &peer)
@@ -838,7 +838,7 @@ mod tests {
         let held = secrets::held_principal(peer.state(), &space, &peer)
             .await?
             .expect("the space's key is held");
-        assert_eq!(held.to, account, "still held for the account");
+        assert_eq!(held.to, persona, "still held for the persona");
 
         let before = head(&peer).await?;
         let again = peer
@@ -858,7 +858,7 @@ mod tests {
     async fn it_revokes_a_holder_but_not_the_last() -> anyhow::Result<()> {
         let (peer, _) = onboarded(test_storage().await).await?;
         let space = created(&peer).await?;
-        let account = peer.authority().await?;
+        let persona = peer.authority().await?;
         let other = holder().await?;
         peer.held_principal(&space)
             .share(other.clone())
@@ -879,12 +879,12 @@ mod tests {
             matches!(unproven, Err(AuthorizeError::UnprovenSubject { .. })),
             "{unproven:?}"
         );
-        proves(&peer, &account, &space).await?;
+        proves(&peer, &persona, &space).await?;
 
         let before = head(&peer).await?;
         let last = peer
             .held_principal(&space)
-            .revoke(account.clone())
+            .revoke(persona.clone())
             .perform(&peer)
             .await;
         assert!(
@@ -892,18 +892,18 @@ mod tests {
             "{last:?}"
         );
         assert_eq!(head(&peer).await?, before, "nothing was written");
-        proves(&peer, &account, &space).await?;
+        proves(&peer, &persona, &space).await?;
         Ok(())
     }
 
     /// Handing a space over leaves it held for the new holder alone: the
-    /// new holder proves authority over it and the account it was held for
+    /// new holder proves authority over it and the persona it was held for
     /// does not. The peer's own copy of the key stays.
     #[dialog_common::test]
     async fn it_hands_a_space_over_to_another_holder() -> anyhow::Result<()> {
         let (peer, _) = onboarded(test_storage().await).await?;
         let space = created(&peer).await?;
-        let account = peer.authority().await?;
+        let persona = peer.authority().await?;
         let other = holder().await?;
 
         let delegation = peer
@@ -913,7 +913,7 @@ mod tests {
             .await?;
         assert_eq!(delegation.chain().audience(), &other);
         proves(&peer, &other, &space).await?;
-        let unproven = proves(&peer, &account, &space).await;
+        let unproven = proves(&peer, &persona, &space).await;
         assert!(
             matches!(unproven, Err(AuthorizeError::UnprovenSubject { .. })),
             "{unproven:?}"
@@ -934,7 +934,7 @@ mod tests {
         let storage = test_owned(Storage::<FlakySpace>::new()).await;
         let (peer, _) = onboarded(storage.clone()).await?;
         let space = created(&peer).await?;
-        let account = peer.authority().await?;
+        let persona = peer.authority().await?;
         let other = holder().await?;
 
         // Sharing is two commits: the key held for the new holder, and
@@ -951,14 +951,14 @@ mod tests {
         memory.lose_publishes("branch/main", "revision", 0..0);
 
         proves(&peer, &other, &space).await?;
-        proves(&peer, &account, &space).await?;
+        proves(&peer, &persona, &space).await?;
         Ok(())
     }
 
-    /// Handing the account over moves the key held for it to the owner,
+    /// Handing the persona over moves the key held for it to the owner,
     /// and leaves a holder the space was shared with as it was.
     #[dialog_common::test]
-    async fn it_keeps_a_shared_holder_through_an_account_hand_over() -> anyhow::Result<()> {
+    async fn it_keeps_a_shared_holder_through_a_persona_hand_over() -> anyhow::Result<()> {
         let (peer, custodian) = onboarded(test_storage().await).await?;
         let space = created(&peer).await?;
         let other = holder().await?;
@@ -969,19 +969,19 @@ mod tests {
             .await?;
         let owner = holder().await?;
 
-        let account = peer
+        let persona = peer
             .state()
-            .vault("account")
+            .vault("persona")
             .load()
             .via(&custodian)
             .perform(&peer)
             .await?;
-        account.hand_over(owner.clone()).perform(&peer).await?;
+        persona.hand_over(owner.clone()).perform(&peer).await?;
 
         let held = secrets::held_principal(peer.state(), &space, &peer)
             .await?
             .expect("the space's key is held");
-        assert_eq!(held.to, owner, "the account's key moved to the owner");
+        assert_eq!(held.to, owner, "the persona's key moved to the owner");
         assert_eq!(
             secrets::keys_of(peer.state(), &space, &other, &peer)
                 .await?

@@ -29,7 +29,7 @@ pub struct Authority {
     name: String,
     profile: Did,
     operator: Signer,
-    account: Option<Did>,
+    persona: Option<Did>,
     /// The operator's DID, derived once: rendering a key as a `did:key`
     /// base58-encodes it, and every query identifies its operator, while
     /// the signer never changes.
@@ -49,13 +49,13 @@ impl Authority {
             operator_did: Principal::did(&operator),
             profile: profile.into(),
             operator,
-            account: None,
+            persona: None,
         }
     }
 
-    /// Set the account DID.
-    pub fn with_account(mut self, account: Did) -> Self {
-        self.account = Some(account);
+    /// Set the persona DID.
+    pub fn with_persona(mut self, persona: Did) -> Self {
+        self.persona = Some(persona);
         self
     }
 
@@ -74,9 +74,9 @@ impl Authority {
         self.operator_did.clone()
     }
 
-    /// Get the account DID, if configured.
-    pub fn account_did(&self) -> Option<&Did> {
-        self.account.as_ref()
+    /// Get the persona DID, if configured.
+    pub fn persona_did(&self) -> Option<&Did> {
+        self.persona.as_ref()
     }
 
     /// Get a reference to the operator signer.
@@ -89,7 +89,7 @@ impl Authority {
         Subject::from(subject)
             .attenuate(authority::Profile {
                 profile: self.profile_did(),
-                account: self.account.clone(),
+                persona: self.persona.clone(),
             })
             .attenuate(authority::Operator {
                 operator: self.operator_did(),
