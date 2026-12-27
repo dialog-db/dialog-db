@@ -37,7 +37,7 @@ const CLAIMS: &str = r#"(claim (:t/rec {:b text :a integer :c (option text)}) :x
 /// a fresh analyzer (so `text` carries its claims).
 async fn rows(notebook: &Notebook, text: &str) -> Result<Vec<Syntax>> {
     let mut analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&analyzer, text);
+    let checked = dialog_notation::compiler::check(&analyzer, text);
     if let Some(refused) = checked.refusals().next() {
         anyhow::bail!("refused: {}", refused.message);
     }
@@ -206,15 +206,15 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
             Some(":memory"),
         ),
         (
-            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(session:x claim/one {:the :xyz.mail/body :of ?d :is ?t})}})",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(session:x claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
             Some("session:x"),
         ),
         (
-            "(deduce {:when #{(?d :doc/title ?t) (?d :doc/layer ?l)} :assert #{(?l claim/one {:the :xyz.mail/body :of ?d :is ?t})}})",
+            "(deduce {:when #{(?d :doc/title ?t) (?d :doc/layer ?l)} :assert #{(?l claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
             Some("?l"),
         ),
         (
-            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(channel:outbox claim/one {:the :xyz.mail/body :of ?d :is ?t})}})",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(channel:outbox claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
             None,
         ),
         (

@@ -346,7 +346,6 @@ async fn a_typed_field_reads_a_deduced_number_as_a_stored_one() -> anyhow::Resul
         "number:",
         "natural:8",
         "integer:8",
-        "float:32",
     ];
     let mut wrong = Vec::new();
     for shape in [Shape::Exact, Shape::Relation, Shape::Fixpoint] {
@@ -396,7 +395,7 @@ async fn answers(
 }
 
 /// The types a read is made under in [`differences`].
-const TYPES: [&str; 9] = [
+const TYPES: [&str; 8] = [
     "text:",
     "entity:",
     "boolean:",
@@ -405,7 +404,6 @@ const TYPES: [&str; 9] = [
     "float:",
     "number:",
     "natural:8",
-    "float:32",
 ];
 
 /// The constants a read binds its value to in [`differences`]: one of

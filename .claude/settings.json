@@ -1,0 +1,10 @@
+{
+  "extraKnownMarketplaces": {
+    "dialog-db": {
+      "source": { "source": "github", "repo": "dialog-db/skills" }
+    }
+  },
+  "enabledPlugins": {
+    "dialog-db@dialog-db": true
+  }
+}

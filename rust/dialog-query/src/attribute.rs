@@ -12,7 +12,7 @@ mod the;
 pub use declaration::{Declaration, DeclarationError, DecodedDeclaration};
 pub use descriptor::*;
 pub use expression::*;
-pub use layer::every_layer;
+pub use layer::LayersRead;
 pub use query::{AttributeQuery, DynamicAttributeQuery, StaticAttributeQuery};
 pub use statement::*;
 pub use the::*;

@@ -270,6 +270,14 @@ pub enum QuarantineReason {
         /// The greater of the two.
         found: Type,
     },
+    /// The rule makes values, and an evaluation of its recursion left it out
+    /// as more rows were made than a read may
+    /// ([`Unsettled`](crate::source::Unsettled)). Other facts may let it
+    /// answer.
+    Unsettled {
+        /// The concepts of the recursion, sorted.
+        cycle: Vec<Entity>,
+    },
 }
 
 impl Quarantine {
@@ -278,7 +286,7 @@ impl Quarantine {
     pub fn tested(&self) -> Option<&Tested> {
         match &self.reason {
             QuarantineReason::Cycle { tested, .. } => tested.as_ref(),
-            QuarantineReason::TypedRecursion { .. } => None,
+            QuarantineReason::TypedRecursion { .. } | QuarantineReason::Unsettled { .. } => None,
         }
     }
 }
@@ -1000,6 +1008,9 @@ pub struct ProgramAnalysis {
     /// The attribute concepts some rule derives, by entity: what an
     /// unregistered concept's selecting rule reads through.
     derived: HashSet<Entity>,
+    /// Since when each rule that needs a relation derived is in force, by
+    /// the rule ([`in_force_since`](Self::in_force_since)).
+    waited: HashMap<Entity, Installed>,
 }
 
 /// The shape of a queried concept's dependency closure, as
@@ -1134,6 +1145,11 @@ fn first_installs<'r>(rules: &'r [RuleEdges<'_>]) -> HashMap<&'r Node, &'r Insta
         *earliest = (*earliest).min(&rule.installed);
     }
     first
+}
+
+/// Whether `rule` needs a relation derived.
+fn waits(rule: &RuleEdges<'_>) -> bool {
+    rule.source.is_some_and(|rule| !rule.needs().is_empty())
 }
 
 /// Since which install `rule` is in force: its own, or, where that is
@@ -1598,8 +1614,7 @@ impl Graph {
             };
             match rule.rule() {
                 Some(id) if rule.installed != Installed::Builtin => {
-                    let waits = rule.source.is_some_and(|rule| !rule.needs().is_empty());
-                    let since = match waits {
+                    let since = match waits(rule) {
                         true => in_force_since(rule, first.get_or_init(|| first_installs(rules))),
                         false => rule.installed.clone(),
                     };
@@ -2681,6 +2696,15 @@ impl ProgramAnalysis {
             })
             .collect();
 
+        let mut waited = HashMap::new();
+        if rules.iter().any(waits) {
+            let first = first_installs(&rules);
+            for rule in rules.iter().filter(|rule| waits(rule)) {
+                if let Some(id) = rule.rule() {
+                    waited.insert(id.clone(), in_force_since(rule, &first));
+                }
+            }
+        }
         let analysis = ProgramAnalysis {
             edges,
             aliases,
@@ -2688,6 +2712,7 @@ impl ProgramAnalysis {
             component,
             absences,
             quarantined,
+            waited,
             violations,
             // The caller's, which it gives the analysis it keeps.
             derived: HashSet::new(),
@@ -3004,28 +3029,6 @@ impl ProgramAnalysis {
         self.recursive.contains(self.key(concept))
     }
 
-    /// Whether `proposition` reads a concept or a relation derived on a
-    /// cycle of rules: a concept read of a recursive concept, or an
-    /// attribute read of a relation whose attribute concept is one. Such
-    /// a read is evaluated by its cycle's fixpoint, whose rows keep no
-    /// layer.
-    pub(crate) fn reads_cycle(&self, proposition: &Proposition) -> bool {
-        let node = match proposition {
-            Proposition::Concept(query) => Some(Self::node(&query.predicate)),
-            Proposition::Attribute(read) => relation_node(read.the()),
-            Proposition::OptionalAttribute(read) => relation_node(read.query().the()),
-            Proposition::Shaped(shaped) => match &**shaped {
-                Shaped::Read(read) => match &read.the {
-                    Selected::Relation(the) => relation_node(the),
-                    Selected::Collection(the) => Reach::of(the).on_entity(),
-                },
-                _ => None,
-            },
-            _ => None,
-        };
-        node.is_some_and(|node| self.is_recursive(&node))
-    }
-
     /// Whether the two concepts sit on the *same* dependency cycle:
     /// both recursive and in the same strongly connected component.
     /// This is the membership test the fixpoint evaluator uses to
@@ -3039,6 +3042,13 @@ impl ProgramAnalysis {
                 (Some(x), Some(y)) => x == y,
                 _ => false,
             }
+    }
+
+    /// Since which install the rule `rule`, installed at `installed`, is in
+    /// force: from then, or from when a rule deriving a relation it needs
+    /// derived was installed, where that is later.
+    pub fn in_force_since<'s>(&'s self, rule: &Entity, installed: &'s Installed) -> &'s Installed {
+        self.waited.get(rule).unwrap_or(installed)
     }
 
     /// Check the queried concept's dependency closure: a closure
@@ -3205,15 +3215,6 @@ pub(crate) fn components(adjacency: &[Vec<usize>]) -> Vec<usize> {
     }
 
     component
-}
-
-/// The node an attribute read of `the` meets the rules deriving it at:
-/// its relation's attribute concept, for a relation named by a constant.
-fn relation_node(the: &Term<Relation>) -> Option<Entity> {
-    match the {
-        Term::Constant(crate::Value::Symbol(name)) => on_entity(name),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use merkle_reference::{Reference, Type};
 
-use super::encode::{Atom, Node, looked, node, scalar};
+use super::encode::{Atom, Node, Taken, looked, node, scalar};
 use super::layout::{LIST, MAP, SET, Seq, TUPLE, read_varint, seq, slot_end};
 use super::{Composite, CompositeError, CompositeKind, SCAN_LIMIT};
 use crate::identity::{COMPOSITE, LIST as LIST_TYPE, SET as SET_TYPE};
@@ -28,7 +28,7 @@ const SHORT: usize = 64;
 /// A composite's table, which finds a scalar without a look at its bytes: by
 /// the offsets where it has them, and by where each starts, found once, where
 /// it does not.
-struct Table<'a> {
+pub(super) struct Table<'a> {
     composite: &'a Composite,
     table: Option<Seq>,
     starts: [usize; SCAN_LIMIT + 1],
@@ -43,7 +43,7 @@ struct Part {
 }
 
 impl<'a> Table<'a> {
-    fn of(composite: &'a Composite) -> Self {
+    pub(super) fn of(composite: &'a Composite) -> Self {
         let table = composite.table();
         let mut starts = [0; SCAN_LIMIT + 1];
         if let Some(table) = table.as_ref().filter(|table| table.width == 0) {
@@ -64,7 +64,8 @@ impl<'a> Table<'a> {
         }
     }
 
-    fn range(&self, index: usize) -> Option<Range<usize>> {
+    /// Where the atom at `index` is in the buffer.
+    pub(super) fn range(&self, index: usize) -> Option<Range<usize>> {
         let table = self.table.as_ref().filter(|table| index < table.count)?;
         let buffer = &self.composite.buffer;
         if table.width > 0 {
@@ -377,6 +378,11 @@ impl Composite {
     /// Whether two composites hold the same content, whatever buffers hold
     /// them: compared part by part, never written again.
     pub(super) fn same(&self, other: &Self) -> bool {
+        // One view of one buffer is itself: a value bound to a variable and
+        // compared with what it was bound from is this.
+        if self.body == other.body && Arc::ptr_eq(&self.buffer, &other.buffer) {
+            return true;
+        }
         if self.is_root() && other.is_root() {
             return self.buffer == other.buffer;
         }
@@ -409,15 +415,47 @@ impl Composite {
     /// a map, and for one that holds fewer. Made without decoding the items,
     /// as collecting them would, each with a copy of the scalar it names.
     pub fn after(&self, count: usize) -> Option<Self> {
-        if !matches!(self.kind(), CompositeKind::Tuple | CompositeKind::List) || count > self.len()
-        {
+        self.between(count, 0)
+    }
+
+    /// A tuple or a list without its first `first` items and its last `last`,
+    /// as [`after`](Self::after) makes it.
+    pub fn between(&self, first: usize, last: usize) -> Option<Self> {
+        if !matches!(self.kind(), CompositeKind::Tuple | CompositeKind::List) {
             return None;
         }
-        let mut rest = self.node();
-        if let Node::Tuple(items) | Node::List(items) = &mut rest {
-            items.drain(..count);
-        }
-        Self::of(&rest).ok()
+        let end = self.len().checked_sub(last)?;
+        let kept = end.checked_sub(first)?;
+        let body = self.seq()?;
+        let table = Table::of(self);
+        // Where the item `count` after the one at `from`, itself `index`, is.
+        let start = |from: usize, index: usize, count: usize| match index + count {
+            at if at == body.count => Some(body.end),
+            at if body.width > 0 => body.offset(&self.buffer, at),
+            _ => (0..count).try_fold(from, |at, _| Some(table.part(&body, at)?.end)),
+        };
+        let from = start(body.items, 0, first)?;
+        let to = start(from, first, kept)?;
+        let own = match body.kind {
+            TUPLE => Node::Tuple(Vec::new()),
+            _ => Node::List(Vec::new()),
+        };
+        self.joined(own, iter::once(from..to)).ok()
+    }
+
+    /// `own` with the parts of this composite in `spans` after its own.
+    fn joined<I>(&self, own: Node, spans: I) -> Result<Self, CompositeError>
+    where
+        I: IntoIterator<Item = Range<usize>>,
+    {
+        let of = self.clone();
+        let spans = spans.into_iter().collect();
+        Self::of(&Node::Joined(Box::new(own), Taken { of, spans }))
+    }
+
+    /// Where all its parts are.
+    fn span(&self) -> Range<usize> {
+        self.seq().map_or(0..0, |body| body.items..body.end)
     }
 
     /// A tuple or a list with `items` before its own: refused, as
@@ -427,21 +465,14 @@ impl Composite {
     where
         I: IntoIterator<Item = Value>,
     {
-        let mut all = items
-            .into_iter()
-            .map(|item| node(&item))
-            .collect::<Result<Vec<_>, _>>()?;
-        Self::of(&match self.node() {
-            Node::Tuple(own) => {
-                all.extend(own);
-                Node::Tuple(all)
-            }
-            Node::List(own) => {
-                all.extend(own);
-                Node::List(all)
-            }
+        let own = items.into_iter().map(|item| node(&item));
+        let own = own.collect::<Result<Vec<_>, _>>()?;
+        let own = match self.kind() {
+            CompositeKind::Tuple => Node::Tuple(own),
+            CompositeKind::List => Node::List(own),
             _ => return Err(CompositeError::Malformed),
-        })
+        };
+        self.joined(own, iter::once(self.span()))
     }
 
     /// A map without the entries of `keys`: `None` for one that is no map. Its
@@ -458,18 +489,18 @@ impl Composite {
         let table = Table::of(self);
         let body = self.seq().filter(|body| body.kind == MAP)?;
         let mut at = body.items;
-        let mut kept = Vec::with_capacity(body.count.min(body.end - body.items));
+        let mut kept: Vec<Range<usize>> = Vec::new();
         while at < body.end {
             let part = table.part(&body, at)?;
-            kept.push(!left_out.contains(&part.key?));
+            if !left_out.contains(&part.key?) {
+                match kept.last_mut() {
+                    Some(last) if last.end == at => last.end = part.end,
+                    _ => kept.push(at..part.end),
+                }
+            }
             at = part.end;
         }
-        let Node::Map(entries) = self.node() else {
-            return None;
-        };
-        let entries = entries.into_iter().zip(kept);
-        let entries = entries.filter_map(|(entry, kept)| kept.then_some(entry));
-        Self::of(&Node::Map(entries.collect())).ok()
+        self.joined(Node::Map(Vec::new()), kept).ok()
     }
 
     /// A map with `entries` beside its own: refused, as
@@ -479,13 +510,14 @@ impl Composite {
     where
         I: IntoIterator<Item = (Value, Value)>,
     {
-        let Node::Map(mut all) = self.node() else {
+        if !self.is_map() {
             return Err(CompositeError::Malformed);
-        };
-        for (key, value) in entries {
-            all.push((Atom::from(scalar(&key)?), node(&value)?));
         }
-        Self::of(&Node::Map(all))
+        let mut own = Vec::new();
+        for (key, value) in entries {
+            own.push((Atom::from(scalar(&key)?), node(&value)?));
+        }
+        self.joined(Node::Map(own), iter::once(self.span()))
     }
 
     /// Whether it is a map that holds a value under `key`.

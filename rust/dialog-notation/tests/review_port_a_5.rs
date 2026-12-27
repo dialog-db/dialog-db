@@ -32,7 +32,7 @@ const CLAIMS: &str = r#"(claim (:t/name text) :xyz.t/name)
 /// The relations `select` derives its report in.
 fn reported(document: &str) -> Result<Vec<String>> {
     let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&analyzer, document);
+    let checked = dialog_notation::compiler::check(&analyzer, document);
     let mut found = Vec::new();
     for step in checked.steps() {
         if let Step::Query(query) = step

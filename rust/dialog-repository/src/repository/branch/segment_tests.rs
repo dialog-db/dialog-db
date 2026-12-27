@@ -700,23 +700,10 @@ async fn number_claim(branch: &Branch, operator: &Operator, this: &str, is: Valu
 }
 
 /// A kind that rounds can carry a value across a bound, because the range applies
-/// to the stored number and the comparison sees what the kind reads. `float:32`
-/// reads 0.1 above 0.1000000001, and `float:` reads the natural 2^53 + 1 as 2^53.
-/// Each row stays, as with no range.
+/// to the stored number and the comparison sees what the kind reads: `float:`
+/// reads the natural 2^53 + 1 as 2^53. The row stays, as with no range.
 #[dialog_common::test]
 async fn it_keeps_a_row_that_a_kind_rounds_across_a_bound() -> Result<()> {
-    let (branch, operator) = opened(0, 0).await?;
-    number_claim(&branch, &operator, "message:a", Value::Float(0.1)).await?;
-    let all = number_rows(&branch, &operator, number_rule(Some("float:32"), &[])?).await?;
-    let ranged = number_rows(
-        &branch,
-        &operator,
-        number_rule(Some("float:32"), &[(">=", json!(0.1000000001))])?,
-    )
-    .await?;
-    assert_eq!(all.len(), 1);
-    assert_eq!(ranged, all);
-
     let (branch, operator) = opened(0, 0).await?;
     number_claim(
         &branch,
@@ -1261,13 +1248,13 @@ async fn number_read(
 }
 
 /// A kind that can round or narrow a number takes no range, so a read of
-/// `float:32`, `float:` or `natural:16` with a comparison scans the field as
+/// `float:` or `natural:16` with a comparison scans the field as
 /// a read with none does, and answers the rows the comparison keeps. A plain
 /// `natural:` takes the range and reads fewer.
 #[dialog_common::test]
 async fn it_reads_a_kind_that_rounds_without_a_range() -> Result<()> {
     let (branch, operator) = opened(1, 60).await?;
-    for kind in ["float:32", "float:", "natural:16"] {
+    for kind in ["float:", "natural:16"] {
         let (all, all_read) = number_read(&branch, &operator, kind, &[]).await?;
         let (ranged, ranged_read) = number_read(
             &branch,

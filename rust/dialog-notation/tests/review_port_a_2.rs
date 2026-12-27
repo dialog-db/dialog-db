@@ -86,7 +86,7 @@ async fn a_stored_rule_concluding_a_selects_report_does_not_change_its_answer() 
     let mut notebook = holding().await?;
     let select = "(select (?x :t/name ?a :t/num ?n))";
     let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&analyzer, &format!("{CLAIMS} {select}"));
+    let checked = dialog_notation::compiler::check(&analyzer, &format!("{CLAIMS} {select}"));
     let rule = checked
         .steps()
         .iter()
@@ -129,7 +129,7 @@ async fn a_peers_rule_concluding_a_selects_report_does_not_change_its_answer() -
     let mut notebook = holding().await?;
     let select = "(select (?x :t/name ?a :t/num ?n))";
     let analyzer = dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies());
-    let checked = dialog_notation::check(&analyzer, &format!("{CLAIMS} {select}"));
+    let checked = dialog_notation::compiler::check(&analyzer, &format!("{CLAIMS} {select}"));
     let rule = checked
         .steps()
         .iter()
@@ -250,8 +250,8 @@ async fn serving_changes_only_the_unread_warning() -> Result<()> {
     let serving = dialog_notation::Analyzer::new()?
         .with_policies(dialog_html::policies())
         .serving(["xyz.counter/reset", ":xyz.t/name", "xyz.nothing/here"]);
-    let a = dialog_notation::check(&plain, &text);
-    let b = dialog_notation::check(&serving, &text);
+    let a = dialog_notation::compiler::check(&plain, &text);
+    let b = dialog_notation::compiler::check(&serving, &text);
     let steps = |checked: &dialog_notation::Checked| {
         checked
             .steps()
