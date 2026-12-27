@@ -41,7 +41,7 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
-    (claim :c/other* :the xyz.c/other :as any)
+    (claim :c/other :the xyz.c/other :as any)
     (claim :c/s :the xyz.c/s :as text)
     (claim :c/k :the xyz.c/k :as keyword)
     (claim :c/n :the xyz.c/n :as integer)
@@ -49,11 +49,11 @@ const CLAIMS: &str = "(claim :c/b :the xyz.c/b :as text)
     (claim :c/r :the xyz.c/r :as {:x text})
     (claim :c/card :the xyz.c/card :as {:name text :nick (option text)})
     (claim :c/page :the xyz.c/page :as {:html any})
-    (claim :k/v* :the xyz.k/v :as {:v text})
-    (claim :k/any* :the xyz.k/any :as {:v any})
+    (claim :k/v :the xyz.k/v :as {:v text})
+    (claim :k/any :the xyz.k/any :as {:v any})
     (claim :k/last :the xyz.k/last :as {:at any :item any})
     (claim :k/all :the xyz.k/all :as {:k text :all any})
-    (claim :out/v* :the xyz.out/v :as any)";
+    (claim :out/v :the xyz.out/v :as any)";
 
 /// What a rule is written as, what it concludes at `VALUE` and its
 /// premises at `%`.
@@ -681,7 +681,7 @@ async fn it_keeps_the_ties_of_a_head_that_folds() -> Result<()> {
     let facts = r#"(assert (t:1 :c/b "x" :c/s "x" :c/other* "x")) (assert (t:1 :c/other* "y"))
         (assert (t:2 :c/b "x" :c/s "y" :c/other* "z")) (assert (t:3 :c/b "q"))"#;
     let claims = "(claim :o/a :the xyz.o/a :as any) (claim :o/b :the xyz.o/b :as any) (claim :o/n :the xyz.o/n :as any) (claim :o/page :the xyz.o/page :as any)
-        (claim :c/item* :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
+        (claim :c/item :the xyz.c.item :as {text text}) (assert (t:1 :c/item* {\"one\" \"x\" }))
         (assert (t:1 :c/item* {\"two\" \"y\"}))";
     let gathered =
         "(assert (?t :k/all {:k ?k :all (FOLD ?p)}) (?t :c/b ?k) (?t :c/other* ?p) (?k = ?p))";

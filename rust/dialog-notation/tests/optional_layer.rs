@@ -22,9 +22,9 @@ use session::Notebook;
 /// primary, so `doc:5` alone has a memo in the layer it is shared with.
 const DOCUMENTS: &str = r#"
 (claim :doc/title :the app.doc/title :as text)
-(claim :doc/shared* :the app.doc/shared :as entity)
+(claim :doc/shared :the app.doc/shared :as entity)
 (claim :doc/pick :the app.doc/pick :as entity)
-(claim :doc/lent* :the app.doc/lent :as entity)
+(claim :doc/lent :the app.doc/lent :as entity)
 (claim :doc/note :the app.doc/note :as text)
 (claim :doc/memo :the app.doc/memo :as text)
 (assert (?d :doc/lent* ?l) (?d :doc/shared* ?l))
@@ -76,7 +76,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 at += 1;
                 let rows = match notebook
                     .submit(&format!(
-                        "(claim :row/r{at}* :the demo.row/r{at} :as {{:l entity :n (option text) :t text}})
+                        "(claim :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text) :t text}})
                          (assert (?d :row/r{at}* {{:l ?l :t ?t :n (option ?n)}}) {body})
                          (select (?d :row/r{at}* ?r))"
                     ))
@@ -101,7 +101,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
                 }
                 let rows = match notebook
                     .submit(&format!(
-                        "(claim :seen/s{at}* :the app.seen/s{at} :as text)
+                        "(claim :seen/s{at} :the app.seen/s{at} :as text)
                          (assert (?d :seen/s{at}* ?t) {body})
                          (select (?d :seen/s{at}* ?t))"
                     ))
@@ -127,7 +127,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
             at += 1;
             let rows = match notebook
                 .submit(&format!(
-                    "(claim :row/r{at}* :the demo.row/r{at} :as {{:n (option text) :t text}})
+                    "(claim :row/r{at} :the demo.row/r{at} :as {{:n (option text) :t text}})
                      (assert (?d :row/r{at}* {{:t ?t :n (option ?n)}}) {body})
                      (select (?d :row/r{at}* ?r))"
                 ))
@@ -160,7 +160,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         let body = format!("(?d :doc/title {title}) (?d :doc/shared* ?l) {read}");
         let rows = match notebook
             .submit(&format!(
-                "(claim :row/r{at}* :the demo.row/r{at} :as {{:l entity :n (option text)}})
+                "(claim :row/r{at} :the demo.row/r{at} :as {{:l entity :n (option text)}})
                  (assert (?d :row/r{at}* {{:l ?l :n (option ?n)}}) {body})
                  (select (?d :row/r{at}* ?r))"
             ))
@@ -186,7 +186,7 @@ async fn keeps_every_document<E: Writer>(mut notebook: Notebook<E>) -> Result<()
         at += 1;
         notebook
             .submit(&format!(
-                "(claim :row/r{at}* :the demo.row/r{at} :as {{:a (option text) :l entity :n (option text)}})
+                "(claim :row/r{at} :the demo.row/r{at} :as {{:a (option text) :l entity :n (option text)}})
                  (assert (?d :row/r{at}* {{:l ?l :n (option ?n) :a (option ?a)}}) {body})"
             ))
             .await?;

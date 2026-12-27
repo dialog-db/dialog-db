@@ -223,7 +223,7 @@ async fn finds_a_concept_claimed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         desk.refused(cards).await?,
         Error::Undeclared(name) if name == ":todo/card*"
     ));
-    let claimed = format!("(claim :todo/card* :the app.todo/card :as {{:title text}}) {card}");
+    let claimed = format!("(claim :todo/card :the app.todo/card :as {{:title text}}) {card}");
     desk.submit(&claimed).await?;
     let milk = ["(todo:1 :todo/card* {:title \"milk\"})"];
     assert_eq!(desk.submit(cards).await?, milk);
@@ -348,7 +348,7 @@ async fn types_and_cardinalities<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         Error::Several(..)
     ));
 
-    desk.submit("(claim :badge/tag* :the xyz.badge/tag :as keyword)")
+    desk.submit("(claim :badge/tag :the xyz.badge/tag :as keyword)")
         .await?;
     desk.submit("(assert (b:1 :badge/tag* :old))").await?;
     desk.submit("(assert (b:1 :badge/tag* :new))").await?;
@@ -500,7 +500,7 @@ async fn writes_a_claim_once<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
 async fn says_again_what_was_changed<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     let says = |said: &str| {
         format!(
-            "(claim :my/tag :the app.my/tag :as text) (claim :my/tags* :the app.my/tags :as text)
+            "(claim :my/tag :the app.my/tag :as text) (claim :my/tags :the app.my/tags :as text)
              (claim :todo/title :the app.todo/title :as text {said})"
         )
     };
@@ -1227,7 +1227,7 @@ on_both!(
 /// No document writes what a claim is stored as, whatever it calls the
 /// relation, and nothing of the document that tries is written.
 async fn keeps_its_own<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
-    let text = "(claim :c/v* :the dialog.claim/value :as any) (claim :c/w :the app.c/w :as text)
+    let text = "(claim :c/v :the dialog.claim/value :as any) (claim :c/w :the app.c/w :as text)
          (assert (x:1 :c/w \"a\")) (assert (claim:x :c/v* 1))";
     let mut analyzer = Analyzer::new()?;
     let checked = check_on(&analyzer, desk.branch, text, desk.operator).await?;
@@ -1407,7 +1407,7 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
     for other in [
         "(claim :chat/say :the xyz.chat/say :as {:at natural :text text})",
         "(claim :talk/say :the xyz.chat/say :as {:text text :at natural})",
-        "(claim :chat/say* :the xyz.chat/say :as {:text text :at natural})",
+        "(claim :chat/say :the xyz.chat/say :as {:text text :at natural})",
     ] {
         assert!(same(record, other)?, "{other}");
     }
@@ -1480,7 +1480,7 @@ const ENTITIES: [(&str, &str); 9] = [
         "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
-        "(claim :t/k* :the xyz.t/k :as text)",
+        "(claim :t/k :the xyz.t/k :as text)",
         "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
@@ -1508,7 +1508,7 @@ const ENTITIES: [(&str, &str); 9] = [
         "claim:EUXVzmb48WFbTRgF3q66RtE1n5NtCXWSyNcsYoGApoEr",
     ),
     (
-        "(claim :t/k* :the xyz.t.k :as {position [:a :b]})",
+        "(claim :t/k :the xyz.t.k :as {position [:a :b]})",
         "claim:2s92ajzQbP5guzXX4KE3sfiJUeiVCeA3zMsMnyAGJqji",
     ),
 ];
