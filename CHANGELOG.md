@@ -6313,8 +6313,8 @@ What this changes for you:
   `text/upper-case` or `text/lower-case`, out of more than 32 MiB, on a cycle or
   not. What is written or read is not made, and may be larger.
 - If a rule of yours outside any cycle makes such a value, or a query does, the
-  row that would hold it is missing from the answer: there is no error, and
-  `dialog.rule/error` does not name the rule yet
+  row that would hold it is missing from the answer. There is no error, and the
+  report of the read names the rule
   ([#1746](https://github.com/dialog-db/dialog-db/issues/1746)). The rule's other
   rows answer. A photo that a rule puts into a map counts, so store what is that
   large as a fact and join it where it is read.

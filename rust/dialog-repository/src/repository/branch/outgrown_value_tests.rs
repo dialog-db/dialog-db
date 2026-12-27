@@ -21,7 +21,10 @@ use dialog_query::concept::query::growth::{Limits, SetLimits};
 use dialog_query::error::TypeError;
 use dialog_query::query::{Application, Fold, PremiseQuery};
 use dialog_query::reduce::{Aggregator, Reduce, ReduceEntry};
+use dialog_query::rule::body::WRITES_FORMAT;
+use dialog_query::rule::statement::derives_entities;
 use dialog_query::rule::{DeduceDescriptor, InduceDescriptor};
+use dialog_query::types::Any;
 use dialog_query::unmade::ValueLimit;
 use dialog_query::{DeductiveRule, MapPattern, Premise, Proposition, Term};
 use futures_util::TryStreamExt as _;
@@ -29,7 +32,7 @@ use serde_json::{Value as Json, json};
 
 use crate::helpers::{arrive, test_repo};
 use crate::rules::error::set_aside_attr;
-use crate::{Branch, Download, Entry};
+use crate::{Branch, CommitError, Download, Entry, RuleError};
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -429,6 +432,79 @@ fn it_refuses_a_value_written_past_the_limit() -> Result<()> {
         matches!(&refused, Err(TypeError::Outgrown { limit }) if *limit == depth),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A rule that writes a value past the limit, stored: the commit that would
+/// store it is refused and writes nothing, and one of a peer is set aside
+/// and reported, while the rule beside it answers. The value is a constant
+/// that nests far and the lists around it, as no body that writes every
+/// level itself is read back.
+#[dialog_common::test]
+async fn it_sets_aside_a_stored_rule_written_past_the_limit() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let beside = wrapping()?;
+    let around = 20;
+    let constant = Term::<Any>::Constant(nested(MAX_DEPTH - around)?);
+    let list = (0..=around).fold(
+        serde_json::to_value(constant)?,
+        |inner, _| json!({ "list": [inner] }),
+    );
+    #[derive(serde::Serialize)]
+    struct Body {
+        format: u64,
+        rule: DeduceDescriptor,
+    }
+    let body = Body {
+        format: WRITES_FORMAT,
+        rule: serde_json::from_value(json!({
+            "deduce": [{
+                "attribute": { "the": "s/listed", "cardinality": "many" },
+                "of": var("t"),
+                "is": { "match": list }
+            }],
+            "when": [read("s/holds", "t", "n")]
+        }))?,
+    };
+    let rule: Entity = "rule:deep".parse()?;
+    let mut stored = Changes::new();
+    let source = Value::Bytes(serde_ipld_dagcbor::to_vec(&body)?);
+    put(&mut stored, "dialog.rule/source", "rule:deep", source)?;
+
+    let before = main.revision();
+    let refused = main
+        .transaction()
+        .assert(stored.clone())
+        .commit()
+        .publish()
+        .perform(session)
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(CommitError::InvalidRule { rule: refused, reason: RuleError::IllTyped { .. } })
+                if *refused == rule
+        ),
+        "{refused:?}"
+    );
+    main.refresh(session).await?;
+    assert_eq!(main.revision(), before);
+
+    for derives in derives_entities(&beside) {
+        let derives = Value::Entity(derives);
+        put(&mut stored, "dialog.rule/derives", "rule:deep", derives)?;
+    }
+    beside.assert(&mut stored);
+    put(&mut stored, "s/holds", "t:1", text("flat"))?;
+    arrive(&main, session, stored).await?;
+    main.refresh(session).await?;
+    let (rows, _) = answered(&main, session, &holding("s/listed")?).await?;
+    assert_eq!(rows, BTreeSet::from(["t:1".to_string()]));
+    let (rows, _) = answered(&main, session, &holding("dialog.rule/invalid")?).await?;
+    assert_eq!(rows, BTreeSet::from([rule.to_string()]));
     Ok(())
 }
 
