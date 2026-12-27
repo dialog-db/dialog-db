@@ -3201,8 +3201,11 @@ What this changes for you:
 - A write of facts into a layer the query reads no fact in evaluates nothing
   again, and the poll after it reads nothing of the layer. A commit that writes
   a rule into a layer, or takes one back, notes so beside the layer's pointer in
-  the primary (`dialog.branch/rules`), and a poll reads the note. A poll waits
-  for no round trip more than it did.
+  the primary (`dialog.branch/rules`), and a poll reads the note. A poll that
+  finds no rule changed waits for no round trip more than it did.
+- A poll that finds a rule waits as long as a new query that finds it does:
+  after a pull of the primary alone one round trip more than the poll that missed
+  the rule, and after `Stack::sync` none.
 - A note that a faulty peer wrote wrong, or that an older release did not
   write, can hide a rule for a while.
   `Stack::settle` looks into it once it has delivered, without waiting for it,
