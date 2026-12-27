@@ -400,26 +400,141 @@ async fn it_holds_a_bound_of_a_value_used_nowhere_else() -> Result<()> {
     Ok(())
 }
 
-/// A bound nothing can check is refused when the rule compiles: a value read
-/// under `unless`, and one a head writes as a blank.
+/// A bound on a value read under `unless` is of what is denied: a thing whose
+/// other value lies outside it is kept. So it is however many things are asked
+/// (a few are each looked up, many are joined with one read of the relation),
+/// as a blank, as a variable, tied to a constant or not, and live.
+#[dialog_common::test]
+async fn it_denies_by_a_value_within_the_bound_alone() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let least = json!({ "type": { "int": {} }, ">=": 5 });
+    let denying = |value: Json| {
+        json!({ "unless": [{
+            "assert": { "with": { "value": { "the": "demo.t/other" } } },
+            "where": { "this": { "?": { "name": "this" } }, "value": value }
+        }] })
+    };
+    let blank = keeping(None, None, denying(json!({ "?": { "type": least } })))?;
+    let named = keeping(
+        None,
+        None,
+        denying(json!({ "?": { "name": "value", "type": least } })),
+    )?;
+    let mut tied = denying(json!({ "?": { "name": "value", "type": least } }));
+    tied["when"] = json!([{
+        "assert": "==",
+        "where": { "this": { "?": { "name": "value" } }, "is": 3 }
+    }]);
+    let tied = keeping(None, None, tied)?;
+    for count in [4u128, 40] {
+        // Each thing's own value and its other: one alike and one not, each
+        // on either side of the bound.
+        let facts: Vec<(String, u128, Option<u128>)> = (0..count)
+            .map(|at| {
+                let (value, other) = match at % 4 {
+                    0 => (3, Some(3)),
+                    1 => (7, Some(7)),
+                    2 => (3, Some(7)),
+                    _ => (7, None),
+                };
+                (format!("t:{at}"), value, other)
+            })
+            .collect();
+        let kept = |holds: &dyn Fn(u128, Option<u128>) -> bool| -> Vec<String> {
+            let mut kept: Vec<String> = facts
+                .iter()
+                .filter(|(_, value, other)| holds(*value, *other))
+                .map(|(this, ..)| this.clone())
+                .collect();
+            kept.sort();
+            kept
+        };
+        let within = |other: Option<u128>| other.is_some_and(|other| other >= 5);
+        for (place, rule, answer) in [
+            ("a blank", &blank, kept(&|_, other| !within(other))),
+            (
+                "a variable",
+                &named,
+                kept(&|value, other| !(within(other) && other == Some(value))),
+            ),
+            ("a tied variable", &tied, kept(&|value, _| value == 3)),
+        ] {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            branch
+                .transaction()
+                .assert(rule)
+                .commit()
+                .publish()
+                .perform(&session)
+                .await?;
+            let mut subscription = branch.subscribe(asking()?);
+            let mut transaction = branch.transaction();
+            for (this, value, other) in &facts {
+                for (the, is) in [("demo.t/value", Some(*value)), ("demo.t/other", *other)] {
+                    let Some(is) = is else { continue };
+                    transaction = transaction.assert(AttributeStatement {
+                        the: Relation::from(the.parse::<CorpusRelation>()?),
+                        of: this.parse::<Entity>()?,
+                        is: Value::UnsignedInt(is),
+                        cardinality: Some(Cardinality::One),
+                    });
+                }
+            }
+            transaction.commit().publish().perform(&session).await?;
+            let live = subscription.poll(&session).await?.context("a change")?;
+            let fresh = branch
+                .query()
+                .select(asking()?)
+                .perform(&session)
+                .try_vec()
+                .await?;
+            let names = |answers| rows(answers).into_keys().collect::<Vec<_>>();
+            assert_eq!(names(&fresh), answer, "{place}, of {count}");
+            assert_eq!(names(&live.asserted), answer, "{place}, of {count}, live");
+        }
+    }
+    Ok(())
+}
+
+/// The document of a rule counting each thing's values into `demo.t/kept`,
+/// the count typed `typed`.
+fn counting(typed: Json) -> Json {
+    json!({
+        "deduce": [{
+            "attribute": { "the": "demo.t/kept" },
+            "of": { "?": { "name": "this" } },
+            "is": { "?": { "name": "value", "type": typed } },
+            "fold": { "apply": "count" }
+        }],
+        "when": [{
+            "assert": { "with": { "value": { "the": "demo.t/value" } } },
+            "where": {
+                "this": { "?": { "name": "this" } },
+                "value": { "?": { "name": "value" } }
+            }
+        }]
+    })
+}
+
+/// A bound nothing can check is refused when the rule compiles: of a write
+/// that folds many values into one, and of one whose value nothing gives.
 #[dialog_common::test]
 fn it_refuses_a_bound_nothing_can_check() {
     let least = json!({ "type": { "int": {} }, ">=": 5 });
-    for value in [
-        json!({ "?": { "name": "value", "type": least } }),
-        json!({ "?": { "type": least } }),
-    ] {
-        let denied = keeping(
-            None,
-            None,
-            json!({ "unless": [{
-                "assert": { "with": { "value": { "the": "demo.t/other" } } },
-                "where": { "this": { "?": { "name": "this" } }, "value": value }
-            }] }),
-        );
+    let mut blank = counting(least.clone());
+    blank["deduce"][0]["is"] = json!({ "?": { "type": least } });
+    blank["deduce"][0]
+        .as_object_mut()
+        .expect("a write")
+        .remove("fold");
+    for document in [counting(least), blank] {
+        let refused = serde_json::from_value::<DeduceDescriptor>(document.clone())
+            .expect("the rule reads")
+            .compile();
         assert!(
-            matches!(denied, Err(TypeError::UncheckedBound { .. })),
-            "{value}: {denied:?}"
+            matches!(refused, Err(TypeError::UncheckedBound { .. })),
+            "{document}: {refused:?}"
         );
     }
 }
@@ -444,7 +559,7 @@ fn it_stores_a_bound_as_it_is_written() -> Result<()> {
     assert_ne!(bounded.this(), plain.this(), "the bound is of the rule");
     assert_eq!(
         bounded.this().to_string(),
-        "IDENTITY",
+        "rule:4Dvzb7EtMCZyxn8ESEjb3GGN3m1kzTRoM7JwreZtgape",
         "the identity the rule had before its bound was held"
     );
     Ok(())
@@ -473,23 +588,17 @@ fn bounding(body: &[u8]) -> Result<Vec<u8>> {
     Ok(serde_ipld_dagcbor::to_vec(&json)?)
 }
 
-/// A rule a peer stored that bounds a value it reads under `unless`, which no
-/// check of this release lets through: the branch opens, the rule answers
+/// A rule a peer stored that bounds what it folds, which no check of this
+/// release lets through: the branch opens, the rule answers
 /// nothing and is reported, and a rule beside it answers.
 async fn refused_body_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let denying = |typed: Json| {
-        json!({ "unless": [{
-            "assert": { "with": { "value": { "the": "demo.t/other" } } },
-            "where": {
-                "this": { "?": { "name": "this" } },
-                "value": { "?": { "type": typed } }
-            }
-        }] })
-    };
-    let plain = keeping(None, None, denying(json!({ "type": { "int": {} } })))?;
+    let plain = serde_json::from_value::<DeduceDescriptor>(counting(json!({
+        "type": { "int": {} }
+    })))?
+    .compile()?;
     let body = bounding(&plain.encode())?;
     assert_ne!(body, plain.encode(), "the bound is put in");
     let beside = keeping(

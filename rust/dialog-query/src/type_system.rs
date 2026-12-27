@@ -1418,6 +1418,23 @@ impl Type {
         }
     }
 
+    /// This type with the bounds `other` states, and no other of its
+    /// refinements.
+    pub(crate) fn bounded_as(self, other: &Type) -> Self {
+        let Some(interval) = other
+            .refinement()
+            .and_then(|refinement| refinement.interval.clone())
+        else {
+            return self;
+        };
+        let (primitive, mut refinement) = match self {
+            Type::Primitive(primitive) => (primitive, Refinement::default()),
+            Type::Refined(primitive, refinement) => (primitive, refinement),
+        };
+        refinement.interval = Some(interval);
+        Type::Refined(primitive, refinement)
+    }
+
     /// Whether this type reads every number as a float, the natural
     /// 2^53 + 1 as 2^53. A number written out is compared with what such a
     /// type reads as the value the type would read of it. The literal

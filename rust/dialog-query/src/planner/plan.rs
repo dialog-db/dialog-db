@@ -3,7 +3,7 @@ use crate::attribute::Cardinality;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
-use crate::constraint::{Constraint, Equality};
+use crate::constraint::{Constraint, Equality, TypeOf};
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
 use crate::formula::query::FormulaQuery;
@@ -19,6 +19,7 @@ use crate::rule::types::TypeEnv;
 use crate::schema::Requirement;
 use crate::selection::Match;
 use crate::selection::Selection;
+use crate::stated;
 use crate::try_stream;
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
@@ -322,6 +323,40 @@ impl Plan {
         proposition.slots().iter().filter_map(Check::of).collect()
     }
 
+    /// This step, the inner one of a negation, without the bounds its terms
+    /// state in their types, and the predicates holding them (see
+    /// [`stated`](crate::stated)).
+    fn denying(self) -> Result<(Self, Vec<TypeOf>), EvaluationError> {
+        // Asked of the terms where they are: nearly every step states none.
+        let states = match &self {
+            Plan::Concept(_, query) if !query.terms.has_shapes() => query
+                .terms
+                .iter()
+                .any(|(_, term)| stated::interval(term).is_some()),
+            Plan::Scan(_, query) => {
+                stated::interval(query.is()).is_some()
+                    || stated::interval(query.of()).is_some()
+                    || stated::interval(query.the()).is_some()
+            }
+            _ => true,
+        };
+        if !states {
+            return Ok((self, Vec::new()));
+        }
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
+            self.as_premise();
+        let denied = stated::denied(&proposition).map_err(|error| EvaluationError::Planning {
+            message: error.to_string(),
+        })?;
+        Ok(match denied {
+            Some((bare, bounds)) => {
+                let header = self.header().clone();
+                (Self::lower_proposition(bare, header), bounds)
+            }
+            None => (self, Vec::new()),
+        })
+    }
+
     /// Whether this step can answer one binding with several rows: once for
     /// each value, entity or key a blank of its meets. Each such step
     /// multiplies the rows of the others.
@@ -478,8 +513,11 @@ where
         if candidates.is_empty() {
             return;
         }
+        // A bound the premise states is asked of what it reads: a fact
+        // whose value lies outside it denies nothing.
+        let (inner, bounds) = inner.denying()?;
         let bulk = if candidates.len() >= BULK_NEGATION {
-            negate_in_bulk(&inner, &candidates, env, &descent).await?
+            negate_in_bulk(&inner, &bounds, &candidates, env, &descent).await?
         } else {
             None
         };
@@ -517,6 +555,9 @@ where
         let mut matched: HashSet<usize> = HashSet::new();
         while let Some(result) = output.try_next().await? {
             let mut result = result;
+            if !bounds.iter().all(|bound| bound.bounds(&result)) {
+                continue;
+            }
             if let Some(caller) = result.take_caller() {
                 matched.insert(Arc::as_ptr(&caller) as usize);
             }
@@ -539,6 +580,7 @@ where
 /// value, in which case the per-candidate evaluation decides.
 async fn negate_in_bulk<'a, Env>(
     inner: &Plan,
+    bounds: &[TypeOf],
     candidates: &[Match],
     env: &'a Env,
     descent: &Descent<'a>,
@@ -649,7 +691,9 @@ where
         if *read > limit {
             return Ok(None);
         }
-        if let Some(found) = key(&row) {
+        if bounds.iter().all(|bound| bound.bounds(&row))
+            && let Some(found) = key(&row)
+        {
             present.insert(found);
         }
     }
@@ -743,7 +787,7 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
     };
     let membership = own.primitive_part();
     let kept = membership.intersect(tied.primitive_part())?;
-    (kept != membership).then(|| Kind::from(kept))
+    (kept != membership).then(|| Kind::from(kept).bounded_as(own))
 }
 
 /// `constraint` with each number written out on one side of a comparison

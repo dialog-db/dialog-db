@@ -2297,13 +2297,11 @@ What this changes for you:
 - The bound is asked of the value that is read. A cell of one value elects it
   first, so a newest 3 is not replaced by an older 7, and the value is taken as
   the type reads it: 5.5 read as an integer is 5, and is at least 5.
-- `unless` of a `type` premise denies the values within the bound alone. Under
-  "unless an integer at least 5", a 3 was held back and is concluded.
+- `unless` denies by the values within the bound alone. Under "unless its size
+  is an integer at least 5", a thing of size 3 was held back and is concluded.
 - **A bound that nothing can check is refused**, with
-  `TypeError::UncheckedBound`: on a value read under `unless`, and on a value a
-  head writes as a blank or may be missing. Conclude the values within the
-  bound with a rule of its own and deny that, or ask the value's `type` in the
-  body.
+  `TypeError::UncheckedBound`: in a head, on a blank, on a value a match may
+  lack, and on a value that is folded. Ask the value's `type` in the body.
 - A `ConceptQuery` or a `PremiseQuery` whose terms state a bound holds it too.
   An attribute query you build in Rust and run by itself does not: the interval
   of its type is the range it scans, and what lies outside is yours to filter.
@@ -19043,9 +19041,9 @@ and names the rule.
   identity, and answers only what lies within the bound; nothing is rewritten,
   and `Branch::upgrade_rules` has nothing to do for it. The release before
   reads the same body and ignores the bound, so two replicas on different
-  releases answer such a rule apart. One that states a bound on a value it
-  reads under `unless` is set aside, reported under `dialog.rule/invalid`, and
-  answers nothing.
+  releases answer such a rule apart. One that states a bound no match can be
+  asked (on a value its head folds, leaves blank or may lack) is set aside,
+  reported under `dialog.rule/invalid`, and answers nothing.
 - A form that holds `...` among the parts of a list, a set or a call, with
   or without a backtick before it, has another value, and so another
   entity, when this release reads its text. No release before this one

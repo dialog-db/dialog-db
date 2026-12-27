@@ -84,6 +84,17 @@ impl TypeOf {
         params
     }
 
+    /// Whether the value `row` holds, one the kind read, lies within the
+    /// bounds the kind states, as the kind reads it. A row holding no value
+    /// lies outside none.
+    pub(crate) fn bounds(&self, row: &Match) -> bool {
+        let Ok(Binding::Present(value)) = row.lookup(&self.of) else {
+            return true;
+        };
+        let read = self.is.view(value.clone()).unwrap_or(value);
+        within(&self.is, &read, self.is.reads_floats())
+    }
+
     /// Evaluate: filter rows whose value does not inhabit the kind.
     ///
     /// - `Present(v)`: yield iff `v` inhabits the kind
