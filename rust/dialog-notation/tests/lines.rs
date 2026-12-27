@@ -25,8 +25,8 @@ async fn it_writes_a_domain_through_a_line_in_every_write() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :n/v :the xyz.n/v :as integer)
-             (claim :n/w :the xyz.n/w :as integer)
+            "(claim (:n/v integer) :xyz.n/v)
+             (claim (:n/w integer) :xyz.n/w)
              (assert (x:1 :n/v 3))
              (assert (x:1 :n/v 4))",
         )
@@ -54,8 +54,8 @@ async fn it_derives_a_domain_through_a_line() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :n/v :the xyz.n/v :as integer)
-             (claim :out/v :the xyz.out/v :as integer)
+            "(claim (:n/v integer) :xyz.n/v)
+             (claim (:out/v integer) :xyz.out/v)
              (deduce (?t :out/v ?v) (?t :n/v ?v))
              (assert (x:1 :n/v 3))",
         )
@@ -74,9 +74,9 @@ async fn it_elects_a_derived_attributes_value_as_a_line_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :item/list :the xyz.item/list :as entity)
-             (claim :item/size :the xyz.item/size :as integer)
-             (claim :list/size* :the xyz.list/size :as integer)
+            "(claim (:item/list entity) :xyz.item/list)
+             (claim (:item/size integer) :xyz.item/size)
+             (claim (:list/size* integer) :xyz.list/size)
              (deduce (?l :list/size* ?n)
                (?i :item/list ?l)
                (?i :item/size ?n))
@@ -102,9 +102,9 @@ async fn it_lists_a_derived_attributes_cases_as_a_line_does() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :item/list :the xyz.item/list :as entity)
-             (claim :item/state :the xyz.item/state :as [:open :done])
-             (claim :list/state* :the xyz.list/state :as [:open :done])
+            "(claim (:item/list entity) :xyz.item/list)
+             (claim (:item/state [:open :done]) :xyz.item/state)
+             (claim (:list/state* [:open :done]) :xyz.list/state)
              (deduce (?l :list/state* ?s)
                (?i :item/list ?l)
                (?i :item/state ?s))
@@ -132,9 +132,9 @@ async fn it_elects_a_derived_attributes_cases_by_their_listing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            "(claim :item/list :the xyz.item/list :as entity)
-             (claim :item/state :the xyz.item/state :as [:open :done])
-             (claim :list/state* :the xyz.list/state :as [:open :done])
+            "(claim (:item/list entity) :xyz.item/list)
+             (claim (:item/state [:open :done]) :xyz.item/state)
+             (claim (:list/state* [:open :done]) :xyz.list/state)
              (deduce (?l :list/state* ?s)
                (?i :item/list ?l)
                (?i :item/state ?s))

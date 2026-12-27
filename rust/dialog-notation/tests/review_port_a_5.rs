@@ -22,8 +22,8 @@ use session::{Notebook, leaks};
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
-    (claim :t/num :the xyz.t/num :as integer)
+const CLAIMS: &str = r#"(claim (:t/name text) :xyz.t/name)
+    (claim (:t/num integer) :xyz.t/num)
     (assert (x:1 :t/name "A"))
     (assert (x:2 :t/name "C"))
     (assert (x:1 :t/num 7))

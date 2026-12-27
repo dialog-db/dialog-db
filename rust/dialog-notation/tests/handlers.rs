@@ -18,13 +18,13 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-(claim :app/name :the app.app/name :as text)
-(claim :app/button :the app.app/button :as {:html any})
-(claim :item/title :the app.item/title :as text)
-(claim :item/done :the app.item/done :as boolean)
-(claim :item/button :the app.item/button :as any)
-(claim :item/widget :the app.item/widget :as {:html any})
-(claim :item/check :the app.item/check :as {:item entity :done boolean})"#;
+(claim (:app/name text) :app.app/name)
+(claim (:app/button {:html any}) :app.app/button)
+(claim (:item/title text) :app.item/title)
+(claim (:item/done boolean) :app.item/done)
+(claim (:item/button any) :app.item/button)
+(claim (:item/widget {:html any}) :app.item/widget)
+(claim (:item/check {:item entity :done boolean}) :app.item/check)"#;
 
 /// A handler as each spelling writes it, `KEY` the key and `SEND` the
 /// send of `item:1` checked.

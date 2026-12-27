@@ -14,12 +14,12 @@ use dialog_notation::{Analyzer, Error};
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/one :the xyz.c/one :as any)
-    (claim :c/any :the xyz.c/any :as any)
-    (claim :c/two :the xyz.c/two :as any)
-    (claim :c/two :the xyz.c/words :as text)
-    (claim :c/r :the xyz.c/r :as {:m any})
-    (claim :out/v* :the xyz.out/v :as any)";
+const CLAIMS: &str = "(claim (:c/one any) :xyz.c/one)
+    (claim (:c/any any) :xyz.c/any)
+    (claim (:c/two any) :xyz.c/two)
+    (claim (:c/two text) :xyz.c/words)
+    (claim (:c/r {:m any}) :xyz.c/r)
+    (claim (:out/v* any) :xyz.out/v)";
 
 /// What `text` is refused with beside [`CLAIMS`]; `None` where it is not.
 fn refusal(text: &str) -> Result<Option<Error>> {

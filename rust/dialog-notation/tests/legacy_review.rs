@@ -17,19 +17,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/n :the xyz.src/n :as natural)
-(claim :src/i :the xyz.src/i :as integer)
-(claim :src/f :the xyz.src/f :as float)
-(claim :src/any :the xyz.src/any :as any)
-(claim :dst/n :the xyz.dst/n :as natural)
-(claim :dst/i :the xyz.dst/i :as integer)
-(claim :dst/f :the xyz.dst/f :as float)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/t :the xyz.dst/t :as text)
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/n :the xyz.app/n :as {:n natural})
-(claim :app/t :the xyz.app/t :as {:t text})"#;
+(claim (:src/n natural) :xyz.src/n)
+(claim (:src/i integer) :xyz.src/i)
+(claim (:src/f float) :xyz.src/f)
+(claim (:src/any any) :xyz.src/any)
+(claim (:dst/n natural) :xyz.dst/n)
+(claim (:dst/i integer) :xyz.dst/i)
+(claim (:dst/f float) :xyz.dst/f)
+(claim (:dst/f2 float) :xyz.dst/f2)
+(claim (:dst/t text) :xyz.dst/t)
+(claim (:app/title text) :xyz.app/title)
+(claim (:app/page {:html any}) :xyz.app/page)
+(claim (:app/n {:n natural}) :xyz.app/n)
+(claim (:app/t {:t text}) :xyz.app/t)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let analyzer = Analyzer::new()
@@ -237,8 +237,8 @@ async fn it_narrows_a_read_of_any_through_an_alias() -> Result<()> {
 /// declaration").
 #[dialog_common::test]
 fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
-    let document = "(claim :mail/send :the xyz.mail/send :as {:to text})
-(claim :mail/relay :the xyz.mail/relay :as {:to text})
+    let document = "(claim (:mail/send {:to text}) :xyz.mail/send)
+(claim (:mail/relay {:to text}) :xyz.mail/relay)
 (induce {:when   #{(?i :mail/send! {:to ?t})}
          :assert #{(?i :mail/relay {:to ?t} :in channel:outbox)}})";
     let refused = refusals(document);

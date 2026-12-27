@@ -47,14 +47,14 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// To-dos, two causes declared in no layer, sent and read through `!`,
 /// and the relations their effects write.
-const CLAIMS: &str = r#"(claim :todo/title :the app.todo/title :as text)
-(claim :todo/status :the app.todo/status :as boolean)
-(claim :todo/seen :the app.todo/seen :as boolean)
-(claim :todo/toggle :the app.todo/toggle :as {:item entity})
-(claim :todo/rename :the app.todo/rename :as {:item entity :title text})
-(claim :rule/name* :the dialog.meta/name :as any)
-(claim :rule/trigger* :the dialog.rule/trigger :as any)
-(claim :rule/source* :the dialog.rule/source :as any)"#;
+const CLAIMS: &str = r#"(claim (:todo/title text) :app.todo/title)
+(claim (:todo/status boolean) :app.todo/status)
+(claim (:todo/seen boolean) :app.todo/seen)
+(claim (:todo/toggle {:item entity}) :app.todo/toggle)
+(claim (:todo/rename {:item entity :title text}) :app.todo/rename)
+(claim (:rule/name* any) :dialog.meta/name)
+(claim (:rule/trigger* any) :dialog.rule/trigger)
+(claim (:rule/source* any) :dialog.rule/source)"#;
 
 /// Flips a to-do's status when it is toggled.
 const FLIP: &str = r#"(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
@@ -188,8 +188,8 @@ async fn an_effect_fires_as_the_induce_it_expands_to() -> Result<()> {
 /// fires on the entries it reads and on no other.
 #[dialog_common::test]
 async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> Result<()> {
-    const TAGS: &str = "(claim :todo/tags* :the app.todo.tags :as {text any})
-(claim :todo/home* :the app.todo/home :as any)";
+    const TAGS: &str = "(claim (:todo/tags* {text any}) :app.todo.tags)
+(claim (:todo/home* any) :app.todo/home)";
     let mut analyzer = analyzer()?;
     let claims = check(&analyzer, TAGS);
     assert!(claims.refusals().next().is_none());
@@ -246,8 +246,8 @@ async fn a_trigger_naming_an_entry_no_premise_reads_is_untriggered() -> Result<(
     let mut analyzer = analyzer()?;
     let claims = check(
         &analyzer,
-        "(claim :todo/tags* :the app.todo.tags :as {text any})
-(claim :todo/home* :the app.todo/home :as any)",
+        "(claim (:todo/tags* {text any}) :app.todo.tags)
+(claim (:todo/home* any) :app.todo/home)",
     );
     assert!(claims.refusals().next().is_none());
     analyzer.applied(&claims);
@@ -1078,8 +1078,8 @@ async fn it_finds_an_effect_stored_with_its_name_on_a_filesystem_branch() -> Res
 
 /// Claims of one short name kept under two attributes, `:todo/x` told
 /// apart by its record.
-const TWO_X: &str = r#"(claim :todo/x :the app.x/a :as {:a text})
-(claim :todo/x :the app.x/b :as {:b text})"#;
+const TWO_X: &str = r#"(claim (:todo/x {:a text}) :app.x/a)
+(claim (:todo/x {:b text}) :app.x/b)"#;
 
 /// A trigger of a short name that names two attributes is refused at the
 /// check, `Error::Ambiguous`, naming both: an `induce`'s `:on` its

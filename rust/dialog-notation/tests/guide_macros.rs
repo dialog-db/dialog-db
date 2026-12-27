@@ -12,7 +12,7 @@ use dialog_notation::{Analyzer, Error, Severity};
 mod driven;
 
 const GREET: &str = r#"
-(claim :app/greeting :the demo.app/greeting :as text)
+(claim (:app/greeting text) :demo.app/greeting)
 
 (concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
@@ -24,8 +24,8 @@ const GREET_AS: &str = r#"
 "#;
 
 const PERSON: &str = r#"
-(claim :app/name :the demo.app/name :as text)
-(claim :app/nick :the demo.app/nick :as (option text))
+(claim (:app/name text) :demo.app/name)
+(claim (:app/nick (option text)) :demo.app/nick)
 
 (concept (?form :syntax-expansion* `(assert (?who :app/name ?name :app/nick (option ?nick))))
   (?form :syntax-form `(app/person ?who {:name ?name :nick (option ?nick)})))
@@ -43,7 +43,7 @@ const NUMBER: &str = r#"
 "#;
 
 const TAGGED: &str = r#"
-(claim :todo/tag :the demo.todo/tag :as keyword)
+(claim (:todo/tag keyword) :demo.todo/tag)
 
 (concept (?form :syntax-expansion* `(assert (?t :todo/tag ?k)))
   (?form :syntax-form `(app/tagged ?t ?k))
@@ -51,7 +51,7 @@ const TAGGED: &str = r#"
 "#;
 
 const MEMO: &str = r#"
-(claim :memo/text :the demo.memo/text :as text)
+(claim (:memo/text text) :demo.memo/text)
 
 (concept (?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
   (?form :syntax-form `(app/memo-kind ?name)))
@@ -141,7 +141,7 @@ async fn it_refuses_what_the_chapter_says_is_refused() -> Result<()> {
         "{refused:?}"
     );
 
-    let unclaimed = GREET.replace("(claim :app/greeting :the demo.app/greeting :as text)", "");
+    let unclaimed = GREET.replace("(claim (:app/greeting text) :demo.app/greeting)", "");
     let (refused, _) = said(&unclaimed).await?;
     assert!(
         matches!(refused.as_slice(), [Error::Unclaimed(name)] if name == ":app/greeting"),

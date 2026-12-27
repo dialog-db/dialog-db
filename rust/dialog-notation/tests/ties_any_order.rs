@@ -38,14 +38,14 @@ const TYPES: [(&str, &str); 8] = [
 
 fn claims() -> String {
     let mut claims = String::from(
-        "(claim :app/button :the xyz.app/button :as {:html any}) (claim :c/label :the xyz.c/label :as text)
-         (claim :c/s* :the xyz.c/s :as text)",
+        "(claim (:app/button {:html any}) :xyz.app/button) (claim (:c/label text) :xyz.c/label)
+         (claim (:c/s* text) :xyz.c/s)",
     );
     for (name, kind) in TYPES {
         claims.push_str(&format!(
-            " (claim :c/{name} :the xyz.c/{name} :as {kind})
-             (claim :out/{name} :the xyz.out/{name} :as {kind})
-             (claim :send/{name} :the xyz.send/{name} :as {{:x {kind}}})"
+            " (claim (:c/{name} {kind}) :xyz.c/{name})
+             (claim (:out/{name} {kind}) :xyz.out/{name})
+             (claim (:send/{name} {{:x {kind}}}) :xyz.send/{name})"
         ));
     }
     claims
@@ -746,8 +746,8 @@ fn it_refuses_a_tie_by_written_claims_alone() -> Result<()> {
     ];
     for (claim, refused) in [
         ("", false),
-        ("(claim :k/made :the xyz.k/made :as {:v text})", true),
-        ("(claim :k/made :the xyz.k/made :as {:v natural})", false),
+        ("(claim (:k/made {:v text}) :xyz.k/made)", true),
+        ("(claim (:k/made {:v natural}) :xyz.k/made)", false),
     ] {
         // A concept whose body gives a text fits no claim of a natural, so
         // there the claim stands alone.
@@ -774,8 +774,8 @@ fn it_refuses_a_tie_by_written_claims_alone() -> Result<()> {
 /// Two claims of one name for attributes of two types: a text and a
 /// natural.
 const TWO: [&str; 2] = [
-    "(claim :d/x :the one.d/x :as text)",
-    "(claim :d/x :the two.d/x :as natural)",
+    "(claim (:d/x text) :one.d/x)",
+    "(claim (:d/x natural) :two.d/x)",
 ];
 
 /// Of a name with two claims a tie is checked by the one the read means,
@@ -839,7 +839,7 @@ fn it_refuses_a_tie_alike_whichever_claim_came_first() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
     let (mut here, mut there) = Notebook::open_two().await?;
-    let shared = "(claim :c/tag* :the xyz.c/tag :as text) (claim :out/a* :the xyz.out/a :as any)";
+    let shared = "(claim (:c/tag* text) :xyz.c/tag) (claim (:out/a* any) :xyz.out/a)";
     here.submit(&format!("{shared} {}", TWO[1])).await?;
     here.submit(
         "(deduce (?c :out/a* ?b) (?c :d/x ?a) (?c :c/tag* (count ?b)) (?a = ?b))
@@ -864,7 +864,7 @@ async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
     here.branch.refresh(&here.operator).await?;
     // What the peer wrote is here, read by a name of this side's own.
     let (arrived, _) = here
-        .submit("(claim :e/x :the one.d/x :as text) (select (?c :e/x ?x))")
+        .submit("(claim (:e/x text) :one.d/x) (select (?c :e/x ?x))")
         .await?;
     assert_eq!(arrived.len(), 1, "{arrived:?}");
     let (after, _) = here.submit(ask).await?;
@@ -877,9 +877,9 @@ async fn it_keeps_an_accepted_tie_once_a_peers_claim_arrives() -> Result<()> {
 /// written out, in a rule and in a select.
 #[dialog_common::test]
 fn it_says_the_same_of_two_types_in_any_order() -> Result<()> {
-    let claims = "(claim :w/any :the mt.w/any :as any) (claim :w/text :the mt.w/text :as text)
-         (claim :w/one :the mt.w/one :as keyword) (claim :w/n :the mt.w/n :as natural)
-         (claim :w/out* :the mt.w/out :as any)";
+    let claims = "(claim (:w/any any) :mt.w/any) (claim (:w/text text) :mt.w/text)
+         (claim (:w/one keyword) :mt.w/one) (claim (:w/n natural) :mt.w/n)
+         (claim (:w/out* any) :mt.w/out)";
     for body in [
         ["(?t :w/any (text ?v))", "(?v = :done)", "(?t :w/one ?k)"],
         ["(?t :w/text ?v)", "(?v = ?w)", "(?t :w/one ?w)"],

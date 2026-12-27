@@ -361,7 +361,7 @@ pub const CORPUS: &[Macro] = &[
         name: "go-page",
         source: "tests/display_macro.rs (`app/go-page`)",
         old: r#"(deduce {:when #{(expand (app/go-page ?p ?t ?m))}
-         :assert #{(syntax (claim :app/go :the demo.app/go :as {:page entity}))
+         :assert #{(syntax (claim (:app/go {:page entity}) :demo.app/go))
                    (syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}
          :name :go-page})"#,
         new: r#"(deduce {:when #{(?f :syntax-form `(app/go-page ?p ?t ?m))}
@@ -701,11 +701,11 @@ const CORE_FORM_CASES: &[Case] = &[
 /// form writes is no longer chosen by the order of rules, so both are
 /// read into the same facts of the form.
 const CORE_FORM: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
-(claim :app.do/derive* :the app.do.form/derive :as any)
-(claim :app.do/writes* :the app.do.form/writes :as boolean)
-(claim :app.do/derives* :the app.do.form/derives :as boolean)
+(claim (:app.do/assert* any) :app.do.form/assert)
+(claim (:app.do/retract* any) :app.do.form/retract)
+(claim (:app.do/derive* any) :app.do.form/derive)
+(claim (:app.do/writes* boolean) :app.do.form/writes)
+(claim (:app.do/derives* boolean) :app.do.form/derives)
 
 (concept (?f :app.do/assert* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
@@ -757,11 +757,11 @@ const CORE_FORM: &str = r#"
 /// The `effect` of the prelude with no formula: each part of its body is
 /// told by its shape, and each kind gathered.
 const EFFECT: &str = r#"
-(claim :syntax.effect/assert* :the syntax.of.effect/assert :as any)
-(claim :syntax.effect/retract* :the syntax.of.effect/retract :as any)
-(claim :syntax.effect/premise* :the syntax.of.effect/premise :as any)
-(claim :syntax.effect/write* :the syntax.of.effect/write :as any)
-(claim :syntax.effect/writes* :the syntax.of.effect/writes :as boolean)
+(claim (:syntax.effect/assert* any) :syntax.of.effect/assert)
+(claim (:syntax.effect/retract* any) :syntax.of.effect/retract)
+(claim (:syntax.effect/premise* any) :syntax.of.effect/premise)
+(claim (:syntax.effect/write* any) :syntax.of.effect/write)
+(claim (:syntax.effect/writes* boolean) :syntax.of.effect/writes)
 
 (concept (?f :syntax.effect/assert* ?fact)
   (?f :syntax-form `(effect _ ... ?body))

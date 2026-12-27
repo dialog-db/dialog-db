@@ -29,48 +29,48 @@
 ; reads such a field's newest claim. YAML 21-91.
 
 ; The workbook's display name.
-(claim :table/name :the xyz.tonk.table/name :as text)
+(claim (:table/name text) :xyz.tonk.table/name)
 
 ; The workbook a sheet belongs to. YAML 25.
-(claim :sheet/table :the xyz.tonk.table.sheet/table :as entity)
+(claim (:sheet/table entity) :xyz.tonk.table.sheet/table)
 
 ; The sheet's display name. YAML 30.
-(claim :sheet/name :the xyz.tonk.table.sheet/name :as text)
+(claim (:sheet/name text) :xyz.tonk.table.sheet/name)
 
 ; Lexicographic key ordering sheets in the tab strip. YAML 35.
-(claim :sheet/order :the xyz.tonk.table.sheet/order :as text)
+(claim (:sheet/order text) :xyz.tonk.table.sheet/order)
 
 ; The sheet a cell belongs to. YAML 40.
-(claim :cell/sheet :the xyz.tonk.table.cell/sheet :as entity)
+(claim (:cell/sheet entity) :xyz.tonk.table.cell/sheet)
 
 ; The cell's A1-style address ("B2"). YAML 45.
-(claim :cell/at :the xyz.tonk.table.cell/at :as text)
+(claim (:cell/at text) :xyz.tonk.table.cell/at)
 
 ; The cell's raw user input, a formula ("=B2*C2") or a literal ("3.5",
 ; "Widget"). Never the computed value: values are derived by the engine on
 ; every replica. YAML 50.
-(claim :cell/content :the xyz.tonk.table.cell/content :as text)
+(claim (:cell/content text) :xyz.tonk.table.cell/content)
 
 ; Optional style JSON (font/fill/format), absent when plain. YAML 58.
-(claim :cell/style :the xyz.tonk.table.cell/style :as text)
+(claim (:cell/style text) :xyz.tonk.table.cell/style)
 
 ; The sheet a sized column belongs to. YAML 63.
-(claim :column/sheet :the xyz.tonk.table.column/sheet :as entity)
+(claim (:column/sheet entity) :xyz.tonk.table.column/sheet)
 
 ; The column's letters ("B"). YAML 68.
-(claim :column/at :the xyz.tonk.table.column/at :as text)
+(claim (:column/at text) :xyz.tonk.table.column/at)
 
 ; The column's width in px, as decimal text. YAML 73.
-(claim :column/width :the xyz.tonk.table.column/width :as text)
+(claim (:column/width text) :xyz.tonk.table.column/width)
 
 ; The sheet a sized row belongs to. YAML 78.
-(claim :row/sheet :the xyz.tonk.table.row/sheet :as entity)
+(claim (:row/sheet entity) :xyz.tonk.table.row/sheet)
 
 ; The row's 1-based number, as text ("2"). YAML 83.
-(claim :row/at :the xyz.tonk.table.row/at :as text)
+(claim (:row/at text) :xyz.tonk.table.row/at)
 
 ; The row's height in px, as decimal text. YAML 88.
-(claim :row/height :the xyz.tonk.table.row/height :as text)
+(claim (:row/height text) :xyz.tonk.table.row/height)
 
 ; Concepts: each of the YAML's concepts read whole, a record of its
 ; fields. A field's own fact is written and read through its claim, so
@@ -118,42 +118,43 @@
 
 ; Create a sheet in workbook `table`, named `name`, at tab-strip order
 ; `order` (computed by the element).
-(claim :table/create-sheet :the xyz.tonk.table/create-sheet
-  :as {:table entity :name text :order text :time natural})
+(claim (:table/create-sheet {:table entity :name text :order text :time natural})
+  :xyz.tonk.table/create-sheet)
 
 ; Rename `sheet` to `name`.
-(claim :table/rename-sheet :the xyz.tonk.table/rename-sheet
-  :as {:sheet entity :name text})
+(claim (:table/rename-sheet {:sheet entity :name text})
+  :xyz.tonk.table/rename-sheet)
 
 ; Set a previously-empty cell (mints its claim): its sheet, its A1-style
 ; address and its raw input.
-(claim :table/create-cell :the xyz.tonk.table/create-cell
-  :as {:sheet entity :at text :content text :time natural})
+(claim (:table/create-cell {:sheet entity :at text :content text :time natural})
+  :xyz.tonk.table/create-cell)
 
 ; Replace `cell`'s raw input.
-(claim :table/edit-cell :the xyz.tonk.table/edit-cell
-  :as {:cell entity :content text})
+(claim (:table/edit-cell {:cell entity :content text})
+  :xyz.tonk.table/edit-cell)
 
 ; Empty `cell` (retracts it from the sheet).
-(claim :table/clear-cell :the xyz.tonk.table/clear-cell :as {:cell entity})
+(claim (:table/clear-cell {:cell entity})
+  :xyz.tonk.table/clear-cell)
 
 ; Size a previously-default column (mints its claim): its sheet, its
 ; letters and its width in px, as decimal text.
-(claim :table/create-column :the xyz.tonk.table/create-column
-  :as {:sheet entity :at text :width text :time natural})
+(claim (:table/create-column {:sheet entity :at text :width text :time natural})
+  :xyz.tonk.table/create-column)
 
 ; Change `column`'s width.
-(claim :table/resize-column :the xyz.tonk.table/resize-column
-  :as {:column entity :width text})
+(claim (:table/resize-column {:column entity :width text})
+  :xyz.tonk.table/resize-column)
 
 ; Size a previously-default row (mints its claim): its sheet, its number
 ; and its height in px, as decimal text.
-(claim :table/create-row :the xyz.tonk.table/create-row
-  :as {:sheet entity :at text :height text :time natural})
+(claim (:table/create-row {:sheet entity :at text :height text :time natural})
+  :xyz.tonk.table/create-row)
 
 ; Change `row`'s height.
-(claim :table/resize-row :the xyz.tonk.table/resize-row
-  :as {:row entity :height text})
+(claim (:table/resize-row {:row entity :height text})
+  :xyz.tonk.table/resize-row)
 
 ; Rules.
 

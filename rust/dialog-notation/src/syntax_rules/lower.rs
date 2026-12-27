@@ -107,14 +107,14 @@ pub const FITS: &str = "syntax-rule/fits*";
 /// form's facts, the patterns it is said to fit, and what a rule
 /// concludes about a form.
 pub const CLAIMS: &str = r#"
-(claim :syntax-rule/fits* :the syntax.rule/fits :as text)
-(claim :syntax-rule/expansion* :the syntax.rule/expansion :as any)
-(claim :syntax-rule/claim* :the syntax.rule/claim :as any)
-(claim :syntax-rule/induction* :the syntax.rule/induction :as any)
-(claim :syntax-rule/deduction* :the syntax.rule/deduction :as any)
-(claim :syntax-rule/error* :the syntax.rule/error :as any)
-(claim :syntax-rule/warning* :the syntax.rule/warning :as any)
-(claim :syntax-rule/origin* :the syntax.rule/origin :as any)
+(claim (:syntax-rule/fits* text) :syntax.rule/fits)
+(claim (:syntax-rule/expansion* any) :syntax.rule/expansion)
+(claim (:syntax-rule/claim* any) :syntax.rule/claim)
+(claim (:syntax-rule/induction* any) :syntax.rule/induction)
+(claim (:syntax-rule/deduction* any) :syntax.rule/deduction)
+(claim (:syntax-rule/error* any) :syntax.rule/error)
+(claim (:syntax-rule/warning* any) :syntax.rule/warning)
+(claim (:syntax-rule/origin* any) :syntax.rule/origin)
 "#;
 
 /// The namespaces of the relations the driver keeps for itself, as a
@@ -212,7 +212,7 @@ pub const LATER: &str = "syntax-rule/later*";
 
 /// The claim of [`LATER`], beside [`CLAIMS`] where a rule reads the
 /// origin.
-pub const LATER_CLAIMS: &str = "(claim :syntax-rule/later* :the syntax.rule/later :as any)\n";
+pub const LATER_CLAIMS: &str = "(claim (:syntax-rule/later* any) :syntax.rule/later)\n";
 
 /// The relation a rule about syntax reads which rule concluded what of
 /// a form by, as its author writes it:
@@ -229,13 +229,13 @@ pub const READ_ATTRIBUTE: &str = "dialog.syntax/origin";
 /// rule concludes about a form ([`Conclusion::attribute`]), beside
 /// [`CLAIMS`] where a rule reads one of them.
 pub const READ_CLAIMS: &str = r#"
-(claim :syntax-origin* :the dialog.syntax/origin :as any)
-(claim :syntax-expansion* :the dialog.syntax/expansion :as any)
-(claim :syntax-claim* :the dialog.syntax/claim :as any)
-(claim :syntax-induction* :the dialog.syntax/induction :as any)
-(claim :syntax-deduction* :the dialog.syntax/deduction :as any)
-(claim :syntax-error* :the dialog.syntax/error :as any)
-(claim :syntax-warning* :the dialog.syntax/warning :as any)
+(claim (:syntax-origin* any) :dialog.syntax/origin)
+(claim (:syntax-expansion* any) :dialog.syntax/expansion)
+(claim (:syntax-claim* any) :dialog.syntax/claim)
+(claim (:syntax-induction* any) :dialog.syntax/induction)
+(claim (:syntax-deduction* any) :dialog.syntax/deduction)
+(claim (:syntax-error* any) :dialog.syntax/error)
+(claim (:syntax-warning* any) :dialog.syntax/warning)
 "#;
 
 /// The field of what [`ORIGIN`] holds that says what was concluded.
@@ -3093,6 +3093,10 @@ mod tests {
             ),
             (
                 "(claim :a/b :the :syntax.rule/origin :as any)",
+                Some(":syntax.rule/origin"),
+            ),
+            (
+                "(claim (:a/b any) :syntax.rule/origin)",
                 Some(":syntax.rule/origin"),
             ),
             (

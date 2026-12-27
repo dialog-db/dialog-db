@@ -88,8 +88,7 @@ async fn it_refuses_a_code_with_no_namespace_where_the_rule_is_read() -> Result<
 /// form like any other.
 #[dialog_common::test]
 async fn it_refuses_a_quote_of_nothing_where_it_is_written() -> Result<()> {
-    const CLAIMS: &str =
-        "(claim :q/any :the xyz.q/any :as any) (claim :q/seen :the xyz.q/seen :as any)";
+    const CLAIMS: &str = "(claim (:q/any any) :xyz.q/any) (claim (:q/seen any) :xyz.q/seen)";
     for form in [
         "(assert (person:q :q/any (quote)))",
         "(assert (person:q :q/any [1 (quote)]))",

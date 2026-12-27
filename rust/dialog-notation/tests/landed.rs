@@ -23,13 +23,13 @@ use host::Host;
 #[path = "support/filesystem.rs"]
 mod filesystem;
 
-const CLAIMS: &str = "(claim :task/name :the app.task/name :as text)
-(claim :task/done :the app.task/done :as boolean)
-(claim :task/flag :the app.task/flag :as boolean)
-(claim :task/view :the app.task/view :as any)
-(claim :task/busy :the app.task/busy :as boolean)
-(claim :sub/task :the app.sub/task :as entity)
-(claim :sub/name :the app.sub/name :as text)";
+const CLAIMS: &str = "(claim (:task/name text) :app.task/name)
+(claim (:task/done boolean) :app.task/done)
+(claim (:task/flag boolean) :app.task/flag)
+(claim (:task/view any) :app.task/view)
+(claim (:task/busy boolean) :app.task/busy)
+(claim (:sub/task entity) :app.sub/task)
+(claim (:sub/name text) :app.sub/name)";
 
 const TASK: &str = r#"(assert (t:1 :task/name "a" :task/done false))"#;
 
@@ -259,14 +259,14 @@ async fn it_forgets_a_rule_once_its_retraction_lands() -> Result<()> {
 async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()> {
     let first = format!(
         "{OPEN}
-(claim :task/own :the app.first/own :as text)
-(claim :task/both :the app.first/both :as text)
+(claim (:task/own text) :app.first/own)
+(claim (:task/both text) :app.first/both)
 (concept (?t :task/pair ?n) (?t :task/name ?n))"
     );
     let second = "(concept (?t :task/closed ?n) (?t :task/name ?n) (?t :task/done true))
 (concept (?t :task/open ?n) (?t :task/name ?n) (?t :task/done true))
-(claim :task/other :the app.second/other :as text)
-(claim :task/both :the app.second/both :as text)
+(claim (:task/other text) :app.second/other)
+(claim (:task/both text) :app.second/both)
 (deduce (?t :task/flag true) (?t :task/closed _))";
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
@@ -347,7 +347,7 @@ async fn it_puts_documents_checked_apart_in_force_in_either_order() -> Result<()
                 "{order:?}: {both:?}"
             );
         }
-        kept.write("(claim :task/mine :the app.first/both :as text)")
+        kept.write("(claim (:task/mine text) :app.first/both)")
             .await?;
         kept.write(r#"(assert (t:1 :task/mine "chosen"))"#).await?;
         assert_eq!(
@@ -493,7 +493,7 @@ async fn it_keeps_a_definition_checked_beside_one_retracted_since() -> Result<()
         ];
         // A name in full is not one to claim.
         if !name.starts_with("demo") && value != "?n" {
-            others.push(Some(format!("(claim :{name} :the app.{name} :as text)")));
+            others.push(Some(format!("(claim (:{name} text) :app.{name})")));
         }
         for other in &others {
             let mut expected = base.clone();
@@ -594,7 +594,7 @@ async fn it_defines_nothing_in_the_example_host_until_a_send_lands() -> Result<(
     let branch = repo.branch("main").open().perform(&env).await?;
     let document = format!(
         "{CLAIMS}
-(claim :task/page :the app.task/page :as {{:html any}})
+(claim (:task/page {{:html any}}) :app.task/page)
 {TASK}
 (view/html (?t :task/page ?h) (?t :task/name ?n) (?h = [:p ?n]))
 (select (t:1 :task/page ?v))"

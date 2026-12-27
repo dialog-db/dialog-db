@@ -6,35 +6,44 @@
 ; ---- Standard library: what every space has ----
 
 ; How a command ended. Transient.
-(claim :command/status :the dialog.command/status :as [:done :failed])
+(claim (:command/status [:done :failed])
+  {:the :dialog.command/status :cardinality :one})
 
 ; The path a page answers.
-(claim :route/path :the dialog.route/path :as text)
+(claim (:route/path text)
+  {:the :dialog.route/path :cardinality :one})
 
 ; What the part of a page's path named in braces captured, by its name.
-(claim :site/param :the dialog.site.param :as {keyword any})
+(claim (:site/param {keyword any})
+  {:the :dialog.site.param :cardinality :one})
 
 
 ; ---- Data ----
 
 ; What has to be done.
-(claim :todo/title :the app.todo/title :as text)
+(claim (:todo/title text)
+  {:the :app.todo/title :cardinality :one})
 
 ; Whether it is still to do.
-(claim :todo/status :the app.todo/status :as [:todo :done])
+(claim (:todo/status [:todo :done])
+  {:the :app.todo/status :cardinality :one})
 
 ; When it is due. Not every todo has one.
-(claim :todo/due :the app.todo/due :as text)
+(claim (:todo/due text)
+  {:the :app.todo/due :cardinality :one})
 
 ; Labels. A todo can have several.
-(claim :todo/tag* :the app.todo/tag :as text)
+(claim (:todo/tag* text)
+  {:the :app.todo/tag :cardinality :many})
 
 ; A list's todos, each at a position. One todo per position: putting
 ; another at the same position replaces it.
-(claim :list/item :the app.list.item :as {text entity})
+(claim (:list/item {text entity})
+  {:the :app.list.item :cardinality :one})
 
 ; A list's name.
-(claim :list/name :the app.list/name :as text)
+(claim (:list/name text)
+  {:the :app.list/name :cardinality :one})
 
 
 ; ---- Concepts ----
@@ -73,10 +82,10 @@
 ; it needs none.
 
 ; Add a todo to a list.
-(claim :todo/create :the app.todo/create
-  :as {:list entity                         ; The list it goes on.
-       :title text                          ; What has to be done.
-       :position text})                     ; Where in the list.
+(claim (:todo/create {:list entity       ; The list it goes on.
+                        :title text        ; What has to be done.
+                        :position text})   ; Where in the list.
+  {:the :app.todo/create})
 
 ; Makes a new todo and puts it on the list. The todo is derived from the
 ; invocation, so sending the same command again makes the same todo.
@@ -89,8 +98,8 @@
   (assert (?task :command/status! :done)))
 
 ; Mark a todo done.
-(claim :todo/complete :the app.todo/complete
-  :as {:todo entity})                       ; The todo.
+(claim (:todo/complete {:todo entity})   ; The todo.
+  {:the :app.todo/complete})
 
 ; No receipt is wanted, so the rule does not bind the invocation.
 (effect (_ :todo/complete! {:todo ?todo})
@@ -99,9 +108,9 @@
   (assert (?todo :todo/status :done)))
 
 ; Rename a todo.
-(claim :todo/rename :the app.todo/rename
-  :as {:todo entity                         ; The todo.
-       :title text})                        ; Its new title.
+(claim (:todo/rename {:todo entity       ; The todo.
+                        :title text})      ; Its new title.
+  {:the :app.todo/rename})
 
 (effect (?task :todo/rename! {:todo ?todo :title ?title})
   @name :todo/retitle
@@ -118,7 +127,8 @@
 
 ; A list and its todos, in the order of their positions, each a link to
 ; its page.
-(claim :list/page :the app.list/page :as {:html any})
+(claim (:list/page {:html any})
+  {:the :app.list/page})
 
 (view/html (?list :list/page ?view)
   (?list :list/name ?name)
@@ -129,7 +139,8 @@
              [:ul ... {?position [:li [:a {:href ["/todos/" ?todo]} ?title]]}]]))
 
 ; One todo, and a button that marks it done.
-(claim :todo/page :the app.todo/page :as {:html any})
+(claim (:todo/page {:html any})
+  {:the :app.todo/page})
 
 (view/html (?todo :todo/page ?view)
   (?todo :todo/title ?title :todo/status ?status)

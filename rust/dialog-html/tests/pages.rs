@@ -24,10 +24,10 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Items with a title, a list of them with a field to rename each, a
 /// list of the done ones, and a page that holds both.
 const NOTEBOOK: &str = r#"
-(claim :app/name :the app.app/name :as text)
-(claim :item/title :the app.item/title :as text)
-(claim :item/done :the app.item/done :as boolean)
-(claim :item/rename :the app.item/rename :as {:item entity :title text})
+(claim (:app/name text) :app.app/name)
+(claim (:item/title text) :app.item/title)
+(claim (:item/done boolean) :app.item/done)
+(claim (:item/rename {:item entity :title text}) :app.item/rename)
 (induce {:when   #{(_ :item/rename! {:item ?item :title ?title})}
          :assert #{(?item :item/title ?title)}})
 (assert (app:main :app/name "Items"))
@@ -348,9 +348,9 @@ async fn a_fired_read_that_does_not_convert_is_refused_naming_the_field() -> Res
 /// only prevents the default, which a drop needs, and posts nothing;
 /// `drop` posts a rename, prevents the default and stops the event.
 const DROPPABLE: &str = r#"
-(claim :app/name :the app.app/name :as text)
-(claim :item/title :the app.item/title :as text)
-(claim :item/rename :the app.item/rename :as {:item entity :title text})
+(claim (:app/name text) :app.app/name)
+(claim (:item/title text) :app.item/title)
+(claim (:item/rename {:item entity :title text}) :app.item/rename)
 (induce {:when   #{(_ :item/rename! {:item ?item :title ?title})}
          :assert #{(?item :item/title ?title)}})
 (assert (app:main :app/name "Items"))

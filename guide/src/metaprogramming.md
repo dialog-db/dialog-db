@@ -7,7 +7,7 @@ The [Definitions](./definitions.md) chapter followed Bob's effect down to what D
 Ana writes the notes app for her team. She wants to write `(app/greet person:ada "Hello")` in place of the assertion it stands for. She says what the form means with a **rule about syntax**:
 
 ```clj
-(claim :app/greeting :the demo.app/greeting :as text)
+(claim (:app/greeting text) :demo.app/greeting)
 
 (concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
@@ -98,8 +98,8 @@ A map pattern names keys, and a key written in it has to be there. A use that le
 A person can have a nickname, and need not. Ana's form takes one as a key that may be left out:
 
 ```clj
-(claim :app/name :the demo.app/name :as text)
-(claim :app/nick :the demo.app/nick :as (option text))
+(claim (:app/name text) :demo.app/name)
+(claim (:app/nick (option text)) :demo.app/nick)
 
 (concept (?form :syntax-expansion* `(assert (?who :app/name ?name :app/nick (option ?nick))))
   (?form :syntax-form `(app/person ?who {:name ?name :nick (option ?nick)})))
@@ -127,7 +127,7 @@ A rule about syntax can have more premises, like any rule. A test says what kind
 `unless` narrows a rule so that it leaves a special case to another rule:
 
 ```clj
-(claim :todo/tag :the demo.todo/tag :as keyword)
+(claim (:todo/tag keyword) :demo.todo/tag)
 
 (concept (?form :syntax-expansion* `(assert (?t :todo/tag ?k)))
   (?form :syntax-form `(app/tagged ?t ?k))
@@ -160,7 +160,7 @@ A rule or a query can read this. Nobody writes it.
 A variable the pattern binds is replaced by what it bound. Any other variable in an expansion belongs to the expansion, and is new each time the rule is used, so it can never collide with a variable the author wrote.
 
 ```clj
-(claim :memo/text :the demo.memo/text :as text)
+(claim (:memo/text text) :demo.memo/text)
 
 (concept (?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
   (?form :syntax-form `(app/memo-kind ?name)))

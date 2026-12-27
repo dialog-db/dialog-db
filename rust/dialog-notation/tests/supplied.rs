@@ -31,7 +31,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A cell of a notebook, and the text written in it.
 const CELLS: &str = r#"
-    (claim :cell/source :the xyz.cell/source :as text)"#;
+    (claim (:cell/source text) :xyz.cell/source)"#;
 
 /// The forms `syntax-read` reads of each cell's text.
 const FORMS: &str = r#"
@@ -217,7 +217,7 @@ async fn it_analyzes_a_documents_forms_on_an_empty_branch() -> Result<()> {
     );
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let document = "(claim :t/name :the xyz.t/name :as text)
+    let document = "(claim (:t/name text) :xyz.t/name)
                     (select (?x :t/name ?n))
                     (nothing-here ?x)";
     let forms = parse(document)?
@@ -425,20 +425,20 @@ async fn it_keeps_what_read_reads_current_as_a_text_is_edited() -> Result<()> {
 async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for text in [
-        "(claim :cell/bad* :the xyz.cell/bad :as natural) \
+        "(claim (:cell/bad* natural) :xyz.cell/bad) \
          (deduce (?c :cell/bad* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read {:at ?n}))",
         "(assert (x:3 :cell/source \"written\")) \
          (induce {:when   #{(?c :cell/source ?s)
                             ({:text ?s} syntax-read {:at ?k})}
                   :assert #{(x:3 :cell/source ?k)}})",
-        "(claim :cell/bad* :the xyz.cell/bad :as any) \
+        "(claim (:cell/bad* any) :xyz.cell/bad) \
          (deduce (?c :cell/bad* ?r) (?c :cell/source ?s) \
            ({:text ?s} syntax-read {:tree ?t}) ({:tree ?t} syntax-expand {:said ?r}))",
         "(assert (x:3 :cell/source \"written\")) \
          (concept (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read ?n)) \
          (select (?c :cell/place* ?n))",
         "(assert (x:3 :cell/source \"written\")) \
-         (claim :cell/shown :the xyz.cell/shown :as {:html any}) \
+         (claim (:cell/shown {:html any}) :xyz.cell/shown) \
          (view/html (?c :cell/shown ?v) (?c :cell/source ?s) ({:text ?s} syntax-read ?n) \
            (?v = [:p ?n])) \
          (select (?c :cell/shown {:html ?v}))",
@@ -475,7 +475,7 @@ async fn it_refuses_syntax_analyze_in_a_document() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let refused = match notebook
         .apply(
-            "(claim :doc/forms :the xyz.doc/forms :as any)
+            "(claim (:doc/forms any) :xyz.doc/forms)
              (select (?d :doc/said ?k) (?d :doc/forms ?f) ({:forms ?f} syntax-analyze {:code ?k}))",
         )
         .await

@@ -13,7 +13,7 @@ use dialog_repository::{LayerDeclaration, LayerType, Stack};
 mod session;
 use session::Notebook;
 
-const DECLARED: &str = "(claim :doc/note* :the app.doc/note :as text)";
+const DECLARED: &str = "(claim (:doc/note* text) :app.doc/note)";
 
 /// Stage `text` into one transaction of `stack` and publish it, once.
 async fn staged(notebook: &Notebook, stack: &Stack, text: &str) -> Result<()> {

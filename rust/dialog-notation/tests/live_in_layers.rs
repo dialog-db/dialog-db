@@ -23,14 +23,14 @@ use dialog_query::ConceptConclusion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
 
 const CLAIMS: &str = r#"
-(claim :i/key :the app.item/key :as natural)
-(claim :i/body :the app.item/body :as text)
-(claim :i/hide :the app.item/hide :as text)
-(claim :w/lo :the app.window/lo :as natural)
-(claim :w/hi :the app.window/hi :as natural)
-(claim :w/pre :the app.window/pre :as text)
-(claim :o/shown :the app.out/shown :as text)
-(claim :o/top :the app.out/top :as natural)"#;
+(claim (:i/key natural) :app.item/key)
+(claim (:i/body text) :app.item/body)
+(claim (:i/hide text) :app.item/hide)
+(claim (:w/lo natural) :app.window/lo)
+(claim (:w/hi natural) :app.window/hi)
+(claim (:w/pre text) :app.window/pre)
+(claim (:o/shown text) :app.out/shown)
+(claim (:o/top natural) :app.out/top)"#;
 
 /// The items of a window by their key.
 const WINDOW: &str = "(w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi)";
@@ -284,7 +284,7 @@ async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
     space
         .submit(
             r#"
-            (claim :w/at :the app.window/at :as entity)
+            (claim (:w/at entity) :app.window/at)
             (concept (?i :o/row* {:k ?k :b ?b})
                 (w:1 :w/at ?at) (?i :i/key ?k) (?i :i/body ?b)
                 (unless (w:1 :w/pre "dark" :in ?at)))
@@ -312,7 +312,7 @@ async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
         let mut space = space().await?;
         space
             .submit(
-                r#"(claim :w/at :the app.window/at :as entity)
+                r#"(claim (:w/at entity) :app.window/at)
                    (deduce (?i :o/shown ?b)
                        (?i :i/body ?b :in :memory) (unless (w:1 :w/pre "dark")))"#,
             )
@@ -384,11 +384,11 @@ async fn it_reads_no_more_for_a_fact_beside_that_a_write_does_not_touch() -> Res
 }
 
 const GRAPH: &str = r#"
-(claim :g/a :the app.graph/a :as natural)
-(claim :g/p :the app.graph/p :as entity)
-(claim :d/a :the app.derived/a :as natural)
-(claim :d/b* :the app.derived/b :as natural)
-(claim :d/r* :the app.derived/r :as entity)"#;
+(claim (:g/a natural) :app.graph/a)
+(claim (:g/p entity) :app.graph/p)
+(claim (:d/a natural) :app.derived/a)
+(claim (:d/b* natural) :app.derived/b)
+(claim (:d/r* entity) :app.derived/r)"#;
 
 /// What rules conclude of the graph, a select of it, facts, and writes.
 type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str]);
@@ -567,7 +567,7 @@ async fn it_keeps_a_live_recursion_whose_row_loses_one_of_two_supports() -> Resu
     ];
     for claim in ["natural", "integer", "any"] {
         let rules = format!(
-            "(claim :d/t* :the demo.d/t :as {claim})
+            "(claim (:d/t* {claim}) :demo.d/t)
              (deduce (?x :d/t* ?v) (?x :g/a ?v))
              (deduce (?x :d/t* ?v) (?x :g/p ?y) (?y :d/t* ?v))"
         );
@@ -597,8 +597,7 @@ async fn it_keeps_a_live_query_asked_for_a_whole_number() -> Result<()> {
         ("natural", whole),
         ("integer", whole),
     ] {
-        let claims =
-            format!("(claim :z/a* :the app.z/a :as {claim}) (claim :z/raw* :the app.z/a :as any)");
+        let claims = format!("(claim (:z/a* {claim}) :app.z/a) (claim (:z/raw* any) :app.z/a)");
         for number in numbers {
             let select = format!("(select (?p :z/a* {number}))");
             keeps(&[(&claims, &select, facts, writes)]).await?;
@@ -612,8 +611,8 @@ async fn it_keeps_a_live_query_asked_for_a_whole_number() -> Result<()> {
 /// type: the constant elects among the values of its type.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_for_a_constant_beside_a_value_of_another_type() -> Result<()> {
-    let claims = "(claim :z/a :the app.z/a :as any) (claim :z/b :the app.z/b :as any)
-        (claim :z/r :the app.z/r :as any) (claim :z/s* :the app.z/s :as any)
+    let claims = "(claim (:z/a any) :app.z/a) (claim (:z/b any) :app.z/b)
+        (claim (:z/r any) :app.z/r) (claim (:z/s* any) :app.z/s)
         (deduce (?p :z/r ?v) (?p :z/a ?v))
         (deduce (?p :z/r ?v) (?p :z/b ?v))
         (deduce (?p :z/s* 1) (?p :z/a 1))

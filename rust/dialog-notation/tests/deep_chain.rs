@@ -22,13 +22,13 @@ const DEPTH: usize = 200;
 
 /// The relation the chain starts from, and the fact it holds.
 const BASE: &str = r#"
-(claim :chain/base :the xyz.chain/base :as text)
+(claim (:chain/base text) :xyz.chain/base)
 (assert (node:a :chain/base "one"))
 "#;
 
 /// A relation nothing in the chain touches.
 const UNRELATED: &str = r#"
-(claim :note/body :the xyz.note/body :as text)
+(claim (:note/body text) :xyz.note/body)
 (assert (note:a :note/body "kept"))
 "#;
 
@@ -103,7 +103,7 @@ async fn answers_however_deep<E: Writer>(
         branch,
         operator,
         &format!(
-            r#"(claim :chain/shown :the xyz.chain/shown :as {{:html any}})
+            r#"(claim (:chain/shown {{:html any}}) :xyz.chain/shown)
                (view/html (?x :chain/shown [:ul ... #{{[:li ?v]}}])
                  (?x :chain/base _)
                  (?x :chain/c{}* {{:v ?v}}))"#,

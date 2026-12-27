@@ -107,13 +107,13 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     let [lowered] = step.forms().try_into().expect("one form");
     assert_eq!(
         lowered,
-        one(r#"(concept (?item :grocery/row {:html ?view})
-                 :description "An item as a line of the list."
-                 (?item :grocery/item {:name ?name :done ?done})
-                 (?view = [:li
-                           [:input {:type "checkbox" :checked ?done
-                                    :on/change (grocery/toggle! item: ?item)}]
-                           ?name]))"#)
+        one(r#"(assert (?item :grocery/row {:html ?view})
+                :description "An item as a line of the list."
+                (?item :grocery/item {:name ?name :done ?done})
+                (?view = [:li
+                          [:input {:type "checkbox" :checked ?done
+                                   :on/change (grocery/toggle! item: ?item)}]
+                          ?name]))"#)
     );
     let core = phase::expand(&view)
         .map_err(|(_, error)| error)?
@@ -122,7 +122,7 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         core.form(),
         core_form(
             r#"(deduce
-                 {:when        #{(?item :grocery/item {:name ?name :done ?done})}
+                {:when        #{(?item :grocery/item {:name ?name :done ?done})}
                   :assert      #{(?item :grocery/row
                                    {:html [:li
                                            [:input {:type "checkbox" :checked ?done
@@ -448,7 +448,7 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
 #[dialog_common::test]
 fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<()> {
     let renamed = GROCERY.replace(":grocery/toggle", ":grocery/check");
-    assert!(renamed.contains("(claim :grocery/check :the "));
+    assert!(renamed.contains("(claim (:grocery/check {:item entity})"));
     assert!(renamed.contains(":onchange (:grocery/check! {:item ?item})"));
     let resolve = |text: &str, form: &Syntax| -> Result<phase::Resolved> {
         let core = phase::expand(form)
@@ -480,9 +480,9 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
 
 /// Claims a view of the grocery list may conclude into, and a note an
 /// item may have.
-const MORE: &str = r#"(claim :grocery/note :the demo.grocery/note :as text)
-(claim :grocery/card :the demo.grocery/card :as {:html any})
-(claim :grocery/listing :the demo.grocery/listing :as {:html any})"#;
+const MORE: &str = r#"(claim (:grocery/note text) {:the :demo.grocery/note :cardinality :one})
+(claim (:grocery/card {:html any}) {:the :demo.grocery/card})
+(claim (:grocery/listing {:html any}) {:the :demo.grocery/listing})"#;
 
 /// `text`'s one form expanded, then resolved through the grocery list's
 /// claims and `MORE`'s.
@@ -663,10 +663,10 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let optional = "(claim :grocery/annotate :the demo.grocery/annotate
-                      :as {:item entity :note (option text)})";
-    let required = "(claim :grocery/annotate :the demo.grocery/annotate
-                      :as {:item entity :note text})";
+    let optional = "(claim (:grocery/annotate {:item entity :note (option text)}) \
+                    :demo.grocery/annotate)";
+    let required = "(claim (:grocery/annotate {:item entity :note text}) \
+                    :demo.grocery/annotate)";
 
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
     assert!(
@@ -742,8 +742,8 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?item :grocery/note ?note)
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let required = "(claim :grocery/annotate :the demo.grocery/annotate
-                      :as {:item entity :note text})";
+    let required = "(claim (:grocery/annotate {:item entity :note text}) \
+                    :demo.grocery/annotate)";
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
     assert!(refused.is_empty(), "{refused:?}");
 
@@ -811,7 +811,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
            (?view = [:li ?name]))";
     assert!(refusals(line)?.is_empty());
     let refused = refusals(&format!(
-        "(claim :grocery/line :the demo.grocery/line :as {{:text text}})
+        "(claim (:grocery/line {{:text text}}) {{:the :demo.grocery/line}})
          {line}"
     ))?;
     assert!(

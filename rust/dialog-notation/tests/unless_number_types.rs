@@ -76,8 +76,8 @@ async fn it_hides_the_same_rows_over_few_as_over_many() -> Result<()> {
         for read in ["float", "natural", "integer", "any"] {
             for hidden in ["float", "natural", "integer", "any"] {
                 let claims = format!(
-                    "(claim :a/v :the xyz.a/v :as {read}) (claim :u/v :the xyz.u/v :as {hidden}) \
-                     (claim :d/v :the xyz.d/v :as any) (deduce (?p :d/v ?v) (?p :u/v ?v))"
+                    "(claim (:a/v {read}) :xyz.a/v) (claim (:u/v {hidden}) :xyz.u/v) \
+                     (claim (:d/v any) :xyz.d/v) (deduce (?p :d/v ?v) (?p :u/v ?v))"
                 );
                 for over in [":u/v", ":d/v"] {
                     let mut said = Vec::new();
@@ -124,8 +124,8 @@ async fn it_hides_the_same_rows_over_few_as_over_many() -> Result<()> {
 /// a number that is missing is not the `6` beside it.
 #[dialog_common::test]
 async fn it_joins_two_number_types_alike_in_every_form() -> Result<()> {
-    let claims = "(claim :a/s :the xyz.a/s :as float) (claim :a/i :the xyz.a/i :as integer) \
-                  (claim :a/u :the xyz.a/u :as any) (claim :d/v :the xyz.d/v :as any) (claim :a/t :the xyz.a/t :as text)";
+    let claims = "(claim (:a/s float) :xyz.a/s) (claim (:a/i integer) :xyz.a/i) \
+                  (claim (:a/u any) :xyz.a/u) (claim (:d/v any) :xyz.d/v) (claim (:a/t text) :xyz.a/t)";
     let facts = [
         ("xyz.a/s", "x:1", Value::Float(3.0)),
         ("xyz.a/i", "x:1", Value::UnsignedInt(3)),

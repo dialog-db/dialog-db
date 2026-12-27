@@ -15,8 +15,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// A todo's title, and the claim of a todo's row a view derives.
 const TODOS: &str = r#"
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/row :the xyz.todo/row :as {:html any})"#;
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/row {:html any}) :xyz.todo/row)"#;
 
 /// A view of a todo's row whose markup is `template`, showing `?title`.
 fn row(template: &str) -> String {
@@ -124,8 +124,8 @@ fn it_reads_a_view_under_its_display_where_it_is_laid_out() -> Result<()> {
 fn it_checks_markup_an_equality_binds_under_the_policy() -> Result<()> {
     let document = |view: String| {
         format!(
-            "(claim :board/name :the app.board/name :as text)
-(claim :board/page :the app.board/page :as {{:html any}})
+            "(claim (:board/name text) :app.board/name)
+(claim (:board/page {{:html any}}) :app.board/page)
 {view}"
         )
     };

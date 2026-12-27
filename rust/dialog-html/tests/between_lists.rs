@@ -182,16 +182,16 @@ const SELECT: &str = "(select (?p :z/view {:html ?view}))";
 /// A page with three relations to items, and an item's text, notes and
 /// the items under it.
 const CLAIMS: &str = r#"
-    (claim :z/title :the xyz.z/title :as text)
-    (claim :z/open* :the xyz.z/open :as entity)
-    (claim :z/done* :the xyz.z/done :as entity)
-    (claim :z/late* :the xyz.z/late :as entity)
-    (claim :z/text :the xyz.z/text :as text)
-    (claim :z/note* :the xyz.z/note :as text)
-    (claim :z/part* :the xyz.z/part :as entity)
-    (claim :z/view :the xyz.z/view :as {:html any})
-    (claim :z/finish :the xyz.z/finish :as {:item entity})
-    (claim :z/reopen :the xyz.z/reopen :as {:item entity :said text})
+    (claim (:z/title text) :xyz.z/title)
+    (claim (:z/open* entity) {:the :xyz.z/open :cardinality :many})
+    (claim (:z/done* entity) {:the :xyz.z/done :cardinality :many})
+    (claim (:z/late* entity) {:the :xyz.z/late :cardinality :many})
+    (claim (:z/text text) :xyz.z/text)
+    (claim (:z/note* text) {:the :xyz.z/note :cardinality :many})
+    (claim (:z/part* entity) {:the :xyz.z/part :cardinality :many})
+    (claim (:z/view {:html any}) :xyz.z/view)
+    (claim (:z/finish {:item entity}) :xyz.z/finish)
+    (claim (:z/reopen {:item entity :said text}) :xyz.z/reopen)
 "#;
 
 /// The view of the issue: two lists of one tag, whose text the lists

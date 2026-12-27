@@ -13,14 +13,14 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/f2 :the xyz.src/f2 :as float)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/n :the xyz.dst/n :as natural)
-(claim :hit/a :the xyz.hit/a :as natural)
-(claim :hit/b :the xyz.hit/b :as natural)
-(claim :x/pair :the xyz.x/pair :as {:a any :b any})
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})"#;
+(claim (:src/f2 float) :xyz.src/f2)
+(claim (:dst/f2 float) :xyz.dst/f2)
+(claim (:dst/n natural) :xyz.dst/n)
+(claim (:hit/a natural) :xyz.hit/a)
+(claim (:hit/b natural) :xyz.hit/b)
+(claim (:x/pair {:a any :b any}) :xyz.x/pair)
+(claim (:app/title text) :xyz.app/title)
+(claim (:app/page {:html any}) :xyz.app/page)"#;
 
 /// A notebook holding [`CLAIMS`] and then each of `steps`, none refused.
 async fn notebook(steps: &[&str]) -> Result<Notebook> {

@@ -20,10 +20,10 @@ mod session;
 
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :k/r :the mx.k/r :as integer)
-    (claim :k/s* :the mx.k/s :as integer)
-    (claim :o/m* :the mx.o/m :as integer)
-    (claim :o/page :the mx.o/page :as {:html any})
+const CLAIMS: &str = "(claim (:k/r integer) :mx.k/r)
+    (claim (:k/s* integer) :mx.k/s)
+    (claim (:o/m* integer) :mx.o/m)
+    (claim (:o/page {:html any}) :mx.o/page)
     (concept (?x :k/one {:v ?v}) (?x :k/s* (max ?v)))";
 
 /// Every form that holds a premise, with `premise` in it, which binds
@@ -123,8 +123,8 @@ async fn pulled(ours: &mut Notebook, theirs: &Notebook) -> Result<()> {
 fn stored_before() -> Result<DeductiveRule> {
     let checked = check(
         &Analyzer::new()?,
-        "(claim :k/r* :the mx.k/r :as integer)
-         (claim :o/m* :the mx.o/m :as integer)
+        "(claim (:k/r* integer) :mx.k/r)
+         (claim (:o/m* integer) :mx.o/m)
          (deduce (?x :o/m* ?v) (?x :k/r* (max ?v)))",
     );
     checked
@@ -213,7 +213,7 @@ fn it_reads_a_pick_over_layers_under_a_rules_unless_through_a_deduce() -> Result
         "{errors:?}"
     );
     let (errors, kept) = checked(&format!(
-        "{pick} (claim :k/most* :the mx.k/most :as integer)
+        "{pick} (claim (:k/most* integer) :mx.k/most)
          (deduce (?x :k/most* ?v) (?x :k/top {{:v ?v}}))
          (deduce (?x :o/m* ?v) (?x :k/s* ?v) (unless (?x :k/most* ?v)))"
     ))?;

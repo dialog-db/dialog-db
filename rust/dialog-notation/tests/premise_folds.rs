@@ -21,8 +21,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// Boards: two with a name, b:1 with two scores, b:2 with none, b:3
 /// with one.
 const SCORES: &str = r#"
-(claim :board/name :the app.board/name :as text)
-(claim :board/score* :the app.board/score :as integer)
+(claim (:board/name text) :app.board/name)
+(claim (:board/score* integer) :app.board/score)
 (assert (b:1 :board/name "Home"))
 (assert (b:2 :board/name "Away"))
 (assert (b:3 :board/name "Solo"))
@@ -114,11 +114,10 @@ impl<E: Writer + Pulls> Replica<E> {
 }
 
 /// The rules a branch reports it does not evaluate, each with why.
-const ERRORS: &str =
-    "(claim :rule/error* :the dialog.rule/error :as text) (select (?r :rule/error* ?v))";
+const ERRORS: &str = "(claim (:rule/error* text) :dialog.rule/error) (select (?r :rule/error* ?v))";
 
 /// The rules a commit set aside, each with why, kept in the session.
-const ASIDE: &str = "(claim :rule/aside* :the dialog.rule/set-aside :as text)
+const ASIDE: &str = "(claim (:rule/aside* text) {:the :dialog.rule/set-aside})
      (select (?r :rule/aside* ?v :in :session))";
 
 /// The counts each board's tally answers, as `b:N n` text.
@@ -137,8 +136,8 @@ async fn shares_a_fold_between_forms<E: Writer>(operator: E, branch: Branch) -> 
     let mut replica = Replica::new(operator, branch)?;
     replica
         .write(&format!(
-            "{SCORES}\n(claim :p/tally :the app.p/tally :as {{:n any}})\n\
-             (claim :p/again :the app.p/again :as {{:n any}})"
+            "{SCORES}\n(claim (:p/tally {{:n any}}) :app.p/tally)\n\
+             (claim (:p/again {{:n any}}) :app.p/again)"
         ))
         .await?;
     let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
@@ -198,7 +197,7 @@ async fn it_shares_a_fold_between_forms_on_a_filesystem_branch() -> Result<()> {
 #[dialog_common::test]
 fn it_gives_each_form_reading_a_fold_its_rule() -> Result<()> {
     let select = "(select (?b :board/name ?m) (?b :board/score* (count ?n)) (?n > 1))";
-    let tally = "(claim :p/tally :the app.p/tally :as {:n any})\n\
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)\n\
                  (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     // Each query's laid rules, and the rules stored, by entity.
     let made = |checked: &Checked| {
@@ -260,7 +259,7 @@ async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
     there: Branch,
 ) -> Result<()> {
     const NAMES: &str = r#"
-(claim :board/name :the app.board/name :as text)
+(claim (:board/name text) :app.board/name)
 (assert (b:1 :board/name "Home"))
 (assert (b:2 :board/name "Away"))
 (assert (b:3 :board/name "Solo"))"#;
@@ -268,19 +267,19 @@ async fn keeps_folds_of_two_claims_apart<E: Writer + Pulls + Clone>(
     let mut there = Replica::new(operator, there)?;
     here.write(&format!(
         "{SCORES}
-(claim :p/tally :the app.p/tally :as {{:n any}})
+(claim (:p/tally {{:n any}}) :app.p/tally)
 (concept (?b :p/tally {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
     ))
     .await?;
     there
         .write(&format!(
             "{NAMES}
-(claim :board/score* :the app.other/points :as integer)
+(claim (:board/score* integer) :app.other/points)
 (assert (b:1 :board/score* 10))
 (assert (b:2 :board/score* 20))
 (assert (b:2 :board/score* 21))
 (assert (b:2 :board/score* 22))
-(claim :p/pts :the app.p/pts :as {{:n any}})
+(claim (:p/pts {{:n any}}) :app.p/pts)
 (concept (?b :p/pts {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
         ))
         .await?;
@@ -498,7 +497,7 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     here: Branch,
     there: Branch,
 ) -> Result<()> {
-    let tally = "(claim :p/tally :the app.p/tally :as {:n any})
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
@@ -520,9 +519,9 @@ async fn never_answers_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     there.pull(&here).await?;
     there
         .write(
-            "(claim :board/name :the app.board/name :as text)\n\
-                 (claim :board/score* :the app.board/score :as integer)\n\
-                 (claim :p/tally :the app.p/tally :as {:n any})",
+            "(claim (:board/name text) :app.board/name)\n\
+                 (claim (:board/score* integer) :app.board/score)\n\
+                 (claim (:p/tally {:n any}) :app.p/tally)",
         )
         .await?;
     assert_eq!(there.rows("(select (?b :p/tally ?v))").await?, TALLIES);
@@ -650,7 +649,7 @@ async fn keeps_a_view_reading_a_fold_a_peer_took_away<E: Writer>(
 ) -> Result<()> {
     let mut replica = Replica::new(operator, branch)?;
     replica.write(SCORES).await?;
-    let view = "(claim :p/page :the app.p/page :as {:html any})
+    let view = "(claim (:p/page {:html any}) :app.p/page)
 (view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (count ?n))
   (?h = [:p ?m \" \" ?n]))";
     let rule = fold_rule(&replica.analyzer, view)?;
@@ -710,11 +709,11 @@ async fn it_gives_a_view_its_folds_beside_a_select_or_another_reader() -> Result
     let scores = check(&analyzer, SCORES);
     analyzer.applied(&scores);
     anyhow::ensure!(scores.refusals().next().is_none(), "the scores check");
-    let view = "(claim :p/page :the app.p/page :as {:html any})
+    let view = "(claim (:p/page {:html any}) :app.p/page)
 (view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (count ?n))
   (?h = [:p ?m \" \" ?n]))";
     let rule = fold_rule(&analyzer, view)?;
-    let tally = "(claim :p/tally :the app.p/tally :as {:n any})
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     for text in [
         format!("{view}\n(select (?b :p/page ?v))"),
@@ -753,7 +752,7 @@ async fn need_arrives_again_by_sync<E: Writer + Pulls + Clone>(
     here: Branch,
     there: Branch,
 ) -> Result<()> {
-    let tally = "(claim :p/tally :the app.p/tally :as {:n any})
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
@@ -764,9 +763,9 @@ async fn need_arrives_again_by_sync<E: Writer + Pulls + Clone>(
     there.pull(&here).await?;
     there
         .write(
-            "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
-             (claim :p/tally :the app.p/tally :as {:n any})",
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
         )
         .await?;
     let select = "(select (?b :p/tally ?v))";
@@ -824,10 +823,10 @@ async fn joins_a_count_with_a_number_of_any_type<E: Writer>(
     replica
         .write(&format!(
             "{SCORES}
-(claim :board/limit :the app.board/limit :as integer)
-(claim :board/cap :the app.board/cap :as natural)
-(claim :p/full :the app.p/full :as {{:n integer}})
-(claim :p/capped :the app.p/capped :as {{:n natural}})
+(claim (:board/limit integer) :app.board/limit)
+(claim (:board/cap natural) :app.board/cap)
+(claim (:p/full {{:n integer}}) :app.p/full)
+(claim (:p/capped {{:n natural}}) :app.p/capped)
 (assert (b:1 :board/limit 2))
 (assert (b:1 :board/cap 2))"
         ))
@@ -899,15 +898,15 @@ async fn folds_what_a_premise_reads_whatever_binds_it<E: Writer>(
     replica
         .write(&format!(
             "{SCORES}
-(claim :board/pick* :the app.board/pick :as {{:v integer}})
+(claim (:board/pick* {{:v integer}}) :app.board/pick)
 (assert (b:1 :board/pick* {{:v 4}}))
 (assert (b:1 :board/pick* {{:v 6}}))
-(claim :p/two :the app.p/two :as {{:n natural :s any}})
-(claim :p/ne :the app.p/ne :as {{:n natural}})
-(claim :p/nm1 :the app.p/nm1 :as {{:n any}})
-(claim :p/nm2 :the app.p/nm2 :as {{:n any}})
-(claim :p/nm3 :the app.p/nm3 :as {{:n any}})
-(claim :p/flag :the app.p/flag :as text)"
+(claim (:p/two {{:n natural :s any}}) :app.p/two)
+(claim (:p/ne {{:n natural}}) :app.p/ne)
+(claim (:p/nm1 {{:n any}}) :app.p/nm1)
+(claim (:p/nm2 {{:n any}}) :app.p/nm2)
+(claim (:p/nm3 {{:n any}}) :app.p/nm3)
+(claim (:p/flag text) :app.p/flag)"
         ))
         .await?;
     replica
@@ -1010,13 +1009,13 @@ async fn folds_in_unless_and_in_the_map_form<E: Writer>(operator: E, branch: Bra
     replica
         .write(&format!(
             "{SCORES}
-(claim :board/limit :the app.board/limit :as natural)
+(claim (:board/limit natural) :app.board/limit)
 (assert (b:1 :board/limit 2))
 (assert (b:2 :board/limit 0))
 (assert (b:3 :board/limit 2))
-(claim :p/off :the app.p/off :as {{:m any}})
-(claim :p/dm :the app.p/dm :as natural)
-(claim :p/both :the app.p/both :as {{:n any :s any}})"
+(claim (:p/off {{:m any}}) :app.p/off)
+(claim (:p/dm natural) :app.p/dm)
+(claim (:p/both {{:n any :s any}}) :app.p/both)"
         ))
         .await?;
     replica
@@ -1081,7 +1080,7 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     here: Branch,
     there: Branch,
 ) -> Result<()> {
-    let flag = "(claim :p/flag :the app.p/flag :as text)
+    let flag = "(claim (:p/flag text) :app.p/flag)
 (induce {:when   #{(?b :board/name _)
                    (?b :board/score* (count ?n))
                    (?n = 0)}
@@ -1106,9 +1105,9 @@ async fn never_fires_from_a_missing_fold_rule<E: Writer + Pulls + Clone>(
     there.pull(&here).await?;
     there
         .write(
-            "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
-             (claim :p/flag :the app.p/flag :as text)",
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/flag text) :app.p/flag)",
         )
         .await?;
     there.write("(assert (b:4 :board/name \"New\"))").await?;
@@ -1205,13 +1204,13 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
     here.write(
-        "(claim :p/body :the app.p/body :as {:all any})
+        "(claim (:p/body {:all any}) :app.p/body)
 (concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
-(claim :p/again :the app.p/again :as {:all any})
+(claim (:p/again {:all any}) :app.p/again)
 (concept (?b :p/again {:all ?a}) (?b :p/body {:all ?a}))
-(claim :p/copy :the app.p/copy :as any)
+(claim (:p/copy any) :app.p/copy)
 (deduce (?b :p/copy ?a) (?b :p/body {:all ?a}))
-(claim :p/page :the app.p/page :as {:html any})
+(claim (:p/page {:html any}) :app.p/page)
 (view/html (?b :p/page ?h) (?b :board/name ?m) (?b :board/score* (distinct ?s))
   (?h = [:p ?m \" \" ?s]))",
     )
@@ -1273,8 +1272,8 @@ async fn shows_a_distinct_as_a_set_everywhere<E: Writer + Pulls + Clone>(
     there.pull(&here).await?;
     there
         .write(
-            "(claim :board/name :the app.board/name :as text)\n\
-             (claim :p/body :the app.p/body :as {:all any})",
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:p/body {:all any}) :app.p/body)",
         )
         .await?;
     assert_eq!(
@@ -1327,9 +1326,9 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
     replica
         .write(
             "(concept (?b :p/head {:all (distinct ?x)}) (?b :board/name _) (?b :board/score* ?x))
-(claim :p/body :the app.p/body :as {:all any})
+(claim (:p/body {:all any}) :app.p/body)
 (concept (?b :p/body {:all ?s}) (?b :board/name _) (?b :board/score* (distinct ?s)))
-(claim :p/kept :the app.p/kept :as any)
+(claim (:p/kept any) :app.p/kept)
 (deduce (?b :p/kept (distinct ?x)) (?b :board/score* ?x))",
         )
         .await?;
@@ -1385,8 +1384,8 @@ async fn it_binds_a_set_where_a_premise_folds_distinct_as_a_head_does() -> Resul
 fn it_refuses_each_fold_it_cannot_make_and_stages_nothing() -> Result<()> {
     let base = format!(
         "{SCORES}
-(claim :nb/name :the app.nb/name :as text)
-(claim :nb/block* :the app.nb.block :as {{text entity}})"
+(claim (:nb/name text) :app.nb/name)
+(claim (:nb/block* {{text entity}}) :app.nb.block)"
     );
     type Expected = fn(&Error) -> bool;
     let cases: [(&str, Expected); 4] = [
@@ -1435,7 +1434,7 @@ async fn empties_a_group_under_subscription<E: Writer>(operator: E, branch: Bran
     replica
         .write(&format!(
             "{SCORES}
-(claim :p/tally :the app.p/tally :as {{:n any}})
+(claim (:p/tally {{:n any}}) :app.p/tally)
 (concept (?b :p/tally {{:n ?n}}) (?b :board/name _) (?b :board/score* (count ?n)))"
         ))
         .await?;
@@ -1487,7 +1486,7 @@ async fn it_empties_a_group_under_subscription_on_a_filesystem_branch() -> Resul
 #[dialog_common::test]
 async fn it_answers_a_premise_fold_after_the_replica_is_opened_again() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let tally = "(claim :p/tally :the app.p/tally :as {:n any})
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     {
         let (operator, branch) = store::open(root.path()).await?;
@@ -1499,9 +1498,9 @@ async fn it_answers_a_premise_fold_after_the_replica_is_opened_again() -> Result
     let mut replica = Replica::new(operator, branch)?;
     replica
         .write(
-            "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
-             (claim :p/tally :the app.p/tally :as {:n any})",
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
         )
         .await?;
     assert_eq!(replica.rows("(select (?b :p/tally ?v))").await?, TALLIES);
@@ -1523,7 +1522,7 @@ async fn it_answers_a_premise_fold_after_the_replica_is_opened_again() -> Result
 #[dialog_common::test]
 async fn it_sets_aside_a_fold_reader_when_opened_again_without_its_rule() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let tally = "(claim :p/tally :the app.p/tally :as {:n any})
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let (definition, needed) = {
         let (operator, branch) = store::open(root.path()).await?;
@@ -1540,9 +1539,9 @@ async fn it_sets_aside_a_fold_reader_when_opened_again_without_its_rule() -> Res
     let mut replica = Replica::new(operator, branch)?;
     replica
         .write(
-            "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
-             (claim :p/tally :the app.p/tally :as {:n any})",
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
         )
         .await?;
     let query = kept(&replica.analyzer, "(select (?b :p/tally ?v))")?;
@@ -1593,7 +1592,7 @@ async fn sets_aside_a_malformed_fold_rule<E: Writer + Pulls + Clone>(
 ) -> Result<()> {
     use dialog_notation::store::Read as _;
     use dialog_query::Term;
-    let tally = "(claim :p/tally :the app.p/tally :as {:n any})
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let mut here = Replica::new(operator.clone(), here)?;
     here.write(SCORES).await?;
@@ -1643,9 +1642,9 @@ async fn sets_aside_a_malformed_fold_rule<E: Writer + Pulls + Clone>(
     there.pull(&here).await?;
     there
         .write(
-            "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
-             (claim :p/tally :the app.p/tally :as {:n any})",
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
         )
         .await?;
     assert_eq!(
@@ -1770,7 +1769,7 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     here: Branch,
     there: Branch,
 ) -> Result<()> {
-    let tally = "(claim :p/tally :the app.p/tally :as {:n any})
+    let tally = "(claim (:p/tally {:n any}) :app.p/tally)
 (concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let ones = "(select (?b :board/score* (count ?n)))";
     let select = "(select (?b :p/tally ?v))";
@@ -1809,8 +1808,7 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     );
 
     // Every board counts 99, under the fold's name.
-    let made =
-        "(claim :p/made :the app.p/made :as integer) (deduce (?b :p/made 99) (?b :board/name _))";
+    let made = "(claim (:p/made integer) :app.p/made) (deduce (?b :p/made 99) (?b :board/name _))";
     let [plain] = rules_of(&here.analyzer, made)?
         .try_into()
         .expect("one rule");
@@ -1859,9 +1857,9 @@ async fn answers_no_rule_forged_under_a_fold<E: Writer + Pulls + Clone>(
     let mut fresh = Replica::new(here.operator.clone(), here.branch.clone())?;
     fresh
         .write(
-            "(claim :board/name :the app.board/name :as text)\n\
-             (claim :board/score* :the app.board/score :as integer)\n\
-             (claim :p/tally :the app.p/tally :as {:n any})",
+            "(claim (:board/name text) :app.board/name)\n\
+             (claim (:board/score* integer) :app.board/score)\n\
+             (claim (:p/tally {:n any}) :app.p/tally)",
         )
         .await?;
     for replica in [&here, &fresh] {
@@ -1930,8 +1928,8 @@ async fn it_keeps_folds_of_one_attribute_at_two_types_apart() -> Result<()> {
         let branch = repo.branch("here").open().perform(&operator).await?;
         let claims = |kind: &str| {
             format!(
-                "(claim :w/v* :the app.w/v :as {kind})
-(claim :w/{kind} :the app.w/{kind} :as {{:n any}})"
+                "(claim (:w/v* {kind}) :app.w/v)
+(claim (:w/{kind} {{:n any}}) :app.w/{kind})"
             )
         };
         let concept =
@@ -1978,7 +1976,7 @@ fn it_refuses_the_short_name_of_a_fold_in_a_document() -> Result<()> {
     let name = "fold-y64rgn5s25yjpl7c6upubsbnvq/count";
     for text in [
         format!("(deduce (?b :{name} 7) (?b :board/name _))"),
-        format!("(claim :{name} :the app.z/z :as integer)"),
+        format!("(claim (:{name} integer) :app.z/z)"),
         format!("(select (?b :{name} ?n))"),
         format!("(concept (?b :{name} {{:n ?n}}) (?b :board/score* ?n))"),
     ] {
@@ -1994,7 +1992,7 @@ fn it_refuses_the_short_name_of_a_fold_in_a_document() -> Result<()> {
     }
     let checked = check(
         &analyzer,
-        "(claim :fold-line/count :the app.fold/line :as integer) (assert (b:1 :fold-line/count 2))",
+        "(claim (:fold-line/count integer) :app.fold/line) (assert (b:1 :fold-line/count 2))",
     );
     assert!(checked.refusals().next().is_none());
     Ok(())
@@ -2011,7 +2009,7 @@ async fn it_sets_aside_a_fold_under_another_name_until_it_is_stored_again() -> R
     let branch = repo.branch("here").open().perform(&operator).await?;
     let mut here = Replica::new(operator, branch)?;
     here.write(SCORES).await?;
-    here.write("(claim :p/tally :the app.p/tally :as {:n any})")
+    here.write("(claim (:p/tally {:n any}) :app.p/tally)")
         .await?;
     let text = "(concept (?b :p/tally {:n ?n}) (?b :board/name _) (?b :board/score* (count ?n)))";
     let rules = rules_of(&here.analyzer, text)?;
@@ -2074,12 +2072,12 @@ async fn it_answers_every_fold_it_stores() -> Result<()> {
     let branch = repo.branch("here").open().perform(&operator).await?;
     let mut here = Replica::new(operator, branch)?;
     here.write(
-        r#"(claim :nb/title* :the app.nb/title :as text)
-           (claim :nb/rank :the app.nb/rank :as integer)
-           (claim :nb/any* :the app.nb/any :as any)
-           (claim :nb/blocks* :the app.nb.block :as {position text})
-           (claim :nb/tag :the app.nb.tag :as {text text})
-           (claim :nb/tags* :the app.nb.tags :as {text text})
+        r#"(claim (:nb/title* text) :app.nb/title)
+           (claim (:nb/rank integer) :app.nb/rank)
+           (claim (:nb/any* any) :app.nb/any)
+           (claim (:nb/blocks* {position text}) :app.nb.block)
+           (claim (:nb/tag {text text}) :app.nb.tag)
+           (claim (:nb/tags* {text text}) :app.nb.tags)
            (assert (nb:1 :nb/title* "a")) (assert (nb:1 :nb/rank 1)) (assert (nb:1 :nb/any* "a"))
            (assert (nb:1 :nb/blocks* {"N1" "a"})) (assert (nb:1 :nb/tag {"k" "a"}))
            (assert (nb:1 :nb/tags* {"k" "a"}))"#,
@@ -2102,7 +2100,7 @@ async fn it_answers_every_fold_it_stores() -> Result<()> {
         for word in ["count", "distinct"] {
             let name = format!("nb/{word}-{at}");
             let read = read.replace("WORD", word);
-            here.write(&format!("(claim :{name} :the app.{name} :as {{:v any}})"))
+            here.write(&format!("(claim (:{name} {{:v any}}) :app.{name})"))
                 .await?;
             let text = format!("(concept (?n :{name} {{:v ?v}}) (?n :nb/rank _) (?n {read}))");
             for rule in rules_of(&here.analyzer, &text)? {

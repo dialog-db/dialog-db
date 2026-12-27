@@ -685,7 +685,7 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
     let mut notebook = chat().await?;
     notebook
         .submit(
-            "(claim :chat/say :the xyz.chat/say :as {:text text})
+            "(claim (:chat/say {:text text}) {:the :xyz.chat/say})
              (induce {:when   #{(_ :chat/say! {:text ?text})}
                       :assert #{(person:ada :person/name ?text)}})",
         )
@@ -733,22 +733,23 @@ const TYPE_WORDS: [&str; 20] = [
 /// macro puts under `:html`.
 fn named_as(word: &str) -> String {
     format!(
-        r#"(claim :doc/meta :the demo.doc/meta :as {{:{word} text :title text}})
-(claim :doc/say :the demo.doc/say :as {{:{word} text}})
+        r#"(claim (:doc/meta {{:{word} text :title text}})
+  {{:the :demo.doc/meta :cardinality :one}})
+(claim (:doc/say {{:{word} text}}) {{:the :demo.doc/say}})
 (effect (_ :doc/say! {{:{word} ?t}})
   @name :doc/said
   ({{:{word} ?t}} entity-from ?d)
   (assert (?d :doc/meta {{:{word} ?t :title "said"}})))
-(claim :doc/card :the demo.doc/card :as {{:{word} text}})
+(claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
 (concept (?d :doc/card {{:{word} ?t}})
   (?d :doc/meta {{:{word} ?t}}))
-(claim :doc/row :the demo.doc/row :as {{:html any}})
+(claim (:doc/row {{:html any}}) {{:the :demo.doc/row}})
 (view/html (?d :doc/row ?view)
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:button {{:onclick (:doc/say! {{:{word} ?t}})}} ?t]))
 (concept (?d :doc/seen {{:{word} ?t}})
   (?d :doc/card {{:{word} ?t}}))
-(claim :doc/panel :the demo.doc/panel :as {{:{word} text :html any}})
+(claim (:doc/panel {{:{word} text :html any}}) {{:the :demo.doc/panel}})
 (concept (?d :doc/panel {{:{word} ?t :html ?view}})
   (?d :doc/meta {{:{word} ?t}})
   (?view = [:p ?t]))"#
@@ -1064,7 +1065,7 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
     let mut notebook = chat().await?;
     let (_, said) = notebook
         .submit(
-            "(claim :seat/number :the xyz.seat/number :as integer)
+            "(claim (:seat/number integer) :xyz.seat/number)
              (concept (?s :seat/entry {:n ?n}) (?s :seat/number ?n))
              (concept (?s :seat/next {:n ?more})
                (?s :seat/entry {:n (integer ?n)})
