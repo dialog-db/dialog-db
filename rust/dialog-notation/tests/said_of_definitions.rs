@@ -13,14 +13,14 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// What the documents write and read.
 const CLAIMS: &str = r#"
-    (claim (:todo/title text) :xyz.todo/title)
-    (claim (:todo/loud text) :xyz.todo.loud/title)
-    (claim (:todo/seen text) :xyz.todo.seen/title)
-    (claim (:my/tag* entity) :xyz.my/tag)
-    (claim (:my/rank natural) :xyz.my/rank)
-    (claim (:said/name* any) :dialog.meta/name)"#;
+    (claim :todo/title :the xyz.todo/title :as text)
+    (claim :todo/loud :the xyz.todo.loud/title :as text)
+    (claim :todo/seen :the xyz.todo.seen/title :as text)
+    (claim :my/tag* :the xyz.my/tag :as entity)
+    (claim :my/rank :the xyz.my/rank :as natural)
+    (claim :said/name* :the dialog.meta/name :as any)"#;
 
-const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x)";
+const DEDUCE: &str = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/loud ?x)}}";
 
 /// What reads every name, and what reads every tag.
 const NAMES: &str = "(select (?d :said/name* ?n))";
@@ -127,8 +127,8 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
     let installed = rules(two)?.len();
     assert!(installed > 0);
     assert_eq!(count(two)?, installed);
-    let concept = "(claim (:todo/item {:title text}) :xyz.todo/item)
-                   (concept (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
+    let concept = "(claim :todo/item :the xyz.todo/item :as {:title text})
+                   (assert (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
     let checked = check(&analyzer()?, concept);
     let mut of: Vec<String> = checked
         .steps()
@@ -217,7 +217,7 @@ async fn it_reads_the_name_a_peer_gave_the_same_rule_beside_its_own() -> Result<
         &mut single,
         &here,
         &operator,
-        "(claim (:said/one any) :dialog.meta/name) (select (?d :said/one ?n))",
+        "(claim :said/one :the dialog.meta/name :as any) (select (?d :said/one ?n))",
     )
     .await?;
     assert_eq!(one.len(), 1, "{one:?}");
@@ -235,7 +235,7 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
         ("(assert (x:1 :todo/title \"a\") @name :a/b)", said("name")),
         ("(select (?t :todo/title ?x) @name :a/b)", said("name")),
         (
-            "(deduce (?t :todo/loud ?x) (?t :todo/title ?x @my/tag* :a/b))",
+            "(assert (?t :todo/loud ?x) (?t :todo/title ?x @my/tag* :a/b))",
             said("my/tag*"),
         ),
     ] {
@@ -294,7 +294,7 @@ fn it_refuses_what_cannot_be_said_of_a_form() -> Result<()> {
 fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
     let text = format!(
         "{DEDUCE} @my/tag* :a/b)
-         (deduce (?t :todo/seen ?x) (?t :todo/title ?x) @my/unclaimed 1)"
+         (assert (?t :todo/seen ?x) (?t :todo/title ?x) @my/unclaimed 1)"
     );
     let checked = check_forms(&analyzer()?, &text);
     assert_eq!(checked.refusals().count(), 1);
@@ -324,7 +324,7 @@ fn it_refuses_the_form_alone_when_forms_are_checked_apart() -> Result<()> {
 fn it_keeps_the_names_of_definitions_from_a_document() -> Result<()> {
     for text in [
         "(assert (x:1 :said/name* :a/b))",
-        "(deduce (?t :said/name* ?x) (?t :todo/title ?x))",
+        "(assert (?t :said/name* ?x) (?t :todo/title ?x))",
     ] {
         assert!(
             matches!(refused(text)?.as_slice(), [(Error::DialogOwned(_), _)]),
@@ -344,7 +344,8 @@ fn it_keeps_the_names_of_definitions_from_a_document() -> Result<()> {
 #[dialog_common::test]
 fn it_keeps_the_names_of_the_rules_a_document_does_not_retract() -> Result<()> {
     let loud = format!("{DEDUCE} @name :n/loud)");
-    let seen = "(deduce (?t :todo/seen ?x) (?t :todo/title ?x) @name :n/seen)";
+    let seen = "(deduce {:when #{(?t :todo/title ?x)} :assert #{(?t :todo/seen ?x)}} \
+                @name :n/seen)";
     let [rule] = rules(&loud)?
         .try_into()
         .map_err(|_| anyhow::anyhow!("one"))?;
