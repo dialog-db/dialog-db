@@ -218,19 +218,21 @@ fn claims() -> String {
     for (word, _) in CLAIMS {
         for source in ["g", "d", "c", "l", "r", "none"] {
             text.push_str(&format!(
-                "(claim (:{source}/{word} {word}) :xyz.{source}/{word})\n"
+                "(claim :{source}/{word} :the xyz.{source}/{word} :as {word})\n"
             ));
         }
-        text.push_str(&format!("(claim (:m/{word}* {word}) :xyz.m/{word})\n"));
         text.push_str(&format!(
-            "(deduce (?p :d/{word} ?v) (?p :none/{word} ?v))\n"
+            "(claim :m/{word}* :the xyz.m/{word} :as {word})\n"
         ));
         text.push_str(&format!(
-            "(deduce (?p :c/{word} ?v) (?p :none/next ?q) (?q :c/{word} ?v))\n"
+            "(assert (?p :d/{word} ?v) (?p :none/{word} ?v))\n"
+        ));
+        text.push_str(&format!(
+            "(assert (?p :c/{word} ?v) (?p :none/next ?q) (?q :c/{word} ?v))\n"
         ));
     }
     text.push_str(
-        "(claim (:k/at natural) :xyz.k/at)\n(claim (:none/next entity) :xyz.none/next)\n",
+        "(claim :k/at :the xyz.k/at :as natural)\n(claim :none/next :the xyz.none/next :as entity)\n",
     );
     text
 }
@@ -364,14 +366,14 @@ impl<E: Writer> Grid<E> {
             let Question { body, subject, .. } = question;
             let other = subject.other();
             install.push_str(&format!(
-                "(claim (:j{at}/v* any) :xyz.j{at}/v)\n(deduce (?p :j{at}/v* {other}) {body})\n\
-                 (claim (:c{at}/p {{:x entity}}) :demo.c{at}/p)
-                 (concept (?p :c{at}/p {{:x ?p}}) {body})\n"
+                "(claim :j{at}/v* :the xyz.j{at}/v :as any)\n(deduce {{:when #{{{body}}} :assert #{{(?p :j{at}/v* {other})}}}})\n\
+                 (claim :c{at}/p :the demo.c{at}/p :as {{:x entity}})
+                 (assert (?p :c{at}/p {{:x ?p}}) {body})\n"
             ));
             if other == "?q" {
                 install.push_str(&format!(
-                    "(claim (:c{at}/q {{:x entity}}) :demo.c{at}/q)
-                 (concept (?q :c{at}/q {{:x ?q}}) {body})\n"
+                    "(claim :c{at}/q :the demo.c{at}/q :as {{:x entity}})
+                 (assert (?q :c{at}/q {{:x ?q}}) {body})\n"
                 ));
             }
         }
@@ -592,15 +594,15 @@ async fn it_matches_alike_on_a_filesystem_branch_opened_again() -> Result<()> {
 /// decided by which source held it.
 async fn elects_alike<E: Writer>(mut notebook: Notebook<E>) -> Result<()> {
     let program = "
-(claim (:v/v integer) :xyz.v/v)
-(claim (:v/a any) :xyz.v/v)
-(claim (:w/v integer) :xyz.w/v)
-(claim (:w/a any) :xyz.w/v)
-(claim (:s/a any) :xyz.s/a)
-(claim (:s/b any) :xyz.s/b)
-(deduce (?p :v/a ?v) (?p :s/a ?v))
-(deduce (?p :v/a ?v) (?p :s/b ?v))
-(deduce (?p :w/a ?v) (?p :s/b ?v))
+(claim :v/v :the xyz.v/v :as integer)
+(claim :v/a :the xyz.v/v :as any)
+(claim :w/v :the xyz.w/v :as integer)
+(claim :w/a :the xyz.w/v :as any)
+(claim :s/a :the xyz.s/a :as any)
+(claim :s/b :the xyz.s/b :as any)
+(assert (?p :v/a ?v) (?p :s/a ?v))
+(assert (?p :v/a ?v) (?p :s/b ?v))
+(assert (?p :w/a ?v) (?p :s/b ?v))
 (assert (a:1 :s/a 1))
 (assert (a:1 :s/b 1.5))
 (assert (a:1 :w/a 1))
@@ -908,9 +910,9 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
         .iter()
         .map(|(word, _)| {
             format!(
-                "(claim (:o/{word} {{:n any :v (option {word})}}) :xyz.o/{word})\n\
-                 (concept (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
-                 (concept (?p :app.u/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
+                "(claim :o/{word} :the xyz.o/{word} :as {{:n any :v (option {word})}})\n\
+                 (assert (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
+                 (assert (?p :app.u/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
             )
         })
         .collect();

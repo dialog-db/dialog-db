@@ -17,19 +17,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:src/n natural) :xyz.src/n)
-(claim (:src/i integer) :xyz.src/i)
-(claim (:src/f float) :xyz.src/f)
-(claim (:src/any any) :xyz.src/any)
-(claim (:dst/n natural) :xyz.dst/n)
-(claim (:dst/i integer) :xyz.dst/i)
-(claim (:dst/f float) :xyz.dst/f)
-(claim (:dst/f2 float) :xyz.dst/f2)
-(claim (:dst/t text) :xyz.dst/t)
-(claim (:app/title text) :xyz.app/title)
-(claim (:app/page {:html any}) :xyz.app/page)
-(claim (:app/n {:n natural}) :xyz.app/n)
-(claim (:app/t {:t text}) :xyz.app/t)"#;
+(claim :src/n :the xyz.src/n :as natural)
+(claim :src/i :the xyz.src/i :as integer)
+(claim :src/f :the xyz.src/f :as float)
+(claim :src/any :the xyz.src/any :as any)
+(claim :dst/n :the xyz.dst/n :as natural)
+(claim :dst/i :the xyz.dst/i :as integer)
+(claim :dst/f :the xyz.dst/f :as float)
+(claim :dst/f2 :the xyz.dst/f2 :as float)
+(claim :dst/t :the xyz.dst/t :as text)
+(claim :app/title :the xyz.app/title :as text)
+(claim :app/page :the xyz.app/page :as {:html any})
+(claim :app/n :the xyz.app/n :as {:n natural})
+(claim :app/t :the xyz.app/t :as {:t text})"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let analyzer = Analyzer::new()
@@ -72,7 +72,7 @@ fn mistyped(refused: &[Error], declared: &str) -> bool {
 /// the natural field reads the sum.
 #[dialog_common::test]
 async fn it_accepts_and_runs_a_sum_with_a_whole_float_literal_into_a_natural() -> Result<()> {
-    let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.0} math-sum ?r))";
+    let rule = "(assert (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.0} math-sum ?r))";
     let refused = refusals(rule);
     assert!(refused.is_empty(), "{refused:?}");
     let send = sending(
@@ -92,7 +92,7 @@ async fn it_accepts_and_runs_a_sum_with_a_whole_float_literal_into_a_natural() -
 /// types it `float` (a literal with a point wins) and refuses it.
 #[dialog_common::test]
 async fn it_accepts_a_sum_of_literals_into_a_natural() -> Result<()> {
-    let rule = "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of 2 :with 1.0} math-sum ?r))";
+    let rule = "(assert (?p :dst/n ?r) (?p :src/n ?x) ({:of 2 :with 1.0} math-sum ?r))";
     let refused = refusals(rule);
     assert!(refused.is_empty(), "{refused:?}");
     let rows = run(rule, "(assert (e:1 :src/n 9))", "(select (?p :dst/n ?v))").await?;
@@ -104,12 +104,12 @@ async fn it_accepts_a_sum_of_literals_into_a_natural() -> Result<()> {
 /// and reads `5`; `2.5` into an integer is refused.
 #[dialog_common::test]
 async fn it_types_a_literal_in_a_rule_head_by_where_it_flows() -> Result<()> {
-    let refused = refusals("(deduce (?p :dst/i 2.5) (?p :src/n ?x))");
+    let refused = refusals("(assert (?p :dst/i 2.5) (?p :src/n ?x))");
     assert!(
         matches!(refused.as_slice(), [Error::Refused(why)] if why.contains("`2.5` is no integer")),
         "2.5 into an integer head: {refused:?}"
     );
-    let rule = "(deduce (?p :dst/n 5.0) (?p :src/n ?x))";
+    let rule = "(assert (?p :dst/n 5.0) (?p :src/n ?x))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     let rows = run(rule, "(assert (e:1 :src/n 9))", "(select (?p :dst/n ?v))").await?;
     assert_eq!(rows, ["(e:1 :dst/n 5)"]);
@@ -237,8 +237,8 @@ async fn it_narrows_a_read_of_any_through_an_alias() -> Result<()> {
 /// declaration").
 #[dialog_common::test]
 fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
-    let document = "(claim (:mail/send {:to text}) :xyz.mail/send)
-(claim (:mail/relay {:to text}) :xyz.mail/relay)
+    let document = "(claim :mail/send :the xyz.mail/send :as {:to text})
+(claim :mail/relay :the xyz.mail/relay :as {:to text})
 (induce {:when   #{(?i :mail/send! {:to ?t})}
          :assert #{(?i :mail/relay {:to ?t} :in channel:outbox)}})";
     let refused = refusals(document);
@@ -251,10 +251,13 @@ fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
 #[dialog_common::test]
 fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
     for (head, close) in [
-        ("(concept (?p :app/page {:html ?h})", ")"),
+        ("(assert (?p :app/page {:html ?h})", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
         ("(select", ")"),
-        ("(deduce (?p :app/page {:html ?h})", ")"),
+        (
+            "(deduce {:assert #{(?p :app/page {:html ?h})} :when #{",
+            "}})",
+        ),
         (
             "(induce {:assert #{(?p :app/page {:html ?h})} :when #{",
             "}})",
@@ -308,12 +311,12 @@ fn it_takes_lists_differing_only_by_how_a_number_is_written_as_no_conflict() {
 #[dialog_common::test]
 fn it_refuses_inexact_literals_and_mixed_kinds_in_a_formula_as_mistyped() {
     for rule in [
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.5} math-sum ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with -1} math-sum ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :times -1} math-product ?r))",
-        "(deduce (?p :dst/i ?r) (?p :src/i ?x) ({:of ?x :times 0.5} math-product ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :with ?y} math-sum ?r))",
-        "(deduce (?p :dst/n ?r) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :with ?y} math-sum ?r))",
+        "(assert (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with 1.5} math-sum ?r))",
+        "(assert (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :with -1} math-sum ?r))",
+        "(assert (?p :dst/n ?r) (?p :src/n ?x) ({:of ?x :times -1} math-product ?r))",
+        "(assert (?p :dst/i ?r) (?p :src/i ?x) ({:of ?x :times 0.5} math-product ?r))",
+        "(assert (?p :dst/n ?r) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :with ?y} math-sum ?r))",
+        "(assert (?p :dst/n ?r) (?p :src/n ?x) (?p :src/f ?y) ({:of ?x :with ?y} math-sum ?r))",
     ] {
         let refused = refusals(rule);
         assert!(
@@ -334,7 +337,7 @@ fn it_refuses_a_sum_sent_or_concluded_into_text() {
     let binds = "(?p :src/any ?x) ({:of ?x :with 1} math-sum ?r)";
     let refused = refusals(&sending("(:app/t! {:t ?r})", binds));
     assert!(mistyped(&refused, "text"), "send: {refused:?}");
-    let rule = "(deduce (?p :dst/t ?r) (?p :src/any ?x) ({:of ?x :with 1} math-sum ?r))";
+    let rule = "(assert (?p :dst/t ?r) (?p :src/any ?x) ({:of ?x :with 1} math-sum ?r))";
     let refused = refusals(rule);
     assert!(mistyped(&refused, "text"), "{rule}: {refused:?}");
 }
