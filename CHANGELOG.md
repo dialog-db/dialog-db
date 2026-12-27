@@ -14,6 +14,25 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule applied again unchanged writes nothing
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2146](https://github.com/dialog-db/dialog-db/issues/2146).
+
+An app that applies its file at each start wrote its stored rules and effects
+again each time. On a replica that had not yet heard that one was retracted, the
+new write stood after the retraction, and the rule came back.
+
+What this changes for you:
+
+- A commit that asserts a fact a rule is stored as, where that fact stands,
+  writes nothing. One that asserts nothing else makes no revision.
+- A rule applied again after its retraction has arrived is defined again, as
+  before.
+- A value of your own asserted again through a starred name becomes the last
+  value, as before.
+
+Why: a file that says nothing new may not undo what someone else did.
+
 ### A constant that several claims of one name hold is refused with advice that works
 
 [#2081](https://github.com/dialog-db/dialog-db/pull/2081), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).

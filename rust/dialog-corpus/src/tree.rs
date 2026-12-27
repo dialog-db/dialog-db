@@ -1912,6 +1912,15 @@ pub fn is_reserved(the: &str) -> bool {
     the.starts_with("dialog.") && !DECLARED.contains(&the) && !the.starts_with(DECLARED_DOMAIN)
 }
 
+/// Whether `the` is an attribute a definition is stored as: a rule's storage
+/// ([`RULE_STORAGE`]), its source map ([`SOURCE_STORAGE`]) or a command's
+/// marker. A commit that asserts a fact of one that stands writes nothing:
+/// its order among the others means nothing, where a value of an
+/// application's asserted again becomes the last.
+fn is_definition(the: &str) -> bool {
+    is_rule_storage(the) || is_source_storage(the) || the == "dialog.concept/transient"
+}
+
 /// Which attribute namespaces an instruction stream may write.
 ///
 /// The `dialog.` namespace is reserved for machinery-written facts (revision
@@ -2307,13 +2316,27 @@ where
         let lens = instruction.lens();
         match instruction {
             Instruction::Assert(fact, Cardinality::Many) => {
-                changed = true;
                 // ONE value encode per instruction: the payload feeds all
                 // three index keys, and a spilling value's block bytes and
                 // reference come from the same pass.
                 let encoded = EncodedValue::new(&fact.is, manifest);
                 let (entity_key, attribute_key, value_key) =
                     fact_index_keys_with(&fact, encoded.value_type, encoded.payload);
+
+                // The claim that stands at the key, which a versioned write
+                // takes in (below).
+                let standing = match version {
+                    Some(_) => ahead.look_up(&transient, &entity_key, storage).await?,
+                    None => None,
+                };
+                // A rule that is stored and written again says nothing new:
+                // it is as old as its first write (`Installed::Committed` in
+                // dialog-query). Written again it would be a new claim, and
+                // stand after a retraction another replica made meanwhile.
+                if matches!(standing, Some(State::Added(_))) && is_definition(fact.the.as_str()) {
+                    continue;
+                }
+                changed = true;
 
                 // Persist a spilling value's bytes as a content-addressed
                 // block before recording the fact; the key holds only the
@@ -2351,10 +2374,7 @@ where
                 // nothing downstream may assume a commit hydrated the paths
                 // it touched (see notes/version-control.md, "Push from a
                 // partial replica").
-                if version.is_some()
-                    && let Some(State::Added(standing)) =
-                        ahead.look_up(&transient, &entity_key, storage).await?
-                {
+                if let Some(State::Added(standing)) = standing {
                     datum.absorb_versions(standing.versions());
                 }
                 let added = State::Added(datum);
