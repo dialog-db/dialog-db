@@ -9,12 +9,14 @@ use dialog_effects::Rejection;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::{self, MemoryError, Publish};
+use futures_util::future::{self, Either, select};
 #[cfg(not(target_arch = "wasm32"))]
 use futures_util::stream::BoxStream;
 #[cfg(target_arch = "wasm32")]
 use futures_util::stream::LocalBoxStream;
 use futures_util::stream::{self, Pending, SelectAll};
 use futures_util::{Stream, StreamExt as _, pin_mut};
+use std::pin::pin;
 
 use super::resolve::resolve;
 use crate::stack::sync::{Pass, push, record};
@@ -101,7 +103,8 @@ impl Stack {
     /// effects fire, without anything more being called. It can wait for
     /// what the pull did not bring of the two sides. One that fails is
     /// answered as [`ReplicateError::Commit`], and tried again on what comes
-    /// next, a tick with nothing to pull included.
+    /// next, a tick with nothing to pull included, or after a wait where
+    /// nothing comes: a second, doubling each time in a row up to a minute.
     ///
     /// Chaining [`Replicate::push`] alone merges nothing.
     pub fn replicate(&self, download: Download) -> Replicate<'_, Pending<()>, Stack> {
@@ -195,11 +198,11 @@ impl From<SyncError> for ReplicateError {
 }
 
 /// How long to wait before beginning again the first watch of an upstream
-/// that ended or could not be begun.
+/// that ended or could not be begun, or trying again a merge that failed.
 const FIRST_REWATCH: Duration = Duration::from_secs(1);
 
 /// The longest wait before beginning a watch again, however many times in
-/// a row it ended or could not be begun.
+/// a row it ended or could not be begun, or trying a merge again.
 const LAST_REWATCH: Duration = Duration::from_secs(60);
 
 /// When the watch of each upstream that is not watched may be begun again:
@@ -354,7 +357,18 @@ where
         stream! {
             pin_mut!(steps);
             let mut merged = Merged::default();
-            while let Some(next) = steps.next().await {
+            loop {
+                // Where every upstream is watched and the host does not tick,
+                // nothing may come for as long as the space is quiet.
+                let next = match select(steps.next(), pin!(merged.again())).await {
+                    Either::Left((Some(next), _)) => next,
+                    Either::Left((None, _)) => break,
+                    Either::Right(_) => Next::Step(Step {
+                        pull: false,
+                        push: ways.1,
+                        confirm: false,
+                    }),
+                };
                 match next {
                     Next::Tell(told) => yield told,
                     Next::Step(step) => {
@@ -596,16 +610,42 @@ where
 /// The head at which a replication last merged the layers of its stack, or
 /// found nothing to merge.
 #[derive(Default)]
-struct Merged(Option<Revision>);
+struct Merged {
+    head: Option<Revision>,
+    /// How long the last wait to try again was, and when it ends, where the
+    /// last merge failed.
+    failed: Option<(Duration, Instant)>,
+}
 
 impl Merged {
+    /// The merge failed: it is tried again after a wait, longer each time in a
+    /// row.
+    fn fail(&mut self) {
+        let delay = match self.failed {
+            Some((delay, _)) => (delay * 2).min(LAST_REWATCH),
+            None => FIRST_REWATCH,
+        };
+        let wait = spread(delay, nanoseconds());
+        self.failed = Some((delay, Instant::now() + wait));
+    }
+
+    /// Ends when a merge that failed is to be tried again, and never where
+    /// none did.
+    async fn again(&self) {
+        match self.failed {
+            Some((_, until)) => time::sleep(until.saturating_duration_since(Instant::now())).await,
+            None => future::pending().await,
+        }
+    }
+
     /// Whether a layer may wait to be merged at a head no merge went through
     /// at. One that a merge left with two sides, as it could not read one of
     /// them, is not asked for again until the head moves or a pull is made.
     fn waits(&self, stack: &Stack) -> bool {
         let head = stack.primary().revision();
         let durables = stack.durables();
-        head != self.0 && (durables.stale(head.as_ref()) || !durables.pinned().waiting.is_empty())
+        head != self.head
+            && (durables.stale(head.as_ref()) || !durables.pinned().waiting.is_empty())
     }
 }
 
@@ -628,11 +668,16 @@ async fn pass<Env: SyncEnv>(
         true => match Pass::begin(stack, env).await {
             Ok(begun) => Some(begun),
             Err(error) => {
+                merged.fail();
                 done.push(Err(error.into()));
                 None
             }
         },
-        false => None,
+        false => {
+            // Merged since, or not to be: nothing waits to be tried again.
+            merged.failed = None;
+            None
+        }
     };
     let served = match begun {
         Some(mut pass) => {
@@ -647,10 +692,12 @@ async fn pass<Env: SyncEnv>(
             match outcome {
                 Ok(pointed) => {
                     left = pointed.or(left);
-                    merged.0 = stack.primary().revision();
+                    merged.head = stack.primary().revision();
+                    merged.failed = None;
                     done.extend(left.map(|head| Ok(Replicated::Pulled(head))));
                 }
                 Err(error) => {
+                    merged.fail();
                     done.extend(left.map(|head| Ok(Replicated::Pulled(head))));
                     done.push(Err(error.into()));
                 }

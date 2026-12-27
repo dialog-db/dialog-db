@@ -14,7 +14,7 @@ use dialog_corpus::{Changes, Entity, Statement as _};
 use dialog_effects::memory::Watch;
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use futures_util::{Stream, StreamExt as _, stream};
+use futures_util::{Stream, StreamExt as _, pin_mut, stream};
 
 use super::{Merged, Replicated, Step, pass};
 #[cfg(not(target_arch = "wasm32"))]
@@ -244,6 +244,48 @@ async fn it_merges_on_a_tick_what_a_step_failed_to() -> Result<()> {
     let done = tick(&ours, &mut merged, &env).await;
     assert!(done.is_empty() && !env.fired(), "{done:?}");
     assert_eq!(ours.primary().revision(), head);
+    Ok(())
+}
+
+/// A merge that failed is made again where nothing more comes: the upstreams
+/// say nothing and the host gives no ticks.
+#[dialog_common::test]
+async fn it_merges_after_a_while_what_a_step_failed_to() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let (ours, _) = written_by_two(&session, &peer).await?;
+    let env = Interposing::new(session.clone());
+    let commits = Arc::new(AtomicU64::new(0));
+    overtaking(&env, &ours, &ours.primary().revision(), &commits);
+    let events = ours.replicate(Download::MinimalRanges).pull().perform(&env);
+    pin_mut!(events);
+    assert!(matches!(
+        events.next().await,
+        Some(Ok(Replicated::Pulled(_)))
+    ));
+    let overtaken = |event: &Option<Result<Replicated, ReplicateError>>| {
+        matches!(
+            event,
+            Some(Err(ReplicateError::Commit(CommitError::Publish(
+                PublishError::VersionMismatch { .. }
+            ))))
+        )
+    };
+    let failed = events.next().await;
+    assert!(overtaken(&failed), "{failed:?}");
+    env.disarm();
+    assert_eq!(held(&ours, &session).await?.len(), 1, "one side is read");
+
+    let mut merged = events.next().await;
+    if overtaken(&merged) {
+        // Recording where the layers stand may have been overtaken as well.
+        merged = events.next().await;
+    }
+    let head = ours.primary().revision().expect("a head");
+    assert!(
+        matches!(&merged, Some(Ok(Replicated::Pulled(at))) if *at == head),
+        "{merged:?}"
+    );
+    assert_eq!(held(&ours, &session).await?, [all()[1], all()[2]]);
     Ok(())
 }
 

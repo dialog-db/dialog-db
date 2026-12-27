@@ -2558,8 +2558,9 @@ What this changes for you:
   the round trips that the next commit into the layer waited for, and that
   commit then waits for none.
 - `ReplicateError::Commit` is new: a merge that failed. It is tried again on
-  what comes next, a tick included. A `match` on `ReplicateError` has to name
-  it.
+  what comes next, a tick included, and where nothing comes, after a second,
+  then longer each time up to a minute. A `match` on `ReplicateError` has to
+  name it.
 - `Replicate` has a third parameter, what is replicated, `Branch` by default.
 - `Stack::sync` and a replication merge several layers at once and not one
   after the other.
