@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule is retracted whatever a peer said of it
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM)
+[#2144](https://github.com/dialog-db/dialog-db/pull/2144)
 
 `(retract rule:…)` takes every fact a rule is stored as. Where a peer had stored
 one under a `dialog.rule/` name that this release does not write, as a later
