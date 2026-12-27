@@ -31,7 +31,7 @@ use dialog_storage::resource::Resource as _;
 use super::merge_history_tests::notes;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, Interposing, Under, connect};
+use crate::helpers::{Counting, Interposing, Order, Under, connect};
 use crate::stack::durable::context_of;
 use crate::{
     Branch, CommitError, ConnectedReplica, Download, LayerDeclaration, LayerType, PushError,
@@ -216,7 +216,7 @@ impl Served {
 async fn sync_over<S: PeerSpace>(
     size: usize,
     (session, peer): (Peer<S, Session>, Peer<S>),
-) -> Result<(u64, u64)> {
+) -> Result<(u64, usize)> {
     let seed = Seed::new(1578);
     let _entropy: entropy::Seeded = seed.entropy();
     let served = Served::new(&seed).await?;
@@ -232,7 +232,7 @@ async fn sync_over<S: PeerSpace>(
     write(&upstream, many(0..size), operator).await?;
 
     let branch = served.joined(&session, &peer).await?;
-    let env = Counting::new(session).in_rounds();
+    let env = Counting::new(session);
     branch.pull(Download::MinimalRanges).perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
     stack
@@ -245,9 +245,11 @@ async fn sync_over<S: PeerSpace>(
     write(&upstream, noted(["theirs".into()]), operator).await?;
 
     env.reset();
-    stack.sync(Download::MinimalRanges).perform(&env).await?;
+    let sync = stack.sync(Download::MinimalRanges).perform(&env);
+    let (synced, rounds) = env.rounds(Order::Together, sync).await;
+    synced?;
     let (blocks, _) = env.fetched_blocks();
-    let took = (blocks, env.round_trips());
+    let took = (blocks, rounds.len());
     assert_eq!(read(&stack, &env).await?, size + 2, "{size} notes");
     Ok(took)
 }
@@ -307,7 +309,7 @@ async fn it_merges_a_layer_by_the_blocks_that_differ_on_the_filesystem() -> Resu
 /// The round trips of a cold replica's first four syncs over `count` layers
 /// of 60 notes, where both sides wrote over another held note of each layer
 /// before every one.
-async fn trips_over(count: usize) -> Result<Vec<u64>> {
+async fn trips_over(count: usize) -> Result<Vec<usize>> {
     let seed = Seed::new(1655);
     let _entropy: entropy::Seeded = seed.entropy();
     let served = Served::new(&seed).await?;
@@ -341,7 +343,7 @@ async fn trips_over(count: usize) -> Result<Vec<u64>> {
 
     let (session, peer) = test_session_with_peer().await;
     let branch = served.joined(&session, &peer).await?;
-    let env = Counting::new(session).in_rounds();
+    let env = Counting::new(session);
     branch.pull(Download::MinimalRanges).perform(&env).await?;
     let stack = branch.stack().perform(&env).await?;
     let mut took = Vec::new();
@@ -362,8 +364,10 @@ async fn trips_over(count: usize) -> Result<Vec<u64>> {
         other.sync(Download::Everything).perform(operator).await?;
         write(&upstream, each(theirs..theirs + 1, "theirs"), operator).await?;
         env.reset();
-        stack.sync(Download::MinimalRanges).perform(&env).await?;
-        took.push(env.round_trips());
+        let sync = stack.sync(Download::MinimalRanges).perform(&env);
+        let (synced, rounds) = env.rounds(Order::Together, sync).await;
+        synced?;
+        took.push(rounds.len());
     }
     Ok(took)
 }
@@ -397,10 +401,10 @@ async fn merge_cold(
     [(ours, own), (theirs, _)]: &Sides,
     whole: bool,
     rooted: bool,
-) -> Result<(Blake3Hash, (u64, u64))> {
+) -> Result<(Blake3Hash, (u64, usize))> {
     let (session, peer) = test_session_with_peer().await;
     let replica = served.joined(&session, &peer).await?;
-    let env = Counting::new(session).in_rounds();
+    let env = Counting::new(session);
     let subject = replica.subject();
     let [ours, theirs] = [ours, theirs].map(|root| Index::at(subject.clone(), root.clone()));
     let nothing = whole.then(|| Index::empty_in(subject.clone()));
@@ -409,16 +413,17 @@ async fn merge_cold(
         ours.format_manifest(&store, &ArchiveDelta::zero()).await?;
         env.reset();
     }
-    let merged = integrate::<CommitError>(
+    let merging = integrate::<CommitError>(
         (nothing.as_ref(), &theirs, ours),
         own.clone(),
         false,
         None,
         ArchiveScope::new(subject),
         erased(&env),
-    )
-    .await?;
-    let took = (env.fetched_blocks().0, env.round_trips());
+    );
+    let (merged, rounds) = env.rounds(Order::Together, merging).await;
+    let merged = merged?;
+    let took = (env.fetched_blocks().0, rounds.len());
     Ok((merged.merged.root().clone(), took))
 }
 

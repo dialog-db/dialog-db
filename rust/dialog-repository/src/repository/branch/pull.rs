@@ -1573,6 +1573,7 @@ async fn reconcile<'a, Env: ResolveEnv>(
             mut merged,
             mut delta,
             context: merged_context,
+            unseen: _,
         } = integrated?;
         let merged_tree = TreeReference::from(*merged.root().as_bytes());
         let had_local_head = local_revision.is_some();
@@ -1789,6 +1790,11 @@ pub(crate) struct Integrated {
     pub(crate) merged: Index,
     pub(crate) delta: ArchiveDelta,
     pub(crate) context: Context,
+    /// Whether a claim was taken in of a revision `context` has not seen.
+    /// Only integrating without a base looks. A claim comes with the record
+    /// of its revision, or both trees hold that record and the local head
+    /// has seen it, so between honest heads this is never so.
+    pub(crate) unseen: bool,
 }
 
 /// Integrate the *upstream's* changes since the sync base onto the local
@@ -1804,10 +1810,13 @@ pub(crate) struct Integrated {
 ///
 /// With no base, the upstream is compared with the local tree itself, and
 /// what it adds to that is integrated. That is the empty base without the
-/// entries both trees hold: a local head has observed every claim and every
-/// record its own tree holds, so the screens drop them, and an entry that
-/// stands already changes nothing. What the local tree alone holds is its
-/// own, and stays.
+/// entries both trees hold: an honest local head has observed every claim
+/// and every record its own tree holds, so the screens drop them, and an
+/// entry that stands already changes nothing. What the local tree alone
+/// holds is its own, and stays. A head a peer signed may say it has seen
+/// less than its tree holds; the caller tells that by the context answered
+/// and [`Integrated::unseen`], and integrates from the empty tree then
+/// (`stack::durable::integrate_difference`).
 ///
 /// The trees come aligned (see [`aligned`]), and `local_context` is the
 /// local head's full context. `unacquainted` integrates unscreened, for
@@ -1891,6 +1900,22 @@ where
         Either::Right(merge::screen_data(observed_data, local_context.clone()))
     };
 
+    let taken = Arc::new(Mutex::new(BTreeSet::new()));
+    let screened_data = match wanted {
+        Wanted::Difference => Either::Left(screened_data),
+        Wanted::Additions => {
+            let taken = taken.clone();
+            Either::Right(screened_data.inspect_ok(move |change| {
+                if let Change::Add(entry) = change
+                    && let State::Added(datum) = &entry.value
+                {
+                    let mut taken = taken.lock().expect("the claims taken are never poisoned");
+                    taken.extend(datum.versions().copied());
+                }
+            }))
+        }
+    };
+
     let mut delta = ArchiveDelta::zero();
     let merging = merged
         .edit()
@@ -1915,10 +1940,16 @@ where
         context.absorb(observed);
         context
     };
+    let unseen = taken
+        .lock()
+        .expect("the claims taken are never poisoned")
+        .iter()
+        .any(|version| !context.observes(version));
     Ok(Integrated {
         merged,
         delta,
         context,
+        unseen,
     })
 }
 

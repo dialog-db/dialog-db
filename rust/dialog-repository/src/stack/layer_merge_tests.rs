@@ -15,9 +15,12 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use dialog_capability::Subject;
 use dialog_common::Blake3Hash;
-use dialog_corpus::history::{Context, ContextCache};
+use dialog_corpus::history::{Context, ContextCache, Origin};
 use dialog_corpus::merge::unacquainted;
-use dialog_corpus::{Cardinality, Changes, Fact, Index, Instruction, Selector, Value};
+use dialog_corpus::{
+    AttributeKey, AttributeKeyPart, Cardinality, Changes, Fact, Index, Instruction, Key,
+    KeyViewConstruct, KeyViewMut as _, Relation, Selector, State, Value,
+};
 use dialog_effects::archive::prelude::ArchiveScope;
 use dialog_peer::helpers::Seed;
 use dialog_peer::{Peer, PeerSpace, Session};
@@ -27,7 +30,7 @@ use super::merge_history_tests::Choices;
 #[cfg(not(target_arch = "wasm32"))]
 use super::merge_history_tests::seeded_on_the_filesystem;
 use crate::helpers::{Failing, Fault, reachable_blocks};
-use crate::stack::durable::context_of;
+use crate::stack::durable::{MintEnv, context_of, integrate_difference};
 use crate::{Branch, CommitError, Download, Integrated, RepositoryExt as _, TreeEnv, erased};
 use crate::{integrate, persist};
 
@@ -66,14 +69,24 @@ async fn merged<Env: TreeEnv>(
     whole: bool,
     env: &Env,
 ) -> Result<Integrated> {
-    let nothing = whole.then(|| Index::empty_in(subject.clone()));
+    let archive = ArchiveScope::new(subject.clone());
+    let store = erased(env);
+    if !whole {
+        let ours = (ours.tree.clone(), &ours.context);
+        let theirs = (&theirs.tree, &*theirs.context);
+        return Ok(integrate_difference(subject, ours, theirs, archive, store).await?);
+    }
     Ok(integrate::<CommitError>(
-        (nothing.as_ref(), &theirs.tree, ours.tree.clone()),
+        (
+            Some(&Index::empty_in(subject.clone())),
+            &theirs.tree,
+            ours.tree.clone(),
+        ),
         ours.context.clone(),
         false,
         None,
-        ArchiveScope::new(subject.clone()),
-        erased(env),
+        archive,
+        store,
     )
     .await?)
 }
@@ -370,5 +383,178 @@ async fn it_merges_to_the_tree_that_reading_the_whole_side_gives_on_the_filesyst
         run(&seed, &operator, &profile, &mut census).await?;
     }
     census.holds();
+    Ok(())
+}
+
+/// `side` as a head whose writer left out that it has seen `origin`.
+fn silent(side: &Side, origin: &Origin) -> Side {
+    let context: Context = side
+        .context
+        .iter()
+        .filter(|(seen, _)| *seen != origin)
+        .map(|(seen, watermark)| (*seen, *watermark))
+        .collect();
+    Side {
+        tree: side.tree.clone(),
+        context: Arc::new(context),
+    }
+}
+
+/// A tree may hold a revision its head does not say it has seen, as a peer
+/// may sign any context. Merged with that revision, both ways to read it
+/// leave the head having seen it, and a fact retracted after that stays
+/// retracted when the same writer's next commit is merged.
+#[dialog_common::test]
+async fn it_merges_a_head_that_says_too_little() -> Result<()> {
+    let seed = Seed::new(2015);
+    let _entropy = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("says-too-little"))
+        .create()
+        .with_credential(seed.signer("repository").await?)
+        .perform(&operator)
+        .await?;
+    let mut branches = Vec::new();
+    for name in ["a", "b"] {
+        branches.push(repository.branch(name).open().perform(&operator).await?);
+    }
+    let mut sides = Sides {
+        branches,
+        held: vec![BTreeSet::new(); 2],
+        wrote: vec![BTreeSet::new(); 2],
+        subject: Subject::from(repository.did()),
+        operator: &operator,
+    };
+    let assert =
+        |of, is| Ok::<_, anyhow::Error>(Instruction::Assert(fact(of, is)?, Cardinality::One));
+    sides.commit(1, assert(1, "theirs")?).await?;
+    sides.commit(0, assert(2, "ours")?).await?;
+    sides.pull(0, 1).await?;
+    let writer = sides.branches[1].revision().context("a head")?.version();
+    let theirs = sides.side(1).await?;
+    let liar = silent(&sides.side(0).await?, &writer.origin);
+    assert!(!liar.context.observes(&writer));
+
+    // This replica retracts what `writer` wrote, on the merge of the two.
+    sides
+        .commit(0, Instruction::Retract(fact(1, "theirs")?))
+        .await?;
+    let retracted = sides.side(0).await?;
+    let own = sides.branches[0].revision().context("a head")?.version();
+    // The writer goes on, not having seen that.
+    sides.commit(1, assert(3, "more")?).await?;
+    let next = sides.side(1).await?;
+
+    let mut found = Vec::new();
+    for whole in [true, false] {
+        let first = merged(&sides.subject, &liar, &theirs, whole, &operator).await?;
+        let seen = first.context.observes(&writer);
+        let mut context = first.context;
+        context.record(own);
+        let ours = Side {
+            tree: retracted.tree.clone(),
+            context: Arc::new(context),
+        };
+        let mut second = merged(&sides.subject, &ours, &next, whole, &operator).await?;
+        persist(&sides.subject, &mut second.delta, &operator).await?;
+        found.push((whole, seen, second.merged.root().clone(), second.context));
+    }
+    let [
+        (_, seen_whole, tree_whole, context_whole),
+        (_, seen, tree, context),
+    ] = &found[..]
+    else {
+        unreachable!("two ways to read");
+    };
+    assert!(seen_whole, "reading the whole side sees the writer");
+    assert!(seen, "reading the difference sees the writer");
+    assert_eq!(tree_whole, tree, "the retracted fact stays retracted");
+    assert_eq!(context_whole, context, "both heads have seen the same");
+    Ok(())
+}
+
+/// How many facts of `plain/name` the tree of `side` holds.
+async fn names(side: &Side, env: &impl TreeEnv) -> Result<usize> {
+    let the: Relation = "plain/name".parse()?;
+    let of = |key: AttributeKey<Key>| key.set_attribute(AttributeKeyPart::from(&the)).into_key();
+    let range = of(KeyViewConstruct::min())..=of(KeyViewConstruct::max());
+    let store = erased(env);
+    let entries: Vec<_> = side.tree.stream_range(range, &store).try_collect().await?;
+    let stands = entries.iter().filter(|entry| entry.value != State::Removed);
+    Ok(stands.count())
+}
+
+/// `theirs` merged into `ours` as a layer is merged, and kept.
+async fn joined(
+    subject: &Subject,
+    ours: &Side,
+    theirs: &Side,
+    env: &(impl TreeEnv + MintEnv),
+) -> Result<Side> {
+    let mut next = merged(subject, ours, theirs, false, env).await?;
+    persist(subject, &mut next.delta, env).await?;
+    Ok(Side {
+        tree: next.merged,
+        context: Arc::new(next.context),
+    })
+}
+
+/// Two sides may both come from a head that left a writer out, so neither
+/// says that it has seen it. A fact of that writer one of them retracted
+/// comes back with the merge of the two, as the other still holds it, and by
+/// that the merge knows, and has seen the writer. Retracted again it stays
+/// away, from the other side as from the writer.
+#[dialog_common::test]
+async fn it_sees_a_writer_both_sides_left_out() -> Result<()> {
+    let seed = Seed::new(1655);
+    let _entropy = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("both-left-out"))
+        .create()
+        .with_credential(seed.signer("repository").await?)
+        .perform(&operator)
+        .await?;
+    let mut branches = Vec::new();
+    for name in ["ours", "writer", "third"] {
+        branches.push(repository.branch(name).open().perform(&operator).await?);
+    }
+    let mut sides = Sides {
+        branches,
+        held: vec![BTreeSet::new(); 3],
+        wrote: vec![BTreeSet::new(); 3],
+        subject: Subject::from(repository.did()),
+        operator: &operator,
+    };
+    let assert =
+        |of, is| Ok::<_, anyhow::Error>(Instruction::Assert(fact(of, is)?, Cardinality::One));
+    let retract = || Ok::<_, anyhow::Error>(Instruction::Retract(fact(1, "theirs")?));
+    sides.commit(1, assert(1, "theirs")?).await?;
+    let writer = sides.branches[1].revision().context("a head")?.version();
+    // The third side has seen the writer and takes the fact back.
+    sides.pull(2, 1).await?;
+    sides.commit(2, retract()?).await?;
+
+    // So does ours, and then a side that knows no more: both leave it out.
+    sides.commit(0, assert(2, "ours")?).await?;
+    sides.pull(0, 1).await?;
+    let sibling = silent(&sides.side(0).await?, &writer.origin);
+    sides.commit(0, retract()?).await?;
+    let ours = silent(&sides.side(0).await?, &writer.origin);
+    let subject = sides.subject.clone();
+    let both = joined(&subject, &ours, &sibling, &operator).await?;
+    assert_eq!(names(&both, &operator).await?, 2, "the fact comes back");
+    assert!(both.context.observes(&writer), "the merge sees the writer");
+
+    // Retracted again, it stays away: from the side that still holds it, and
+    // when the writer goes on, not having seen a retraction.
+    let again = joined(&subject, &both, &sides.side(2).await?, &operator).await?;
+    assert_eq!(names(&again, &operator).await?, 1, "it is retracted again");
+    let again = joined(&subject, &again, &sibling, &operator).await?;
+    assert_eq!(names(&again, &operator).await?, 1, "the side holding it");
+    sides.commit(1, assert(3, "more")?).await?;
+    let last = joined(&subject, &again, &sides.side(1).await?, &operator).await?;
+    assert_eq!(names(&last, &operator).await?, 2, "the writer going on");
     Ok(())
 }

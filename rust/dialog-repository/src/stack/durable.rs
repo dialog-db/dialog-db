@@ -2049,6 +2049,56 @@ async fn rivals(
     Ok(Some(merges))
 }
 
+/// Whether `context` has seen every revision `other` has.
+fn covers(context: &Context, other: &Context) -> bool {
+    other.iter().all(|(origin, watermark)| {
+        context.observes(&Version {
+            origin: *origin,
+            edition: watermark.edition,
+        })
+    })
+}
+
+/// Integrate `theirs` into `ours`, two trees whose heads have seen something
+/// of one another, reading what the two do not share.
+///
+/// Comparing the trees rests on our head having seen every revision our
+/// tree holds, and a peer may sign a head that leaves one out. What both
+/// trees hold is then no change, and the merged head would not have seen a
+/// revision it descends from: a fact of it retracted there would come back
+/// with every merge of a side that still holds it. Two things tell, neither
+/// of which happens between honest heads: the merged head has not seen all
+/// that theirs has, or it takes in a claim of a revision it has not seen,
+/// where both heads left that out. The sides are then integrated again from
+/// every record their tree holds, once, as on a first contact. The merged
+/// head has seen the revision from there on, unless their tree holds the
+/// claim and no record of it: nothing here finds that.
+pub(crate) async fn integrate_difference(
+    subject: &Subject,
+    (ours, ours_context): (Index, &Arc<Context>),
+    (theirs, theirs_context): (&Index, &Context),
+    archive: ArchiveScope,
+    store: &dyn TreeEnv,
+) -> Result<Integrated, CommitError> {
+    let from = |base, local| {
+        integrate::<CommitError>(
+            (base, theirs, local),
+            ours_context.clone(),
+            false,
+            None,
+            archive.clone(),
+            store,
+        )
+    };
+    let integrated = from(None, ours.clone()).await?;
+    if !integrated.unseen && covers(&integrated.context, theirs_context) {
+        return Ok(integrated);
+    }
+    drop(integrated);
+    let empty = Index::empty_in(subject.clone());
+    from(Some(&empty), ours).await
+}
+
 /// Merge `theirs` into `ours`, two revisions of one durable layer, as a
 /// branch pull merges an upstream head into its own: the side that has
 /// seen the other stands; otherwise every claim and record `theirs`
@@ -2081,20 +2131,31 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
     let upstream = aligned_in(rewrites, at(&theirs), store, env).await?;
     let local = aligned_in(rewrites, at(&ours), store, env).await?;
     let strangers = unacquainted(&ours_context, &theirs_context);
-    let nothing = strangers.then(|| Index::empty_in(subject.clone()));
     let Integrated {
         mut merged,
         mut delta,
         context,
-    } = integrate::<CommitError>(
-        (nothing.as_ref(), &upstream, local),
-        ours_context.clone(),
-        strangers,
-        None,
-        durables.archive(),
-        store,
-    )
-    .await?;
+        unseen: _,
+    } = if strangers {
+        integrate::<CommitError>(
+            (Some(&Index::empty_in(subject.clone())), &upstream, local),
+            ours_context.clone(),
+            true,
+            None,
+            durables.archive(),
+            store,
+        )
+        .await?
+    } else {
+        integrate_difference(
+            &subject,
+            (local, &ours_context),
+            (&upstream, &theirs_context),
+            durables.archive(),
+            store,
+        )
+        .await?
+    };
     let tree = TreeReference::from(*merged.root().as_bytes());
     if tree == theirs.tree {
         return Ok((theirs, theirs_context));
