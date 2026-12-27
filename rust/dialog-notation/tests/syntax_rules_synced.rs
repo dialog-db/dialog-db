@@ -608,15 +608,14 @@ async fn it_uses_a_stored_rule_that_names_what_it_writes_inside() -> Result<()> 
 }
 
 /// What is said of a rule about syntax is judged by every definition of the
-/// text: a relation a concept beside it derives takes no fact.
+/// text: a relation a view beside it derives takes no fact.
 #[dialog_common::test]
 async fn it_refuses_a_derived_relation_said_of_a_rule_about_syntax() -> Result<()> {
     let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
     let text = format!(
-        "{GREETING} (claim (:my/tag* text) :demo.my/tag) \
-         (concept (?r :my/tag* ?x) (?r :app/greeting ?x)) \
+        "{GREETING} (view/html (?r :my/tag [:p ?x]) (?r :app/greeting ?x)) \
          (app/greet person:1 \"hi\") {}",
-        GREET.replace("}})", "}} @my/tag* \"a\")")
+        GREET.replace("}})", "}} @my/tag \"a\")")
     );
     let checked = check(&Analyzer::new()?, &branch, &text, &reader).await?;
     let refusals: Vec<_> = checked.refusals().collect();

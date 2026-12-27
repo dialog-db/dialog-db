@@ -150,7 +150,10 @@ async fn it_matches_two_number_types_by_exact_value_in_every_spelling() -> Resul
                         format!("(select (?p :r{rule}/any ?q))"),
                     ),
                     (
-                        format!("(concept (?p :c{rule}/k {{:x ?x}}) {body})"),
+                        format!(
+                            "(claim (:c{rule}/k {{:x any}}) :demo.c{rule}/k)
+                                 (concept (?p :c{rule}/k {{:x ?x}}) {body})"
+                        ),
                         format!("(select (?p :c{rule}/k {{:x ?v}}))"),
                     ),
                 ] {
@@ -237,7 +240,10 @@ async fn it_answers_each_rule_alike_after_later_rules_are_installed() -> Result<
                 format!("(select (?p :r{rule}/any ?q))"),
             ),
             (
-                format!("(concept (?p :c{rule}/k {{:x ?x}}) {body})"),
+                format!(
+                    "(claim (:c{rule}/k {{:x any}}) :demo.c{rule}/k)
+                         (concept (?p :c{rule}/k {{:x ?x}}) {body})"
+                ),
                 format!("(select (?p :c{rule}/k {{:x ?v}}))"),
             ),
         ] {
@@ -433,7 +439,10 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
                     for install in [
                         format!("(claim ({k}* any) :xyz.k{rule}/v)\n(deduce (?q {k}* ?p) {body})"),
                         format!("(claim ({k}r any) :xyz.k{rule}/vr)\n(deduce (?q {k}r ?y) {body})"),
-                        format!("(concept (?q :c{rule}/k {{:y ?y}}) {body})"),
+                        format!(
+                            "(claim (:c{rule}/k {{:y any}}) :demo.c{rule}/k)
+                                 (concept (?q :c{rule}/k {{:y ?y}}) {body})"
+                        ),
                     ] {
                         let (_, said) = notebook.submit(&install).await?;
                         if let Some(refused) = said.iter().find_map(|said| said.refusal.as_ref()) {
@@ -568,7 +577,10 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
             format!("(select {body})"),
             format!("(deduce (?q :a/k* ?q) {body})"),
             format!("(deduce (?q :o{at}/k* ?q) {body})"),
-            format!("(concept (?q :oc{at}/k {{:q ?q}}) {body})"),
+            format!(
+                "(claim (:oc{at}/k {{:q entity}}) :demo.oc{at}/k)
+                     (concept (?q :oc{at}/k {{:q ?q}}) {body})"
+            ),
         ] {
             let refused = notebook.submit(&document).await;
             let fits = matches!(
@@ -810,7 +822,9 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
     .enumerate()
     {
         let (_, said) = notebook
-            .submit(&format!("(claim (:d{at}/v any) :xyz.d{at}/v)"))
+            .submit(&format!(
+                "(claim (:d{at}/v any) :xyz.d{at}/v) (claim (:oc{at}/k {{:x any}}) :xyz.oc{at}/k)"
+            ))
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         for document in [

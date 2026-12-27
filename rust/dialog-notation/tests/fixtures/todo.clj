@@ -40,6 +40,8 @@
                    (?t :todo/list ?l :todo/text ?x)}
          :assert #{(:todo/complete! {:list ?l :text ?x})}})
 
+(claim (:todo/pending {:text text}) :xyz.todo/pending)
+
 ; What is left to do, derived and never stored.
 (concept (?t :todo/pending {:text ?x})
   (?t :todo/text ?x :todo/state :open))

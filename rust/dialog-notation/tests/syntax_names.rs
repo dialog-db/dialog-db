@@ -260,8 +260,10 @@ async fn it_means_the_same_in_every_place_a_relation_is_named() -> Result<()> {
             "(effect (?p :app/greeting ?text) (assert (?p :app/kind ?text)))",
         ),
         (
-            AUTHOR,
-            OTHER,
+            "(claim (:app/greeting text) :demo.app/greeting)
+             (claim (:app/greeted text) :demo.app/greeted)",
+            "(claim (:app/greeting text) :other.app/salute)
+             (claim (:app/greeted text) :other.app/saluted)",
             "(concept (?p :app/greeted ?text) (?p :app/greeting ?text))",
         ),
         (
@@ -507,14 +509,14 @@ async fn it_keeps_a_name_that_one_rule_passes_another() -> Result<()> {
 /// that reads one no claim declares is refused.
 #[dialog_common::test]
 async fn it_takes_a_concept_for_the_authors_where_it_is_claimed() -> Result<()> {
-    let concept = "(claim (:app/due text) :demo.app/due)
-      (claim (:app/seen text) :demo.app/seen)
+    let claims = "(claim (:app/due text) :demo.app/due)
+      (claim (:app/seen text) :demo.app/seen)";
+    let concept = "(claim (:app/late text) :demo.app/late)
       (concept (?t :app/late ?d) (?t :app/due ?d))";
     let rule = "(deduce {
       :when   #{(?f :syntax-form `(app/watch ?t ?d))}
       :assert #{(?f :syntax-expansion* `(effect (?t :app/late ?d) (assert (?t :app/seen ?d))))}})";
-    let claim = "(claim (:app/late text) :demo.app/late)";
-    let space = Space::defined(&format!("{claim}\n{concept}\n{rule}")).await?;
+    let space = Space::defined(&format!("{claims}\n{concept}\n{rule}")).await?;
     let used = space
         .check("(claim (:app/late text) :user.app/late)\n(app/watch ?t ?d)")
         .await?;
@@ -522,8 +524,8 @@ async fn it_takes_a_concept_for_the_authors_where_it_is_claimed() -> Result<()> 
     let steps = format!("{:?}", used.steps());
     assert!(steps.contains("demo.app/late") && !steps.contains("user.app/late"));
 
-    let space = Space::defined(concept).await?;
-    let refused = space.check(&format!("{concept}\n{rule}")).await?;
+    let space = Space::defined(claims).await?;
+    let refused = space.check(&format!("{claims}\n{rule}")).await?;
     assert_eq!(unclaimed(&refused), [":app/late"]);
     Ok(())
 }

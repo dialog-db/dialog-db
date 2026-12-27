@@ -76,6 +76,8 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
+use super::resolve::{self, Fit};
+use super::view::Bound;
 use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
 
 /// The type of a relation's value.
@@ -669,6 +671,27 @@ pub struct Claim {
     pub(crate) read: Option<Arc<Type>>,
 }
 
+/// The claim to write for the relation `name` of the type `kind`. A name
+/// written in full is the attribute itself, and a claim gives it a short
+/// one: `(claim :k/w :the demo.k/w :as text)`.
+pub(crate) fn to_declare(name: &str, kind: &str) -> String {
+    let (domain, own) = name.split_once('/').unwrap_or(("", name));
+    let kept = own.trim_end_matches('*');
+    match domain.rsplit_once('.') {
+        Some((_, last)) => format!("(claim :{last}/{own} :the {domain}/{kept} :as {kind})"),
+        None => format!("(claim :{name} :the domain.name/{kept} :as {kind})"),
+    }
+}
+
+/// What to say after `claim`, of [`to_declare`]: a relation that was written
+/// in full is typed only where it is read by the short name.
+pub(crate) fn used_by(claim: &str) -> &'static str {
+    match claim.contains(" :the domain.name/") {
+        true => "",
+        false => ", and use the name it gives",
+    }
+}
+
 impl Claim {
     /// Whether `other` is this claim, whatever a read of either binds
     /// ([`read`](Self::read)), which is found from every definition held
@@ -729,13 +752,7 @@ impl Claim {
 
     /// The claim to write for it, typed `kind`.
     pub(crate) fn to_write_as(&self, kind: &Type) -> String {
-        let own = self.name.rsplit('/').next().unwrap_or(&self.name);
-        format!(
-            "(claim :{} :the domain.name/{} :as {})",
-            self.name,
-            own.trim_end_matches('*'),
-            kind.form()
-        )
+        to_declare(&self.name, &kind.form().to_string())
     }
 
     /// What it is called where a use names it: `claim:` or `concept:`
@@ -1263,7 +1280,7 @@ impl Claim {
         })
     }
 
-    /// The claim a concept of a short name infers for itself where no
+    /// The claim a view of a short name infers for itself where no
     /// claim declares its name: of `value`, in no layer, as `cardinality`
     /// says, kept under its short name without the star in the domain
     /// [`INFERRED`]: `concept.todo/model` for `:todo/model`,
@@ -2603,11 +2620,11 @@ impl Relations {
     /// - `:the` is the relation the head writes in full,
     ///   `:demo.grocery/item`, held to what any claim's is. A head of a
     ///   short name derives into the claim a document declares for it
-    ///   ([`Relations::has_concept`]), or, where none declares its name,
-    ///   into the one it infers ([`Claim::inferred`]).
-    /// - The value is the record of the head's members, each typed as
-    ///   the body's facts type the variable it holds, `members`, optional
-    ///   where the head or the body reads it through `(option …)`.
+    ///   ([`Relations::has_concept`]).
+    /// - The value is `value`, the shape of the head: a record of its
+    ///   members, each optional where the head or the body reads it through
+    ///   `(option …)`, or any value. No member is typed, since another
+    ///   definition may give it another type.
     /// - Cardinality from the name, as any claim's: an unstarred concept
     ///   is one, and a read elects one whole record across its
     ///   definitions (`design/notation-integration.md`, A1); a starred
@@ -2617,14 +2634,14 @@ impl Relations {
     ///
     /// `claim` is the form the concept expanded to, `(claim (:demo.grocery/item
     /// {…}) {…})`, its members the variables of the head: it is declared
-    /// with each typed. It names its relation in full, which a claim a
+    /// with `value` in their place. It names its relation in full, which a claim a
     /// document declares may not ([`Claim::read`]): this one is the
     /// concept's own, which the word of a concept or a view
     /// written in full gives beside its `deduce`, never a form a document
     /// writes, so it is read here and not refused.
-    pub fn concept(claim: &Syntax, members: &[(String, Field)]) -> Result<Claim, Refusal> {
+    pub fn concept(claim: &Syntax, value: Type) -> Result<Claim, Refusal> {
         let mut typed = claim.clone();
-        value_mut(&mut typed, Type::Record(members.to_vec()).form());
+        value_mut(&mut typed, value.form());
         let (mut claim, _) = Claim::declared(&typed)?;
         claim.concept = true;
         Ok(claim)
@@ -2654,8 +2671,9 @@ impl Relations {
     /// as [`has_concept`](Self::has_concept) finds it: the first declared
     /// claim whose value fits, or else the only one that does with a value
     /// the body leaves generic taken as the claim's, as a `deduce` takes it,
-    /// a member that is always there one that may be missing, and a listing
-    /// one of more cases.
+    /// a member that is always there one that may be missing, a listing one
+    /// of more cases, and any other type one that holds every value of it, as
+    /// `integer` holds a natural.
     pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type, loose: bool) -> bool {
             match (declared, typed) {
@@ -2678,7 +2696,11 @@ impl Relations {
                     let others: BTreeSet<_> = others.iter().collect();
                     cases == others || (loose && others.is_subset(&cases))
                 }
-                (declared, typed) => declared == typed,
+                (declared, typed) => {
+                    declared == typed
+                        || (loose
+                            && resolve::fit(declared, &Bound::Typed(typed.clone())) == Fit::Held)
+                }
             }
         }
         let declared = self.declared(name);
