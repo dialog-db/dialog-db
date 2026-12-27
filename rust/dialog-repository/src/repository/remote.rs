@@ -20,4 +20,5 @@ mod connection;
 pub use connection::*;
 
 mod repository;
+pub(crate) use repository::Unreachable;
 pub use repository::*;

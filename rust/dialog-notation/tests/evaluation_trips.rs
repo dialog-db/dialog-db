@@ -15,13 +15,15 @@ use dialog_capability::Provider;
 use dialog_common::helpers::entropy;
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
-use dialog_notation::{Analyzer, answer, apply, check, check_on, compiler, stage};
+use dialog_notation::{Analyzer, ApplyError, answer, apply, check, check_on, compiler, stage};
+use dialog_peer::Peer;
 use dialog_peer::helpers::{Seed, unique_name};
 use dialog_remote_fs::{FsAddress, simulation};
 use dialog_repository::{
-    Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress, contact,
+    Branch, Download, LayerDeclaration, LayerType, RepositoryExt as _, SiteAddress, contact,
 };
 use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
 use dialog_storage::resource::Resource as _;
 use dialog_varsig::Principal as _;
 
@@ -183,14 +185,18 @@ async fn cost(text: &str, names: Names, layers: usize, ahead: bool) -> Result<Co
     cost_after(Before::Nothing, text, names, layers, ahead).await
 }
 
-/// What [`cost`] gives, after the replica read what `before` says.
-async fn cost_after(
-    before: Before,
-    text: &str,
-    names: Names,
-    layers: usize,
-    ahead: bool,
-) -> Result<Cost> {
+/// A replica that pulled the head of a space of [`HELD`] claims, over a
+/// stack of `layers` layers, and what it reads through.
+struct Device {
+    session: Peer<VolatileSpace, dialog_peer::Session>,
+    branch: Branch,
+    /// The claims the space holds, as text.
+    claims: String,
+}
+
+/// A [`Device`] that holds no block of the tree. `text` was evaluated in the
+/// space elsewhere where `before` says so.
+async fn device(before: Before, text: &str, layers: usize, ahead: bool) -> Result<Device> {
     simulation::configure(None);
     let seed = Seed::new(1484);
     let _entropy: entropy::Seeded = seed.entropy();
@@ -329,7 +335,26 @@ async fn cost_after(
         .perform(&session)
         .await?
         .context("the replica adopts the head")?;
+    Ok(Device {
+        session,
+        branch,
+        claims,
+    })
+}
 
+/// What [`cost`] gives, after the replica read what `before` says.
+async fn cost_after(
+    before: Before,
+    text: &str,
+    names: Names,
+    layers: usize,
+    ahead: bool,
+) -> Result<Cost> {
+    let Device {
+        session,
+        branch,
+        claims,
+    } = device(before, text, layers, ahead).await?;
     let mut analyzer = Analyzer::new()?;
     if names == Names::Told {
         let told = compiler::check(&analyzer, &claims);
@@ -631,5 +656,290 @@ async fn it_stores_a_claim_beside_what_the_commit_reads() -> Result<()> {
         }
     }
     assert_eq!(wrong, []);
+    Ok(())
+}
+
+/// A claim of a name the space does not hold.
+const FRESH: &str = "(claim (:k500/v text) :app.k500/v)";
+
+/// Have every request to the remote fail, or none.
+fn offline(on: bool) {
+    simulation::fail_gets(match on {
+        true => 1..u64::MAX,
+        false => 0..0,
+    });
+}
+
+/// A [`Device`] that has read facts by the names it was told, written
+/// nothing, and then lost its remote, beside the analyzer it read with.
+async fn cut_off(layers: usize) -> Result<(Device, Analyzer)> {
+    simulation::configure(None);
+    offline(false);
+    let device = device(Before::Names, "", layers, false).await?;
+    let mut analyzer = Analyzer::new()?;
+    let told = compiler::check(&analyzer, &device.claims);
+    analyzer.applied(&told);
+    let reads: String = (0..16).map(|at| reads(at * 23)).collect();
+    let checked = check_on(&analyzer, &device.branch, &reads, &device.session).await?;
+    let read = answer(&device.branch, &checked, &device.session).await;
+    assert!(read.forms.iter().all(|form| form.answered.is_ok()));
+    if layers > 1 {
+        // Opening the stack reads where its layers stand.
+        device.branch.stack().perform(&device.session).await?;
+    }
+    offline(true);
+    Ok((device, analyzer))
+}
+
+/// How many rows the one select of `text` answers, by an analyzer no text
+/// told anything.
+async fn answered_anew(device: &Device, text: &str) -> Result<usize> {
+    let Device {
+        session, branch, ..
+    } = device;
+    let checked = check_on(&Analyzer::new()?, branch, text, session).await?;
+    assert_eq!(checked.refusals().next(), None);
+    let answers = answer(branch, &checked, session).await;
+    let form = answers.forms.first().context("a select")?;
+    Ok(form
+        .answered
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?
+        .len())
+}
+
+/// A text of plain claims is applied where the commit cannot read what the
+/// remote holds: it says that its claims are not saved, a later text uses
+/// them, and the next that writes saves them, once. In a browser the same
+/// code runs; there is no simulated remote to cut off there.
+#[tokio::test(start_paused = true)]
+async fn it_applies_plain_claims_offline_and_saves_them_with_the_next_write() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let (device, mut analyzer) = cut_off(1).await?;
+    let Device {
+        session, branch, ..
+    } = &device;
+    let head = branch.revision();
+
+    let checked = check_on(&analyzer, branch, FRESH, session).await?;
+    let applied = apply(&mut analyzer, branch, &checked, session).await?;
+    let error = applied.saved.expect_err("nothing could be read");
+    assert!(error.unfetched(), "{error}");
+    assert!(
+        applied.diagnostics.iter().any(|said| said.refusal.is_none()
+            && said.message.contains("are not saved yet")
+            && said.message.contains("could not hydrate")),
+        "{:?}",
+        applied.diagnostics
+    );
+    assert_eq!(branch.revision(), head);
+
+    // Offline still: a text uses the claim, and another adds one.
+    let used = check_on(&analyzer, branch, "(select (id:7-9 :k500/v ?x))", session).await?;
+    let applied = apply(&mut analyzer, branch, &used, session).await?;
+    assert!(applied.saved.is_ok(), "it writes nothing");
+    assert!(
+        applied
+            .answers
+            .forms
+            .iter()
+            .all(|form| form.answered.is_ok())
+    );
+    let second = "(claim (:k501/v text) :app.k501/v)";
+    let checked = check_on(&analyzer, branch, second, session).await?;
+    let applied = apply(&mut analyzer, branch, &checked, session).await?;
+    assert!(applied.saved.is_err());
+
+    offline(false);
+    // A text that writes nothing does not wait to save them.
+    let read = check_on(&analyzer, branch, "(select (id:7-9 :k500/v ?x))", session).await?;
+    let applied = apply(&mut analyzer, branch, &read, session).await?;
+    assert!(applied.report.saved.is_empty());
+    assert_eq!(branch.revision(), head);
+
+    let write = check_on(
+        &analyzer,
+        branch,
+        "(assert (new:7 :k500/v \"new\"))",
+        session,
+    )
+    .await?;
+    let applied = apply(&mut analyzer, branch, &write, session).await?;
+    assert!(applied.saved.is_ok());
+    let saved: Vec<_> = applied.report.saved.iter().map(|one| &*one.name).collect();
+    assert_eq!(saved, ["k500/v", "k501/v"]);
+    assert_eq!(
+        answered_anew(&device, "(select (new:7 :k500/v ?x))").await?,
+        1
+    );
+    assert_eq!(
+        answered_anew(&device, "(select (new:7 :k501/v ?x))").await?,
+        0
+    );
+
+    // They are owed no more.
+    let write = check_on(
+        &analyzer,
+        branch,
+        "(assert (new:8 :k500/v \"new\"))",
+        session,
+    )
+    .await?;
+    let applied = apply(&mut analyzer, branch, &write, session).await?;
+    assert!(applied.report.saved.is_empty());
+    Ok(())
+}
+
+/// [`it_applies_plain_claims_offline_and_saves_them_with_the_next_write`]
+/// through a stack, whose host commits itself.
+#[tokio::test(start_paused = true)]
+async fn it_owes_plain_claims_through_a_stack() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let (device, mut analyzer) = cut_off(3).await?;
+    let Device {
+        session, branch, ..
+    } = &device;
+    let stack = branch.stack().perform(session).await?;
+    let checked = check_on(&analyzer, &stack, FRESH, session).await?;
+    assert!(checked.only_claims());
+    let (transaction, _) = stage(stack.transaction(), &analyzer, &checked, session).await?;
+    let error = match transaction.commit().publish().perform(session).await {
+        Ok(_) => anyhow::bail!("nothing could be read"),
+        Err(error) => error,
+    };
+    assert!(error.unfetched(), "{error}");
+    analyzer.applied_unsaved(&checked);
+
+    offline(false);
+    let write = check_on(
+        &analyzer,
+        &stack,
+        "(assert (new:7 :k500/v \"new\"))",
+        session,
+    )
+    .await?;
+    let (transaction, report) = stage(stack.transaction(), &analyzer, &write, session).await?;
+    transaction.commit().publish().perform(session).await?;
+    analyzer.applied(&write);
+    analyzer.saved(&report);
+    assert_eq!(report.saved.len(), 1);
+    branch.refresh(session).await?;
+    assert_eq!(
+        answered_anew(&device, "(select (new:7 :k500/v ?x))").await?,
+        1
+    );
+    let write = check_on(
+        &analyzer,
+        &stack,
+        "(assert (new:8 :k500/v \"new\"))",
+        session,
+    )
+    .await?;
+    let (_, report) = stage(stack.transaction(), &analyzer, &write, session).await?;
+    assert!(report.saved.is_empty());
+    Ok(())
+}
+
+/// A session that ends before a text writes takes its unsaved claims with it,
+/// and a claim taken back before then is never stored.
+#[tokio::test(start_paused = true)]
+async fn it_stores_no_unsaved_claim_of_a_closed_session_or_one_taken_back() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let (device, mut analyzer) = cut_off(1).await?;
+    let Device {
+        session, branch, ..
+    } = &device;
+    let checked = check_on(&analyzer, branch, FRESH, session).await?;
+    let applied = apply(&mut analyzer, branch, &checked, session).await?;
+    assert!(applied.saved.is_err());
+    offline(false);
+
+    let anew = check_on(&Analyzer::new()?, branch, &reads(500), session).await?;
+    let refused: Vec<_> = anew.refusals().map(|said| &*said.message).collect();
+    assert!(
+        matches!(refused[..], [said] if said.contains("no claim declares")),
+        "{refused:?}"
+    );
+
+    let claimed = applied.report.forms.iter().flat_map(|form| &form.did);
+    let claim = claimed
+        .filter_map(|did| match did {
+            dialog_notation::apply::Did::Claimed(claim) => Some(claim.this.clone()),
+            _ => None,
+        })
+        .next()
+        .context("a claim")?;
+    let text = format!("(retract {claim}) (assert (new:7 :k7/v \"new\"))");
+    let back = check_on(&analyzer, branch, &text, session).await?;
+    assert_eq!(back.refusals().next(), None);
+    let applied = apply(&mut analyzer, branch, &back, session).await?;
+    assert!(applied.report.saved.is_empty());
+    let write = check_on(&analyzer, branch, "(assert (new:8 :k7/v \"new\"))", session).await?;
+    let applied = apply(&mut analyzer, branch, &write, session).await?;
+    assert!(applied.report.saved.is_empty());
+    let anew = check_on(&Analyzer::new()?, branch, &reads(500), session).await?;
+    assert!(anew.refusals().next().is_some());
+    Ok(())
+}
+
+/// A text that writes anything but claims is refused as ever where the commit
+/// cannot read what the remote holds, and none of it is in force.
+#[tokio::test(start_paused = true)]
+async fn it_applies_nothing_offline_that_writes_more_than_claims() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let (device, mut analyzer) = cut_off(1).await?;
+    let Device {
+        session, branch, ..
+    } = &device;
+    let head = branch.revision();
+    for more in [
+        "(assert (new:7 :k7/v \"new\"))",
+        "(deduce (?t :k500/v ?x) (?t :k7/v ?x))",
+    ] {
+        let text = format!("{FRESH} {more}");
+        let checked = check_on(&analyzer, branch, &text, session).await?;
+        assert_eq!(checked.refusals().next(), None);
+        assert!(!checked.only_claims());
+        let refused = apply(&mut analyzer, branch, &checked, session).await;
+        assert!(
+            matches!(&refused, Err(ApplyError::Commit(error)) if error.unfetched()),
+            "{more}: {refused:?}"
+        );
+        assert_eq!(branch.revision(), head);
+        let used = check_on(&analyzer, branch, &reads(500), session).await?;
+        assert!(used.refusals().next().is_some(), "{more}");
+    }
+    offline(false);
+    Ok(())
+}
+
+/// A write that saves claims an earlier text left unsaved waits for no round
+/// trip more than the write alone.
+#[tokio::test(start_paused = true)]
+async fn it_saves_unsaved_claims_in_no_trip_more() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let mut trips = Vec::new();
+    for owed in [false, true] {
+        let (device, mut analyzer) = cut_off(1).await?;
+        let Device {
+            session, branch, ..
+        } = &device;
+        if owed {
+            let checked = check_on(&analyzer, branch, FRESH, session).await?;
+            let applied = apply(&mut analyzer, branch, &checked, session).await?;
+            assert!(applied.saved.is_err());
+        }
+        offline(false);
+        simulation::lockstep(true);
+        let started = tokio::time::Instant::now();
+        let write = "(assert (new:7 :k7/v \"new\"))";
+        let checked = check_on(&analyzer, branch, write, session).await?;
+        let applied = apply(&mut analyzer, branch, &checked, session).await?;
+        trips.push(started.elapsed().as_millis());
+        simulation::lockstep(false);
+        assert_eq!(applied.report.saved.len(), usize::from(owed));
+    }
+    assert!(trips[0] > 0, "{trips:?}");
+    assert_eq!(trips[0], trips[1]);
     Ok(())
 }

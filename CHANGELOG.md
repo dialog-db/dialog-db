@@ -2245,6 +2245,17 @@ What this changes for you:
   evaluates its own documents at every start should claim in each the names it
   uses; `Checked::taken` gives, for every name taken from the database, the
   line to write.
+- **A document of plain claims is applied offline too.** Storing its claims
+  reads blocks a replica that never wrote may not hold. Where no remote serves
+  them, `apply` puts the claims in force in the analyzer and says that they
+  are not saved, `Applied::saved` and a warning; the next document applied that
+  writes anything saves them with its own. An analyzer dropped before that
+  takes them with it. A host that commits a `stage` itself does the same with
+  `CommitError::unfetched`, `Checked::only_claims`, `Analyzer::applied_unsaved`
+  and `Analyzer::saved`. A document that writes anything else fails as before.
+- A block that a remote did not serve, because it could not be reached, is
+  `ArchiveError::Rejected(Rejection::Unavailable)`, where it was
+  `ArchiveError::Storage`.
 - What a peer wrote under a name that is no claim is set aside:
   `Checked::set_aside`, and a warning at the first form that uses the name.
 - `@name` on a claim gives it another short name, and a document may use

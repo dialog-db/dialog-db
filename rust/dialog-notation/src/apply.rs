@@ -58,6 +58,7 @@ use dialog_repository::{
     Transient,
 };
 
+use crate::claimed::Owed;
 use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
 use futures_util::future::try_join;
@@ -110,6 +111,14 @@ pub struct Applied {
     /// the document is on the branch all the same, and `revision` and
     /// `answers` are of the branch as its commit left it.
     pub refreshed: Result<(), CommitError>,
+    /// Whether what the document writes is on the branch. An error says it
+    /// is not, and why: the document writes claims and nothing else, and its
+    /// commit reads a block this replica does not hold, of a remote that did
+    /// not answer ([`CommitError::unfetched`]). Its claims are in force in
+    /// the analyzer, and the next document applied that writes anything
+    /// saves them with its own. An analyzer dropped before that takes them
+    /// with it: evaluate the document again. A warning says so too.
+    pub saved: Result<(), CommitError>,
 }
 
 /// Why a document was not applied, or was applied and not answered.
@@ -170,6 +179,8 @@ pub trait Stage: sealed::Sealed + Sized {
     fn retract<S: Statement>(self, statement: S) -> Self;
     /// `statement`, a command, issued: it holds for the commit.
     fn dispatch<S: Statement>(self, statement: S) -> Self;
+    /// Whether nothing is staged yet.
+    fn is_empty(&self) -> bool;
 }
 
 impl Stage for Transaction<&Branch> {
@@ -181,6 +192,9 @@ impl Stage for Transaction<&Branch> {
     }
     fn dispatch<S: Statement>(self, statement: S) -> Self {
         Transaction::dispatch(self, statement)
+    }
+    fn is_empty(&self) -> bool {
+        Transaction::is_empty(self)
     }
 }
 
@@ -194,6 +208,9 @@ impl Stage for StackTransaction<&Branch> {
     fn dispatch<S: Statement>(self, statement: S) -> Self {
         StackTransaction::dispatch(self, statement)
     }
+    fn is_empty(&self) -> bool {
+        StackTransaction::is_empty(self)
+    }
 }
 
 /// What [`stage`] staged of a document, form by form.
@@ -204,6 +221,10 @@ pub struct DocumentReport {
     /// What is to be said of what the reads left out, a warning at each
     /// form whose write read less than the store holds.
     pub diagnostics: Vec<Diagnostic>,
+    /// The claims of earlier documents that no commit has stored
+    /// ([`Analyzer::applied_unsaved`]), staged with this one: once it has
+    /// committed, tell the analyzer ([`Analyzer::saved`]).
+    pub saved: Vec<StoredClaim>,
 }
 
 impl DocumentReport {
@@ -477,12 +498,13 @@ pub async fn stage<T: Stage + Read<E>, E: Reader>(
     if !analyzer.is_current(checked) {
         return Err(ApplyError::Stale);
     }
-    staged(transaction, checked, env).await
+    staged(transaction, analyzer.owed(), checked, env).await
 }
 
 /// [`stage`], of a document known to be current.
 async fn staged<T: Stage + Read<E>, E: Reader>(
     mut transaction: T,
+    owed: &Owed,
     checked: &Checked,
     env: &E,
 ) -> Result<(T, DocumentReport), ApplyError> {
@@ -723,11 +745,29 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
         }
     }
     transaction = claim(transaction, usize::MAX, &mut forms);
+    // What earlier documents left unsaved goes with a commit there is
+    // anyway: a document that writes nothing is not made to wait for one.
+    let mut saved = Vec::new();
+    if !transaction.is_empty() {
+        let mut owed = owed.clone();
+        owed.forget(|claim| {
+            let taken = |step: &Step| matches!(step, Step::Unrule(of) if of == claim);
+            checked.steps.iter().any(taken)
+        });
+        for said in owed.said {
+            transaction = transaction.assert(said);
+        }
+        for claim in &owed.claims {
+            transaction = transaction.assert(claim.clone());
+        }
+        saved = owed.claims;
+    }
     Ok((
         transaction,
         DocumentReport {
             forms,
             diagnostics: left,
+            saved,
         },
     ))
 }
@@ -1203,6 +1243,11 @@ async fn rows<S: Read<E>, E: Reader>(
 /// document was applied, and a form that cannot be answered says so in
 /// [`Applied::answers`]. See the [module docs](self).
 ///
+/// One document is applied though its commit failed: one that writes claims
+/// and nothing else, where the commit reads a block of a remote that does
+/// not answer. It is in force for `analyzer`, and saved with the next
+/// document that writes ([`Applied::saved`]).
+///
 /// `analyzer` is the one that checked the document. Where a document that
 /// defines or retracts something has landed since that check, this one is
 /// [`ApplyError::Stale`] and nothing of it is applied: check it again. The
@@ -1233,11 +1278,12 @@ pub async fn apply<E: Writer>(
         _ => false,
     });
     let retractions = Retractions::new();
-    branch
+    let owed = analyzer.owed();
+    let committed = branch
         .transact(|transaction| {
             let (report, retractions) = (&report, &retractions);
             async move {
-                let (transaction, made) = staged(transaction, checked, env).await?;
+                let (transaction, made) = staged(transaction, owed, checked, env).await?;
                 *report.lock().unwrap_or_else(PoisonError::into_inner) = made;
                 Ok::<_, ApplyError>(match retracts {
                     true => transaction.tell(retractions),
@@ -1246,14 +1292,26 @@ pub async fn apply<E: Writer>(
             }
         })
         .perform(env)
-        .await?;
-    analyzer.applied(checked);
+        .await;
+    let mut report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let saved = match committed {
+        Ok(_) => {
+            analyzer.applied(checked);
+            analyzer.saved(&report);
+            Ok(())
+        }
+        Err(ApplyError::Commit(error)) if error.unfetched() && checked.only_claims() => {
+            analyzer.applied_unsaved(checked);
+            report.saved.clear();
+            Err(error)
+        }
+        Err(error) => return Err(error),
+    };
     // The document is on the branch from here on: an error now is not of
     // applying it, and a caller told of one would take it for not landed.
     let refreshed = branch.refresh(env).await.map_err(CommitError::from);
     let revision = branch.revision();
     let answers = answer(branch, checked, env).await;
-    let mut report = report.into_inner().unwrap_or_else(PoisonError::into_inner);
     if retracts {
         report.told(retractions.take());
     }
@@ -1271,12 +1329,24 @@ pub async fn apply<E: Writer>(
         }
         diagnostics.push(diagnostic.clone());
     }
+    if let Err(error) = &saved {
+        diagnostics.push(Diagnostic::warned(
+            None,
+            Vec::new(),
+            format!(
+                "the claims of this text hold for this session and are not saved yet: {error}. \
+                 They are saved with the next text that writes something. If the session ends \
+                 before that, evaluate this text again"
+            ),
+        ));
+    }
     Ok(Applied {
         revision,
         answers,
         diagnostics,
         report,
         refreshed,
+        saved,
     })
 }
 

@@ -1346,6 +1346,29 @@ mod tests {
 
     use super::*;
 
+    /// Only a block a remote did not serve is one to fetch later: bytes that
+    /// do not verify, a storage that fails here and an access refused are not.
+    #[dialog_common::test]
+    fn it_tells_a_block_not_fetched_from_other_failures() {
+        let silent = || Rejection::unavailable("no network");
+        let through = |error: ArchiveError| DialogSearchTreeError::Storage(error.into());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::Tree(fetched).unfetched());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::probing("committed", fetched).unfetched());
+
+        for other in [
+            DialogStorageError::Storage("the disk".into()),
+            DialogStorageError::Verification("other bytes".into()),
+            DialogStorageError::Rejected(Rejection::Unclassified {
+                detail: "no".into(),
+            }),
+        ] {
+            let error = CommitError::probing("committed", DialogSearchTreeError::Storage(other));
+            assert!(!error.unfetched(), "{error}");
+        }
+    }
+
     fn revoked() -> AuthorizeError {
         AuthorizeError::Revoked {
             subject: dialog_capability::did!(
@@ -1530,6 +1553,30 @@ pub enum SnapshotError {
     /// Accessing the archive backend failed.
     #[error(transparent)]
     Storage(#[from] DialogStorageError),
+}
+
+impl CommitError {
+    /// `error`, met by the probe `what` that finds the rules a commit fires.
+    /// A block no remote served stays told apart ([`unfetched`](Self::unfetched)).
+    pub(crate) fn probing(what: &str, error: impl Into<DialogCorpusError>) -> Self {
+        match error.into() {
+            error @ DialogCorpusError::Rejected(_) => Self::Fact(error),
+            error => Self::Induction(format!("{what} probe: {error}")),
+        }
+    }
+
+    /// Whether the commit failed because it reads a block this replica does
+    /// not hold and the remote it would come from did not answer, as where
+    /// there is no network. Nothing was written, and the same commit may
+    /// succeed once the remote answers.
+    pub fn unfetched(&self) -> bool {
+        let rejection = match self {
+            Self::Fact(DialogCorpusError::Rejected(rejection)) => Some(rejection),
+            Self::Tree(error) => error.rejection(),
+            _ => None,
+        };
+        rejection.is_some_and(Rejection::is_transient)
+    }
 }
 
 impl From<IdentityError> for CommitError {

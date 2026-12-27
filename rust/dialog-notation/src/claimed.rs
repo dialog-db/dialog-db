@@ -57,6 +57,56 @@ mod read;
 #[cfg(feature = "repository")]
 pub(crate) use read::read;
 
+/// What texts said of claims that no commit has stored yet: the next commit
+/// takes it along.
+#[cfg(feature = "repository")]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Owed {
+    /// The claims.
+    pub(crate) claims: Vec<StoredClaim>,
+    /// What was said of them, another name or a description.
+    pub(crate) said: Vec<crate::Meta>,
+}
+
+#[cfg(feature = "repository")]
+impl Owed {
+    /// Owe what `checked` claims, and what it says of its claims.
+    pub(crate) fn owe(&mut self, checked: &crate::Checked) {
+        for declaration in checked.declarations() {
+            if let crate::Declaration::Claim(claim) = declaration
+                && !self.claims.contains(&claim.stored)
+            {
+                self.claims.push((*claim.stored).clone());
+            }
+        }
+        for step in checked.steps() {
+            if let crate::Step::Relate(said) = step
+                && !self.said.contains(said)
+            {
+                self.said.push(said.clone());
+            }
+        }
+    }
+
+    /// Let go of each claim `gone` names, and of what was said of it.
+    pub(crate) fn forget(&mut self, gone: impl Fn(&Entity) -> bool) {
+        self.claims.retain(|claim| !gone(&claim.this));
+        self.said
+            .retain(|said| !of_claim(said).is_some_and(|this| gone(&this)));
+    }
+}
+
+/// The claim `said` is said of, where it is of one: the one under another
+/// name, or the entity a description is on.
+#[cfg(feature = "repository")]
+pub(crate) fn of_claim(said: &crate::Meta) -> Option<Entity> {
+    let of = match said.the.as_str() == CLAIM_VALUE {
+        true => entity(&said.is).ok()?,
+        false => said.of.clone(),
+    };
+    is_claim(&of).then_some(of)
+}
+
 /// The scheme of the entity a claim is stored as.
 const SCHEME: &str = "claim:";
 

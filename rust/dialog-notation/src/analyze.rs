@@ -764,6 +764,10 @@ pub struct Analyzer {
     /// What is in force now: another once a document that defines or
     /// retracts something has landed ([`is_current`](Self::is_current)).
     edition: Edition,
+    /// The claims in force that no commit has stored yet
+    /// ([`applied_unsaved`](Self::applied_unsaved)).
+    #[cfg(feature = "repository")]
+    owed: crate::claimed::Owed,
 }
 
 impl Analyzer {
@@ -808,6 +812,8 @@ impl Analyzer {
             unrooted: Vec::new(),
             served: std::collections::BTreeSet::new(),
             ruled: Vec::new(),
+            #[cfg(feature = "repository")]
+            owed: Default::default(),
             retracted: Vec::new(),
             edition: Edition::next(),
         })
@@ -1194,6 +1200,43 @@ impl Analyzer {
         self.settle_derived();
         // What a check warns of is what its own document let go.
         self.lost.clear();
+        #[cfg(feature = "repository")]
+        self.owed.forget(|claim| {
+            let taken = |step: &crate::Step| matches!(step, crate::Step::Unrule(of) if of == claim);
+            checked.steps().iter().any(taken)
+        });
+    }
+
+    /// Put `checked` in force as [`applied`](Self::applied) does, though its
+    /// commit failed: for a document whose claims are all it writes
+    /// ([`Checked::only_claims`](crate::Checked::only_claims)), where the
+    /// commit could not read what a remote holds
+    /// ([`CommitError::unfetched`](dialog_repository::CommitError::unfetched)).
+    ///
+    /// Its claims hold for this analyzer and are on no branch. What
+    /// [`stage`](crate::stage) stages next that writes anything takes them
+    /// along, and [`saved`](Self::saved) is told of it. An analyzer dropped
+    /// before that takes them with it: evaluate the document again.
+    ///
+    /// [`apply`](crate::apply()) does this itself.
+    #[cfg(feature = "repository")]
+    pub fn applied_unsaved(&mut self, checked: &crate::Checked) {
+        self.applied(checked);
+        self.owed.owe(checked);
+    }
+
+    /// The claims a commit landed of a document staged with `report` are
+    /// owed no more ([`applied_unsaved`](Self::applied_unsaved)).
+    #[cfg(feature = "repository")]
+    pub fn saved(&mut self, report: &crate::DocumentReport) {
+        self.owed
+            .forget(|claim| report.saved.iter().any(|saved| saved.this == *claim));
+    }
+
+    /// What no commit has stored yet.
+    #[cfg(feature = "repository")]
+    pub(crate) fn owed(&self) -> &crate::claimed::Owed {
+        &self.owed
     }
 
     /// Keep the name `said` gives a definition, one it goes by beside any

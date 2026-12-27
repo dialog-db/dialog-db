@@ -186,6 +186,12 @@ impl<L: Line> StackTransaction<L> {
         self
     }
 
+    /// Whether nothing is written in this transaction yet
+    /// ([`Transaction::is_empty`]).
+    pub fn is_empty(&self) -> bool {
+        self.transaction.is_empty()
+    }
+
     /// Finalize the transaction into a commit command. See
     /// [`Transaction::commit`].
     pub fn commit(self) -> StackCommit<L> {

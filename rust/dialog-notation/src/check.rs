@@ -132,6 +132,24 @@ impl Checked {
         &self.declaration_forms
     }
 
+    /// Whether claims, and what it says of them, are all the document
+    /// writes: it may ask beside them. Where the commit of such a document
+    /// cannot read a block of a remote that does not answer
+    /// ([`CommitError::unfetched`](dialog_repository::CommitError::unfetched)),
+    /// the document can be used all the same, with its claims saved later
+    /// ([`Analyzer::applied_unsaved`]).
+    #[cfg(feature = "repository")]
+    pub fn only_claims(&self) -> bool {
+        let claims = |declaration: &Declaration| matches!(declaration, Declaration::Claim(_));
+        self.refusals().next().is_none()
+            && self.declarations.iter().any(claims)
+            && self.steps.iter().all(|step| match step {
+                Step::Query(_) | Step::Subscribed(_) | Step::Shaped(_) => true,
+                Step::Relate(said) => crate::claimed::of_claim(said).is_some(),
+                _ => false,
+            })
+    }
+
     /// The claims the document took from the database it was checked
     /// against ([`check_on`](crate::check_on)), for the names it uses and
     /// neither claims nor was given by an earlier document: which claim

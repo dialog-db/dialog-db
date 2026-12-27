@@ -343,6 +343,12 @@ impl<L: Line> Transaction<L> {
         self
     }
 
+    /// Whether nothing is written in this transaction yet: committed so, it
+    /// makes no revision.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.transients.is_empty()
+    }
+
     /// Finalize the transaction into a commit command.
     ///
     /// `perform` first runs commit-time induction: the commit's delta

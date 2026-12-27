@@ -2102,7 +2102,7 @@ impl<'a> Dispatch<'a> {
         let marker = claims(&archive, &head.tree, &TRANSIENT, Some(concept), store);
         let marker = marker
             .await
-            .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))?;
+            .map_err(|error| CommitError::probing("committed", error))?;
         let verdict = !marker.is_empty();
         let cache = self.view.rule_cache();
         cache.record_transient(concept.clone(), head.clone(), verdict);
@@ -2293,12 +2293,12 @@ where
     let stream = crate::Select::from_view(view.clone(), selector)
         .perform(env)
         .await
-        .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))?;
+        .map_err(|error| CommitError::probing("committed", error))?;
     stream
         .map(|item| item.and_then(|view| view.to_owned()))
         .try_collect()
         .await
-        .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))
+        .map_err(|error| CommitError::probing("committed", error))
 }
 
 /// Collect the facts a selector matches in the layered view.
@@ -2308,12 +2308,12 @@ async fn select<'a>(
 ) -> Result<Vec<Fact>, CommitError> {
     let stream = Provider::<Select<'_>>::execute(view, selector)
         .await
-        .map_err(|error| CommitError::Induction(format!("dispatch probe: {error}")))?;
+        .map_err(|error| CommitError::probing("dispatch", error))?;
     stream
         .map(|item| item.and_then(|view| view.to_owned()))
         .try_collect()
         .await
-        .map_err(|error| CommitError::Induction(format!("dispatch probe: {error}")))
+        .map_err(|error| CommitError::probing("dispatch", error))
 }
 
 /// Where a firing writes what its matches derive, and how each match is

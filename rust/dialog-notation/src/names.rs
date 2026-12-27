@@ -421,11 +421,8 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         .iter()
         .filter_map(|step| match step {
             Step::Relate(said) => {
-                let of = match said.the.as_str() == CLAIM_VALUE {
-                    true => claimed::entity(&said.is).ok()?,
-                    false => said.of.clone(),
-                };
-                (claimed::is_claim(&of) && !retracted.contains(&of)).then_some(said)
+                let of = claimed::of_claim(said)?;
+                (!retracted.contains(&of)).then_some(said)
             }
             _ => None,
         })

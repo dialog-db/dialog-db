@@ -27,9 +27,11 @@ pub use dialog_network::{Hydrate, HydrationLane, HydrationRequest, HydrationSche
 
 use super::routes::{HydrationRoute, Routes};
 use crate::ConnectedReplica;
+use crate::repository::remote::Unreachable as _;
 use dialog_common::Holds;
 use dialog_corpus::tree::{CorpusCache, CorpusNode};
 use dialog_effects::MethodExt as _;
+use dialog_effects::Rejection;
 use dialog_effects::archive::Load;
 use dialog_effects::archive::prelude::{ArchiveScope, CatalogScope};
 use dialog_search_tree::DialogSearchTreeError;
@@ -309,10 +311,16 @@ where
             Ok(Some(bytes)) => return Ok(Some(Buffer::from(bytes.as_ref().clone()))),
             Ok(None) => {}
             Err(error) => {
-                failure.get_or_insert(ArchiveError::Storage(format!(
+                let said = format!(
                     "block {hash} is not in the local archive and could not hydrate on \
                      lane {lane:?}: {error}"
-                )));
+                );
+                // A remote that did not answer is told from one that did,
+                // so that a caller can tell a read to be made again later.
+                failure.get_or_insert(match error.unreachable() {
+                    true => ArchiveError::Rejected(Rejection::unavailable(said)),
+                    false => ArchiveError::Storage(said),
+                });
             }
         }
     }
