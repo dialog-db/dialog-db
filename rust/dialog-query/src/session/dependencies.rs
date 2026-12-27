@@ -1716,6 +1716,47 @@ impl Graph {
         found.into_iter().map(asking).collect()
     }
 
+    /// Of `asks`, rules that each ask a cycle from outside, those whose cycle
+    /// leads to nothing another of them concludes: no other of them going
+    /// takes it apart. A read of what one of them concludes finds every rule
+    /// its cycle leads to, so what goes is the same for every read, and for
+    /// every replica, whichever was installed first.
+    ///
+    /// Where each waits for another, as rules of several heads may, the last
+    /// installed.
+    fn asking_first(&self, mut asks: Vec<Asking>, rules: &[RuleEdges<'_>]) -> Vec<Asking> {
+        let leads_to = |cycle: &[Node]| {
+            let mut found: HashSet<usize> = HashSet::new();
+            let mut next: Vec<usize> = cycle.iter().map(|node| self.index_of[node]).collect();
+            while let Some(at) = next.pop() {
+                if found.insert(at) {
+                    next.extend(&self.adjacency[at]);
+                }
+            }
+            found
+        };
+        let first: Vec<bool> = asks
+            .iter()
+            .map(|asking| {
+                let found = leads_to(&asking.cycle);
+                let concludes = |rule: &RuleEdges<'_>| {
+                    let at = self.index_of.get(&rule.concept);
+                    at.is_some_and(|at| found.contains(at))
+                };
+                !asks.iter().any(|other| {
+                    let mut own = rules.iter().filter(|rule| rule.rule() == Some(&other.rule));
+                    other.rule != asking.rule && own.any(concludes)
+                })
+            })
+            .collect();
+        if !first.contains(&true) {
+            return asks.pop().into_iter().collect();
+        }
+        let mut first = first.into_iter();
+        asks.retain(|_| first.next().unwrap_or_default());
+        asks
+    }
+
     /// The rules to set aside for giving a relation on a cycle a second
     /// type ([`QuarantineReason::TypedRecursion`]), of the rules not set
     /// aside.
@@ -3096,6 +3137,10 @@ impl ProgramAnalysis {
                 if asks.is_empty() {
                     break graph;
                 }
+                // Those first whose own cycle is there whatever becomes of the
+                // rest: once one goes, the cycle it was on may be gone, and
+                // then what a rule asks of that cycle can be told.
+                let asks = graph.asking_first(asks, rules);
                 let aside = out_of(&quarantined);
                 for asks in asks {
                     let order = feeding_in_turn(rules, &asks.cycle, &aside);
@@ -4497,21 +4542,31 @@ mod tests {
         Some(verdicts)
     }
 
-    /// Whether the last of `rules` closes a cycle that an older one asks, from
-    /// outside it, what its rows do not keep: a commit refuses it for that, and
-    /// of a peer's rules the one that asks goes.
+    /// Whether some rule goes that asks a cycle from outside it: it goes
+    /// though the one that closed the cycle may be installed after it.
     fn asked_from_outside(rules: &[DeductiveRule]) -> bool {
-        let Some((last, _)) = rules.split_last() else {
-            return false;
-        };
         let analysis = analysed(rules).expect("they stand");
         let mut aside = analysis.quarantined().iter();
         aside.any(|it| match &it.reason {
-            QuarantineReason::Unkept { cycle, .. } => {
-                !cycle.contains(&it.concept) && !it.held.contains(&last.this())
-            }
+            QuarantineReason::Unkept { cycle, .. } => !cycle.contains(&it.concept),
             _ => false,
         })
+    }
+
+    /// Those of `rules` that go though they stand beside the ones that stay:
+    /// each is put back alone, where it was installed.
+    fn gone_for_nothing(rules: &[DeductiveRule]) -> Vec<usize> {
+        let goes = verdicts(rules).expect("they stand");
+        let back = |at: usize| {
+            let beside = (rules.iter().enumerate())
+                .filter(|(other, _)| *other == at || !goes[*other])
+                .map(|(_, rule)| rule.clone());
+            let own = goes[..at].iter().filter(|goes| !**goes).count();
+            verdicts(&beside.collect::<Vec<_>>()).expect("they stand")[own]
+        };
+        (0..rules.len())
+            .filter(|at| goes[*at] && !back(*at))
+            .collect()
     }
 
     /// As [`drawn`], but of rules that type what they conclude and read and
@@ -4586,6 +4641,7 @@ mod tests {
             (seed % below as u64) as usize
         };
         let (mut wrong, mut set_aside) = (Vec::new(), 0);
+        let mut for_nothing = Vec::new();
         for program in 0..programs {
             let mut rules: Vec<DeductiveRule> = Vec::new();
             for _ in 0..3 + draw(3) {
@@ -4593,18 +4649,22 @@ mod tests {
                 if rules.iter().any(|held| held.this() == rule.this()) {
                     continue;
                 }
-                // One that negates what it concludes is refused by itself, and
-                // one an older rule asks the cycle of for that rule.
+                // One that negates what it concludes is refused by itself.
                 rules.push(rule);
-                if verdicts(&rules).is_none() || asked_from_outside(&rules) {
+                if verdicts(&rules).is_none() {
                     rules.pop();
                 }
             }
             let mut before: Vec<bool> = Vec::new();
             for upto in 1..=rules.len() {
                 let mut now = verdicts(&rules[..upto]).expect("they stand");
+                let nothing = gone_for_nothing(&rules[..upto]);
+                if !nothing.is_empty() {
+                    for_nothing.push((program, now.clone(), nothing));
+                }
                 let last = now.pop();
-                if now != before {
+                // A rule that asks from outside goes for one installed later.
+                if now != before && !asked_from_outside(&rules[..upto]) {
                     wrong.push((program, before, now));
                     before = vec![true];
                     break;
@@ -4614,6 +4674,11 @@ mod tests {
             set_aside += usize::from(before.contains(&true));
         }
         assert!(set_aside >= least, "{set_aside} programs set a rule aside");
+        assert!(
+            for_nothing.is_empty(),
+            "gone for nothing in {}: {for_nothing:?}",
+            for_nothing.len()
+        );
         assert!(
             wrong.is_empty(),
             "{} of {set_aside} programs: {wrong:?}",
