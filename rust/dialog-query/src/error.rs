@@ -581,6 +581,21 @@ pub enum TypeError {
         premise: Box<Premise>,
     },
 
+    /// A constraint needs a value where its premise holds a blank, which
+    /// binds none: a side of a comparison, `?a > _`, a blank in both sides of
+    /// an equality, `[_ 1] = _`, or the source of a `coalesce`. No other
+    /// premise can give it one, in any order.
+    #[error(
+        "The premise {premise} can never run: it needs a value for `{input}`, \
+         and a blank has none"
+    )]
+    BlankInput {
+        /// The premise, as the rule is analyzed.
+        premise: Box<Premise>,
+        /// The slot of the constraint the blank stands in.
+        input: &'static str,
+    },
+
     /// A rule's variables are too symmetric for its canonical spelling
     /// to be found: telling them apart would try more than `bound`
     /// spellings, and the best of the ones tried would depend on the
@@ -1123,19 +1138,6 @@ pub enum EvaluationError {
         /// The rule's entity.
         rule: String,
         /// Why it is no rule, as the store says it.
-        reason: String,
-    },
-
-    /// A rule deriving a concept read `:in` a layer could not be
-    /// evaluated within that layer (`DeductiveRule::within_layer`): the
-    /// read fails rather than answer with the rule evaluated across every
-    /// layer, which is another answer.
-    #[error("the rule {rule} cannot be evaluated within the layer read: {reason}")]
-    UnlayeredRule {
-        /// The rule's entity, or its concept's for a rule with no
-        /// identity.
-        rule: String,
-        /// Why its rewriting failed.
         reason: String,
     },
 }
