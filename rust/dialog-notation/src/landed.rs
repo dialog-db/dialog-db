@@ -21,17 +21,16 @@ use crate::live::Reader;
 use crate::phase::Relations;
 use crate::phase::Words;
 use crate::phase::claim::{Claim, INFERRED, Wanted};
-use crate::phase::expand::word::conclude::election;
 use crate::phase::view::HTML;
 use crate::store::Read;
-use crate::syntax::{WHILE, derived};
+use crate::syntax::WHILE;
 use crate::syntax_rules::{Document, StoredRules, documents};
 use crate::written::Segment;
 use crate::{Error, Meta, Parsed, Syntax, parse_document};
 
 mod slots;
 
-use slots::{Named as OfName, Slots, Use, matched, uses};
+use slots::{Named as OfName, Slots, Use, Way, matched, uses};
 
 /// What [`landed`] took in this thread since [`told_by`] was last asked, and
 /// whether it tries [each meaning apart](try_apart).
@@ -156,6 +155,10 @@ const ANEW: usize = 4;
 /// itself, however many others a peer wrote, of that name or of the others. A
 /// form that comes to a rule whose body this release does not read is read by
 /// the claims of one attribute in up to 64 combinations over its names.
+///
+/// A name is looked for among the claims of `texts` and of `analyzer`. Those the
+/// branch holds are not looked up, as [`check_on`](crate::check_on) does: tell
+/// the documents that claim a name with those that use it.
 ///
 /// A form the branch keeps no rule of is told by nothing there: a view, and a
 /// concept whose record folds a member, as `{:sum (count ?n)}` does. Where a
@@ -704,10 +707,6 @@ struct Head {
     /// Whether its value is one value rather than the entries of a
     /// collection.
     whole: bool,
-    /// The name its record is elected under by the greatest or the least of a
-    /// field: another rule keeps the records there, and that one reads what
-    /// the form does.
-    election: Option<&'static str>,
 }
 
 /// The rules of `held` the branch does not hold.
@@ -1703,11 +1702,7 @@ impl<'a> Readings<'a> {
         if head.fires {
             return attributes.map(Under::Trigger).collect();
         }
-        let elected = head.election.and_then(|by| derived(by, name).ok());
-        let elected = elected
-            .into_iter()
-            .flat_map(|domain| ["rank", "record"].map(|part| format!("{domain}/{part}")));
-        attributes.chain(elected).map(Under::Attribute).collect()
+        attributes.map(Under::Attribute).collect()
     }
 
     /// The ways the document at `at` is read by the claims that rules of the
@@ -1868,6 +1863,8 @@ impl<'a> Readings<'a> {
                 same.or_default().insert(rule.clone());
             }
             let mut meant: Vec<Shown> = Vec::new();
+            // How often one name more is tried by another claim than is likely.
+            let mut varied = READINGS;
             'tiers: for tier in tiers.into_values() {
                 for (shown, rules) in tier {
                     if only_first && !meant.is_empty() {
@@ -1917,6 +1914,18 @@ impl<'a> Readings<'a> {
                     // An index says which attribute was meant, and not of what
                     // type: of several claims of one attribute, its author
                     // knew one. The body of the rule says which, name by name.
+                    let by = |way: &Way<'_>| -> Shown {
+                        let mut shown = known_by.clone();
+                        for (name, told) in way {
+                            if let Some(claims) = shown.get_mut(*name)
+                                && claims.contains(*told)
+                            {
+                                *claims = BTreeSet::from([told.to_string()]);
+                            }
+                        }
+                        shown
+                    };
+                    let mut others = Vec::new();
                     for rule in left.clone() {
                         if only_first && !meant.is_empty() {
                             break;
@@ -1925,18 +1934,31 @@ impl<'a> Readings<'a> {
                         let Some(slots) = Slots::of(&rule, bodies) else {
                             continue;
                         };
-                        for way in matched(&names, &uses, &words, &slots) {
+                        let ways = matched(&names, &uses, &words, &slots);
+                        for way in &ways.likeliest {
                             if !left.contains(&rule) {
                                 break;
                             }
-                            let mut shown = known_by.clone();
-                            for (name, told) in way {
-                                if let Some(claims) = shown.get_mut(name)
-                                    && claims.contains(told)
-                                {
-                                    *claims = BTreeSet::from([told.to_string()]);
-                                }
+                            let shown = by(way);
+                            if comes_to(self, &shown, &mut left) {
+                                meant.push(shown);
                             }
+                        }
+                        others.push((ways.far, rule, ways.varied));
+                    }
+                    // The rule that fits the form best first, as a peer may
+                    // have stored many more over the same attributes.
+                    others.sort_by_key(|(far, ..)| *far);
+                    for (_, rule, ways) in others {
+                        for way in &ways {
+                            if varied == 0
+                                || !left.contains(&rule)
+                                || only_first && !meant.is_empty()
+                            {
+                                break;
+                            }
+                            varied -= 1;
+                            let shown = by(way);
                             if comes_to(self, &shown, &mut left) {
                                 meant.push(shown);
                             }
@@ -2812,16 +2834,10 @@ fn head(tree: &Syntax) -> Option<Head> {
             .all(|(key, _)| matches!(key, Syntax::Reference(_))),
         _ => true,
     });
-    let mut members = parts.items.iter().flat_map(|value| match value {
-        Syntax::Map(entries) => entries.as_slice(),
-        _ => &[],
-    });
-    let election = members.find_map(|(_, value)| election(value));
     Some(Head {
         name: bare(parts.items.first()?.as_label()?).to_string(),
         fires,
         whole,
-        election: election.filter(|_| !fires),
     })
 }
 

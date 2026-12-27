@@ -1253,9 +1253,10 @@ pub(super) fn said_of_text(
         shown(&mut checked, meanings);
     }
     checked.diagnostics = said;
-    let by_rules = made.into_iter().zip(&origin);
+    let by_rules = made.iter().zip(origin);
     checked.made = by_rules
-        .filter_map(|(form, (_, as_written))| (!as_written).then_some(form))
+        .filter(|(_, (_, as_written))| !as_written)
+        .map(|(form, _)| form.clone())
         .collect();
     checked
 }

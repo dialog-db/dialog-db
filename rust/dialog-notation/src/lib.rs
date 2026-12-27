@@ -260,6 +260,7 @@ pub use form::{Form, Part, read};
 pub use landed::landed;
 #[cfg(all(feature = "inspect", feature = "repository"))]
 pub use landed::{Told, told_by, try_apart};
+#[cfg(feature = "repository")]
 pub use names::{check_forms_on, check_on};
 pub use parse::{Parsed, parse, parse_document, parse_written};
 pub use pattern::collected::CollectedError;

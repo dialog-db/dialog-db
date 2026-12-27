@@ -286,17 +286,31 @@ pub(super) struct Named<'a> {
     pub(super) claims: Vec<(&'a Claim, String)>,
 }
 
+/// The claim of each name, by what tells it apart.
+pub(super) type Way<'a> = BTreeMap<&'a str, &'a str>;
+
+/// The ways a form may have been read where it came to a rule.
+pub(super) struct Matched<'a> {
+    /// How far the first of `likeliest` is from the rule, at the name
+    /// furthest from it.
+    pub(super) far: u32,
+    /// The likeliest first. One for each distance there is between a claim and
+    /// a rule and one more, so few however many the claims are.
+    pub(super) likeliest: Vec<Way<'a>>,
+    /// The first of those with the claim of one name another: as many as there
+    /// are claims.
+    pub(super) varied: Vec<Way<'a>>,
+}
+
 /// Which claim of each of `names` a form that uses them as `uses` says, and
-/// writes `words`, was written by where it came to the rule of `slots`: the
-/// likeliest first, and few whatever the claims are. Then each of those with
-/// the claim of one name another. A name with no claim the rule stands on is
-/// not among them.
+/// writes `words`, was written by where it came to the rule of `slots`. A name
+/// with no claim the rule stands on is not among them.
 pub(super) fn matched<'a>(
     names: &'a [Named<'a>],
     uses: &BTreeMap<String, Vec<Use>>,
     words: &BTreeSet<String>,
     slots: &Slots,
-) -> Vec<BTreeMap<&'a str, &'a str>> {
+) -> Matched<'a> {
     /// A claim a name may have been read by.
     struct May<'a> {
         far: u32,
@@ -319,10 +333,10 @@ pub(super) fn matched<'a>(
             may.push((named.name, claims));
         }
     }
-    let mut found: Vec<BTreeMap<&str, &str>> = Vec::new();
-    let mut add = |way: BTreeMap<&'a str, &'a str>| {
-        if !found.contains(&way) {
-            found.push(way);
+    let mut likeliest: Vec<(u32, Way<'a>)> = Vec::new();
+    let mut add = |far: u32, way: Way<'a>| {
+        if !likeliest.iter().any(|(_, found)| *found == way) {
+            likeliest.push((far, way));
         }
     };
     // Each name an attribute of its own, none further than the furthest that
@@ -376,26 +390,29 @@ pub(super) fn matched<'a>(
             }
         }
         if (0..may.len()).all(|name| take(name, most, &may, &mut taken)) {
-            add(taken
-                .values()
-                .map(|(name, told)| (may[*name].0, *told))
-                .collect());
+            let way = taken.values().map(|(name, told)| (may[*name].0, *told));
+            add(most, way.collect());
         }
     }
     // The nearest of each, where two names are of one attribute.
-    add(may
-        .iter()
-        .map(|(name, claims)| (*name, claims[0].told))
-        .collect());
-    let likeliest = found[0].clone();
+    let nearest = may.iter().map(|(name, claims)| (*name, claims[0].told));
+    let furthest = may.iter().map(|(_, claims)| claims[0].far).max();
+    add(furthest.unwrap_or(SAME), nearest.collect());
+    let far = likeliest[0].0;
+    let likeliest: Vec<Way<'a>> = likeliest.into_iter().map(|(_, way)| way).collect();
+    let mut varied = Vec::new();
     for (name, claims) in &may {
         for claim in claims {
-            let mut way = likeliest.clone();
+            let mut way = likeliest[0].clone();
             way.insert(name, claim.told);
-            if !found.contains(&way) {
-                found.push(way);
+            if !likeliest.contains(&way) {
+                varied.push(way);
             }
         }
     }
-    found
+    Matched {
+        far,
+        likeliest,
+        varied,
+    }
 }

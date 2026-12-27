@@ -2387,7 +2387,10 @@ impl Relations {
         if self.open(name) {
             return &[];
         }
-        self.claims.get(name).map(Vec::as_slice).unwrap_or_default()
+        self.claims
+            .get(name)
+            .map(|claims| claims.as_slice())
+            .unwrap_or_default()
     }
 
     /// Whether `name` is a `!` name read as the shorthand of a claim kept
@@ -2916,7 +2919,7 @@ impl Relations {
         let keys = [name.to_string(), format!("{name}*")];
         let held = keys.iter().filter_map(|key| self.claims.get(key));
         let mut all: BTreeMap<String, Claim> = held
-            .flatten()
+            .flat_map(|claims| claims.iter())
             .filter(|claim| !claim.concept)
             .map(|claim| (claim.refers(), claim.clone()))
             .collect();
@@ -2948,7 +2951,7 @@ impl Relations {
             return Vec::new();
         }
         for claim in fresh.iter().flat_map(Claim::names) {
-            let claims = self.claims.entry(claim.name.clone()).or_default();
+            let claims = Arc::make_mut(self.claims.entry(claim.name.clone()).or_default());
             claims.push(claim.clone());
             self.rechannel_name(&claim.name);
             self.supplied.push(claim);
@@ -2973,7 +2976,7 @@ impl Relations {
         let of: Vec<Claim> = self
             .claims
             .values()
-            .flatten()
+            .flat_map(|claims| claims.iter())
             .filter(|claim| claim.refers() == entity)
             .cloned()
             .collect();
@@ -2982,7 +2985,7 @@ impl Relations {
 
     fn leave(&mut self, supplied: &Claim) {
         if let Some(claims) = self.claims.get_mut(&supplied.name) {
-            claims.retain(|claim| claim != supplied);
+            Arc::make_mut(claims).retain(|claim| claim != supplied);
             if claims.is_empty() {
                 self.claims.remove(&supplied.name);
             }

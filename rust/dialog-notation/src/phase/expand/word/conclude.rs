@@ -416,13 +416,6 @@ impl Elector {
     }
 }
 
-/// The domain the candidates of a record are kept under where `value`, a field
-/// of it, elects one ([`Elector::domain`]).
-#[cfg(feature = "repository")]
-pub(crate) fn election(value: &Syntax) -> Option<&'static str> {
-    Elector::of(value).map(Elector::domain)
-}
-
 /// A concept whose head's record has a field written `(max ?rank)` or
 /// `(min ?rank)`: it elects one whole record a subject
 /// (`design/notation-integration.md`, A3).

@@ -3462,6 +3462,10 @@ What this changes for you:
   record folds a member: where a peer claims a name it reads, it is set aside
   and reported, unless its own document claims the name. Nor of a form whose
   rule this release cannot decode, over many names a peer claims again.
+- Tell the documents that claim a name with those that use it. A form that uses
+  a name no document told claims is set aside with the reason, though the
+  branch holds a claim of it: `landed` does not look claims up, as `check_on`
+  does.
 - An author who writes a second claim knowing the first is refused as before.
 
 Why: a document accepted on one replica has to be usable on every one that

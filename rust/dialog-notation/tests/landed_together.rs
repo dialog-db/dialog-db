@@ -1591,8 +1591,7 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
 /// What is asked for beside the rest may lie across the end of a block, whose
 /// next one is only then known to be wanted. Where that is, is by the
 /// identities of the authors and the names of the relations, so it is told from a
-/// wait by its not being so on each of ten trees. An elected record, whose index
-/// has two entries for a rule, meets it in about one tree of five.
+/// wait by its not being so on each of ten trees, whose relations are named apart.
 ///
 /// Each is measured beside the same documents without the peer's, on the same
 /// tree, by a replica of its own.
@@ -1647,6 +1646,15 @@ async fn it_waits_for_no_form_in_doubt_that_few_claim() -> Result<()> {
         let mut trips = Vec::new();
         let mut trees = [1, 7, 70].map(|peers| (peers, TREES)).to_vec();
         while let Some((peers, more)) = trees.pop() {
+            // An entry ends a block by what it is, so a rule that always came to
+            // one entity would meet the end of one on every tree or on none.
+            let mine =
+                ["c", "m", "x", "y", "z", "gone"]
+                    .iter()
+                    .fold(mine.to_string(), |mine, name| {
+                        mine.replace(&format!(":app.o/{name} "), &format!(":app.o/{name}{more} "))
+                    });
+            let mine = mine.as_str();
             let (owner, profile) = test_session_with_peer().await;
             let (_, vault) = test_session_with_peer().await;
             let source = profile.space(unique_name("source")).create();
@@ -2390,5 +2398,95 @@ async fn it_tells_the_claims_by_the_own_body_of_the_rule() -> Result<()> {
             assert_eq!(rules(&documents[1]), meant, "junk {junk}: {texts:?}");
         }
     }
+    Ok(())
+}
+
+/// A document may use a name it does not claim, where the branch holds a claim
+/// of it. The form is in force where the document that claims the name is told
+/// as well, in either order. Told alone it is set aside with the reason, as the
+/// claims the branch holds are not looked up.
+#[dialog_common::test]
+async fn it_reads_a_name_that_another_document_told_claims() -> Result<()> {
+    let (env, peer) = test_session_with_peer().await;
+    let repo = test_repo(&env, &peer).await;
+    let branch = repo.branch("main").open().perform(&env).await?;
+    let claims = "(claim :m/in :the zz.m/in :as text) (claim :m/out :the zz.m/out :as text)";
+    let form = "(assert (?t :m/out ?n) (?t :m/in ?n))";
+    let mut author = Analyzer::new()?;
+    let checked = taken(check(&author, claims))?;
+    apply(&mut author, &branch, &checked, &env).await?;
+    let late = Analyzer::new()?;
+    let checked = taken(dialog_notation::check_on(&late, &branch, form, &env).await?)?;
+    let meant = rules(&checked);
+    apply(&mut late.clone(), &branch, &checked, &env).await?;
+    for texts in [[claims, form], [form, claims]] {
+        let documents = landed(&mut Analyzer::new()?, &branch, &texts, &env).await?;
+        let at = usize::from(texts[1] == form);
+        assert_eq!(refusals(&documents[at]), [], "{texts:?}");
+        assert_eq!(rules(&documents[at]), meant, "{texts:?}");
+    }
+    let alone = landed(&mut Analyzer::new()?, &branch, &[form], &env).await?;
+    let said = refusals(&alone[0]);
+    assert!(
+        matches!(said.as_slice(), [Error::ClaimlessConcept(..)]),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+/// What a peer stores of rules over my attributes and claims of my names are
+/// not multiplied: each rule is tried by the few ways that fit it best,
+/// however many claims a name has.
+#[dialog_common::test]
+async fn it_reads_no_rule_of_a_peer_once_for_each_claim() -> Result<()> {
+    const RULES: usize = 12;
+    let names: Vec<String> = (0..4).map(|at| format!("m/a{at}")).collect();
+    let mine = each(&names, |at, name| {
+        format!("(claim :{name} :the zz.m/a{at} :as text)")
+    });
+    let mine = format!("{mine} (claim :m/out :the zz.m/out :as text)");
+    let reads = each(&names, |at, name| format!("(?t :{name} ?n{at})"));
+    let form = format!("(assert (?t :m/out ?n0) {reads})");
+    let kinds = "any integer natural8 float boolean entity keyword integer16 bytes natural16";
+    let mut took = Vec::new();
+    for claims in [1, 10] {
+        let (env, peer) = test_session_with_peer().await;
+        let repo = test_repo(&env, &peer).await;
+        let branch = repo.branch("main").open().perform(&env).await?;
+        let mut author = Analyzer::new()?;
+        let mut meant = Vec::new();
+        for text in [&mine, &form] {
+            let checked = taken(check(&author, text))?;
+            meant = rules(&checked);
+            apply(&mut author, &branch, &checked, &env).await?;
+        }
+        // Rules that conclude what mine does, of documents no one is told.
+        for at in 0..RULES {
+            let mut author = Analyzer::new()?;
+            let rule = format!("{mine} (assert (?t :m/out ?n0) {reads} (?n1 < \"{at}\"))");
+            let checked = taken(check(&author, &rule))?;
+            apply(&mut author, &branch, &checked, &env).await?;
+        }
+        let theirs: Vec<String> = kinds
+            .split(' ')
+            .take(claims)
+            .map(|kind| {
+                each(&names, |at, name| {
+                    format!("(claim :{name} :the zz.m/a{at} :as {kind})")
+                })
+            })
+            .collect();
+        for text in &theirs {
+            land(&branch, &[&[text]], &env).await?;
+        }
+        let mut texts = vec![mine.as_str(), &form];
+        texts.extend(theirs.iter().map(String::as_str));
+        told_by();
+        let documents = landed(&mut Analyzer::new()?, &branch, &texts, &env).await?;
+        took.push(told_by().readings);
+        assert_eq!(refusals(&documents[1]), [], "{claims} claims");
+        assert_eq!(rules(&documents[1]), meant, "{claims} claims");
+    }
+    eprintln!("READ {took:?}");
     Ok(())
 }
