@@ -481,7 +481,7 @@ pub fn declarable(name: &str) -> bool {
 /// holds a space, so nothing written is it.
 pub(crate) const WHILE: &str = "assert while";
 
-/// The older word of the same rule, `(assert HEAD premise…)`. It is still
+/// The older word of the same rule, `(concept HEAD premise…)`. It is still
 /// read. It is also how a macro of Dialog's own gives a rule that has no
 /// premise, since `(assert HEAD)` is a write.
 pub(crate) const CONCEPT: &str = "concept";

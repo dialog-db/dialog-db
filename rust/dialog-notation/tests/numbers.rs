@@ -643,7 +643,7 @@ fn it_types_what_a_formula_makes_whatever_its_operands_are() {
             "({:of ?x :with 1} math-sum ?r)",
             "({:of 1 :subtract ?x} math-difference ?r)",
         ] {
-            let rule = format!("{MORE}\n(deduce {head} (?p :any/v ?x) {formula})");
+            let rule = format!("{MORE}\n(assert {head} (?p :any/v ?x) {formula})");
             let refused = refusals(&rule);
             assert!(
                 matches!(refused.as_slice(), [Error::Mistyped(mistyped)]

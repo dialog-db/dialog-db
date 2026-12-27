@@ -132,7 +132,7 @@ async fn it_keeps_a_variable_written_into_a_float_member() -> Result<()> {
             ),
         ] {
             for rule in [
-                format!("(deduce {head} {premises})"),
+                format!("(assert {head} {premises})"),
                 format!("(induce {{:when #{{{premises}}} :assert #{{{head}}}}})"),
             ] {
                 let mut notebook = notebook(&[&rule, data]).await?;

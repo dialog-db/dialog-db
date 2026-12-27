@@ -150,7 +150,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
         for layer in ["", " :in memory:a", " :in session:s"] {
             let mut replica = Replica::open(&format!("{CLAIMS} {rule}")).await?;
             // A read of a concept in a layer a variable names is refused.
-            let reads: &[&str] = match rule.starts_with("(concept") {
+            let reads: &[&str] = match rule.starts_with("(assert") {
                 true => &["", " :in _"],
                 false => &["", " :in _", " :in ?in"],
             };

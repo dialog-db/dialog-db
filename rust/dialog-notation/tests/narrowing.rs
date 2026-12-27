@@ -470,7 +470,7 @@ async fn it_narrows_what_a_pattern_takes_out_of_any() -> Result<()> {
     ] {
         let out = write.split_whitespace().nth(1).expect("a relation");
         for rule in [
-            format!("(deduce {write} {read})"),
+            format!("(assert {write} {read})"),
             format!("(induce {{:when #{{(_ :do/copy! {{:on ?x}}) {read}}} :assert #{{{write}}}}})"),
             format!("(effect (_ :do/copy! {{:on ?x}}) @name :demo.do/run {read} (assert {write}))"),
         ] {
@@ -536,7 +536,7 @@ async fn it_judges_a_fallback_only_where_the_source_is_missing() -> Result<()> {
         ] {
             let body = format!("{read} {coalesce}");
             for rule in [
-                format!("(deduce {write} {body})"),
+                format!("(deduce {{:when #{{{body}}} :assert #{{{write}}}}})"),
                 format!("(induce {{:when #{{{body}}} :assert #{{{write}}}}})"),
                 format!(
                     "(effect (_ :do/copy! {{:on ?x}}) @name :demo.do/run {body} (assert {write}))"
@@ -756,7 +756,7 @@ fn it_holds_what_an_equality_takes_out_of_a_typed_record_to_its_claim() -> Resul
     };
     let written = |into: &str, body: &str| {
         [
-            format!("(assert (?x {into} {{:v ?a}}) {body})"),
+            format!("(deduce {{:when #{{{body}}} :assert #{{(?x {into} {{:v ?a}})}}}})"),
             format!("(induce {{:when #{{{body}}} :assert #{{(?x {into} {{:v ?a}})}}}})"),
             format!(
                 "(effect (?x :do/copy! {{:on _}}) @name :demo.do/run {body} \

@@ -176,7 +176,7 @@ async fn what_a_select_answers_reads_back_as_the_same_tree_and_fact() -> Result<
 
 /// Every spelling by which a deduction says where its conclusion goes: a
 /// named memory, the primary named, the primitive fact in a named layer or a
-/// variable one, `deduce*`'s list of heads, and a record claim's head with
+/// variable one, several facts at once, and a record claim's head with
 /// `:in`. Each installs its rule, but one into a channel, refused at the check
 /// (`Error::Concluded`) with nothing installed.
 #[dialog_common::test]

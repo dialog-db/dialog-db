@@ -42,8 +42,8 @@ What this changes for you:
 - A `Retraction` a commit tells has a new field, `each`: whether each retraction
   the transaction made of the fact took something out. A fact the transaction
   asserted itself is listed too, where one retraction is of the last value.
-- `Change::named` takes a `HeldValues`, the values of a cell as the writes of a commit
-  go over it.
+- `Change::named` takes a `HeldValues`, the values of a cell as the writes of a
+  commit go over it.
 - A commit reads the cell of a cardinality one retraction before it writes, as
   it does for an assertion. That costs no round trip: the blocks it reads are
   the ones the retraction writes over.
@@ -104,6 +104,44 @@ decided it for all of them had to be made twice to have both.
   relation it reads and writes, as before, and an older release runs what this
   one stores.
 - An older release refuses text that uses `:x*` of a claim with no star.
+
+### The short `deduce` is refused, and `concept` is warned of
+
+For [#1625](https://github.com/dialog-db/dialog-db/issues/1625) and
+[#1982](https://github.com/dialog-db/dialog-db/issues/1982).
+
+A rule has one short form, `(assert HEAD premise…)`, and one written out,
+`(deduce {:when #{premise…} :assert #{fact…}})`.
+
+What this changes for you:
+
+- `(deduce HEAD premise…)` and `(deduce* [HEAD…] premise…)` are refused,
+  `Error::Retired`. The message shows the same rule: written with `assert`, or
+  as a map where the rule concludes several facts, names no entity, has a
+  `:name`, or ties a number by `=`.
+- `(assert HEAD … (?n = 4))` puts the number in the place of `?n`, as `concept`
+  did, and a `deduce` keeps the two apart. Under a claim of `integer` a stored
+  `4.3` is found by the `deduce` and not by the `assert`, until
+  [#1592](https://github.com/dialog-db/dialog-db/issues/1592). So such a rule
+  keeps its answers as a map.
+- `concept` is still read as `assert` is, and each form that writes it is
+  warned of. Whoever uses a stored macro whose template writes it is not.
+- `scripts/respell-rules.py PATH…` rewrites both words, to a map where one is
+  needed. `scripts/respell-claims.py PATH…` rewrites claims to `(claim :a/b
+  :the x.a/b :as text)`. Every text of the repository is rewritten so.
+- What is said of a rule, `@name :app/open` among it, is stored for an `assert`
+  as it was for a `concept`: of the rule, and of the relation it concludes. The
+  short `deduce` stored it of the rule alone, as the map does.
+- A name among the parts of an `assert`, `:name :app/open`, is refused by
+  `Error::NameWithin`, which says to write `@name`. It was refused as a key
+  written twice.
+- Nothing stored changes: a rule has the identity it had, in whichever form it
+  is written. A stored macro whose template writes the short `deduce` is
+  refused where it is used, with the same message. Define it again to replace
+  it.
+
+Why: `assert` says what the short `deduce` said, so one of the two was one word
+too many to learn.
 
 ### A rule about syntax may say `:in :memory`
 
@@ -173,6 +211,11 @@ how a claim comes to hold.
 
 #### Compatibility and migration
 
+- A rule keeps its identity through the change of spelling, so nothing stored is
+  rewritten and there is nothing to run. A stored macro whose template writes
+  `(deduce HEAD premise…)` is refused where it is used. No release ships
+  `dialog-notation`, so only a replica written from `main` or an integration
+  branch may hold one: define the macro again.
 - Nothing stored is rewritten. A rule is one entity under either word, since
   the word is not in what is stored.
 - A macro whose template writes `concept` holds that word as data. Rewriting

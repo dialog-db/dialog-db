@@ -122,7 +122,7 @@ const SHAPES: &[Shape] = &[
         &["deduce rule:dEF5FumRdeGR5Doz6DKfLPyb5JmMrbYQhVc9KkJYsFN"],
     ),
     (
-        "a deduce* of two facts",
+        "a deduce of two facts",
         &[
             "(deduce {:when #{(?t :n/a ?x) (unless (?t :n/b ?x))} :assert #{(?t :n/out ?x) (?t :n/more ?x)}})",
             "(deduce {:when #{(unless (?u :n/b ?y)) (?u :n/a ?y)} :assert #{(?u :n/more ?y) (?u :n/out ?y)}})",
@@ -339,10 +339,12 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
             .step_by(2)
             .map(|at| u8::from_str_radix(&stored[at..at + 2], 16))
             .collect::<Result<Vec<u8>, _>>()?;
-        rules.push(match written.starts_with("(deduce") {
-            true => Stored::Deduces(DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
-            false => Stored::Induces(InductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
-        });
+        rules.push(
+            match written.starts_with("(deduce") || written.starts_with("(assert") {
+                true => Stored::Deduces(DeductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
+                false => Stored::Induces(InductiveRule::decode(&body).map_err(anyhow::Error::msg)?),
+            },
+        );
     }
     notebook
         .branch

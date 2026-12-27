@@ -168,7 +168,7 @@ A variable the pattern binds is replaced by what it bound. Any other variable in
 
 `?name` came from the pattern. `?t` and `?x` are the expansion's own. A variable that an expansion names only once is refused, since it joins nothing: it is either a misspelling or a place for `_`.
 
-A concept needs a claim of its name however it came about, so a document that says `(app/memo-kind :memo/kind)` declares `:memo/kind` as well.
+A rule needs a claim of the relation it concludes however it came about, so a document that says `(app/memo-kind :memo/kind)` declares `:memo/kind` as well.
 
 ## When two rules expand one form
 
@@ -204,18 +204,18 @@ The relation becomes a fact about each definition the form gives. A name given t
 
 ## Who may define what
 
-An operator with a namespace, such as `app/greet`, is open: anyone who can write to the space can add a rule for it. An operator without one, such as `concept`, belongs to Dialog, and so does one under `dialog/`. The names of relations follow the same rule, so yours have a namespace: `:app/greeting`. The relations of syntax, such as `:syntax-form`, are Dialog's too. Only the reader writes `:syntax-form`, and only a rule concludes the others.
+An operator with a namespace, such as `app/greet`, is open: anyone who can write to the space can add a rule for it. An operator without one, such as `effect`, belongs to Dialog, and so does one under `dialog/`. The names of relations follow the same rule, so yours have a namespace: `:app/greeting`. The relations of syntax, such as `:syntax-form`, are Dialog's too. Only the reader writes `:syntax-form`, and only a rule concludes the others.
 
 Two words are special for now. `view/html` is a library's by its name, and is still refused, because Dialog expands it itself. A host can add a display of its own, such as `view/tui`, and then that word is taken on that host.
 
-Dialog's own written forms are built in, and behave as rules of the same kind would. For `concept` the rule is this one, written with the map form of `deduce`:
+Dialog's own written forms are built in, and behave as rules of the same kind would. For an `assert` with premises the rule is this one, written with the map form of `deduce`:
 
 ```clj
 (deduce
-  {:when   #{(?form :syntax-form `(assert (?subject ?relation ?value) ... ?premises))
+  {:when   #{(?form :syntax-form `(assert (?subject ?relation ?value) ?premise ... ?premises))
              (keyword ?relation)}
    :assert #{(?form :syntax-expansion*
-                 `(deduce {:when   #{... ?premises}
+                 `(deduce {:when   #{?premise ... ?premises}
                            :assert #{(?subject ?relation ?value)}}))}})
 ```
 

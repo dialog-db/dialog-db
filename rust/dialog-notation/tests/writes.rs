@@ -111,7 +111,7 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
         4 => format!("(assert (?t :app.k/copy ?x) {attributes} (?t :a/title ?x))"),
         5 => format!("(assert (?t :app.k/copy {{:x ?x}}) {attributes} (?t :a/title ?x))"),
         6 => format!(
-            "(deduce {{:when #{{{attributes} (?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}}}})"
+            "(deduce {{{attributes} :when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}}}})"
         ),
         _ => format!("(view/html (?t :k/page ?h) {attributes} (?t :a/title ?x) (?h = [:p ?x]))"),
     };
@@ -262,7 +262,7 @@ fn it_refuses_a_name_among_the_parts_of_a_deduce() -> Result<()> {
         [
             format!("(assert (?t :out/text* ?x) {name} (?t :a/title ?x))"),
             format!(
-                "(deduce {{:when #{{{name} (?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}}}})"
+                "(deduce {{{name} :when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}}}})"
             ),
         ]
     };
@@ -286,8 +286,10 @@ fn it_refuses_a_name_among_the_parts_of_a_deduce() -> Result<()> {
                 assert_eq!(at, Some(name), "{form}");
             }
         }
-        let mut taken: Vec<String> = forms(&format!("@name {name}")).into();
-        taken.push(format!("(deduce {core}}} @name {name})"));
+        let mut taken = vec![
+            format!("(assert (?t :out/text* ?x) @name {name} (?t :a/title ?x))"),
+            format!("(deduce {core}}} @name {name})"),
+        ];
         taken.push("(assert (?t :app.k/copy ?x) (?t :a/title ?x))".into());
         for form in taken {
             let checked = check(&analyzer, &form);
@@ -1684,7 +1686,7 @@ fn of_any() -> String {
     .iter()
     .map(|(name, value)| format!("(claim :k/{name}* :the xyz.k/{name} :as {value})"))
     .collect();
-    let one = one_valued(&claims, "").replace(") :xyz.k/", ") :xyz.one/");
+    let one = one_valued(&claims, "").replace(":the xyz.k/", ":the xyz.one/");
     format!("{claims} {one}")
 }
 
@@ -1720,7 +1722,7 @@ async fn stores_values_of_the_type_written<E: Writer>(
                     writes.push((
                         format!(":raw/{name}{star}"),
                         match word {
-                            "deduce" => format!("(deduce {fact} {premises})"),
+                            "deduce" => format!("(assert {fact} {premises})"),
                             _ => format!(
                                 "(effect (_ :c/go ?y) @name :app.write/{name}
                                    {premises} (assert {fact}))"

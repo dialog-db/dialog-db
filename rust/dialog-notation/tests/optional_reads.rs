@@ -230,9 +230,7 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
                     .await?;
                 let ask = match form {
                     "" => format!("(select (?p :a/t ?t) {body})"),
-                    concept if concept.starts_with("(concept") => {
-                        "(select (?p :c/r* {:t ?t}))".to_string()
-                    }
+                    rule if rule.contains(":c/r*") => "(select (?p :c/r* {:t ?t}))".to_string(),
                     _ => "(select (?p :out/r* ?t))".to_string(),
                 };
                 let mut said = Vec::new();

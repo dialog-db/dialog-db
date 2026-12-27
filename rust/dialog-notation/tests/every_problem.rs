@@ -106,7 +106,7 @@ fn it_says_every_relation_no_claim_declares() -> Result<()> {
     assert_refused("(assert (?c :out/t ?t) %)", &premises, &parts)?;
     assert_refused("(assert (?c :it/text {:t ?t}) %)", &premises, &parts)?;
     assert_refused(
-        "(assert (?c :no/e ?t) %)",
+        "(deduce {:assert #{(?c :no/e ?t)} :when #{%}})",
         &premises,
         &[&parts[..], &[":no/e"]].concat(),
     )

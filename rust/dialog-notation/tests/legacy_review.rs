@@ -251,10 +251,13 @@ fn it_accepts_an_inductive_assert_of_a_command_into_a_named_channel() {
 #[dialog_common::test]
 fn it_refuses_every_neighbour_of_a_self_held_value_as_circular() {
     for (head, close) in [
-        ("(concept (?p :app/page {:html ?h})", ")"),
+        ("(assert (?p :app/page {:html ?h})", ")"),
         ("(view/html (?p :app/page ?h)", ")"),
         ("(select", ")"),
-        ("(deduce (?p :app/page {:html ?h})", ")"),
+        (
+            "(deduce {:assert #{(?p :app/page {:html ?h})} :when #{",
+            "}})",
+        ),
         (
             "(induce {:assert #{(?p :app/page {:html ?h})} :when #{",
             "}})",

@@ -781,7 +781,7 @@ async fn it_answers_a_tie_its_negated_read_cannot_hold() -> Result<()> {
             .await?;
         assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
         let selected = answered(&mut notebook, &format!("(select {body})")).await?;
-        let document = format!("(assert (?p :u{at}/v ?x) {body})");
+        let document = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :u{at}/v ?x)}}}})");
         match notebook.submit(&document).await {
             Ok((_, said)) if said.iter().all(|said| said.refusal.is_none()) => {}
             other => {

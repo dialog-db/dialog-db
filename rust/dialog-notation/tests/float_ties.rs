@@ -521,7 +521,7 @@ async fn it_takes_a_literal_as_the_float_nearest_it_wherever_it_stands() -> Resu
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim :d{at}/v* :the xyz.d{at}/v :as any)\n(assert (?p :d{at}/v* ?p) {body})\n\
+                "(claim :d{at}/v* :the xyz.d{at}/v :as any)\n(deduce {{:when #{{{body}}} :assert #{{(?p :d{at}/v* ?p)}}}})\n\
                  (claim :c{at}/k :the demo.c{at}/k :as {{:x entity}})
                  (assert (?p :c{at}/k {{:x ?p}}) {body})"
             ))

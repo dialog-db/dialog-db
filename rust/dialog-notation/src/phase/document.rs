@@ -871,7 +871,7 @@ fn declare_concept(
                     .all(|(member, _)| declared.iter().any(|(name, _)| name == member)),
                 _ => true,
             };
-            if relations.declared(name).iter().any(|claim| members(claim)) {
+            if relations.declared(name).iter().any(members) {
                 return Ok(None);
             }
             let claim = super::claim::to_declare(name, &value.form().to_string());

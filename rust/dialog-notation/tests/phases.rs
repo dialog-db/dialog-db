@@ -124,7 +124,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
 
     // A concept of a short name expands to its `deduce` alone, and
     // derives into the claim declared for it.
-    let item = phase::expand_once(&form(GROCERY, "concept")?)
+    let item = phase::expand_once(&form(GROCERY, "assert")?)
         .map_err(|(_, error)| error)?
         .expect("a step");
     assert_eq!(item.rule, "assert");
@@ -273,7 +273,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
         )]
     );
     assert_eq!(
-        chain(prelude, &form(GROCERY, "concept")?)?,
+        chain(prelude, &form(GROCERY, "assert")?)?,
         [step(
             "assert",
             vec![],
@@ -287,7 +287,8 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
     );
     // A concept of a relation written in full stands for two forms, the
     // claim and the `deduce`, in one step: `(unless …)` is a premise of
-    // the core form, and no rule takes it.
+    // the core form, and no rule takes it. (older-claim-spelling: the claim
+    // a rule stands for is still made in it.)
     assert_eq!(
         chain(
             prelude,
@@ -299,8 +300,8 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
         [step(
             "assert",
             vec![],
-            r#"[(claim :demo.grocery/open :the demo.grocery/open
-                  :as {:name ?name})
+            r#"[(claim (:demo.grocery/open {:name ?name})
+                          {:the :demo.grocery/open :cardinality :one})
                         (deduce {:when   #{(?item :grocery/name ?name)
                                            (unless (?item :grocery/done true))
                                            (unless (?name = "milk"))}
@@ -326,11 +327,6 @@ fn it_has_a_word_for_each_written_form_and_no_other() -> Result<()> {
             "(effect (?i :a.b/go! {}) (assert (?i :a.b/done true)))",
             "effect",
         ),
-        ("(assert (?i :a.b/x ?n) (?i :a.b/y ?n))", "deduce"),
-        (
-            "(deduce {:when #{(?i :a.b/y ?n)} :assert #{(?i :a.b/x ?n)}})",
-            "deduce*",
-        ),
         ("(assert (?i :a.b/x {:n ?n}) (?i :a.b/y ?n))", "assert"),
     ] {
         let taken: Vec<String> = chain(&words, &one(written))?
@@ -340,6 +336,7 @@ fn it_has_a_word_for_each_written_form_and_no_other() -> Result<()> {
         assert_eq!(taken, [step], "{written}");
     }
     for written in [
+        "(deduce {:when #{(?i :a.b/y ?n)} :assert #{(?i :a.b/x ?n)}})",
         "(assert (item:1 :a.b/done true))",
         "(retract (item:1 :a.b/done true))",
         "(unless (?i :a.b/done true))",
@@ -592,8 +589,7 @@ async fn a_rule_concluding_several_forms_refuses_one_that_is_no_core_form() -> R
 }
 
 /// A rule about syntax the prelude writes refuses a form at the part the
-/// author wrote: the head of `deduce*` not in a list, and the relation a
-/// concept says after `:the`.
+/// author wrote: the relation a rule says after `:the`.
 #[dialog_common::test]
 fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> {
     let refused = |text: &str| -> Result<Vec<(Vec<Segment>, Error)>> {
@@ -609,12 +605,6 @@ fn it_says_a_refusal_of_a_rule_about_syntax_at_the_written_part() -> Result<()> 
             })
             .collect())
     };
-    let starred = refused("(deduce* (?i :grocery/label ?n) (?i :grocery/name ?n))")?;
-    assert!(
-        matches!(starred.as_slice(), [(path, Error::Refused(message))]
-            if path == &[Segment::Item(9), Segment::Item(0)] && message.contains("in a list")),
-        "{starred:?}"
-    );
     let the = refused(
         "(assert (?item :grocery/entry {:name ?name}) :the :demo.grocery/entry
            (?item :grocery/name ?name))",
@@ -713,7 +703,7 @@ fn it_resolves_the_toggle_to_its_primitive_form_and_its_uses() -> Result<()> {
         ]
     );
 
-    let item = phase::expand(&form(GROCERY, "concept")?)
+    let item = phase::expand(&form(GROCERY, "assert")?)
         .map_err(|(_, e)| e)?
         .expect("a core form");
     assert_eq!(
@@ -1448,7 +1438,7 @@ fn it_refuses_a_document_that_claims_or_writes_a_name_the_notation_writes() -> R
         (
             format!(
                 "(claim (:x/y text) {{:the :{DERIVED} :cardinality :many}})
-                 (assert (?e :x/y ?n) (?e :grocery/name ?n))"
+                 (deduce {{:when #{{(?e :grocery/name ?n)}} :assert #{{(?e :x/y ?n)}}}})"
             ),
             DERIVED,
             "x/y",

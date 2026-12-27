@@ -316,8 +316,8 @@ fn no_rule_approves_two_rules() -> Result<()> {
     let claims = "(claim :app/pair* :the demo.app/pair :as entity)
 (claim :app/fine* :the dialog.syntax/approved-with :as entity)";
     for rule in [
-        "(assert (?a :syntax-approved-with* ?b) (?a :app/pair* ?b))",
-        "(assert (?a :app/fine* ?b) (?a :app/pair* ?b))",
+        "(deduce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax-approved-with* ?b)}})",
+        "(deduce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine* ?b)}})",
         "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :syntax-approved-with* ?b)}})",
         "(induce {:when #{(?a :app/pair* ?b)} :assert #{(?a :app/fine* ?b :in :session)}})",
     ] {

@@ -182,8 +182,6 @@ struct Written {
 struct Laid {
     /// The words a lowered rule needs.
     needed: HashMap<usize, Vec<String>>,
-    /// A lowered rule as its core form.
-    cores: HashMap<usize, String>,
     /// The rule about syntax a lowered rule is of, by its place among
     /// the rules read.
     owners: HashMap<usize, usize>,
@@ -213,12 +211,11 @@ impl Laid {
         &mut self,
         index: usize,
         rule: &Lowered,
-        prelude: &phase::Words,
         (eval, said, later): (Eval, &str, bool),
         submitted: &mut Vec<(String, Cow<'a, str>)>,
     ) -> Result<(), Error> {
         for (form, needs) in rule.rules.iter().zip(&rule.needs) {
-            let text = form.to_string();
+            let text = written(form);
             let what = match &rule.name {
                 Some(name) => format!("the rule {name}, which is the rule `{text}`,"),
                 None => format!(
@@ -246,19 +243,24 @@ impl Laid {
                     self.later.insert(at);
                 }
             }
-            let (form, text) = match &copy {
-                Some(copy) => (copy, copy.to_string()),
-                None => (form, text),
-            };
-            if let Ok(steps) = prelude.steps(form)
-                && let Some(last) = steps.last()
-            {
-                self.cores.insert(at, last.form.to_string());
-            }
+            let text = copy.as_ref().map_or(text, written);
             submitted.push((text, what.into()));
         }
         Ok(())
     }
+}
+
+/// `rule`, a lowered rule, which is held head first, as the text of the
+/// `deduce` of a map it is.
+fn written(rule: &Syntax) -> String {
+    match rule
+        .operand()
+        .and_then(|operand| operand.items.split_first())
+    {
+        Some((head, premises)) => phase::expand::word::deduce::concluding(head, premises),
+        None => rule.clone(),
+    }
+    .to_string()
 }
 
 /// `submitted` checked and compiled as any rule is, each text with what
@@ -281,7 +283,6 @@ fn compile(
     submitted: &[(String, Cow<'_, str>)],
     laid: &Laid,
 ) -> Result<Vec<(usize, DeductiveRule)>, Error> {
-    let cores = &laid.cores;
     // Each compiled rule with the text it was compiled of, by its place
     // in `submitted`.
     let mut rules: Vec<(usize, DeductiveRule)> = Vec::new();
@@ -294,15 +295,7 @@ fn compile(
             _ => 1,
         };
         origins.extend(std::iter::repeat_n(at, forms));
-        // A lowered rule is written head first, and the notation's own
-        // rule for `deduce` brings it to its core form each time a pass
-        // of the check asks what the form stands for. The document holds
-        // the core form that rule gives, which every pass takes as it
-        // is.
-        match cores.get(&at) {
-            Some(core) => whole.push_str(core),
-            None => whole.push_str(text),
-        }
+        whole.push_str(text);
         whole.push('\n');
     }
     let checked = check(analyzer, &whole);
@@ -1151,13 +1144,7 @@ impl Rules {
                 .reference()
                 .as_bytes()
                 .to_base58();
-            laid.submit(
-                index,
-                rule,
-                &prelude,
-                (eval, &name, later[index]),
-                &mut submitted,
-            )?;
+            laid.submit(index, rule, (eval, &name, later[index]), &mut submitted)?;
             said.entry(name).or_insert(index);
         }
 
@@ -4314,11 +4301,9 @@ mod tests {
             tests: BTreeMap::new(),
             marks: Vec::new(),
         };
-        let prelude = phase::Words::new();
         for eval in [Eval::Inverted, Eval::Engine] {
             let mut submitted = Vec::new();
-            let refused =
-                Laid::default().submit(0, &rule, &prelude, (eval, "marker", false), &mut submitted);
+            let refused = Laid::default().submit(0, &rule, (eval, "marker", false), &mut submitted);
             assert!(
                 matches!(&refused, Err(Error::Read(why))
                     if why.contains("app/odd") && why.contains("was given no copy")),

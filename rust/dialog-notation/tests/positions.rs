@@ -32,7 +32,7 @@ fn rules() -> Result<Vec<(String, Vec<String>)>> {
     }
     let mut rules = Vec::new();
     for form in parse(NOTEBOOK)? {
-        let (Some("deduce"), Some(operand)) = (form.applies(), form.operand()) else {
+        let (Some("assert"), Some(operand)) = (form.applies(), form.operand()) else {
             continue;
         };
         let Some((head, premises)) = operand.items.split_first() else {
@@ -41,6 +41,10 @@ fn rules() -> Result<Vec<(String, Vec<String>)>> {
         let Some(concluded) = relations(head).into_iter().next() else {
             continue;
         };
+        // With no premise it writes a fact, and is no rule.
+        if premises.is_empty() {
+            continue;
+        }
         let read = premises.iter().flat_map(relations).collect();
         rules.push((concluded, read));
     }

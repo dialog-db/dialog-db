@@ -447,7 +447,7 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
             format!("{CLAIM} {M} {definition}"),
             format!("{definition} {M} {CLAIM}"),
         ];
-        if !definition.starts_with("(deduce") {
+        if definition.starts_with("(view") {
             documents.push(format!("{M} {definition}"));
         }
         for document in documents {
