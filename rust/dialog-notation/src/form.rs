@@ -1,14 +1,14 @@
 //! Forms: the notation as data.
 //!
 //! A form is an atom or an application. An application has a head and
-//! parts; a part is bare or named, `name: part`, by its parameter name.
-//! Reading a form gives it no meaning: `(todo ?t text: "x")` is a head
-//! named `todo`, a variable and a named text, nothing more.
+//! parts, in order. Reading a form gives it no meaning:
+//! `(todo ?t {:text "x"})` is a head named `todo`, a variable and a
+//! struct, nothing more.
 //!
 //! The words the notation uses: a label, `:done`, is what edn calls a
-//! keyword, and is an entity; a parameter name, `state:`, names a part of a
-//! call; a field name, the `:title` of `{:title "x"}`, names a key of a
-//! struct or a record.
+//! keyword, and is an entity; `done:` is that entity too, wherever it
+//! stands, and names no part of a call; a field name, the `:title` of
+//! `{:title "x"}`, names a key of a struct or a record.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
@@ -44,10 +44,13 @@ pub enum Form {
 /// One part of an application.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Part {
-    /// A part with no parameter name.
+    /// A part in its place among the others.
     Bare(Form),
-    /// `label: part`. The parameter name `:` alone is the empty parameter name.
-    Named(String, Form),
+    /// A field of the struct a call is applied to alone,
+    /// `(todo {:of ?t :state :done})`: its name, and what it holds. The
+    /// struct is one part, and is written as one; the forms of the
+    /// notation read it by field.
+    Field(String, Form),
     /// A relation said of the form, `@name :app/greet`: its key as
     /// written, without its `@`, and its values, one where the key has no
     /// star. It is no part of the call: a pattern does not match it, and
@@ -131,27 +134,29 @@ impl Form {
             .unwrap_or_default()
     }
 
-    /// The part named `of:`, where no part is written without a
-    /// label: the primary, spelled out.
+    /// What the `:of` holds of the struct an application is applied to
+    /// alone, beside another field. A struct of nothing else is the one part
+    /// it is: `(:app/sum {:of 3})` is a fact of a record of one member, and
+    /// `(:app/sum 3)` one of another value.
     pub(crate) fn of(&self) -> Option<&Form> {
-        // `...` and what follows it are the parts not named, and no
-        // part with no parameter name of their own.
-        let mut bare = self
-            .parts()
-            .iter()
-            .take_while(|part| match part {
-                Part::Bare(Form::Symbol(name)) => name != REST,
-                Part::Bare(form) => form.as_rest().is_none(),
-                Part::Named(..) | Part::Said(..) => true,
-            })
-            .filter(|part| matches!(part, Part::Bare(_)));
-        if bare.next().is_some() {
+        let fields = self.parts().iter().filter_map(|part| match part {
+            Part::Field(name, form) => Some((name, form)),
+            _ => None,
+        });
+        let alone = fields.clone().count() == 1;
+        if alone {
             return None;
         }
-        self.parts().iter().find_map(|part| match part {
-            Part::Named(label, form) if label == "of" => Some(form),
-            _ => None,
-        })
+        if self
+            .parts()
+            .iter()
+            .any(|part| matches!(part, Part::Bare(_)))
+        {
+            return None;
+        }
+        fields
+            .into_iter()
+            .find_map(|(name, form)| (name == "of").then_some(form))
     }
 
     /// `... form`: `...` with the form it applies to, as one node, the
@@ -222,10 +227,9 @@ impl Form {
         })
     }
 
-    /// The parts of an application that stand without a parameter name. The
-    /// part with no parameter name may also be written
-    /// `of:`, anywhere, so where none stands without a parameter name the part
-    /// named `of:` is the one.
+    /// The parts of an application in their places. Where it is applied to
+    /// one struct, the one is what its `:of` holds, as the forms of the
+    /// notation read it.
     pub fn bare(&self) -> Vec<&Form> {
         if let Some(primary) = self.of() {
             return vec![primary];
@@ -233,27 +237,27 @@ impl Form {
         self.parts()
             .iter()
             .filter_map(|part| match part {
-                Part::Named(..) | Part::Said(..) => None,
+                Part::Field(..) | Part::Said(..) => None,
                 Part::Bare(form) => Some(form),
             })
             .collect()
     }
 
-    /// The named parts of an application, in the order written,
-    /// without an `of:` that is its primary.
+    /// The fields of the struct an application is applied to alone, in
+    /// the order written, without the `:of` that [`bare`](Self::bare) gives.
     pub fn named(&self) -> Vec<(&str, &Form)> {
         let primary = self.of().is_some();
         self.parts()
             .iter()
             .filter_map(|part| match part {
-                Part::Named(label, _) if primary && label == "of" => None,
-                Part::Named(label, form) => Some((label.as_str(), form)),
+                Part::Field(label, _) if primary && label == "of" => None,
+                Part::Field(label, form) => Some((label.as_str(), form)),
                 Part::Bare(_) | Part::Said(..) => None,
             })
             .collect()
     }
 
-    /// The form under `label`.
+    /// What the field `label` of that struct holds.
     pub fn at(&self, label: &str) -> Option<&Form> {
         self.named()
             .into_iter()
@@ -294,15 +298,14 @@ pub(crate) struct Mark {
     /// A mark a form inside: an application's head and then its parts,
     /// a vector's items, a map's keys and values in turn.
     pub parts: Vec<Mark>,
-    /// For an application, a part at a time: where its parameter name is and the
-    /// comments above the parameter name, when it has one.
+    /// For an application, a part at a time: where its field name is and the
+    /// comments above the field name, when it is a field.
     pub labels: Vec<Option<(Point, Vec<Comment>)>>,
     /// The form was not written: the `_` a struct's last key has for
     /// its value when the struct ends on the key.
     pub implied: bool,
-    /// The call was written as one struct, `(todo {:of ?t :state :done})`,
-    /// and reads as the call it says: where its parts are is where they
-    /// were written, and a printer lays it out as the call.
+    /// The struct a call is applied to alone, `(todo {:of ?t :state :done})`:
+    /// where its braces are. Its fields are the call's `parts`.
     pub record: Option<Box<RecordArgument>>,
     /// The commas inside the form that are blanks, or stand between the
     /// values of a relation said of it.
@@ -449,7 +452,6 @@ fn tokens(text: &str) -> (Vec<Token>, Tail, Option<Misread>) {
                     }) if span.end.line == start.line
                         && after.is_none()
                         && !matches!(text.as_str(), "(" | "[" | "{" | "#{")
-                        && label(text).is_none()
                         && !text.starts_with('@') =>
                     {
                         *after = Some(comment);
@@ -580,18 +582,18 @@ fn is_type_word(name: &str) -> bool {
     crate::phase::is_type_word(name)
 }
 
-/// What a struct's key spelled as a parameter name, `list:`, or as a bare name,
+/// What a struct's key spelled `list:`, or as a bare name,
 /// `list`, is refused with: the spelling to write.
 fn former_key(name: &str) -> Error {
     Error::Read(format!(
-        "a struct's key is written as a label, `:{name}`, and not `{name}:` or `{name}`: \
+        "a struct's key is written as a keyword, `:{name}`, and not `{name}:` or `{name}`: \
          `{{:of ?t :{name} ?x}}`"
     ))
 }
 
-/// Whether a token is a label: it ends with `:` and is not all colons
-/// past the first, so `text:` and `:` are parameter names and `::` is not.
-fn label(token: &str) -> Option<&str> {
+/// The name a token would give a struct's key as it was once written,
+/// `list:`, and the empty name for `:` alone. Neither is a key.
+fn former(token: &str) -> Option<&str> {
     let name = token.strip_suffix(':')?;
     (!token.starts_with('"') && !name.ends_with(':')).then_some(name)
 }
@@ -657,7 +659,7 @@ fn form(
     depth: usize,
     word: bool,
 ) -> Result<(Form, Mark), Misread> {
-    // Where the text ends and a form was to come: after a parameter name, or as
+    // Where the text ends and a form was to come: after a quote, or as
     // what is applied.
     let token = tokens.get(*at).ok_or_else(|| {
         (
@@ -721,11 +723,10 @@ fn form(
                     break;
                 }
                 // A struct's key is a name spelled as a label,
-                // `{:of ?t :list ?l}`: a call's parameter names are its keys, and
-                // `(todo ?t list: ?l)` is sugar for that struct.
+                // `{:of ?t :list ?l}`.
                 // The empty name, `:` alone, was a set's spelling, a map
                 // with no names; a set is written `#{"errand" "home"}`.
-                let named = match (label(&next.text), next.text.strip_prefix(':')) {
+                let named = match (former(&next.text), next.text.strip_prefix(':')) {
                     (Some(name), _) if !name.is_empty() => {
                         return Err((former_key(name), next.span));
                     }
@@ -896,36 +897,19 @@ fn form(
                     ));
                     continue;
                 }
-                match label(&next.text) {
-                    Some(name) => {
-                        *at += 1;
-                        if let Some(part) = tokens.get(*at) {
-                            no_comma(part)?;
-                        }
-                        let (part, inside) = form(tokens, at, depth + 1, false)?;
-                        mark.parts.push(inside);
-                        mark.labels
-                            .push(Some((next.span.start, next.comments.clone())));
-                        parts.push(Part::Named(name.to_string(), part));
-                    }
-                    None => {
-                        let (part, inside) = form(tokens, at, depth + 1, false)?;
-                        mark.parts.push(inside);
-                        mark.labels.push(None);
-                        parts.push(Part::Bare(part));
-                    }
-                }
+                let (part, inside) = form(tokens, at, depth + 1, false)?;
+                mark.parts.push(inside);
+                mark.labels.push(None);
+                parts.push(Part::Bare(part));
             }
             close(&mut mark, at);
-            // A call written as one struct of field names, `(todo {:of ?t
-            // :state :done})`, is the call `(todo ?t state: :done)`: each
-            // field name a parameter name, `:of` the entity. It reads to
-            // the call's form, so a printer writes the call; each value
-            // keeps where it was written, and each field name is where
-            // its parameter name is. A type word written bare as a key,
-            // `{text entity}`, is a keyed collection's key type and no
-            // field name: `(:list/item {text entity})`, the head of a
-            // claim, stays the collection it says.
+            // The struct a call is applied to alone, `(todo {:of ?t :state
+            // :done})`, is held by field, for the forms of the notation
+            // to read: each value keeps where it was written, and so
+            // does each field name. It stays the one part it is. A type word
+            // written bare as a key, `{text entity}`, is a keyed collection's
+            // key type and no field name: `(:list/item {text entity})`, the
+            // head of a claim, stays the collection it says.
             if let [Part::Bare(Form::Map(entries))] = parts.as_slice()
                 && !entries.is_empty()
                 && entries.iter().all(|(key, _)| {
@@ -958,11 +942,9 @@ fn form(
                         key => key.field_name().unwrap_or_default().to_string(),
                     };
                     mark.parts.push(value_mark);
-                    // `:of` is the entity, which the call writes with no
-                    // parameter name.
                     mark.labels
                         .push(Some((key_mark.span.start, key_mark.comments)));
-                    parts.push(Part::Named(name, value));
+                    parts.push(Part::Field(name, value));
                 }
             }
             for (part, inside, label) in said {
@@ -1047,9 +1029,9 @@ fn form(
         // Written with no space, `...?rest`, it is the same node.
         dotted if !word && dotted.starts_with(REST) => {
             let joined = &dotted[REST.len()..];
-            let takes = tokens.get(*at).is_some_and(|next| {
-                !matches!(next.text.as_str(), ")" | "]" | "}") && label(&next.text).is_none()
-            });
+            let takes = tokens
+                .get(*at)
+                .is_some_and(|next| !matches!(next.text.as_str(), ")" | "]" | "}"));
             let (taken, inside) = match (joined.is_empty(), takes) {
                 (false, _) => (
                     atom(joined),
@@ -1163,10 +1145,21 @@ impl Display for Form {
                     }
                 }
                 write!(f, "({head}")?;
+                let mut fields = parts
+                    .iter()
+                    .filter(|part| matches!(part, Part::Field(..)))
+                    .count();
+                let mut opened = false;
                 for part in parts {
                     match part {
                         Part::Bare(form) => write!(f, " {form}")?,
-                        Part::Named(label, form) => write!(f, " {label}: {form}")?,
+                        Part::Field(name, form) => {
+                            let opens = if opened { "" } else { "{" };
+                            fields -= 1;
+                            let closes = if fields == 0 { "}" } else { "" };
+                            write!(f, " {opens}:{name} {form}{closes}")?;
+                            opened = true;
+                        }
                         Part::Said(key, values) => {
                             write!(f, " @{key}")?;
                             for (at, value) in values.iter().enumerate() {
@@ -1187,7 +1180,7 @@ mod tests {
 
     #[test]
     fn it_reads_and_prints_a_form_the_same() {
-        let text = r#"(rule description: "adds one" (assert (xyz.counter ?c count: (+ ?n : 1))) (increment (xyz.counter ?c)) (xyz.counter ?c count: (:natural ?n)))"#;
+        let text = r#"(rule (assert (xyz.counter {:of ?c :count (+ ?n 1)})) (increment (xyz.counter ?c)) (xyz.counter {:of ?c :count (:natural ?n)}))"#;
         let forms = read(text).unwrap();
         assert_eq!(forms.len(), 1);
         assert_eq!(forms[0].to_string(), text);
@@ -1195,7 +1188,7 @@ mod tests {
 
     #[test]
     fn it_tells_a_label_from_an_entity_and_a_keyword() {
-        let forms = read("(xyz.todo todo:1 list: list:home state: :open)").unwrap();
+        let forms = read("(xyz.todo {:of todo:1 :list list:home :state :open})").unwrap();
         assert_eq!(
             forms[0].named(),
             vec![
@@ -1215,26 +1208,39 @@ mod tests {
         assert_eq!(Form::symbol("xyz.todo/text").kind(), Some(Kind::Attribute));
     }
 
-    /// One call, two ways to write it: the part with no parameter name is `of:`.
+    /// A word that ends in `:` is an entity wherever it stands, and names no
+    /// part of the call it is in: `store: "Corner"` is two parts.
     #[test]
-    fn it_reads_the_primary_with_or_without_its_label() {
-        let bare = &read("(todo ?t state: :open)").unwrap()[0];
-        let labelled = &read("(todo state: :open of: ?t)").unwrap()[0];
-        for form in [bare, labelled] {
+    fn it_reads_a_word_that_ends_in_a_colon_as_an_entity() {
+        let form = &read(r#"(shop/list "milk" store: "Corner")"#).unwrap()[0];
+        assert_eq!(form.named(), vec![]);
+        assert_eq!(
+            form.bare(),
+            vec![
+                &Form::Text("milk".into()),
+                &Form::symbol("store:"),
+                &Form::Text("Corner".into())
+            ]
+        );
+        assert_eq!(Form::symbol("store:").kind(), Some(Kind::Entity));
+    }
+
+    /// The `:of` of the struct a call is applied to alone is found wherever
+    /// it is written.
+    #[test]
+    fn it_reads_the_of_of_a_struct_in_any_place() {
+        for text in [
+            "(todo {:of ?t :state :open})",
+            "(todo {:state :open :of ?t})",
+        ] {
+            let form = &read(text).unwrap()[0];
             assert_eq!(form.bare(), vec![&Form::Variable("t".into())]);
             assert_eq!(form.named(), vec![("state", &Form::Label("open".into()))]);
         }
-        // Beside a part with no parameter name, `of:` is a parameter name like any other.
-        let twice = &read("(fam.parent ?a of: ?b)").unwrap()[0];
-        assert_eq!(twice.bare(), vec![&Form::Variable("a".into())]);
-        assert_eq!(twice.named().len(), 1);
     }
 
     /// A struct is a value like 5 beside another part: its entries are
-    /// not the named parts of what it is passed to. A call's one part
-    /// written as a struct of field names is the call
-    /// (the maintainer, 2026-12-01): `(expand {:note ?n})` is
-    /// `(expand note: ?n)`.
+    /// not those of what it is passed to.
     #[test]
     fn it_reads_a_struct_as_the_part_it_is() {
         let form = &read("(expand ?x {:note ?n})").unwrap()[0];
@@ -1243,15 +1249,10 @@ mod tests {
         };
         assert_eq!(entries.len(), 1);
         assert!(form.named().is_empty());
-        assert_eq!(
-            &read("(expand {:note ?n})").unwrap()[0],
-            &read("(expand note: ?n)").unwrap()[0]
-        );
     }
 
     /// A struct's key that is a name is spelled as a label, and is the
-    /// name: `{:of ?t :list ?l}` is what `(todo ?t list: ?l)` is sugar
-    /// for. Any other key is the form it is.
+    /// name. Any other key is the form it is.
     #[test]
     fn it_reads_a_map_by_keyword_or_by_pair() {
         let text = r#"{:name "Ada" :xyz.person/age 36 "N1" true [1 2] ?x}"#;
@@ -1275,11 +1276,11 @@ mod tests {
             ("{of: ?t list: ?l}", "of"),
             ("{:of ?t list: ?l}", "list"),
             ("{pinned}", "pinned"),
-            ("(xyz.note ?n about: {author: ?who})", "author"),
+            ("(xyz.note {:of ?n :about {author: ?who}})", "author"),
         ] {
             assert!(
                 matches!(read(text), Err(Error::Read(why))
-                    if why.contains(&format!("is written as a label, `:{name}`"))),
+                    if why.contains(&format!("is written as a keyword, `:{name}`"))),
                 "{text}: {:?}",
                 read(text)
             );
@@ -1437,8 +1438,7 @@ mod tests {
     /// back as the same text. Any other escape is refused.
     #[test]
     fn it_reads_a_text_that_spans_lines() {
-        let source =
-            "(xyz.el el:1 source: \"render() {\n  return `<p class=\\\"a\\\">${\\\\n}</p>`;\n}\")";
+        let source = "(xyz.el {:of el:1 :source \"render() {\n  return `<p class=\\\"a\\\">${\\\\n}</p>`;\n}\"})";
         let forms = read(source).unwrap();
         let text = "render() {\n  return `<p class=\"a\">${\\n}</p>`;\n}";
         assert_eq!(forms[0].at("source"), Some(&Form::Text(text.into())));

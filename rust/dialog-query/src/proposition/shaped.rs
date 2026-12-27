@@ -44,7 +44,7 @@ use serde::de::{self, Deserializer};
 use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
-use crate::attribute::{Relation, The, layer};
+use crate::attribute::{Relation, The};
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::{CorpusRelation, Value};
 use crate::error::TypeError;
@@ -218,7 +218,7 @@ impl Read {
             parameters.insert("key".to_string(), key.clone());
         }
         parameters.insert("cause".to_string(), Term::<Any>::from(&self.cause));
-        parameters.insert("in".to_string(), layer::spelled(&self.layer));
+        parameters.insert("in".to_string(), Term::from(&self.layer));
         if self.deduced.name().is_some() {
             parameters.insert("deduced".to_string(), Term::<Any>::from(&self.deduced));
         }
@@ -247,12 +247,31 @@ impl Read {
             cause: change(&Term::<Any>::from(&self.cause))
                 .narrow::<Vec<u8>>()
                 .unwrap_or_else(|_| self.cause.clone()),
-            layer: layer::respelled(&self.layer, entity(&self.layer)),
+            layer: entity(&self.layer),
             deduced: change(&Term::<Any>::from(&self.deduced))
                 .narrow::<bool>()
                 .unwrap_or_else(|_| self.deduced.clone()),
             ..self.clone()
         }
+    }
+
+    /// The one premise the engine runs the read as, where it is one: its
+    /// value is a term, and its key a text or blank.
+    fn alone(&self) -> Option<Proposition> {
+        let Pattern::Term(is) = &self.is else {
+            return None;
+        };
+        let the = match (&self.the, &self.key) {
+            (Selected::Relation(the), _) => the.clone(),
+            (Selected::Collection(the), Some(Term::Constant(Value::String(key)))) => {
+                Term::from(Relation::from(the.entry(key).ok()?))
+            }
+            (Selected::Collection(the), Some(Term::Variable { name: None, .. })) => {
+                Term::<Relation>::blank().with_kind(the.kind()?)
+            }
+            _ => return None,
+        };
+        Some(self.run(the, is.clone()))
     }
 
     /// The premises the engine runs the read as, the whole of a pattern
@@ -438,6 +457,15 @@ impl Shaped {
         }
     }
 
+    /// The one premise the engine runs this one as, or `None` where it is
+    /// several.
+    pub(crate) fn alone(&self) -> Option<Proposition> {
+        match self {
+            Shaped::Read(read) => read.alone(),
+            Shaped::Formula(_) => None,
+        }
+    }
+
     /// The relation a read reads, or the collection: what a write a
     /// rule waits on is matched against.
     pub(crate) fn reads(&self) -> Option<Reads<'_>> {
@@ -468,18 +496,23 @@ pub(crate) enum Reads<'a> {
     Collection(&'a The),
 }
 
-/// Whether `premise` is a positive shaped premise, which compiles to
-/// more than one.
+/// Whether `premise` is a shaped premise, which the engine runs as what it
+/// lowers to.
 pub(crate) fn lowers(premise: &Premise) -> bool {
-    matches!(premise, Premise::Assert(Proposition::Shaped(_)))
+    matches!(
+        premise,
+        Premise::Assert(Proposition::Shaped(_)) | Premise::Unless(Negation(Proposition::Shaped(_)))
+    )
 }
 
-/// A refusal of a shaped premise under `unless`: its read and its
-/// equality are two premises, and a negation is of one.
+/// The first shaped premise under `unless` that is more than one premise,
+/// as a read and its equality are: a negation is of one. A read of a
+/// collection's entry at a text key or at any key, whose value is a term, is
+/// one ([`Shaped::alone`]).
 pub(crate) fn negated(premises: &[Premise]) -> Option<String> {
     premises.iter().find_map(|premise| match premise {
-        Premise::Unless(Negation(proposition @ Proposition::Shaped(_))) => {
-            Some(proposition.to_string())
+        Premise::Unless(Negation(Proposition::Shaped(shaped))) if shaped.alone().is_none() => {
+            Some(shaped.to_string())
         }
         _ => None,
     })
@@ -558,8 +591,8 @@ struct ReadTerms {
     #[serde(
         rename = "in",
         default = "Term::blank",
-        skip_serializing_if = "layer::unsaid",
-        with = "layer"
+        skip_serializing_if = "Term::is_blank",
+        deserialize_with = "super::attribute::in_layer"
     )]
     layer: Term<Entity>,
     #[serde(default = "Term::blank", skip_serializing_if = "plain_blank")]

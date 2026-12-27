@@ -107,12 +107,12 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
     let [lowered] = step.forms().try_into().expect("one form");
     assert_eq!(
         lowered,
-        one(r#"(concept (?item :grocery/row {:html ?view})
+        one(r#"(assert (?item :grocery/row {:html ?view})
                  :description "An item as a line of the list."
                  (?item :grocery/item {:name ?name :done ?done})
                  (?view = [:li
                            [:input {:type "checkbox" :checked ?done
-                                    :on/change (grocery/toggle! item: ?item)}]
+                                    :on/change (grocery/toggle! {:item ?item})}]
                            ?name]))"#)
     );
     let core = phase::expand(&view)
@@ -122,11 +122,11 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         core.form(),
         core_form(
             r#"(deduce
-                 {:when        #{(?item :grocery/item {:name ?name :done ?done})}
+                {:when        #{(?item :grocery/item {:name ?name :done ?done})}
                   :assert      #{(?item :grocery/row
                                    {:html [:li
                                            [:input {:type "checkbox" :checked ?done
-                                                    :on/change (grocery/toggle! item: ?item)}]
+                                                    :on/change (grocery/toggle! {:item ?item})}]
                                            ?name]})}
                   :name        :grocery/row
                   :description "An item as a line of the list."})"#
@@ -137,14 +137,14 @@ fn it_expands_and_resolves_the_row_view_and_its_handler() -> Result<()> {
         resolved.primitive.form(),
         core_form(
             r#"(deduce
-                 {:when   #{(_ claim-one
+                 {:when   #{(:memory claim-one
                               {:the :demo.grocery/item :of ?item
                                :is {:name (text ?name) :done (boolean ?done) ... _}})}
                   :assert #{(_ claim-one 
                               {:the :demo.grocery/row :of ?item
                                :is {:html [:li
                                            [:input {:type "checkbox" :checked ?done
-                                                    :on/change (grocery/toggle! item: ?item)}]
+                                                    :on/change (grocery/toggle! {:item ?item})}]
                                            ?name]}})}
                   :name        :grocery/row
                   :description "An item as a line of the list."})"#
@@ -205,14 +205,14 @@ fn it_compiles_the_primitive_row_view_to_the_shape_of_the_written_one() -> Resul
     let primitive = rules(
         &claims,
         r#"(deduce
-             {:when   #{(_ claim-one
+             {:when   #{(:memory claim-one
                           {:the :demo.grocery/item :of ?item
                            :is {:name (text ?name) :done (boolean ?done) ... _}})}
               :assert #{(_ claim-one 
                           {:the :demo.grocery/row :of ?item
                            :is {:html [:li
                                        [:input {:type "checkbox" :checked ?done
-                                                :on/change (grocery/toggle! item: ?item)}]
+                                                :on/change (grocery/toggle! {:item ?item})}]
                                        ?name]}})}})"#,
     )?;
     assert_eq!(primitive, written);
@@ -461,7 +461,7 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
         view.primitive
             .form()
             .to_string()
-            .contains(":on/change (grocery/check! item: ?item)"),
+            .contains(":on/change (grocery/check! {:item ?item})"),
         "{}",
         view.primitive.form()
     );
@@ -529,7 +529,7 @@ fn it_puts_the_markup_of_a_view_that_repeats_in_its_head_and_refuses_one_it_cann
                  {:when   #{(?item :grocery/done _)
                             (?item :grocery/name ?name)}
                   :assert #{(?item :grocery/listing
-                              {:html [:ul ... #{[:li [:button {:on/click (grocery/toggle! item: ?item)}]
+                              {:html [:ul ... #{[:li [:button {:on/click (grocery/toggle! {:item ?item})}]
                                                     ?name]}]})}
                   :name   :grocery/listing})"#
         )
@@ -598,8 +598,8 @@ async fn it_expands_and_resolves_a_view_with_an_optional_element() -> Result<()>
         )
     );
     let primitive = r#"(deduce
-         {:when   #{(_ claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
-                    (_ claim-one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
+         {:when   #{(:memory claim-one {:the :demo.grocery/name :of ?item :is (text ?name)})
+                    (:memory claim-one {:the :demo.grocery/note :of ?item :is (option (text ?note))})}
           :assert #{(_ claim-one {:the :demo.grocery/card :of ?item
                                   :is {:html [:li ?name [:small ?note]]}})}})"#;
     assert_eq!(

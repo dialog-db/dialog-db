@@ -77,12 +77,12 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
         let stored = format!("{titles} (assert (z:1 :a/v {value}))");
         let derived =
             format!("{titles} (assert (z:1 :s/v {value})) (deduce (?p :a/v ?v) (?p :s/v ?v))");
-        let readers = "(deduce (?p :r/t ?t) (?p :c/o {:t ?t}))
-             (view/html (?p :pg/x [:li ?t]) (?p :c/o {:t ?t}))";
+        let readers = "(deduce (?p :r/t ?t) (?p :app.c/o {:t ?t}))
+             (view/html (?p :pg/x [:li ?t]) (?p :app.c/o {:t ?t}))";
         let want = vec![
             vec![
-                format!("(z:1 :c/o {{:t \"one\" :v {value}}})"),
-                "(z:2 :c/o {:t \"two\"})".to_string(),
+                format!("(z:1 :app.c/o {{:t \"one\" :v {value}}})"),
+                "(z:2 :app.c/o {:t \"two\"})".to_string(),
             ],
             vec![
                 "(z:1 :r/t \"one\")".to_string(),
@@ -98,13 +98,13 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
                 "(?p :a/t ?t) (?p :a/v (option ?v))",
                 "(?p :a/v (option ?v)) (?p :a/t ?t)",
             ] {
-                let concept = format!("(concept (?p :c/o {{:t ?t :v ?v}}) {body})");
+                let concept = format!("(concept (?p :app.c/o {{:t ?t :v ?v}}) {body})");
                 let parts = [&claims, facts, &concept, readers].map(ToString::to_string);
                 for texts in [parts.to_vec(), vec![parts.join("\n")]] {
                     let got = answers(
                         &texts,
                         &[
-                            "(select (?p :c/o ?r))",
+                            "(select (?p :app.c/o ?r))",
                             "(select (?p :r/t ?t))",
                             "(select (?p :pg/x ?h))",
                         ],

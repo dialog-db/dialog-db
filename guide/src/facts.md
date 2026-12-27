@@ -80,13 +80,36 @@ A value is one of eight types. Each type has a number, and that number is writte
 | `07` | `record:` | opaque structured bytes |
 | `08` | `symbol:` | a relation name used as a value |
 | `09` | `number:` | `2`, `-3`, `1.5` |
-| `16` | `composite:` | `{:name "Eggs" :done false}`, a map, a list or a set of values |
+| `16` | `composite:` | `{:name "Eggs" :done false}`, a map, a tuple, a list or a set of values |
 
 The types are themselves identified by entities. `text:` is a URI like `item:1`, one that happens to have nothing after its scheme, and it names the type everywhere a type is written down: in an attribute's declaration, in a rule, and in the hash that gives an attribute its identity. So a type is something facts can be about, like anything else. In Dialog's notation a type is written as a word, `text` for `text:` and `natural8` for `natural:8` (see [Definitions](./definitions.md)).
 
 Composite values are new in 0.6, and a replica on an older release cannot read a fact that holds one.
 
 An entity value is how facts link things together. If Bob adds `the demo.grocery/store of item:2 is store:corner-shop`, the item now points at a store, and the store can have facts of its own.
+
+### Forms
+
+Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a form can be a value. A backtick before it says so, under an attribute that takes `any` value:
+
+```clj
+(claim (:shop/request any) :demo.shop/request)
+
+(assert (note:1 :shop/request `(shop/buy item:2 2)))
+```
+
+A variable in the form is the value it is bound to. Where a form is read, a variable takes the part that stands in its place, and `... _` takes the parts after it:
+
+```clj
+(claim (:shop/wanted entity) :demo.shop/wanted)
+
+(concept (?note :shop/wanted ?item)
+  (?note :shop/request `(shop/buy ?item ... _)))
+```
+
+A form is a list: `` `(1 2) `` is the list of `1` and `2`, and `[1 2]` is a tuple, another value. A name in a form, such as `shop/buy`, is a symbol.
+
+After a quote, `'(shop/buy ?item)`, a variable stands for itself. An answer shows a form this way: `(note:1 :shop/request '(shop/buy item:2 2))`.
 
 ### Numbers
 
@@ -113,6 +136,28 @@ A number inside the range is viewed at the precision of the type. A relation hol
 > ℹ️ Writes go through the same lens. Under cardinality one, asserting `4` through an `integer:` attribute does nothing when the value observed through that attribute is already `4`, so a stored `4.3` stays `4.3`. Asserting `5` replaces the `4.3` with `5`.
 
 A rule's result goes through the lens of the field it is written into. A result outside the field's type is not concluded and not written, so no reader of the relation sees it, through any lens. If `?x` is a `natural8` read of `200`, then `(deduce {:when #{(?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r)} :assert #{(?p :total/n8 ?r)}})`, where `:total/n8` is a `natural8` field, concludes nothing for that row: `300` is no `natural8`. Nothing wraps around to `44`, and nothing is clipped to `255`. The rule simply has no result for that row, as a division by zero has none.
+
+Every natural is an integer, so arithmetic of a `natural:` and an `integer:` is arithmetic of integers, and so is that of a `natural:` and a negative number written out. What it makes is an integer, which a `natural:` field does not take. With `?n`, a `natural:`, at `7`, and `?i`, an `integer:`, at `-3`:
+
+| formula | result |
+|---|--:|
+| `({:of ?n :with ?i} math-sum ?r)` | `4` |
+| `({:of ?n :subtract ?i} math-difference ?r)` | `10` |
+| `({:of ?i :subtract ?n} math-difference ?r)` | `-10` |
+| `({:of ?n :times ?i} math-product ?r)` | `-21` |
+| `({:of ?n :by ?i} math-modulo ?r)` | `1` |
+| `({:of ?i :by ?n} math-modulo ?r)` | `-3` |
+
+The remainder `math-modulo` gives has the sign of the number that is divided:
+
+| | by `3` | by `-3` |
+|---|--:|--:|
+| `7` | `1` | `1` |
+| `-7` | `-1` | `-1` |
+
+An integer has 128 bits and a sign, so it ends at 2^127 - 1. A result past either end is no result for that row, and neither is one of a natural above that end and an integer.
+
+Sized types do not mix this way yet: a `natural:8` and an `integer:` in one formula are refused when the rule is checked.
 
 Each read of a variable sees a number through its own attribute's lens, and two reads of one variable meet where what they see is one number. An attribute whose type is not declared, read as `any`, has no lens: it gives each number as it is stored, whatever else reads the variable. So where `:a/any` holds `4.3` and `:a/n`, a `natural:`, holds `4`, `(?p :a/any ?v) (?p :a/n ?v)` does not hold: `4.3` is not `4`. Where `:a/any` holds `4.0` it does. The type the other read gives still says which kinds of value `?v` can be: a text in `:a/any` matches nothing there. Two variables tied by `=` meet as one variable does. The order the premises are written in does not matter. Arithmetic of such a variable, and a number written out tied to it, are accepted beside a `float:`; beside an `integer:` or a `natural:` they are refused when the rule is checked, for now. A variable that nothing gives a lens reads values as they are stored. Uses that cannot share a lens, such as a variable read through `float:` and through `integer:` in one arithmetic formula, or `0.5` added to a variable read as an `integer:`, are refused when the rule is checked, before anything is stored.
 
@@ -166,14 +211,14 @@ The price comes to `0.67`. With `"floor"` it would come to `0.66`. The differenc
 | `"floor"`, down | `0.12` | `-0.13` |
 | `"truncate"`, toward zero | `0.12` | `-0.12` |
 
-A rule can also say where to round an intermediate result by putting `"places": 2` alongside `"round": "nearest"`. The same choice comes up with `decimal/sum`, `decimal/difference` and `decimal/product` whenever the result might have more places than the field allows. Each formula takes its first number as `of`, its second under its own name, and gives its result as `is`:
+A rule can also say where to round an intermediate result by putting `"places": 2` alongside `"round": "nearest"`. The same choice comes up with `decimal-sum`, `decimal-difference` and `decimal-product` whenever the result might have more places than the field allows. Each formula takes its first number as `of`, its second under its own name, and gives its result as `is`:
 
 | Formula | Computes | Second number |
 |---|---|---|
-| `decimal/sum` | `of` + `with` | `with` |
-| `decimal/difference` | `of` − `subtract` | `subtract` |
-| `decimal/product` | `of` × `times` | `times` |
-| `decimal/quotient` | `of` ÷ `by` | `by` |
+| `decimal-sum` | `of` + `with` | `with` |
+| `decimal-difference` | `of` − `subtract` | `subtract` |
+| `decimal-product` | `of` × `times` | `times` |
+| `decimal-quotient` | `of` ÷ `by` | `by` |
 
 Where Dialog can prove the exact result fits, the rule needs no rounding. Adding two `decimal:2` prices fits `decimal:2`, and their product fits `decimal:4`. Where the field is plain `decimal:`, it says nothing about where to round, so a rule that rounds into it gives `"places"` as well as `"round"`.
 

@@ -33,7 +33,8 @@ const SIZES: &str = r#"
 /// rest of its body as `head` and `body` say.
 fn small(head: &str, body: &str) -> String {
     format!(
-        "(concept (?x :thing/label {{:is ?n {head}}})
+        "(claim (:thing/label {{:is integer :display any}}) :xyz.thing/label)
+         (concept (?x :thing/label {{:is ?n {head}}})
            (?x :thing/size ?n)
            (?n < 10)
            {body})"
@@ -217,7 +218,8 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
     );
     let concept = |display: &str, body: &str| {
         format!(
-            "(concept (?x :thing/small {{:display {display} :size ?n}})
+            "(claim (:thing/small {{:display entity :size integer}}) :xyz.thing/small)
+             (concept (?x :thing/small {{:display {display} :size ?n}})
                (?x :thing/size ?n)
                (?n < 10)
                {body})"
@@ -248,7 +250,9 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
 fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
     let claims = "(claim (:todo/title text) :app.todo/title)
 (claim (:todo/count natural) :app.todo/count)
-(claim (:app/layer entity) :app.cfg/layer)";
+(claim (:app/layer entity) :app.cfg/layer)
+(claim (:p/x {:n natural}) :demo.p/x)
+(claim (:p/y {:title text}) :demo.p/y)";
     let checked = check(
         &Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
         &format!("{claims}\n{definition}"),

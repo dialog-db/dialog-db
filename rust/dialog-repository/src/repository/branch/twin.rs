@@ -64,15 +64,54 @@ impl Side {
         }
     }
 
-    /// Whether this side has seen `other`'s head and not everything that head
-    /// has: a head of the same version is what it has seen.
-    fn mistakes(&self, other: &Self) -> bool {
-        self.context.observes(&other.head.version())
-            && !other.context.iter().all(|(origin, watermark)| {
-                self.context
-                    .get(origin)
-                    .is_some_and(|seen| seen.edition >= watermark.edition)
+    /// What `other`'s head claims to have seen and this side has not, though
+    /// this side has seen that head: each writer, as far as this side has seen
+    /// it, and as far as `other` claims. A head of the same version is what it
+    /// has seen.
+    fn mistakes(&self, other: &Self) -> Vec<Unseen> {
+        if !self.context.observes(&other.head.version()) {
+            return Vec::new();
+        }
+        (other.context.iter())
+            .map(|(origin, claimed)| Unseen {
+                origin: *origin,
+                seen: self.context.get(origin).map(|seen| seen.edition),
+                claimed: claimed.edition,
             })
+            .filter(|Unseen { seen, claimed, .. }| seen.is_none_or(|seen| seen < *claimed))
+            .collect()
+    }
+
+    /// Whether this side's tree holds a signed commit within `unseen`, or has
+    /// only its own word for all of it.
+    ///
+    /// The commit a line ends in is asked for first. A claim that goes past
+    /// the writer's last commit has none there, so then every commit that
+    /// wrote something within the line is.
+    async fn holds(
+        &self,
+        unseen: &[Unseen],
+        store: &dyn TreeEnv,
+    ) -> Result<bool, DialogCorpusError> {
+        let last = unseen.iter().map(|line| async move {
+            let last = Version::new(line.origin, line.claimed);
+            self.signed(&last, store).await
+        });
+        if try_join_all(last).await?.contains(&true) {
+            return Ok(true);
+        }
+        let written = unseen.iter().map(|line| async move {
+            let scope = merge::written_scope(&line.origin, line.seen, line.claimed);
+            let entries = self.tree.stream_range(scope, &store);
+            futures_util::pin_mut!(entries);
+            let mut written = BTreeSet::new();
+            while let Some(entry) = entries.try_next().await? {
+                written.insert(history_key_version(&entry.key)?);
+            }
+            let signed = written.iter().map(|version| self.signed(version, store));
+            Ok::<_, DialogCorpusError>(try_join_all(signed).await?.contains(&true))
+        });
+        Ok(try_join_all(written).await?.contains(&true))
     }
 
     /// Whether this side holds commits of the key that mints `last`, the last
@@ -151,6 +190,15 @@ impl Side {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Commits of one writer that a head claims to have seen and another, which
+/// has seen that head, has not.
+struct Unseen {
+    origin: Origin,
+    /// How far the other has seen the writer.
+    seen: Option<Edition>,
+    claimed: Edition,
 }
 
 /// The two sides of a pull, which may have been written by two writers under
@@ -357,10 +405,13 @@ impl Twins {
             last,
         } in contested
         {
-            let mistaken = (theirs.head.origin() == origin && ours.mistakes(theirs))
-                || (ours.head.origin() == origin && theirs.mistakes(ours));
+            let unseen = |side: &Side, other: &Side| match side.head.origin() == origin {
+                true => other.mistakes(side),
+                false => Vec::new(),
+            };
+            let (ours_unseen, theirs_unseen) = (unseen(ours, theirs), unseen(theirs, ours));
             let first = differing.iter().find(|version| version.origin == origin);
-            if first.is_none() && !mistaken {
+            if first.is_none() && ours_unseen.is_empty() && theirs_unseen.is_empty() {
                 continue;
             }
             let last = Version::new(origin, last);
@@ -370,6 +421,19 @@ impl Twins {
             )
             .await?;
             if ours_signed && theirs_signed {
+                // One history can have seen a head and lack what that head
+                // claims and holds no commit of (#1968): a merge takes no such
+                // claim over, and a head that carried one gives it up once
+                // the writer's own commits show it to be false.
+                if first.is_none() {
+                    let held = try_join(
+                        ours.holds(&ours_unseen, store),
+                        theirs.holds(&theirs_unseen, store),
+                    );
+                    if held.await? == (false, false) {
+                        continue;
+                    }
+                }
                 return Err(raced(branch, &ours.head, &theirs.head));
             }
             if !ours_signed {

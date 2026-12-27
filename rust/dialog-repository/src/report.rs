@@ -30,7 +30,6 @@ use std::task::{Context, Poll, Waker};
 
 use dialog_corpus::Entity;
 use dialog_query::EvaluationError;
-use dialog_query::source::Unplaced;
 use futures_util::{Stream, TryStreamExt as _};
 use pin_project_lite::pin_project;
 
@@ -54,10 +53,6 @@ pub enum Entry {
         /// otherwise as stored.
         reason: RuleError,
     },
-    /// Deductions left out of a read asking for their layer, because each
-    /// cites facts of layers with no order between them and so lies in no
-    /// one layer. The rest of what their rule deduces took part.
-    Unplaced(Unplaced),
     /// The names the author of a rule left out wrote could not be read,
     /// so the [`RuleSkipped`](Self::RuleSkipped) reported just before
     /// names its variable as stored. The query's rows are what they would
@@ -89,6 +84,15 @@ pub enum Entry {
     RecursionUnchecked {
         /// The rules the commit wrote, sorted by identity.
         rules: Vec<Entity>,
+    },
+    /// The commit landed without what this rule derived in it, as it still
+    /// derived in the last of the rounds a commit runs: it feeds itself, or
+    /// only reads what a rule that does writes, or ends a chain longer than
+    /// the rounds. Why is said of the rule in `session:`, under
+    /// `dialog.rule/set-aside`.
+    Unsettled {
+        /// The rule's entity.
+        rule: Entity,
     },
 }
 

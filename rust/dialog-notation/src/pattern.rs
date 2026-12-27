@@ -36,7 +36,7 @@ pub enum Binding<'t> {
     /// they are written in one, a list or the parts of a call, they are
     /// put in the order a stored set keeps them in ([`rank`]) then.
     Set(Vec<Cow<'t, Syntax>>),
-    /// The named parts a `... ?rest` took. The parts with no parameter name
+    /// The entries a `... ?rest` took. The parts it took
     /// it took are [`Binding::Many`] under its name, and these are kept
     /// beside them, under a key of their own.
     Row(BTreeMap<String, Cow<'t, Syntax>>),
@@ -99,8 +99,8 @@ pub(crate) fn rest(form: Syntax) -> Syntax {
     )
 }
 
-/// What the named parts a `... ?name` took are kept under: a key no
-/// variable has, since the name holds the parts with no parameter name.
+/// What the entries a `... ?name` took are kept under: a key no
+/// variable has, since the name holds the parts it took.
 pub(crate) fn row_key(name: &str) -> String {
     format!("{REST}{name}")
 }
@@ -315,7 +315,7 @@ impl Repeated for &Syntax {
 
     fn names(&self) -> Vec<String> {
         let mut names = Vec::new();
-        self.variables(&mut names);
+        self.mentioned(&mut names);
         names
     }
 }
@@ -335,7 +335,7 @@ impl Repeated for PairOf<'_> {
 
     fn names(&self) -> Vec<String> {
         let mut names = Vec::new();
-        self.0.iter().for_each(|part| part.variables(&mut names));
+        self.0.iter().for_each(|part| part.mentioned(&mut names));
         names
     }
 }
@@ -431,11 +431,16 @@ pub(crate) fn members_of(tree: &Syntax) -> Option<Vec<&Syntax>> {
 }
 
 /// What a tree is ordered by among the members of a set: the bytes of
-/// the value it is kept as ([`Syntax::value`]), which is the order a
-/// stored set's members are kept in. A tree with no value, a name too
-/// long to keep, is ordered after every one that has one, by its text.
+/// the value it is kept as while rules about syntax are evaluated
+/// (`Syntax::node`), which is the order the engine gives a set's members in.
+/// A tree with no value, a name too long to keep, is ordered after every one
+/// that has one, by its text.
 fn rank(tree: &Syntax) -> (bool, Vec<u8>) {
-    match tree.value() {
+    #[cfg(feature = "repository")]
+    let value = tree.node();
+    #[cfg(not(feature = "repository"))]
+    let value = tree.value();
+    match value {
         Ok(value) => (false, value.to_bytes()),
         Err(_) => (true, tree.to_string().into_bytes()),
     }
@@ -990,46 +995,20 @@ fn key_label(key: &Syntax) -> Option<String> {
 
 /// The field name a key of a struct of field names is: a name, `:title`,
 /// or a member named as a type word, the keyword `:text`.
-fn field_name(key: &Syntax) -> Option<&str> {
+pub(crate) fn field_name(key: &Syntax) -> Option<&str> {
     match key {
-        Syntax::Reference(name) => Some(name),
+        Syntax::Reference(name) => {
+            (!name.is_empty() && name != REST && !crate::phase::is_type_word(name)).then_some(name)
+        }
         other => other
             .as_label()
             .filter(|name| crate::phase::is_type_word(name)),
     }
 }
 
-/// The operator and the struct of a pattern written as a call of one
-/// struct of field names, `(do {:effect ?e ... ?rest})`: the struct
-/// matches a call's named parts as its entries, `... ?rest` taking the
-/// ones it does not name, where the call has no other part. `None` for
-/// any other pattern, a struct with a variable key, `{?k ?v}`, among
-/// them.
-fn struct_call(pattern: &Syntax) -> Option<(&Syntax, &Syntax)> {
-    let Syntax::Application(operator, operand) = pattern else {
-        return None;
-    };
-    let ([fields @ Syntax::Map(entries)], true) =
-        (operand.items.as_slice(), operand.terms.is_empty())
-    else {
-        return None;
-    };
-    // Each key is looked at, and its name among the type words, to say
-    // whether it is a struct of field names; out of budget it is none, and
-    // the match gives up at its next burn.
-    if !burn(COPY.saturating_mul(entries.len())) {
-        return None;
-    }
-    (!crate::select::is_set(fields)
-        && entries
-            .iter()
-            .all(|(key, _)| field_name(key).is_some_and(|name| !name.is_empty())))
-    .then_some((&**operator, fields))
-}
-
-/// `tree` as a call, where it is the application of one struct of field
-/// names, `(do {:effect e :when w})`: the call `(do effect: e when: w)`,
-/// as the reader makes of it. `tree` as it is where it is not such an
+/// `tree` with the struct of field names it applies its operator to alone,
+/// `(do {:effect e :when w})`, held by field, as the reader holds it
+/// ([`Parameters::terms`]). `tree` as it is where it is not such an
 /// application, or the struct says `...`. Its entries are moved, not
 /// copied, and looked over once, burning one each ([`burn`]).
 pub(crate) fn called(tree: Syntax) -> Syntax {
@@ -1040,6 +1019,10 @@ pub(crate) fn called(tree: Syntax) -> Syntax {
     else {
         return tree;
     };
+    // `'{:a 1}` is a struct as data, no call with a field.
+    if crate::phase::is_data(&tree) {
+        return tree;
+    }
     if entries.is_empty()
         || !burn(COPY.saturating_mul(entries.len()))
         || crate::select::is_set(&operand.items[0])
@@ -1049,7 +1032,7 @@ pub(crate) fn called(tree: Syntax) -> Syntax {
     let mut labels = std::collections::BTreeSet::new();
     for (key, _) in entries {
         match field_name(key) {
-            Some(label) if !label.is_empty() && !dots(key) && labels.insert(label) => {}
+            Some(label) if labels.insert(label) => {}
             _ => return tree,
         }
     }
@@ -1064,20 +1047,13 @@ pub(crate) fn called(tree: Syntax) -> Syntax {
         let label = field_name(&key).unwrap_or_default().to_string();
         parameters.terms.insert(label, value);
     }
-    Syntax::Application(operator, primary(parameters))
-}
-
-/// `parameters` as the reader makes them: a part named `of:`, where no
-/// part is written without a parameter name, is that part
-/// (`syntax.rs`), so a call a template fills is the tree its text reads
-/// back as.
-fn primary(mut parameters: Parameters) -> Parameters {
-    if parameters.items.is_empty()
+    // What `:of` holds beside another field stands first (`Form::of`).
+    if parameters.terms.len() > 1
         && let Some(of) = parameters.terms.remove("of")
     {
         parameters.items.push(of);
     }
-    parameters
+    Syntax::Application(operator, parameters)
 }
 
 /// What `pattern` binds against `tree`, on top of `bindings`, or `None`
@@ -1085,23 +1061,16 @@ fn primary(mut parameters: Parameters) -> Parameters {
 ///
 /// - A variable takes any one tree, and the same tree wherever it
 ///   recurs. `_` takes anything.
-/// - Parts with no parameter name match in order and in number; `... p` takes
+/// - Parts match in order and in number; `... p` takes
 ///   any number of them, each matching `p`, and `...` alone is `... _`.
-/// - The named parts are one record with the part that has no
-///   parameter name, so `... ?rest` takes the named parts the pattern does
-///   not name as well, and `... _` lets them be. Without either the
-///   tree may have none.
 /// - A set, `#{…}`, matches a set: each pattern before or after `...`
 ///   takes a member of its own, in any order, and `... p` takes every
 ///   member left ([`among`]).
 /// - A map is taken apart by key, in any order. `... ?rest` among its
-///   entries takes the entries it does not name, as a call's `... ?rest`
-///   takes the named parts, and a template's map or call is given them
-///   back. A call written as one struct of field names,
-///   `(do {:effect ?e ... ?rest})`, is the call it reads as,
-///   `(do effect: ?e ... ?rest)`, an entry `:of` the part with no
-///   parameter name beside named ones, as the reader reads it.
-/// - A key or a named part the pattern writes has to be in the tree.
+///   entries takes the entries it does not name, and a template's map is
+///   given them back. A struct is one part of a call wherever it stands,
+///   so `tree` and `pattern` hold it as one ([`Syntax::structured`]).
+/// - A key the pattern writes has to be in the tree.
 ///   One written `(option p)` may be left out: a run of `p` then took
 ///   nothing, and its other variables are bound to nothing
 ///   ([`absent`]).
@@ -1139,43 +1108,6 @@ pub fn matches_in<'t>(
     // reaches, past a head that does not fit, burns nothing.
     if !burn(1 + leaf(pattern)) {
         return None;
-    }
-    if let Syntax::Application(operator, operand) = tree
-        && (operand.items.is_empty() || (operand.items.len() == 1 && !operand.terms.is_empty()))
-        && let Some((wanted, fields)) = struct_call(pattern)
-    {
-        // The call's named parts are the struct's entries, and the part
-        // with no parameter name beside them is its `of:`, as the reader
-        // reads `{:of e :is d}`.
-        let bindings = matches_in(operator, wanted, bindings, order)?;
-        // The call's parts are its entries, each under the key its
-        // parameter name is written as; only the keys are made.
-        let mut keys = Vec::with_capacity(1 + operand.terms.len());
-        if !operand.items.is_empty() {
-            if !burn(COPY + 2) {
-                return None;
-            }
-            keys.push(Syntax::Reference("of".to_string()));
-        }
-        for label in operand.terms.keys() {
-            if !burn(COPY + label.len()) {
-                return None;
-            }
-            keys.push(crate::phase::member_key(label));
-        }
-        let values = operand
-            .items
-            .first()
-            .into_iter()
-            .chain(operand.terms.values());
-        let entries: Vec<(&Syntax, &Syntax)> = keys.iter().zip(values).collect();
-        let Syntax::Map(patterns) = fields else {
-            return None;
-        };
-        if !burn(1) {
-            return None;
-        }
-        return keyed(&entries, patterns, bindings, order);
     }
     match pattern {
         // What a variable takes is bound where it stands: nothing of it
@@ -1230,55 +1162,7 @@ pub fn matches_in<'t>(
                 return None;
             };
             let bindings = matches_in(operator, wanted, bindings, order)?;
-            let mut bindings = run(&operand.items, &named.items, bindings, order)?;
-            // A part written under a parameter name has to be there,
-            // but one written `(option p)`.
-            for (label, pattern) in &named.terms {
-                if !burn(1 + label.len()) {
-                    return None;
-                }
-                match operand.terms.get(label) {
-                    Some(item) => bindings = matches_in(item, present(pattern), bindings, order)?,
-                    None => bindings = absent(pattern, bindings, order)?,
-                }
-            }
-            // The first rest that is a variable or `_` takes the named
-            // parts: a run of entries, `... {?key ?value}`, takes none.
-            let mut taker = None;
-            for part in &named.items {
-                if !burn(1) {
-                    return None;
-                }
-                if let Some(rest @ (Syntax::Variable(_) | Syntax::Blank)) = rest_of(part) {
-                    taker = Some(rest);
-                    break;
-                }
-            }
-            // The parts the pattern does not name are looked for, and
-            // bound where a rest takes them.
-            let mut extra: BTreeMap<String, Cow<'t, Syntax>> = BTreeMap::new();
-            for (label, item) in &operand.terms {
-                if !burn(1 + label.len()) {
-                    return None;
-                }
-                if named.terms.contains_key(label) {
-                    continue;
-                }
-                match taker {
-                    Some(Syntax::Variable(_)) => {
-                        if !burn(COPY + label.len()) {
-                            return None;
-                        }
-                        extra.insert(label.clone(), Cow::Borrowed(item));
-                    }
-                    Some(_) => {}
-                    None => return None,
-                }
-            }
-            match taker {
-                Some(Syntax::Variable(name)) => bind(bindings, &row_key(name), Binding::Row(extra)),
-                _ => Some(bindings),
-            }
+            run(&operand.items, &named.items, bindings, order)
         }
         literal => same(tree, literal)?.then_some(bindings),
     }
@@ -1492,7 +1376,7 @@ fn fill_repeat(
     // Its variables are read from the whole template.
     burn_or_spent(burn_bulk(repeated))?;
     let mut names = Vec::new();
-    repeated.variables(&mut names);
+    repeated.mentioned(&mut names);
     let mut many: Vec<(&str, Vec<&Syntax>)> = Vec::new();
     for name in &names {
         burn_or_spent(burn(1 + name.len()))?;
@@ -1546,8 +1430,7 @@ fn fill_repeat(
 }
 
 /// The entries a template's `... ?rest` stands for, where `?rest` took
-/// the named parts of a call or the entries of a map: each under its
-/// label.
+/// the entries of a map: each under its name.
 fn taken_row<'a>(
     rest: &Syntax,
     bindings: &'a Bindings<'a>,
@@ -1561,9 +1444,9 @@ fn taken_row<'a>(
     }
 }
 
-/// Refused where a run's `... ?rest` took named parts, `once: true`: a
-/// list or a set holds no named part, so filling one would drop it. Only
-/// a call puts them back, under their names.
+/// Refused where a run's `... ?rest` took the entries of a map, `:once
+/// true`: a list or a set holds none, so filling one would drop them. Only
+/// a map puts them back, under their names.
 fn unplaced(run: &[Syntax], bindings: &Bindings) -> Result<(), Error> {
     match rests(run)
         .filter_map(|rest| taken_row(rest, bindings))
@@ -1574,12 +1457,11 @@ fn unplaced(run: &[Syntax], bindings: &Bindings) -> Result<(), Error> {
     }
 }
 
-/// The refusal of `label: item`, a part written with a name where nothing
-/// takes one.
+/// The refusal of `:label item`, a field where nothing takes one.
 pub(crate) fn named_part(label: &str, item: &Syntax) -> Error {
     Error::Refused(format!(
-        "`{label}: {item}` is a named part, and nothing here takes one: a form's parts \
-         are written bare, and a record's fields as keys, `{{:{label} {item}}}`"
+        "`:{label} {item}` is a field, and nothing here takes one: a form's parts are \
+         written bare, and a field in a struct, `{{:{label} {item}}}`"
     ))
 }
 
@@ -1593,13 +1475,13 @@ fn rests(parts: &[Syntax]) -> impl Iterator<Item = &Syntax> {
 /// `fresh`, so no two expansions share it and it cannot capture a
 /// variable of the tree being expanded.
 ///
-/// A parameter name the template writes and a `... ?rest` also brings is refused:
-/// a tree says a parameter name once, and so is a key of a map.
+/// A key the template writes and a `... ?rest` also brings is refused: a map
+/// says a key once.
 ///
 /// A set is filled as a run, `#{?a ... ?r}`, and is the set of what it
 /// is filled with ([`set`]). A map's `... ?rest`, where `?rest` took
-/// named parts or entries, is filled with them, each under its label;
-/// a key filled with a label, `:name`, is the key `:name` is written as.
+/// entries, is filled with them, each under its name; a key filled with a
+/// keyword, `:name`, is the key `:name` is written as.
 /// A call whose one part is filled to a struct of field names is the
 /// call it reads as ([`called`]).
 ///
@@ -1777,39 +1659,13 @@ fn fill_scoped(
             }
             Syntax::Map(filled)
         }
-        Syntax::Application(operator, operand) => {
-            let mut filled = Parameters {
-                items: fill_run(&operand.items, scope, fresh, order, Placed::InOrder)?,
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(fill_scoped(operator, scope, fresh, order)?),
+            Parameters {
+                items: fill_run(&operand.parts(), scope, fresh, order, Placed::InOrder)?,
                 ..Parameters::default()
-            };
-            for (label, item) in &operand.terms {
-                burn_or_spent(burn(1 + label.len()))?;
-                filled
-                    .terms
-                    .insert(label.clone(), fill_scoped(item, scope, fresh, order)?);
-            }
-            for part in &operand.items {
-                burn_or_spent(burn(1))?;
-                let taken = rest_of(part).and_then(|rest| taken_row(rest, scope.bindings));
-                for (label, item) in taken.into_iter().flatten() {
-                    burn_or_spent(burn(1 + label.len()) && burn_copy(item))?;
-                    if filled
-                        .terms
-                        .insert(label.clone(), Syntax::clone(item))
-                        .is_some()
-                    {
-                        return Err(Error::Refused(format!(
-                            "{template} says `{label}:`, and so does what it is given"
-                        )));
-                    }
-                }
-            }
-            let made = Syntax::Application(
-                Box::new(fill_scoped(operator, scope, fresh, order)?),
-                primary(filled),
-            );
-            called(made)
-        }
+            },
+        ),
         literal => {
             burn_or_spent(burn_copy(literal))?;
             literal.clone()
@@ -1866,12 +1722,17 @@ mod tests {
         let held = parse(&format!("`{text}"))
             .unwrap_or_else(|error| panic!("{text}: {error}"))
             .remove(0);
-        held.operand().unwrap().items[0].clone()
+        held.operand().unwrap().items[0].structured()
     }
 
     fn rewrite(tree: &str, pattern: &str, template: &str) -> Option<String> {
         let bindings = matches(&one(tree), &one(pattern), Bindings::new())?;
-        Some(fill(&one(template), &bindings, "s").unwrap().to_string())
+        Some(
+            fill(&one(template), &bindings, "s")
+                .unwrap()
+                .folded()
+                .to_string(),
+        )
     }
 
     #[test]
@@ -1908,12 +1769,12 @@ mod tests {
     fn it_ties_a_parameter_to_a_field_by_the_variable_not_the_name() {
         assert_eq!(
             rewrite(
-                "(task ?mine title: \"Buy milk\")",
-                "(task ?t title: ?x)",
-                "(xyz.todo ?t text: (:last (:text ?x)))"
+                "(task {:of ?mine :title \"Buy milk\"})",
+                "(task {:of ?t :title ?x})",
+                "(xyz.todo {:of ?t :text (:last (:text ?x))})"
             )
             .as_deref(),
-            Some("(xyz.todo ?mine text: (:last (:text \"Buy milk\")))")
+            Some("(xyz.todo {:of ?mine :text (:last (:text \"Buy milk\"))})")
         );
     }
 
@@ -1921,28 +1782,32 @@ mod tests {
     fn it_renames_a_variable_the_pattern_did_not_bind() {
         assert_eq!(
             rewrite(
-                "(todo ?t)",
-                "(todo ?t text: (option ?x))",
-                "(xyz.todo ?t text: ?x)"
+                "(app/todo {:of ?t})",
+                "(app/todo {:of ?t :text (option ?x)})",
+                "(xyz.todo {:of ?t :text ?x})"
             )
             .as_deref(),
-            Some("(xyz.todo ?t text: ?x[s])")
+            Some("(xyz.todo {:of ?t :text ?x[s]})")
         );
     }
 
     #[test]
-    fn it_takes_the_labelled_parts_a_pattern_does_not_name() {
+    fn it_takes_the_parts_a_pattern_does_not_name() {
         assert_eq!(
             rewrite(
-                "(add (todo list: list:home text: \"x\"))",
+                "(add (todo {:list list:home :text \"x\"}))",
                 "(?command (?concept ... ?fields))",
                 "(?command.domain _ ... ?fields)"
             )
             .as_deref(),
-            Some("(?command.domain[s] _ list: list:home text: \"x\")")
+            Some("(?command.domain[s] _ {:list list:home :text \"x\"})")
         );
         assert_eq!(
-            rewrite("(todo ?t colour: ?c)", "(todo ?t text: ?x)", "x"),
+            rewrite(
+                "(todo {:of ?t :colour ?c})",
+                "(todo {:of ?t :text ?x})",
+                "x"
+            ),
             None
         );
     }
@@ -1960,14 +1825,14 @@ mod tests {
                 "(rule (all ... (report ?head)) ... ?premise)",
             ),
             (
-                "(task ?mine title: \"Buy milk\")",
-                "(task ?t title: ?x)",
-                "(xyz.todo ?t text: (:last (:text ?x)))",
+                "(task {:of ?mine :title \"Buy milk\"})",
+                "(task {:of ?t :title ?x})",
+                "(xyz.todo {:of ?t :text (:last (:text ?x))})",
             ),
             (
-                "(add (todo list: list:home text: \"x\"))",
+                "(add (todo {:list list:home :text \"x\"}))",
                 "(?command (?concept ... ?fields))",
-                "(command ?command about: ?concept ... ?fields)",
+                "(command ?command ?concept ... ?fields)",
             ),
         ] {
             let (call, pattern, template) = (one(call), one(pattern), one(template));
@@ -1982,15 +1847,15 @@ mod tests {
         }
     }
 
-    /// What does not come back: a named part the call left out. The
+    /// What does not come back: a field the call left out. The
     /// template names it with a variable of its own, and run backwards
     /// that variable stands where nothing was written.
     #[test]
     fn it_gives_back_a_part_the_call_left_out_as_the_templates_own_variable() {
         let (call, pattern, template) = (
-            one("(task ?mine)"),
-            one("(task ?t title: (option ?x))"),
-            one("(xyz.todo ?t text: (:last (:text ?x)))"),
+            one("(app/task {:of ?mine})"),
+            one("(app/task {:of ?t :title (option ?x)})"),
+            one("(xyz.todo {:of ?t :text (:last (:text ?x))})"),
         );
         let became = fill(
             &template,
@@ -2000,24 +1865,25 @@ mod tests {
         .unwrap();
         let took = matches(&became, &template, Bindings::new()).unwrap();
         assert_eq!(
-            fill(&one("(task ?t title: ?x)"), &took, "s")
+            fill(&one("(task {:of ?t :title ?x})"), &took, "s")
                 .unwrap()
+                .folded()
                 .to_string(),
-            "(task ?mine title: ?x[s])"
+            "(task {:of ?mine :title ?x[s]})"
         );
     }
 
     #[test]
-    fn it_refuses_a_label_the_template_and_the_rest_both_say() {
+    fn it_refuses_a_key_the_template_and_the_rest_both_say() {
         let bindings = matches(
-            &one("(add (todo state: :done text: \"x\"))"),
-            &one("(?command (?concept ... ?fields))"),
+            &one("(add (todo {:state :done :text \"x\"}))"),
+            &one("(?command (?concept {... ?fields}))"),
             Bindings::new(),
         )
         .unwrap();
         assert!(matches!(
             fill(
-                &one("(xyz.todo _ state: :open ... ?fields)"),
+                &one("(xyz.todo {:of _ :state :open ... ?fields})"),
                 &bindings,
                 "s"
             ),
@@ -2025,27 +1891,69 @@ mod tests {
         ));
     }
 
-    /// A named part of a pattern that is not a variable has to be
-    /// there and be what it says: `(f ?x state: :done)` does not match
-    /// `(f a)`. A variable under a parameter name may be left out.
+    /// A field of a pattern has to be there and be what it says:
+    /// `(app/f {:of ?x :state :done})` does not match `(app/f {:of a})`, nor
+    /// `(app/f a)`, which has no struct. One written `(option p)` may be left
+    /// out.
     #[test]
-    fn it_matches_a_labelled_literal_only_where_it_is_written() {
-        let pattern = one("(f ?x state: :done)");
-        assert!(matches(&one("(f a)"), &pattern, Bindings::new()).is_none());
-        assert!(matches(&one("(f a state: :open)"), &pattern, Bindings::new()).is_none());
-        assert!(matches(&one("(f a state: :done)"), &pattern, Bindings::new()).is_some());
+    fn it_matches_a_field_only_where_it_is_written() {
+        let pattern = one("(app/f {:of ?x :state :done})");
+        assert!(matches(&one("(app/f {:of a})"), &pattern, Bindings::new()).is_none());
+        assert!(
+            matches(
+                &one("(app/f {:of a :state :open})"),
+                &pattern,
+                Bindings::new()
+            )
+            .is_none()
+        );
+        assert!(
+            matches(
+                &one("(app/f {:of a :state :done})"),
+                &pattern,
+                Bindings::new()
+            )
+            .is_some()
+        );
+        for pattern in ["(app/f {:of ?x})", "(app/f {:of ?x :state (option _)})"] {
+            assert!(matches(&one("(app/f a)"), &one(pattern), Bindings::new()).is_none());
+        }
         // A part of variables has to be there as well, but one written
         // `(option p)`.
-        assert!(matches(&one("(f a)"), &one("(f ?x state: ?s)"), Bindings::new()).is_none());
-        assert!(matches(&one("(f a)"), &one("(f ?x state: _)"), Bindings::new()).is_none());
-        for pattern in ["(f ?x state: (option ?s))", "(f ?x state: (option _))"] {
-            assert!(matches(&one("(f a)"), &one(pattern), Bindings::new()).is_some());
-            assert!(matches(&one("(f a state: :open)"), &one(pattern), Bindings::new()).is_some());
+        assert!(
+            matches(
+                &one("(app/f {:of a})"),
+                &one("(app/f {:of ?x :state ?s})"),
+                Bindings::new()
+            )
+            .is_none()
+        );
+        assert!(
+            matches(
+                &one("(app/f {:of a})"),
+                &one("(app/f {:of ?x :state _})"),
+                Bindings::new()
+            )
+            .is_none()
+        );
+        for pattern in [
+            "(app/f {:of ?x :state (option ?s)})",
+            "(app/f {:of ?x :state (option _)})",
+        ] {
+            assert!(matches(&one("(app/f {:of a})"), &one(pattern), Bindings::new()).is_some());
+            assert!(
+                matches(
+                    &one("(app/f {:of a :state :open})"),
+                    &one(pattern),
+                    Bindings::new()
+                )
+                .is_some()
+            );
         }
         assert!(
             matches(
-                &one("(f a state: :open)"),
-                &one("(f ?x state: (option :done))"),
+                &one("(app/f {:of a :state :open})"),
+                &one("(app/f {:of ?x :state (option :done)})"),
                 Bindings::new()
             )
             .is_none()
@@ -2267,7 +2175,7 @@ mod tests {
         ));
     }
 
-    /// A key a pattern writes has to be in the map, and a named part in
+    /// A key a pattern writes has to be in the map, and a field in
     /// the call, whatever the pattern under it is; one written
     /// `(option PATTERN)` may be left out, and what `PATTERN` collects
     /// under `...` is then nothing: one definition takes `(do {:effect
@@ -2277,8 +2185,8 @@ mod tests {
         let template = "(rule (all ... ?e) ... ?w)";
         for pattern in [
             "(do {:effect #{... ?e} :when (option #{... ?w})})",
-            "(do effect: #{... ?e} when: (option #{... ?w}))",
-            "(do effect: #{... ?e} when: (option [... ?w]))",
+            "(do {:effect #{... ?e} :when (option #{... ?w})})",
+            "(do {:effect #{... ?e} :when (option [... ?w])})",
         ] {
             assert_eq!(
                 rewrite("(do {:effect #{x}})", pattern, template).as_deref(),
@@ -2288,7 +2196,7 @@ mod tests {
         }
         for pattern in [
             "(do {:effect #{... ?e} :when (option #{... ?w})})",
-            "(do effect: #{... ?e} when: (option #{... ?w}))",
+            "(do {:effect #{... ?e} :when (option #{... ?w})})",
         ] {
             assert_eq!(
                 rewrite("(do {:effect #{x} :when #{p}})", pattern, template).as_deref(),
@@ -2306,9 +2214,9 @@ mod tests {
             "(do {:effect #{... ?e} :when #{... ?w}})",
             "(do {:effect #{... ?e} :when #{... (a ?w)}})",
             "(do {:effect #{... ?e} :when #{... (a ?w) ... (b ?v)}})",
-            "(do effect: #{... ?e} when: #{... ?w})",
-            "(do effect: #{... ?e} when: [... ?w])",
-            "(do effect: #{... ?e} when: {?k ?v})",
+            "(do {:effect #{... ?e} :when #{... ?w}})",
+            "(do {:effect #{... ?e} :when [... ?w]})",
+            "(do {:effect #{... ?e} :when {?k ?v}})",
         ] {
             assert_eq!(
                 rewrite("(do {:effect #{x}})", pattern, "x"),
@@ -2343,7 +2251,7 @@ mod tests {
             None
         );
         assert_eq!(
-            rewrite("(do {:effect #{x}})", "(do effect: ?e when: #{p})", "x"),
+            rewrite("(do {:effect #{x}})", "(do {:effect ?e :when #{p}})", "x"),
             None
         );
         assert_eq!(rewrite("(m {:a 1})", "(m {:a ?a :b #{p}})", "x"), None);
@@ -2400,12 +2308,12 @@ mod tests {
                 "(out {:effect ?e :when #{} ... ?rest})"
             )
             .as_deref(),
-            Some("(out doc: \"d\" effect: #{x} name: :y when: #{})")
+            Some("(out {:doc \"d\" :effect #{x} :name :y :when #{}})")
         );
         assert_eq!(
             rewrite(
                 "(do {:effect #{x} :name :y})",
-                "(do effect: ?e ... ?rest)",
+                "(do {:effect ?e ... ?rest})",
                 "(m 1 {:z 1 ... ?rest})"
             )
             .as_deref(),
@@ -2422,7 +2330,7 @@ mod tests {
         );
         assert_eq!(
             rewrite("(m :name 1)", "(m ?k ?v)", "(n {?k ?v})").as_deref(),
-            Some("(n name: 1)")
+            Some("(n {:name 1})")
         );
         // A key the template writes and the rest brings is refused.
         let bindings = matches(
@@ -2452,7 +2360,7 @@ mod tests {
                 "(out {:when #{... ?premise} :head ?head ... {?key ?value}})"
             )
             .as_deref(),
-            Some("(out doc: \"d\" head: (?i :a 1) name: :x/y when: #{(p ?i) (q ?i)})")
+            Some("(out {:doc \"d\" :head (?i :a 1) :name :x/y :when #{(p ?i) (q ?i)}})")
         );
         // None of either, and a run given back.
         assert_eq!(
@@ -2567,7 +2475,7 @@ mod tests {
     /// either order.
     #[dialog_common::test]
     fn it_keeps_what_a_pattern_means_when_the_pattern_is_kept_as_a_value() {
-        let held = |text: &str| parse(text).unwrap().remove(0);
+        let held = |text: &str| parse(text).unwrap().remove(0).structured();
         let forms = [
             "(app/do {:effect #{(assert 1) (retract 2) (assert 3)} :when #{(a) (b)}})",
             "(app/do {:effect #{(retract 2)} :when #{(a)}})",
@@ -2584,7 +2492,9 @@ mod tests {
         ] {
             let written = held(pattern);
             let value = written.value().expect("a pattern is kept as a value");
-            let read = Syntax::try_from(&value).expect("its value reads back");
+            let read = Syntax::try_from(&value)
+                .expect("its value reads back")
+                .structured();
             // Read back it is the pattern a backtick holds, `...` and
             // its form one member of the set.
             let pattern_of = |quoted: &Syntax| quoted.operand().unwrap().items[0].clone();
