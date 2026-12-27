@@ -16,9 +16,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// the type `word`.
 fn compiled(word: &str) -> DeductiveRule {
     let text = format!(
-        "(claim (:c/w any) :xyz.c/w) (claim (:c/out any) :xyz.c/out)
-         (claim (:c/r {{:k (option {word})}}) :xyz.c/r)
-         (deduce (?p :c/out ?w) (?p :c/w ?w) (?p :c/r {{:k (option ({word} ?v))}}))"
+        "(claim :c/w :the xyz.c/w :as any) (claim :c/out :the xyz.c/out :as any)
+         (claim :c/r :the xyz.c/r :as {{:k (option {word})}})
+         (assert (?p :c/out ?w) (?p :c/w ?w) (?p :c/r {{:k (option ({word} ?v))}}))"
     );
     let analyzer = Analyzer::new().expect("an analyzer");
     let checked = check(&analyzer, &text);
@@ -99,7 +99,8 @@ fn it_lowers_a_member_that_may_be_missing_as_the_notation_does() {
 /// definition, whichever read is written first.
 #[dialog_common::test]
 fn it_says_the_type_of_a_write_whichever_read_is_first() {
-    let claims = "(claim (:c/n8 natural8) :xyz.c/n8) (claim (:c/i8 integer8) :xyz.c/i8)";
+    let claims =
+        "(claim :c/n8 :the xyz.c/n8 :as natural8) (claim :c/i8 :the xyz.c/i8 :as integer8)";
     let canonical = |body: &str| {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));
@@ -114,10 +115,10 @@ fn it_says_the_type_of_a_write_whichever_read_is_first() {
     for write in ["n8", "i8"] {
         assert_eq!(
             canonical(&format!(
-                "(deduce (?p :c/{write} ?n) (?p :c/n8 ?n) (?p :c/i8 ?n))"
+                "(assert (?p :c/{write} ?n) (?p :c/n8 ?n) (?p :c/i8 ?n))"
             )),
             canonical(&format!(
-                "(deduce (?p :c/{write} ?n) (?p :c/i8 ?n) (?p :c/n8 ?n))"
+                "(assert (?p :c/{write} ?n) (?p :c/i8 ?n) (?p :c/n8 ?n))"
             )),
             "{write}"
         );
@@ -130,9 +131,9 @@ fn it_says_the_type_of_a_write_whichever_read_is_first() {
 /// was, in a read and in a write.
 #[dialog_common::test]
 fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
-    let claims = "(claim (:c/any any) :xyz.c/any) (claim (:c/i integer) :xyz.c/i)
-         (claim (:c/f float) :xyz.c/f) (claim (:c/out any) :xyz.c/out)
-         (claim (:c/outi integer) :xyz.c/outi)";
+    let claims = "(claim :c/any :the xyz.c/any :as any) (claim :c/i :the xyz.c/i :as integer)
+         (claim :c/f :the xyz.c/f :as float) (claim :c/out :the xyz.c/out :as any)
+         (claim :c/outi :the xyz.c/outi :as integer)";
     for body in [
         "(?p :c/out ?n) (?p :c/any ?n) (?n = 1.5)",
         "(?p :c/out ?n) (?p :c/any ?n) (?n = 1)",
@@ -169,35 +170,35 @@ fn it_keeps_the_definition_of_a_rule_that_ties_a_number() {
 /// read through has no word yet (#1665).
 #[dialog_common::test]
 fn it_lowers_the_definition_of_a_rule_to_the_rule() {
-    let claims = "(claim (:c/t text) :xyz.c/t) (claim (:c/n natural) :xyz.c/n)
-         (claim (:c/e entity) :xyz.c/e) (claim (:c/many* natural) {:the :xyz.c/many :cardinality :many})
-         (claim (:c/r {:k natural :m (option text)}) :xyz.c/r) (claim (:c/out any) :xyz.c/out)
-         (claim (:c/outs* any) {:the :xyz.c/outs :cardinality :many})
-         (claim (:c/n8 natural8) :xyz.c/n8) (claim (:c/i8 integer8) :xyz.c/i8)
-         (claim (:c/out8 integer8) :xyz.c/out8)";
+    let claims = "(claim :c/t :the xyz.c/t :as text) (claim :c/n :the xyz.c/n :as natural)
+         (claim :c/e :the xyz.c/e :as entity) (claim :c/many* :the xyz.c/many :as natural)
+         (claim :c/r :the xyz.c/r :as {:k natural :m (option text)}) (claim :c/out :the xyz.c/out :as any)
+         (claim :c/outs* :the xyz.c/outs :as any)
+         (claim :c/n8 :the xyz.c/n8 :as natural8) (claim :c/i8 :the xyz.c/i8 :as integer8)
+         (claim :c/out8 :the xyz.c/out8 :as integer8)";
     let mut moved = Vec::new();
     for body in [
-        "(deduce (?p :c/out ?n) (?p :c/n ?n))",
-        "(deduce (?p :c/out ?t) (?p :c/n 3) (?p :c/t ?t))",
-        "(deduce (?p :c/out 1) (?p :c/t _))",
-        "(deduce (?p :c/out -4) (?p :c/t _))",
-        "(deduce (?p :c/outs* 1.5) (?p :c/out _))",
-        "(deduce (?p :c/out {:n ?n :t ?t}) (?p :c/n ?n) (?p :c/t (option ?t)))",
-        "(deduce (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t _)))",
-        "(deduce (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t \"a\")))",
-        "(deduce (?p :c/out ?k) (?p :c/r {:k ?k}))",
-        "(deduce (?p :c/out ?k) (?p :c/r {:k ?k :m (option ?m)}))",
-        "(deduce (?p :c/out ?n) (?p :c/n ?n) (?n > 2) (unless (?n = 5)))",
-        "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math-sum ?s))",
-        "(deduce (?p :c/out ?l) (?p :c/t ?t) (?t text-length ?l))",
-        "(deduce (?q :c/outs* ?n) (?p :c/n ?n) (?p :c/e ?q))",
-        "(deduce (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math-sum ?m) ({:of ?m :times 2} math-product ?s))",
-        "(deduce (?p :c/out ?s) (?p :c/n ?s) ({:of 1 :with 2} math-sum ?s))",
-        "(deduce (?p :c/outs* ?n) (?p :c/many* ?n))",
-        "(deduce (?p :c/out8 ?n) (?p :c/n8 ?n) (?p :c/i8 ?n))",
-        "(deduce (?p :c/out8 ?n) (?p :c/i8 ?n) (?p :c/n8 ?n))",
-        "(deduce (?p :c/out (count ?n)) (?p :c/many* ?n))",
-        "(deduce (?p :c/out [?n ?t]) (?p :c/n ?n) (?p :c/t ?t))",
+        "(assert (?p :c/out ?n) (?p :c/n ?n))",
+        "(assert (?p :c/out ?t) (?p :c/n 3) (?p :c/t ?t))",
+        "(assert (?p :c/out 1) (?p :c/t _))",
+        "(assert (?p :c/out -4) (?p :c/t _))",
+        "(assert (?p :c/outs* 1.5) (?p :c/out _))",
+        "(assert (?p :c/out {:n ?n :t ?t}) (?p :c/n ?n) (?p :c/t (option ?t)))",
+        "(assert (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t _)))",
+        "(assert (?p :c/out ?n) (?p :c/n ?n) (unless (?p :c/t \"a\")))",
+        "(assert (?p :c/out ?k) (?p :c/r {:k ?k}))",
+        "(assert (?p :c/out ?k) (?p :c/r {:k ?k :m (option ?m)}))",
+        "(assert (?p :c/out ?n) (?p :c/n ?n) (?n > 2) (unless (?n = 5)))",
+        "(assert (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math-sum ?s))",
+        "(assert (?p :c/out ?l) (?p :c/t ?t) (?t text-length ?l))",
+        "(assert (?q :c/outs* ?n) (?p :c/n ?n) (?p :c/e ?q))",
+        "(assert (?p :c/out ?s) (?p :c/n ?n) ({:of ?n :with 1} math-sum ?m) ({:of ?m :times 2} math-product ?s))",
+        "(assert (?p :c/out ?s) (?p :c/n ?s) ({:of 1 :with 2} math-sum ?s))",
+        "(assert (?p :c/outs* ?n) (?p :c/many* ?n))",
+        "(assert (?p :c/out8 ?n) (?p :c/n8 ?n) (?p :c/i8 ?n))",
+        "(assert (?p :c/out8 ?n) (?p :c/i8 ?n) (?p :c/n8 ?n))",
+        "(assert (?p :c/out (count ?n)) (?p :c/many* ?n))",
+        "(assert (?p :c/out [?n ?t]) (?p :c/n ?n) (?p :c/t ?t))",
     ] {
         let analyzer = Analyzer::new().expect("an analyzer");
         let checked = check(&analyzer, &format!("{claims} {body}"));
