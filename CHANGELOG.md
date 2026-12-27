@@ -42,6 +42,68 @@ Why: a name accepted by 0.6 has to stay accepted. Holding claims to the rule
 later would have refused text that worked, and a member's name is in stored
 records.
 
+### Breaking: a plain retraction of a value that is not the last says so
+
+[#2088](https://github.com/dialog-db/dialog-db/pull/2088), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+`(retract (item:1 :grocery/tag "dairy"))` takes nothing where "dairy" is among
+the item's tags and another tag is the last. The report of the document says
+which of the two it was: the value is not there, or it is and is not the last.
+
+What this changes for you:
+
+- `Did::NotLast` is new: the facts a plain retraction names that are stored and
+  are not the last. They were in `Did::NotStored`. A match on `Did` needs an arm
+  for it. `(retract (item:1 :grocery/tag* "dairy"))` takes such a value.
+- `Retraction::each` holds a `RetractionOutcome` for each retraction, `Taken`,
+  `Absent` or `NotLast`, in place of a `bool`.
+- What a rule retracts as a commit runs is not reported, as before.
+
+Why: a retraction that does nothing because a `*` is missing looked the same as
+one of a value that was never there.
+
+### `max` and `min` in a head pick among their own rule's rows
+
+[#2042](https://github.com/dialog-db/dialog-db/pull/2042), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).
+
+```clj
+(assert (?shop :grocery/newest {:at (max ?at) :item ?item})
+  (?item :grocery/shop ?shop)
+  (?item :grocery/at ?at))
+```
+
+Each shop has the one record of the greatest `:at` this rule finds. Where a
+second rule concludes `:grocery/newest` as well, each has its own pick, and a
+plain read shows the latest of them, as it does for any relation.
+
+What this changes for you:
+
+- Two rules that both said `max` for one relation were ranked together, and the
+  greatest across them was read. Now the latest is. To pick across several
+  sources, let each conclude one starred relation and have one rule pick from
+  that.
+- Such a rule is one stored rule. It was two, one of them concluding a relation
+  under a name of the notation's own, `dialog.n.c.…`, that no document could
+  write. Retracting the rule takes one retraction.
+- It may name its layer, `(?t :a/best {:rank (max ?r)} :in :session)`, which was
+  refused.
+- A head that folds, `count` and `distinct` among them, may be about something
+  written out, `(assert (list:1 :shop/size (count ?item)) …)`, hold a constant
+  that is no list or record beside the fold, and fold a list written out, `(distinct [?at ?item])`. Each
+  was refused.
+- Two folds into one cell of one value, `(max ?p)` and `(min ?p)`, or `(count
+  ?p)` and `(distinct ?p)`, are refused by `TypeError::ConflictingWrites`, as
+  two values are. One of them was kept, and which was not said.
+- A head may pick a value that is no record, `(?s :shop/top (max ?price))`, and
+  a `deduce` may say what the value is picked by, `(max ?item :by ?at)`.
+- A form two rules expand is refused in a rule whose head picks, as it is where
+  the head counts: the pick would be of each expansion apart.
+- `Write::check` takes a fold by `Aggregator::Max` and `Aggregator::Min`, by the
+  value itself or by a variable, `Fold::by`.
+
+Why: a rule says what it concludes itself. No rule decides how a relation that
+others conclude too is read.
+
 ### A constant that several claims of one name hold is refused with advice that works
 
 [#2081](https://github.com/dialog-db/dialog-db/pull/2081), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).
@@ -87,8 +149,8 @@ What this changes for you:
 - Of several retractions in one document or transaction each is of what the ones
   before it left. Values added in one transaction have no order among them: the
   last is the one a read shows.
-- A `Retraction` a commit tells has a new field, `each`: whether each retraction
-  the transaction made of the fact took something out. A fact the transaction
+- A `Retraction` a commit tells has a new field, `each`: what each retraction
+  the transaction made of the fact did. A fact the transaction
   asserted itself is listed too, where one retraction is of the last value.
 - `Change::named` takes a `HeldValues`, the values of a cell as the writes of a
   commit go over it.
@@ -288,6 +350,24 @@ how a claim comes to hold.
 
 #### Compatibility and migration
 
+- A rule whose head holds `(max ?x)` or `(min ?x)` is stored as one rule with
+  a fold in its write (`"fold": {"apply": "max", "by": …}`), under another
+  identity ([#1413](https://github.com/dialog-db/dialog-db/issues/1413)).
+  v0.5.0 holds no `dialog-notation` and stores no such fold, so a replica
+  written by a release has nothing to run. One written by an unreleased build
+  may hold the earlier pair of rules. Nothing is rewritten and the pair goes on
+  answering as it did, beside the new rule if the document is evaluated again:
+  retract the pair's two rules then. A release before this one cannot decode
+  the new body: it sets that rule aside as one it cannot read, and every other
+  rule answers as before.
+- A rule whose head folds and whose premises tie a variable to a constant that
+  is no number, `(?k = x:9)`, is stored with the constant in place of the
+  variable, as a rule that folds nothing is. So one with a `count` or a
+  `distinct` that an unreleased build stored has another identity now, and the
+  same document evaluated again stores a second rule beside it, with the same
+  answers: retract the first.
+- A stored rule that asserts two folds of one value into one cell is set aside
+  as it is read. Which of the two it wrote was never said.
 - A rule keeps its identity through the change of spelling, so nothing stored is
   rewritten and there is nothing to run. A stored macro whose template writes
   `(deduce HEAD premise…)` is refused where it is used. No release ships

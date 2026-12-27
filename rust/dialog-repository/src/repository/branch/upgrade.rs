@@ -952,7 +952,12 @@ impl UpgradeRules<'_> {
         }
         // Built from what this upgrade read: a lost race fails, for the
         // caller to upgrade again over the new head.
-        upgraded.revision = Some(transaction.commit().publish().once(env).await?);
+        //
+        // Boxed, as a publish is: held in place, the publish is a part of
+        // this future, and a host that spawns an upgrade has fewer calls of
+        // its own before the compiler's recursion limit.
+        let publishing = transaction.commit().publish();
+        upgraded.revision = Some(Box::pin(publishing.once(env)).await?);
         upgraded.unsettled = report
             .entries()
             .into_iter()

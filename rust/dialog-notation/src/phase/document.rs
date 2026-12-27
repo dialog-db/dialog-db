@@ -695,7 +695,7 @@ fn infer(
             if let (Some(claim), Some(head)) = (inferred.get(kept), core.assert.first()) {
                 let concept = (claim.name.clone(), claim.the.clone());
                 let definition = Defined {
-                    head: head.form.clone(),
+                    head: super::concluded(&head.form),
                     when: core.when.iter().map(|member| member.form.clone()).collect(),
                     value: claim.value.clone(),
                 };
@@ -819,9 +819,10 @@ fn declare_concept(
     let Some(head) = core.assert.first() else {
         return Ok(None);
     };
+    let concluded = super::concluded(&head.form);
     // A `!` name is the channel's, and a deduction is in no channel: taken,
     // the concept would stand where the claim's sends are written.
-    if super::fact_parts(&head.form)
+    if super::fact_parts(&concluded)
         .and_then(|(_, relation, _)| relation.as_label())
         .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
     {
@@ -830,7 +831,7 @@ fn declare_concept(
     if super::claim::dialogs(name) {
         return Err(crate::Error::DialogName(format!(":{name}")));
     }
-    let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+    let members = resolve::concept_members(&concluded, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let claimed = !relations.declared(name).iter().all(|claim| claim.concept);
     // A name a claim declares was read there. One written in full is spelled
@@ -842,7 +843,7 @@ fn declare_concept(
         return Err(error);
     }
     let infers = declared.is_some() || !claimed;
-    if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
+    if infers && let Some(error) = resolve::disjoint_member(&concluded, &core.when, relations) {
         return Err(error);
     }
     // With no claim to declare them, the members of its record are declared
@@ -857,7 +858,7 @@ fn declare_concept(
     // shape of its head: a type its body gives a variable, or a constant its
     // head concludes has, is its own, and one another definition has is none
     // of a reader's.
-    let shape = |members: Vec<(String, super::claim::Field)>| match super::fact_parts(&head.form) {
+    let shape = |members: Vec<(String, super::claim::Field)>| match super::fact_parts(&concluded) {
         Some((_, _, Syntax::Map(_))) => Type::Record(
             members
                 .into_iter()
@@ -874,7 +875,7 @@ fn declare_concept(
             .map(Some)
             .map_err(|(_, error)| error),
         None if !view && !claimed => {
-            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             Err(crate::Error::ClaimlessConcept(
                 tree.to_string(),
                 name.to_string(),
@@ -895,7 +896,7 @@ fn declare_concept(
             Ok(Some(claim))
         }
         None => {
-            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             // What it gives is held to a claim that has its members, as any
             // write through it is, where its head is resolved.
             let members = |claim: &Claim| match (&claim.value, &value) {
