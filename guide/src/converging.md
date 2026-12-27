@@ -8,11 +8,7 @@ Alice and Bob [added the same butter](./sharing.md#two-people-one-list) and it c
 
 Alice has put "Bread" on next week's list. On the tram Bob makes it "Rye bread". At her desk Alice makes it "Sourdough". Each device shows its own name, and each is right about what its owner typed.
 
-Then they sync. A merge never throws a fact away because another disagrees with it, so both replicas now store both names. But the claim says an item has one name:
-
-```clj
-(claim :grocery/name :the demo.grocery/name :as text)
-```
+Then they sync. A merge never throws a fact away because another disagrees with it, so both replicas now store both names. But the list reads the name plainly, and a plain read gives one:
 
 ```clj
 (select (item:3 :grocery/name ?name))
@@ -44,7 +40,7 @@ Bob wants two loaves, because his parents are coming. Alice wants three, because
 
 For a name, the last word was fine. For an amount it is wrong, and no better election would fix it: the trouble is that a plain write says *this in place of that*, and a plain read shows one of two things that are both true. Bob asked for two, *and* Alice asked for three.
 
-So both are kept. Each ask is written with a star, which adds a value beside the others, and what to make of them is said where they are read:
+So both are kept. Each ask is written with a star, which adds a value beside the others, and what to make of them is said where they are read. The star would do that for `:grocery/quantity` too. Bob gives the asks a relation of their own, so that nobody reads or writes one plainly by habit:
 
 ```clj
 (claim :grocery/want :the demo.grocery/want :as natural)
