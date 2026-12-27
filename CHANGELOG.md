@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a plain retraction of a value that is not the last says so
+
+[#2088](https://github.com/dialog-db/dialog-db/pull/2088), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+`(retract (item:1 :grocery/tag "dairy"))` takes nothing where "dairy" is among
+the item's tags and another tag is the last. The report of the document says
+which of the two it was: the value is not there, or it is and is not the last.
+
+What this changes for you:
+
+- `Did::NotLast` is new: the facts a plain retraction names that are stored and
+  are not the last. They were in `Did::NotStored`. A match on `Did` needs an arm
+  for it. `(retract (item:1 :grocery/tag* "dairy"))` takes such a value.
+- `Retraction::each` holds a `RetractionOutcome` for each retraction, `Taken`,
+  `Absent` or `NotLast`, in place of a `bool`.
+- What a rule retracts as a commit runs is not reported, as before.
+
+Why: a retraction that does nothing because a `*` is missing looked the same as
+one of a value that was never there.
+
 ### `max` and `min` in a head pick among their own rule's rows
 
 [#2042](https://github.com/dialog-db/dialog-db/pull/2042), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).
@@ -101,8 +121,8 @@ What this changes for you:
 - Of several retractions in one document or transaction each is of what the ones
   before it left. Values added in one transaction have no order among them: the
   last is the one a read shows.
-- A `Retraction` a commit tells has a new field, `each`: whether each retraction
-  the transaction made of the fact took something out. A fact the transaction
+- A `Retraction` a commit tells has a new field, `each`: what each retraction
+  the transaction made of the fact did. A fact the transaction
   asserted itself is listed too, where one retraction is of the last value.
 - `Change::named` takes a `HeldValues`, the values of a cell as the writes of a
   commit go over it.
@@ -3039,6 +3059,41 @@ What this changes for you:
 
 Why: which children take writes is known before any of them is read.
 
+### A value derived in several ways has the facts of each behind it
+
+[#2080](https://github.com/dialog-db/dialog-db/pull/2080), for [#2040](https://github.com/dialog-db/dialog-db/issues/2040).
+
+A derived value is as new as the newest fact that contributed to it, and of two
+as new as one fact the one that comes from the newer fact is read. Where two
+rules derive one value, or one rule derives it by several facts, all of those
+facts contributed to it. So it is as new as the newest of them, and comes from
+the newest fact any of them took it from. This was so only where the relation
+was on a cycle of rules. Elsewhere one derivation counted, and the others did
+not.
+
+What this changes for you:
+
+- A rule that derives nothing changes no answer. Adding one that puts a
+  relation on a cycle, as `(deduce {:when #{(?i :item/like ?x) (?x :item/price ?n)} :assert #{(?i :item/price ?n)}})`
+  does, could change which value was read.
+- A relation of one value, and a `last`, that several rules conclude may read
+  another of the values than before, where the newest fact behind both is the
+  same one. A value that is derived in one way only is read as before.
+- What `max`, `min`, `top` and `last` choose is as new as the newest of the rows
+  that hold it, not of one of them.
+- A fact that contributed to another value of the same thing does not count.
+- A value computed from several facts, such as a `(count ?x)`, comes from none
+  of them in particular, on a cycle as off it.
+
+Why: which rules derive a value, and in how many ways, is not what makes it
+new. The facts behind it are.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten and there is nothing to run. A replica on an
+  older release holds the same facts, and may read another of the competing
+  values from them until it is upgraded.
+
 ### A report on the rules says which layer it could not read
 
 [#1808](https://github.com/dialog-db/dialog-db/pull/1808), for [#1637](https://github.com/dialog-db/dialog-db/issues/1637).
@@ -3180,41 +3235,6 @@ read 3 and its `max` read 5, also after 4 was written over it.
   kind that an older release or a peer stored keeps its identity and its
   answers, and an older release reads what this one writes. A document that
   holds such a premise is refused when it is submitted again.
-
-### A value derived in several ways has the facts of each behind it
-
-[#2080](https://github.com/dialog-db/dialog-db/pull/2080), for [#2040](https://github.com/dialog-db/dialog-db/issues/2040).
-
-A derived value is as new as the newest fact that contributed to it, and of two
-as new as one fact the one that comes from the newer fact is read. Where two
-rules derive one value, or one rule derives it by several facts, all of those
-facts contributed to it. So it is as new as the newest of them, and comes from
-the newest fact any of them took it from. This was so only where the relation
-was on a cycle of rules. Elsewhere one derivation counted, and the others did
-not.
-
-What this changes for you:
-
-- A rule that derives nothing changes no answer. Adding one that puts a
-  relation on a cycle, as `(deduce {:when #{(?i :item/like ?x) (?x :item/price ?n)} :assert #{(?i :item/price ?n)}})`
-  does, could change which value was read.
-- A relation of one value, and a `last`, that several rules conclude may read
-  another of the values than before, where the newest fact behind both is the
-  same one. A value that is derived in one way only is read as before.
-- What `max`, `min`, `top` and `last` choose is as new as the newest of the rows
-  that hold it, not of one of them.
-- A fact that contributed to another value of the same thing does not count.
-- A value computed from several facts, such as a `(count ?x)`, comes from none
-  of them in particular, on a cycle as off it.
-
-Why: which rules derive a value, and in how many ways, is not what makes it
-new. The facts behind it are.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten and there is nothing to run. A replica on an
-  older release holds the same facts, and may read another of the competing
-  values from them until it is upgraded.
 
 ### A fact written with no subject says its layer
 
