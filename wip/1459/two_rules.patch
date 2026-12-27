@@ -1,0 +1,520 @@
+diff --git a/rust/dialog-repository/src/repository/branch.rs b/rust/dialog-repository/src/repository/branch.rs
+index 521e8f09f..3ebb2465a 100644
+--- a/rust/dialog-repository/src/repository/branch.rs
++++ b/rust/dialog-repository/src/repository/branch.rs
+@@ -44,6 +44,8 @@ mod commit;
+ #[cfg(test)]
+ mod settling_tests;
+ #[cfg(test)]
++mod zz_same;
++#[cfg(test)]
+ pub(crate) use commit::legacy;
+ pub use commit::*;
+ 
+diff --git a/rust/dialog-repository/src/repository/branch/pull.rs b/rust/dialog-repository/src/repository/branch/pull.rs
+index cb2860fc3..34e488a03 100644
+--- a/rust/dialog-repository/src/repository/branch/pull.rs
++++ b/rust/dialog-repository/src/repository/branch/pull.rs
+@@ -912,6 +912,8 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
+             )
+             .await?
+         {
++            ZZ_RIVAL.fetch_add(1, SeqCst);
++            ZZ_NARROW.fetch_add(1, SeqCst);
+             let (new_revision, dropped) = if upstream_revision.version() > local.version() {
+                 // Another replica may have taken our merge already. Our
+                 // next revision carries its record (see `dropped`).
+@@ -933,6 +935,45 @@ pub(crate) async fn prepare_upstream<'a, Env: ResolveEnv>(
+             })));
+         }
+ 
++        let zz = ZZ_MODE.load(SeqCst);
++        if zz > 0
++            && let Some(local) = &local_revision
++            && let Some(theirs) = &upstream_context
++            && let Some(ours_alone) = merges_alone(
++                &subject,
++                store,
++                (local, &local_context),
++                (&upstream_revision, theirs),
++            )
++            .await?
++        {
++            let same = zz == 2 || same_facts(&local_index, &upstream_tree, store).await?;
++            if !same {
++                ZZ_LATE.fetch_add(1, SeqCst);
++            }
++            if same {
++                ZZ_RIVAL.fetch_add(1, SeqCst);
++                let (new_revision, dropped) = if upstream_revision.version() > local.version() {
++                    branch
++                        .dropped()
++                        .keep(ours_alone, [&*local_context, &**theirs]);
++                    (upstream_revision.clone(), Some(local.version()))
++                } else {
++                    (local.clone(), None)
++                };
++                return Ok(PreparedPull::Merged(Box::new(Merged {
++                    branch,
++                    head,
++                    new_revision,
++                    context: None,
++                    merges: upstream_revision.clone(),
++                    sync: upstream.with_tree(upstream_revision.tree.clone()),
++                    base,
++                    dropped,
++                })));
++            }
++        }
++
+         // The upstream published its watermark: the merge paths below that
+         // pick a direction or a strategy compare the two contexts.
+         if let Some(their_context) = &upstream_context {
+@@ -1852,6 +1893,107 @@ async fn rival_merges(
+     Ok(records.into_iter().next())
+ }
+ 
++async fn merges_alone(
++    subject: &Subject,
++    store: &dyn TreeEnv,
++    (local, ours): (&Revision, &Context),
++    (upstream, theirs): (&Revision, &Context),
++) -> Result<Option<Vec<RevisionRecord>>, PullError> {
++    if !claims_nothing(subject, store, local, ours, theirs).await? {
++        return Ok(None);
++    }
++    let mine = TreeHistory::from_root(subject.clone(), local.tree.hash(), store);
++    let mut next = vec![local.version()];
++    let mut merges: Vec<RevisionRecord> = Vec::new();
++    while let Some(version) = next.pop() {
++        if theirs.observes(&version) || merges.iter().any(|held| held.version() == version) {
++            continue;
++        }
++        if let Some(record) = mine.revision_record(&version).await? {
++            next.extend(record.parents.iter().copied());
++            merges.push(record);
++        }
++    }
++    Ok(claims_nothing(subject, store, upstream, theirs, ours)
++        .await?
++        .then_some(merges))
++}
++
++/// Whether no revision that `head`, of the context `own`, has seen and
++/// `other` has not made a claim. One read down the tree for each writer.
++async fn claims_nothing(
++    subject: &Subject,
++    store: &dyn TreeEnv,
++    head: &Revision,
++    own: &Context,
++    other: &Context,
++) -> Result<bool, PullError> {
++    let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
++    let mut reads = futures_util::stream::FuturesUnordered::new();
++    for (origin, watermark) in own.iter() {
++        let from = match other.get(origin) {
++            Some(seen) if seen.edition >= watermark.edition => continue,
++            Some(seen) => {
++                dialog_corpus::history_version_range(&Version::new(*origin, seen.edition)).1
++            }
++            None => {
++                dialog_corpus::history_version_range(&Version::new(
++                    *origin,
++                    dialog_corpus::history::Edition::from(0),
++                ))
++                .0
++            }
++        };
++        let to = dialog_corpus::history_version_range(&Version::new(*origin, watermark.edition)).1;
++        let tree = &tree;
++        reads.push(async move {
++            let span = (
++                std::ops::Bound::Included(from),
++                std::ops::Bound::Excluded(to),
++            );
++            let entries = tree.stream_range(span, &store);
++            futures_util::pin_mut!(entries);
++            futures_util::StreamExt::next(&mut entries)
++                .await
++                .transpose()
++        });
++    }
++    while let Some(entry) = futures_util::StreamExt::next(&mut reads).await {
++        if entry?.is_some() {
++            return Ok(false);
++        }
++    }
++    Ok(true)
++}
++
++async fn same_facts(a: &Index, b: &Index, store: &dyn TreeEnv) -> Result<bool, PullError> {
++    let mut scope: Vec<_> = merge::data_scope().into_iter().collect();
++    scope.extend(merge::coverage_scope());
++    scope.sort_by(|a, b| a.start().cmp(b.start()));
++    let changes = a.differentiate_within_with(
++        b,
++        &scope,
++        &store,
++        &store,
++        dialog_search_tree::Prefetch::Eager,
++    );
++    futures_util::pin_mut!(changes);
++    while let Some(change) = changes.try_next().await? {
++        let (Change::Add(entry) | Change::Remove(entry)) = &change;
++        let key: &[u8] = entry.key.as_ref();
++        if !String::from_utf8_lossy(key).contains("revision") {
++            return Ok(false);
++        }
++    }
++    Ok(true)
++}
++
++use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
++pub(crate) static ZZ_MODE: AtomicUsize = AtomicUsize::new(0);
++pub(crate) static ZZ_RIVAL: AtomicUsize = AtomicUsize::new(0);
++pub(crate) static ZZ_NARROW: AtomicUsize = AtomicUsize::new(0);
++pub(crate) static ZZ_LATE: AtomicUsize = AtomicUsize::new(0);
++
+ /// A rebased pull awaiting its cell advance — the output of
+ /// [`Pull::prepare`].
+ ///
+diff --git a/rust/dialog-repository/src/repository/branch/settling_tests.rs b/rust/dialog-repository/src/repository/branch/settling_tests.rs
+index ce5010c78..7eeca931f 100644
+--- a/rust/dialog-repository/src/repository/branch/settling_tests.rs
++++ b/rust/dialog-repository/src/repository/branch/settling_tests.rs
+@@ -331,6 +331,8 @@ async fn zz_settle() -> Result<()> {
+     let many: u64 = std::env::var("MANY")
+         .ok()
+         .map_or(200, |v| v.parse().unwrap());
++    let mode = std::env::var("ZM").ok().map_or(0, |v| v.parse().unwrap());
++    super::pull::ZZ_MODE.store(mode, std::sync::atomic::Ordering::SeqCst);
+     let long: usize = std::env::var("ROUNDS")
+         .ok()
+         .map_or(40, |v| v.parse().unwrap());
+diff --git a/rust/dialog-repository/src/repository/branch/zz_same.rs b/rust/dialog-repository/src/repository/branch/zz_same.rs
+new file mode 100644
+index 000000000..27cb78418
+--- /dev/null
++++ b/rust/dialog-repository/src/repository/branch/zz_same.rs
+@@ -0,0 +1,321 @@
++#![allow(unused_imports, clippy::all)]
++
++use super::pull::{ZZ_LATE, ZZ_MODE, ZZ_NARROW, ZZ_RIVAL};
++use crate::helpers::{Counting, connect};
++use crate::{Download, RepositoryExt as _, SiteAddress};
++use anyhow::{Context as _, Result};
++use dialog_common::helpers::entropy;
++use dialog_corpus::{Cardinality, Changes, Fact, Instruction, Update as _, Value};
++use dialog_effects::credential::prelude::*;
++use dialog_effects::storage::{Directory, Location};
++use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
++use dialog_remote_fs::FsAddress;
++use dialog_storage::provider::FileSystem;
++use dialog_storage::resource::Resource as _;
++use std::collections::BTreeSet;
++use std::sync::atomic::Ordering::SeqCst;
++
++fn text(of: &str, is: &str) -> Result<Instruction> {
++    Ok(Instruction::Assert(
++        Fact {
++            the: "plain/name".parse()?,
++            of: of.parse()?,
++            is: Value::String(is.into()),
++        },
++        Cardinality::One,
++    ))
++}
++/// `writes`: chance in 100 that a replica writes in a round of the first 8.
++async fn entries<S: dialog_peer::PeerSpace>(
++    b: &crate::Branch,
++    env: &dialog_peer::Peer<S, dialog_peer::Session>,
++) -> Result<BTreeSet<String>> {
++    use futures_util::TryStreamExt as _;
++    let mut all = BTreeSet::new();
++    let Some(head) = b.revision() else {
++        return Ok(all);
++    };
++    let tree = super::Index::at(
++        b.subject(),
++        dialog_storage::Blake3Hash::from(*head.tree.hash()).into(),
++    );
++    for scope in dialog_corpus::merge::data_scope() {
++        let entries: Vec<_> = tree.stream_range(scope, env).try_collect().await?;
++        for entry in entries {
++            let key: &[u8] = entry.key.as_ref();
++            let text = String::from_utf8_lossy(key).to_string();
++            if text.contains("revision") {
++                continue;
++            }
++            if let dialog_corpus::State::Added(datum) = &entry.value {
++                let mut versions: Vec<_> = datum.versions().map(|v| format!("{v:?}")).collect();
++                versions.sort();
++                all.insert(format!("{text:?} {versions:?}"));
++            }
++        }
++    }
++    Ok(all)
++}
++async fn many<S: dialog_peer::PeerSpace>(
++    b: &crate::Branch,
++    env: &dialog_peer::Peer<S, dialog_peer::Session>,
++    the: &str,
++) -> Result<Vec<String>> {
++    use futures_util::TryStreamExt as _;
++    let mut facts: Vec<String> = b
++        .claims()
++        .select(dialog_corpus::Selector::new().the(the.parse()?))
++        .to_owned()
++        .perform(env)
++        .await?
++        .map_ok(|f| format!("{} {} {:?}", f.the, f.of, f.is))
++        .try_collect()
++        .await?;
++    facts.sort();
++    Ok(facts)
++}
++async fn same<S: dialog_peer::PeerSpace>(
++    env: &dialog_peer::Peer<S, dialog_peer::Session>,
++    peer: &dialog_peer::Peer<S>,
++    seeds: std::ops::Range<u64>,
++    single: bool,
++    second: usize,
++    label: &str,
++) -> Result<()> {
++    let mut facts = 0;
++    let (
++        mut settles,
++        mut differ,
++        mut unsettled,
++        mut apart,
++        mut other,
++        mut otherone,
++        mut late,
++        mut retracts,
++    ) = (0, 0, [0; 4], [0; 4], 0, 0, 0, 0);
++    let programs = seeds.end - seeds.start;
++    let replaces = std::env::var("ZR").is_ok_and(|v| v == "1");
++    for seed in seeds {
++        let mut ends = Vec::new();
++        for mode in [0usize, second] {
++            ZZ_MODE.store(mode, SeqCst);
++            ZZ_LATE.store(0, SeqCst);
++            let space = peer.space(unique_name("same")).open().perform(env).await?;
++            let mut x = seed.wrapping_mul(0x9E3779B97F4A7C15);
++            let mut next = |n: u64| {
++                x ^= x << 13;
++                x ^= x >> 7;
++                x ^= x << 17;
++                (x >> 11) % n
++            };
++            let count = 3 + next(2) as usize;
++            // The last one is behind: it pulls rarely, and others pull it.
++            let main = space.branch("main").open().perform(env).await?;
++            main.transaction()
++                .integrate(Changes::from_iter([text("it:0", "base")?]))
++                .commit()
++                .publish()
++                .perform(env)
++                .await?;
++            let mut at = Vec::new();
++            for i in 0..=count {
++                let b = space.branch(format!("r{i}")).open().perform(env).await?;
++                b.pull(Download::MinimalRanges)
++                    .from(&main)
++                    .perform(env)
++                    .await?;
++                at.push(b);
++            }
++            let mut settled = false;
++            for step in 0..100 {
++                let writing = step < 25;
++                if writing && next(2) == 0 {
++                    let i = next(count as u64) as usize;
++                    let mut c = Changes::new();
++                    for _ in 0..=(if single { 0 } else { next(2) }) {
++                        let of = format!("it:{}", next(3));
++                        let is = Value::String(["a", "b", "c"][next(3) as usize].into());
++                        let many: dialog_corpus::Relation = "it/many".parse()?;
++                        match next(if replaces { 6 } else { 5 }) {
++                            5 => c.associate(many, of.parse()?, is, Cardinality::One),
++                            0 => {
++                                c.associate(
++                                    "plain/name".parse()?,
++                                    of.parse()?,
++                                    is,
++                                    Cardinality::One,
++                                );
++                            }
++                            1 | 2 => c.associate(many, of.parse()?, is, Cardinality::Many),
++                            3 => {
++                                retracts += 1;
++                                c.dissociate(many, of.parse()?, is)
++                            }
++                            _ => {
++                                retracts += 1;
++                                c.dissociate("plain/name".parse()?, of.parse()?, is)
++                            }
++                        }
++                    }
++                    at[i]
++                        .transaction()
++                        .integrate(c)
++                        .commit()
++                        .publish()
++                        .perform(env)
++                        .await?;
++                    continue;
++                }
++                let mut prepared = Vec::new();
++                for i in 0..count {
++                    if next(100) >= 80 {
++                        continue;
++                    }
++                    let mut from = (i + 1 + next(count as u64 - 1) as usize) % count;
++                    if writing && next(5) == 0 {
++                        from = count;
++                    }
++                    let (before, narrow) = (ZZ_RIVAL.load(SeqCst), ZZ_NARROW.load(SeqCst));
++                    let pull = at[i]
++                        .pull(Download::MinimalRanges)
++                        .from(&at[from])
++                        .prepare(env)
++                        .await?;
++                    if ZZ_RIVAL.load(SeqCst) > before {
++                        settles += 1;
++                        let kind = if ZZ_NARROW.load(SeqCst) > narrow {
++                            "narrow"
++                        } else {
++                            "wide"
++                        };
++                        println!("ZZ SETTLE mode {mode} {kind}");
++                        let (a, b) = (entries(&at[i], env).await?, entries(&at[from], env).await?);
++                        if a.is_empty() {
++                            println!("ZZ empty");
++                        }
++                        if many(&at[i], env, "it/many").await?
++                            != many(&at[from], env, "it/many").await?
++                            || many(&at[i], env, "plain/name").await?
++                                != many(&at[from], env, "plain/name").await?
++                        {
++                            facts += 1;
++                            println!(
++                                "ZZ {label} seed {seed} step {step}: mode {mode} {kind} other FACTS"
++                            );
++                        }
++                        if a != b {
++                            differ += 1;
++                            if differ < 6 {
++                                println!(
++                                    "ZZ {label} seed {seed} step {step}: only here {:?} only there {:?}",
++                                    a.difference(&b).collect::<Vec<_>>(),
++                                    b.difference(&a).collect::<Vec<_>>()
++                                );
++                            }
++                        }
++                    }
++                    prepared.push(pull);
++                }
++                for pull in prepared {
++                    pull.commit(env).await?;
++                }
++                if (writing && next(6) == 0) || step == 25 {
++                    at[count]
++                        .pull(Download::MinimalRanges)
++                        .from(&at[next(count as u64) as usize])
++                        .perform(env)
++                        .await?;
++                }
++                let trees: BTreeSet<_> = at[..count]
++                    .iter()
++                    .map(|b| b.revision().map(|r| r.tree.to_string()))
++                    .collect();
++                if !writing && trees.len() == 1 {
++                    settled = true;
++                    break;
++                }
++            }
++            late += ZZ_LATE.load(SeqCst);
++            if !settled {
++                unsettled[mode] += 1;
++            }
++            let first = entries(&at[0], env).await?;
++            for b in &at[1..count] {
++                if entries(b, env).await? != first {
++                    apart[mode] += 1;
++                    break;
++                }
++            }
++            ends.push((
++                many(&at[0], env, "it/many").await?,
++                many(&at[0], env, "plain/name").await?,
++                settled,
++            ));
++        }
++        if ends.iter().all(|e| e.2) {
++            if ends[0].0 != ends[1].0 {
++                other += 1;
++                if other < 4 {
++                    println!(
++                        "ZZ {label} seed {seed}: today {:?} new {:?}",
++                        ends[0].0, ends[1].0
++                    );
++                }
++            }
++            if ends[0].1 != ends[1].1 {
++                otherone += 1;
++            }
++        }
++    }
++    println!(
++        "ZZ {label}: {programs} programs, {retracts} retractions; settles {settles}, of heads with other entries {differ}, with other facts {facts}; unsettled today {} new {}; ending apart today {} new {}; end differs from today: many {other}, one {otherone}; late {late}",
++        unsettled[0], unsettled[second], apart[0], apart[second]
++    );
++    Ok(())
++}
++
++#[dialog_common::test]
++async fn zz_same_volatile() -> Result<()> {
++    let (session, peer) = test_session_with_peer().await;
++    let arg = |name: &str, or: u64| {
++        std::env::var(name)
++            .ok()
++            .and_then(|v| v.parse().ok())
++            .unwrap_or(or)
++    };
++    let (from, to, single, second) = (
++        arg("ZF", 1),
++        arg("ZT", 400),
++        arg("ZS", 0) == 1,
++        arg("ZM", 2) as usize,
++    );
++    same(
++        &session,
++        &peer,
++        from..to,
++        single,
++        second,
++        &format!("volatile single {single} second {second}"),
++    )
++    .await
++}
++#[dialog_common::test]
++async fn zz_same_files() -> Result<()> {
++    let root = tempfile::tempdir()?;
++    let (session, peer) = crate::helpers::filesystem_session_with_peer(root.path()).await?;
++    let arg = |name: &str, or: u64| {
++        std::env::var(name)
++            .ok()
++            .and_then(|v| v.parse().ok())
++            .unwrap_or(or)
++    };
++    same(
++        &session,
++        &peer,
++        1000..1300,
++        arg("ZS", 0) == 1,
++        arg("ZM", 2) as usize,
++        "files",
++    )
++    .await
++}
