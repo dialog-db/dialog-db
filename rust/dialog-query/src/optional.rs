@@ -319,6 +319,10 @@ impl Application for OptionalAttributeQuery {
     fn realize(&self, input: Match) -> Result<Claim, EvaluationError> {
         self.query.realize(input)
     }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        self.query.binds()
+    }
 }
 
 impl Display for OptionalAttributeQuery {

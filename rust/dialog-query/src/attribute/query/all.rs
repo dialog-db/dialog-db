@@ -9,8 +9,8 @@ use crate::formula::number::Numeric;
 use crate::hydration;
 use crate::matching::{Asked, Reach, by_places, reads_several};
 use crate::proposition::slots::Slot;
-use crate::query::Application;
 use crate::query::Output;
+use crate::query::{Application, distinct};
 use crate::schema::estimate_cost;
 use crate::selection::{Match, Part, Scanned, Selection, Standing};
 use crate::type_system::{IntervalBound, Primitive, Type as Kind};
@@ -1217,6 +1217,17 @@ impl Application for AttributeQueryAll {
 
     fn bindings(&self, claim: &Claim) -> Option<Match> {
         AttributeQueryAll::bindings(self, claim)
+    }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        Some(distinct([
+            self.the().name(),
+            self.of().name(),
+            self.is().name(),
+            self.cause().name(),
+            self.layer().name(),
+            self.deduced().name(),
+        ]))
     }
 }
 

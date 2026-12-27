@@ -8,6 +8,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_notation::live::{Live, Reader, Standing};
+use dialog_repository::Download;
 
 #[path = "support/session.rs"]
 mod session;
@@ -116,7 +117,7 @@ impl Asked {
 /// and goes on doing so as further values are written and taken back.
 #[dialog_common::test]
 async fn it_counts_what_the_head_names_whatever_else_is_read() -> Result<()> {
-    for layer in ["", ":in :memory"] {
+    for layer in ["", ":in :session"] {
         let read = |premise: &str| match layer {
             "" => premise.to_string(),
             _ => premise.replacen(")", " :in _)", 1),
@@ -214,5 +215,79 @@ async fn it_counts_the_combinations_of_two_folds_in_one_head() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A claim two replicas each wrote, merged, is one: a `count` takes it once,
+/// asked anew and live, on both replicas and whichever pulls first. The
+/// notation writes no `sum` and no `avg` in a rule; a [`Fold`] of them is held
+/// to the same in `it_folds_a_claim_two_replicas_wrote_once` of
+/// `dialog-repository`.
+///
+/// [`Fold`]: dialog_query::Fold
+#[dialog_common::test]
+async fn it_counts_a_claim_two_replicas_wrote_once() -> Result<()> {
+    const SELECT: &str = "(select (firm:1 :s/{} ?n))";
+    let claims = r#"
+        (claim (:s/works* entity) :app.s/works) (claim (:s/pay natural) :app.s/pay)
+        (claim (:s/count natural) :app.s/count) (claim (:s/pays natural) :app.s/pays)
+        (claim (:s/paid natural) :app.s/paid) (claim (:s/heads natural) :app.s/heads)
+        (deduce (?f :s/count (count ?w)) (?f :s/works* ?w))
+        (deduce (?f :s/pays (count ?p)) (?f :s/works* ?w) (?w :s/pay ?p))
+        (deduce {:when #{(?f :s/works* ?w) (?w :s/pay ?p)}
+                 :assert #{(?f :s/paid (count ?p)) (?f :s/heads (count ?w))}})"#;
+    let both = "(assert (firm:1 :s/works* w:1)) (assert (w:1 :s/pay 10))
+                (assert (firm:1 :s/works* w:2)) (assert (w:2 :s/pay 40))";
+    // `w:3` is paid what `w:1` is.
+    let mine = "(assert (firm:1 :s/works* w:3)) (assert (w:3 :s/pay 10))";
+    let expected = [("count", 3), ("pays", 2), ("paid", 3), ("heads", 3)];
+    let mut wrong = Vec::new();
+    for swapped in [false, true] {
+        let (mut one, mut other) = Notebook::open_two().await?;
+        one.submit(claims).await?;
+        other.submit(claims).await?;
+        let mut asked = Vec::new();
+        for (name, _) in expected {
+            let select = SELECT.replace("{}", name);
+            let mut kept = Asked::new(&mut one, name, select)?;
+            kept.poll(&one.operator).await?;
+            asked.push(kept);
+        }
+        one.submit(both).await?;
+        one.submit(mine).await?;
+        other.submit(both).await?;
+        for kept in &mut asked {
+            kept.poll(&one.operator).await?;
+        }
+        if swapped {
+            pull(&other, &one).await?;
+            pull(&one, &other).await?;
+        } else {
+            pull(&one, &other).await?;
+            pull(&other, &one).await?;
+        }
+        for (kept, (name, value)) in asked.iter_mut().zip(expected) {
+            kept.poll(&one.operator).await?;
+            let (here, _) = one.submit(&kept.select).await?;
+            let (there, _) = other.submit(&kept.select).await?;
+            let right = here.join("").contains(&format!(" {value}"));
+            if here != kept.held || here != there || !right {
+                wrong.push(format!(
+                    "{name}, for {value}: anew {here:?}, live {:?}, on the other {there:?}",
+                    kept.held
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// `into` pulls what `from` committed, as a peer's.
+async fn pull(into: &Notebook, from: &Notebook) -> Result<()> {
+    let upstream = into.branch.set_upstream(&from.branch);
+    upstream.perform(&into.operator).await?;
+    let pull = into.branch.pull(Download::MinimalRanges);
+    pull.perform(&into.operator).await?;
     Ok(())
 }

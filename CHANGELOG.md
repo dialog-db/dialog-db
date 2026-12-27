@@ -3724,13 +3724,16 @@ What this changes for you:
   head it gives what `count-distinct` gives. So a stored 2.5 and 2 that an
   `integer` claim both reads as `2` count 1, as a select answers one row.
 - Two folds in one head are over the combinations of both variables.
-- A `sum` or an `avg` of a rule adds a value once unless its head names what
-  tells two apart: a total of salaries grouped by the department alone adds two
-  equal salaries once.
+- A `sum` or an `avg` of a rule, which Rust writes and the notation does not,
+  adds a value once unless its head names what tells two apart: a total of
+  salaries grouped by the department alone adds two equal salaries once.
 - In Rust, a `query::Fold` is over what its two queries select. A sum of salaries
   whose query selects the person adds two people paid the same; one that selects
   the salary alone adds it once. `Fold::new` now asks that both queries are an
   `Application`.
+  That holds for every query of Dialog's own and for those `#[derive(Concept)]`
+  and `#[derive(Formula)]` make. An `Application` you write says what it selects
+  by `Application::binds`; each of its rows is counted until it does.
 - `Reduce` by itself folds every row it is given, as before. `Reduce::over` names
   what tells its rows apart, and is a new public field of the same name.
 - `ReduceSpec` and `ReduceEntry` have a new field, `with`, empty unless one of
