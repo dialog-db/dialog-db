@@ -1,42 +1,120 @@
 # Metaprogramming
 
-The [Definitions](./definitions.md) chapter followed Bob's effect down to what Dialog stores. One step on that way, [expanding](./definitions.md#expanding), turned `effect` into `induce`, and the chapter said in passing that expanding is done by rules. This chapter is about those rules. They are ordinary rules, and an app can write its own.
+In [Definitions](./definitions.md#bobs-list), Bob wrote an effect that flips whether an item is done. This chapter starts on the day he needs that effect a second time.
 
-## A form of Ana's own
+## The same effect twice
 
-Ana writes the notes app for her team. She wants to write `(app/greet person:ada "Hello")` in place of the assertion it stands for. She says what the form means with a **rule about syntax**:
-
-```clj
-(claim (:app/greeting text) :demo.app/greeting)
-
-(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
-  (?form :syntax-form `(app/greet ?who ?text)))
-```
-
-Read it as any rule: where a form `?form` has the shape `(app/greet ?who ?text)`, that form expands to `(assert (?who :app/greeting ?text))`.
-
-**In:**
+Some things Bob buys every week. He wants a second checkbox on each item, so that he can mark those and put them back on the list on Monday. That takes a flag, and a command that asks for it to be flipped:
 
 ```clj
-(app/greet person:ada "Hello")
+(claim :grocery/weekly :the demo.grocery/weekly :as boolean)
+(claim :grocery/toggle-weekly :the demo.grocery/toggle-weekly :as {:item entity})
 ```
 
-**Out:**
+It also takes an effect. Bob copies the one he has and changes the names:
 
 ```clj
-(assert (person:ada :app/greeting "Hello"))
+(effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
+  (?item :grocery/done ?done)
+  (?done boolean-not ?flipped)
+  (assert (?item :grocery/done ?flipped)))
+
+(effect (_ :grocery/toggle-weekly! {:item ?item})
+  (?item :grocery/weekly ?weekly)
+  (?weekly boolean-not ?flipped)
+  (assert (?item :grocery/weekly ?flipped)))
 ```
 
-The rule is stored and synced like every other rule. Ben works in the same space on another laptop. After the next sync he can write `app/greet` too.
+It works, but Bob now has one idea written down twice: *when this command arrives, flip that flag*. Only the command and the flag differ. A third flag would make a third copy, and if the idea turns out to have a mistake in it, he will have to find and mend every one.
 
-Ben can write the form without a claim of `:app/greeting`. A name in what a rule writes means what its author's claims say, so Ana's rule writes `demo.app/greeting` wherever it is used. A name that none of her claims declares is refused when she writes the rule. If Ben has an `:app/greeting` of his own, claimed for something else, the two stay apart. To let the user choose the relation, take it as a part of the form:
+He would rather write only what differs:
 
 ```clj
-(concept (?form :syntax-expansion* `(assert (?who ?relation ?text)))
-  (?form :syntax-form `(app/greet-as ?relation ?who ?text)))
+(app/toggle :grocery/toggle-weekly! :grocery/weekly)
 ```
 
-A name the form passes means what the text that wrote the form says.
+Dialog answers that nothing says what this is. So Bob says it.
+
+## Saying what a form means
+
+He starts from the two things he already has. The first is the line he wants to write. He puts a variable wherever one use will differ from the next:
+
+```clj
+(app/toggle ?command ?flag)
+```
+
+The second is the effect that line should stand for, with the same two variables where the names were:
+
+```clj
+(effect (_ ?command {:item ?item})
+  (?item ?flag ?value)
+  (?value boolean-not ?flipped)
+  (assert (?item ?flag ?flipped)))
+```
+
+What is left is to say that the first becomes the second. Bob has said things of this kind before. His `:grocery/item` was a rule: where an item has a name and a done flag, it has a record of both. This is a rule too: where a form is written like the first, it expands to the second.
+
+```clj
+(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                     (?item ?flag ?value)
+                                     (?value boolean-not ?flipped)
+                                     (assert (?item ?flag ?flipped))))
+  (?form :syntax-form `(app/toggle ?command ?flag)))
+```
+
+It reads like the rules before it. The premise, at the bottom, finds something and fills the variables. The fact at the top is asserted for as long as the premise is met. What it finds is a piece of Bob's own code, a **form**, where `:grocery/item` found groceries. `:syntax-form` holds how the form is written, and `:syntax-expansion*` what it becomes.
+
+The backtick is the one new mark. It says that the form after it is a value, to be matched or built, and not something to carry out. The effect in the rule is not an effect yet. It is the text of one, with two places to fill.
+
+A rule like this is a **rule about syntax**. Other languages call it a macro.
+
+## One use, step by step
+
+With the rule in place, Bob writes his line again:
+
+```clj
+(app/toggle :grocery/toggle-weekly! :grocery/weekly)
+```
+
+Dialog reads it and has a form. It has no meaning for `app/toggle` of its own, so it gives the form to the rules, as a fact like any other. The entity, `form:F` here, is a hash of the form, and the value is the form as Bob wrote it:
+
+```clj
+(form:F :syntax-form `(app/toggle :grocery/toggle-weekly! :grocery/weekly))
+```
+
+That is what the rule's premise asks for. The pattern is laid over the value, part by part:
+
+| The pattern | What Bob wrote | |
+|---|---|---|
+| `app/toggle` | `app/toggle` | the same, so the rule applies |
+| `?command` | `:grocery/toggle-weekly!` | fills `?command` |
+| `?flag` | `:grocery/weekly` | fills `?flag` |
+
+With both filled, the premise is met and the rule asserts its fact. The form has an expansion, and Dialog puts it where the line stood:
+
+```clj
+(effect (_ :grocery/toggle-weekly! {:item ?item})
+  (?item :grocery/weekly ?value)
+  (?value boolean-not ?flipped)
+  (assert (?item :grocery/weekly ?flipped)))
+```
+
+Nothing filled `?item`, `?value` and `?flipped`, because they are not in the pattern. They are the effect's own variables, and pass through as variables. Dialog renames them at each use, so that they never mix with a variable of the text around them. They are shown here by the names Bob gave them.
+
+From here on it is the road Bob's first effect took. `effect` expands in its turn, to an `induce`, the names are resolved through his claims, and the rule is compiled and stored.
+
+The result is the copy he wrote by hand, and that can be taken literally. A definition is [named by what it means](./definitions.md#names-types-and-order), and these two mean the same, so they are one rule with one name. Bob can delete both effects from his text and write two lines in their place:
+
+```clj
+(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)
+(app/toggle :grocery/toggle-weekly! :grocery/weekly)
+```
+
+## The tap that does nothing
+
+Bob adds the second checkbox to his view and taps it for the eggs. Nothing happens.
+
+The eggs were on the list before there was a weekly flag. They have no `:grocery/weekly`, so the premise `(?item ?flag ?value)` finds nothing, and an effect whose premises find nothing writes nothing. The effect he copied by hand had the same mistake. The difference is that now there is one place to mend it.
 
 ## Forms are facts
 

@@ -6,10 +6,49 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Severity};
+use dialog_notation::{Analyzer, Error, Severity, Step};
 
 #[path = "support/driven.rs"]
 mod driven;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// Bob's list, from the chapter on definitions, and his second flag.
+const LIST: &str = r#"
+(claim (:grocery/name text) :demo.grocery/name)
+(claim (:grocery/done boolean) :demo.grocery/done)
+(claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)
+(claim (:grocery/weekly boolean) :demo.grocery/weekly)
+(claim (:grocery/toggle-weekly {:item entity}) :demo.grocery/toggle-weekly)
+"#;
+
+/// The effect Bob has, and the copy he makes of it.
+const COPIED: &str = r#"
+(effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
+  (?item :grocery/done ?done)
+  (?done boolean-not ?flipped)
+  (assert (?item :grocery/done ?flipped)))
+
+(effect (_ :grocery/toggle-weekly! {:item ?item})
+  (?item :grocery/weekly ?weekly)
+  (?weekly boolean-not ?flipped)
+  (assert (?item :grocery/weekly ?flipped)))
+"#;
+
+const TOGGLE: &str = r#"
+(concept (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                      (?item ?flag ?value)
+                                      (?value boolean-not ?flipped)
+                                      (assert (?item ?flag ?flipped))))
+  (?form :syntax-form `(app/toggle ?command ?flag)))
+"#;
+
+const TOGGLED: &str = r#"
+(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)
+(app/toggle :grocery/toggle-weekly! :grocery/weekly)
+"#;
 
 const GREET: &str = r#"
 (claim (:app/greeting text) :demo.app/greeting)
@@ -164,5 +203,90 @@ async fn it_warns_of_two_rules_for_one_form() -> Result<()> {
         ([].as_slice(), 1),
         "{second}"
     );
+    Ok(())
+}
+
+/// The entities of the effects `text` defines.
+async fn effects(text: &str) -> Result<Vec<String>> {
+    let checked = driven::check(&Analyzer::new()?, text).await?;
+    assert_eq!(checked.refusals().count(), 0, "{text}");
+    let induced = checked.steps().into_iter().filter_map(|step| match step {
+        Step::Induce(rule) => Some(rule.this().to_string()),
+        _ => None,
+    });
+    let mut induced: Vec<String> = induced.collect();
+    induced.sort();
+    Ok(induced)
+}
+
+/// Before the rule, nothing says what Bob's line is. With it, the line comes
+/// to the effect the chapter shows, whose own variables it shows by the names
+/// the rule gives them.
+#[dialog_common::test]
+async fn it_expands_a_toggle_to_its_effect() -> Result<()> {
+    let line = "(app/toggle :grocery/toggle-weekly! :grocery/weekly)";
+    let (refused, _) = said(&format!("{LIST} {line}")).await?;
+    assert!(
+        matches!(refused.as_slice(), [Error::Unknown(..)]),
+        "{refused:?}"
+    );
+
+    let shown = driven::one(
+        r#"
+(effect (_ :grocery/toggle-weekly! {:item ?item})
+  (?item :grocery/weekly ?value)
+  (?value boolean-not ?flipped)
+  (assert (?item :grocery/weekly ?flipped)))"#,
+    )
+    .to_string();
+    let made = made(&[TOGGLE], line).await?;
+    let [made] = made.as_slice() else {
+        panic!("one expansion: {made:?}");
+    };
+    // A variable of the expansion's own is `?item-`, and a tag of the use.
+    let (before, _) = made.split_once("})").expect("a trigger");
+    let (_, tag) = before.split_once("?item-").expect("a renamed variable");
+    assert_eq!(made.replace(&format!("-{tag}"), ""), shown);
+    Ok(())
+}
+
+/// The two lines define the two effects Bob wrote by hand, and no others.
+#[dialog_common::test]
+async fn it_defines_the_effects_written_by_hand() -> Result<()> {
+    let by_hand = effects(&format!("{LIST} {COPIED}")).await?;
+    assert_eq!(by_hand.len(), 2);
+    assert_eq!(
+        effects(&format!("{LIST} {TOGGLE} {TOGGLED}")).await?,
+        by_hand
+    );
+    Ok(())
+}
+
+/// A tap flips a flag an item has, and does nothing for an item that was on
+/// the list before there was the flag, by the copy and by the rule alike.
+#[dialog_common::test]
+async fn it_flips_a_flag_only_where_there_is_one() -> Result<()> {
+    for written in [COPIED.to_string(), format!("{TOGGLE} {TOGGLED}")] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&format!("{LIST} {written}")).await?;
+        notebook
+            .submit(
+                r#"
+(assert (item:2 :grocery/name "Eggs" :grocery/done false))
+(assert (item:3 :grocery/name "Bread" :grocery/weekly false))"#,
+            )
+            .await?;
+        for tap in [
+            "(:grocery/toggle! {:item item:2})",
+            "(:grocery/toggle-weekly! {:item item:2})",
+            "(:grocery/toggle-weekly! {:item item:3})",
+        ] {
+            notebook.submit(tap).await?;
+        }
+        let done = notebook.submit("(select (?item :grocery/done ?done))");
+        assert_eq!(done.await?.0, ["(item:2 :grocery/done true)"]);
+        let weekly = notebook.submit("(select (?item :grocery/weekly ?weekly))");
+        assert_eq!(weekly.await?.0, ["(item:3 :grocery/weekly true)"]);
+    }
     Ok(())
 }
