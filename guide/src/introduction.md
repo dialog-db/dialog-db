@@ -54,9 +54,16 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 8. [Identity and Capabilities](./identity.md): who may read and write, and how a remote peer checks.
 9. [Sync](./sync.md): how Alice's and Bob's replicas converge.
 10. [Queries](./queries.md): how an app asks questions of all this.
-11. [Layers and Commands](./layers.md): facts that are not stored or synced, and how an app asks for a change.
-12. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
-13. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
+11. [The Data Model](./model.md): the grocery list as an app, begun: claims, questions, and rules that derive what follows from what was written.
+12. [Commands and Effects](./commands.md): how an app asks for a change, and how the list says what the request means.
+13. [The View](./view.md): the page as one more thing derived from the facts, and how a change comes back as one edit.
+14. [Sharing the List](./sharing.md): personas, profiles and peers, what reaches Alice, and what two people writing at once come to.
+15. [Layers](./layers.md): facts that stay on one device, and a rule that reads them beside the shared list.
+16. [Channels](./channels.md): where a command is and how long it lasts, and how the list asks something of the world outside.
+17. [When Both Change Something](./converging.md): what two people writing one thing at once come to, and how the data model decides it.
+18. [Joining Two Apps](./adapting.md): another app's facts joined to the list by rules, and choosing what an item is.
+19. [Definitions](./definitions.md): how a claim, a rule, an effect and a view get from text to what Dialog stores.
+20. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
 
 <div class="aside">
 

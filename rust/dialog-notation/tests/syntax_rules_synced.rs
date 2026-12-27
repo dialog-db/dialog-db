@@ -53,10 +53,10 @@ fn trees(texts: &[&str]) -> Result<Vec<Syntax>> {
 }
 
 /// The claim of the relation `app/do` reaches its result through.
-const CLAIM: &str = "(claim (:app.do/part* any) :app.do.form/part)";
+const CLAIM: &str = "(claim :app.do/part* :the app.do.form/part :as any)";
 
 /// What the author of [`GREET`] claims.
-const GREETING: &str = "(claim (:app/greeting text) :demo.app/greeting)";
+const GREETING: &str = "(claim :app/greeting :the demo.app/greeting :as text)";
 
 /// A greeting is the write of a fact, its relation one of the author's.
 const GREET: &str = "(deduce {
@@ -314,8 +314,8 @@ async fn held(branch: &Branch, the: &str, env: &Env) -> Result<Vec<String>> {
 }
 
 /// What a document that uses the forms claims.
-const NAMES: &str = "(claim (:app/greeting text) :demo.app/greeting)
-(claim (:app/name text) :demo.app/name)";
+const NAMES: &str = "(claim :app/greeting :the demo.app/greeting :as text)
+(claim :app/name :the demo.app/name :as text)";
 
 /// A document defines what a form stands for, and a document on another
 /// replica uses the form. Nothing but the two documents and the sync between
@@ -380,8 +380,8 @@ async fn it_uses_a_form_that_a_document_on_another_replica_defined() -> Result<(
 async fn it_writes_the_users_relation_where_the_form_passes_its_name() -> Result<()> {
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;
-    let defines = "(claim (:app/greeting text) :demo.app/greeting)
-        (concept (?form :syntax-expansion* `(assert (?who ?rel ?text)))
+    let defines = "(claim :app/greeting :the demo.app/greeting :as text)
+        (assert (?form :syntax-expansion* `(assert (?who ?rel ?text)))
           (?form :syntax-form `(app/greet-as ?rel ?who ?text)))
         (app/greet-as :app/greeting person:ada \"by the author\")";
     let (checked, _) = run(&mut author, &origin.branch, defines, &origin.writer).await?;
@@ -389,7 +389,7 @@ async fn it_writes_the_users_relation_where_the_form_passes_its_name() -> Result
 
     let (reader, branch) = origin.replica().await?;
     let mut user = Analyzer::new()?;
-    let uses = "(claim (:app/greeting text) :other.app/salute)
+    let uses = "(claim :app/greeting :the other.app/salute :as text)
         (app/greet-as :app/greeting person:bob \"by the user\")";
     let (checked, _) = run(&mut user, &branch, uses, &reader).await?;
     assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
@@ -415,7 +415,7 @@ async fn it_writes_the_authors_relation_on_another_replica() -> Result<()> {
     run(&mut author, &origin.branch, &text, &origin.writer).await?;
 
     let (reader, branch) = origin.replica().await?;
-    let salute = "(claim (:app/greeting text) :other.app/salute)";
+    let salute = "(claim :app/greeting :the other.app/salute :as text)";
     for text in [format!("{salute}\n{}", FORMS[0]), FORMS[1].to_string()] {
         let (checked, _) = run(&mut Analyzer::new()?, &branch, &text, &reader).await?;
         assert!(
@@ -450,7 +450,7 @@ async fn it_uses_the_rules_of_the_text_beside_those_stored() -> Result<()> {
     assert_eq!(held(&branch, "demo.app/greeting", &session).await?, greeted);
 
     let before = branch.revision();
-    let typed = "(claim (:app.do/part* text) :app.do.form/part)";
+    let typed = "(claim :app.do/part* :the app.do.form/part :as text)";
     let text = format!("{typed}\n{}\n{}\n(app/hail person:7)", DO[1], DO[2]);
     let checked = check(&analyzer, &branch, &text, &session).await?;
     let refused: Vec<_> = checked.refusals().map(|refused| &refused.path).collect();
@@ -493,7 +493,7 @@ async fn it_writes_what_is_said_of_a_rule_about_syntax_beside_it() -> Result<()>
     let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
     let entity = stored(&tree(GREET)?, &[tree(GREETING)?])?.entity().clone();
     let said = |said: &str| GREET.replace("}})", &format!("}}}} {said})"));
-    let own = "(claim (:my/tag* text) :demo.my/tag)";
+    let own = "(claim :my/tag* :the demo.my/tag :as text)";
     let text = format!(
         "{GREETING} {own} {} {} (app/greet person:1 \"hi\")",
         said(r#"@name :app/greeted @my/tag* "a", "b""#),
@@ -545,9 +545,10 @@ async fn it_writes_what_is_said_of_a_rule_about_syntax_beside_it() -> Result<()>
 /// which `{}` stands.
 const NAMING: &str = "(deduce {
   :when   #{(?f :syntax-form `(app/pair ?b ?c))}
-  :assert #{(?f :syntax-expansion* `(deduce (?t ?b ?x) {} (?t ?c ?x)))}})";
+  :assert #{(?f :syntax-expansion* `(deduce {:when #{(?t ?c ?x)} :assert #{(?t ?b ?x)} {}}))}})";
 
-const PAIRED: &str = "(claim (:app/copy* text) :demo.app/copy) (app/pair :app/copy* :app/greeting)";
+const PAIRED: &str =
+    "(claim :app/copy* :the demo.app/copy :as text) (app/pair :app/copy* :app/greeting)";
 
 /// A name among the parts of the rule a template writes is refused where the
 /// template is written, and nothing of the text lands.
@@ -575,6 +576,68 @@ async fn it_refuses_a_rule_about_syntax_that_names_what_it_writes_inside() -> Re
     let applied = apply(&mut analyzer, &branch, &checked, &reader).await;
     assert!(matches!(applied, Err(ApplyError::Refused(_))));
     assert_eq!(branch.revision(), before);
+    Ok(())
+}
+
+/// One whose template writes a rule in the short form of `deduce`, or a
+/// `deduce*`, is refused where the template is written: every use of it would
+/// be. Nothing of the text lands.
+#[dialog_common::test]
+async fn it_refuses_a_rule_about_syntax_that_writes_a_short_deduce() -> Result<()> {
+    let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
+    let before = branch.revision();
+    for (word, rest) in [
+        ("deduce", "(?t ?b ?x) (?t ?c ?x)"),
+        ("deduce", "(?t :app/greeting ?x) (?t ?c ?x)"),
+        ("deduce*", "[(?t ?b ?x)] (?t ?c ?x)"),
+        ("deduce", "?b ?c"),
+        ("deduce*", "?b ?c"),
+    ] {
+        let made = format!("({word} {rest})");
+        let text = format!(
+            "{GREETING} (deduce {{:when   #{{(?f :syntax-form `(app/pair ?b ?c))}}
+                                  :assert #{{(?f :syntax-expansion* `{made})}}}})"
+        );
+        let mut analyzer = Analyzer::new()?;
+        for checked in [
+            check(&analyzer, &branch, &text, &reader).await?,
+            check_forms(&analyzer, &branch, &text, &reader).await?,
+        ] {
+            let refusals: Vec<_> = checked.refusals().collect();
+            assert!(
+                matches!(refusals.as_slice(), [said] if matches!(said.refusal, Some(Error::Retired(..)))),
+                "{made}: {refusals:?}"
+            );
+            assert!(!(checked.steps().iter()).any(|step| matches!(step, Step::Syntax(_))));
+        }
+        let checked = check(&analyzer, &branch, &text, &reader).await?;
+        let applied = apply(&mut analyzer, &branch, &checked, &reader).await;
+        assert!(matches!(applied, Err(ApplyError::Refused(_))));
+        assert_eq!(branch.revision(), before);
+    }
+    Ok(())
+}
+
+/// One that a peer stored is refused where it is used, and stops nothing else:
+/// the branch opens, and a form beside it that no such rule takes lands.
+#[dialog_common::test]
+async fn it_refuses_the_use_of_a_stored_rule_that_writes_a_short_deduce() -> Result<()> {
+    let short = NAMING.replace(
+        "{:when #{(?t ?c ?x)} :assert #{(?t ?b ?x)} {}}",
+        "(?t ?b ?x) (?t ?c ?x)",
+    );
+    let (reader, branch) = replica(vec![stored(&tree(&short)?, &[])?]).await?;
+    let mut analyzer = Analyzer::new()?;
+    let used = format!("{GREETING} {PAIRED}");
+    let checked = check(&analyzer, &branch, &used, &reader).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refusals.as_slice(), [said] if matches!(said.refusal, Some(Error::Retired(..)))),
+        "{refusals:?}"
+    );
+    let beside = format!("{GREETING} (assert (person:1 :app/greeting \"hi\"))");
+    let (checked, _) = run(&mut analyzer, &branch, &beside, &reader).await?;
+    assert_eq!(checked.refusals().count(), 0, "{:?}", checked.diagnostics());
     Ok(())
 }
 
@@ -680,7 +743,7 @@ async fn it_refuses_what_cannot_be_said_of_a_rule_about_syntax() -> Result<()> {
 async fn it_keeps_the_name_of_a_form_no_rule_takes() -> Result<()> {
     let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
     let text = format!(
-        "{GREETING} (claim (:app/seen text) :demo.app/seen) {GREET}
+        "{GREETING} (claim :app/seen :the demo.app/seen :as text) {GREET}
          (effect (?p :app/greeting ?g) @name :app/see (assert (?p :app/seen ?g)))"
     );
     let checked = check(&Analyzer::new()?, &branch, &text, &reader).await?;
@@ -692,23 +755,23 @@ async fn it_keeps_the_name_of_a_form_no_rule_takes() -> Result<()> {
 }
 
 /// Bob's list, and the rule that writes his effects.
-const LIST: &str = "(claim (:grocery/done boolean) :demo.grocery/done)
-  (claim (:grocery/note* text) :demo.grocery/note)
-  (claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)";
-const ONES: &str = "(claim (:app/one* boolean) :demo.app/one)
-  (claim (:app/two* boolean) :demo.app/two)";
-const TOGGLE: &str = "(concept (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
-                                      (?item ?flag ?value)
-                                      (?value boolean-not ?flipped)
-                                      (assert (?item ?flag ?flipped))))
+const LIST: &str = "(claim :grocery/done :the demo.grocery/done :as boolean)
+  (claim :grocery/note* :the demo.grocery/note :as text)
+  (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})";
+const ONES: &str = "(claim :app/one* :the demo.app/one :as boolean)
+  (claim :app/two* :the demo.app/two :as boolean)";
+const TOGGLE: &str = "(assert (?form :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                     (?item ?flag ?value)
+                                     (?value boolean-not ?flipped)
+                                     (assert (?item ?flag ?flipped))))
   (?form :syntax-form `(app/toggle ?command ?flag)))";
 /// One that gives a premise, and one that gives two concepts.
-const OPEN: &str = "(concept (?form :syntax-expansion* `(?item :grocery/done false))
+const OPEN: &str = "(assert (?form :syntax-expansion* `(?item :grocery/done false))
   (?form :syntax-form `(app/open ?item)))";
 const BOTH: &str = "(deduce {
   :when   #{(?form :syntax-form `(app/both ?one ?two))}
-  :assert #{(?form :syntax-expansion* `(concept (?a ?one ?x) (?a :grocery/done ?x)))
-            (?form :syntax-expansion* `(concept (?b ?two ?y) (?b :grocery/done ?y)))}})";
+  :assert #{(?form :syntax-expansion* `(assert (?a ?one ?x) (?a :grocery/done ?x)))
+            (?form :syntax-expansion* `(assert (?b ?two ?y) (?b :grocery/done ?y)))}})";
 
 /// The facts `checked` writes of Dialog's own relations, `@name` and
 /// `@description`, by what each is about.
@@ -796,8 +859,8 @@ async fn it_says_of_each_definition_what_is_said_of_the_form() -> Result<()> {
     );
     let named: BTreeSet<Entity> = told_of(&checked).into_iter().map(|(of, _)| of).collect();
     let by_hand = format!(
-        "{LIST} {ONES} (concept (?a :app/one* ?x) @name :app/pair (?a :grocery/done ?x))
-         (concept (?b :app/two* ?y) @name :app/pair (?b :grocery/done ?y))"
+        "{LIST} {ONES} (assert (?a :app/one* ?x) @name :app/pair (?a :grocery/done ?x))
+         (assert (?b :app/two* ?y) @name :app/pair (?b :grocery/done ?y))"
     );
     let by_hand = check(&Analyzer::new()?, &branch, &by_hand, &reader).await?;
     let expected: BTreeSet<Entity> = told_of(&by_hand).into_iter().map(|(of, _)| of).collect();
@@ -814,12 +877,12 @@ async fn it_says_of_the_definition_alone_what_is_said_beside_a_write() -> Result
     let kept = "(deduce {
       :when   #{(?form :syntax-form `(app/kept ?one))}
       :assert #{(?form :syntax-expansion* `(assert (item:1 :grocery/done true)))
-                (?form :syntax-expansion* `(concept (?b ?one ?y) (?b :grocery/done ?y)))}})";
+                (?form :syntax-expansion* `(assert (?b ?one ?y) (?b :grocery/done ?y)))}})";
     let (reader, branch) = replica(vec![stored(&tree(kept)?, &[])?]).await?;
     let mut analyzer = Analyzer::new()?;
     let text = format!("{LIST} {ONES} (app/kept :app/one* @name :app/kept)");
     let by_hand =
-        format!("{LIST} {ONES} (concept (?b :app/one* ?y) @name :app/kept (?b :grocery/done ?y))");
+        format!("{LIST} {ONES} (assert (?b :app/one* ?y) @name :app/kept (?b :grocery/done ?y))");
     let by_hand = check(&analyzer, &branch, &by_hand, &reader).await?;
     let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
     assert!(
@@ -837,7 +900,7 @@ async fn it_says_of_the_definition_alone_what_is_said_beside_a_write() -> Result
 /// both is said twice of one form, and refused as it is by hand.
 #[dialog_common::test]
 async fn it_keeps_what_is_said_inside_a_form_beside_what_is_said_around_it() -> Result<()> {
-    let pass = "(deduce (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
+    let pass = "(assert (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
     let (reader, branch) = replica(vec![stored(&tree(pass)?, &[])?]).await?;
     let used = |inside: &str, around: &str| {
         format!(
@@ -910,7 +973,7 @@ async fn it_refuses_at_its_place_what_cannot_be_said_of_a_form_a_rule_takes() ->
 /// takes: each has the name, and a retraction by it takes them all.
 #[dialog_common::test]
 async fn it_names_every_effect_a_premise_of_two_meanings_gives() -> Result<()> {
-    let noted = "(concept (?form :syntax-expansion* `(?item :grocery/note* \"x\"))
+    let noted = "(assert (?form :syntax-expansion* `(?item :grocery/note* \"x\"))
       (?form :syntax-form `(app/open ?item)))";
     let rules = vec![stored(&tree(OPEN)?, &[])?, stored(&tree(noted)?, &[])?];
     let (reader, branch) = replica(rules).await?;
@@ -972,7 +1035,7 @@ async fn it_refuses_what_is_said_of_a_form_that_comes_to_no_definition() -> Resu
 #[dialog_common::test]
 async fn it_leaves_out_what_a_stored_rule_marks() -> Result<()> {
     let person =
-        "(deduce (?f :syntax-expansion* `(assert (?p :app/name ?name :app/nick (option ?nick))))
+        "(assert (?f :syntax-expansion* `(assert (?p :app/name ?name :app/nick (option ?nick))))
         (?f :syntax-form `(app/person {:who ?p :name ?name :nick (option ?nick)})))";
     let rule = stored(&tree(person)?, &[])?;
     let forms = "(app/person {:who person:1 :name \"Ada\"})
@@ -981,8 +1044,8 @@ async fn it_leaves_out_what_a_stored_rule_marks() -> Result<()> {
         let (reader, branch) = replica(vec![rule.clone()]).await?;
         let mut analyzer = Analyzer::new()?;
         let text = format!(
-            "(claim (:app/name text) :demo.app/name)
-             (claim (:app/nick {kind}) :demo.app/nick)
+            "(claim :app/name :the demo.app/name :as text)
+             (claim :app/nick :the demo.app/nick :as {kind})
              {forms}"
         );
         let checked = check(&analyzer, &branch, &text, &reader).await?;
@@ -1153,7 +1216,7 @@ async fn it_refuses_an_approval_that_a_stored_rule_makes() -> Result<()> {
     ] {
         let before = branch.revision();
         let text = format!(
-            "(claim (:app/fine* entity) :dialog.syntax/approved-with)\n(app/do-both {said})"
+            "(claim :app/fine* :the dialog.syntax/approved-with :as entity)\n(app/do-both {said})"
         );
         let mut analyzer = Analyzer::new()?;
         let checked = check(&analyzer, &branch, &text, &reader).await?;
@@ -1286,7 +1349,7 @@ async fn it_asks_a_remote_nothing_for_the_send_of_a_page() -> Result<()> {
     let mut author = Analyzer::new()?;
     let greet = format!("{GREETING}\n{GREET}");
     run(&mut author, &origin.branch, &greet, &origin.writer).await?;
-    let claims = "(claim (:item/rename {:item entity :title text}) :demo.item/rename)";
+    let claims = "(claim :item/rename :the demo.item/rename :as {:item entity :title text})";
     for order in Order::ALL {
         let (reader, branch) = origin.replica().await?;
         let env = Counting::new(reader);
@@ -1343,7 +1406,7 @@ async fn it_checks_form_by_form_by_the_rules_a_branch_stores() -> Result<()> {
 /// rule that is bad beside it arrives, which is what takes no part.
 #[dialog_common::test]
 async fn it_applies_a_document_again_beside_a_newer_rule() -> Result<()> {
-    let claims = "(claim (:app.pair/a* any) :app.pair/a)\n(claim (:app.pair/b* any) :app.pair/b)";
+    let claims = "(claim :app.pair/a* :the app.pair/a :as any)\n(claim :app.pair/b* :the app.pair/b :as any)";
     let pair = |this: &str, other: &str| {
         format!(
             "(deduce {{
@@ -1658,8 +1721,8 @@ async fn it_tests_a_part_by_a_stored_rule_as_by_a_written_one() -> Result<()> {
 async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
     let claims = trees(&[
         CLAIM,
-        "(claim (:do/all any) :app.do.form/all)",
-        "(claim (:do/other any) :app.do-form/all)",
+        "(claim :do/all :the app.do.form/all :as any)",
+        "(claim :do/other :the app.do-form/all :as any)",
     ])?;
     let all = tree(
         "(deduce {:when   #{(?f :syntax-form `(app/do ... ?parts)) (?f :app.do/part* ?p)}
@@ -1706,7 +1769,7 @@ async fn it_reads_a_relation_of_one_value_by_a_stored_rule() -> Result<()> {
 /// rules say of it. In a text of its own it is refused where it is written.
 #[dialog_common::test]
 async fn it_sets_aside_a_stored_rule_that_does_not_end() -> Result<()> {
-    let claims = trees(&["(claim (:my/depth* any) :my.app/depth)"])?;
+    let claims = trees(&["(claim :my/depth* :the my.app/depth :as any)"])?;
     let written = trees(&[
         "(deduce {:when   #{(?f :syntax-form `(app/deep _))}
                   :assert #{(?f :my/depth* 3)}})",
@@ -1759,7 +1822,7 @@ async fn it_sets_aside_a_stored_rule_that_does_not_end() -> Result<()> {
 /// that concludes `[4 5]` and one that reads it answer the same once stored.
 #[dialog_common::test]
 async fn it_reads_a_constant_of_an_own_relation_by_a_stored_rule() -> Result<()> {
-    let claims = trees(&["(claim (:my/n* any) :my.app/n)"])?;
+    let claims = trees(&["(claim :my/n* :the my.app/n :as any)"])?;
     let concludes = |held: &str| {
         tree(&format!(
             "(deduce {{:when   #{{(?f :syntax-form `(app/p ?x))}}
@@ -1946,8 +2009,8 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
     let defines = [
         CLAIM,
         GREETING,
-        "(claim (:app/count integer) :demo.app/count)",
-        "(claim (:app.tag/one* any) :app.tag.form/one)",
+        "(claim :app/count :the demo.app/count :as integer)",
+        "(claim :app.tag/one* :the app.tag.form/one :as any)",
         "(deduce {
           :when   #{(?f :syntax-form `(app/each ?who {?key ?value}))}
           :assert #{(?f :syntax-expansion* `(assert (?who ?key ?value)))}})",
@@ -1979,7 +2042,7 @@ async fn it_uses_from_another_text_what_a_rule_reads_of_any_key_and_gathers() ->
     let mut user = Analyzer::new()?;
     let uses = format!(
         "{NAMES}
-         (claim (:app/count integer) :demo.app/count)
+         (claim :app/count :the demo.app/count :as integer)
          (app/each person:3 {{:app/name \"C\"}})
          (app/put person:1 :app/name \"A\" :app/greeting \"hey\")
          (app/tag person:1 \"x\" \"y\" \"x\")
@@ -2023,7 +2086,7 @@ async fn it_stores_a_form_that_is_one_fact_of_several_relations() -> Result<()> 
     let mut user = Analyzer::new()?;
     let uses = format!(
         "{NAMES}
-         (claim (:app/friend boolean) :demo.app/friend)
+         (claim :app/friend :the demo.app/friend :as boolean)
          (assert (person:1 :app/name \"A\" :app/greeting \"hi\"))
          (assert (person:2 :app/name \"B\"))
          (deduce {{:when #{{(app/known ?who ?name)}} :assert #{{(?who :app/friend true)}}}})"
@@ -2179,7 +2242,7 @@ async fn it_declares_what_a_form_claims_at_that_form() -> Result<()> {
 async fn it_reads_a_relation_of_the_driver_in_a_text_that_defines_no_form() -> Result<()> {
     let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
     let analyzer = Analyzer::new()?;
-    let reads = "(claim (:syntax.form/operator text) :demo.form/operator)
+    let reads = "(claim :syntax.form/operator :the demo.form/operator :as text)
 (select (?f :syntax.form/operator ?name))";
     let checked = check(&analyzer, &branch, reads, &reader).await?;
     let reserved =
@@ -2330,7 +2393,7 @@ async fn it_sets_aside_a_stored_rule_that_asks_of_no_part() -> Result<()> {
 /// they conclude has two types only in the driver's eyes.
 #[dialog_common::test]
 async fn it_uses_the_older_of_two_rules_the_driver_refuses_together() -> Result<()> {
-    let claim = tree("(claim (:app.loop/a* any) :app.loop/a)")?;
+    let claim = tree("(claim :app.loop/a* :the app.loop/a :as any)")?;
     let rule = |value: &str| -> Result<SyntaxRule> {
         let text = format!(
             "(deduce {{
@@ -2549,7 +2612,7 @@ async fn it_keeps_the_rules_that_are_newer_than_two_refused_together() -> Result
 /// claim of `any` takes both.
 #[dialog_common::test]
 async fn it_uses_rules_that_conclude_values_of_two_types() -> Result<()> {
-    let claim = tree("(claim (:app.two/a* any) :app.two/a)")?;
+    let claim = tree("(claim :app.two/a* :the app.two/a :as any)")?;
     let given = ["1", "\"one\""].map(|value| {
         format!(
             "(deduce {{
@@ -2601,7 +2664,7 @@ fn it_reads_back_the_rule_it_stored() -> Result<()> {
 /// What the stored form has no words for is refused where the rule is stored.
 #[dialog_common::test]
 fn it_refuses_to_store_what_it_cannot_say() -> Result<()> {
-    let typed = tree("(claim (:app.do/part* text) :app.do.form/part)")?;
+    let typed = tree("(claim :app.do/part* :the app.do.form/part :as text)")?;
     assert!(matches!(
         stored(&tree(DO[1])?, &[typed]),
         Err(Error::Unsupported(_))
@@ -2782,11 +2845,11 @@ async fn it_takes_a_rule_about_syntax_alike_in_every_spelling() -> Result<()> {
 /// value is there, on the replica that holds it and on one it is synced to.
 #[dialog_common::test]
 async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
-    let claims = "(claim (:a/n natural) :xyz.a/n) (claim (:out/r* any) :xyz.out/r)";
+    let claims = "(claim :a/n :the xyz.a/n :as natural) (claim :out/r* :the xyz.out/r :as any)";
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;
     let facts = format!(
-        "{claims} (assert (z:1 :a/n 4)) (claim (:a/t text) :xyz.a/t) (assert (z:1 :a/t \"1\")) (assert (z:2 :a/t \"2\"))"
+        "{claims} (assert (z:1 :a/n 4)) (claim :a/t :the xyz.a/t :as text) (assert (z:1 :a/t \"1\")) (assert (z:2 :a/t \"2\"))"
     );
     run(&mut author, &origin.branch, &facts, &origin.writer).await?;
 
