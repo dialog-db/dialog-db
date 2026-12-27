@@ -469,6 +469,21 @@ fn together(
                 ),
             )
         }
+        // No rule about syntax asks this of a relation today: it takes no
+        // `:deduced`, and it gathers where an ordinary rule picks.
+        QuarantineReason::Unkept {
+            relation, asked, ..
+        } => {
+            let relation = relation.as_str();
+            let relation = relation.strip_prefix("on:").unwrap_or(relation);
+            (
+                vec![relation],
+                format!(
+                    "they conclude :{relation} in a circle, and one of them asks {asked}, which \
+                     no fact concluded in a circle keeps"
+                ),
+            )
+        }
         // Found by an evaluation over facts alone, and this asks of none.
         // The rules an evaluation leaves out are refused where it answers.
         QuarantineReason::Unsettled { .. } => return Ok(None),
