@@ -51,6 +51,7 @@ use crate::term::Term;
 use crate::type_system::decimal::{Decimal, Expression};
 use crate::type_system::unifier::Context;
 use crate::type_system::{Primitive, Type as Kind};
+use crate::types::Any;
 use crate::{Entity, Environment, Premise};
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
