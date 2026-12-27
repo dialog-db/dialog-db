@@ -998,12 +998,22 @@ fn repeated(head: &Syntax, found: &mut Vec<Vec<String>>) {
 }
 
 /// Into `found`, each variable `head` folds, `(count ?v)`, or folds by,
-/// `(list ?v :by ?at)`.
+/// `(list ?v :by ?at)`: of a record it picks, what it is picked by.
 fn folds(head: &Syntax, found: &mut Vec<String>) {
     match head {
         Syntax::Application(_, operand) => {
-            if Gather::of(head).is_some() || head.applies().is_some_and(is_fold) {
-                head.variables(found);
+            match (head.applies(), operand.items.as_slice()) {
+                // A record is picked by one of its variables. A constant tied
+                // to any other is lifted into it, as into a record written
+                // with no pick.
+                (Some("max" | "min"), [Syntax::Map(_), by @ ..]) => {
+                    by.iter()
+                        .chain(operand.terms.values())
+                        .for_each(|by| by.variables(found));
+                }
+                (Some(word), _) if is_fold(word) => head.variables(found),
+                _ if Gather::of(head).is_some() => head.variables(found),
+                _ => {}
             }
             if !matches!(head.applies(), Some(QUASIQUOTE | QUOTE)) {
                 for part in operand.items.iter().chain(operand.terms.values()) {

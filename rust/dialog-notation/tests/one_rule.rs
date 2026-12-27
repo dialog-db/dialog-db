@@ -247,6 +247,23 @@ const WHOLE: &[Case] = &[
         ],
     ),
     (
+        "a record picked with a constant in it",
+        &[
+            (
+                "(assert (?t :k/last {:at (max ?o) :item \"b\"}) %)",
+                &["(?t :c/b \"b\")", "(?t :c/other* ?o)"],
+            ),
+            (
+                "(assert (?t :k/last {:at (max ?o) :item ?b}) %)",
+                &[B, "(?t :c/other* ?o)", "(?b = \"b\")"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :k/last (max {:at ?o :item ?b} :by ?o))}})",
+                &[B, "(?t :c/other* ?o)", "(?b = \"b\")"],
+            ),
+        ],
+    ),
+    (
         "a value picked by itself",
         &[
             (

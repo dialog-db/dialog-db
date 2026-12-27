@@ -306,6 +306,18 @@ impl Write {
         }
     }
 
+    /// The fold as it is meant: `(max ?a :by ?a)` is `(max ?a)`.
+    fn effective(&self) -> Option<Fold> {
+        let mut fold = self.fold.clone()?;
+        if let Pattern::Term(of) = &self.is
+            && matches!(fold.apply, Aggregator::Max | Aggregator::Min)
+            && fold.by.as_ref().is_some_and(|by| same_term(by, of))
+        {
+            fold.by = None;
+        }
+        Some(fold)
+    }
+
     /// Refuse a write whose terms no write can hold.
     fn check(&self, polarity: Polarity) -> Result<(), TypeError> {
         let the = || self.the().to_string();
@@ -565,14 +577,8 @@ impl Writes {
     /// variable that an equality among the premises binds to it: a fold
     /// groups by variables.
     pub(crate) fn varied(mut self, mut premises: Vec<Premise>) -> (Self, Vec<Premise>) {
-        // `(max ?a :by ?a)` is `(max ?a)`: one meaning, one identity.
         for write in &mut self.assert {
-            if let (Some(fold), Pattern::Term(of)) = (&mut write.fold, &write.is)
-                && matches!(fold.apply, Aggregator::Max | Aggregator::Min)
-                && fold.by.as_ref().is_some_and(|by| same_term(by, of))
-            {
-                fold.by = None;
-            }
+            write.fold = write.effective();
         }
         let fixed = |write: &Write| {
             matches!(write.of, Term::Constant(_))
@@ -801,7 +807,9 @@ impl Writes {
                         (Some(layer), Some(other)) => same_term(layer, other),
                         _ => false,
                     };
-                if one_cell && !(same_value(&other.is, &write.is) && other.fold == write.fold) {
+                if one_cell
+                    && !(same_value(&other.is, &write.is) && other.effective() == write.effective())
+                {
                     return Err(TypeError::ConflictingWrites {
                         the: write.the().to_string(),
                         of: write.of.to_string(),
