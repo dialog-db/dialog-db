@@ -61,7 +61,7 @@ pub(super) const RULES: &str = r#"
   (?same = {:concluded ?made :rule ?other})
   (unless (?form :syntax-rule/compiled* ?same))
   (unless (?one :syntax-approved-with* ?other :in :session)))
-(select (?form :syntax-rule/apart* ?pair :in ?layer))
+(select (?form :syntax-rule/apart* ?pair))
 "#;
 
 /// The rules compiled, and the query of the pairs.
