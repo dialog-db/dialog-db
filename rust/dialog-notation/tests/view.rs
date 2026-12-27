@@ -3616,6 +3616,38 @@ async fn it_finds_the_rows_of_a_list_by_no_order_of_names() -> Result<()> {
     Ok(())
 }
 
+/// A list shows the name of the page, or of a row, beside its tags. One with
+/// no name stands with an empty list, as where the list shows the name alone.
+#[dialog_common::test]
+async fn it_leaves_to_a_list_the_name_it_shows_beside_what_tells_its_rows_apart() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/tag* "t"))
+        (assert (page:1 :s/has* r:1)) (assert (r:1 :s/tag* "t"))
+        (assert (page:1 :s/has* r:2)) (assert (r:2 :s/tag* "t")) (assert (r:2 :s/name "two"))"#;
+    for shows in ["?n", "?t ?n", "?n ?t"] {
+        let page = [
+            "(?p :s/title _)",
+            "(?p :s/tag* ?t)",
+            "(?p :s/name ?n)",
+            &format!("(?view = [:main [:ul ... #{{[:b {shows}]}}]])"),
+        ];
+        finds_in(facts, &page, "<main><ul></ul></main>").await?;
+        let row = [
+            "(?p :s/title _)",
+            "(?p :s/has* ?r)",
+            "(?r :s/tag* ?t)",
+            "(?r :s/name ?n)",
+            &format!("(?view = [:main ... #{{[:li ?r [:ul ... #{{[:b {shows}]}}]]}}])"),
+        ];
+        let two = shows
+            .replace("?n", "two")
+            .replace("?t", "t")
+            .replace(' ', "");
+        let drawn = format!("<main><li>r:1<ul></ul></li><li>r:2<ul><b>{two}</b></ul></li></main>");
+        finds_in(facts, &row, &drawn).await?;
+    }
+    Ok(())
+}
+
 /// Two lists of a room that the rule names have nothing to do with each
 /// other, though both begin at it: one is empty and the other is not. What
 /// is asked of the room alone is asked by the page.

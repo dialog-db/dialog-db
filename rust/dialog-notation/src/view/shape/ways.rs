@@ -685,7 +685,11 @@ impl<'a> Ways<'a> {
                 self.names(&(0..owners.len()).filter(mine).collect())
             })
             .collect();
-        // What hangs on one thing: the outermost that has it.
+        // What hangs on one thing: the outermost that has it. How a part
+        // comes by what it shows is its own, also where that tells no rows
+        // apart: the page's name beside its tags.
+        let theirs = all.iter().flat_map(|part| own[*part].ways.iter());
+        let ways: BTreeSet<usize> = ways.iter().chain(theirs).copied().collect();
         let mut seen: BTreeSet<usize> = BTreeSet::new();
         for premise in 0..self.premises.len() {
             let on = Stop::Premise(premise);
