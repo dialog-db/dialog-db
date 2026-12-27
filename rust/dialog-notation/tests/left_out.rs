@@ -276,7 +276,7 @@ async fn it_says_which_rule_left_a_row_out_for_a_value_too_deep() -> Result<()> 
     branch.refresh(&session).await?;
 
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
-    let text = "(claim :test/listed* :the xyz.test/listed :as any)\n(select (?x :test/listed* ?p))";
+    let text = "(claim :test/listed :the xyz.test/listed :as any)\n(select (?x :test/listed* ?p))";
     let checked = check(&analyzer, text);
     assert!(
         checked.refusals().next().is_none(),

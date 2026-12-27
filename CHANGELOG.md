@@ -4622,7 +4622,9 @@ What this changes for you:
   without it. Where a poll cannot tell which thing that is (a rule read through
   another thing, a group, a cycle, a rule that writes about several things, or
   more than 256 of them), it is reported until the query is next evaluated
-  whole.
+  whole. A fact of a premise that the query never came to ask, since it left
+  the row out first, wakes no poll: the line comes, or goes, once the thing is
+  derived again.
 - The notation warns of it beside the answer, as it does of a rule left out.
 - No read fails for it, a select no more than a subscription: the value may be a
   peer's, and the other rows are answered. A rule or a query that gathers values

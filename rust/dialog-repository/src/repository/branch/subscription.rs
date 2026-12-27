@@ -1145,8 +1145,12 @@ where
     /// out of is derived again without it. Where the thing is not known, as
     /// of a rule the query reads through another thing, of a group, on a
     /// cycle, or past the first 256 things, it is said until the query is
-    /// evaluated whole again. What was not looked at, as it lies in blocks
-    /// that are not on this replica, is not said.
+    /// evaluated whole again. A premise that the query never came to ask,
+    /// since it left the row out first, is no part of its
+    /// [`demand`](Self::demand): a fact of that premise alone wakes no poll,
+    /// and changes what is said once the thing is derived again. What was not
+    /// looked at, as it lies in blocks that are not on this replica, is not
+    /// said.
     pub fn report(&self) -> &Report {
         &self.report
     }
