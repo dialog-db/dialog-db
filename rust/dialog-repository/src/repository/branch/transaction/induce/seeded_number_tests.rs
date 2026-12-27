@@ -390,25 +390,49 @@ async fn it_sends_an_untyped_number_alike_whichever_commit_it_came_in() -> Resul
     Ok(())
 }
 
-/// A number the written field's type does not have is sent in the narrowest
-/// type that has it, whichever commit its row came in, and one it has in the
-/// field's own.
+/// A number out of the range of the written field's type is not sent,
+/// whichever commit its row came in, one in it is sent in the field's own
+/// type, and one with more places than it keeps as the number it is.
 #[dialog_common::test]
 async fn it_sends_a_number_a_sized_field_does_not_have_alike() -> Result<()> {
-    for (head, number, expected) in [
-        ("natural:8", 300.0, Value::UnsignedInt(300)),
-        ("natural:8", 7.0, Value::UnsignedInt(7)),
-        ("integer:16", 40_000.0, Value::UnsignedInt(40_000)),
-        ("integer:16", -40_000.0, Value::SignedInt(-40_000)),
-        ("integer:16", 7.0, Value::SignedInt(7)),
-        ("decimal:2", 7.125, Value::Float(7.125)),
+    for (head, numbers, expected) in [
+        (
+            "natural:8",
+            [Value::Float(300.0), Value::UnsignedInt(300)],
+            None,
+        ),
+        (
+            "natural:8",
+            [Value::Float(7.0), Value::UnsignedInt(7)],
+            Some(Value::UnsignedInt(7)),
+        ),
+        (
+            "integer:16",
+            [Value::Float(40_000.0), Value::UnsignedInt(40_000)],
+            None,
+        ),
+        (
+            "integer:16",
+            [Value::Float(-40_000.0), Value::SignedInt(-40_000)],
+            None,
+        ),
+        (
+            "integer:16",
+            [Value::Float(7.0), Value::SignedInt(7)],
+            Some(Value::SignedInt(7)),
+        ),
+        (
+            "decimal:2",
+            [Value::Float(7.125), Value::Float(7.125)],
+            Some(Value::Float(7.125)),
+        ),
     ] {
         let rule = sending(Some(head), rows(Some("number:")))?;
         for commits in COMMITS {
-            for number in [Value::Float(number), expected.clone()] {
+            for number in &numbers {
                 assert_eq!(
-                    sent(&rule, commits, from_ref(&number)).await?,
-                    from_ref(&expected),
+                    sent(&rule, commits, from_ref(number)).await?,
+                    expected.clone().into_iter().collect::<Vec<_>>(),
                     "{number:?} into {head} in the commits {commits:?}"
                 );
             }

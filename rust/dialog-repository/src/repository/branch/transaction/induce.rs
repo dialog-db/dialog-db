@@ -3475,7 +3475,8 @@ fn note(aside: &mut Vec<String>, reason: String) {
 /// The cells each of `matches` writes, in order: for each write of the
 /// rule, the retractions first, the entity and value the match binds its
 /// terms to. A write whose entity or value the match leaves unbound (an
-/// optional value the body found absent) writes nothing for it. A cell
+/// optional value the body found absent), or binds to a number its
+/// attribute's type does not have, writes nothing for it. A cell
 /// whose descriptor names no layer lands in the primary, and one naming
 /// a layer whose name is no layer is left out. Each match is its own
 /// result: one whose head the data binds to no layer, or to a key that
@@ -3571,6 +3572,13 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
         let layer = named.filter(|layer| *layer != memory_layer());
         // A write that declares no type holds what the body reads.
         let kind = write.attribute.content_type().map(Kind::from);
+        // A number the declared type does not have is no result for it: the
+        // write says nothing, and what the cell holds stays.
+        if value.data_type().is_number()
+            && (kind.as_ref()).is_some_and(|kind| kind.view(value.clone()).is_none())
+        {
+            continue;
+        }
         let inferred = (write.value().name()).and_then(|name| rule.analysis().types.get(name));
         cells.push((
             polarity,
@@ -3586,9 +3594,9 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
 }
 
 /// `value` as a write of the type `kind` holds it: a number in the type, or
-/// in the narrowest that holds it where `kind` does not (`300` into
-/// `natural:8`), is no one type of number or nothing says one, and any other
-/// value as it is. Never another number.
+/// in the narrowest that holds it where `kind` reads it as another number
+/// (`7.125` into `decimal:2`), is no one type of number or nothing says one,
+/// and any other value as it is. Never another number.
 ///
 /// A match holds the number in one type or another: which premise ran first
 /// decides, and whether its row is in this commit, in the type it was
@@ -3804,6 +3812,8 @@ pub(crate) mod held;
 mod lag;
 mod trigger;
 
+#[cfg(test)]
+mod out_of_range_tests;
 #[cfg(test)]
 mod seeded_number_tests;
 
