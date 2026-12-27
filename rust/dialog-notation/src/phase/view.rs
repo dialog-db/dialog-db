@@ -17,7 +17,7 @@
 //! `Error::Unmarked`. It expands to the concept whose premise binds the
 //! markup, each handler lowered to the event of a template,
 //! `(concept (cfg:list :todo/list {:html ?html}) (?todo :todo/title
-//! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! item: ?todo)}
+//! ?title) (?html = [:ul ... #{[:li {:on/click (todo/pick! {:item ?todo})}
 //! ?title]}]))`, which the concept's `markup` rule puts in its head, and
 //! from there on it is a concept like any other: its claim is of
 //! cardinality one, and its value is kept as a shape
@@ -2953,7 +2953,7 @@ fn has_variable(tree: &Syntax) -> bool {
 }
 
 /// Whether every event the markup a primitive `deduce` writes in its
-/// head binds, `{:html [:li … {:on/change (grocery/toggle item: ?item)}
+/// head binds, `{:html [:li … {:on/change (grocery/toggle {:item ?item})}
 /// …]}`, the core form a view expands to, posts a command of
 /// `relations` with every field of it and no other, as a view's are
 /// ([`commands`]), each filled with what the field holds, as the form's
@@ -3537,8 +3537,8 @@ pub(crate) const EVENT_READS: &str = "`.target.value`, `.currentTarget.value`, \
 /// send beside what the page does with the event, `{:assert SEND
 /// :prevent-default true :stop-propagation true}`, or what the page does
 /// alone, posting nothing, `{:prevent-default true}`, written as the event
-/// of a template, `:on/<kind> (todo/rename! item: ?todo title:
-/// .target.value)`. A field is a variable of the row, a value, or a path
+/// of a template, `:on/<kind> (todo/rename! {:item ?todo :title
+/// .target.value})`. A field is a variable of the row, a value, or a path
 /// into the event of [`EVENT_READS`]. Anything else under an `on…`
 /// attribute is refused: a page would run it. A repeat is looked
 /// through.

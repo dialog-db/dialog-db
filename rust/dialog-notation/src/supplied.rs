@@ -5,9 +5,9 @@
 //! [`supply`].
 //!
 //! ```clj
-//! (select (cell/form ?c at: ?n line: ?l character: ?h)
-//!   (cell ?c source: ?s)
-//!   (syntax-read text: ?s at: ?n start-line: ?l start-character: ?h))
+//! (select (cell/form {:of ?c :at ?n :line ?l :character ?h})
+//!   (cell {:of ?c :source ?s})
+//!   (syntax-read {:text ?s :at ?n :start-line ?l :start-character ?h}))
 //! ```
 //!
 //! A place is said as an editor speaking LSP says it: a line and a
@@ -32,10 +32,10 @@
 //! given, as `syntax-analyze`'s is.
 //!
 //! ```clj
-//! (select (cell/expanded ?c at: ?n is: ?e said: ?r)
-//!   (cell ?c source: ?s)
-//!   (syntax-read text: ?s at: ?n tree: ?t)
-//!   (syntax-expand tree: ?t expanded: ?e said: ?r))
+//! (select (cell/expanded {:of ?c :at ?n :is ?e :said ?r})
+//!   (cell {:of ?c :source ?s})
+//!   (syntax-read {:text ?s :at ?n :tree ?t})
+//!   (syntax-expand {:tree ?t :expanded ?e :said ?r}))
 //! ```
 //!
 //! A document asks `syntax-read` and `syntax-expand` in a `select`, or a `query` a select
