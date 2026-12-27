@@ -1313,6 +1313,43 @@ read it short of a formula for each length.
   its entity, nothing stored is rewritten, and an embedder has nothing to
   run.
 
+### A form is refused for every problem it has
+
+[#1828](https://github.com/dialog-db/dialog-db/pull/1828), for [#1191](https://github.com/dialog-db/dialog-db/issues/1191).
+
+A form with several problems was refused for the first one written, so the
+order of its premises chose which one you heard of. It is refused for each of
+them, by the place each is written at, in every order alike.
+
+What this changes for you:
+
+- `Checked::refusals` may give several refusals of one form. To count the forms
+  refused, count the first segment of each `path`.
+- What only follows from another problem is not said: a variable is not said to
+  be of the wrong type where the premise that reads it is refused.
+- A view says every handler that posts what it may not, and every field of one.
+  Two handlers that send one command are each refused where they are written;
+  the first was blamed for both.
+- A refusal in a form with a fold, or in a select with an equality, is said of
+  the part you wrote. It could point at another, an `=`.
+- Each variable tied to two constants, each value read as two types and each
+  sum of two number types is said, whatever the variables are named. One was
+  chosen, by the order or by the names.
+- Each read of a value that may be missing which does not say so is said, and
+  each member of a record so read, each one of a subject nothing says, and each
+  value written `(option ?x)` where there always is one. The first was.
+- A display macro may say several refusals of a form: `Macro::refusals`, which
+  by default gives the one of `Macro::check`.
+- `apply` still answers the first refusal, and `phase::resolve` the one written
+  first.
+
+Why: the order an author writes in says nothing, and mending one problem to be
+told the next is a round for each.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, and there is nothing to run.
+
 ### A query layer keeps the store its queries read its changes from
 
 A `QueryLayer` (`dialog-repository`) with changes of its own (`with`, `join`)

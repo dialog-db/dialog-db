@@ -100,6 +100,8 @@ mod election;
 mod engine_rules;
 #[path = "equalities.rs"]
 mod equalities;
+#[path = "every_problem.rs"]
+mod every_problem;
 #[path = "fallback_types.rs"]
 mod fallback_types;
 #[path = "fired_numbers.rs"]
