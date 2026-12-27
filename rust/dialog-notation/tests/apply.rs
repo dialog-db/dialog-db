@@ -271,6 +271,7 @@ async fn it_reports_what_each_form_staged() -> Result<()> {
                     Did::Related(meta) => format!("said {} of {}", meta.the, meta.of),
                     Did::Retracted(statement) => format!("retracted {:?}", statement.this),
                     Did::NotStored(statement) => format!("not stored {:?}", statement.this),
+                    Did::NotLast(statement) => format!("not last {:?}", statement.this),
                     Did::Issued(_) => "issued".into(),
                     Did::Installed(kind, entity) => {
                         format!("installed {kind:?} {}", entity.is_some())

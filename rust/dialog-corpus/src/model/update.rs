@@ -168,6 +168,17 @@ impl Change {
         }
         vec![self]
     }
+
+    /// Whether this is a retraction of one value that names a value of
+    /// `held` a read of one does not return: another one is the last, so it
+    /// takes nothing ([`named`](Self::named)).
+    pub fn passes_over(&self, held: &HeldValues) -> bool {
+        let Change::RetractThrough(is, Cardinality::One, lens) = self else {
+            return false;
+        };
+        let reads = |value: &Value| value.reads_through(is, *lens);
+        held.values().any(reads) && !held.last(is, *lens).is_some_and(reads)
+    }
 }
 
 /// The values a cell holds as the writes of one commit go over it, in the
