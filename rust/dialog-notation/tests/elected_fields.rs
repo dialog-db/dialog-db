@@ -124,26 +124,23 @@ async fn it_takes_one_into_a_collection_and_a_set() -> Result<()> {
     Ok(())
 }
 
-/// A field that lists a case the claim does not, one read as `any`, and one
-/// of another type are refused, by what is wrong and in the author's words.
+/// A field that lists a case the claim does not and one of another type are
+/// refused, by what is wrong and in the author's words.
 #[dialog_common::test]
 fn it_refuses_a_field_that_does_not_fit() -> Result<()> {
     for head in ["{:rank (min ?r) :state ?c}", "{:rank ?r :state (min ?c)}"] {
-        for (relation, bound) in [(":s/more*", "[:a :b :c]"), (":s/any*", "any")] {
-            let rule =
-                format!("(assert (?s :s/pick {head}) (?s {relation} {{:rank ?r :state ?c}}))");
-            let said = refused(&rule)?;
-            let [Error::Unlisted(unlisted)] = said.as_slice() else {
-                panic!("{rule}: {said:#?}");
-            };
-            assert_eq!(unlisted.variable, "?c", "{rule}");
-            assert_eq!(unlisted.bound, bound, "{rule}");
-            assert_eq!(unlisted.listing, "[:a :b]", "{rule}");
-            assert_eq!(
-                unlisted.write, "(?s :s/pick {:rank ?r :state ?c})",
-                "{rule}"
-            );
-        }
+        let rule = format!("(assert (?s :s/pick {head}) (?s :s/more* {{:rank ?r :state ?c}}))");
+        let said = refused(&rule)?;
+        let [Error::Unlisted(unlisted)] = said.as_slice() else {
+            panic!("{rule}: {said:#?}");
+        };
+        assert_eq!(unlisted.variable, "?c", "{rule}");
+        assert_eq!(unlisted.bound, "[:a :b :c]", "{rule}");
+        assert_eq!(unlisted.listing, "[:a :b]", "{rule}");
+        assert_eq!(
+            unlisted.write, "(?s :s/pick {:rank ?r :state ?c})",
+            "{rule}"
+        );
         let rule = format!("(assert (?s :s/pick {head}) (?s :s/text* {{:rank ?r :state ?c}}))");
         let said = refused(&rule)?;
         let [Error::Mistyped(mistyped)] = said.as_slice() else {
@@ -154,23 +151,25 @@ fn it_refuses_a_field_that_does_not_fit() -> Result<()> {
     Ok(())
 }
 
-/// What the refusal of a field read as `any` advises is taken, and reads the
-/// listed cases alone: a candidate of another is not elected.
+/// One read as `any` is read by the listed cases, as by a head that elects
+/// nothing, whether or not its author says so: a candidate of another is not
+/// elected.
 #[dialog_common::test]
-async fn it_takes_what_its_refusal_advises() -> Result<()> {
+async fn it_elects_among_the_listed_cases_of_any() -> Result<()> {
     for head in ["{:rank (min ?r) :state ?c}", "{:rank ?r :state (min ?c)}"] {
-        let rule =
-            format!("(assert (?s :s/pick {head}) (?s :s/any* {{:rank ?r :state ([:a :b] ?c)}}))");
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(CLAIMS).await?;
-        notebook.submitted(&rule).await?;
-        for rank in [0, 1] {
-            let state = [":a-0", ":a"][rank];
-            let fact = format!("(assert (s:1 :s/any* {{:rank {rank} :state {state}}}))");
-            notebook.submitted(&fact).await?;
+        for state in ["?c", "([:a :b] ?c)"] {
+            let rule =
+                format!("(assert (?s :s/pick {head}) (?s :s/any* {{:rank ?r :state {state}}}))");
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(CLAIMS).await?;
+            notebook.submitted(&rule).await?;
+            for fact in ["{:rank 0 :state :a-0}", "{:rank 1 :state :a}"] {
+                let fact = format!("(assert (s:1 :s/any* {fact}))");
+                notebook.submitted(&fact).await?;
+            }
+            let rows = notebook.submitted(PICK).await?.0;
+            assert_eq!(rows, ["(s:1 :s/pick {:rank 1 :state :a})"], "{rule}");
         }
-        let rows = notebook.submitted(PICK).await?.0;
-        assert_eq!(rows, ["(s:1 :s/pick {:rank 1 :state :a})"], "{rule}");
     }
     Ok(())
 }

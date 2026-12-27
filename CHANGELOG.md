@@ -3771,12 +3771,11 @@ What this changes for you:
   read from one that lists the same or fewer. It was refused, and the message
   asked for `([:a :b] ?c)`, which was refused with the same message.
 - A record with a case the claim does not list is no candidate. One that a
-  peer wrote could be elected, and the subject then answered nothing though
-  it had a record that is listed.
-- **Refused, and taken before:** a field that lists a case the claim does not,
-  or that is read as `any` where the claim lists cases (`Error::Unlisted`),
-  and a value of another type, a text where the claim says `natural`
-  (`Error::Mistyped`). Each is refused in the words the rule is written in.
+  peer wrote, or one read through `any`, could be elected, and the subject
+  then answered nothing though it had a record that is listed.
+- **Refused, and taken before:** a field read from one that lists a case the
+  claim does not (`Error::Unlisted`), and a value of another type, a text
+  where the claim says `natural` (`Error::Mistyped`).
 
 Why: a rule that is accepted has to conclude what its claim says, and what a
 message advises has to be accepted.
