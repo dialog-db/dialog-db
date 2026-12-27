@@ -115,11 +115,11 @@ impl Maker {
 pub struct LeftOut {
     /// The rule that would have made the value, by the identities it is held
     /// under, and the query itself where there is none.
-    pub rules: Arc<[Entity]>,
+    rules: Arc<[Entity]>,
     /// The limit it met.
-    pub limit: ValueLimit,
+    limit: ValueLimit,
     /// The thing the row is about, where it held it when the value was made.
-    pub thing: Option<Entity>,
+    thing: Option<Entity>,
     /// The variable that binds that thing.
     head: Option<Arc<str>>,
     /// What says whether the row is one but for the value. `None` where it
@@ -156,6 +156,22 @@ pub enum Question {
 }
 
 impl LeftOut {
+    /// The rule that would have made the value, by the identities it is held
+    /// under, and none where it is the query itself.
+    pub fn rules(&self) -> &Arc<[Entity]> {
+        &self.rules
+    }
+
+    /// The limit it met.
+    pub fn limit(&self) -> ValueLimit {
+        self.limit
+    }
+
+    /// The thing the row is about, where it held it when the value was made.
+    pub fn thing(&self) -> Option<&Entity> {
+        self.thing.as_ref()
+    }
+
     /// A row, or a group, that nothing but the limit leaves out.
     fn missing(maker: &Maker, limit: ValueLimit) -> Self {
         Self {

@@ -4769,7 +4769,7 @@ impl QueryEnv<'_> {
     ) {
         let (own, theirs): (Vec<_>, Vec<_>) = take(&mut *self.shared.unmade())
             .into_iter()
-            .partition(|kind| *kind.rows[0].rules == *slice::from_ref(rule));
+            .partition(|kind| **kind.rows[0].rules() == *slice::from_ref(rule));
         self.shared.unmade().extend(theirs);
         if !own.is_empty() {
             let missing = Box::pin(self.ask_left_out(own, counts, 0)).await;
@@ -4795,12 +4795,12 @@ impl QueryEnv<'_> {
     /// is forgotten.
     pub(crate) async fn doubtful_things(&self, most: usize) -> BTreeSet<Entity> {
         let mut rows = take(&mut *self.shared.unmade());
-        rows.retain(|kind| kind.rows[0].rules.is_empty());
+        rows.retain(|kind| kind.rows[0].rules().is_empty());
         let (known, unknown): (Vec<_>, Vec<_>) = rows
             .into_iter()
-            .partition(|kind| kind.rows[0].thing.is_some());
+            .partition(|kind| kind.rows[0].thing().is_some());
         let known = known.into_iter().flat_map(|kind| kind.rows);
-        let mut things: BTreeSet<Entity> = known.filter_map(|row| row.thing).collect();
+        let mut things: BTreeSet<Entity> = known.filter_map(|row| row.thing().cloned()).collect();
         if !unknown.is_empty() {
             let missing = Box::pin(self.ask_left_out(unknown, |_| true, most)).await;
             things.extend(missing.things().cloned());
@@ -4842,7 +4842,7 @@ impl QueryEnv<'_> {
                         return;
                     }
                     if counts(&row.held()) {
-                        things.add(row.thing.clone(), most);
+                        things.add(row.thing().cloned(), most);
                     }
                 }
             }

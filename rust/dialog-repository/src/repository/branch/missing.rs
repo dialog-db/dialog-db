@@ -61,11 +61,11 @@ impl Missing {
         if things.is_empty() {
             return;
         }
-        if row.rules.is_empty() {
-            return self.join((None, row.limit), things);
+        if row.rules().is_empty() {
+            return self.join((None, row.limit()), things);
         }
-        for rule in row.rules.iter() {
-            self.join((Some(rule.clone()), row.limit), things.clone());
+        for rule in row.rules().iter() {
+            self.join((Some(rule.clone()), row.limit()), things.clone());
         }
     }
 
