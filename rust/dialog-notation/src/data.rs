@@ -1,10 +1,10 @@
 //! Data: what a syntax tree is kept in.
 //!
 //! A tree is kept as the composite value Dialog-DB has
-//! ([`Composite`]): a map, a tuple, a list, a set, or a value that is neither. Nothing
-//! here knows what a piece of syntax means, or that there is syntax: a
-//! [`Syntax`](crate::Syntax) node is a map that says its `type`, and it
-//! is the layer above that reads it as one.
+//! ([`Composite`]): a map, a tuple, a list, a set, or a value that is
+//! neither. Nothing here knows what a piece of syntax means, or that there is
+//! syntax: which value a [`Syntax`](crate::Syntax) is
+//! ([`Syntax::value`](crate::Syntax::value)) is said a layer above.
 //!
 //! | data | Dialog-DB value | referenced under |
 //! |---|---|---|
@@ -44,12 +44,13 @@ pub fn text(text: impl Into<String>) -> Value {
 }
 
 /// The symbol a name is: itself where it has a domain, and of no
-/// domain otherwise.
+/// domain otherwise. A symbol of no domain is one however it is written,
+/// `todo` or `/todo`.
 pub fn symbol(name: &str) -> Result<Value, Error> {
-    let spelled = if domain(name) {
-        name.to_string()
-    } else {
-        format!("/{name}")
+    let spelled = match name.strip_prefix('/') {
+        _ if domain(name) => name.to_string(),
+        Some(bare) if !bare.is_empty() => name.to_string(),
+        _ => format!("/{name}"),
     };
     Relation::from_str(&spelled)
         .map(Value::Symbol)

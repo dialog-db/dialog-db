@@ -18,7 +18,8 @@ use dialog_notation::{Analyzer, Checked, Declaration};
 /// `comment`, the lines above a concept and above its one line, checked.
 fn checked(comment: &str) -> Checked {
     let text = format!(
-        "(claim (:todo/title text) :xyz.todo/title)\n{comment}(concept (?t :todo/item {{:title ?title}})\n{line}  (?t :todo/title ?title))\n",
+        "(claim (:todo/title text) :xyz.todo/title)
+         (claim (:todo/item {{:title text}}) :xyz.todo/item)\n{comment}(concept (?t :todo/item {{:title ?title}})\n{line}  (?t :todo/title ?title))\n",
         line = comment
             .lines()
             .map(|line| format!("  {line}\n"))
@@ -132,7 +133,8 @@ fn it_takes_off_one_space_after_the_marker_and_no_more() {
 /// it, as one more line.
 #[dialog_common::test]
 fn it_keeps_the_comment_that_ends_the_line_as_a_line_after_the_block() {
-    let text = "(claim (:todo/title text) :xyz.todo/title)\n; Something to do,\n; on a list.\n(concept (?t :todo/item {:title ?title})\n  (?t :todo/title ?title)) ; kept\n";
+    let text = "(claim (:todo/title text) :xyz.todo/title)
+     (claim (:todo/item {:title text}) :xyz.todo/item)\n; Something to do,\n; on a list.\n(concept (?t :todo/item {:title ?title})\n  (?t :todo/title ?title)) ; kept\n";
     let checked = check(
         &Analyzer::new()
             .expect("the prelude")
@@ -188,8 +190,8 @@ async fn expanded_claims_keep_their_written_form() -> anyhow::Result<()> {
     let analyzer = Analyzer::new()?;
     use dialog_notation::parse;
     let forms = [
-        "(deduce {:when #{(?f :syntax-form `(app/declare-text ?r ?a))} :assert #{(?f :syntax-expansion* `(claim (?r text) ?a))} :name :declare-text})",
-        "(deduce {:when #{(?f :syntax-form `(app/declare-pair ?r ?s))} :assert #{(?f :syntax-expansion* `(claim (?r entity) :app.test/id)) (?f :syntax-expansion* `(claim (?s text) :app.test/title))} :name :declare-pair})",
+        "(deduce {:when #{(?f :syntax-form `(app/declare-text ?r ?a))} :assert #{(?f :syntax-expansion* `(claim (?r text) ?a))}} @name :declare-text)",
+        "(deduce {:when #{(?f :syntax-form `(app/declare-pair ?r ?s))} :assert #{(?f :syntax-expansion* `(claim (?r entity) :app.test/id)) (?f :syntax-expansion* `(claim (?s text) :app.test/title))}} @name :declare-pair)",
         "(claim (:test/send {:text text}) :app.test/send)",
         "(app/declare-text  :test/text :app.test/text)",
         "(app/declare-pair :test/id\n              :test/title)",

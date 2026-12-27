@@ -313,7 +313,9 @@ async fn it_reports_what_each_store_left_out_and_nothing_else() -> Result<()> {
 /// select of each one's value, which its subscription answers.
 const SHAPED: &str = "(claim (:test/base boolean) :xyz.test/base)
 (claim (:test/p boolean) :xyz.test/p)
+(claim (:out/bases {:bases any}) :xyz.out/bases)
 (concept (?x :out/bases {:bases (distinct ?b)}) (?x :test/base _) (?x :test/base ?b))
+(claim (:out/ps {:ps any}) :xyz.out/ps)
 (concept (?x :out/ps {:ps (distinct ?p)}) (?x :test/base _) (?x :test/p ?p))
 (select (?x :out/bases ?bases))
 (select (?x :out/ps ?ps))";

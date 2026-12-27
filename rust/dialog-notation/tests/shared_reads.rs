@@ -40,7 +40,10 @@ fn chain(depth: usize, shared_first: bool) -> String {
         } else {
             format!("{previous} {shared}")
         };
-        text.push_str(&format!("(concept (?x :chain/c{at}* {{:v ?v}}) {body})\n"));
+        text.push_str(&format!(
+            "(claim (:chain/c{at}* {{:v any}}) :xyz.chain/c{at})
+                                (concept (?x :chain/c{at}* {{:v ?v}}) {body})\n"
+        ));
     }
     text
 }
@@ -134,7 +137,10 @@ async fn a_chain_reading_each_link_twice_answers() -> Result<()> {
                 p = at - 1
             ),
         };
-        text.push_str(&format!("(concept (?x :chain/c{at}* {{:v ?v}}) {body})\n"));
+        text.push_str(&format!(
+            "(claim (:chain/c{at}* {{:v any}}) :xyz.chain/c{at})
+                                (concept (?x :chain/c{at}* {{:v ?v}}) {body})\n"
+        ));
     }
     assert_eq!(
         answers(
@@ -203,7 +209,8 @@ fn links(depth: usize, first: &str, extra: &str) -> String {
             _ => format!("(?x :chain/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(concept (?x :chain/c{at}* {{:v ?v}}) {previous} {extra})\n"
+            "(claim (:chain/c{at}* {{:v any}}) :xyz.chain/c{at})
+             (concept (?x :chain/c{at}* {{:v ?v}}) {previous} {extra})\n"
         ));
     }
     text
@@ -309,7 +316,10 @@ async fn diamonds_under_a_deep_chain_answer() -> Result<()> {
             _ => format!("(?x :chain/d{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(concept (?x :chain/l{at}* {{:v ?v}}) {previous})\n(concept (?x :chain/r{at}* {{:v ?v}}) {previous})\n(concept (?x :chain/d{at}* {{:v ?v}}) (?x :chain/l{at}* {{:v ?v}}) (?x :chain/r{at}* {{:v ?v}}))\n"
+            "(claim (:chain/l{at}* {{:v any}}) :xyz.chain/l{at})
+             (concept (?x :chain/l{at}* {{:v ?v}}) {previous})\n(claim (:chain/r{at}* {{:v any}}) :xyz.chain/r{at})
+             (concept (?x :chain/r{at}* {{:v ?v}}) {previous})\n(claim (:chain/d{at}* {{:v any}}) :xyz.chain/d{at})
+             (concept (?x :chain/d{at}* {{:v ?v}}) (?x :chain/l{at}* {{:v ?v}}) (?x :chain/r{at}* {{:v ?v}}))\n"
         ));
     }
     text.push_str(&links(60, "(?x :chain/d5* {:v ?v})", ""));
@@ -333,6 +343,7 @@ async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
 (claim (:todo/title text) :xyz.todo/title)
 (assert (todo:a :todo/title "a"))
 (deduce (list:todos :list/item* {?title ?t}) (?t :todo/title ?title))
+(claim (:list/keyed* {:key text :member entity}) :demo.list/keyed)
 (concept (?l :list/keyed* {:key ?k :member ?r}) (?l :list/item* {?k ?r}))
 "#;
     let mut text = String::new();
@@ -345,7 +356,8 @@ async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
             ),
         };
         text.push_str(&format!(
-            "(concept (?x :chain/c{at}* {{:v ?v}}) {previous})\n"
+            "(claim (:chain/c{at}* {{:v any}}) :xyz.chain/c{at})
+             (concept (?x :chain/c{at}* {{:v ?v}}) {previous})\n"
         ));
     }
     assert_eq!(
@@ -452,7 +464,9 @@ async fn a_relation_whose_rule_reads_a_derived_concept_at_every_link_answers() -
 (concept (?x :chain/d* {:v ?v}) (?x :chain/base ?v))
 (claim (:chain/tag2* {:t text}) :xyz.chain/tag2)
 (concept (?x :chain/tag2* {:t ?t}) (?x :chain/d* {:v ?t}))
+(claim (:chain/e* {:v text}) :xyz.chain/e)
 (concept (?x :chain/e* {:v ?v}) (?x :chain/base ?v))
+(claim (:chain/tag3* {:t any}) :xyz.chain/tag3)
 (concept (?x :chain/tag3* {:t ?t}) (?x :chain/e* {:v ?t}))
 "#;
     for depth in [5usize, 60] {
@@ -468,7 +482,10 @@ async fn a_relation_whose_rule_reads_a_derived_concept_at_every_link_answers() -
                         true => format!("{shared} {previous}"),
                         false => format!("{previous} {shared}"),
                     };
-                    text.push_str(&format!("(concept (?x :chain/c{at}* {{:v ?v}}) {body})\n"));
+                    text.push_str(&format!(
+                        "(claim (:chain/c{at}* {{:v any}}) :xyz.chain/c{at})
+                     (concept (?x :chain/c{at}* {{:v ?v}}) {body})\n"
+                    ));
                 }
                 assert_eq!(
                     answers(
