@@ -75,9 +75,9 @@ pub(crate) mod layer;
 pub mod schema;
 
 mod revision_ext;
+pub use revision_ext::*;
 
 mod untyped;
-pub use revision_ext::*;
 
 /// Pluggable deductive-rule resolution seam for query sessions.
 pub(crate) mod rules;
