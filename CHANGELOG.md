@@ -14,6 +14,48 @@ says how to cut a release.
 
 ## Unreleased
 
+### `max` and `min` in a head pick among their own rule's rows
+
+[#2042](https://github.com/dialog-db/dialog-db/pull/2042), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).
+
+```clj
+(assert (?shop :grocery/newest {:at (max ?at) :item ?item})
+  (?item :grocery/shop ?shop)
+  (?item :grocery/at ?at))
+```
+
+Each shop has the one record of the greatest `:at` this rule finds. Where a
+second rule concludes `:grocery/newest` as well, each has its own pick, and a
+plain read shows the latest of them, as it does for any relation.
+
+What this changes for you:
+
+- Two rules that both said `max` for one relation were ranked together, and the
+  greatest across them was read. Now the latest is. To pick across several
+  sources, let each conclude one starred relation and have one rule pick from
+  that.
+- Such a rule is one stored rule. It was two, one of them concluding a relation
+  under a name of the notation's own, `dialog.n.c.…`, that no document could
+  write. Retracting the rule takes one retraction.
+- It may name its layer, `(?t :a/best {:rank (max ?r)} :in :session)`, which was
+  refused.
+- A head that folds, `count` and `distinct` among them, may be about something
+  written out, `(assert (list:1 :shop/size (count ?item)) …)`, hold a constant
+  that is no list or record beside the fold, and fold a list written out, `(distinct [?at ?item])`. Each
+  was refused.
+- Two folds into one cell of one value, `(max ?p)` and `(min ?p)`, or `(count
+  ?p)` and `(distinct ?p)`, are refused by `TypeError::ConflictingWrites`, as
+  two values are. One of them was kept, and which was not said.
+- A head may pick a value that is no record, `(?s :shop/top (max ?price))`, and
+  a `deduce` may say what the value is picked by, `(max ?item :by ?at)`.
+- A form two rules expand is refused in a rule whose head picks, as it is where
+  the head counts: the pick would be of each expansion apart.
+- `Write::check` takes a fold by `Aggregator::Max` and `Aggregator::Min`, by the
+  value itself or by a variable, `Fold::by`.
+
+Why: a rule says what it concludes itself. No rule decides how a relation that
+others conclude too is read.
+
 ### An import takes back what an export wrote, and says what it leaves out
 
 [#2122](https://github.com/dialog-db/dialog-db/pull/2122), for [#2063](https://github.com/dialog-db/dialog-db/issues/2063).
@@ -328,6 +370,24 @@ how a claim comes to hold.
 
 #### Compatibility and migration
 
+- A rule whose head holds `(max ?x)` or `(min ?x)` is stored as one rule with
+  a fold in its write (`"fold": {"apply": "max", "by": …}`), under another
+  identity ([#1413](https://github.com/dialog-db/dialog-db/issues/1413)).
+  v0.5.0 holds no `dialog-notation` and stores no such fold, so a replica
+  written by a release has nothing to run. One written by an unreleased build
+  may hold the earlier pair of rules. Nothing is rewritten and the pair goes on
+  answering as it did, beside the new rule if the document is evaluated again:
+  retract the pair's two rules then. A release before this one cannot decode
+  the new body: it sets that rule aside as one it cannot read, and every other
+  rule answers as before.
+- A rule whose head folds and whose premises tie a variable to a constant that
+  is no number, `(?k = x:9)`, is stored with the constant in place of the
+  variable, as a rule that folds nothing is. So one with a `count` or a
+  `distinct` that an unreleased build stored has another identity now, and the
+  same document evaluated again stores a second rule beside it, with the same
+  answers: retract the first.
+- A stored rule that asserts two folds of one value into one cell is set aside
+  as it is read. Which of the two it wrote was never said.
 - A rule keeps its identity through the change of spelling, so nothing stored is
   rewritten and there is nothing to run. A stored macro whose template writes
   `(deduce HEAD premise…)` is refused where it is used. No release ships
