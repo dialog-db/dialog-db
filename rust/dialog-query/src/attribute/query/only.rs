@@ -984,6 +984,10 @@ impl Application for AttributeQueryOnly {
     fn bindings(&self, claim: &Claim) -> Option<Match> {
         self.query.bindings(claim)
     }
+
+    fn binds(&self) -> Option<Vec<&str>> {
+        self.query.binds()
+    }
 }
 
 impl TryFrom<&AttributeQueryOnly> for Selector<Constrained> {

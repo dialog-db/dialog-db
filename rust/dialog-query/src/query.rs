@@ -8,8 +8,8 @@ mod hash;
 mod output;
 mod premises;
 
-pub(crate) use application::realized;
 pub use application::*;
+pub(crate) use application::{distinct, realized};
 pub use deep::Deep;
 pub use delta::Delta;
 pub use fold::{Fold, FoldConclusion};

@@ -1,0 +1,302 @@
+//! The examples of the guide's chapter on commands and effects
+//! (`guide/src/commands.md`), each written here as it is there, in the
+//! chapter's order, on the list the chapter on the data model leaves.
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::{Context as _, Result};
+use dialog_notation::Error;
+
+#[path = "support/session.rs"]
+mod session;
+use session::Notebook;
+
+/// The data model, and the list as the chapter before leaves it.
+const MODEL: &str = r#"
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/done :the demo.grocery/done :as boolean)
+(claim :grocery/tag :the demo.grocery/tag :as text)
+(claim :grocery/shop :the demo.grocery/shop :as entity)
+(claim :shop/name :the demo.shop/name :as text)
+
+(claim :grocery/item :the demo.grocery/item
+  :as {:name text :shop text :done boolean})
+(claim :grocery/left :the demo.grocery/left :as boolean)
+(claim :shop/left :the demo.shop/left :as natural)
+
+; A line of the list.
+(assert (?item :grocery/item {:name ?name :shop ?where :done ?done})
+  (?item :grocery/name ?name :grocery/shop ?shop)
+  (?shop :shop/name ?where)
+  (?item :grocery/done (option ?ticked))
+  ({:source ?ticked :fallback false} coalesce ?done))
+
+; An item still to buy.
+(assert (?item :grocery/left true)
+  (?item :grocery/item {:done false}))
+
+; How many items a shop still has for us.
+(assert (?shop :shop/left (count ?item))
+  (?item :grocery/shop ?shop :grocery/left true))
+"#;
+
+const LIST: &str = r#"
+(assert (shop:market :shop/name "Market"))
+(assert (shop:bakery :shop/name "Bakery"))
+(assert (item:1 :grocery/name "Oat milk, 1 L" :grocery/shop shop:market :grocery/done true))
+(assert (item:2 :grocery/name "Eggs" :grocery/shop shop:market :grocery/done true))
+(assert (item:2 :grocery/tag* "breakfast"))
+(assert (item:3 :grocery/name "Bread" :grocery/shop shop:bakery))
+(assert (item:4 :grocery/name "Flour" :grocery/shop shop:bakery))
+"#;
+
+const TOGGLE: &str = "(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})";
+
+const FLIP: &str = r#"
+; Toggling an item flips whether it is done.
+(effect (_ :grocery/toggle! {:item ?item})
+  (?item :grocery/item {:done ?done})
+  (?done boolean-not ?flipped)
+  (assert (?item :grocery/done ?flipped)))
+"#;
+
+const ADD: &str = r#"
+(claim :grocery/add :the demo.grocery/add :as {:name text :shop entity})
+
+; Adding puts an item on the list, not yet in the basket.
+(effect (?item :grocery/add! {:name ?name :shop ?shop})
+  (assert (?item :grocery/name ?name :grocery/shop ?shop :grocery/done false)))
+"#;
+
+const RENAME: &str = r#"
+(claim :grocery/rename :the demo.grocery/rename :as {:item entity :name text})
+
+; Renaming gives an item on the list another name.
+(effect (_ :grocery/rename! {:item ?item :name ?name})
+  (?item :grocery/name _)
+  (assert (?item :grocery/name ?name)))
+"#;
+
+const CLEAR: &str = r#"
+(claim :grocery/clear :the demo.grocery/clear :as {:shop entity})
+
+; Clearing takes what is in the basket from a shop off the list.
+(effect (_ :grocery/clear! {:shop ?shop})
+  (?item :grocery/shop ?shop :grocery/done true)
+  (retract (?item :grocery/name _))
+  (retract (?item :grocery/shop _))
+  (retract (?item :grocery/tag* _))
+  (retract (?item :grocery/done _)))
+"#;
+
+const TAP: &str = "(:grocery/toggle! {:item item:3})";
+const BUTTER: &str = "id:2m1Z397bT2Ztft1fLQMocbw6VDzCRjc3Ar7m2RFdeMdq";
+
+/// The rows a document answers, sorted. A document of the chapter is not
+/// warned of, but for the one the chapter says is.
+async fn run(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
+    let (rows, said) = notebook.submit(text).await.context(text.to_string())?;
+    assert!(said.is_empty(), "{text}: {said:?}");
+    Ok(rows)
+}
+
+async fn list() -> Result<Notebook> {
+    let mut notebook = Notebook::open().await?;
+    run(&mut notebook, MODEL).await?;
+    run(&mut notebook, LIST).await?;
+    run(&mut notebook, TOGGLE).await?;
+    Ok(notebook)
+}
+
+async fn bread(notebook: &mut Notebook) -> Result<Vec<String>> {
+    run(notebook, "(select (item:3 :grocery/item ?line))").await
+}
+
+const BREAD: &str = r#"(item:3 :grocery/item {:done false :name "Bread" :shop "Bakery"})"#;
+const BOUGHT: &str = r#"(item:3 :grocery/item {:done true :name "Bread" :shop "Bakery"})"#;
+
+/// A tap is a fact: with no effect a command is warned of in the words the
+/// chapter prints, is found by no question, and changes nothing.
+#[dialog_common::test]
+async fn it_changes_nothing_by_a_command_no_effect_receives() -> Result<()> {
+    let mut notebook = list().await?;
+    let (_, said) = notebook.submit(TAP).await?;
+    let said: Vec<&str> = said.iter().map(|said| said.message.as_str()).collect();
+    assert_eq!(said, ["no rule reads this command"]);
+    assert_eq!(
+        run(&mut notebook, "(select (?tap :grocery/toggle ?what))").await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(bread(&mut notebook).await?, [BREAD]);
+    Ok(())
+}
+
+/// An effect: a tap flips the line and what is derived of it, two taps in
+/// one turn are one, a tap on no item does nothing, and a tap on what is no
+/// entity is refused by the command's claim.
+#[dialog_common::test]
+async fn it_flips_an_item_once_for_each_turn_it_is_tapped_in() -> Result<()> {
+    let mut notebook = list().await?;
+    run(&mut notebook, FLIP).await?;
+    let left = "(select (?shop :shop/name ?name :shop/left ?left))";
+    assert_eq!(
+        run(&mut notebook, left).await?,
+        [r#"(shop:bakery :shop/name "Bakery" :shop/left 2)"#]
+    );
+
+    run(&mut notebook, TAP).await?;
+    assert_eq!(bread(&mut notebook).await?, [BOUGHT]);
+    assert_eq!(
+        run(&mut notebook, "(select (item:3 :grocery/done ?done))").await?,
+        ["(item:3 :grocery/done true)"]
+    );
+    assert_eq!(
+        run(&mut notebook, "(select (item:3 :grocery/left ?left))").await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        run(&mut notebook, left).await?,
+        [r#"(shop:bakery :shop/name "Bakery" :shop/left 1)"#]
+    );
+    assert_eq!(
+        run(&mut notebook, "(select (?tap :grocery/toggle ?what))").await?,
+        Vec::<String>::new()
+    );
+
+    run(&mut notebook, &format!("{TAP}\n{TAP}")).await?;
+    assert_eq!(bread(&mut notebook).await?, [BREAD]);
+
+    let lines = "(select (?item :grocery/item ?line))";
+    let before = run(&mut notebook, lines).await?;
+    run(&mut notebook, "(:grocery/toggle! {:item item:99})").await?;
+    assert_eq!(run(&mut notebook, lines).await?, before);
+    assert_eq!(
+        run(&mut notebook, "(select (item:99 :grocery/done ?done))").await?,
+        Vec::<String>::new()
+    );
+
+    let text = r#"(:grocery/toggle! {:item "eggs"})"#;
+    let refused = notebook.submit(text).await.err().context("accepted")?;
+    let said = format!("{refused:#}");
+    let refused = refused.downcast::<Error>().map_err(anyhow::Error::msg)?;
+    assert!(matches!(refused, Error::Refused(..)), "{refused:?}");
+    assert!(said.ends_with(r#"`"eggs"` is no entity"#), "{said}");
+    assert_eq!(run(&mut notebook, lines).await?, before);
+    Ok(())
+}
+
+/// Adding an item: the item is the entity made of the command, the same
+/// command adds nothing more, an item ticked since comes back as not done,
+/// and another value is another item.
+#[dialog_common::test]
+async fn it_adds_one_item_for_each_thing_asked_for() -> Result<()> {
+    let mut notebook = list().await?;
+    run(&mut notebook, ADD).await?;
+    let add = r#"(:grocery/add! {:name "Butter" :shop shop:market})"#;
+    let butter = r#"(select (?item :grocery/item {:name "Butter"}))"#;
+    let line = format!(r#"({BUTTER} :grocery/item {{:done false :name "Butter" :shop "Market"}})"#);
+    run(&mut notebook, add).await?;
+    assert_eq!(run(&mut notebook, butter).await?, [line.as_str()]);
+    run(&mut notebook, add).await?;
+    assert_eq!(run(&mut notebook, butter).await?, [line.as_str()]);
+
+    run(
+        &mut notebook,
+        &format!("(assert ({BUTTER} :grocery/done true))"),
+    )
+    .await?;
+    assert_ne!(run(&mut notebook, butter).await?, [line.as_str()]);
+    run(&mut notebook, add).await?;
+    assert_eq!(run(&mut notebook, butter).await?, [line.as_str()]);
+
+    run(
+        &mut notebook,
+        r#"(:grocery/add! {:name "Butter" :shop shop:bakery})"#,
+    )
+    .await?;
+    assert_eq!(run(&mut notebook, butter).await?.len(), 2);
+    Ok(())
+}
+
+/// A condition guards a write: an item on the list is renamed, and an
+/// entity with no name gets none.
+#[dialog_common::test]
+async fn it_renames_only_what_has_a_name() -> Result<()> {
+    let mut notebook = list().await?;
+    run(&mut notebook, RENAME).await?;
+    run(
+        &mut notebook,
+        r#"(:grocery/rename! {:item item:3 :name "Rye bread"})
+           (:grocery/rename! {:item item:77 :name "Ghost"})"#,
+    )
+    .await?;
+    assert_eq!(
+        run(&mut notebook, "(select (item:3 :grocery/name ?name))").await?,
+        [r#"(item:3 :grocery/name "Rye bread")"#]
+    );
+    assert_eq!(
+        run(&mut notebook, "(select (item:77 :grocery/name ?name))").await?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// One command, many writes: the chapter's whole sequence ends with the
+/// butter, the bread and the flour on the list, no fact left of an item
+/// that was in the basket from the market, and the shops as they were.
+#[dialog_common::test]
+async fn it_clears_what_is_in_the_basket_from_one_shop_and_nothing_else() -> Result<()> {
+    let mut notebook = list().await?;
+    let twice = format!("{TAP}\n{TAP}");
+    for text in [FLIP, TAP, twice.as_str(), ADD] {
+        run(&mut notebook, text).await?;
+    }
+    run(
+        &mut notebook,
+        r#"(:grocery/add! {:name "Butter" :shop shop:market})"#,
+    )
+    .await?;
+    run(&mut notebook, RENAME).await?;
+    run(
+        &mut notebook,
+        r#"(:grocery/rename! {:item item:3 :name "Rye bread"})"#,
+    )
+    .await?;
+    run(&mut notebook, CLEAR).await?;
+    run(&mut notebook, "(:grocery/clear! {:shop shop:market})").await?;
+
+    let butter =
+        format!(r#"({BUTTER} :grocery/item {{:done false :name "Butter" :shop "Market"}})"#);
+    assert_eq!(
+        run(&mut notebook, "(select (?item :grocery/item ?line))").await?,
+        [
+            butter.as_str(),
+            r#"(item:3 :grocery/item {:done false :name "Rye bread" :shop "Bakery"})"#,
+            r#"(item:4 :grocery/item {:done false :name "Flour" :shop "Bakery"})"#,
+        ]
+    );
+    for gone in ["item:1", "item:2"] {
+        for relation in [
+            ":grocery/name",
+            ":grocery/shop",
+            ":grocery/done",
+            ":grocery/tag*",
+        ] {
+            let asked = format!("(select ({gone} {relation} ?value))");
+            assert_eq!(
+                run(&mut notebook, &asked).await?,
+                Vec::<String>::new(),
+                "{asked}"
+            );
+        }
+    }
+    assert_eq!(
+        run(&mut notebook, "(select (?shop :shop/name ?name))").await?,
+        [
+            r#"(shop:bakery :shop/name "Bakery")"#,
+            r#"(shop:market :shop/name "Market")"#,
+        ]
+    );
+    Ok(())
+}
