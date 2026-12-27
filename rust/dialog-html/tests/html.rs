@@ -452,18 +452,20 @@ async fn it_draws_a_constant_as_the_same_value_of_a_row() -> Result<()> {
     Ok(())
 }
 
-/// `true` written in the template is what a row's `true` is in the same
-/// attribute: its text in one that reads a boolean as text, `aria-pressed`,
-/// where an empty one says nothing, and the attribute there with no value in
-/// any other.
+/// `true` and `false` written in the template are what a row's are in the
+/// same attribute: the text in one that reads a boolean as text,
+/// `aria-pressed`, where an empty one says nothing and one not there says
+/// something else than `false`; and in any other the attribute there with no
+/// value, or not there.
 #[dialog_common::test]
-async fn it_draws_true_as_a_rows_true_in_the_same_attribute() -> Result<()> {
+async fn it_draws_a_boolean_as_a_rows_in_the_same_attribute() -> Result<()> {
     const PRESSED: &str = r#"
         (claim :thing/on :the xyz.thing/on :as boolean)
         (claim :thing/item :the xyz.thing/item :as {:html any})
         (view/html (?t :thing/item ?item)
           (?t :thing/on ?on)
           (?item = [:p [:b {:aria-pressed true :data-lit true :hidden true}]
+                       [:b {:aria-pressed false :data-lit false :hidden false}]
                        [:b {:aria-pressed ?on :data-lit ?on :hidden ?on}]]))"#;
     let select = "(select (?t :thing/item {:html ?item}))";
     let on = r#"<b aria-pressed="true" data-lit="true" hidden=""></b>"#;
@@ -473,14 +475,15 @@ async fn it_draws_true_as_a_rows_true_in_the_same_attribute() -> Result<()> {
     write(&mut notebook, "(assert (thing:1 :thing/on true))").await?;
     let mut drawing = drawing(&mut notebook, select).await?;
     notebook.frame(&mut drawing).await?;
-    assert_eq!(drawing.html.host().render(), format!("<p>{on}{on}</p>"));
-    assert_eq!(
-        once(&notebook, PRESSED, select).await?,
-        format!("<p>{on}{on}</p>")
-    );
+    let page = format!("<p>{on}{off}{on}</p>");
+    assert_eq!(drawing.html.host().render(), page);
+    assert_eq!(once(&notebook, PRESSED, select).await?, page);
     write(&mut notebook, "(assert (thing:1 :thing/on false))").await?;
     notebook.frame(&mut drawing).await?;
-    assert_eq!(drawing.html.host().render(), format!("<p>{on}{off}</p>"));
+    assert_eq!(
+        drawing.html.host().render(),
+        format!("<p>{on}{off}{off}</p>")
+    );
     Ok(())
 }
 

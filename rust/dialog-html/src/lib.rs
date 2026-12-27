@@ -369,6 +369,7 @@ fn local(element: &Element, holes: &Holes, ids: &[u32]) -> Result<HtmlNode, Html
             .map(|(name, attribute)| {
                 let value = match attribute {
                     Attribute::Text(text) => Some(text.clone()),
+                    Attribute::Value(Syntax::Constant(Value::Boolean(on))) => boolean(name, *on),
                     Attribute::Value(value) => Some(constant(value)),
                     Attribute::Variable(field) => match holes.get(field).cloned().flatten() {
                         None => None,

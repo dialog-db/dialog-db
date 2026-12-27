@@ -82,14 +82,14 @@ pub struct Element {
 pub enum Attribute {
     /// Text, as written.
     Text(String),
-    /// A value other than text: a number.
+    /// A value other than text: a number, a keyword, `false`.
     Value(Syntax),
     /// What a condition bound this variable to.
     Variable(String),
     /// Its parts joined, in order, as text children are:
     /// `:href ["/notebook/" ?n]`.
     Parts(Vec<Piece>),
-    /// Present, with no value: `:draft true`.
+    /// Present, `:draft true`.
     Present,
 }
 
@@ -386,20 +386,15 @@ fn node(
 /// An attribute's value.
 ///
 /// A list is its parts joined, as text children are, `:href ["/n/" ?n]`,
-/// and `true` is the attribute present, `:draft true`, which a renderer
-/// writes with no value, or as the text `true` where the attribute reads
-/// one: both the managing agent's readings. `false` is refused: an attribute
-/// that is not there is left out.
+/// and `true` is the attribute present, `:draft true`: both the managing
+/// agent's readings. `true` and `false` are what a row's are in the same
+/// attribute, which is the renderer's to say: in a page there with no value
+/// and not there, or the text of either where the attribute reads one.
 pub fn attribute(name: &str, value: &Syntax) -> Result<Attribute, Error> {
     Ok(match value {
         Syntax::Constant(Value::String(text)) => Attribute::Text(text.clone()),
         Syntax::Variable(variable) => Attribute::Variable(variable.clone()),
         Syntax::Constant(Value::Boolean(true)) => Attribute::Present,
-        Syntax::Constant(Value::Boolean(false)) => {
-            return Err(refused(format!(
-                ":{name} false: an attribute that is not there is left out, not written `false`"
-            )));
-        }
         Syntax::Tuple(items) => Attribute::Parts(pieces(name, items)?),
         Syntax::Constant(_) => Attribute::Value(value.clone()),
         other => {
