@@ -519,6 +519,11 @@ pub fn unrepeated(tree: &Syntax) -> Syntax {
 /// it again, required, under a name of its own: only that element is
 /// left out. A variable another premise reads too, or that only a
 /// handler sends, is left as it is.
+///
+/// Each variable is taken by itself, on the page as it is written: what one
+/// repeats is still an element of its layer for the next ([`LIFTED`]). An
+/// element that shows two of them is left out where either has no value, in
+/// whatever order the premises stand.
 pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<Syntax>) {
     let mut value = value.clone();
     for at in 0..premises.len() {
@@ -601,7 +606,7 @@ pub(crate) fn elided(value: &Syntax, mut premises: Vec<Syntax>) -> (Syntax, Vec<
             operand.terms.insert(label, required);
         }
     }
-    (value, premises)
+    (laid(&value), premises)
 }
 
 /// `term`, a field read optional, read as required: `(:optional …)` taken
@@ -750,8 +755,51 @@ fn mentions(tree: &Syntax, variable: &str) -> bool {
 fn shows(tree: &Syntax, variable: &str) -> bool {
     match tree {
         Syntax::Tuple(items) => items.iter().any(|item| shows(item, variable)),
+        Syntax::Application(_, operand) if is_lifted(tree) => {
+            operand.items.iter().any(|item| shows(item, variable))
+        }
         _ if is_repeat(tree) && spread::Gather::of(tree).is_none() => false,
         _ => mentions(tree, variable),
+    }
+}
+
+/// The operator of an element [`lifted`] repeats, until every variable is
+/// taken: told from a spread the page itself writes, whose row is the top of
+/// a layer of its own. No name an author writes has a space.
+const LIFTED: &str = "lifted element";
+
+/// Whether `tree` is an element [`lifted`] repeated.
+fn is_lifted(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Application(operator, _)
+        if matches!(&**operator, Syntax::Reference(name) if name == LIFTED))
+}
+
+/// `tree` with each element [`lifted`] repeated as the spread of rows it is
+/// drawn as.
+fn laid(tree: &Syntax) -> Syntax {
+    match tree {
+        Syntax::Application(operator, operand) => Syntax::Application(
+            match is_lifted(tree) {
+                true => Box::new(Syntax::Reference(spread::ROWS.into())),
+                false => operator.clone(),
+            },
+            Parameters {
+                items: operand.items.iter().map(laid).collect(),
+                terms: operand
+                    .terms
+                    .iter()
+                    .map(|(name, term)| (name.clone(), laid(term)))
+                    .collect(),
+            },
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(laid).collect()),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, entry)| (key.clone(), laid(entry)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
@@ -774,9 +822,11 @@ fn lifted(
             // attribute: the layer has no row without it, and nothing in
             // it is repeated.
             let own = items.iter().enumerate().any(|(index, item)| {
-                index > 0 && !matches!(item, Syntax::Tuple(_)) && !is_repeat(item) && {
-                    mentions(item, variable)
-                }
+                index > 0
+                    && !matches!(item, Syntax::Tuple(_))
+                    && !is_lifted(item)
+                    && !is_repeat(item)
+                    && mentions(item, variable)
             });
             if own {
                 return (tree.clone(), Some(Touched::Own));
@@ -786,10 +836,15 @@ fn lifted(
                 .iter()
                 .enumerate()
                 .map(|(index, item)| match item {
+                    // Repeated already, for another variable it shows.
+                    _ if is_lifted(item) && shows(item, variable) => {
+                        touched = Touched::most(touched, Touched::Repeated);
+                        filled(item, renamed)
+                    }
                     Syntax::Tuple(_) if index > 0 && shows(item, variable) => {
                         touched = Touched::most(touched, Touched::Repeated);
                         Syntax::Application(
-                            Box::new(Syntax::Reference(spread::ROWS.into())),
+                            Box::new(Syntax::Reference(LIFTED.into())),
                             Parameters {
                                 items: vec![filled(item, renamed)],
                                 terms: Default::default(),
@@ -837,13 +892,16 @@ fn lifted(
                 .collect();
             (Syntax::Map(entries), touched)
         }
-        Syntax::Application(operator, operand) if is_repeat(tree) => {
+        Syntax::Application(operator, operand) if is_repeat(tree) || is_lifted(tree) => {
+            // A row is the top of a layer of its own. An element repeated
+            // for another variable is where it was written, in its layer.
+            let row = is_repeat(tree);
             let mut touched = None;
             let items = operand
                 .items
                 .iter()
                 .map(|item| {
-                    let (lifted, inner) = lifted(item, variable, true, renamed);
+                    let (lifted, inner) = lifted(item, variable, row, renamed);
                     if let Some(inner) = inner {
                         touched = Touched::most(touched, inner);
                     }
