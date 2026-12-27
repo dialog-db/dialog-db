@@ -64,16 +64,47 @@ async fn lose<S: PeerSpace>(branch: &Branch, operator: &Peer<S, Session>) -> Res
     Ok(())
 }
 
+/// Rules enough that a pull by reference leaves most of what lists them.
+const MANY: usize = 400;
+
+/// `the` of what holds an `own/v` and an `own/note`, unless it holds the same
+/// `the` and that note.
+fn testing_itself(the: &str) -> Result<DeductiveRule> {
+    Order::Written.rule(serde_json::json!({
+            "deduce": { "with": { "v": field(the, None) } },
+            "when": [{
+                "assert": { "with": { "value": field("own/v", None), "note": field("own/note", None) } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "v" } },
+                    "note": { "?": { "name": "note" } }
+                }
+            }],
+            "unless": [{
+                "assert": { "with": { "value": field(the, None), "note": field("own/note", None) } },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "value": { "?": { "name": "v" } },
+                    "note": { "?": { "name": "note" } }
+                }
+            }]
+        }))
+}
+
 /// A replica pulled a branch of many rules by reference, and its remote is
-/// gone. A rule that tests for what it concludes itself, of each relation of
-/// theirs.
+/// gone. A rule that tests for what it concludes itself is refused where the
+/// replica can say the branch does not have it. Where the blocks that say so
+/// are not held, one the replica can write lands, and the report says that it
+/// was not checked. Most are not written, as the blocks they go into are not
+/// held either. With the remote back the one that landed is set aside, and
+/// the next is refused.
 async fn itself_scenario<S: PeerSpace>(
     (owner, owner_profile): (Peer<S, Session>, Peer<S>),
     (operator, profile): (Peer<S, Session>, Peer<S>),
 ) -> Result<()> {
     let shared = Shared::new(&owner, &owner_profile).await?;
     let main = &shared.main;
-    let many: Vec<DeductiveRule> = (0..400)
+    let many: Vec<DeductiveRule> = (0..MANY)
         .map(|at| copy(Order::Written, &format!("many{at}/v"), None, "x/v", None))
         .collect::<Result<_>>()?;
     install(main, &owner, &many.iter().collect::<Vec<_>>()).await?;
@@ -87,31 +118,57 @@ async fn itself_scenario<S: PeerSpace>(
     read(&branch, &operator, "x/v", None).await?;
     let more = copy(Order::Written, "own/z", None, "own/y", None)?;
     install(&branch, &operator, &[&more]).await?;
+    let reached = branch.tracking().content().expect("it pulled");
     lose(&branch, &operator).await?;
-    for at in (0..400).step_by(20) {
-        let the = format!("many{at}/v");
-        let rule = Order::Written.rule(serde_json::json!({
-            "deduce": { "with": { "v": field(&the, None) } },
-            "when": [{
-                "assert": { "with": { "value": field("own/v", None), "note": field("own/note", None) } },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "value": { "?": { "name": "v" } },
-                    "note": { "?": { "name": "note" } }
-                }
-            }],
-            "unless": [{
-                "assert": { "with": { "value": field(&the, None), "note": field("own/note", None) } },
-                "where": {
-                    "this": { "?": { "name": "this" } },
-                    "value": { "?": { "name": "v" } },
-                    "note": { "?": { "name": "note" } }
-                }
-            }]
-        }))?;
-        let found = format!("{:?}", reported(&branch, &operator, &[&rule]).await);
-        println!("ZZ {at} {}", &found[..found.len().min(300)]);
+
+    let own = testing_itself("own/t")?;
+    let before = branch.revision();
+    let refused = install(&branch, &operator, &[&own]).await;
+    let itself = |refused: &Result<(), CommitError>, of: &DeductiveRule| {
+        assert!(
+            matches!(
+                refused,
+                Err(CommitError::InvalidRule {
+                    rule,
+                    reason: RuleError::TestsItself { .. },
+                }) if *rule == of.this()
+            ),
+            "{refused:?}"
+        );
+    };
+    itself(&refused, &own);
+    assert_eq!(branch.revision(), before, "a refused commit writes nothing");
+
+    let mut landed = None;
+    for at in 0..MANY {
+        let rule = testing_itself(&format!("many{at}/v"))?;
+        match reported(&branch, &operator, &[&rule]).await {
+            Ok(entries) => {
+                let unchecked = Entry::RecursionUnchecked {
+                    rules: vec![rule.this()],
+                };
+                assert!(entries.contains(&unchecked), "{at}: {entries:?}");
+                landed = Some(rule);
+                break;
+            }
+            Err(error) => {
+                let told = format!("{error:#}");
+                assert!(told.contains("offline"), "{at}: {told}");
+            }
+        }
     }
+    let landed = landed.expect("one the replica can write");
+
+    let tracking = branch.tracking().checkpoint();
+    tracking.publish(reached, &operator).await?;
+    let (aside, _) = set_aside(&branch, &operator).await?;
+    assert_eq!(aside, vec![landed.this()]);
+    let next = testing_itself("many0/v")?;
+    let next = match next == landed {
+        true => testing_itself("many1/v")?,
+        false => next,
+    };
+    itself(&install(&branch, &operator, &[&next]).await, &next);
     Ok(())
 }
 
@@ -120,6 +177,17 @@ async fn it_reports_a_rule_testing_itself_that_it_cannot_check_offline() -> Resu
     itself_scenario(
         test_session_with_peer().await,
         test_session_with_peer().await,
+    )
+    .await
+}
+
+#[dialog_common::test]
+async fn it_reports_a_rule_testing_itself_that_it_cannot_check_offline_on_filesystem() -> Result<()>
+{
+    let (owner, replica) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    itself_scenario(
+        filesystem_session_with_peer(owner.path()).await?,
+        filesystem_session_with_peer(replica.path()).await?,
     )
     .await
 }

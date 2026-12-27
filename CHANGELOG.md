@@ -2481,6 +2481,10 @@ What this changes for you:
   `RuleError::Closes`, which names the relations of the loop and the test, and
   writes nothing. The code is `closes-cycle`. Of rules saved apart, the one
   that closes the loop is refused.
+- The message says what to write: `:t/depth*`, holding several values, for a
+  value computed on the way, such as a depth from the parent's; the value read
+  into a variable and concluded, where the loop only hands it on; and under
+  `unless`, a relation that the loop does not conclude.
 - A rule that tests under `unless` for what it concludes itself is refused by
   itself, with the new `RuleError::TestsItself` (`tests-itself`), whatever else
   the branch holds. The relation it is named for goes in a rule of its own.
@@ -5345,8 +5349,10 @@ the new rule made it.
 What this changes for you:
 
 - With `best.y` derived from `best.x` unless `r/c`, and `r/c` from `best.z`,
-  saving a rule that derives any entry of `best` from `r/c` sets that rule
-  aside. The rule for `best.y` stays and answers. It was set aside before.
+  a rule that derives any entry of `best` from `r/c` is refused where it is
+  saved ([#1961](https://github.com/dialog-db/dialog-db/pull/1961)), and set
+  aside where a peer wrote it. The rule for `best.y` stays and answers. It was
+  set aside before.
 - The same goes for rules that read the greatest or least value of an entry,
   and for rules that type a relation of their cycle twice.
 - Rules of one commit have no order between them. Which of them goes follows

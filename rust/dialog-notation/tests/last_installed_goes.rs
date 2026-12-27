@@ -1,5 +1,6 @@
 //! A rule saved over a keyed collection does not set an older one aside in
-//! place of itself (#1825), saved one at a time and where a peer wrote them.
+//! place of itself (#1825): one that closes a loop is refused where it is
+//! saved, and set aside where a peer wrote it, and the older one answers.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -33,27 +34,60 @@ async fn said(notebook: &mut Notebook) -> Result<(usize, Vec<String>)> {
     Ok((aside.len(), rows))
 }
 
+/// The last of `newer` closes a loop: saved, it is refused, and the rule
+/// that worked goes on answering. Written by a peer that has none of the
+/// older ones, and later than they were, it arrives by a pull: it is set
+/// aside, and the older rule answers as before.
 async fn keeps_the_older(newer: &[&str]) -> Result<()> {
     let answers = vec![r#"(p:1 :r/best {"y" 7})"#.to_string()];
-    let (mut one, mut other) = Notebook::open_two().await?;
-    one.submit(CLAIMS).await?;
-    one.submit(FACTS).await?;
-    for rule in OLDER {
+    let mut one = Notebook::open().await?;
+    older(&mut one).await?;
+    let (last, before) = newer.split_last().expect("a rule");
+    for rule in before {
         one.submit(rule).await?;
     }
-    assert_eq!(said(&mut one).await?, (0, answers.clone()));
-    for rule in newer {
-        one.submit(rule).await?;
-    }
-    let here = said(&mut one).await?;
-    assert_eq!(here.1, answers, "{newer:?}: {} set aside", here.0);
+    let refused = match one.submitted(last).await {
+        Ok(answer) => panic!("{last} closes a loop: {answer:?}"),
+        Err(refused) => format!("{refused:#}"),
+    };
+    assert!(refused.contains("closes-cycle: "), "{last}: {refused}");
+    assert_eq!(said(&mut one).await?, (0, answers.clone()), "{last}");
 
-    let upstream = other.branch.set_upstream(&one.branch);
-    upstream.perform(&other.operator).await?;
-    let pull = (other.branch).pull(dialog_repository::Download::MinimalRanges);
-    pull.perform(&other.operator).await?;
-    other.submit(CLAIMS).await?;
-    assert_eq!(said(&mut other).await?, here, "{newer:?} pulled");
+    for theirs in [true, false] {
+        let (mut one, mut other) = Notebook::open_two().await?;
+        older(&mut one).await?;
+        other.submit(CLAIMS).await?;
+        // Commits enough that its rules are the later ones.
+        for at in 0..16 {
+            other
+                .submit(&format!(r#"(assert (p:{} :p/key "k"))"#, at + 2))
+                .await?;
+        }
+        for rule in newer {
+            other.submit(rule).await?;
+        }
+        assert_eq!(said(&mut one).await?, (0, answers.clone()));
+        let (into, from) = match theirs {
+            true => (&mut one, &other),
+            false => (&mut other, &one),
+        };
+        let upstream = into.branch.set_upstream(&from.branch);
+        upstream.perform(&into.operator).await?;
+        let pull = (into.branch).pull(dialog_repository::Download::MinimalRanges);
+        pull.perform(&into.operator).await?;
+        let found = said(into).await?;
+        assert_eq!(found, (1, answers.clone()), "{newer:?}, theirs {theirs}");
+    }
+    Ok(())
+}
+
+/// A book of the older rules, each saved.
+async fn older(notebook: &mut Notebook) -> Result<()> {
+    notebook.submit(CLAIMS).await?;
+    notebook.submit(FACTS).await?;
+    for rule in OLDER {
+        notebook.submit(rule).await?;
+    }
     Ok(())
 }
 
