@@ -22,6 +22,12 @@ const HELD: &str = "(select (?t :k/n ?v))";
 /// read of `relation` in a value of it again, with `:k/n` answered as
 /// before.
 async fn refused(texts: &[&str], relation: &str) -> Result<()> {
+    refused_concluding(texts, &[relation], relation).await
+}
+
+/// [`refused`] for a rule that concludes one of `concluding`: of several
+/// rules of the cycle saved together, the first by identity.
+async fn refused_concluding(texts: &[&str], concluding: &[&str], relation: &str) -> Result<()> {
     let (last, before) = texts.split_last().expect("a text");
     let mut book = Notebook::open().await?;
     for text in before {
@@ -34,11 +40,14 @@ async fn refused(texts: &[&str], relation: &str) -> Result<()> {
         Ok(answer) => panic!("{last} is refused: {answer:?}"),
         Err(refused) => format!("{refused:#}"),
     };
-    assert!(
+    let named = |concluded: &&str| {
         refused.contains(&format!(
-            "deepens: concluding {relation} puts what is read of {relation} in a value of \
+            "deepens: concluding {concluded} puts what is read of {relation} in a value of \
              {relation} again"
-        )) && refused.contains("another name"),
+        ))
+    };
+    assert!(
+        concluding.iter().any(named) && refused.contains("another name"),
         "{refused}"
     );
     let (rows, said) = book.submit(HELD).await?;
@@ -74,7 +83,8 @@ async fn it_refuses_one_through_another_concept() -> Result<()> {
     let second = "(concept (?t :k/m {:v ?n}) (?t :k/n ?n))";
     let own = "(concept (?t :k/n {:left ?n}) (?t :k/m {:v ?n}))";
     refused(&[CLAIM, second, own], "app.k/n").await?;
-    refused(&[CLAIM, &format!("{second}\n{own}")], "app.k/n").await
+    let together = format!("{second}\n{own}");
+    refused_concluding(&[CLAIM, &together], &["app.k/n", "concept.k/m"], "app.k/n").await
 }
 
 /// Of three rules, whichever is saved last of those that close the cycle,
