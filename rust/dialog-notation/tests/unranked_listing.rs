@@ -27,6 +27,7 @@ const CLAIMS: &str = "(claim :t/level* :the mx.t/level :as [:low :mid :high])
     (claim :t/size* :the mx.t/size :as natural)
     (claim :o/any* :the mx.o/any :as any)
     (claim :o/pick :the mx.o/pick :as {:v any})
+    (claim :o/ranked :the mx.o/ranked :as {:rank any :v any})
     (claim :o/page :the mx.o/page :as {:html any})";
 
 /// What the check of `document` after [`CLAIMS`] refuses, and whether it keeps
@@ -63,6 +64,8 @@ fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
             "(assert (?t :o/pick {:v (max ?p)}) (?t :t/any* ?p) (?t :t/level* ?p))",
             "(assert (?t :o/any* 1) (?t :t/any* ?p) (unless (?t :t/level* (max ?p))))",
             "(deduce {:when #{(?t :t/level* (max ?p))} :assert #{(?t :o/any* ?p)}})",
+            "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick {:v (max ?n :by ?p)})}})",
+            "(assert (?t :o/ranked {:rank (max ?p) :v ?n}) (?t :t/size* ?n) (?t :t/level* ?p))",
             "(effect (?t :t/any* _) @name :mx.app/pick (?t :t/level* (max ?p)) (assert (?t :o/any* ?p)))",
             "(view/html (?t :o/page [:p ?p]) (?t :t/level* (max ?p)))",
         ] {
@@ -117,6 +120,8 @@ fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
         "(select (?t :t/level* ?p))",
         "(select (?t :t/level* ?p) (?t :t/size* (max ?n)))",
         "(assert (?t :o/pick {:v (max ?n)}) (?t :t/size* ?n) (?t :t/level* ?p))",
+        "(deduce {:when #{(?t :t/size* ?n) (?t :t/level* ?p)} :assert #{(?t :o/pick (max {:v ?p} :by ?n))}})",
+        "(assert (?t :o/ranked {:rank (max ?n) :v ?p}) (?t :t/size* ?n) (?t :t/level* ?p))",
         "(assert (?t :o/any* 1) (?t :t/size* ?n) (unless (?t :t/size* (max ?n))))",
         // A case is only what the `unless` reads, and what is elected is any
         // entity.

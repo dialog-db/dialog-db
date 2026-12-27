@@ -168,7 +168,7 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             let [the, of, is, deduced] =
                 fields(FACT, Part::Premise, body, ["the", "of", "is", "deduced"])?;
             if let Some(is) = is.as_ref().map(fold).transpose()?.flatten() {
-                if deduced.is_some() || matches!(is, Fold::List { .. }) {
+                if deduced.is_some() || matches!(is, Fold::List { .. } | Fold::Pick { .. }) {
                     return expected(Part::Premise, value);
                 }
                 return Ok(Premise::Gathered(Gathered {
@@ -274,7 +274,8 @@ fn written(value: &Value) -> Result<Written, ReadError> {
 fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
     let parts = list(value).unwrap_or_default();
     let fold = parts.first().and_then(word);
-    let Some(fold @ (word::COUNT | word::DISTINCT | word::LIST)) = fold else {
+    let Some(fold @ (word::COUNT | word::DISTINCT | word::LIST | word::MAX | word::MIN)) = fold
+    else {
         return Ok(None);
     };
     let variable = |value: &Value| match term(value)? {
@@ -287,6 +288,16 @@ fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
         (word::LIST, [of, by, position]) if word(by) == Some(word::BY) => Fold::List {
             of: variable(of)?,
             by: variable(position)?,
+        },
+        (word::MAX | word::MIN, [of]) => Fold::Pick {
+            greatest: fold == word::MAX,
+            of: variable(of)?,
+            by: None,
+        },
+        (word::MAX | word::MIN, [of, by, rank]) if word(by) == Some(word::BY) => Fold::Pick {
+            greatest: fold == word::MAX,
+            of: variable(of)?,
+            by: Some(variable(rank)?),
         },
         _ => return expected(Part::Fold, value),
     };

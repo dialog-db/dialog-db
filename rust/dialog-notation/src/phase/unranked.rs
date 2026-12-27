@@ -13,6 +13,7 @@ use super::fold::HEAD_FOLDS;
 use super::view::{Bound, types_written};
 use super::{Refusal, is_data, wrapped};
 use crate::Error;
+use crate::primitive::listed;
 use crate::syntax::{Parameters, Syntax};
 use crate::written::{Path, Segment};
 
@@ -78,7 +79,7 @@ struct Election<'a> {
     /// Where it stands.
     at: Path,
     word: &'static str,
-    /// The variable.
+    /// The variable it ranks by.
     name: String,
     /// What the innermost `unless` around it holds.
     absent: Option<&'a Parameters>,
@@ -91,8 +92,8 @@ impl Election<'_> {
     }
 }
 
-/// Each `(max ?x)` and `(min ?x)` in `tree`. What is quoted is data, and
-/// elects nothing.
+/// Each `(max ?x)` and `(min ?x)` in `tree`, and `(max ?y :by ?x)`, which
+/// ranks by `?x`. What is quoted is data, and elects nothing.
 fn elections(tree: &Syntax) -> Vec<Election<'_>> {
     let mut found = Vec::new();
     let mut left = vec![(Path::new(), tree, None)];
@@ -102,9 +103,13 @@ fn elections(tree: &Syntax) -> Vec<Election<'_>> {
         }
         let election = HEAD_FOLDS
             .iter()
-            .find_map(|word| match wrapped(tree, word) {
-                Some(Syntax::Variable(name)) => Some((*word, name.clone())),
-                _ => None,
+            .filter(|word| tree.applies() == Some(**word))
+            .find_map(|word| {
+                let ranked = wrapped(tree, word).or_else(|| listed(tree).map(|(_, by)| by));
+                match ranked {
+                    Some(Syntax::Variable(name)) => Some((*word, name.clone())),
+                    _ => None,
+                }
             });
         if let Some((word, name)) = election {
             found.push(Election {
