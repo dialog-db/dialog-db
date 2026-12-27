@@ -134,3 +134,71 @@ async fn it_asks_ahead_for_the_rows_of_a_derived_relation() -> Result<()> {
 async fn it_asks_ahead_for_the_rows_of_a_derived_relation_of_a_stack() -> Result<()> {
     assert_asks_ahead(&["memory:one", "memory:two"], [5, 23]).await
 }
+
+/// The premise `(?of the ?is)` read in the primary layer alone.
+fn in_primary(the: &str, of: &str, is: &str) -> Json {
+    let mut read = reads(the, is);
+    read["where"]["of"] = var(of);
+    read["where"]["in"] = json!({ "entity:": "memory:" });
+    read
+}
+
+/// A read of one layer asks ahead in that layer alone. The entities it goes
+/// to hold hundreds of facts in the other layers, which it never reads, of a
+/// relation a rule derives and of one that is only stored. The rule names the
+/// layer it reads, as one written in the notation does: one that names none
+/// reads every layer, whatever layer it is read in.
+#[dialog_common::test]
+async fn it_asks_ahead_in_the_layer_it_reads_alone() -> Result<()> {
+    const HELD: usize = 2_000;
+    let layers: Vec<Entity> = vec!["memory:one".parse()?, "memory:two".parse()?];
+    let entity = |at: usize| format!("id:{at:05}").parse::<Entity>();
+    let fact = |the: &str, at: usize, is: Value| -> Result<Instruction> {
+        let (the, of) = (the.parse()?, entity(at)?);
+        Ok(Instruction::Assert(Fact { the, of, is }, Cardinality::Many))
+    };
+    let mut written = vec![Vec::new(); 3];
+    for at in 0..HELD {
+        let to = Value::Entity(entity(at * 7_919 % HELD)?);
+        written[0].push(fact("card/to", at, to)?);
+        for the in ["card/a", "card/b"] {
+            written[0].push(fact(the, at, Value::UnsignedInt(at as u128 % 7))?);
+        }
+        if at % 40 == 0 {
+            for other in &mut written[1..] {
+                for more in 0..100 {
+                    for the in ["made/a", "card/b"] {
+                        other.push(fact(the, at, Value::UnsignedInt(1_000 + more))?);
+                    }
+                }
+            }
+        }
+    }
+    let mut commits: Vec<Changes> = written.into_iter().map(Changes::from_iter).collect();
+    derives("made/a", &[in_primary("card/a", "x", "a")])?
+        .compile()?
+        .assert(&mut commits[0]);
+    let upstream = Upstream::new(commits, &layers).await?;
+
+    for (the, limit) in [("made/a", 6), ("card/b", 7)] {
+        let mut blocks = Vec::new();
+        for ahead in [true, false] {
+            let (branch, env) = upstream.replica().await?;
+            let env = if ahead { env } else { env.on_demand() };
+            let premises = [in_primary("card/to", "x", "y"), in_primary(the, "y", "a")]
+                .into_iter()
+                .map(|read| Ok(Premise::Assert(serde_json::from_value(read)?)))
+                .collect::<Result<Vec<_>>>()?;
+            let query = PremiseQuery::new(premises, ["x", "a"])?;
+            let stack = branch.stack().perform(&env).await?;
+            let session = stack.query();
+            let rows = session.select(query).perform(&env).try_vec();
+            let (rows, rounds) = env.rounds(Order::Together, rows).await;
+            assert_eq!(rows?.len(), HELD, "{the}");
+            assert!(!ahead || rounds.len() <= limit, "{the}: {rounds:?}");
+            blocks.push(rounds.iter().sum::<usize>());
+        }
+        assert_eq!(blocks[0], blocks[1], "{the}: blocks ahead and on demand");
+    }
+    Ok(())
+}

@@ -310,11 +310,11 @@ fn node(
             // of rows, `[:ul ... ?rows]`: a spread of rows is read before
             // the template is, so one left here spreads nothing a page
             // can place.
-            let rest = |child: &Syntax| matches!(child, Syntax::Reference(name) if name == crate::pattern::REST);
-            if let Some(at) = children.iter().position(rest) {
-                let next = children.get(at + 1).map(ToString::to_string);
-                let spread = next.map_or_else(|| "...".into(), |next| format!("... {next}"));
-                return Err(crate::view::shape::ShapeError::Malformed(spread).into());
+            if let Some(spread) = children
+                .iter()
+                .find(|child| crate::pattern::rest_of(child).is_some())
+            {
+                return Err(crate::view::shape::ShapeError::Malformed(spread.to_string()).into());
             }
             let namespace = namespaced(&tag, map, within, tree)?;
             if let Some(policy) = policy {

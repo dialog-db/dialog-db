@@ -156,7 +156,7 @@ async fn a_positional_read_over_a_shared_domain_reads_positions_only() -> Result
 (claim (:list/note text) :app.list.item/note)
 (claim (:list/append {:list entity :item entity}) :app.list/append)
 (induce {:when   #{(_ :list/append! {:list ?l :item ?t})
-                   ({:member ?t :after "" :before ""} dialog/position ?at)}
+                   ({:member ?t :after "" :before ""} position ?at)}
          :assert #{(?l :list/item* {?at ?t})}})"#,
         )
         .await?;

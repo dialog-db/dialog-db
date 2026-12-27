@@ -539,6 +539,7 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
         ("xyz.a/i", "x:2", Value::SignedInt(4)),
     ])
     .await?;
+    notebook.submit("(claim (:a/k* entity) :out.a/k)").await?;
     let mut wrong = Vec::new();
     for (at, body) in [
         "(?q :a/n ?y) (?q :a/f (option ?y))",
@@ -560,9 +561,12 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
     .into_iter()
     .enumerate()
     {
+        notebook
+            .submit(&format!("(claim (:o{at}/k* entity) :out.o{at}/k)"))
+            .await?;
         for document in [
             format!("(select {body})"),
-            format!("(deduce (?q :o/k* ?q) {body})"),
+            format!("(deduce (?q :a/k* ?q) {body})"),
             format!("(deduce (?q :o{at}/k* ?q) {body})"),
             format!("(concept (?q :oc{at}/k {{:q ?q}}) {body})"),
         ] {
@@ -797,7 +801,7 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
         "(?p :a/i ?x) (3.5 = ?x)",
         "(?p :a/i ?x) (?x = ?y) (?y = 3.5)",
         "(?p :a/i ?x) (?y = 3.5) (?x = ?y)",
-        "(?p :a/i ?x) (?x = 3.5) ({:of ?x :with 1} math/sum ?r)",
+        "(?p :a/i ?x) (?x = 3.5) ({:of ?x :with 1} math-sum ?r)",
         "(?p :a/n ?x) (?x = 2.5)",
         "(?p :a/n ?x) (?x = -3)",
         "(?p :s/n8 ?x) (?x = 300)",

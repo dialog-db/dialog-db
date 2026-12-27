@@ -1,0 +1,310 @@
+//! What a join over a relation that a rule derives costs a replica that holds
+//! none of the database: the round trips it waits for one after another and
+//! the blocks it asks for, beside the same join over a stored relation.
+//!
+//! Native only: the trips are counted on the paused clock of the simulated
+//! remote, which the browser has none of. What the reads answer does not
+//! depend on the platform.
+#![cfg(not(target_arch = "wasm32"))]
+
+use anyhow::{Context as _, Result};
+use dialog_capability::Provider;
+use dialog_common::helpers::entropy;
+use dialog_corpus::{
+    Cardinality, Changes, Entity, FetchBudget, Speculation, Statement as _, Update as _, Value,
+};
+use dialog_effects::credential::prelude::*;
+use dialog_effects::storage::{Directory, Location};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, answer, apply};
+use dialog_peer::helpers::{Seed, unique_name};
+use dialog_peer::{Peer, Session};
+use dialog_remote_fs::{FsAddress, simulation};
+use dialog_repository::{
+    Download, LayerDeclaration, LayerType, Repository, RepositoryExt as _, SiteAddress, Stack,
+    contact,
+};
+use dialog_storage::provider::FileSystem;
+use dialog_storage::provider::storage::VolatileSpace;
+use dialog_storage::resource::Resource as _;
+use dialog_varsig::{Did, Principal as _};
+
+/// How many entities hold each relation.
+const SIZE: usize = 2_000;
+
+/// How many entities the ranges here find.
+const BELOW: usize = 200;
+
+const CLAIMS: &str = "
+(claim (:c/k natural) :eg.c/k)
+(claim (:c/a* natural) :eg.c/a)
+(claim (:c/b* natural) :eg.c/b)
+(claim (:c/far entity) :eg.c/far)
+(claim (:m/a* natural) :eg.m/a)
+(claim (:m/b* natural) :eg.m/b)
+(deduce (?x :m/a* ?a) (?x :c/a* ?a))
+(deduce (?x :m/b* ?b) (?x :c/b* ?b))
+";
+
+type Operator = Peer<VolatileSpace, Session>;
+
+struct Site {
+    address: SiteAddress,
+    vault: Did,
+    repository: Repository<dialog_credentials::SignerCredential>,
+    operator: Operator,
+}
+
+fn layer(at: usize) -> Result<Entity> {
+    Ok(match at {
+        0 => "memory:".parse()?,
+        at => format!("memory:layer-{at}").parse()?,
+    })
+}
+
+fn entity(at: usize) -> Result<Entity> {
+    Ok(format!("p:{}", 1_000_000 + at).parse()?)
+}
+
+/// The facts of layer `at`: the primary's, every entity's, or, of another
+/// layer, a hundred more facts of each fortieth entity, which no read here
+/// asks for.
+fn entries(changes: &mut Changes, at: usize) -> Result<()> {
+    let number = |n: usize| Value::UnsignedInt(n as u128);
+    let mut put = |the: &str, n: usize, is: Value| -> Result<()> {
+        changes.associate_in(layer(at)?, the.parse()?, entity(n)?, is, Cardinality::Many);
+        Ok(())
+    };
+    if at > 0 {
+        for n in (0..SIZE).step_by(40) {
+            for more in 0..100 {
+                put("eg.c/a", n, number(1_000 + more))?;
+                put("eg.c/b", n, number(1_000 + more))?;
+            }
+        }
+        return Ok(());
+    }
+    for n in 0..SIZE {
+        put("eg.c/k", n, number(n))?;
+        put("eg.c/a", n, number(n % 7))?;
+        put("eg.c/b", n, number(n % 7))?;
+        put("eg.c/far", n, Value::Entity(entity(n * 7_919 % SIZE)?))?;
+    }
+    Ok(())
+}
+
+/// A served repository of `layers` layers.
+async fn site(layers: usize) -> Result<Site> {
+    let seed = Seed::new(1_842 + layers as u64);
+    let _entropy: entropy::Seeded = seed.entropy();
+    let (operator, profile) = seed.session_with_peer().await;
+    let repository = profile
+        .space(seed.name("derived-join-trips"))
+        .create()
+        .with_credential(seed.signer("space").await?)
+        .perform(&operator)
+        .await?;
+    let location = Location::new(Directory::Temp, unique_name("derived-join-trips"));
+    let files = FileSystem::open(&location).await?;
+    repository
+        .did()
+        .credential()
+        .key("self")
+        .save(dialog_credentials::Credential::Signer(
+            repository.credential().clone(),
+        ))
+        .perform(&files)
+        .await?;
+    let address = SiteAddress::Fs(FsAddress::new(location));
+    let vault = seed.signer("vault").await?.did();
+    let origin = contact(vault.clone());
+    origin
+        .clone()
+        .add_address(address.clone())
+        .name("origin")
+        .perform(&operator)
+        .await?;
+    let remote = origin
+        .connect()
+        .repository(repository.did())
+        .open()
+        .perform(&operator)
+        .await?;
+    let upstream = repository.branch("main").open().perform(&operator).await?;
+    let served = remote.branch("main").open().perform(&operator).await?;
+    upstream.set_upstream(served).perform(&operator).await?;
+
+    let mut author = Analyzer::new()?;
+    let checked = check(&author, CLAIMS);
+    assert_eq!(checked.refusals().next(), None);
+    apply(&mut author, &upstream, &checked, &operator).await?;
+    let mut own = Changes::new();
+    for at in 1..layers {
+        LayerDeclaration::new(layer(at)?, LayerType::Branch).assert(&mut own);
+    }
+    entries(&mut own, 0)?;
+    upstream
+        .transact(async |transaction| {
+            Ok::<_, dialog_repository::CommitError>(transaction.integrate(own.clone()))
+        })
+        .perform(&operator)
+        .await?;
+    upstream.refresh(&operator).await?;
+    let stack = upstream.stack().perform(&operator).await?;
+    if layers > 1 {
+        let mut changes = Changes::new();
+        for at in 1..layers {
+            entries(&mut changes, at)?;
+        }
+        stack.assert(changes).perform(&operator).await?;
+    }
+    stack
+        .sync(Download::MinimalRanges)
+        .perform(&operator)
+        .await?;
+    Ok(Site {
+        address,
+        vault,
+        repository,
+        operator,
+    })
+}
+
+/// What a read costs: the round trips it waits for one after another, and the
+/// blocks it asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cost {
+    trips: u64,
+    blocks: u64,
+}
+
+const NOTHING: Cost = Cost {
+    trips: 0,
+    blocks: 0,
+};
+
+/// A replica that has pulled the head of `site`, and nothing else of it.
+struct Replica {
+    stack: Stack,
+    session: Operator,
+    analyzer: Analyzer,
+}
+
+impl Replica {
+    async fn of(site: &Site, ahead: bool) -> Result<Self> {
+        let joiner = Seed::new(9_380);
+        let _entropy: entropy::Seeded = joiner.entropy();
+        let (session, peer) = joiner.session_with_peer().await;
+        if !ahead {
+            let queue = Provider::<Speculation>::execute(&session, ()).await;
+            queue.set_budget(FetchBudget::ZERO);
+        }
+        peer.access()
+            .save(
+                site.repository
+                    .access()
+                    .claim(&site.repository)
+                    .delegate(peer.did())
+                    .perform(&site.operator)
+                    .await?,
+            )
+            .perform(&session)
+            .await?;
+        let replica = peer
+            .space(joiner.name("replica"))
+            .open()
+            .perform(&session)
+            .await?;
+        let origin = contact(site.vault.clone());
+        origin
+            .clone()
+            .add_address(site.address.clone())
+            .name("origin")
+            .perform(&session)
+            .await?;
+        let remote = origin
+            .connect()
+            .repository(site.repository.did())
+            .open()
+            .perform(&session)
+            .await?;
+        let branch = replica.branch("main").open().perform(&session).await?;
+        let tracked = remote.branch("main").open().perform(&session).await?;
+        branch.set_upstream(tracked).perform(&session).await?;
+        branch
+            .pull(Download::MinimalRanges)
+            .perform(&session)
+            .await?
+            .context("the replica adopts the head")?;
+        let stack = branch.stack().perform(&session).await?;
+        let mut analyzer = Analyzer::new()?;
+        let told = check(&analyzer, CLAIMS);
+        analyzer.applied(&told);
+        Ok(Self {
+            stack,
+            session,
+            analyzer,
+        })
+    }
+
+    /// How many rows `asked` answers, and what it costs.
+    async fn read(&self, asked: &str) -> Result<(usize, Cost)> {
+        let checked = check(&self.analyzer, asked);
+        assert_eq!(checked.refusals().next(), None, "{asked}");
+        simulation::lockstep(true);
+        simulation::reset_tally();
+        let (chain, gets) = (simulation::longest_chain(), simulation::get_ledger());
+        let answers = answer(&self.stack, &checked, &self.session).await;
+        let cost = Cost {
+            trips: simulation::longest_chain() - chain,
+            blocks: simulation::get_ledger().since(&gets).unique_blocks(),
+        };
+        simulation::lockstep(false);
+        let answered = answers.forms.into_iter().next().context("one form")?;
+        let rows = answered
+            .answered
+            .map_err(|error| anyhow::anyhow!("{asked}: {error:?}"))?;
+        Ok((rows.len(), cost))
+    }
+}
+
+/// What `asked` costs a replica of `site` that holds nothing, which answers
+/// `rows` rows. Asked again it costs nothing.
+async fn cold(site: &Site, ahead: bool, asked: &str, rows: usize) -> Result<Cost> {
+    let replica = Replica::of(site, ahead).await?;
+    let (found, cost) = replica.read(asked).await?;
+    assert_eq!(found, rows, "{asked}");
+    assert_eq!(replica.read(asked).await?, (rows, NOTHING), "{asked}");
+    Ok(cost)
+}
+
+/// A join over a derived relation waits for few trips, on demand and ahead,
+/// over one layer and three, and asks for the blocks the same join over the
+/// stored relation asks for. Read one entity after another, the second would
+/// wait for 26 trips. The first finds its entities by a range, which goes on
+/// past its first rows once the read beside it has asked for them.
+#[tokio::test(start_paused = true)]
+async fn it_joins_a_derived_relation_in_few_trips() -> Result<()> {
+    let _alone = simulation::counting().await;
+    let range = format!("(select (?x :c/k ?k) (?k < {BELOW}) (?x % ?a))");
+    let mut dearer = Vec::new();
+    for layers in [1, 3] {
+        let site = site(layers).await?;
+        for (asked, rows, limits) in [
+            (range.as_str(), BELOW, [5, 4]),
+            ("(select (?x :c/far ?y) (?y % ?a))", SIZE, [6, 5]),
+            ("(select (?x :c/b* ?b) (?x % ?a))", SIZE, [4, 4]),
+            ("(select (?x :m/b* ?b) (?x % ?a))", SIZE, [4, 4]),
+        ] {
+            for (ahead, limit) in [false, true].into_iter().zip(limits) {
+                let derived = cold(&site, ahead, &asked.replace('%', ":m/a*"), rows).await?;
+                let stored = cold(&site, ahead, &asked.replace('%', ":c/a*"), rows).await?;
+                if derived.trips.max(stored.trips) > limit || derived.blocks != stored.blocks {
+                    dearer.push((layers, asked, ahead, derived, stored));
+                }
+            }
+        }
+    }
+    assert!(dearer.is_empty(), "{dearer:#?}");
+    Ok(())
+}

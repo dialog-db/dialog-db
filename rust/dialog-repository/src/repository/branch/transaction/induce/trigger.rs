@@ -142,7 +142,10 @@ impl Stimulus {
             };
             self.rows.push(match change {
                 Change::Assert(is, cardinality) => Instruction::Assert(fact(is), *cardinality),
-                Change::Retract(is) => Instruction::Retract(fact(is)),
+                Change::AssertThrough(is, lens) => Instruction::AssertThrough(fact(is), *lens),
+                Change::Retract(is) | Change::RetractThrough(is, _) => {
+                    Instruction::Retract(fact(is))
+                }
             });
         }
     }
@@ -152,8 +155,8 @@ impl Stimulus {
     fn asserted<'s>(&'s self, the: &'s Relation) -> impl Iterator<Item = (&'s Entity, &'s Fact)> {
         self.runs()
             .flat_map(|(layer, _, rows)| rows.iter().map(move |row| (layer, row)))
-            .filter_map(move |(layer, row)| match row {
-                Instruction::Assert(fact, _) if fact.the == *the => Some((layer, fact)),
+            .filter_map(move |(layer, row)| match row.asserted() {
+                Some(fact) if fact.the == *the => Some((layer, fact)),
                 _ => None,
             })
     }
@@ -201,7 +204,9 @@ pub(super) fn arrivals_undone<'a, 's>(
             };
             let changes = &mut undone[at].1;
             match row {
-                Instruction::Assert(fact, _) if retracting => {
+                Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _)
+                    if retracting =>
+                {
                     changes.dissociate(fact.the.clone(), fact.of.clone(), fact.is.clone());
                 }
                 Instruction::Retract(fact) if !retracting => changes.associate(

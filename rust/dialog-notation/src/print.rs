@@ -145,15 +145,34 @@ impl Printer<'_> {
         let mut told = 0;
         match tree {
             // `'x`, where it was written so: the reader's sugar for
-            // `(quote x)`.
+            // `(quote x)`. A backtick before a form likewise, its sugar
+            // for `(quasiquote form)`.
             Syntax::Application(_, operand)
-                if note.is_some_and(|note| note.spelling.as_deref() == Some("'"))
+                if note.is_some_and(|note| matches!(note.spelling.as_deref(), Some("'" | "`")))
                     && operand.items.len() == 1
                     && operand.terms.is_empty()
                     && said.is_empty() =>
             {
-                self.token(start, "'");
+                let mark = match note.and_then(|note| note.spelling.as_deref()) {
+                    Some("`") => "`",
+                    _ => "'",
+                };
+                self.token(start, mark);
                 self.tight = true;
+                path.push(Segment::Item(0));
+                self.node(&operand.items[0], path, false);
+                path.pop();
+            }
+            // `... form`, where it was written so or is no text at all:
+            // the reader's one node for `...` and the form it applies
+            // to. `...` written with nothing after it is written so.
+            Syntax::Application(_, operand)
+                if crate::pattern::rest_of(tree).is_some()
+                    && note.is_none_or(|note| {
+                        note.spelling.as_deref() == Some(crate::pattern::REST)
+                    }) =>
+            {
+                self.token(start, crate::pattern::REST);
                 path.push(Segment::Item(0));
                 self.node(&operand.items[0], path, false);
                 path.pop();

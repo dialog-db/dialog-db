@@ -121,6 +121,16 @@ impl Member {
         }
         path
     }
+
+    /// Whether `path` is the way to this member or to a part of it: of a
+    /// fact written with several relations, the parts of its own alone.
+    pub(crate) fn holds(&self, path: &[Segment]) -> bool {
+        match (path.strip_prefix(self.at.as_slice()), self.pair) {
+            (None, _) => false,
+            (Some([Segment::Item(part), ..]), Some(pair)) => part / 2 == pair,
+            (Some(_), _) => true,
+        }
+    }
 }
 
 /// A core form: a rule or a write made once, in short names or primitive.
