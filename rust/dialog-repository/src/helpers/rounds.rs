@@ -29,10 +29,11 @@ const STILL_RUNNING: usize = 100;
 /// makes all it holds and gives their answers: one round trip. See
 /// [`Counting::rounds`](super::Counting::rounds).
 ///
-/// The answers are given once each of the round is here, in the order they
-/// were asked for. Given as they come, the store decides which is first, and
-/// a program that acts on the first, as a preload does that starts another
-/// where one ends, asks for something else from run to run.
+/// The answers are given once each of the round is here. Given as they come,
+/// the store decides what a program finds answered when it looks. One that
+/// asks two things, and leaves the second unread while it goes on from the
+/// first, then reads on from both or from one, and takes a trip more or not
+/// from run to run (#2032).
 #[derive(Debug, Default)]
 pub(super) struct Gate(Mutex<State>);
 
@@ -261,7 +262,9 @@ impl Gate {
     }
 }
 
-/// In what order the reads of one round are answered.
+/// In what order the reads of one round are answered. What the next round asks
+/// for first follows from it, so these are four schedules of many, and none is
+/// sure to be the one that takes the most trips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
     /// Together, as they were asked.
@@ -377,7 +380,7 @@ mod tests {
 
     /// What a program asks for may go by which of two answers it has first.
     /// How soon the store makes each is chance, and does not decide that: they
-    /// are given in the order asked for, or in the one a test names.
+    /// are given in the order a test names.
     #[dialog_common::test]
     async fn it_gives_the_answers_of_a_round_in_one_order_whatever_the_store_does() {
         let block = |name: &str| Some(Blake3Hash::hash(name.as_bytes()));
@@ -411,6 +414,40 @@ mod tests {
                 let ((), rounds) = gate.rounds(order, work).await;
                 assert_eq!(rounds, expected, "{order:?}, the {slow} one slow");
             }
+        }
+    }
+
+    /// A program that leaves one read while it waits for what another led to
+    /// takes a trip more than one that reads on from both. Which it does was
+    /// chance, where the second answer came sooner or later than the first.
+    #[dialog_common::test]
+    async fn it_counts_a_read_that_is_left_the_same_whichever_answer_is_slow() {
+        for slow in ["question", "input"] {
+            let gate = Gate::default();
+            let fetch = async |name: &'static str| {
+                let block = Blake3Hash::hash(name.as_bytes());
+                let running = gate.begin(Some(block)).await;
+                if name == slow {
+                    sleep(LOOK * 5).await;
+                }
+                running.answered().await;
+            };
+            let work = async {
+                let input = pin!(async {
+                    fetch("input").await;
+                    fetch("rest of the input").await;
+                });
+                match select(pin!(fetch("question")), input).await {
+                    // The input is left until the rules are here.
+                    Either::Left(((), input)) => {
+                        fetch("rules").await;
+                        input.await;
+                    }
+                    Either::Right(((), question)) => question.await,
+                }
+            };
+            let ((), rounds) = gate.rounds(Order::Together, work).await;
+            assert_eq!(rounds, [2, 1, 1], "the {slow} slow");
         }
     }
 }
