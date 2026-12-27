@@ -1035,12 +1035,18 @@ mod tests {
             branch.set_upstream(remote).perform(&operator).await?;
 
             let digest = Buffer::from(b"held nowhere".to_vec()).blake3_hash().clone();
+            let named = digest.to_string();
             let loaded = Load::new(branch.archive().index(), digest)
                 .perform(&operator)
                 .await;
             if let Some(serving) = serving {
                 serving.abort();
             }
+            // A save finds by this name the layer that lacks the block, so that
+            // the effect that asked for it waits (`Durables::missing_block`).
+            let said = loaded.as_ref().err().map(ToString::to_string);
+            assert!(named.starts_with("blake3#"), "{named}");
+            assert!(said.is_some_and(|said| said.contains(&named)), "{case}");
             match case {
                 "no listener" | "hangs up" => assert!(
                     matches!(
