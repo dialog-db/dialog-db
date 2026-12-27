@@ -399,7 +399,11 @@ where
         dated,
     } = {
         let mut arrivals = arrivals(view, reads, changes, env).await?;
-        Box::pin(upgraded(view, reads, changes, &mut arrivals, env)).await?;
+        // Not set up for a commit no rule came with: rules are recorded.
+        let arrived = arrivals.rows.iter().any(|(_, rows)| !rows.is_empty());
+        if arrived || reads.restates || changes.has_recorded() {
+            Box::pin(upgraded(view, reads, changes, &mut arrivals, env)).await?;
+        }
         arrivals
     };
     if let Some((branch, head)) = view.branch().zip(view.revision()) {
