@@ -6,6 +6,10 @@
 //! A fact taken back contributes to nothing, and leaves nothing a read can
 //! see: a value that is derived because of a retraction is no newer for it.
 //! `it_does_not_see_a_retraction` pins what is read then.
+//!
+//! A value derived in several ways has the facts of each behind it (#2040),
+//! whether its relation is on a cycle of rules or not, so a rule that derives
+//! nothing changes nothing.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -86,6 +90,48 @@ const BIDS: &str = "
 
 const BEST: &str = "(select (item:milk :grocery/best ?n))";
 
+/// Three rules conclude one price, two of them the same price from facts of
+/// their own.
+const DERIVED_TWICE: &str = "
+(claim (:grocery/tag natural) :demo.grocery/tag)
+(claim (:grocery/quote natural) :demo.grocery/quote)
+(claim (:grocery/list natural) :demo.grocery/list)
+(claim (:grocery/open boolean) :demo.grocery/open)
+(claim (:grocery/checked boolean) :demo.grocery/checked)
+(claim (:grocery/price natural) :demo.grocery/price)
+(deduce {:when #{(?i :grocery/tag ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
+(deduce {:when #{(?i :grocery/list ?n) (?i :grocery/checked _)} :assert #{(?i :grocery/price ?n)}})
+(deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})";
+
+/// [`DERIVED_TWICE`], and a rule that puts the price on a cycle of rules and
+/// derives nothing, as nothing is like another.
+const DERIVED_TWICE_ON_A_CYCLE: &str = "
+(claim (:grocery/like entity) :demo.grocery/like)
+(claim (:grocery/tag natural) :demo.grocery/tag)
+(claim (:grocery/quote natural) :demo.grocery/quote)
+(claim (:grocery/list natural) :demo.grocery/list)
+(claim (:grocery/open boolean) :demo.grocery/open)
+(claim (:grocery/checked boolean) :demo.grocery/checked)
+(claim (:grocery/price natural) :demo.grocery/price)
+(deduce {:when #{(?i :grocery/tag ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
+(deduce {:when #{(?i :grocery/list ?n) (?i :grocery/checked _)} :assert #{(?i :grocery/price ?n)}})
+(deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/open _)} :assert #{(?i :grocery/price ?n)}})
+(deduce {:when #{(?i :grocery/like ?x) (?x :grocery/price ?n)} :assert #{(?i :grocery/price ?n)}})";
+
+const PRICE: &str = "(select (item:milk :grocery/price ?n))";
+
+/// The greatest offer of the shops an item is in, which one rule finds by
+/// each of them, or the quote of an item in any.
+const OFFERED: &str = "
+(claim (:grocery/shop* entity) :demo.grocery/shop)
+(claim (:grocery/offer natural) :demo.grocery/offer)
+(claim (:grocery/offered* natural) :demo.grocery/offered)
+(claim (:grocery/quote natural) :demo.grocery/quote)
+(claim (:grocery/price natural) :demo.grocery/price)
+(deduce {:when #{(?i :grocery/shop* ?s) (?s :grocery/offer ?n)} :assert #{(?i :grocery/offered* ?n)}})
+(deduce {:when #{(?i :grocery/offered* (max ?n))} :assert #{(?i :grocery/price ?n)}})
+(deduce {:when #{(?i :grocery/quote ?n) (?i :grocery/shop* _)} :assert #{(?i :grocery/price ?n)}})";
+
 /// A definition, a select, and writes made one after another, each with what
 /// the select answers once it is made.
 type Program = (
@@ -94,8 +140,43 @@ type Program = (
     Vec<(&'static str, &'static str)>,
 );
 
+/// Writes after which one price is derived twice, by a newer fact beside it
+/// and from a newer fact than another price's: `1` from the tag, older than
+/// the quote, beside `:grocery/open`, and from the list, newer than it. The
+/// fact beside each is the last written, so the facts the prices come from
+/// decide, and the price has both behind it. A fact behind the other price is
+/// not behind this one: a newer quote is read.
+fn derived_twice() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("(assert (item:milk :grocery/open false))", ""),
+        ("(assert (item:milk :grocery/tag 1))", "1"),
+        ("(assert (item:milk :grocery/quote 2))", "2"),
+        ("(assert (item:milk :grocery/list 1))", "2"),
+        ("(assert (item:milk :grocery/checked true))", "1"),
+        ("(assert (item:milk :grocery/open true))", "1"),
+        ("(assert (item:milk :grocery/quote 3))", "3"),
+        ("(assert (item:milk :grocery/open false))", "3"),
+    ]
+}
+
 fn programs() -> Vec<Program> {
     vec![
+        (DERIVED_TWICE, PRICE, derived_twice()),
+        (DERIVED_TWICE_ON_A_CYCLE, PRICE, derived_twice()),
+        // One rule by two shops: the offer is as new as the newest of its
+        // facts, and comes from the newest offer that says it.
+        (
+            OFFERED,
+            PRICE,
+            vec![
+                ("(assert (shop:a :grocery/offer 1))", ""),
+                ("(assert (item:milk :grocery/quote 2))", ""),
+                ("(assert (shop:b :grocery/offer 1))", ""),
+                ("(assert (item:milk :grocery/shop* shop:b))", "1"),
+                ("(assert (item:milk :grocery/shop* shop:a))", "1"),
+                ("(assert (item:milk :grocery/quote 3))", "3"),
+            ],
+        ),
         (
             COUNT,
             TOTAL,
@@ -157,8 +238,12 @@ fn programs() -> Vec<Program> {
     ]
 }
 
-/// `rows` is the one row, and its value is `value`.
+/// `rows` is the one row, and its value is `value`, or there is none where
+/// `value` says nothing.
 fn holds(rows: &[String], value: &str) -> bool {
+    if value.is_empty() {
+        return rows.is_empty();
+    }
     let said = rows.first().and_then(|row| row.strip_suffix(')'));
     let said = said.and_then(|row| row.rsplit(' ').next());
     rows.len() == 1 && said.is_some_and(|said| said.trim_matches('"') == value)

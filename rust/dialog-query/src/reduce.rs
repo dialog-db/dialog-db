@@ -88,7 +88,7 @@
 
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fmt::Display;
 use std::pin::pin;
@@ -593,7 +593,9 @@ impl Input {
         row.bind(&Term::<Any>::var(out), self.value.clone())?;
         let standing = match (&self.standing, &self.newer) {
             (Some(own), Some(newer)) => Some(own.beside(newer)),
-            (own, newer) => newer.as_ref().or(own.as_ref()).cloned(),
+            // Computed in its row, and so drawn from no fact of its own.
+            (None, Some(newer)) => Some(newer.clone().computed()),
+            (own, None) => own.clone(),
         };
         if let Some(standing) = standing {
             row.cite_variable_standing(&Arc::from(out), standing);
@@ -737,8 +739,9 @@ impl Table {
             }
             for ((entry, read), column) in entries.iter().zip(&read).zip(group.columns) {
                 let out: Term<Any> = Term::var(entry.field.as_str());
-                // A chosen value stands as the row it was chosen from; a
-                // computed one as the newest of those it was computed from.
+                // A chosen value stands as the rows that hold it do
+                // together; a computed one as the newest of those it was
+                // computed from.
                 if entry.is_selective() && entry.by.is_none() {
                     match choose(entry, read.as_ref(), column.inputs)? {
                         Some(chosen) => chosen.bind(&entry.field, &mut row)?,
@@ -754,6 +757,7 @@ impl Table {
                     Some(value) => {
                         row.bind(&out, value)?;
                         if let Some(standing) = column.newest.or(column.absent) {
+                            let standing = standing.computed();
                             row.cite_variable_standing(&Arc::from(entry.field.as_str()), standing);
                         }
                     }
@@ -879,15 +883,16 @@ fn fault(entry: &ReduceEntry, reason: impl Into<String>) -> EvaluationError {
 /// cardinality-one read elects a cell's claims by
 /// ([`Cardinality::newer`]): `last` is that order alone, and the others
 /// take the newest among the values they hold equal. Among equal
-/// values the one standing greatest is returned, so the choice carries
-/// the newest fact that holds it.
+/// values the one standing greatest is returned, standing as every input
+/// that holds the value does together ([`Standing::raise`]): each is a
+/// derivation of it, as two rules concluding it are.
 ///
 /// Inputs held as stored are chosen among by what `read` reads them as,
 /// and by what they hold where that is one number.
 fn choose(
     entry: &ReduceEntry,
     read: Option<&Type>,
-    inputs: Vec<Input>,
+    mut inputs: Vec<Input>,
 ) -> Result<Option<Input>, EvaluationError> {
     if matches!(entry.aggregator, Aggregator::Min | Aggregator::Max) && entry.listed.is_empty() {
         for pair in inputs.windows(2) {
@@ -907,8 +912,9 @@ fn choose(
             }
         }
     }
-    let mut best: Option<Input> = None;
-    for candidate in inputs {
+    join_inputs(&mut inputs);
+    let mut best: Option<&Input> = None;
+    for candidate in &inputs {
         best = Some(match best {
             None => candidate,
             Some(incumbent) => {
@@ -937,7 +943,47 @@ fn choose(
             }
         });
     }
-    Ok(best)
+    let Some(best) = best else {
+        return Ok(None);
+    };
+    let mut chosen = best.clone();
+    for input in &inputs {
+        if input.newer > chosen.newer && input.value.same_number(&chosen.value) {
+            chosen.newer = input.newer.clone();
+        }
+    }
+    chosen.newer = chosen
+        .newer
+        .filter(|newer| Some(newer) > chosen.standing.as_ref());
+    Ok(Some(chosen))
+}
+
+/// Stand each of `inputs` as all those of its value do together, so that a
+/// value is ranked by the facts behind it, whichever rows hold them. Where
+/// each stands as the one claim it was drawn from, the greatest says what all
+/// of them do, and is the one chosen.
+fn join_inputs(inputs: &mut [Input]) {
+    let apart = |input: &Input| {
+        let standing = input.standing.as_ref();
+        standing.is_some_and(Standing::is_drawn_apart)
+    };
+    if inputs.len() < 2 || !inputs.iter().any(apart) {
+        return;
+    }
+    let mut together: HashMap<Vec<u8>, Standing> = HashMap::new();
+    for input in inputs.iter() {
+        if let Some(standing) = &input.standing {
+            together
+                .entry(input.value.identity_key())
+                .and_modify(|held| held.raise(standing))
+                .or_insert_with(|| standing.clone());
+        }
+    }
+    for input in inputs {
+        if let Some(standing) = together.get(&input.value.identity_key()) {
+            input.standing = Some(standing.clone());
+        }
+    }
 }
 
 /// Whether a selective fold takes `candidate` over `incumbent`: as the
@@ -1338,6 +1384,45 @@ mod tests {
         }
         let none = vec![rows[3].clone()];
         assert_eq!(stands(Aggregator::Count, none).await, Some(at(9)));
+    }
+
+    /// A value several rows hold is ranked by the facts behind all of them,
+    /// and stands as they do together: `7` is drawn from a newer fact than
+    /// `8`, though the row of it that cites the newest is not. A fact behind
+    /// the other value does not count.
+    #[dialog_common::test]
+    async fn it_ranks_a_value_by_every_row_that_holds_it() {
+        use dialog_corpus::history::Edition;
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let read = |x: u128, standing: Standing| {
+            let mut row = row(&[
+                ("dept", Some(dept("eng"))),
+                ("x", Some(Value::UnsignedInt(x))),
+            ]);
+            row.cite_variable_standing(&Arc::from("x"), standing);
+            row
+        };
+        let rows = [
+            read(7, at(1).beside(&at(9))),
+            read(8, at(4).beside(&at(9))),
+            read(7, at(5)),
+        ];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            for (apply, value, stands) in [
+                (Aggregator::Last, 7, at(5).beside(&at(9))),
+                (Aggregator::Min, 7, at(5).beside(&at(9))),
+                (Aggregator::Max, 8, at(4).beside(&at(9))),
+            ] {
+                let entry = ReduceEntry::new("n", apply, Term::var("x"));
+                let rows = order.map(|at| rows[at].clone()).to_vec();
+                let folded = Reduce::new(vec!["dept".to_string()], vec![entry])
+                    .fold(selection(rows))
+                    .await
+                    .unwrap();
+                assert_eq!(present(&folded[0], "n"), Value::UnsignedInt(value));
+                assert_eq!(folded[0].standing_of("n"), Some(stands), "{apply:?}");
+            }
+        }
     }
 
     /// One number held as two types is one distinct value, and one

@@ -303,9 +303,14 @@ the one fact that bound it, and a stored claim held out against a change
 of another premise. Of two values that stand as one newer fact beside
 them, two facts of one relation joined with it, the one drawn from the
 newer fact is elected, so each also carries where the fact that bound it
-stands. A computed fold (`count`, `sum`, `avg`, `distinct`, `list`) stands
+stands. A value derived in several ways, by two rules or by one through
+several facts, has the facts of all of them behind it: it stands as new as
+the newest, and as drawn from the newest claim any of them drew it from,
+whether its relation is on a cycle of rules or not (#2040). A fact that
+contributed to another value alone does not count. A computed fold (`count`, `sum`, `avg`, `distinct`, `list`) stands
 as the newest fact of the rows it folded, and one that chooses (`max`,
-`min`, `top`, `last`) as the newest fact of the row it chose. A retraction
+`min`, `top`, `last`) as the newest fact of the rows that hold what it
+chose. A retraction
 contributes nothing: a value that is derived because a fact is gone, under
 `unless` or from what is left of a fold, stands as the facts that are
 there. A candidate that rewrites the cell its body

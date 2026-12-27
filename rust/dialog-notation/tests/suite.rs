@@ -142,6 +142,8 @@ mod handlers;
 mod head_constants;
 #[path = "head_fold_names.rs"]
 mod head_fold_names;
+#[path = "inert_rule.rs"]
+mod inert_rule;
 #[path = "inferred.rs"]
 mod inferred;
 #[path = "inherited.rs"]

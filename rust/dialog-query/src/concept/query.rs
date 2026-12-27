@@ -1644,12 +1644,19 @@ impl ConceptQuery {
                     standing,
                     value,
                     identity,
+                    joined: false,
                     carrier: (result, caller, written.map(|written| Box::new((written, met)))),
                 });
             }
             if let Some(election) = &elect {
                 for (_, entries) in groups {
-                    for (mut result, caller, written) in election.resolve(entries)?.0 {
+                    for entry in election.resolve(entries)? {
+                        let (mut result, caller, written) = entry.carrier;
+                        if entry.joined
+                            && let Some(standing) = entry.standing
+                        {
+                            result.cite_variable_standing(&derived, standing);
+                        }
                         if let Some(written) = written {
                             let (written, met) = *written;
                             if !met {
@@ -2081,7 +2088,7 @@ impl ConceptQuery {
                     }
                 }
                 let mut survivors = match &ranking {
-                    Some(ranking) => pick(candidates, ranking, declared.as_ref().filter(|_| held)),
+                    Some(ranking) => pick(join_derivations(candidates)?, ranking, declared.as_ref().filter(|_| held)),
                     None => elect(candidates, &election)?,
                 };
                 if electing
@@ -3236,6 +3243,9 @@ type Carried = (Match, Arc<Match>, Option<Box<(Value, bool)>>);
 /// and whatever the caller keeps of it.
 struct Entry<T> {
     standing: Option<Standing>,
+    /// Whether it stands as several derivations of its value do together,
+    /// and not as the carrier alone.
+    joined: bool,
     /// What the election compares: under one, the number as it is stored or
     /// concluded, whatever the field's type reads it as, as a scan of stored
     /// claims compares them.
@@ -3244,9 +3254,100 @@ struct Entry<T> {
     carrier: T,
 }
 
-/// What an election leaves of one entity's candidates: one under
-/// cardinality one, every distinct value under many.
-struct Resolved<T>(Vec<T>);
+/// One derivation of a value, among the others a read finds.
+trait Derivation {
+    /// The value, and the number it is held as.
+    fn value(&self) -> &Value;
+    /// What it stands as.
+    fn standing(&self) -> Option<&Standing>;
+    /// Stand as `standing`, what every derivation of the value says.
+    fn stand(&mut self, standing: Standing);
+    /// What tells the fact it derives from every other the read finds.
+    fn fact(&self) -> Result<Vec<u8>, EvaluationError>;
+}
+
+impl<T> Derivation for Entry<T> {
+    fn value(&self) -> &Value {
+        &self.value
+    }
+
+    fn standing(&self) -> Option<&Standing> {
+        self.standing.as_ref()
+    }
+
+    fn stand(&mut self, standing: Standing) {
+        self.standing = Some(standing);
+        self.joined = true;
+    }
+
+    fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
+        Ok(cell(&encode_value(&self.value)?, &self.identity))
+    }
+}
+
+impl Derivation for Candidate {
+    fn value(&self) -> &Value {
+        &self.value
+    }
+
+    fn standing(&self) -> Option<&Standing> {
+        self.standing.as_ref()
+    }
+
+    fn stand(&mut self, standing: Standing) {
+        self.standing = Some(standing);
+    }
+
+    fn fact(&self) -> Result<Vec<u8>, EvaluationError> {
+        Ok(cell(&self.entity, &encode_value(&self.value)?))
+    }
+}
+
+/// `derivations` with those of one fact joined into one: it stands as all of
+/// them do together ([`Standing::raise`]), as a row on a cycle of rules does
+/// ([`fixpoint::Answer`]), and is otherwise the newest of them. So what a
+/// value stands as depends on the facts behind it, and not on which rules, or
+/// how many ways, derive it from them.
+///
+/// Where each stands as the one claim it was drawn from, as every stored one
+/// does, the newest says what all of them do, and an election keeps that one.
+fn join_derivations<T: Derivation>(derivations: Vec<T>) -> Result<Vec<T>, EvaluationError> {
+    let apart = |one: &T| one.standing().is_some_and(Standing::is_drawn_apart);
+    if derivations.len() < 2 || !derivations.iter().any(apart) {
+        return Ok(derivations);
+    }
+    let mut at: HashMap<Vec<u8>, usize> = HashMap::with_capacity(derivations.len());
+    // Each with what the derivations of its fact stand as, once there are two.
+    let mut kept: Vec<(T, Option<Standing>)> = Vec::with_capacity(derivations.len());
+    for derivation in derivations {
+        match at.entry(derivation.fact()?) {
+            hash_map::Entry::Vacant(slot) => {
+                slot.insert(kept.len());
+                kept.push((derivation, None));
+            }
+            hash_map::Entry::Occupied(slot) => {
+                let (held, together) = &mut kept[*slot.get()];
+                let mut standing = together.take().or_else(|| held.standing().cloned());
+                fixpoint::raise(&mut standing, derivation.standing());
+                *together = standing;
+                let (one, other) = (
+                    (derivation.value(), derivation.standing()),
+                    (held.value(), held.standing()),
+                );
+                if Cardinality::newer(one, other) || (one.0 == other.0 && one.1 > other.1) {
+                    *held = derivation;
+                }
+            }
+        }
+    }
+    let kept = kept.into_iter().map(|(mut held, together)| {
+        if let Some(standing) = together {
+            held.stand(standing);
+        }
+        held
+    });
+    Ok(kept.collect())
+}
 
 impl Election {
     /// The election a concept field declares.
@@ -3266,9 +3367,10 @@ impl Election {
 
     /// Resolve one entity's candidates. Under many every distinct value
     /// is kept, a keyed collection every distinct (value, key) pair;
-    /// under one the newest. A value derived in several ways is kept as
-    /// the one that stands newest.
-    fn resolve<T>(&self, entries: Vec<Entry<T>>) -> Result<Resolved<T>, EvaluationError> {
+    /// under one the newest. A value derived in several ways is kept once,
+    /// standing as they do together ([`join_derivations`]).
+    fn resolve<T>(&self, entries: Vec<Entry<T>>) -> Result<Vec<Entry<T>>, EvaluationError> {
+        let entries = join_derivations(entries)?;
         if !self.elects() {
             let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
             let mut chosen: Vec<Entry<T>> = Vec::new();
@@ -3287,9 +3389,7 @@ impl Election {
                     }
                 }
             }
-            return Ok(Resolved(
-                chosen.into_iter().map(|entry| entry.carrier).collect(),
-            ));
+            return Ok(chosen);
         }
         let mut best: Option<Entry<T>> = None;
         for entry in entries {
@@ -3306,9 +3406,7 @@ impl Election {
                 _ => entry,
             });
         }
-        Ok(Resolved(
-            best.into_iter().map(|entry| entry.carrier).collect(),
-        ))
+        Ok(best.into_iter().collect())
     }
 }
 
@@ -3394,6 +3492,7 @@ impl Election {
             }
             let entry = Entry {
                 standing: answer.standing.clone(),
+                joined: false,
                 value,
                 identity,
                 carrier: answer,
@@ -3403,7 +3502,9 @@ impl Election {
         let mut elected = Vec::new();
         for key in order {
             let entries = groups.remove(&key).unwrap_or_default();
-            elected.extend(self.resolve(entries)?.0);
+            // A row of a cycle stands as every derivation of it already.
+            let kept = self.resolve(entries)?.into_iter();
+            elected.extend(kept.map(|entry| entry.carrier));
         }
         Ok(elected)
     }
@@ -3524,6 +3625,7 @@ fn elect(
         }
         groups.entry(key).or_default().push(Entry {
             standing: candidate.standing.clone(),
+            joined: false,
             value: candidate.value.clone(),
             identity,
             carrier: candidate,
@@ -3532,7 +3634,15 @@ fn elect(
     let mut survivors = Vec::new();
     for key in order {
         let entries = groups.remove(&key).unwrap_or_default();
-        survivors.extend(election.resolve(entries)?.0);
+        survivors.extend(
+            election
+                .resolve(entries)?
+                .into_iter()
+                .map(|entry| Candidate {
+                    standing: entry.standing,
+                    ..entry.carrier
+                }),
+        );
     }
     Ok(survivors)
 }
