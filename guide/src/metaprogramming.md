@@ -89,10 +89,10 @@ This rule read one form and concluded another. It is a rule like the one behind 
 When Dialog compiles a text, it gives the rules every form of it, each as a fact:
 
 ```clj
-(form:‹hash of the form› :syntax-form `(app/toggle :grocery/toggle-weekly! :grocery/weekly))
+(form:0 :syntax-form `(app/toggle :grocery/toggle-weekly! :grocery/weekly))
 ```
 
-The entity is a hash of the form, so the same form written in two places is one entity. These facts last for that compile. A rule reads them like any fact in `:memory`.
+The entity is one Dialog makes up for the form, numbered by its place in the text, and the same form written in two places is one entity. These facts last for that compile. A rule reads them like any fact in `:memory`.
 
 Then the compiler asks the rules one question of each form: what is its `:syntax-expansion*`? A form that has one is compiled as that form instead.
 
@@ -213,7 +213,7 @@ Alice pulls. She has had an idea of her own, a flag for what they are running lo
 (app/toggle :grocery/toggle-low! :grocery/low)
 ```
 
-Her text has no rule in it. When her laptop meets `app/toggle`, it looks for the rules of that word in her replica, finds Bob's, and expands her line by it. A replica that holds only part of a space fetches the rules of the words it meets and no others.
+Her text has no rule in it. When her laptop meets `app/toggle`, it looks for the rules of that word in her replica, finds Bob's, and expands her line by it. A replica that holds only part of a space finds the rules of a word by that word, without reading the facts around them.
 
 The two names in her line are hers. A name that a form passes to a rule means what the text that wrote the form says, so `:grocery/low` is resolved by Alice's claims, and Bob's phone needs no claim of it.
 
@@ -237,7 +237,7 @@ Saying it is one more rule about the same form. It concludes an error where the 
   (unless (?form :syntax-form `(app/toggle _ _))))
 ```
 
-`... _` takes whatever parts are left, so the first premise is met by every use of the word. The `unless` leaves out the uses that have exactly two parts. What remains is every use that is wrong. After the next sync, Alice's line is refused with Bob's words:
+`... _` takes whatever parts are left, so the first premise is met by every use of the word. The `unless` leaves out the uses that have exactly two parts. What remains is every use that is wrong. A line with one part is refused with Bob's words:
 
 *`(app/toggle :grocery/toggle-low!)`: app/toggle takes a command and a flag*
 
@@ -249,11 +249,11 @@ Saying it is one more rule about the same form. It concludes an error where the 
   (text ?flag))
 ```
 
-The message then names the part: *`"weekly"`: a flag is a relation's name, such as :grocery/weekly*.
+The message then names the part after the form: *`(app/toggle :grocery/toggle-weekly! "weekly")`: "weekly": a flag is a relation's name, such as :grocery/weekly*.
 
 A form with an error is refused, and with it the whole text, as with any refusal. `:syntax-warning*` takes the same record and refuses nothing.
 
-A premise like `(text ?flag)` tests what kind of thing a part is. A rule cannot read how a name is spelled. So one mistake passes Bob's rules: `(app/toggle :grocery/toggle-low :grocery/low)`, with the `!` left off the command. That names a relation in `:memory`, and the line compiles to an effect on a stored fact, which no tap will ever write.
+A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob's rules looks at how a name is spelled, so one mistake passes them: `(app/toggle :grocery/toggle-weekly :grocery/weekly)`, with the `!` left off the command. That names a relation in `:memory`, and the line compiles to another effect, on a stored fact and not on a command.
 
 ## The tap that does nothing
 
@@ -371,6 +371,6 @@ A rule may also conclude a relation of its author's, and other rules about synta
 
 <div class="aside">
 
-**Implementations.** Rules about syntax are run in [`dialog-notation/src/syntax_rules/`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-notation/src/syntax_rules). Every example on this page is a test in [`tests/guide_macros.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_macros.rs). Storing and finding a rule by its word is pinned by [`tests/syntax_rules_synced.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/syntax_rules_synced.rs), and approval by [`tests/syntax_approval.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/syntax_approval.rs).
+**Implementations.** Rules about syntax are run in [`dialog-notation/src/syntax_rules/`](https://github.com/dialog-db/dialog-db/tree/feat/notation-integration/rust/dialog-notation/src/syntax_rules). The line the chapter follows, with every rule name, warning and refusal printed on the way, is run by [`tests/guide_macros.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/guide_macros.rs). Storing and finding a rule by its word is pinned by [`tests/syntax_rules_synced.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/syntax_rules_synced.rs), and approval by [`tests/syntax_approval.rs`](https://github.com/dialog-db/dialog-db/blob/feat/notation-integration/rust/dialog-notation/tests/syntax_approval.rs).
 
 </div>
