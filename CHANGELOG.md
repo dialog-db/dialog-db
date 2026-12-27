@@ -4578,6 +4578,14 @@ What this changes for you:
   page that has no `?c` stands with an empty list of the messages, whether it
   writes `?c` or not. A condition of `?c` alone, `(?c :c/open _)`, leaves the
   page out where it does not hold, and changes nothing where it does.
+- **A condition can leave out more than those that fail it**, in two cases.
+  What a page has two ways to that disagree, it does not have: over `(?p
+  :p/one ?c) (?p :p/by ?c)`, `[:main ... #{[:li ?m]}]` with `(?c :c/has* ?m)`
+  stands with an empty list, and with `(?c :c/title _)` added it is gone,
+  also where both rooms have a title. And a list that nothing ties to the
+  page is found by what is said of what it shows: `[:main ... #{[:li ?m]}]`
+  over `(?m :m/tag* ?t)` has all that have a tag, and with `(?m :m/name _)`
+  those that have a name too.
 - Drawing a set that shows a text many entries lead to takes time in the
   number of entries, no longer in its square.
 - Accepted, and refused before: a keyed spread that shows only a text of its
