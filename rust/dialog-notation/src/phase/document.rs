@@ -41,6 +41,9 @@ pub(crate) struct Phased {
     pub laid: BTreeSet<usize>,
     /// What to say of each tree that does not refuse it.
     pub warned: BTreeMap<usize, Vec<String>>,
+    /// The core forms each tree came to, in its author's names and types:
+    /// what a warning of a rule kept is judged by again.
+    pub cores: BTreeMap<usize, Vec<Arc<super::Core>>>,
 }
 
 impl Phased {
@@ -101,23 +104,24 @@ fn way_as_written(written: &Syntax, read: &Syntax, inside: Path) -> Path {
         .unwrap_or_default()
 }
 
-/// Each rule `form` stands for, resolved by `resolve`, or what each is
-/// refused for.
+/// Each rule `form` stands for, resolved by `resolve`, beside the core forms
+/// they are of, or what each is refused for.
 fn resolved(
     form: &Syntax,
     words: &Words,
     resolve: impl Fn(&Core) -> Result<resolve::Resolved, Refusals>,
-) -> Result<Vec<resolve::Resolved>, Refusals> {
+) -> Result<(Vec<resolve::Resolved>, Vec<Core>), Refusals> {
+    let cores = words.expand_all(form)?;
     let mut resolved = Vec::new();
     let mut refused = Vec::new();
-    for core in &words.expand_all(form)? {
+    for core in &cores {
         match resolve(core) {
             Ok(rule) => resolved.push(rule),
             Err(refusals) => refused.extend(refusals),
         }
     }
     Refusals::gathered(refused)?;
-    Ok(resolved)
+    Ok((resolved, cores))
 }
 
 /// The name `part` writes, a keyword or a word.
@@ -662,11 +666,13 @@ fn infer(
     }
     for (at, Expanded { cores, claims }) in &expanded {
         let (at, tree) = (*at, &trees[*at]);
+        // A display macro's form is a view.
+        let view = words.walked(tree).steps.iter().any(|step| step.builtin);
         for core in cores {
             let declared = owned(claims, core);
             let concept = declare_concept(tree, core, declared, relations);
             if let Ok(found) = &concept {
-                keep_derived(at, core, found.as_ref(), relations);
+                keep_derived(at, core, found.as_ref(), view, relations);
             }
             let kept = inferred.len();
             match concept {
@@ -694,7 +700,19 @@ fn infer(
 /// a document declares, with the relations its body reads, each once in
 /// the order read: a write of the attribute is refused, naming them
 /// ([`Relations::derived_write`]).
-fn keep_derived(at: usize, core: &Core, found: Option<&Claim>, relations: &mut Relations) {
+///
+/// Where a claim gives the relation a place for facts, the concept adds a
+/// derivation beside what is written there, as a `deduce` does, and nothing
+/// is kept: a write is accepted, and a read elects between the two (#1848).
+/// What stays unwritten is a view's page, and a concept no claim is declared
+/// for, whose attribute is made of its name.
+fn keep_derived(
+    at: usize,
+    core: &Core,
+    found: Option<&Claim>,
+    view: bool,
+    relations: &mut Relations,
+) {
     if core.kind != super::core::Kind::Deduce {
         return;
     }
@@ -723,6 +741,14 @@ fn keep_derived(at: usize, core: &Core, found: Option<&Claim>, relations: &mut R
             }
         }
     };
+    let made = |attribute: &str| {
+        attribute
+            .strip_prefix(super::claim::INFERRED)
+            .is_some_and(|rest| rest.starts_with('.'))
+    };
+    if !view && !made(&attribute) {
+        return;
+    }
     let mut reads: Vec<String> = Vec::new();
     for member in &core.when {
         let Some((_, relation, _)) = super::fact_parts(&member.form) else {
@@ -739,6 +765,7 @@ fn keep_derived(at: usize, core: &Core, found: Option<&Claim>, relations: &mut R
         attribute,
         name,
         reads,
+        view,
     };
     relations.derive_fresh(at, derivation);
 }
@@ -1405,7 +1432,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                 match resolved(rule, words, |core| {
                     resolve::resolve_whole(core, relations, judged)
                 }) {
-                    Ok(resolved) => {
+                    Ok((resolved, _)) => {
                         laid.extend(resolved.iter().map(|resolved| resolved.primitive.form()));
                     }
                     Err(refusals) => {
@@ -1460,10 +1487,13 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         match resolved(tree, words, |core| {
             resolve::resolve_written_whole(core, relations, judged)
         }) {
-            Ok(resolved) if resolved.is_empty() => {
+            Ok((resolved, _)) if resolved.is_empty() => {
                 phased.refuse(at, tree, (Path::new(), Error::Unknown(tree.to_string())));
             }
-            Ok(resolved) => {
+            Ok((resolved, cores)) => {
+                phased
+                    .cores
+                    .insert(at, cores.into_iter().map(Arc::new).collect());
                 let warned = phased.warned.entry(at).or_default();
                 for warning in resolved.iter().flat_map(|resolved| &resolved.warnings) {
                     if !warned.contains(warning) {
