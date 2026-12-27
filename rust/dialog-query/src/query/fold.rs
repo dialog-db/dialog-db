@@ -101,6 +101,14 @@ impl<G: Application, Q: Application> Fold<G, Q> {
     /// once. So a sum of salaries is over the people where `inputs` answers
     /// the person too, and over the salaries where it answers only those. A
     /// query that does not say what it answers has each row counted.
+    ///
+    /// A fold read by another query, as the inputs of a fold around it are,
+    /// is joined with that query's rows on every name both bind: the grouping
+    /// fields and the names `reduce` gives its folds alike. All of them must
+    /// agree. A fold named as a variable the other query binds is compared
+    /// with that variable's value, a set of values with one of them, and
+    /// where they differ there is no row and no error: give it a name of its
+    /// own.
     pub fn new(groups: G, inputs: Q, reduce: Reduce) -> Self {
         let reduce = match (groups.binds(), inputs.binds()) {
             (Some(groups), Some(inputs)) => {
