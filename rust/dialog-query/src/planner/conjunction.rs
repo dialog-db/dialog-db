@@ -2512,13 +2512,6 @@ mod tests {
         Ok(())
     }
 
-    /// An optional field whose layer is a named variable, `maybe
-    /// (person/nick ?e ?k in: ?where)`, beside a required `(person/name ?e
-    /// ?n)`. Bob has no nick.
-    ///
-    /// The fold (what `main` evaluates) binds Bob's `?k`, its cause and
-    /// `?where` Absent. The left merge binds only `?k` and the cause
-    /// Absent and leaves `?where` unbound.
     /// A row that holds whether the fact of an optional field was deduced has
     /// the field merged, in a read of each relation: read row by row, it
     /// took one of each person, and on a cold replica 20 round trips for 5.
@@ -2557,6 +2550,13 @@ mod tests {
         Ok(())
     }
 
+    /// An optional field whose layer is a named variable, `maybe
+    /// (person/nick ?e ?k in: ?where)`, beside a required `(person/name ?e
+    /// ?n)`. Bob has no nick.
+    ///
+    /// The fold (what `main` evaluates) binds Bob's `?k`, its cause and
+    /// `?where` Absent. The left merge binds only `?k` and the cause
+    /// Absent and leaves `?where` unbound.
     #[dialog_common::test]
     async fn it_binds_an_absent_fields_layer_absent_under_the_left_merge() -> anyhow::Result<()> {
         let alice: Entity = "id:alice".parse()?;
