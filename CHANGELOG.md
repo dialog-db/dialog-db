@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a retraction through a plain name takes the last value alone
 
-[#PRNUMBER](https://github.com/dialog-db/dialog-db/pull/PRNUMBER), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+[#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
 
 `(retract (item:1 :grocery/tag "dairy"))` removed the tag wherever it stood
 among the item's tags. Through the plain name it is of the last value now, as
@@ -53,7 +53,7 @@ retraction that named another was the one use that did not.
 
 ### Breaking: one or every value is said where a relation is used
 
-[#PRNUMBER](https://github.com/dialog-db/dialog-db/pull/PRNUMBER), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+[#2028](https://github.com/dialog-db/dialog-db/pull/2028), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
 
 ```clj
 (claim :grocery/tag :the demo.grocery/tag :as text)
