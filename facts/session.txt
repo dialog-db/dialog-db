@@ -1,0 +1,5 @@
+> (assert (site:1 :site/repo "r" :in :session)) (assert (site:1 :site/branch "main" :in :session))
+> (select (?t :tasks/console ?r))
+> (assert (cmd:5 :tonk/invite! {:time 1.0})) (assert (cmd:5 :command/invoked-at 5.5 :in :channel)) (assert (cmd:5 :command/concept :xyz.tonk/invite :in :channel))
+> (select (?t :tonk/invocation ?r))
+> (select (?t :invocation/unhandled ?r :in _))
