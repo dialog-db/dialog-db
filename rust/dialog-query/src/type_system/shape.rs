@@ -41,7 +41,7 @@ impl ValueShape {
         let leaves = Cell::new(0);
         let checks = Cell::new(1_usize);
         Self {
-            blanks: pattern.map_terms(&|term| {
+            blanks: pattern.of_any_members().map_terms(&|term| {
                 let kind = match term {
                     Term::Constant(value) => Some(Type::of_equal(value)),
                     // An interval is checked by the comparison that proved
@@ -91,7 +91,8 @@ impl ValueShape {
         match &self.blanks {
             Pattern::Map(_) => Primitive::from(ValueType::Map),
             Pattern::List(list) if list.is_tuple() => Primitive::from(ValueType::Tuple),
-            Pattern::List(_) => Primitive::from(ValueType::List),
+            // A set is typed as a list is.
+            Pattern::List(_) | Pattern::Set(_) => Primitive::from(ValueType::List),
             Pattern::Term(_) => Primitive::ALL,
         }
     }
@@ -208,6 +209,72 @@ mod tests {
         assert!(shape.admits(&tuple([number(4), number(5)])?));
         assert!(!shape.admits(&tuple([number(4), Value::Float(4.3)])?));
         assert!(!shape.admits(&tuple([number(4), text("a")])?));
+        Ok(())
+    }
+
+    /// A set, written out or taken apart, is of the shape of every set, alone
+    /// or within a value: which part holds a member is no question of a type.
+    #[dialog_common::test]
+    fn it_takes_any_set_for_a_set() -> anyhow::Result<()> {
+        use crate::pattern::SetPart;
+        let set = |items: &[u128]| -> anyhow::Result<Value> {
+            let items = items.iter().copied().map(number);
+            Ok(Value::Composite(Composite::set(items)?))
+        };
+        let parted = Pattern::set([
+            SetPart::one(Term::Constant(number(4))),
+            SetPart::run(Term::<Any>::typed_var("r", Type::from(ValueType::List))),
+        ])?;
+        let Value::Composite(written) = set(&[4, 5])? else {
+            anyhow::bail!("a set is a composite");
+        };
+        for pattern in [parted, Pattern::holding(&written).expect("a pattern")] {
+            let shape = ValueShape::of(&pattern);
+            let within = ValueShape::of(&Pattern::tuple([pattern]));
+            for (value, stands) in [
+                (set(&[4, 5])?, true),
+                (set(&[6])?, true),
+                (set(&[])?, true),
+                (tuple([number(4), number(5)])?, false),
+                (number(4), false),
+            ] {
+                assert_eq!(shape.admits(&value), stands, "{shape} of {value:?}");
+                let held = tuple([value])?;
+                assert_eq!(within.admits(&held), stands, "{within} of {held:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A variable of the pattern each item of a run matches holds the tuple
+    /// of what it took of them. That is no type of what stands in an item.
+    #[dialog_common::test]
+    fn it_types_no_item_of_a_run_by_what_the_run_took() -> anyhow::Result<()> {
+        use crate::pattern::ListPattern;
+        let taken = Type::from(ValueType::Tuple);
+        let each = Pattern::tuple([
+            Term::Constant(number(4)),
+            Term::<Any>::typed_var("x", taken),
+        ]);
+        let shape = ValueShape::of(&Pattern::List(
+            ListPattern::tuple(Vec::<Pattern>::new()).with_each(each),
+        ));
+        for (items, stands) in [
+            (vec![tuple([number(4), text("a")])?], true),
+            (
+                vec![
+                    tuple([number(6), number(5)])?,
+                    tuple([number(4), text("a")])?,
+                ],
+                true,
+            ),
+            (vec![], true),
+            (vec![tuple([text("a"), number(5)])?], false),
+            (vec![tuple([number(4), number(5)])?, number(5)], false),
+        ] {
+            let value = tuple(items)?;
+            assert_eq!(shape.admits(&value), stands, "{shape} of {value:?}");
+        }
         Ok(())
     }
 

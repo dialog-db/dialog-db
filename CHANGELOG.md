@@ -3089,6 +3089,10 @@ What this changes for you:
 - A shape with a rest, `[4 ... ?r]` or `{:k ?x ... _}`, elects among the longer
   values too. That a variable stands twice, `[?x ?x]`, is no type: a newer
   `[1 2]` stands and does not match.
+- Each item of a run is asked too: `[... {:a 4}]` passes over a newer
+  `[{:a "b"}]` and a `[{:a 4} 7]`.
+- A set is one of the sets, whatever they hold: `#{4 5}` and `#{4 ... ?r}` pass
+  over a newer `[4 5]`, and a newer `#{"a"}` stands and hides the older set.
 - A member is the number it is: `{:m (natural ?v)}` finds the `{:m 4}` beside a
   newer `{:m 4.3}`.
 - What a rule writes or ties is as before: a head `[(natural ?a)]` over a

@@ -44,6 +44,17 @@ const MAPS: &[&str] = &[
     "(?t :k/e {:k (integer ?x)})",
     "(?t :k/e ?v) (?v = {:k (natural ?x)})",
 ];
+const SETS: &[&str] = &[
+    "(?t :k/e #{4 5})",
+    "(?t :k/e #{4 ... ?r})",
+    "(?t :k/e ?v) (?v = #{4 5})",
+    "(?t :k/e ?v) (?v = #{4 ... _})",
+];
+const RUNS: &[&str] = &[
+    "(?t :k/e [... {:a ?x}])",
+    "(?t :k/e [... {:a ?x}]) (?x = [4 5])",
+    "(?t :k/e ?v) (?v = [... {:a ?x}]) (?x = [4 ?y])",
+];
 /// A claim of a type is read by its type, whatever the shape leaves open.
 const TYPED: &[&str] = &["(?t :k/e [4 (integer ?x)])", "(?t :k/e [4 ?x]) (_ :k/w ?x)"];
 
@@ -102,6 +113,36 @@ const CASES: &[Case] = &[
         &["(?t :k/e [1 ?v]) (?v = [2 ?x])", "(?t :k/e [1 [_ _]])"],
         true,
     ),
+    // A set is one of the sets, whatever they hold.
+    ("#{4 5}", "4", SETS, true),
+    ("#{4 5}", "[4 5]", SETS, true),
+    ("#{4 5}", "#{6}", SETS, false),
+    ("#{4 5}", "#{\"a\"}", SETS, false),
+    (
+        "{:k #{4 5}}",
+        "{:k 4}",
+        &["(?t :k/e {:k #{4 ... ?r}})"],
+        true,
+    ),
+    (
+        "{:k #{4 5}}",
+        "{:k #{6}}",
+        &["(?t :k/e {:k #{4 ... ?r}})"],
+        false,
+    ),
+    // Each item of a run is matched, and what the run took of them is a
+    // tuple, which is the type of no item.
+    ("[{:a 4} {:a 5}]", "4", RUNS, true),
+    ("[{:a 4} {:a 5}]", "[{:a 4} 7]", RUNS, true),
+    (
+        "[{:a 4}]",
+        "[{:a \"b\"}]",
+        &["(?t :k/e [... {:a 4}])"],
+        true,
+    ),
+    ("[{:a 4}]", "[{:a 5}]", &["(?t :k/e [... {:a 4}])"], false),
+    ("[4 5 6]", "[4 5 \"a\"]", &["(?t :k/e [4 ... _ 6])"], true),
+    ("[4 5 6]", "[4 5 7]", &["(?t :k/e [4 ... _ 6])"], false),
 ];
 
 /// Declares a rule, a concept, two effects and an `induce` that hold `read`,
