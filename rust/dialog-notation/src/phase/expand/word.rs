@@ -1,4 +1,5 @@
-//! Dialog's own written forms, `concept`, `effect` and the short `deduce`,
+//! Dialog's own written forms, `assert` with premises, `effect` and the
+//! short `deduce`,
 //! each expanded by Rust: one module a word, one function a step.
 //!
 //! The rules about syntax a library or a document writes are evaluated by
@@ -7,7 +8,7 @@
 //!
 //! | word | what keeps it from being a rule about syntax |
 //! |---|---|
-//! | `concept` | A rule about syntax is itself written as a `concept` or a `deduce`, so one of the two is expanded before any rule is there to do it. A rule gives the `deduce` and no claim, and a relation with no claim is refused, `Undeclared`. Its two electors, `(max ?rank)` and `(min ?rank)` in a head, name relations by a hash of the concept's, which no rule computes ([#1413](https://github.com/dialog-db/dialog-db/issues/1413)). |
+//! | `assert` with premises | A rule about syntax is itself written as one, or as a `deduce`, so one of the two is expanded before any rule is there to do it. A rule gives the `deduce` and no claim, and a relation with no claim is refused, `Undeclared`. Its two electors, `(max ?rank)` and `(min ?rank)` in a head, name relations by a hash of the one it concludes, which no rule computes ([#1413](https://github.com/dialog-db/dialog-db/issues/1413)). |
 //! | `effect` | A rule for it is written and passes, but for the engine evaluating alone, which does not read a gathered set beside the other members of a set. |
 //! | `deduce` with its head first, `deduce*` | Nothing: they go ([#1625](https://github.com/dialog-db/dialog-db/issues/1625)). |
 //! | `view/html` | It checks a tree of any depth, which no rule does ([#1238](https://github.com/dialog-db/dialog-db/issues/1238)): a [`Macro`](super::Macro), in `phase/view.rs`. |
@@ -23,20 +24,20 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::Error;
-use crate::syntax::{Parameters, Syntax, numbered};
+use crate::syntax::{CONCEPT, Parameters, Syntax, WHILE, numbered};
 
 use super::super::member_key;
 use super::is_shaped;
 
-pub(crate) mod concept;
+pub(crate) mod conclude;
 mod deduce;
 mod effect;
 
 /// What a word makes of a form in one step.
 #[derive(Clone, Debug)]
 pub(super) struct Made {
-    /// What the step is called, `concept`, or `bound` for the step of a
-    /// `concept` that puts a list in its head.
+    /// What the step is called, `assert`, or `bound` for the step of a rule
+    /// that puts a list in its head.
     pub(super) step: &'static str,
     /// The forms it becomes, in order.
     pub(super) forms: Vec<Syntax>,
@@ -62,22 +63,22 @@ type Expand = fn(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused>;
 /// Dialog's own words and what expands each. `view/html` is a
 /// [`Macro`](super::Macro) and not among them.
 const WORDS: [(&str, Expand); 4] = [
-    ("concept", concept::expand),
+    (WHILE, conclude::expand),
     ("deduce", deduce::expand),
     ("deduce*", deduce::expand_each),
     ("effect", effect::expand),
 ];
 
-/// Whether `word` is one of [`WORDS`].
+/// Whether `word` is one of [`WORDS`], or the older word of one.
 pub(super) fn is_word(word: &str) -> bool {
-    WORDS.iter().any(|(own, _)| *own == word)
+    word == CONCEPT || WORDS.iter().any(|(own, _)| *own == word)
 }
 
 /// What the word `form` applies makes of it in one step; `None` where it
 /// applies none of [`WORDS`], or stands as it is.
 pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> {
     let Some((_, expand)) = form
-        .applies()
+        .word()
         .and_then(|word| WORDS.iter().find(|(own, _)| *own == word))
     else {
         return Ok(None);

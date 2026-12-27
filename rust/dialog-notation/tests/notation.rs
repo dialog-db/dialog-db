@@ -4414,7 +4414,7 @@ async fn it_folds_a_selects_rows_by_a_max_in_its_head() -> Result<()> {
 ///   not) or a constant, `Error::Refused`;
 /// - a head naming a layer, `:in` or a `!` name, `Error::Refused`;
 /// - a head of several relations, one folding, `Error::Unsupported`;
-/// - a value a concept's read binds, `Error::Unsupported`;
+/// - a value a read of what a rule concludes binds, `Error::Unsupported`;
 /// - a relation no claim declares, `Error::Undeclared`;
 /// - a head beside a premise that folds too, `Error::Unsupported`;
 /// - a value the head's claim holds none of, `Error::Mistyped`, naming
@@ -4574,13 +4574,13 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         // one a rule's write is typed by.
         ("(select (?t :out/m (max ?v)) (?t :k/w ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains("folds ?v, which a concept's read binds"))
+                if why.contains("folds ?v, which a read of what a rule concludes binds"))
         }),
         (
             "(select (?t :out/m (max ?v)) (?t :k/w ?x) (?v = ?x))",
             |error| {
                 matches!(error, Error::Unsupported(why)
-                if why.contains("folds ?v, which a concept's read binds"))
+                if why.contains("folds ?v, which a read of what a rule concludes binds"))
             },
         ),
         // A concept written with its relation in full holds its own
@@ -4589,14 +4589,14 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "(select (?t :out/m (max ?v)) (?t :xyz.k/f {:a ?v}))",
             |error| {
                 matches!(error, Error::Unsupported(why)
-                if why.contains("folds ?v, which a concept's read binds"))
+                if why.contains("folds ?v, which a read of what a rule concludes binds"))
             },
         ),
         // A concept's relation is derived by the concept, never folded
         // into.
         ("(select (?t :k/w (max ?v)) (?t :c/v* ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains(":k/w") && why.contains("a concept's relation"))
+                if why.contains(":k/w") && why.contains("which a rule concludes"))
         }),
         // `boolean` is a word whose values are not ordered.
         ("(select (?t :out/b (max ?v)) (?t :c/ok ?v))", |error| {
@@ -4686,17 +4686,17 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         (
             "(concept (?x :k/z ?v) (?x :c/k ?v))
              (select (?t :out/m (max ?v)) (?t :k/z ?v))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(concept (?x :k/z ?v) (?x :c/k ?v))
              (select (?t :out/m (max ?v)) (?t :k/z ?w) (?v = ?w))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(concept (?x :k/z ?v) (?x :c/k ?v))
              (select (?t :k/z (max ?v)) (?t :c/v* ?v))",
-            "a concept's relation",
+            "which a rule concludes",
         ),
         // A concept a rule about syntax expands to, and a view, which
         // defines one, have no claim yet either.
@@ -4705,38 +4705,38 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
                       :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
              (app/my-kind :k/q)
              (select (?t :out/m (max ?v)) (?t :k/q ?v))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(claim (:c/name text) :xyz.c/name)
              (view/html (?t :app/page [:h1 ?n]) (?t :c/name ?n))
              (select (?t :out/m (max ?v)) (?t :app/page ?v))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
                       :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
              (app/my-kind :k/q)
              (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
-            "a concept's relation",
+            "which a rule concludes",
         ),
         // A concept or a view written with its relation in full holds its
         // own claim: refused as in a later document.
         (
             "(concept (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
              (select (?t :out/m (max ?v)) (?t :xyz.k/f {:a ?v}))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(claim (:c/name text) :xyz.c/name)
              (view/html (?t :xyz.app/page [:h1 ?n]) (?t :c/name ?n))
              (select (?t :out/m (max ?v)) (?t :xyz.app/page ?v))",
-            "folds ?v, which a concept's read binds",
+            "folds ?v, which a read of what a rule concludes binds",
         ),
         (
             "(concept (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
              (select (?t :xyz.k/f (max ?v)) (?t :c/v* ?v))",
-            "a concept's relation",
+            "which a rule concludes",
         ),
     ] {
         let checked = driven::check(

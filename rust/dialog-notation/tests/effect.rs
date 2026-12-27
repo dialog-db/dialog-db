@@ -1326,43 +1326,35 @@ const OLD_FLIP: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
 /// `:in :memory` (decision A', 2026-12-20).
 const OLD_FLIP_RULE: &str = "rule:5Yc3H89oncAAuyNzMrxVmzCQMXuAYjHiBQf4LzukAYoC";
 
-/// A top-level write with premises is retired (R58): each spelling of it,
-/// `assert`, `retract`, `assert*` and `retract*`, with or without `:name`
-/// and `:on`, and one a document's own rule about syntax writes, is
+/// A top-level `retract` or `retract*` with premises, with or without
+/// `:name` and `:on`, and one a document's own rule about syntax writes, is
 /// refused at the check, `Error::PremisedWrite`, saying to write an
-/// `effect`; a document holding one is refused whole and writes nothing.
+/// `effect`; a document holding one is refused whole and writes nothing. An
+/// `assert` with premises is a rule (`assert_rule.rs`).
 #[dialog_common::test]
-async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
+async fn a_premised_top_level_retract_is_refused_at_the_check() -> Result<()> {
     for (text, word) in [
-        (
-            "(assert (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
-        ),
         (
             "(retract (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))",
             "(retract ",
-        ),
-        (
-            "(assert* [(?todo :todo/seen true)] (?c :todo/toggle! {:item ?todo}))",
-            "(assert* ",
         ),
         (
             "(retract* [(?todo :todo/seen true)] (?c :todo/toggle! {:item ?todo}))",
             "(retract* ",
         ),
         (
-            "(assert (?todo :todo/seen true) :name :app.todo/x
+            "(retract (?todo :todo/seen true) :name :app.todo/x
                (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
+            "(retract ",
         ),
         (
-            "(assert (?todo :todo/seen true) :on :todo/toggle! :name :app.todo/x
+            "(retract (?todo :todo/seen true) :on :todo/toggle! :name :app.todo/x
                (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
+            "(retract ",
         ),
         (
-            "(assert (?todo :todo/seen true) layer: x (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
+            "(retract (?todo :todo/seen true) layer: x (?c :todo/toggle! {:item ?todo}))",
+            "(retract ",
         ),
     ] {
         let refused = refusal(text)?;
@@ -1377,7 +1369,7 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
     desk.apply(CLAIMS).await?;
     let before = desk.branch.revision();
     let text = "(assert (todo:1 :todo/status false))
-                (assert (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))";
+                (retract (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))";
     let checked = check(&desk.analyzer, text);
     assert!(
         checked.steps().is_empty(),
@@ -1388,7 +1380,7 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
         .next()
         .and_then(|refused| refused.refusal.clone());
     assert!(
-        matches!(&refused, Some(Error::PremisedWrite(form)) if form.starts_with("(assert ")),
+        matches!(&refused, Some(Error::PremisedWrite(form)) if form.starts_with("(retract ")),
         "{refused:?}"
     );
     assert!(desk.apply(text).await.is_err());
@@ -1411,18 +1403,18 @@ async fn it_refuses_a_write_with_premises_a_rule_about_syntax_gives() -> Result<
     analyzer.applied(&check(&analyzer, CLAIMS));
     for text in [
         "(deduce {:when   #{(?f :syntax-form `(app/mark))}
-                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true)
+                  :assert #{(?f :syntax-expansion* `(retract (?todo :todo/seen true)
                                       (_ :todo/toggle! {:item ?todo})))}})
          (app/mark)",
         "(deduce {:when   #{(?f :syntax-form `(app/mark ?todo ?p))}
-                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true) ?p))}})
+                  :assert #{(?f :syntax-expansion* `(retract (?todo :todo/seen true) ?p))}})
          (app/mark ?todo (?c :todo/toggle! {:item ?todo}))",
     ] {
         let checked = driven::check(&analyzer, text).await?;
         let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
         assert!(
             matches!(refused.as_slice(), [Some(Error::PremisedWrite(form))]
-                if form.starts_with("(assert ")),
+                if form.starts_with("(retract ")),
             "{text}: {refused:?}"
         );
     }

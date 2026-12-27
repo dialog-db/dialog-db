@@ -1,29 +1,30 @@
-//! `concept`: a relation derived while its premises hold, `(concept
-//! (?item :grocery/item {:name ?name}) (?item :grocery/name ?name))`.
+//! `assert` with premises: a relation derived while they hold, `(assert
+//! (?item :grocery/item {:name ?name}) (?item :grocery/name ?name))`. The
+//! older word for it, `concept`, is the same rule.
 //!
 //! Three steps, each a form of its own that the next is taken of:
 //!
 //! | step | takes | gives |
 //! |---|---|---|
-//! | `bound` | a head whose field is a variable an `=` among the premises binds to a list written out | the concept whose head holds the list ([`bound`]) |
-//! | `max-field`, `min-field` | a head with a field `(max ?rank)` or `(min ?rank)` | the rules that keep each candidate, and the concept that reads the elected one ([`Election`]) |
-//! | `concept` | any other | its `deduce`, and the claim of a relation written in full |
+//! | `bound` | a head whose field is a variable an `=` among the premises binds to a list written out | the rule whose head holds the list ([`bound`]) |
+//! | `max-field`, `min-field` | a head with a field `(max ?rank)` or `(min ?rank)` | the rules that keep each candidate, and the one that reads the elected one ([`Election`]) |
+//! | `assert` | any other | its `deduce`, and the claim of a relation written in full |
 
 use std::collections::BTreeMap;
 
 use crate::Error;
 use crate::phase::claim::attribute_shape;
-use crate::syntax::{Parameters, Syntax, tagged};
+use crate::syntax::{CONCEPT, Parameters, Syntax, tagged};
 
 use super::super::super::{
     apply, apply_parts, fact_parts, formula_parts, keyword, member, wrapped,
 };
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
-/// `(concept (?subject ?relation ?value) :key value… premise…)`, one step.
+/// `(assert (?subject ?relation ?value) :key value… premise…)`, one step.
 ///
 /// A relation written in full, a dotted domain and a name, is its own
-/// attribute, and the concept declares the claim of it beside the rule, its
+/// attribute, and the rule declares the claim of it beside the rule, its
 /// value the head's. An unstarred relation holds one value a subject: its
 /// claim is of cardinality one, so a read elects one whole candidate across
 /// every match of every definition (`design/notation-integration.md`, A1). A
@@ -57,7 +58,7 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
                 .chain(written(&attributes))
                 .chain(premises)
                 .collect();
-            return Ok(Made::one("bound", apply("concept", items)));
+            return Ok(Made::one("bound", rule(items)));
         }
         if let Some(name) = relation.as_label() {
             let election = Election::of(name, value).map_err(|error| refused(form, error))?;
@@ -95,7 +96,7 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
             }
             forms.push(rule);
             return Ok(Some(Made {
-                step: "concept",
+                step: "assert",
                 forms,
             }));
         }
@@ -103,11 +104,26 @@ pub(super) fn expand(form: &Syntax, tag: &str) -> Result<Option<Made>, Refused> 
     match is_fact(head) {
         true => Err(wrong(
             head,
-            "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title \
+            "is no head of a rule written with `assert`: it is one relation of one subject, `(?t :todo/card {:title \
              ?x})`",
         )),
         false => Ok(None),
     }
+}
+
+/// The rule of `items`, a head, its attributes and its premises: `(assert
+/// HEAD premise…)`, or under the older word where there is no premise, since
+/// an `assert` of a head alone is a write.
+pub(crate) fn rule(items: Vec<Syntax>) -> Syntax {
+    let items = Parameters {
+        items,
+        ..Default::default()
+    };
+    let word = match items.premised() {
+        true => "assert",
+        false => CONCEPT,
+    };
+    apply(word, items.items)
 }
 
 /// The subject, the relation and the value of `head`, written as one fact
@@ -171,12 +187,12 @@ fn reference(name: &str) -> Syntax {
 /// the field is named: nothing here knows a display.
 ///
 /// ```clj
-/// (concept (?list :list/view {:html ?view})
+/// (assert (?list :list/view {:html ?view})
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title)
 ///   (?view = [:ul ... #{[:li ?title]}]))
 ///
-/// (concept (?list :list/view {:html [:ul ... #{[:li ?title]}]})
+/// (assert (?list :list/view {:html [:ul ... #{[:li ?title]}]})
 ///   (?list :list/item* ?todo)
 ///   (?todo :todo/title ?title))
 /// ```
@@ -509,7 +525,7 @@ impl Election {
     ///           (_ claim-many {:the records :of ?slot :is record})]
     ///   premise…
     ///   ({:subject ?subject :rank ?rank} entity-from ?slot))
-    /// (concept (?subject relation record) :key value…
+    /// (assert (?subject relation record) :key value…
     ///   (_ claim-max {:the ranks :of ?subject :is ?rank})
     ///   ({:subject ?subject :rank ?rank} entity-from ?slot)
     ///   (_ claim-one {:the records :of ?slot :is ?winner})
@@ -559,6 +575,6 @@ impl Election {
                 apply_parts(winner.clone(), "=", self.record.clone()),
             ])
             .collect();
-        vec![apply("deduce*", candidates), apply("concept", elected)]
+        vec![apply("deduce*", candidates), rule(elected)]
     }
 }

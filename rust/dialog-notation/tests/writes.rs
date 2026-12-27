@@ -2103,8 +2103,8 @@ async fn it_says_the_claim_that_has_a_listing_taken() -> Result<()> {
                 "{program}: {error:?}"
             );
             let said = format!(
-                "no claim says the type of the concept ?v is read through: write one before it, \
-                 `{claim}`"
+                "no claim says the type of the relation ?v is read through: write one before its \
+                 rule, `{claim}`"
             );
             assert!(format!("{error:#}").contains(&said), "{error:#}");
             program = format!("{claim} {program}");

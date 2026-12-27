@@ -454,7 +454,7 @@ async fn a_view_holds_no_premise_that_means_either() -> Result<()> {
         matches!(&said.refusal, Some(Error::Several(form, rules, why))
             if form == "(app/over ?t)"
                 && rules == &["`app/done`", "`app/dropped`"]
-                && why.contains("hold the premise in a concept")),
+                && why.contains("hold the premise in a rule")),
         "{:?}",
         said.refusal
     );

@@ -1400,7 +1400,7 @@ fn one_shape(checked: &mut Checked, parted: &[Either]) {
             rules.clone(),
             "it is a premise of a rule whose value is kept as a shape, a view's markup or a \
              repeat, which one rule gives and not one for each expansion: hold the premise in a \
-             concept, and read the concept here"
+             rule of its own, and read what it concludes here"
                 .into(),
         );
         *said = Diagnostic::refused(said.form.clone(), said.path.clone(), error);

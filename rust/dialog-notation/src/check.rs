@@ -14,6 +14,8 @@ use crate::compile::Step;
 use crate::declare::{self, Declaration};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::parse_document;
+use crate::primitive::QUOTE;
+use crate::syntax::WHILE;
 #[cfg(feature = "repository")]
 use crate::syntax_rules::{Origin, Origins};
 use crate::written::{Segment, Written};
@@ -232,7 +234,7 @@ impl Checked {
             }
         }
         for (at, tree) in trees.iter().enumerate() {
-            if tree.applies() != Some("concept") || refused.contains(&at) {
+            if tree.word() != Some(WHILE) || refused.contains(&at) {
                 continue;
             }
             match declare::concept(tree, at, &self.written, analyzer) {
@@ -604,6 +606,8 @@ fn checked_without(
         trial.settle_derived();
         unread(&mut checked, &trees, &trial, &BTreeSet::new());
         unlike(&mut checked, &trees, &trial);
+        constant(&mut checked, &trees);
+        momentary(&mut checked, &trees);
         silenced(&mut checked, &trees, &trial);
         checked.analyzed = analyzed;
         said(&mut steps, &forms, &trees);
@@ -780,6 +784,115 @@ fn unlike(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
         diagnostic.span = diagnostic.place(&checked.written);
         checked.diagnostics.push(diagnostic);
     }
+}
+
+/// A warning on each rule that needs a command, `(assert (?item
+/// :grocery/done true) (_ :grocery/buy! {:item ?item}))`. A command is gone
+/// after its turn, and what the rule concludes with it, so one who means to
+/// store what follows from a command wants an effect.
+///
+/// A command under `unless` is not one the rule needs.
+fn momentary(checked: &mut Checked, trees: &[Syntax]) {
+    for (at, tree) in trees.iter().enumerate() {
+        let Some([head, premises @ ..]) = tree
+            .operand()
+            .filter(|_| tree.word() == Some(WHILE))
+            .map(|operand| operand.items.as_slice())
+        else {
+            continue;
+        };
+        let Some(command) = premises.iter().find(|premise| receives(premise)) else {
+            continue;
+        };
+        let others = if premises.len() > 1 {
+            " premise…"
+        } else {
+            ""
+        };
+        let message = format!(
+            "{head} holds only while the command {command} is there, which is for one turn, and \
+             nothing is stored. To store it when the command comes, write an effect: `(effect \
+             {command}{others} (assert {head}))`"
+        );
+        let mut diagnostic =
+            Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
+        diagnostic.span = diagnostic.place(&checked.written);
+        checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// Whether `premise` is a fact read from the channel, or a named one: its
+/// relation is written with a `!`, or its layer is one.
+fn receives(premise: &Syntax) -> bool {
+    let Syntax::Application(operator, operand) = premise else {
+        return false;
+    };
+    let command = |part: &Syntax| {
+        part.as_label()
+            .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
+    };
+    command(operator)
+        || operand.items.first().is_some_and(command)
+        || operand.items.windows(2).any(|pair| {
+            pair[0].as_label() == Some("in") && crate::phase::resolve::is_channel(&pair[1])
+        })
+}
+
+/// A warning on each `assert` of facts alone that hold no variable, `(assert
+/// (item:1 :grocery/name "milk") (item:1 :grocery/done true))`. It reads as
+/// two writes and is a rule, whose first fact holds while the others do, so
+/// it stores nothing.
+fn constant(checked: &mut Checked, trees: &[Syntax]) {
+    for (at, tree) in trees.iter().enumerate() {
+        let written = |part: &Syntax| {
+            let open = |part: &Syntax| matches!(part, Syntax::Variable(_) | Syntax::Blank);
+            crate::phase::is_fact(part) && find(part, open).is_none()
+        };
+        let Some([head, premises @ ..]) = tree
+            .operand()
+            .filter(|_| tree.applies() == Some("assert"))
+            .map(|operand| operand.items.as_slice())
+        else {
+            continue;
+        };
+        if premises.is_empty() || !written(head) || !premises.iter().all(written) {
+            continue;
+        }
+        let message = format!(
+            "this stores nothing: it is a rule, and {head} holds only while what follows it \
+             does. To store each fact, write each in its own `(assert …)`"
+        );
+        let mut diagnostic =
+            Diagnostic::warned(Some(tree.clone()), vec![Segment::Item(at)], message);
+        diagnostic.span = diagnostic.place(&checked.written);
+        checked.diagnostics.push(diagnostic);
+    }
+}
+
+/// The first part of `tree` that `held` says, itself among them. What is
+/// quoted, `'(assert a b)`, is a value, and no part of it is asked.
+fn find(tree: &Syntax, held: impl Fn(&Syntax) -> bool) -> Option<&Syntax> {
+    let mut open = vec![tree];
+    while let Some(part) = open.pop() {
+        if held(part) {
+            return Some(part);
+        }
+        match part {
+            _ if part.applies() == Some(QUOTE) => {}
+            Syntax::Said(form, _) => open.push(form),
+            Syntax::Application(operator, operand) => {
+                open.extend(operand.terms.values());
+                open.extend(operand.items.iter().rev());
+                open.push(operator);
+            }
+            Syntax::Tuple(items) => open.extend(items.iter().rev()),
+            Syntax::Map(entries) => {
+                open.extend(entries.iter().rev().flat_map(|(key, value)| [value, key]));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What the forms of a document that retract a rule by its entity come to
@@ -1044,8 +1157,8 @@ fn compiled_under(
         let instead = analyzer.shapes().get(relation).and_then(|it| it.instead());
         return Err(Error::Unsupported(format!(
             "{relation} is kept as a shape, its value structured: a select reads it alone, \
-             whole or by its fields, `(select (?s :rel ?value))`, and a concept whose head is a \
-             record reads it, `(concept (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
+             whole or by its fields, `(select (?s :rel ?value))`, and a rule whose head is a \
+             record reads it, `(assert (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
             instead.unwrap_or_default()
         )));
     }
@@ -1367,6 +1480,8 @@ fn read_forms(
     analyzer.undefine_refused(&refused);
     analyzer.settle_derived();
     unlike(&mut checked, &trees, analyzer);
+    constant(&mut checked, &trees);
+    momentary(&mut checked, &trees);
     silenced(&mut checked, &trees, analyzer);
     for (origin, _, steps) in &compiled {
         if !refused.contains(origin) {

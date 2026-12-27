@@ -298,9 +298,8 @@ async fn it_refuses_id() -> Result<()> {
 }
 
 /// L14: a write with premises that runs once. The older `rule` is
-/// unknown; an `assert` with premises is refused, `Error::PremisedWrite`;
-/// and `{:once true}` after the fact of an `assert` is a premise as well,
-/// where nothing takes the `{:foo 2}` of a `deduce`.
+/// unknown; and `{:once true}` after the fact of an `assert` is a premise,
+/// which it is not, as the `{:foo 2}` of a `deduce` is not.
 #[dialog_common::test]
 async fn it_refuses_a_write_that_runs_once() -> Result<()> {
     let case = r#"(rule (assert (todo:1 :todo/title "x")) (?l :todo/list _) {:once true})"#;
@@ -309,19 +308,15 @@ async fn it_refuses_a_write_that_runs_once() -> Result<()> {
         matches!(&refusal, Error::Unknown(form) if form == case),
         "{refusal:?}"
     );
-    // With a premise, it is a top-level write with premises, retired
-    // (R58) whatever else it says.
-    let case = r#"(assert (?t :todo/title "x") {:once true} (?t :todo/list _))"#;
-    let refusal = refused(case, TITLES).await?;
-    assert!(matches!(&refusal, Error::PremisedWrite(_)), "{refusal:?}");
-    // A struct after the fact is a part as any other: of an `assert` it is a
-    // premise, and of a `deduce` no fact.
-    let case = r#"(assert (todo:1 :todo/title "x") {:once true})"#;
-    let refusal = refused(case, TITLES).await?;
-    assert!(matches!(&refusal, Error::PremisedWrite(_)), "{refusal:?}");
-    let case = "(deduce (?t :todo/count 1) {:foo 2} (?t :todo/list _))";
-    let refusal = refused(case, TITLES).await?;
-    assert!(matches!(&refusal, Error::Refused(_)), "{refusal:?}");
+    // A struct after the fact is a part as any other, and here a premise.
+    for case in [
+        r#"(assert (?t :todo/title "x") {:once true} (?t :todo/list _))"#,
+        r#"(assert (todo:1 :todo/title "x") {:once true})"#,
+        "(deduce (?t :todo/count 1) {:foo 2} (?t :todo/list _))",
+    ] {
+        let refusal = refused(case, TITLES).await?;
+        assert!(matches!(&refusal, Error::Refused(_)), "{case}: {refusal:?}");
+    }
     Ok(())
 }
 

@@ -127,7 +127,7 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
     let item = phase::expand_once(&form(GROCERY, "concept")?)
         .map_err(|(_, error)| error)?
         .expect("a step");
-    assert_eq!(item.rule, "concept");
+    assert_eq!(item.rule, "assert");
     let [deduce] = item.forms().try_into().expect("one form");
     assert_eq!(
         deduce,
@@ -273,7 +273,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
     assert_eq!(
         chain(prelude, &form(GROCERY, "concept")?)?,
         [step(
-            "concept",
+            "assert",
             vec![],
             r#"(deduce
                  {:when        #{(?item :grocery/name ?name)
@@ -295,7 +295,7 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
                       (unless (?name = "milk")))"#)
         )?,
         [step(
-            "concept",
+            "assert",
             vec![],
             r#"[(claim (:demo.grocery/open {:name ?name})
                           {:the :demo.grocery/open :cardinality :one})
@@ -310,7 +310,8 @@ fn it_expands_by_the_rules_of_the_prelude_naming_each() -> Result<()> {
 }
 
 /// Dialog has a word for each written form of the agreed spelling and no
-/// other. `assert`, `retract` and `unless` are none: they are the core's.
+/// other. `retract`, `unless` and an `assert` with no premise are none: they
+/// are the core's.
 /// A written form added here, or taken away, is a change to the table in
 /// `src/phase/expand/word.rs`. A view is no word of this table:
 /// `view/html` is a built-in macro.
@@ -325,7 +326,7 @@ fn it_has_a_word_for_each_written_form_and_no_other() -> Result<()> {
         ),
         ("(deduce (?i :a.b/x ?n) (?i :a.b/y ?n))", "deduce"),
         ("(deduce* [(?i :a.b/x ?n)] (?i :a.b/y ?n))", "deduce*"),
-        ("(concept (?i :a.b/x {:n ?n}) (?i :a.b/y ?n))", "concept"),
+        ("(concept (?i :a.b/x {:n ?n}) (?i :a.b/y ?n))", "assert"),
     ] {
         let taken: Vec<String> = chain(&words, &one(written))?
             .into_iter()

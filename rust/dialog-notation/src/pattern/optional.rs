@@ -126,7 +126,7 @@ pub(crate) fn parts(node: &Syntax, place: Place) -> Vec<Part<'_>> {
     }
     match node {
         Syntax::Application(operator, operand) => {
-            let within = match (node.applies(), place) {
+            let within = match (node.word(), place) {
                 _ if authored(node) => Place::Given,
                 (Some("assert"), _) => Place::Asserted,
                 (Some("retract" | "unless"), _) | (_, Place::Given) => Place::Other,
@@ -267,7 +267,7 @@ fn settle(node: &Syntax, there: &dyn Fn(&str) -> Option<bool>) -> Option<Syntax>
 
 /// Whether `node` is an assertion of nothing, `(assert #{})`.
 fn asserts_empty(node: &Syntax) -> bool {
-    node.applies() == Some("assert")
+    node.word() == Some("assert")
         && node
             .operand()
             .is_some_and(|operand| operand.items.iter().any(is_empty_set))

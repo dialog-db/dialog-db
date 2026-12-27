@@ -560,7 +560,7 @@ pub fn proposition(premise: &Premise) -> Result<Proposition, Error> {
                     The::Entry { .. } => {
                         return Err(Error::Unsupported(format!(
                             "{}: the engine's attribute premise reads no entry of a keyed \
-                             collection; a concept read does",
+                             collection; a read of a relation by its name does",
                             fact.form()
                         )));
                     }
