@@ -75,7 +75,7 @@ use crate::phase;
 use crate::phase::claim::{Claim, Relations};
 use crate::phase::expand::SHAPES;
 use crate::primitive::{QUASIQUOTE, QUOTE, TYPES};
-use crate::syntax::{Syntax, number};
+use crate::syntax::{Parameters, Syntax, number};
 use crate::{Error, read};
 
 /// The domain the relations of syntax are kept under.
@@ -93,11 +93,101 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
     stored_by(rule, claims, &relations)
 }
 
+/// Whether `premise` reads a form by a pattern after a backtick.
+fn reads_syntax(premise: &Syntax) -> bool {
+    premise.operand().is_some_and(|operand| {
+        (operand.items.iter()).any(|part| part.applies() == Some(QUASIQUOTE))
+    })
+}
+
+/// `rule`, a rule about syntax, with the mark taken off each key its patterns
+/// say may be left out, `:a (option ?a)`, where an equality of its own
+/// premises names a variable of what the key holds, `(?a = :tui)`: such a premise holds of no form without
+/// the key, so the rule asks for it. Said of the pattern, it stands when the
+/// equality is closed away.
+fn asking(rule: &Syntax) -> Syntax {
+    fn held(tree: &Syntax, named: &BTreeSet<String>) -> Syntax {
+        if tree.applies() == Some(QUOTE) {
+            return tree.clone();
+        }
+        if let Some(inner) = phase::option(tree) {
+            let mut within = Vec::new();
+            inner.variables(&mut within);
+            if within.iter().any(|name| named.contains(name)) {
+                return held(inner, named);
+            }
+        }
+        let each = |part: &Syntax| held(part, named);
+        match tree {
+            Syntax::Application(operator, operand) => Syntax::Application(
+                Box::new(each(operator)),
+                Parameters {
+                    items: operand.items.iter().map(each).collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| (label.clone(), each(term)))
+                        .collect(),
+                },
+            ),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (each(key), each(value)))
+                    .collect(),
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(each).collect()),
+            other => other.clone(),
+        }
+    }
+    let asked = |premises: &mut dyn Iterator<Item = &mut Syntax>| {
+        let premises: Vec<&mut Syntax> = premises.collect();
+        // A run a left out key would hold is there, of no part.
+        let mut unlike = BTreeSet::new();
+        for premise in &premises {
+            phase::closure::unlike_a_part(premise, false, &mut unlike);
+        }
+        let named: BTreeSet<String> = premises
+            .iter()
+            .filter_map(|premise| phase::closure::equated(premise))
+            .flat_map(|(this, is)| [this, is])
+            .filter_map(|side| match side {
+                Syntax::Variable(name) if !unlike.contains(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        for premise in premises {
+            if premise.applies() != Some("unless") && reads_syntax(premise) {
+                *premise = held(premise, &named);
+            }
+        }
+    };
+    let mut rule = rule.clone();
+    let Syntax::Application(_, operand) = &mut rule else {
+        return rule;
+    };
+    let when = match operand.items.as_mut_slice() {
+        [] => operand.terms.get_mut("when"),
+        [Syntax::Map(entries)] => entries
+            .iter_mut()
+            .find(|(key, _)| key.as_label() == Some("when"))
+            .map(|(_, when)| when),
+        [_, premises @ ..] => {
+            asked(&mut premises.iter_mut());
+            None
+        }
+    };
+    if let Some(Syntax::Map(members)) = when {
+        asked(&mut members.iter_mut().map(|(_, member)| member));
+    }
+    rule
+}
+
 /// `rule` with what its equalities tie put in its place, as a rule over data
 /// is stored ([`phase::closure`]), so one rule about syntax is one rule
 /// however its author wrote it.
 pub(super) fn one_spelling(rule: &Syntax) -> Result<Syntax, Error> {
-    let rule = &phase::closure::asking(rule);
+    let rule = &asking(rule);
     let written_out = rule.operand().is_some_and(|operand| {
         operand.items.is_empty() || matches!(operand.items[0], Syntax::Map(_))
     });

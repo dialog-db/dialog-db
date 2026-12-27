@@ -413,18 +413,11 @@ fn put(tree: &Syntax, given: &BTreeMap<String, Syntax>, there: bool) -> Syntax {
     }
 }
 
-/// Whether `premise` reads a form by a pattern after a backtick.
-fn reads_syntax(premise: &Syntax) -> bool {
-    premise.operand().is_some_and(|operand| {
-        (operand.items.iter()).any(|part| part.applies() == Some(QUASIQUOTE))
-    })
-}
-
 /// Into `found`, the variables that patterns of syntax in `tree` bind to more
 /// than one part, `... ?xs`, or after a `'`, `'?x`. An equality says something
 /// else of such a variable than of one part, so it is kept, and is refused or
 /// asked where the rule is read.
-fn unlike_a_part(tree: &Syntax, syntax: bool, found: &mut BTreeSet<String>) {
+pub(crate) fn unlike_a_part(tree: &Syntax, syntax: bool, found: &mut BTreeSet<String>) {
     let special = tree.applies() == Some(QUOTE) || crate::pattern::rest_of(tree).is_some();
     if syntax && special {
         let mut within = Vec::new();
@@ -475,89 +468,6 @@ fn untied(body: &[Syntax]) -> BTreeSet<String> {
         unlike_a_part(premise, false, &mut untied);
     }
     untied
-}
-
-/// `rule`, a rule about syntax, with the mark taken off each key its patterns
-/// say may be left out, `:a (option ?a)`, where an equality of its own
-/// premises names a variable of what the key holds, `(?a = :tui)`: such a premise holds of no form without
-/// the key, so the rule asks for it. Said of the pattern, it stands when the
-/// equality is closed away.
-pub(crate) fn asking(rule: &Syntax) -> Syntax {
-    fn held(tree: &Syntax, named: &BTreeSet<String>) -> Syntax {
-        if tree.applies() == Some(QUOTE) {
-            return tree.clone();
-        }
-        if let Some(inner) = crate::phase::option(tree) {
-            let mut within = Vec::new();
-            inner.variables(&mut within);
-            if within.iter().any(|name| named.contains(name)) {
-                return held(inner, named);
-            }
-        }
-        let each = |part: &Syntax| held(part, named);
-        match tree {
-            Syntax::Application(operator, operand) => Syntax::Application(
-                Box::new(each(operator)),
-                Parameters {
-                    items: operand.items.iter().map(each).collect(),
-                    terms: operand
-                        .terms
-                        .iter()
-                        .map(|(label, term)| (label.clone(), each(term)))
-                        .collect(),
-                },
-            ),
-            Syntax::Map(entries) => Syntax::Map(
-                entries
-                    .iter()
-                    .map(|(key, value)| (each(key), each(value)))
-                    .collect(),
-            ),
-            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(each).collect()),
-            other => other.clone(),
-        }
-    }
-    let asked = |premises: &mut dyn Iterator<Item = &mut Syntax>| {
-        let premises: Vec<&mut Syntax> = premises.collect();
-        // A run a left out key would hold is there, of no part.
-        let mut unlike = BTreeSet::new();
-        for premise in &premises {
-            unlike_a_part(premise, false, &mut unlike);
-        }
-        let named: BTreeSet<String> = premises
-            .iter()
-            .filter_map(|premise| equated(premise))
-            .flat_map(|(this, is)| [this, is])
-            .filter_map(|side| match side {
-                Syntax::Variable(name) if !unlike.contains(name) => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
-        for premise in premises {
-            if premise.applies() != Some("unless") && reads_syntax(premise) {
-                *premise = held(premise, &named);
-            }
-        }
-    };
-    let mut rule = rule.clone();
-    let Syntax::Application(_, operand) = &mut rule else {
-        return rule;
-    };
-    let when = match operand.items.as_mut_slice() {
-        [] => operand.terms.get_mut("when"),
-        [Syntax::Map(entries)] => entries
-            .iter_mut()
-            .find(|(key, _)| key.as_label() == Some("when"))
-            .map(|(_, when)| when),
-        [_, premises @ ..] => {
-            asked(&mut premises.iter_mut());
-            None
-        }
-    };
-    if let Some(Syntax::Map(members)) = when {
-        asked(&mut members.iter_mut().map(|(_, member)| member));
-    }
-    rule
 }
 
 /// The variables the reads in `tree` read where they must hold, within
@@ -1049,7 +959,7 @@ fn folds(head: &Syntax, found: &mut Vec<String>) {
 
 /// The two sides of `premise` where it is an equality of the body's own,
 /// `(?a = b)`, each a variable or a constant.
-fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
+pub(crate) fn equated(premise: &Syntax) -> Option<(&Syntax, &Syntax)> {
     let Some((this, "=", is)) = crate::phase::formula_parts(premise) else {
         return None;
     };
