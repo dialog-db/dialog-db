@@ -2621,8 +2621,6 @@ What this changes for you:
   into.
 - `-0.0` and `0.0` written into a `float:` are sent as one command, holding
   `0.0`. Where both came in the commit that set the rule off they were two.
-- A number out of the range of a smaller type is written as it is, as before:
-  `300` into a `natural:8` is `300`.
 - Nothing stored changes. What an older release did not write stays unwritten
   until a row sets the rule off again.
 
