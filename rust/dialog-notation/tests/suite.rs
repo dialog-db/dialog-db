@@ -252,6 +252,8 @@ mod number_meet;
 mod numbers;
 #[path = "older_reports.rs"]
 mod older_reports;
+#[path = "one_answer.rs"]
+mod one_answer;
 #[path = "option_select.rs"]
 mod option_select;
 #[path = "option_typed.rs"]
@@ -418,6 +420,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "unless_any_key.rs"]
+mod unless_any_key;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
