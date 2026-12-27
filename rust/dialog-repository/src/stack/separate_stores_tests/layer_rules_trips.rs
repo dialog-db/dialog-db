@@ -1,5 +1,5 @@
 //! What a poll waits for where facts arrived in layers it reads no fact in:
-//! the primary's own walk, and beside it the rules of the layers that moved.
+//! the primary's own walk, which says too that no rule of theirs changed.
 
 use super::*;
 use crate::helpers::{Counting, Order};
@@ -106,33 +106,36 @@ async fn waits(count: usize, pulled: Option<Download>) -> Result<Vec<usize>> {
     Ok(rounds)
 }
 
-/// The rules of all layers that moved are compared together: how many there
-/// are adds no round trip. With the primary held whole the poll waits for
-/// the layers' roots, and then for the block of each beside its rules.
+/// What the primary says of the layers' rules is enough: with it held whole
+/// the poll waits for nothing, however many layers moved. The blocks of the
+/// layers are asked for by the look that no poll waits for.
 #[dialog_common::test]
-async fn it_waits_no_longer_for_the_rules_of_more_layers() -> Result<()> {
-    for count in [1, 2, 12] {
+async fn it_waits_for_no_layer_whose_rules_stand() -> Result<()> {
+    for count in [1, 2, 12, 40] {
         let rounds = waits(count, Some(Download::Everything)).await?;
-        assert_eq!(rounds, [count, count], "{count} layers");
+        assert!(rounds.is_empty(), "{count} layers: {rounds:?}");
     }
     Ok(())
 }
 
-/// The layers are read beside the primary's own changes and not after them:
-/// the primary's block that says where a layer stands, the layer's root, and
-/// the block beside its rules.
+/// Where the primary is not held whole, the poll waits for its block that says
+/// where the layers stand, which says of their rules too.
 #[dialog_common::test]
-async fn it_reads_the_layers_beside_the_primary() -> Result<()> {
-    let rounds = waits(2, Some(Download::MinimalRanges)).await?;
-    assert_eq!(rounds, [1, 2, 2]);
+async fn it_reads_of_the_rules_beside_where_the_layers_stand() -> Result<()> {
+    for count in [1, 2] {
+        let rounds = waits(count, Some(Download::MinimalRanges)).await?;
+        assert_eq!(rounds, [1], "{count} layers");
+    }
     Ok(())
 }
 
-/// A sync of the stack reads where its layers stand, their roots among it, so
-/// the poll waits only for the block of each beside its rules.
+/// A sync of the stack reads where its layers stand, so nothing is left to
+/// wait for.
 #[dialog_common::test]
-async fn it_waits_for_one_round_trip_after_a_sync() -> Result<()> {
-    let rounds = waits(2, None).await?;
-    assert_eq!(rounds, [2]);
+async fn it_waits_for_nothing_after_a_sync() -> Result<()> {
+    for count in [1, 2, 40] {
+        let rounds = waits(count, None).await?;
+        assert!(rounds.is_empty(), "{count} layers: {rounds:?}");
+    }
     Ok(())
 }
