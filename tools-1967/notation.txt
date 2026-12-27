@@ -1,0 +1,16 @@
+OO natural16 effect: Err("line 1, column 75\n\nCaused by:\n    (?p :q/n8 ?n) writes ?n, which its premises read as natural16, where its claim takes natural8: a value read so is not a natural8; bind ?n from a natural8, or declare the claim's type") own ["(p:1 :q/n8 7)"] any ["(p:1 :q/any 7)"]
+OO natural16 deduce: Err("line 1, column 9\n\nCaused by:\n    (?p :q/n8 ?n) writes ?n, which its premises read as natural16, where its claim takes natural8: a value read so is not a natural8; bind ?n from a natural8, or declare the claim's type") own ["(p:1 :q/n8 7)"] any ["(p:1 :q/any 7)"]
+OO integer16 effect: Err("line 1, column 75\n\nCaused by:\n    (?p :q/n8 ?n) writes ?n, which its premises read as integer16, where its claim takes natural8: a value read so is not a natural8; bind ?n from a natural8, or declare the claim's type") own ["(p:1 :q/n8 7)"] any ["(p:1 :q/any 7)"]
+OO integer16 deduce: Err("line 1, column 9\n\nCaused by:\n    (?p :q/n8 ?n) writes ?n, which its premises read as integer16, where its claim takes natural8: a value read so is not a natural8; bind ?n from a natural8, or declare the claim's type") own ["(p:1 :q/n8 7)"] any ["(p:1 :q/any 7)"]
+OO claim number: line 1, column 18
+OO claim decimal: line 1, column 18
+OO claim decimal2: line 1, column 18
+OO claim (decimal 2): line 1, column 18
+OO float effect: Err("line 1, column 75\n\nCaused by:\n    (?p :q/n8 ?n) writes ?n, which its premises read as float, where its claim takes natural8: a value read so is not a natural8; bind ?n from a natural8, or declare the claim's type") own ["(p:1 :q/n8 7)"] any ["(p:1 :q/any 7)"]
+OO float deduce: Err("line 1, column 9\n\nCaused by:\n    (?p :q/n8 ?n) writes ?n, which its premises read as float, where its claim takes natural8: a value read so is not a natural8; bind ?n from a natural8, or declare the claim's type") own ["(p:1 :q/n8 7)"] any ["(p:1 :q/any 7)"]
+OO any effect: Ok([]) own ["(p:1 :q/n8 7)"] any ["(p:1 :q/any 7)"]
+OO any deduce: Ok([]) own ["(p:1 :q/n8 7)"] any ["(p:1 :q/any 7)"]
+OO literal (assert (p:1 :q/n8 300)): Err(line 1, column 20
+OO literal (assert (p:1 :q/n -7)): Err(line 1, column 19
+OO literal (effect (_ :p/touch! {:item ?p}) @name :demo.e/e (assert (?p :q/n8 300))): Err(line 1, column 68
+OO literal (deduce (?p :q/n8 300) (?p :a/score _)): Err(line 1, column 19

@@ -1,0 +1,931 @@
+RR effect None -> natural:8 SignedInt(300): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce None -> natural:8 SignedInt(300): over 7, its own type reads [], any reads []
+RR effect None -> natural:8 SignedInt(-7): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce None -> natural:8 SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect None -> natural: SignedInt(300): over 7, its own type reads [UnsignedInt(300)], any reads [UnsignedInt(300)]
+RR deduce None -> natural: SignedInt(300): over 7, its own type reads [UnsignedInt(300)], any reads [UnsignedInt(300)]
+RR effect None -> natural: SignedInt(-7): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce None -> natural: SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect None -> integer:8 SignedInt(300): over 7, its own type reads [SignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce None -> integer:8 SignedInt(300): over 7, its own type reads [], any reads []
+RR effect None -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [SignedInt(-7)]
+RR deduce None -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [SignedInt(-7)]
+RR effect None -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+YY same above 7.2 -> None sent false: Float(7.5) Float(7.25): 
+RR deduce None -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })]
+RR effect None -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [SignedInt(-7)]
+RR deduce None -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })]
+RR effect Some("integer:") -> natural:8 SignedInt(300): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("integer:") -> natural:8 SignedInt(300): over 7, its own type reads [], any reads []
+RR effect Some("integer:") -> natural:8 SignedInt(-7): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("integer:") -> natural:8 SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("integer:") -> natural: SignedInt(300): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is SignedInt: it may be negative; narrow it with a comparison such as `?n >= 0`, or declare the field integer (bound by concept:97vMTvbxEexKqkDR8mQ8wbtttw4Rjz2b7FrZRVfeLwjn {n: ?n<Value>,this: ?this<Value>,})
+RR deduce Some("integer:") -> natural: SignedInt(300): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is SignedInt: it may be negative; narrow it with a comparison such as `?n >= 0`, or declare the field integer (bound by concept:97vMTvbxEexKqkDR8mQ8wbtttw4Rjz2b7FrZRVfeLwjn {n: ?n<Value>,this: ?this<Value>,})
+RR effect Some("integer:") -> natural: SignedInt(-7): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is SignedInt: it may be negative; narrow it with a comparison such as `?n >= 0`, or declare the field integer (bound by concept:97vMTvbxEexKqkDR8mQ8wbtttw4Rjz2b7FrZRVfeLwjn {n: ?n<Value>,this: ?this<Value>,})
+RR deduce Some("integer:") -> natural: SignedInt(-7): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is SignedInt: it may be negative; narrow it with a comparison such as `?n >= 0`, or declare the field integer (bound by concept:97vMTvbxEexKqkDR8mQ8wbtttw4Rjz2b7FrZRVfeLwjn {n: ?n<Value>,this: ?this<Value>,})
+RR effect Some("integer:") -> integer:8 SignedInt(300): over 7, its own type reads [SignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("integer:") -> integer:8 SignedInt(300): over 7, its own type reads [], any reads []
+RR effect Some("integer:") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [SignedInt(-7)]
+RR deduce Some("integer:") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [SignedInt(-7)]
+YY same above 7.2 -> None sent false: Float(7.5) UnsignedInt(7): 
+RR effect Some("integer:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+RR deduce Some("integer:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [SignedInt(300)]
+RR effect Some("integer:") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [SignedInt(-7)]
+RR deduce Some("integer:") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [SignedInt(-7)]
+RR effect Some("natural:") -> natural:8 SignedInt(300): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("natural:") -> natural:8 SignedInt(300): over 7, its own type reads [], any reads []
+RR effect Some("natural:") -> natural:8 SignedInt(-7): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("natural:") -> natural:8 SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("natural:") -> natural: SignedInt(300): over 7, its own type reads [UnsignedInt(300)], any reads [UnsignedInt(300)]
+RR deduce Some("natural:") -> natural: SignedInt(300): over 7, its own type reads [UnsignedInt(300)], any reads [UnsignedInt(300)]
+RR effect Some("natural:") -> natural: SignedInt(-7): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("natural:") -> natural: SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("natural:") -> integer:8 SignedInt(300): over 7, its own type reads [SignedInt(7)], any reads [UnsignedInt(7)]
+YY same above 7.2 -> None sent false: UnsignedInt(7) Float(7.5): 
+RR deduce Some("natural:") -> integer:8 SignedInt(300): over 7, its own type reads [], any reads []
+RR effect Some("natural:") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("natural:") -> integer:8 SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("natural:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+RR deduce Some("natural:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+RR effect Some("natural:") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(0.07e2), places: Some(2) })], any reads [UnsignedInt(7)]
+RR deduce Some("natural:") -> decimal:2 SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("natural:16") -> natural:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR deduce Some("natural:16") -> natural:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR effect Some("natural:16") -> natural:8 SignedInt(-7): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("natural:16") -> natural:8 SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("natural:16") -> natural: SignedInt(300): over 7, its own type reads [UnsignedInt(300)], any reads [UnsignedInt(300)]
+RR deduce Some("natural:16") -> natural: SignedInt(300): over 7, its own type reads [UnsignedInt(300)], any reads [UnsignedInt(300)]
+RR effect Some("natural:16") -> natural: SignedInt(-7): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+YY same above 7.2 -> None sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+RR deduce Some("natural:16") -> natural: SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("natural:16") -> integer:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR deduce Some("natural:16") -> integer:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR effect Some("natural:16") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("natural:16") -> integer:8 SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("natural:16") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+RR deduce Some("natural:16") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+RR effect Some("natural:16") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(0.07e2), places: Some(2) })], any reads [UnsignedInt(7)]
+RR deduce Some("natural:16") -> decimal:2 SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("decimal:") -> natural:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR deduce Some("decimal:") -> natural:8 SignedInt(300): over 7, its own type reads [], any reads [Decimal(Decimal { number: Number(0.03e4), places: None })]
+RR effect Some("decimal:") -> natural:8 SignedInt(-7): over 7, its own type reads [], any reads [SignedInt(-7)]
+YY same above 7.2 -> None sent false: Float(-7.5) SignedInt(-8): 
+RR deduce Some("decimal:") -> natural:8 SignedInt(-7): over 7, its own type reads [], any reads [Decimal(Decimal { number: Number(-0.07e2), places: None })]
+RR effect Some("decimal:") -> natural: SignedInt(300): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is decimal:: no number of one type is of the other (bound by concept:752728iFaJwJKVm7DKrSCX2AhdD61eBZV56tta3y5ssc {n: ?n<Value>,this: ?this<Value>,})
+RR deduce Some("decimal:") -> natural: SignedInt(300): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is decimal:: no number of one type is of the other (bound by concept:752728iFaJwJKVm7DKrSCX2AhdD61eBZV56tta3y5ssc {n: ?n<Value>,this: ?this<Value>,})
+RR effect Some("decimal:") -> natural: SignedInt(-7): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is decimal:: no number of one type is of the other (bound by concept:752728iFaJwJKVm7DKrSCX2AhdD61eBZV56tta3y5ssc {n: ?n<Value>,this: ?this<Value>,})
+RR deduce Some("decimal:") -> natural: SignedInt(-7): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is decimal:: no number of one type is of the other (bound by concept:752728iFaJwJKVm7DKrSCX2AhdD61eBZV56tta3y5ssc {n: ?n<Value>,this: ?this<Value>,})
+RR effect Some("decimal:") -> integer:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR deduce Some("decimal:") -> integer:8 SignedInt(300): over 7, its own type reads [], any reads [Decimal(Decimal { number: Number(0.03e4), places: None })]
+RR effect Some("decimal:") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [SignedInt(-7)]
+RR deduce Some("decimal:") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [Decimal(Decimal { number: Number(-0.07e2), places: None })]
+RR effect Some("decimal:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+RR deduce Some("decimal:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [Decimal(Decimal { number: Number(0.03e4), places: None })]
+RR effect Some("decimal:") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [SignedInt(-7)]
+RR deduce Some("decimal:") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [Decimal(Decimal { number: Number(-0.07e2), places: None })]
+RR effect Some("float:") -> natural:8 SignedInt(300): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("float:") -> natural:8 SignedInt(300): over 7, its own type reads [], any reads []
+YY same above 7.2 -> None sent false: UnsignedInt(300) Float(300.5): 
+RR effect Some("float:") -> natural:8 SignedInt(-7): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("float:") -> natural:8 SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("float:") -> natural: SignedInt(300): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is Float: it may have a fraction; round it with math/floor, math/round or math/truncate, or declare the field float (bound by concept:CQJHR7thAYUuF8tob2ygntYKbtC43aykRYzvwE3ScipY {n: ?n<Value>,this: ?this<Value>,})
+RR deduce Some("float:") -> natural: SignedInt(300): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is Float: it may have a fraction; round it with math/floor, math/round or math/truncate, or declare the field float (bound by concept:CQJHR7thAYUuF8tob2ygntYKbtC43aykRYzvwE3ScipY {n: ?n<Value>,this: ?this<Value>,})
+RR effect Some("float:") -> natural: SignedInt(-7): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is Float: it may have a fraction; round it with math/floor, math/round or math/truncate, or declare the field float (bound by concept:CQJHR7thAYUuF8tob2ygntYKbtC43aykRYzvwE3ScipY {n: ?n<Value>,this: ?this<Value>,})
+RR deduce Some("float:") -> natural: SignedInt(-7): refused Rule concept:H2bf2MUAHTXsrKmxfij8fVHBLPtTXakqKG9rG5TLFZ49 {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is Float: it may have a fraction; round it with math/floor, math/round or math/truncate, or declare the field float (bound by concept:CQJHR7thAYUuF8tob2ygntYKbtC43aykRYzvwE3ScipY {n: ?n<Value>,this: ?this<Value>,})
+RR effect Some("float:") -> integer:8 SignedInt(300): over 7, its own type reads [SignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("float:") -> integer:8 SignedInt(300): over 7, its own type reads [], any reads []
+RR effect Some("float:") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [SignedInt(-7)]
+RR deduce Some("float:") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [Float(-7.0)]
+RR effect Some("float:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+RR deduce Some("float:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [Float(300.0)]
+RR effect Some("float:") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [SignedInt(-7)]
+RR deduce Some("float:") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [Float(-7.0)]
+YY same above 7.2 -> None sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+RR effect Some("number:") -> natural:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR deduce Some("number:") -> natural:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR effect Some("number:") -> natural:8 SignedInt(-7): over 7, its own type reads [], any reads [SignedInt(-7)]
+RR deduce Some("number:") -> natural:8 SignedInt(-7): over 7, its own type reads [], any reads [SignedInt(-7)]
+RR effect Some("number:") -> natural: SignedInt(300): over 7, its own type reads [UnsignedInt(300)], any reads [UnsignedInt(300)]
+RR deduce Some("number:") -> natural: SignedInt(300): over 7, its own type reads [UnsignedInt(300)], any reads [UnsignedInt(300)]
+RR effect Some("number:") -> natural: SignedInt(-7): over 7, its own type reads [UnsignedInt(7)], any reads [UnsignedInt(7)]
+RR deduce Some("number:") -> natural: SignedInt(-7): over 7, its own type reads [], any reads []
+RR effect Some("number:") -> integer:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR deduce Some("number:") -> integer:8 SignedInt(300): over 7, its own type reads [], any reads [UnsignedInt(300)]
+RR effect Some("number:") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [SignedInt(-7)]
+RR deduce Some("number:") -> integer:8 SignedInt(-7): over 7, its own type reads [SignedInt(-7)], any reads [SignedInt(-7)]
+RR effect Some("number:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+YY same above 7.2 -> None sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+RR deduce Some("number:") -> decimal:2 SignedInt(300): over 7, its own type reads [Decimal(Decimal { number: Number(0.03e4), places: Some(2) })], any reads [UnsignedInt(300)]
+RR effect Some("number:") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [SignedInt(-7)]
+RR deduce Some("number:") -> decimal:2 SignedInt(-7): over 7, its own type reads [Decimal(Decimal { number: Number(-0.07e2), places: Some(2) })], any reads [SignedInt(-7)]
+YY same above 7.2 -> None sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same above 7.2 -> None sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same above 7.2 -> None sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> None sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same above 7.2 -> None sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> None sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same above 7.2 -> None sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> None sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same above 7.2 -> Some("integer:") sent false: Float(7.5) Float(7.25): 
+YY same above 7.2 -> Some("integer:") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7.2 -> Some("integer:") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("integer:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7.2 -> Some("integer:") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("integer:") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7.2 -> Some("integer:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("integer:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7.2 -> Some("integer:") sent true: Float(7.5) Float(7.25): 
+YY same above 7.2 -> Some("integer:") sent true: Float(7.5) UnsignedInt(7): 
+YY same above 7.2 -> Some("integer:") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("integer:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7.2 -> Some("integer:") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("integer:") sent true: UnsignedInt(300) Float(300.5): SignedInt(300)
+YY same above 7.2 -> Some("integer:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("integer:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): SignedInt(9007199254740993)
+YY same above 7.2 -> Some("natural:") sent false: Float(7.5) Float(7.25): 
+YY same above 7.2 -> Some("natural:") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7.2 -> Some("natural:") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("natural:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7.2 -> Some("natural:") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("natural:") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7.2 -> Some("natural:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("natural:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7.2 -> Some("natural:") sent true: Float(7.5) Float(7.25): 
+YY same above 7.2 -> Some("natural:") sent true: Float(7.5) UnsignedInt(7): 
+YY same above 7.2 -> Some("natural:") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("natural:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7.2 -> Some("natural:") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("natural:") sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same above 7.2 -> Some("natural:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("natural:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same above 7.2 -> Some("natural:8") sent false: Float(7.5) Float(7.25): 
+YY same above 7.2 -> Some("natural:8") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7.2 -> Some("natural:8") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("natural:8") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7.2 -> Some("natural:8") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("natural:8") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7.2 -> Some("natural:8") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("natural:8") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7.2 -> Some("natural:8") sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same above 7.2 -> Some("natural:8") sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same above 7.2 -> Some("natural:8") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("natural:8") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same above 7.2 -> Some("natural:8") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("natural:8") sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same above 7.2 -> Some("natural:8") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("natural:8") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same above 7.2 -> Some("float:") sent false: Float(7.5) Float(7.25): 
+YY same above 7.2 -> Some("float:") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7.2 -> Some("float:") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("float:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7.2 -> Some("float:") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("float:") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7.2 -> Some("float:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("float:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7.2 -> Some("float:") sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same above 7.2 -> Some("float:") sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same above 7.2 -> Some("float:") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("float:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same above 7.2 -> Some("float:") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("float:") sent true: UnsignedInt(300) Float(300.5): Float(300.0)
+YY same above 7.2 -> Some("float:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("float:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): Float(9007199254740992.0)
+YY same above 7.2 -> Some("decimal:2") sent false: Float(7.5) Float(7.25): 
+YY same above 7.2 -> Some("decimal:2") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7.2 -> Some("decimal:2") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("decimal:2") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7.2 -> Some("decimal:2") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("decimal:2") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7.2 -> Some("decimal:2") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("decimal:2") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7.2 -> Some("decimal:2") sent true: Float(7.5) Float(7.25): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same above 7.2 -> Some("decimal:2") sent true: Float(7.5) UnsignedInt(7): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same above 7.2 -> Some("decimal:2") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7.2 -> Some("decimal:2") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same above 7.2 -> Some("decimal:2") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7.2 -> Some("decimal:2") sent true: UnsignedInt(300) Float(300.5): Decimal(Decimal { number: Number(0.03e4), places: Some(2) })
+YY same above 7.2 -> Some("decimal:2") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7.2 -> Some("decimal:2") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): Decimal(Decimal { number: Number(0.9007199254740993e16), places: Some(2) })
+YY same above 7 -> None sent false: Float(7.5) Float(7.25): 
+YY same above 7 -> None sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7 -> None sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> None sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7 -> None sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> None sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7 -> None sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> None sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7 -> None sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same above 7 -> None sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same above 7 -> None sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> None sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same above 7 -> None sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> None sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same above 7 -> None sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> None sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same above 7 -> Some("integer:") sent false: Float(7.5) Float(7.25): 
+YY same above 7 -> Some("integer:") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7 -> Some("integer:") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("integer:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7 -> Some("integer:") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("integer:") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7 -> Some("integer:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("integer:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7 -> Some("integer:") sent true: Float(7.5) Float(7.25): 
+YY same above 7 -> Some("integer:") sent true: Float(7.5) UnsignedInt(7): 
+YY same above 7 -> Some("integer:") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("integer:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7 -> Some("integer:") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("integer:") sent true: UnsignedInt(300) Float(300.5): SignedInt(300)
+YY same above 7 -> Some("integer:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("integer:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): SignedInt(9007199254740993)
+YY same above 7 -> Some("natural:") sent false: Float(7.5) Float(7.25): 
+YY same above 7 -> Some("natural:") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7 -> Some("natural:") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("natural:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7 -> Some("natural:") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("natural:") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7 -> Some("natural:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("natural:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7 -> Some("natural:") sent true: Float(7.5) Float(7.25): 
+YY same above 7 -> Some("natural:") sent true: Float(7.5) UnsignedInt(7): 
+YY same above 7 -> Some("natural:") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("natural:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7 -> Some("natural:") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("natural:") sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same above 7 -> Some("natural:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("natural:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same above 7 -> Some("natural:8") sent false: Float(7.5) Float(7.25): 
+YY same above 7 -> Some("natural:8") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7 -> Some("natural:8") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("natural:8") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7 -> Some("natural:8") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("natural:8") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7 -> Some("natural:8") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("natural:8") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7 -> Some("natural:8") sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same above 7 -> Some("natural:8") sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same above 7 -> Some("natural:8") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("natural:8") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same above 7 -> Some("natural:8") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("natural:8") sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same above 7 -> Some("natural:8") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("natural:8") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same above 7 -> Some("float:") sent false: Float(7.5) Float(7.25): 
+YY same above 7 -> Some("float:") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7 -> Some("float:") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("float:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7 -> Some("float:") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("float:") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7 -> Some("float:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("float:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7 -> Some("float:") sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same above 7 -> Some("float:") sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same above 7 -> Some("float:") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("float:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same above 7 -> Some("float:") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("float:") sent true: UnsignedInt(300) Float(300.5): Float(300.0)
+YY same above 7 -> Some("float:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("float:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): Float(9007199254740992.0)
+YY same above 7 -> Some("decimal:2") sent false: Float(7.5) Float(7.25): 
+YY same above 7 -> Some("decimal:2") sent false: Float(7.5) UnsignedInt(7): 
+YY same above 7 -> Some("decimal:2") sent false: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("decimal:2") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same above 7 -> Some("decimal:2") sent false: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("decimal:2") sent false: UnsignedInt(300) Float(300.5): 
+YY same above 7 -> Some("decimal:2") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("decimal:2") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same above 7 -> Some("decimal:2") sent true: Float(7.5) Float(7.25): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same above 7 -> Some("decimal:2") sent true: Float(7.5) UnsignedInt(7): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same above 7 -> Some("decimal:2") sent true: UnsignedInt(7) Float(7.5): 
+YY same above 7 -> Some("decimal:2") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same above 7 -> Some("decimal:2") sent true: Float(-7.5) SignedInt(-8): 
+YY same above 7 -> Some("decimal:2") sent true: UnsignedInt(300) Float(300.5): Decimal(Decimal { number: Number(0.03e4), places: Some(2) })
+YY same above 7 -> Some("decimal:2") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same above 7 -> Some("decimal:2") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): Decimal(Decimal { number: Number(0.9007199254740993e16), places: Some(2) })
+YY same below o -> None sent false: Float(7.5) Float(7.25): 
+YY same below o -> None sent false: Float(7.5) UnsignedInt(7): 
+YY same below o -> None sent false: UnsignedInt(7) Float(7.5): 
+YY same below o -> None sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same below o -> None sent false: Float(-7.5) SignedInt(-8): 
+YY same below o -> None sent false: UnsignedInt(300) Float(300.5): 
+YY same below o -> None sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same below o -> None sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> None sent true: Float(7.5) Float(7.25): 
+YY same below o -> None sent true: Float(7.5) UnsignedInt(7): 
+YY same below o -> None sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same below o -> None sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same below o -> None sent true: Float(-7.5) SignedInt(-8): 
+YY same below o -> None sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same below o -> None sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same below o -> None sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("integer:") sent false: Float(7.5) Float(7.25): 
+YY same below o -> Some("integer:") sent false: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("integer:") sent false: UnsignedInt(7) Float(7.5): 
+YY same below o -> Some("integer:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same below o -> Some("integer:") sent false: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("integer:") sent false: UnsignedInt(300) Float(300.5): 
+YY same below o -> Some("integer:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same below o -> Some("integer:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("integer:") sent true: Float(7.5) Float(7.25): SignedInt(7)
+YY same below o -> Some("integer:") sent true: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("integer:") sent true: UnsignedInt(7) Float(7.5): SignedInt(7)
+YY same below o -> Some("integer:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): SignedInt(7)
+YY same below o -> Some("integer:") sent true: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("integer:") sent true: UnsignedInt(300) Float(300.5): SignedInt(300)
+YY same below o -> Some("integer:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): SignedInt(0)
+YY same below o -> Some("integer:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("natural:") sent false: Float(7.5) Float(7.25): 
+YY same below o -> Some("natural:") sent false: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("natural:") sent false: UnsignedInt(7) Float(7.5): 
+YY same below o -> Some("natural:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same below o -> Some("natural:") sent false: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("natural:") sent false: UnsignedInt(300) Float(300.5): 
+YY same below o -> Some("natural:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same below o -> Some("natural:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("natural:") sent true: Float(7.5) Float(7.25): UnsignedInt(7)
+YY same below o -> Some("natural:") sent true: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("natural:") sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same below o -> Some("natural:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): UnsignedInt(7)
+YY same below o -> Some("natural:") sent true: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("natural:") sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same below o -> Some("natural:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): UnsignedInt(0)
+YY same below o -> Some("natural:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("natural:8") sent false: Float(7.5) Float(7.25): 
+YY same below o -> Some("natural:8") sent false: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("natural:8") sent false: UnsignedInt(7) Float(7.5): 
+YY same below o -> Some("natural:8") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same below o -> Some("natural:8") sent false: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("natural:8") sent false: UnsignedInt(300) Float(300.5): 
+YY same below o -> Some("natural:8") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same below o -> Some("natural:8") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("natural:8") sent true: Float(7.5) Float(7.25): UnsignedInt(7)
+YY same below o -> Some("natural:8") sent true: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("natural:8") sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same below o -> Some("natural:8") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): UnsignedInt(7)
+YY same below o -> Some("natural:8") sent true: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("natural:8") sent true: UnsignedInt(300) Float(300.5): 
+YY same below o -> Some("natural:8") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): UnsignedInt(0)
+YY same below o -> Some("natural:8") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("float:") sent false: Float(7.5) Float(7.25): 
+YY same below o -> Some("float:") sent false: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("float:") sent false: UnsignedInt(7) Float(7.5): 
+YY same below o -> Some("float:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same below o -> Some("float:") sent false: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("float:") sent false: UnsignedInt(300) Float(300.5): 
+YY same below o -> Some("float:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same below o -> Some("float:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("float:") sent true: Float(7.5) Float(7.25): 
+YY same below o -> Some("float:") sent true: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("float:") sent true: UnsignedInt(7) Float(7.5): Float(7.0)
+YY same below o -> Some("float:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same below o -> Some("float:") sent true: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("float:") sent true: UnsignedInt(300) Float(300.5): Float(300.0)
+YY same below o -> Some("float:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same below o -> Some("float:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("decimal:2") sent false: Float(7.5) Float(7.25): 
+YY same below o -> Some("decimal:2") sent false: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("decimal:2") sent false: UnsignedInt(7) Float(7.5): 
+YY same below o -> Some("decimal:2") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same below o -> Some("decimal:2") sent false: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("decimal:2") sent false: UnsignedInt(300) Float(300.5): 
+YY same below o -> Some("decimal:2") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same below o -> Some("decimal:2") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same below o -> Some("decimal:2") sent true: Float(7.5) Float(7.25): 
+YY same below o -> Some("decimal:2") sent true: Float(7.5) UnsignedInt(7): 
+YY same below o -> Some("decimal:2") sent true: UnsignedInt(7) Float(7.5): Decimal(Decimal { number: Number(0.07e2), places: Some(2) })
+YY same below o -> Some("decimal:2") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same below o -> Some("decimal:2") sent true: Float(-7.5) SignedInt(-8): 
+YY same below o -> Some("decimal:2") sent true: UnsignedInt(300) Float(300.5): Decimal(Decimal { number: Number(0.03e4), places: Some(2) })
+YY same below o -> Some("decimal:2") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same below o -> Some("decimal:2") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> None sent false: Float(7.5) Float(7.25): 
+YY same met -> None sent false: Float(7.5) UnsignedInt(7): 
+YY same met -> None sent false: UnsignedInt(7) Float(7.5): 
+YY same met -> None sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met -> None sent false: Float(-7.5) SignedInt(-8): 
+YY same met -> None sent false: UnsignedInt(300) Float(300.5): 
+YY same met -> None sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met -> None sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> None sent true: Float(7.5) Float(7.25): 
+YY same met -> None sent true: Float(7.5) UnsignedInt(7): 
+YY same met -> None sent true: UnsignedInt(7) Float(7.5): 
+YY same met -> None sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same met -> None sent true: Float(-7.5) SignedInt(-8): 
+YY same met -> None sent true: UnsignedInt(300) Float(300.5): 
+YY same met -> None sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Float(0.1)
+YY same met -> None sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> Some("integer:") sent false: Float(7.5) Float(7.25): 
+YY same met -> Some("integer:") sent false: Float(7.5) UnsignedInt(7): 
+YY same met -> Some("integer:") sent false: UnsignedInt(7) Float(7.5): 
+YY same met -> Some("integer:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met -> Some("integer:") sent false: Float(-7.5) SignedInt(-8): 
+YY same met -> Some("integer:") sent false: UnsignedInt(300) Float(300.5): 
+YY same met -> Some("integer:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met -> Some("integer:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> Some("integer:") sent true: Float(7.5) Float(7.25): SignedInt(7)
+YY same met -> Some("integer:") sent true: Float(7.5) UnsignedInt(7): SignedInt(7)
+YY same met -> Some("integer:") sent true: UnsignedInt(7) Float(7.5): SignedInt(7)
+YY same met -> Some("integer:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): SignedInt(7)
+YY same met -> Some("integer:") sent true: Float(-7.5) SignedInt(-8): SignedInt(-8)
+YY same met -> Some("integer:") sent true: UnsignedInt(300) Float(300.5): SignedInt(300)
+YY same met -> Some("integer:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): SignedInt(0)
+YY same met -> Some("integer:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> Some("natural:") sent false: Float(7.5) Float(7.25): 
+YY same met -> Some("natural:") sent false: Float(7.5) UnsignedInt(7): 
+YY same met -> Some("natural:") sent false: UnsignedInt(7) Float(7.5): 
+YY same met -> Some("natural:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met -> Some("natural:") sent false: Float(-7.5) SignedInt(-8): 
+YY same met -> Some("natural:") sent false: UnsignedInt(300) Float(300.5): 
+YY same met -> Some("natural:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met -> Some("natural:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> Some("natural:") sent true: Float(7.5) Float(7.25): UnsignedInt(7)
+YY same met -> Some("natural:") sent true: Float(7.5) UnsignedInt(7): UnsignedInt(7)
+YY same met -> Some("natural:") sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same met -> Some("natural:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): UnsignedInt(7)
+YY same met -> Some("natural:") sent true: Float(-7.5) SignedInt(-8): 
+YY same met -> Some("natural:") sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same met -> Some("natural:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): UnsignedInt(0)
+YY same met -> Some("natural:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> Some("natural:8") sent false: Float(7.5) Float(7.25): 
+YY same met -> Some("natural:8") sent false: Float(7.5) UnsignedInt(7): 
+YY same met -> Some("natural:8") sent false: UnsignedInt(7) Float(7.5): 
+YY same met -> Some("natural:8") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met -> Some("natural:8") sent false: Float(-7.5) SignedInt(-8): 
+YY same met -> Some("natural:8") sent false: UnsignedInt(300) Float(300.5): 
+YY same met -> Some("natural:8") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met -> Some("natural:8") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> Some("natural:8") sent true: Float(7.5) Float(7.25): UnsignedInt(7)
+YY same met -> Some("natural:8") sent true: Float(7.5) UnsignedInt(7): UnsignedInt(7)
+YY same met -> Some("natural:8") sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same met -> Some("natural:8") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): UnsignedInt(7)
+YY same met -> Some("natural:8") sent true: Float(-7.5) SignedInt(-8): 
+YY same met -> Some("natural:8") sent true: UnsignedInt(300) Float(300.5): 
+YY same met -> Some("natural:8") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): UnsignedInt(0)
+YY same met -> Some("natural:8") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> Some("float:") sent false: Float(7.5) Float(7.25): 
+YY same met -> Some("float:") sent false: Float(7.5) UnsignedInt(7): 
+YY same met -> Some("float:") sent false: UnsignedInt(7) Float(7.5): 
+YY same met -> Some("float:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met -> Some("float:") sent false: Float(-7.5) SignedInt(-8): 
+YY same met -> Some("float:") sent false: UnsignedInt(300) Float(300.5): 
+YY same met -> Some("float:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met -> Some("float:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> Some("float:") sent true: Float(7.5) Float(7.25): 
+YY same met -> Some("float:") sent true: Float(7.5) UnsignedInt(7): 
+YY same met -> Some("float:") sent true: UnsignedInt(7) Float(7.5): 
+YY same met -> Some("float:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same met -> Some("float:") sent true: Float(-7.5) SignedInt(-8): 
+YY same met -> Some("float:") sent true: UnsignedInt(300) Float(300.5): 
+YY same met -> Some("float:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Float(0.1)
+YY same met -> Some("float:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): Float(9007199254740992.0)
+YY same met -> Some("decimal:2") sent false: Float(7.5) Float(7.25): 
+YY same met -> Some("decimal:2") sent false: Float(7.5) UnsignedInt(7): 
+YY same met -> Some("decimal:2") sent false: UnsignedInt(7) Float(7.5): 
+YY same met -> Some("decimal:2") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met -> Some("decimal:2") sent false: Float(-7.5) SignedInt(-8): 
+YY same met -> Some("decimal:2") sent false: UnsignedInt(300) Float(300.5): 
+YY same met -> Some("decimal:2") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met -> Some("decimal:2") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met -> Some("decimal:2") sent true: Float(7.5) Float(7.25): 
+YY same met -> Some("decimal:2") sent true: Float(7.5) UnsignedInt(7): 
+YY same met -> Some("decimal:2") sent true: UnsignedInt(7) Float(7.5): 
+YY same met -> Some("decimal:2") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same met -> Some("decimal:2") sent true: Float(-7.5) SignedInt(-8): 
+YY same met -> Some("decimal:2") sent true: UnsignedInt(300) Float(300.5): 
+YY same met -> Some("decimal:2") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Decimal(Decimal { number: Number(0.10e0), places: Some(2) })
+YY same met -> Some("decimal:2") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met whole -> None sent false: Float(7.5) Float(7.25): 
+YY same met whole -> None sent false: Float(7.5) UnsignedInt(7): 
+YY same met whole -> None sent false: UnsignedInt(7) Float(7.5): 
+YY same met whole -> None sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> None sent false: Float(-7.5) SignedInt(-8): 
+YY same met whole -> None sent false: UnsignedInt(300) Float(300.5): 
+YY same met whole -> None sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> None sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met whole -> None sent true: Float(7.5) Float(7.25): 
+YY same met whole -> None sent true: Float(7.5) UnsignedInt(7): 
+YY same met whole -> None sent true: UnsignedInt(7) Float(7.5): SignedInt(7)
+YY same met whole -> None sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> None sent true: Float(-7.5) SignedInt(-8): 
+YY same met whole -> None sent true: UnsignedInt(300) Float(300.5): SignedInt(300)
+YY same met whole -> None sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> None sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met whole -> Some("integer:") sent false: Float(7.5) Float(7.25): 
+YY same met whole -> Some("integer:") sent false: Float(7.5) UnsignedInt(7): 
+YY same met whole -> Some("integer:") sent false: UnsignedInt(7) Float(7.5): 
+YY same met whole -> Some("integer:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> Some("integer:") sent false: Float(-7.5) SignedInt(-8): 
+YY same met whole -> Some("integer:") sent false: UnsignedInt(300) Float(300.5): 
+YY same met whole -> Some("integer:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> Some("integer:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met whole -> Some("integer:") sent true: Float(7.5) Float(7.25): 
+YY same met whole -> Some("integer:") sent true: Float(7.5) UnsignedInt(7): 
+YY same met whole -> Some("integer:") sent true: UnsignedInt(7) Float(7.5): SignedInt(7)
+YY same met whole -> Some("integer:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> Some("integer:") sent true: Float(-7.5) SignedInt(-8): 
+YY same met whole -> Some("integer:") sent true: UnsignedInt(300) Float(300.5): SignedInt(300)
+YY same met whole -> Some("integer:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> Some("integer:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY met whole Some("natural:"): refused Rule concept:Cd3MCMEqXwsDNkUfWFJfgyPxGLJvU1ApuL9URmociaQj {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is SignedInt: it may be negative; narrow it with a comparison such as `?n >= 0`, or declare the field integer (bound by concept:FnqwgwkWeEpRRsf7dsg4MCqkGWzVRBSAFf6QL5RHZwp7 {this: ?c<Value>,v: ?n<Value>,})
+YY same met whole -> Some("natural:8") sent false: Float(7.5) Float(7.25): 
+YY same met whole -> Some("natural:8") sent false: Float(7.5) UnsignedInt(7): 
+YY same met whole -> Some("natural:8") sent false: UnsignedInt(7) Float(7.5): 
+YY same met whole -> Some("natural:8") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> Some("natural:8") sent false: Float(-7.5) SignedInt(-8): 
+YY same met whole -> Some("natural:8") sent false: UnsignedInt(300) Float(300.5): 
+YY same met whole -> Some("natural:8") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> Some("natural:8") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met whole -> Some("natural:8") sent true: Float(7.5) Float(7.25): 
+YY same met whole -> Some("natural:8") sent true: Float(7.5) UnsignedInt(7): 
+YY same met whole -> Some("natural:8") sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same met whole -> Some("natural:8") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> Some("natural:8") sent true: Float(-7.5) SignedInt(-8): 
+YY same met whole -> Some("natural:8") sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same met whole -> Some("natural:8") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> Some("natural:8") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met whole -> Some("float:") sent false: Float(7.5) Float(7.25): 
+YY same met whole -> Some("float:") sent false: Float(7.5) UnsignedInt(7): 
+YY same met whole -> Some("float:") sent false: UnsignedInt(7) Float(7.5): 
+YY same met whole -> Some("float:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> Some("float:") sent false: Float(-7.5) SignedInt(-8): 
+YY same met whole -> Some("float:") sent false: UnsignedInt(300) Float(300.5): 
+YY same met whole -> Some("float:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> Some("float:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met whole -> Some("float:") sent true: Float(7.5) Float(7.25): 
+YY same met whole -> Some("float:") sent true: Float(7.5) UnsignedInt(7): 
+YY same met whole -> Some("float:") sent true: UnsignedInt(7) Float(7.5): Float(7.0)
+YY same met whole -> Some("float:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> Some("float:") sent true: Float(-7.5) SignedInt(-8): 
+YY same met whole -> Some("float:") sent true: UnsignedInt(300) Float(300.5): Float(300.0)
+YY same met whole -> Some("float:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> Some("float:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met whole -> Some("decimal:2") sent false: Float(7.5) Float(7.25): 
+YY same met whole -> Some("decimal:2") sent false: Float(7.5) UnsignedInt(7): 
+YY same met whole -> Some("decimal:2") sent false: UnsignedInt(7) Float(7.5): 
+YY same met whole -> Some("decimal:2") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> Some("decimal:2") sent false: Float(-7.5) SignedInt(-8): 
+YY same met whole -> Some("decimal:2") sent false: UnsignedInt(300) Float(300.5): 
+YY same met whole -> Some("decimal:2") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> Some("decimal:2") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met whole -> Some("decimal:2") sent true: Float(7.5) Float(7.25): 
+YY same met whole -> Some("decimal:2") sent true: Float(7.5) UnsignedInt(7): 
+YY same met whole -> Some("decimal:2") sent true: UnsignedInt(7) Float(7.5): Decimal(Decimal { number: Number(0.07e2), places: Some(2) })
+YY same met whole -> Some("decimal:2") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met whole -> Some("decimal:2") sent true: Float(-7.5) SignedInt(-8): 
+YY same met whole -> Some("decimal:2") sent true: UnsignedInt(300) Float(300.5): Decimal(Decimal { number: Number(0.03e4), places: Some(2) })
+YY same met whole -> Some("decimal:2") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met whole -> Some("decimal:2") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met float -> None sent false: Float(7.5) Float(7.25): 
+YY same met float -> None sent false: Float(7.5) UnsignedInt(7): 
+YY same met float -> None sent false: UnsignedInt(7) Float(7.5): 
+YY same met float -> None sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met float -> None sent false: Float(-7.5) SignedInt(-8): 
+YY same met float -> None sent false: UnsignedInt(300) Float(300.5): 
+YY same met float -> None sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met float -> None sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met float -> None sent true: Float(7.5) Float(7.25): 
+YY same met float -> None sent true: Float(7.5) UnsignedInt(7): 
+YY same met float -> None sent true: UnsignedInt(7) Float(7.5): 
+YY same met float -> None sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same met float -> None sent true: Float(-7.5) SignedInt(-8): 
+YY same met float -> None sent true: UnsignedInt(300) Float(300.5): 
+YY same met float -> None sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Float(0.1)
+YY same met float -> None sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY met float Some("integer:"): refused Rule concept:wVmwNw164qq5rZnjWsbhtciLJnyn3suzDFw75yoaJLC {this: Entity,n: SignedInt,}: head field "n" is SignedInt, but ?n is Float: it may have a fraction; round it with math/floor, math/round or math/truncate, or declare the field float (bound by concept:FnqwgwkWeEpRRsf7dsg4MCqkGWzVRBSAFf6QL5RHZwp7 {this: ?c<Value>,v: ?n<Value>,})
+YY met float Some("natural:"): refused Rule concept:Cd3MCMEqXwsDNkUfWFJfgyPxGLJvU1ApuL9URmociaQj {this: Entity,n: UnsignedInt,}: head field "n" is UnsignedInt, but ?n is Float: it may have a fraction; round it with math/floor, math/round or math/truncate, or declare the field float (bound by concept:FnqwgwkWeEpRRsf7dsg4MCqkGWzVRBSAFf6QL5RHZwp7 {this: ?c<Value>,v: ?n<Value>,})
+YY same met float -> Some("natural:8") sent false: Float(7.5) Float(7.25): 
+YY same met float -> Some("natural:8") sent false: Float(7.5) UnsignedInt(7): 
+YY same met float -> Some("natural:8") sent false: UnsignedInt(7) Float(7.5): 
+YY same met float -> Some("natural:8") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met float -> Some("natural:8") sent false: Float(-7.5) SignedInt(-8): 
+YY same met float -> Some("natural:8") sent false: UnsignedInt(300) Float(300.5): 
+YY same met float -> Some("natural:8") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met float -> Some("natural:8") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met float -> Some("natural:8") sent true: Float(7.5) Float(7.25): 
+YY same met float -> Some("natural:8") sent true: Float(7.5) UnsignedInt(7): 
+YY same met float -> Some("natural:8") sent true: UnsignedInt(7) Float(7.5): 
+YY same met float -> Some("natural:8") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same met float -> Some("natural:8") sent true: Float(-7.5) SignedInt(-8): 
+YY same met float -> Some("natural:8") sent true: UnsignedInt(300) Float(300.5): 
+YY same met float -> Some("natural:8") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Float(0.1)
+YY same met float -> Some("natural:8") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met float -> Some("float:") sent false: Float(7.5) Float(7.25): 
+YY same met float -> Some("float:") sent false: Float(7.5) UnsignedInt(7): 
+YY same met float -> Some("float:") sent false: UnsignedInt(7) Float(7.5): 
+YY same met float -> Some("float:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met float -> Some("float:") sent false: Float(-7.5) SignedInt(-8): 
+YY same met float -> Some("float:") sent false: UnsignedInt(300) Float(300.5): 
+YY same met float -> Some("float:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met float -> Some("float:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met float -> Some("float:") sent true: Float(7.5) Float(7.25): 
+YY same met float -> Some("float:") sent true: Float(7.5) UnsignedInt(7): 
+YY same met float -> Some("float:") sent true: UnsignedInt(7) Float(7.5): 
+YY same met float -> Some("float:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same met float -> Some("float:") sent true: Float(-7.5) SignedInt(-8): 
+YY same met float -> Some("float:") sent true: UnsignedInt(300) Float(300.5): 
+YY same met float -> Some("float:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Float(0.1)
+YY same met float -> Some("float:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met float -> Some("decimal:2") sent false: Float(7.5) Float(7.25): 
+YY same met float -> Some("decimal:2") sent false: Float(7.5) UnsignedInt(7): 
+YY same met float -> Some("decimal:2") sent false: UnsignedInt(7) Float(7.5): 
+YY same met float -> Some("decimal:2") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same met float -> Some("decimal:2") sent false: Float(-7.5) SignedInt(-8): 
+YY same met float -> Some("decimal:2") sent false: UnsignedInt(300) Float(300.5): 
+YY same met float -> Some("decimal:2") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same met float -> Some("decimal:2") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same met float -> Some("decimal:2") sent true: Float(7.5) Float(7.25): 
+YY same met float -> Some("decimal:2") sent true: Float(7.5) UnsignedInt(7): 
+YY same met float -> Some("decimal:2") sent true: UnsignedInt(7) Float(7.5): 
+YY same met float -> Some("decimal:2") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same met float -> Some("decimal:2") sent true: Float(-7.5) SignedInt(-8): 
+YY same met float -> Some("decimal:2") sent true: UnsignedInt(300) Float(300.5): 
+YY same met float -> Some("decimal:2") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Decimal(Decimal { number: Number(0.10e0), places: Some(2) })
+YY same met float -> Some("decimal:2") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> None sent false: Float(7.5) Float(7.25): 
+YY same equal -> None sent false: Float(7.5) UnsignedInt(7): 
+YY same equal -> None sent false: UnsignedInt(7) Float(7.5): 
+YY same equal -> None sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same equal -> None sent false: Float(-7.5) SignedInt(-8): 
+YY same equal -> None sent false: UnsignedInt(300) Float(300.5): 
+YY same equal -> None sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same equal -> None sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> None sent true: Float(7.5) Float(7.25): 
+YY same equal -> None sent true: Float(7.5) UnsignedInt(7): 
+YY same equal -> None sent true: UnsignedInt(7) Float(7.5): 
+YY same equal -> None sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same equal -> None sent true: Float(-7.5) SignedInt(-8): 
+YY same equal -> None sent true: UnsignedInt(300) Float(300.5): 
+YY same equal -> None sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Float(0.1)
+YY same equal -> None sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> Some("integer:") sent false: Float(7.5) Float(7.25): 
+YY same equal -> Some("integer:") sent false: Float(7.5) UnsignedInt(7): 
+YY same equal -> Some("integer:") sent false: UnsignedInt(7) Float(7.5): 
+YY same equal -> Some("integer:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same equal -> Some("integer:") sent false: Float(-7.5) SignedInt(-8): 
+YY same equal -> Some("integer:") sent false: UnsignedInt(300) Float(300.5): 
+YY same equal -> Some("integer:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same equal -> Some("integer:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> Some("integer:") sent true: Float(7.5) Float(7.25): SignedInt(7)
+YY same equal -> Some("integer:") sent true: Float(7.5) UnsignedInt(7): SignedInt(7)
+YY same equal -> Some("integer:") sent true: UnsignedInt(7) Float(7.5): SignedInt(7)
+YY same equal -> Some("integer:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): SignedInt(7)
+YY same equal -> Some("integer:") sent true: Float(-7.5) SignedInt(-8): SignedInt(-8)
+YY same equal -> Some("integer:") sent true: UnsignedInt(300) Float(300.5): SignedInt(300)
+YY same equal -> Some("integer:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): SignedInt(0)
+YY same equal -> Some("integer:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> Some("natural:") sent false: Float(7.5) Float(7.25): 
+YY same equal -> Some("natural:") sent false: Float(7.5) UnsignedInt(7): 
+YY same equal -> Some("natural:") sent false: UnsignedInt(7) Float(7.5): 
+YY same equal -> Some("natural:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same equal -> Some("natural:") sent false: Float(-7.5) SignedInt(-8): 
+YY same equal -> Some("natural:") sent false: UnsignedInt(300) Float(300.5): 
+YY same equal -> Some("natural:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same equal -> Some("natural:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> Some("natural:") sent true: Float(7.5) Float(7.25): UnsignedInt(7)
+YY same equal -> Some("natural:") sent true: Float(7.5) UnsignedInt(7): UnsignedInt(7)
+YY same equal -> Some("natural:") sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same equal -> Some("natural:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): UnsignedInt(7)
+YY same equal -> Some("natural:") sent true: Float(-7.5) SignedInt(-8): 
+YY same equal -> Some("natural:") sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same equal -> Some("natural:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): UnsignedInt(0)
+YY same equal -> Some("natural:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> Some("natural:8") sent false: Float(7.5) Float(7.25): 
+YY same equal -> Some("natural:8") sent false: Float(7.5) UnsignedInt(7): 
+YY same equal -> Some("natural:8") sent false: UnsignedInt(7) Float(7.5): 
+YY same equal -> Some("natural:8") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same equal -> Some("natural:8") sent false: Float(-7.5) SignedInt(-8): 
+YY same equal -> Some("natural:8") sent false: UnsignedInt(300) Float(300.5): 
+YY same equal -> Some("natural:8") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same equal -> Some("natural:8") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> Some("natural:8") sent true: Float(7.5) Float(7.25): UnsignedInt(7)
+YY same equal -> Some("natural:8") sent true: Float(7.5) UnsignedInt(7): UnsignedInt(7)
+YY same equal -> Some("natural:8") sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same equal -> Some("natural:8") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): UnsignedInt(7)
+YY same equal -> Some("natural:8") sent true: Float(-7.5) SignedInt(-8): 
+YY same equal -> Some("natural:8") sent true: UnsignedInt(300) Float(300.5): 
+YY same equal -> Some("natural:8") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): UnsignedInt(0)
+YY same equal -> Some("natural:8") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> Some("float:") sent false: Float(7.5) Float(7.25): 
+YY same equal -> Some("float:") sent false: Float(7.5) UnsignedInt(7): 
+YY same equal -> Some("float:") sent false: UnsignedInt(7) Float(7.5): 
+YY same equal -> Some("float:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same equal -> Some("float:") sent false: Float(-7.5) SignedInt(-8): 
+YY same equal -> Some("float:") sent false: UnsignedInt(300) Float(300.5): 
+YY same equal -> Some("float:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same equal -> Some("float:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> Some("float:") sent true: Float(7.5) Float(7.25): 
+YY same equal -> Some("float:") sent true: Float(7.5) UnsignedInt(7): 
+YY same equal -> Some("float:") sent true: UnsignedInt(7) Float(7.5): 
+YY same equal -> Some("float:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same equal -> Some("float:") sent true: Float(-7.5) SignedInt(-8): 
+YY same equal -> Some("float:") sent true: UnsignedInt(300) Float(300.5): 
+YY same equal -> Some("float:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Float(0.1)
+YY same equal -> Some("float:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): Float(9007199254740992.0)
+YY same equal -> Some("decimal:2") sent false: Float(7.5) Float(7.25): 
+YY same equal -> Some("decimal:2") sent false: Float(7.5) UnsignedInt(7): 
+YY same equal -> Some("decimal:2") sent false: UnsignedInt(7) Float(7.5): 
+YY same equal -> Some("decimal:2") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same equal -> Some("decimal:2") sent false: Float(-7.5) SignedInt(-8): 
+YY same equal -> Some("decimal:2") sent false: UnsignedInt(300) Float(300.5): 
+YY same equal -> Some("decimal:2") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same equal -> Some("decimal:2") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same equal -> Some("decimal:2") sent true: Float(7.5) Float(7.25): 
+YY same equal -> Some("decimal:2") sent true: Float(7.5) UnsignedInt(7): 
+YY same equal -> Some("decimal:2") sent true: UnsignedInt(7) Float(7.5): 
+YY same equal -> Some("decimal:2") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same equal -> Some("decimal:2") sent true: Float(-7.5) SignedInt(-8): 
+YY same equal -> Some("decimal:2") sent true: UnsignedInt(300) Float(300.5): 
+YY same equal -> Some("decimal:2") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Decimal(Decimal { number: Number(0.10e0), places: Some(2) })
+YY same equal -> Some("decimal:2") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless -> None sent false: Float(7.5) Float(7.25): 
+YY same unless -> None sent false: Float(7.5) UnsignedInt(7): 
+YY same unless -> None sent false: UnsignedInt(7) Float(7.5): 
+YY same unless -> None sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless -> None sent false: Float(-7.5) SignedInt(-8): 
+YY same unless -> None sent false: UnsignedInt(300) Float(300.5): 
+YY same unless -> None sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless -> None sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless -> None sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same unless -> None sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same unless -> None sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same unless -> None sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless -> None sent true: Float(-7.5) SignedInt(-8): Float(-7.5)
+YY same unless -> None sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same unless -> None sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless -> None sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same unless -> Some("integer:") sent false: Float(7.5) Float(7.25): 
+YY same unless -> Some("integer:") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless -> Some("integer:") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless -> Some("integer:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless -> Some("integer:") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless -> Some("integer:") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless -> Some("integer:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless -> Some("integer:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless -> Some("integer:") sent true: Float(7.5) Float(7.25): SignedInt(7)
+YY same unless -> Some("integer:") sent true: Float(7.5) UnsignedInt(7): 
+YY same unless -> Some("integer:") sent true: UnsignedInt(7) Float(7.5): SignedInt(7)
+YY same unless -> Some("integer:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): SignedInt(7)
+YY same unless -> Some("integer:") sent true: Float(-7.5) SignedInt(-8): 
+YY same unless -> Some("integer:") sent true: UnsignedInt(300) Float(300.5): SignedInt(300)
+YY same unless -> Some("integer:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): SignedInt(0)
+YY same unless -> Some("integer:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): SignedInt(9007199254740993)
+YY same unless -> Some("natural:") sent false: Float(7.5) Float(7.25): 
+YY same unless -> Some("natural:") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless -> Some("natural:") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless -> Some("natural:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless -> Some("natural:") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless -> Some("natural:") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless -> Some("natural:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless -> Some("natural:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless -> Some("natural:") sent true: Float(7.5) Float(7.25): UnsignedInt(7)
+YY same unless -> Some("natural:") sent true: Float(7.5) UnsignedInt(7): 
+YY same unless -> Some("natural:") sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same unless -> Some("natural:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): UnsignedInt(7)
+YY same unless -> Some("natural:") sent true: Float(-7.5) SignedInt(-8): 
+YY same unless -> Some("natural:") sent true: UnsignedInt(300) Float(300.5): UnsignedInt(300)
+YY same unless -> Some("natural:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): UnsignedInt(0)
+YY same unless -> Some("natural:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same unless -> Some("natural:8") sent false: Float(7.5) Float(7.25): 
+YY same unless -> Some("natural:8") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless -> Some("natural:8") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless -> Some("natural:8") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless -> Some("natural:8") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless -> Some("natural:8") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless -> Some("natural:8") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless -> Some("natural:8") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless -> Some("natural:8") sent true: Float(7.5) Float(7.25): UnsignedInt(7)
+YY same unless -> Some("natural:8") sent true: Float(7.5) UnsignedInt(7): 
+YY same unless -> Some("natural:8") sent true: UnsignedInt(7) Float(7.5): UnsignedInt(7)
+YY same unless -> Some("natural:8") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): UnsignedInt(7)
+YY same unless -> Some("natural:8") sent true: Float(-7.5) SignedInt(-8): 
+YY same unless -> Some("natural:8") sent true: UnsignedInt(300) Float(300.5): 
+YY same unless -> Some("natural:8") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): UnsignedInt(0)
+YY same unless -> Some("natural:8") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless -> Some("float:") sent false: Float(7.5) Float(7.25): 
+YY same unless -> Some("float:") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless -> Some("float:") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless -> Some("float:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless -> Some("float:") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless -> Some("float:") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless -> Some("float:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless -> Some("float:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless -> Some("float:") sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same unless -> Some("float:") sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same unless -> Some("float:") sent true: UnsignedInt(7) Float(7.5): Float(7.0)
+YY same unless -> Some("float:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless -> Some("float:") sent true: Float(-7.5) SignedInt(-8): Float(-7.5)
+YY same unless -> Some("float:") sent true: UnsignedInt(300) Float(300.5): Float(300.0)
+YY same unless -> Some("float:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless -> Some("float:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless -> Some("decimal:2") sent false: Float(7.5) Float(7.25): 
+YY same unless -> Some("decimal:2") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless -> Some("decimal:2") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless -> Some("decimal:2") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless -> Some("decimal:2") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless -> Some("decimal:2") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless -> Some("decimal:2") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless -> Some("decimal:2") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless -> Some("decimal:2") sent true: Float(7.5) Float(7.25): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same unless -> Some("decimal:2") sent true: Float(7.5) UnsignedInt(7): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same unless -> Some("decimal:2") sent true: UnsignedInt(7) Float(7.5): Decimal(Decimal { number: Number(0.07e2), places: Some(2) })
+YY same unless -> Some("decimal:2") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless -> Some("decimal:2") sent true: Float(-7.5) SignedInt(-8): Decimal(Decimal { number: Number(-0.0750e2), places: Some(2) })
+YY same unless -> Some("decimal:2") sent true: UnsignedInt(300) Float(300.5): Decimal(Decimal { number: Number(0.03e4), places: Some(2) })
+YY same unless -> Some("decimal:2") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless -> Some("decimal:2") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): Decimal(Decimal { number: Number(0.9007199254740993e16), places: Some(2) })
+YY same unless whole -> None sent false: Float(7.5) Float(7.25): 
+YY same unless whole -> None sent false: Float(7.5) UnsignedInt(7): 
+YY same unless whole -> None sent false: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> None sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless whole -> None sent false: Float(-7.5) SignedInt(-8): 
+YY same unless whole -> None sent false: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> None sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless whole -> None sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless whole -> None sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same unless whole -> None sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same unless whole -> None sent true: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> None sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same unless whole -> None sent true: Float(-7.5) SignedInt(-8): Float(-7.5)
+YY same unless whole -> None sent true: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> None sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Float(0.1)
+YY same unless whole -> None sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same unless whole -> Some("integer:") sent false: Float(7.5) Float(7.25): 
+YY same unless whole -> Some("integer:") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless whole -> Some("integer:") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("integer:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless whole -> Some("integer:") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless whole -> Some("integer:") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("integer:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless whole -> Some("integer:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless whole -> Some("integer:") sent true: Float(7.5) Float(7.25): 
+YY same unless whole -> Some("integer:") sent true: Float(7.5) UnsignedInt(7): 
+YY same unless whole -> Some("integer:") sent true: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("integer:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless whole -> Some("integer:") sent true: Float(-7.5) SignedInt(-8): 
+YY same unless whole -> Some("integer:") sent true: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("integer:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless whole -> Some("integer:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): SignedInt(9007199254740993)
+YY same unless whole -> Some("natural:") sent false: Float(7.5) Float(7.25): 
+YY same unless whole -> Some("natural:") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless whole -> Some("natural:") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("natural:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless whole -> Some("natural:") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless whole -> Some("natural:") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("natural:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless whole -> Some("natural:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless whole -> Some("natural:") sent true: Float(7.5) Float(7.25): 
+YY same unless whole -> Some("natural:") sent true: Float(7.5) UnsignedInt(7): 
+YY same unless whole -> Some("natural:") sent true: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("natural:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless whole -> Some("natural:") sent true: Float(-7.5) SignedInt(-8): 
+YY same unless whole -> Some("natural:") sent true: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("natural:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless whole -> Some("natural:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): UnsignedInt(9007199254740993)
+YY same unless whole -> Some("natural:8") sent false: Float(7.5) Float(7.25): 
+YY same unless whole -> Some("natural:8") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless whole -> Some("natural:8") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("natural:8") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless whole -> Some("natural:8") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless whole -> Some("natural:8") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("natural:8") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless whole -> Some("natural:8") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless whole -> Some("natural:8") sent true: Float(7.5) Float(7.25): 
+YY same unless whole -> Some("natural:8") sent true: Float(7.5) UnsignedInt(7): 
+YY same unless whole -> Some("natural:8") sent true: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("natural:8") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless whole -> Some("natural:8") sent true: Float(-7.5) SignedInt(-8): 
+YY same unless whole -> Some("natural:8") sent true: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("natural:8") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless whole -> Some("natural:8") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless whole -> Some("float:") sent false: Float(7.5) Float(7.25): 
+YY same unless whole -> Some("float:") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless whole -> Some("float:") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("float:") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless whole -> Some("float:") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless whole -> Some("float:") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("float:") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless whole -> Some("float:") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless whole -> Some("float:") sent true: Float(7.5) Float(7.25): Float(7.5)
+YY same unless whole -> Some("float:") sent true: Float(7.5) UnsignedInt(7): Float(7.5)
+YY same unless whole -> Some("float:") sent true: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("float:") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Float(7.5)
+YY same unless whole -> Some("float:") sent true: Float(-7.5) SignedInt(-8): Float(-7.5)
+YY same unless whole -> Some("float:") sent true: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("float:") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Float(0.1)
+YY same unless whole -> Some("float:") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless whole -> Some("decimal:2") sent false: Float(7.5) Float(7.25): 
+YY same unless whole -> Some("decimal:2") sent false: Float(7.5) UnsignedInt(7): 
+YY same unless whole -> Some("decimal:2") sent false: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("decimal:2") sent false: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): 
+YY same unless whole -> Some("decimal:2") sent false: Float(-7.5) SignedInt(-8): 
+YY same unless whole -> Some("decimal:2") sent false: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("decimal:2") sent false: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): 
+YY same unless whole -> Some("decimal:2") sent false: UnsignedInt(9007199254740993) Float(9007199254740992.0): 
+YY same unless whole -> Some("decimal:2") sent true: Float(7.5) Float(7.25): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same unless whole -> Some("decimal:2") sent true: Float(7.5) UnsignedInt(7): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same unless whole -> Some("decimal:2") sent true: UnsignedInt(7) Float(7.5): 
+YY same unless whole -> Some("decimal:2") sent true: Decimal(Decimal { number: Number(0.0750e2), places: None }) Float(7.5): Decimal(Decimal { number: Number(0.0750e2), places: Some(2) })
+YY same unless whole -> Some("decimal:2") sent true: Float(-7.5) SignedInt(-8): Decimal(Decimal { number: Number(-0.0750e2), places: Some(2) })
+YY same unless whole -> Some("decimal:2") sent true: UnsignedInt(300) Float(300.5): 
+YY same unless whole -> Some("decimal:2") sent true: Float(0.1) Decimal(Decimal { number: Number(0.10e0), places: None }): Decimal(Decimal { number: Number(0.10e0), places: Some(2) })
+YY same unless whole -> Some("decimal:2") sent true: UnsignedInt(9007199254740993) Float(9007199254740992.0): Decimal(Decimal { number: Number(0.9007199254740993e16), places: Some(2) })
