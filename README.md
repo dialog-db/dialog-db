@@ -10,6 +10,8 @@ their views, events and elements.
 - `one.py`: puts the library and a file of facts into one script for `probe.rs`.
 - `probe.rs`: goes into `rust/dialog-notation/examples/`, with the features
   and dev-dependencies it names.
+- `log.rs`: another example, the command log with providers
+  (`--example log -- FILE`, the library as one line).
 - `presence.rs`: another example, `space/presence` over two replicas
   (`--example presence -- 12 40`).
 
