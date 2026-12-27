@@ -901,9 +901,14 @@ pub(crate) struct RuleContent {
     inductive: Cache<BodyKey, InductiveRule>,
     /// Why a stored body is no rule on this release, keyed like
     /// `bodies`: what [`judge`](error::judge) found, so a body that did
-    /// not compile is judged once, as one that did. Built on the first
-    /// such body: they are rare, and a cache reserves its room up front.
-    failures: OnceLock<Cache<BodyKey, error::RuleError>>,
+    /// not compile is judged once, as one that did. As many as rules: a
+    /// branch an earlier release wrote is read before it is upgraded, with
+    /// every rule in an earlier format.
+    failures: Cache<BodyKey, error::RuleError>,
+    /// Why the upgrade leaves a body of an earlier format as it is, or
+    /// `None` where it rewrites it, keyed like `bodies`: what
+    /// `dialog.rule/error` and `dialog.rule/invalid` say of the body.
+    left: Cache<BodyKey, Option<Arc<str>>>,
     /// Which of the bodies under one entity says what the entity is
     /// ([`own_body`]), keyed by the entity and all of those bodies. A pure
     /// function of its key, so never stale, and what a peer stores beside
@@ -919,24 +924,19 @@ pub(crate) struct RuleContent {
     selecting: Cache<SelectingKey, Selecting>,
 }
 
-/// The most bodies that are no rule a rule content remembers: such a
-/// body reaches a branch only from elsewhere and is rare, so its cache is
-/// built on the first one and kept small, rather than reserved up front
-/// at the size of the others.
-const FAILURES: usize = 64;
-
 impl RuleContent {
-    /// Rule content remembering up to `capacity` entries of each kind
-    /// (and, once one is met, at most [`FAILURES`] bodies that are no
-    /// rule):
-    /// heads, deductive bodies, inductive bodies, entities of several
-    /// bodies and selecting rules.
+    /// Rule content remembering up to `capacity` entries of each kind:
+    /// heads, deductive bodies, inductive bodies, selecting rules, bodies
+    /// that are no rule, what the upgrade does with those of an earlier
+    /// format, and entities of several bodies. The last three are rare, and
+    /// take their room at the first of the kind.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             heads: Cache::with_capacity(capacity),
             bodies: Cache::with_capacity(capacity),
             inductive: Cache::with_capacity(capacity),
-            failures: OnceLock::new(),
+            failures: Cache::deferred(capacity),
+            left: Cache::deferred(capacity),
             deciding: Cache::deferred(capacity),
             selecting: Cache::with_capacity(capacity),
         }
@@ -947,7 +947,8 @@ impl RuleContent {
         self.heads.len()
             + self.bodies.len()
             + self.inductive.len()
-            + self.failures.get().map_or(0, Cache::len)
+            + self.failures.len()
+            + self.left.len()
             + self.deciding.len()
             + self.selecting.len()
     }
@@ -1918,12 +1919,7 @@ impl RuleCache {
         if let Some(body) = self.content.inductive.get_cached(&key) {
             return Ok(error::Hydrated::Inductive(body));
         }
-        if let Some(failure) = self
-            .content
-            .failures
-            .get()
-            .and_then(|failures| failures.get_cached(&key))
-        {
+        if let Some(failure) = self.content.failures.get_cached(&key) {
             return Err(failure);
         }
         let judged = error::judge(rule, bytes);
@@ -1935,10 +1931,7 @@ impl RuleCache {
                 self.content.inductive.insert(key, body.clone());
             }
             Err(failure) => {
-                self.content
-                    .failures
-                    .get_or_init(|| Cache::with_capacity(FAILURES))
-                    .insert(key, failure.clone());
+                self.content.failures.insert(key, failure.clone());
             }
         }
         judged
@@ -1957,6 +1950,23 @@ impl RuleCache {
         // namespace and allocates nothing unless one is laid
         // ([`error::laid`]), which costs less than a cache reserves.
         error::stored(self.judged(rule, bytes))
+    }
+
+    /// Why the upgrade leaves the body `bytes`, stored under `rule`, as it
+    /// is, or `None` where it rewrites it: what `left` tells, remembered.
+    pub(crate) fn left(
+        &self,
+        rule: &Entity,
+        bytes: &[u8],
+        left: impl FnOnce() -> Option<Arc<str>>,
+    ) -> Option<Arc<str>> {
+        let key = BodyKey::of(rule, bytes);
+        if let Some(known) = self.content.left.get_cached(&key) {
+            return known;
+        }
+        let told = left();
+        self.content.left.insert(key, told.clone());
+        told
     }
 
     /// What `rule`, holding `bodies`, is ([`own_body`]). Each is judged by
@@ -1992,10 +2002,7 @@ impl RuleCache {
     /// remembered.
     #[cfg(test)]
     pub(crate) fn failure(&self, rule: &Entity, bytes: &[u8]) -> Option<error::RuleError> {
-        self.content
-            .failures
-            .get()?
-            .get_cached(&BodyKey::of(rule, bytes))
+        self.content.failures.get_cached(&BodyKey::of(rule, bytes))
     }
 
     /// The body `rule` decoded to from `bytes`, if decoded before.
