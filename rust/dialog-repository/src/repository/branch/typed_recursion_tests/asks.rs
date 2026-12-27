@@ -2,8 +2,9 @@
 //! deduced, and a rule of the cycle picks none of them by an order. A
 //! commit over which a rule asks a relation on a cycle one of these is
 //! refused, `RuleError::Unkept`, and writes nothing, whether the rule that
-//! asks or one closing the cycle is written last. One a peer wrote is set
-//! aside and refuses no commit.
+//! asks or one closing the cycle is written last. Where a peer wrote one of
+//! them and the rule that asks is one of the cycle, the last written is set
+//! aside; one outside it is itself. That refuses no commit.
 //!
 //! What the graph of names clears is checked by the program in every case
 //! of this suite (`QueryEnv::assert_judged`).
@@ -277,6 +278,212 @@ async fn arriving_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// [`copying`] of an entry of the dictionary `app.list`, or of a relation,
+/// into another: `Err` the name of a relation, `Ok` the key of an entry.
+fn listing(
+    order: Order,
+    to: Result<&str, &str>,
+    from: &str,
+    asked: Option<FactDetail>,
+) -> Result<DeductiveRule> {
+    let mut rule = copying(to.unwrap_or_else(|relation| relation), from, asked);
+    if let Ok(key) = to {
+        let head = &mut rule["deduce"][0];
+        head["attribute"]["the"] = json!({ "domain": "app.list", "keyed": "dictionary" });
+        head["key"] = json!({ "text:": key });
+    }
+    order.rule(rule)
+}
+
+/// The entries of the dictionary `app.list` under `key`, read through the
+/// collection: a read of the relation of that name runs none of its rules.
+async fn listed<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+    key: &str,
+) -> Result<Vec<String>> {
+    let predicate: ConceptDescriptor = serde_json::from_value(json!({ "with": { "value": {
+        "the": { "domain": "app.list", "keyed": "dictionary" }, "cardinality": "many"
+    } } }))?;
+    let mut terms = Parameters::new();
+    for name in ["this", "value"] {
+        terms.insert(name.to_string(), Term::<Any>::var(name));
+    }
+    let key = Term::Constant(Value::String(key.to_string()));
+    terms.insert("value/key".to_string(), key);
+    let rows = branch.select(ConceptQuery { predicate, terms });
+    spelled(&rows.perform(operator).try_vec().await?)
+}
+
+/// The same of the entries of a keyed collection that are on a cycle: the
+/// commit is refused, whether the rule that asks or the one that closes the
+/// cycle is written last, and of a peer's rules one is set aside: the one
+/// that asks from outside, or the last written of the cycle.
+async fn entries_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let one = vec![row(&alice, "natural:1")];
+    let base = listing(order, Ok("x"), "x/n", None)?;
+    let on = listing(order, Ok("y"), "app.list/x", None)?;
+    let back = listing(order, Ok("x"), "app.list/y", None)?;
+    for asked in [FactDetail::Cause, FactDetail::Deduced] {
+        for (at, to) in [Err("z/o"), Ok("z")].into_iter().enumerate() {
+            let asks = listing(order, to, "app.list/x", Some(asked))?;
+            let name = format!("{asked:?}-{at}");
+
+            for (last, held, by) in [
+                (&asks, [&base, &on, &back], vec![]),
+                (&back, [&base, &on, &asks], vec![asks.this()]),
+                (&on, [&base, &back, &asks], vec![asks.this()]),
+            ] {
+                let branch = format!("{name}-{}", last.this());
+                let branch = seeded(&repo, operator, &branch.replace(':', "-")).await?;
+                install(&branch, operator, &held).await?;
+                let before = branch.revision();
+                let refused = install(&branch, operator, &[last]).await;
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(CommitError::InvalidRule {
+                            rule,
+                            reason: RuleError::Unkept { asked: of, by: held, .. },
+                        }) if *rule == last.this() && *of == asked && *held == by
+                    ),
+                    "{name}: {refused:?}"
+                );
+                assert_eq!(branch.revision(), before, "{name}: nothing is written");
+                assert!(set_aside(&branch, operator).await?.0.is_empty(), "{name}");
+            }
+
+            let rules = [&base, &on, &back, &asks];
+            for first in 0..rules.len() {
+                let branch = seeded(&repo, operator, &format!("{name}-peer-{first}")).await?;
+                for at in 0..rules.len() {
+                    plant(&branch, operator, &[rules[(first + at) % rules.len()]]).await?;
+                }
+                let (aside, errors) = set_aside(&branch, operator).await?;
+                let last = (first + rules.len() - 1) % rules.len();
+                // The base is of no cycle, so the one before it is the last.
+                let last = match (to, last) {
+                    (Err(_), _) | (_, 0) => &asks,
+                    _ => rules[last],
+                };
+                assert_eq!(aside, vec![last.this()], "{name}, from {first}");
+                assert!(
+                    matches!(errors.as_slice(), [(_, reason)] if reason.starts_with("unkept:")),
+                    "{errors:?}"
+                );
+                assert_eq!(listed(&branch, operator, "x").await?, one, "{name}");
+                let derived = listed(&branch, operator, "y").await?;
+                let gone = last.this() == on.this();
+                assert_eq!(derived.is_empty(), gone, "{name}: {derived:?}");
+                if asked == FactDetail::Deduced {
+                    let answers = match to {
+                        Ok(key) => listed(&branch, operator, key).await?,
+                        Err(relation) => read(&branch, operator, relation, None).await?,
+                    };
+                    let gone = last.this() == asks.this();
+                    assert_eq!(answers.is_empty(), gone, "{name}: {answers:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Of a cycle one rule of which asks, a peer's among them, the rule written
+/// last is set aside, and of one revision the one of the greatest identity: the
+/// same on a replica that held the others first and on one that gets all at
+/// once. So a peer that closes such a cycle takes no rule of it out that
+/// answered.
+///
+/// One that asks from outside is set aside itself, whichever is written last:
+/// a read of the cycle's relation does not know of it, and has to answer the
+/// same to it.
+async fn revisions_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    let (alice, _) = entities()?;
+    let one = vec![row(&alice, "natural:1")];
+    let base = moving(order, "x/v", "x/n", None)?;
+    let on = moving(order, "y/w", "x/v", None)?;
+    let back = moving(order, "x/v", "y/w", None)?;
+    let beside = moving(order, "z/p", "x/v", None)?;
+    for asked in EVERY {
+        for outside in [true, false] {
+            // A pick is made outside a cycle.
+            if outside && asked == FactDetail::Pick {
+                continue;
+            }
+            let to = if outside { "z/o" } else { "y/w" };
+            let asks = &moving(order, to, "x/v", Some(asked))?;
+            let greatest = match asks.this() > back.this() {
+                true => asks,
+                false => &back,
+            };
+            for (case, mine, theirs, last) in [
+                ("the peer opens it", vec![&back, asks], vec![&on], &on),
+                ("the peer closes", vec![&on, asks], vec![&back], &back),
+                ("the peer asks", vec![&on, &back], vec![asks], asks),
+                ("in one", vec![&on], vec![&back, asks], greatest),
+            ] {
+                // Inside, that commit is refused, as `member_scenario` pins.
+                if !outside && case == "the peer opens it" {
+                    continue;
+                }
+                let closer = if case == "the peer opens it" {
+                    &on
+                } else {
+                    &back
+                };
+                let last = if outside { asks } else { last };
+                let name = format!("{asked:?} into {to}, {case}");
+                let named = |of: &str| format!("{of}-{name}").replace([' ', ',', '/'], "-");
+                let held = seeded(&repo, operator, &named("held")).await?;
+                install(&held, operator, &[&base, &beside]).await?;
+                for rule in mine {
+                    install(&held, operator, &[rule]).await?;
+                }
+                let peers = repo.branch(named("peers").as_str()).open();
+                let peers = peers.perform(operator).await?;
+                pull(&peers, &held, operator).await?;
+                plant(&peers, operator, &theirs).await?;
+                pull(&held, &peers, operator).await?;
+                let fresh = repo.branch(named("fresh").as_str()).open();
+                let fresh = fresh.perform(operator).await?;
+                pull(&fresh, &peers, operator).await?;
+                for replica in [&held, &peers, &fresh] {
+                    let (aside, errors) = set_aside(replica, operator).await?;
+                    assert_eq!(aside, vec![last.this()], "{name}");
+                    let itself = last.this() == asks.this();
+                    assert!(
+                        matches!(errors.as_slice(), [(_, reason)]
+                            if reason.starts_with("unkept:")
+                                && itself != reason.contains(&asks.this().to_string())
+                                && outside == reason.contains(&closer.this().to_string())),
+                        "{name}: {errors:?}"
+                    );
+                    // The cycle's relations by themselves, and through a rule
+                    // outside it that asks nothing, answer alike.
+                    for the in ["x/v", "y/w", "z/p"] {
+                        assert_eq!(read(replica, operator, the, None).await?, one, "{name}");
+                    }
+                    let outside = read(replica, operator, "z/o", None).await?;
+                    assert!(outside.is_empty(), "{name}: {outside:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 macro_rules! cases {
     ($provider:ident, $setup:ident = $root:expr, $session:expr, { $($name:ident => $scenario:ident,)* }) => {
         mod $provider {
@@ -320,4 +527,6 @@ providers!({
     it_refuses_a_rule_outside_a_cycle_asking_what_no_row_keeps => outside_scenario,
     it_finds_the_rule_that_asks_by_what_it_reads => found_scenario,
     it_sets_a_peers_rule_that_asks_aside => arriving_scenario,
+    it_refuses_a_rule_asking_an_entry_of_a_cycle => entries_scenario,
+    it_sets_the_same_rule_aside_on_every_replica_where_one_asks => revisions_scenario,
 });

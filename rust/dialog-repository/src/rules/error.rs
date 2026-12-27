@@ -231,25 +231,30 @@ pub enum RuleError {
         /// that answer are enough to refuse it, and of a rule set aside.
         beside: Vec<Entity>,
     },
-    /// The rule compiles, and reads a relation that the rules the branch
-    /// holds put on a cycle, asking of its facts what the rows of a cycle do
-    /// not keep: their cause, one of them picked, or whether
-    /// they were deduced. No read of what it concludes could answer, so it is
-    /// set aside; the relation answers without it.
+    /// The rule compiles, and it or another the branch holds reads a relation
+    /// that the rules held put on a cycle, asking of its facts what the rows of
+    /// a cycle do not keep: their cause, one of them picked, or whether
+    /// they were deduced. No read of what that rule concludes could answer. Where
+    /// it is one of the cycle the last installed of the cycle is set aside, and
+    /// else that rule; the others answer without it.
     Unkept {
         /// The concept the rule concludes.
         concept: Entity,
-        /// The relation it reads.
+        /// The relation read.
         relation: Entity,
-        /// What it asks of it.
+        /// What is asked of it.
         asked: FactDetail,
         /// The concepts of the relation's cycle, sorted.
         cycle: Vec<Entity>,
-        /// Of a rule refused for making the cycle, the identities the rule
+        /// Of a rule of the cycle, refused or set aside, the identities the rule
         /// that asks is held under, sorted: one, unless rules held apart
         /// have one head. None where the rule refused or set aside is the
         /// one that asks.
         by: Vec<Entity>,
+        /// Of a rule that asks from outside the cycle, the identities the rule
+        /// that closed the cycle is held under, sorted. None where the rule is
+        /// one of the cycle.
+        closed_by: Vec<Entity>,
     },
     /// The rule is about syntax and of a version newer than this release
     /// reads: a newer release reads it.
@@ -488,12 +493,19 @@ impl RuleError {
     pub(crate) fn unkept(rule: &DeductiveRule, aside: &Quarantine) -> Self {
         let mut refused = RuleError::from(aside);
         if let RuleError::Unkept {
-            concept, cycle, by, ..
+            concept,
+            cycle,
+            by,
+            closed_by,
+            ..
         } = &mut refused
             && !aside.held.contains(&rule.this())
         {
-            *by = aside.held.clone();
+            if by.is_empty() {
+                *by = aside.held.clone();
+            }
             *concept = Self::concluded_on(rule, cycle);
+            closed_by.retain(|closes| *closes != rule.this());
         }
         refused
     }
@@ -597,12 +609,15 @@ impl From<&Quarantine> for RuleError {
                 relation,
                 asked,
                 cycle,
+                by,
+                closed_by,
             } => RuleError::Unkept {
                 concept: quarantine.concept.clone(),
                 relation: relation.clone(),
                 asked: *asked,
                 cycle: cycle.clone(),
-                by: Vec::new(),
+                by: by.clone(),
+                closed_by: closed_by.clone(),
             },
             QuarantineReason::Cycle { cycle, .. } => RuleError::Cycle {
                 concept: quarantine.concept.clone(),
@@ -735,6 +750,7 @@ impl Display for RuleError {
                 asked,
                 cycle,
                 by,
+                closed_by,
                 ..
             } => {
                 let who = match by.is_empty() {
@@ -757,6 +773,12 @@ impl Display for RuleError {
                 f.write_str("break the cycle, which goes through")?;
                 for concept in cycle {
                     write!(f, " {concept}")?;
+                }
+                if !closed_by.is_empty() {
+                    f.write_str(" and was closed by a rule stored here,")?;
+                    for held in closed_by {
+                        write!(f, " (retract {held})")?;
+                    }
                 }
                 Ok(())
             }
