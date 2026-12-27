@@ -16,8 +16,8 @@
 //! a macro that checks markup and expands to a concept.
 //!
 //! ```clj
-//! (claim (:todo/title text) :xyz.todo/title)
-//! (claim (:todo/done boolean) :xyz.todo/done)
+//! (claim :todo/title :the xyz.todo/title :as text)
+//! (claim :todo/done :the xyz.todo/done :as boolean)
 //! (concept (?t :todo/item {:title ?x :done ?d})
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
@@ -47,8 +47,8 @@
 //! let checked = check(
 //!     &analyzer,
 //!     &branch,
-//!     r#"(claim (:todo/title text) :xyz.todo/title)
-//!        (claim (:todo/done boolean) :xyz.todo/done)
+//!     r#"(claim :todo/title :the xyz.todo/title :as text)
+//!        (claim :todo/done :the xyz.todo/done :as boolean)
 //!        (concept (?t :todo/item {:title ?x :done ?d})
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
@@ -127,7 +127,7 @@
 //! use dialog_notation::{Analyzer, compile, parse};
 //!
 //! let trees = parse(
-//!     "(claim (:todo/text text) :xyz.todo/text)
+//!     "(claim :todo/text :the xyz.todo/text :as text)
 //!      (select (?t :todo/text ?x))",
 //! )?;
 //! let analyzer = Analyzer::new()?;
@@ -159,11 +159,11 @@
 //! # let repo = test_repo(&operator, &profile).await;
 //! # let branch = repo.branch("main").open().perform(&operator).await?;
 //! let document = r#"
-//!   (claim (:list/name text) :xyz.list/name)
-//!   (claim (:item/title text) :xyz.item/title)
-//!   (claim (:list/item* entity) :xyz.list/item)
-//!   (claim (:list/titles {:all any :n any}) :xyz.list/titles)
-//!   (claim (:list/size {:items any}) :xyz.list/size)
+//!   (claim :list/name :the xyz.list/name :as text)
+//!   (claim :item/title :the xyz.item/title :as text)
+//!   (claim :list/item* :the xyz.list/item :as entity)
+//!   (claim :list/titles :the xyz.list/titles :as {:all any :n any})
+//!   (claim :list/size :the xyz.list/size :as {:items any})
 //!   (assert (list:a :list/name "chores"))
 //!   (assert (list:a :list/item* item:1))
 //!   (assert (list:a :list/item* item:2))
@@ -794,7 +794,7 @@ pub struct Unlisted {
     /// The type the premises read the variable as, `entity`.
     pub bound: String,
     /// The claim to write for the concept the variable is read through,
-    /// `(claim (:k/r {:a [:done :todo]}) :domain.name/r)`, where none is
+    /// `(claim :k/r :the domain.name/r :as {:a [:done :todo]})`, where none is
     /// written and its definitions give cases the listing lists.
     pub claim: Option<String>,
     /// Where a `coalesce` gives the value, which of its source and its
@@ -887,10 +887,10 @@ fn declaration(relation: &str) -> String {
     let name = relation.strip_prefix(':').unwrap_or(relation);
     match name.split_once('/') {
         Some((domain, rest)) if phase::claim::attribute_shape(name) => format!(
-            "(claim (:{}/{rest} text) :{name})",
+            "(claim :{}/{rest} :the {name} :as text)",
             domain.rsplit('.').next().unwrap_or(domain)
         ),
-        _ => format!("(claim ({relation} text) :domain.name/name)"),
+        _ => format!("(claim {relation} :the domain.name/name :as text)"),
     }
 }
 
@@ -967,7 +967,7 @@ pub enum Error {
          part of the form",
         claim = match .0.strip_suffix('!') {
             // A command is claimed without its `!`, by its fields.
-            Some(command) => format!("(claim ({command} {{:field text}}) :domain.name/name)"),
+            Some(command) => format!("(claim {command} :the domain.name/name :as {{:field text}})"),
             None => declaration(.0),
         }
     )]
@@ -1289,7 +1289,7 @@ pub enum Error {
     /// claim and the domain: its facts are kept under one attribute.
     #[error(
         "{0} keeps its facts under the domain {1}: a domain alone is a collection's, \
-         `(claim (:list/item {{text entity}}) :app.list.item)`; any other claim names the \
+         `(claim :list/item :the app.list.item :as {{text entity}})`; any other claim names the \
          attribute its facts are kept under, a domain and a name, `:app.todo/title`"
     )]
     AttributeDomain(String, String),

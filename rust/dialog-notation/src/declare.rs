@@ -88,7 +88,7 @@ impl DeclaredClaim {
         let [field] = read.fields.as_slice() else {
             return Err(Error::Refused(format!(
                 "{} must resolve to one attribute",
-                claim.form
+                crate::phase::claim::spelled(&claim.form)
             )));
         };
         Ok(Self {

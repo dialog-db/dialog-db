@@ -11,9 +11,9 @@ Most of the design described here is settled. [The end of the chapter](#what-is-
 Here is everything Bob writes for his grocery list:
 
 ```clj
-(claim (:grocery/name text) :demo.grocery/name)
-(claim (:grocery/done boolean) :demo.grocery/done)
-(claim (:grocery/toggle {:item entity}) :demo.grocery/toggle)
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/done :the demo.grocery/done :as boolean)
+(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
 
 ; Something on the list.
 (concept (?item :grocery/item {:name ?name :done ?done})
@@ -34,7 +34,7 @@ Here is everything Bob writes for his grocery list:
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-A **claim** gives a relation a short name and says what it holds. `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. An entity has one value of it. A name that ends in a star, as in `(claim (:grocery/tag* text) :demo.grocery/tag)`, holds many. A claim says nothing of a layer.
+A **claim** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. An entity has one value of it. A name that ends in a star, as in `(claim :grocery/tag* :the demo.grocery/tag :as text)`, holds many. A claim says nothing of a layer.
 
 The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Layers and Commands](./layers.md)).
 
@@ -101,7 +101,7 @@ The Out of each step below is the In of the next.
 
 Reading parses the text into forms. The layout is gone. What is left is data: lists, keywords and variables that later steps can take apart. A comma is a blank inside `[ ]`, `{ }` and `#{ }`.
 
-A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app declares its own with a claim, `(claim (:docs/tag* keyword) :demo.docs/tag)`, and writes `@docs/tag* :list, :toggle`.
+A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app declares its own with a claim, `(claim :docs/tag* :the demo.docs/tag :as keyword)`, and writes `@docs/tag* :list, :toggle`.
 
 **Out:**
 
@@ -136,7 +136,7 @@ The premises are the ones Bob wrote. A premise in `(unless …)`, which holds wh
 Expanding is itself done by rules. A **rule about syntax** is an ordinary rule that reads a form and concludes the form it becomes. An app can define a form of its own this way:
 
 ```clj
-(claim (:app/greeting text) :demo.app/greeting)
+(claim :app/greeting :the demo.app/greeting :as text)
 (concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
@@ -146,7 +146,7 @@ After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/gre
 No order decides between rules about syntax. Every one that fits a form is in force. Say Alice, on her own device, had also written a rule for `app/greet`, one that notes who was greeted:
 
 ```clj
-(claim (:app/greeted text) :demo.app/greeted)
+(claim :app/greeted :the demo.app/greeted :as text)
 (concept (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
@@ -248,8 +248,8 @@ The handler is a fact, not a function. When Bob ticks the checkbox, the page han
 Bob does not always say how many he needs. A `claim` can say that a relation may have no value, by putting `(option …)` around its type:
 
 ```clj
-(claim (:grocery/name text) :demo.grocery/name)
-(claim (:grocery/quantity (option natural)) :demo.grocery/quantity)
+(claim :grocery/name :the demo.grocery/name :as text)
+(claim :grocery/quantity :the demo.grocery/quantity :as (option natural))
 ```
 
 Nothing is stored for an item without a quantity (see [Facts](./facts.md#nothing-is-ever-null)). The claim is a promise to whoever reads and writes the relation: this one may not be there, so say what you mean about that.
@@ -287,7 +287,7 @@ Neither needs the mark, and nor does a value written out, `(?item :grocery/quant
 
 Writing follows the same rule. An effect or a macro that may have nothing to write says `(option ?n)`, and where there is nothing the fact is left out. That is refused when the claim is not optional, because what may be missing cannot be passed for what is always there. A relation of many values, `:grocery/tag*`, takes it as it is, since an item may have no tags.
 
-A record may have members that are missing, and the same rule holds for them. Claimed `(claim (:grocery/order {:item entity :note (option text)}) :demo.grocery/order)`, an order is read `(?o :grocery/order {:item ?item :note (option ?note)})`, and a plain `?note` there is refused.
+A record may have members that are missing, and the same rule holds for them. Claimed `(claim :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})`, an order is read `(?o :grocery/order {:item ?item :note (option ?note)})`, and a plain `?note` there is refused.
 
 The mark also works on a claim that is not optional: `(option ?name)` keeps the items with no name. A plain `?name` there skips them, as it always has. A rule that was stored before a claim became optional keeps running and answers as it did. It has to say `(option …)` only when it is written again.
 
