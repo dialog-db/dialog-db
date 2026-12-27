@@ -71,6 +71,8 @@ use crate::planner::fit::{self, Check, Given};
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+#[cfg(test)]
+use crate::recall::evaluations;
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::types::TypeEnv;
 use crate::selection::{Binding, Match, Standing};
@@ -939,13 +941,16 @@ fn leaves_open(
         .any(|operand| !made.grows(concept, &operand) && !binds.contains(&operand))
 }
 
-/// The place `read` found its row at, as `matched` binds it.
+/// The place `read` found its row at, as `matched` binds it. A layer the read
+/// binds is no part of it: a row is at one place in whatever layer it is.
 fn read_at(read: &ConceptQuery, matched: &Match, made: &Made) -> Site {
     let concept = ProgramAnalysis::node(&read.predicate);
     let binds = bound(&read.terms);
+    let layer = layer_slot(&read.predicate);
     let row: Row = read
         .terms
         .iter()
+        .filter(|(operand, _)| Some(operand.as_str()) != layer)
         .filter_map(|(operand, term)| match term.as_constant() {
             Some(value) => Some((operand.to_string(), value.clone())),
             None => match matched.lookup(term) {
@@ -3092,6 +3097,8 @@ pub(crate) async fn evaluate_table_within<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    #[cfg(test)]
+    evaluations::note_settled();
     let root_entity = ProgramAnalysis::node(root);
     let members = discover(root, analysis, env).await?;
 

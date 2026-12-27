@@ -882,33 +882,29 @@ async fn it_reads_a_listing_within_a_cycle_of_rules() -> Result<()> {
     Ok(())
 }
 
-/// Within `unless`, a type that the constant its variable is tied to is
-/// not of makes the premise find nothing, so the rule holds: that is no
-/// mistake, and it is not refused. Outside it, it is.
+/// Within `unless`, a type that the constant its variable is tied to is not
+/// of makes the premise find nothing, so the `unless` leaves nothing out:
+/// refused, as a type outside it is that the constant is not of (the
+/// maintainer, 2026-12-22, on #1171: "in every spelling").
 #[dialog_common::test]
-async fn it_holds_where_unless_reads_another_type_than_the_constant() -> Result<()> {
-    for (constant, kind, other) in [
-        ("1", "text", "\"x\""),
-        (":a", "[:b :z]", ":b"),
-        ("\"x\"", "entity", "e:1"),
-    ] {
+async fn it_refuses_an_unless_that_reads_another_type_than_the_constant() -> Result<()> {
+    for (constant, kind) in [("1", "text"), (":a", "[:b :z]"), ("\"x\"", "entity")] {
         let tied = format!("(?t :c/any ?n) (?v = {constant}) (unless (?t :c/one ({kind} ?v)))");
         let effect = tied.replacen("?n)", "?n) @name :app/e", 1);
-        for stored in [constant, other] {
-            let mut notebook = open(&[
-                &format!("(assert (?t :out/v* ?v) {tied})"),
-                "(claim :k/v* :the xyz.k/v :as {:v any})",
-                &format!("(assert (?t :k/v* {{:v ?v}}) {tied})"),
-                "(assert (t:1 :c/any 1))",
-                &format!("(assert (t:1 :c/one {stored}))"),
-                "(claim :out/e* :the xyz.out/e :as any)",
-                &format!("(effect {effect} (assert (?t :out/e* ?v)))"),
-            ])
-            .await?;
-            for asked in ["(?t :out/v* ?v)", "(?t :k/v* ?v)", "(?t :out/e* ?v)", &tied] {
-                let found = notebook.submit(&format!("(select {asked})")).await?.0;
-                assert!(!found.is_empty(), "{stored} stored: {asked}: {found:?}");
-            }
+        for document in [
+            format!("(select {tied})"),
+            format!("(assert (?t :out/v* ?v) {tied})"),
+            format!(
+                "(claim :k/v* :the xyz.k/v :as {{:v any}}) (assert (?t :k/v* {{:v ?v}}) {tied})"
+            ),
+            format!("(effect {effect} (assert (?t :out/v* ?v)))"),
+        ] {
+            let refused = rules(&document)?;
+            assert!(
+                matches!(&refused, Err(Some(Error::Refused(why)))
+                    if why.contains(&format!("`{constant}` is no "))),
+                "{document}: {refused:?}"
+            );
         }
         let positive = format!(
             "(deduce {{:when #{{(?v = {constant}) (?t :c/one ({kind} ?v))}} :assert #{{(?t :out/v* ?v)}}}})"
@@ -981,10 +977,10 @@ async fn it_leaves_a_record_and_the_other_side_of_unless_to_the_elected_value() 
     Ok(())
 }
 
-/// A concept whose claim is of `any` gives its value no type, so a rule may
-/// not write one into a claim that lists cases. A listing written on what
-/// is read says the cases: the rule is taken, for a member and for a plain
-/// value, and a definition that comes later brings in no other case.
+/// A concept whose claim is of `any` gives its value no type, so a rule that
+/// writes one into a claim that lists cases reads it by those cases (#1257):
+/// it is the rule with the listing written on what is read, for a member and
+/// for a plain value, and a definition that comes later brings in no other case.
 #[dialog_common::test]
 async fn it_reads_the_cases_of_a_concept_claimed_as_any() -> Result<()> {
     for (head, bare, read) in [
@@ -1000,12 +996,11 @@ async fn it_reads_the_cases_of_a_concept_claimed_as_any() -> Result<()> {
             head[4..head.len() - 1].replace("?v", "any")
         );
         let first = format!("{claim} (assert {head} (?t :c/entity* ?v))");
-        let refused = rules(&format!("{first} (assert (?t :out/done* ?v) {bare})"))?;
-        assert!(
-            matches!(refused, Err(Some(Error::Unlisted(_)))),
-            "{bare}: {refused:?}"
-        );
         let listed = read.replace("TYPE", "[:done :todo]");
+        let written = |read: &str| rules(&format!("{first} (assert (?t :out/done* ?v) {read})"));
+        let (plain, typed) = (written(bare)?, written(&listed)?);
+        assert!(matches!(&plain, Ok(rules) if rules.len() == 2), "{plain:?}");
+        assert_eq!(plain.ok(), typed.ok(), "{bare}");
         let keyword = read.replace("TYPE", "keyword");
         let mut notebook = open(&[
             &first,
@@ -1071,14 +1066,7 @@ async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
     let mut at = 0;
     for read in ["(?t :c/v ?v)", "(?t :c/entry {\"k\" ?v})"] {
         for tie in ["(?v = :a)", "(:a = ?v)", "(?v = ?w) (?w = :a)"] {
-            for (kind, asked) in [
-                ("([:c] ?v)", false),
-                ("([:a :c] ?v)", true),
-                ("(keyword ?v)", true),
-                ("(entity ?v)", true),
-                ("(text ?v)", false),
-                ("?v", true),
-            ] {
+            for kind in ["([:a :c] ?v)", "(keyword ?v)", "(entity ?v)", "?v"] {
                 for optional in ["", "(?t :c/no (option ?o))"] {
                     let unless = format!("(unless (?t :c/one {kind}))");
                     let forms = [
@@ -1087,7 +1075,6 @@ async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
                     ];
                     for body in forms {
                         at += 1;
-                        let expected: &[&str] = if asked { &["t:1"] } else { &["t:1", "t:2"] };
                         let lines = [
                             format!("(assert (?t :out/v* [{at} ?v]) {body})"),
                             format!("(claim :k/c{at} :the xyz.k/c{at} :as {{:v any}})"),
@@ -1107,13 +1094,8 @@ async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
                                 Ok(rows) => rows.0,
                                 Err(why) => vec![format!("{why:#}")],
                             };
-                            let right = rows.len() == expected.len()
-                                && expected.iter().all(|subject| {
-                                    rows.iter().any(|row| {
-                                        row.contains(&format!("({subject} "))
-                                            || row.contains(&format!("({subject})"))
-                                    })
-                                });
+                            let right = matches!(rows.as_slice(), [row]
+                                if row.contains("(t:1 ") || row.contains("(t:1)"));
                             if !right {
                                 wrong.push(format!("{select} [{body}]: {rows:?}"));
                             }
@@ -1133,10 +1115,17 @@ async fn it_reads_outside_unless_as_without_the_type_within() -> Result<()> {
 }
 
 /// The rule is one, whichever way its variable is tied to the constant and
-/// in whatever order its premises are written.
+/// in whatever order its premises are written, or is refused alike where the
+/// type it writes is not the constant's.
 #[dialog_common::test]
 fn it_is_one_rule_however_unless_and_its_constant_are_written() -> Result<()> {
-    for kind in ["([:c] ?v)", "?v", "(text ?v)"] {
+    for (kind, fits) in [
+        ("([:a :c] ?v)", true),
+        ("?v", true),
+        ("(keyword ?v)", true),
+        ("([:c] ?v)", false),
+        ("(text ?v)", false),
+    ] {
         let mut found = std::collections::BTreeSet::new();
         for (tie, unless) in [
             ("(?v = :a)", kind.to_string()),
@@ -1153,8 +1142,9 @@ fn it_is_one_rule_however_unless_and_its_constant_are_written() -> Result<()> {
             ] {
                 let rule = format!("(assert (?t :out/v* ?v) {body})");
                 match rules(&rule)? {
-                    Ok(identities) => found.extend(identities),
-                    Err(why) => panic!("{rule}: {why:?}"),
+                    Ok(identities) if fits => found.extend(identities),
+                    Err(Some(Error::Refused(why))) if !fits => found.extend([why]),
+                    other => panic!("{rule}: {other:?}"),
                 }
             }
         }
