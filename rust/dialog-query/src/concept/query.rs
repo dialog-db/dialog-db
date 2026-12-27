@@ -1165,18 +1165,18 @@ impl ConceptQuery {
                         .filter(|kind| !reads_any(kind)),
                     _ => None,
                 };
-                // Boxed, as the relation below is. The caller boxes this
-                // stream, and a stream has room for the largest thing each
-                // of its stops waits on, one beside the other, so without
-                // these boxes that allocation would carry the fixpoint's two
-                // futures and the relation's stream, which a plain read
-                // never runs.
                 let slot = layer_slot(&app.predicate);
                 let as_stored = ConceptNarrowing::reads_stored(narrowing.as_deref());
                 let kept = descent.settled(&app.predicate, as_stored, lens.as_ref());
                 let table = if let Some(kept) = kept {
                     kept
                 } else {
+                    // Boxed, as the relation below is. The caller boxes this
+                    // stream, and a stream has room for the largest thing each
+                    // of its stops waits on, one beside the other, so without
+                    // these boxes that allocation would carry the fixpoint's two
+                    // futures and the relation's stream, which a plain read
+                    // never runs.
                     let mut rows = match rules.continuation() {
                         Some(continuation) => {
                             // Below, the stored claims of the type are read
