@@ -153,6 +153,7 @@ pub fn derive(input: TokenStream) -> TokenStream {
     let mut descriptor_pair_pushes = Vec::new();
     let mut statement_emits = Vec::new();
     let mut associations = Vec::new();
+    let mut dissociations = Vec::new();
 
     let terms_name = syn::Ident::new(&format!("{}Terms", struct_name), struct_name.span());
 
@@ -300,6 +301,14 @@ pub fn derive(input: TokenStream) -> TokenStream {
 
         associations.push(quote! {
             <#field_type as dialog_query::ConceptField>::associate(
+                &self.#field_name,
+                self.this.clone(),
+                update,
+            );
+        });
+
+        dissociations.push(quote! {
+            <#field_type as dialog_query::ConceptField>::dissociate(
                 &self.#field_name,
                 self.this.clone(),
                 update,
@@ -657,11 +666,7 @@ pub fn derive(input: TokenStream) -> TokenStream {
             }
 
             fn retract(self, update: &mut impl dialog_query::Update) {
-                let mut __statements: Vec<dialog_query::AttributeStatement> = Vec::new();
-                #(#statement_emits)*
-                for __s in __statements {
-                    dialog_query::Statement::retract(__s, update);
-                }
+                #(#dissociations)*
             }
         }
 

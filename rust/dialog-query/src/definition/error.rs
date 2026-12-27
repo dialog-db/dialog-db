@@ -314,15 +314,17 @@ pub enum Unsayable {
     /// A read of the cause of a claim.
     #[error("it reads the cause of a claim")]
     Cause,
-    /// A read across every layer.
-    #[error("it reads every layer, and names none")]
-    EveryLayer,
+    /// A read of a field in the layer a slot names, with the slot left
+    /// unbound: it reads the facts stored in each layer, which `_` does not
+    /// say, since `_` reads what rules conclude too.
+    #[error("it reads a field in each layer, and binds no variable to the layer")]
+    UnboundLayer,
     /// A layer that is no entity.
     #[error("{0} is no layer")]
     Layer(String),
-    /// A layer of what a deductive rule concludes.
-    #[error("a conclusion is in no layer, and it names one")]
-    LayeredConclusion,
+    /// A channel, for what a deductive rule concludes.
+    #[error("it concludes a fact in a channel, which lasts one invocation")]
+    ChannelConclusion,
     /// A relation that is a variable.
     #[error("its relation is a variable")]
     VariableRelation,

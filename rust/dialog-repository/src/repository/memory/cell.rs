@@ -621,6 +621,22 @@ where
     where
         Env: dialog_capability::Provider<memory::Publish>,
     {
+        self.publish_as(content, env, |landed| landed()).await
+    }
+
+    /// [`publish`](Self::publish), with `show` called once the store has
+    /// taken the content, and not at all where it refuses it. What it is
+    /// given moves the shared cache, and it must call that: it decides what
+    /// else changes beside it, before any other reader looks.
+    pub(crate) async fn publish_as<Env, R>(
+        self,
+        content: T,
+        env: &Env,
+        show: impl FnOnce(&mut dyn FnMut()) -> R,
+    ) -> Result<R, PublishError>
+    where
+        Env: dialog_capability::Provider<memory::Publish>,
+    {
         let bytes = self.cell.cache.encode(&content).await?;
         let request = self.cell.cache.request();
         let version = self
@@ -629,8 +645,12 @@ where
             .publish(bytes, self.expected.clone())
             .perform(env)
             .await?;
-        request.landed(self.expected, Some(Edition { content, version }));
-        Ok(())
+        let mut landed = Some((request, self.expected, Edition { content, version }));
+        Ok(show(&mut || {
+            if let Some((request, expected, edition)) = landed.take() {
+                request.landed(expected, Some(edition));
+            }
+        }))
     }
 }
 

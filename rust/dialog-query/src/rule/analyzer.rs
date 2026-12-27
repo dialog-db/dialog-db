@@ -239,11 +239,6 @@ pub struct AnalyzedRule {
     /// The premises and their types as they are run, where the head sees a
     /// number through a type of its own ([`Self::body`]).
     pub lowered: Option<Arc<(Vec<Premise>, Arc<TypeEnv>)>>,
-    /// What plans of a rule with no identity of its own are cached by: a
-    /// stored rule rewritten within a layer
-    /// (`DeductiveRule::within_layer`) is planned under its source's
-    /// identity and the layer it reads in. `None` for every other rule.
-    pub plan_key: Option<Arc<(Entity, Vec<u8>)>>,
 }
 
 /// A rule body as its author spelled it.
@@ -351,7 +346,6 @@ impl AnalyzedRule {
             writes: None,
             shaped: true,
             lowered: None,
-            plan_key: None,
         }
     }
 
@@ -1104,7 +1098,6 @@ pub(crate) fn analyze_head(
         writes: writes.map(|writes| Arc::new(writes.clone())),
         shaped: writes.is_none(),
         lowered,
-        plan_key: None,
     })
 }
 

@@ -76,8 +76,8 @@ async fn conforms(
 
 /// Items with a title, listed.
 const ITEMS: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:item/title text) :app.item/title)
+(claim :app/name :the app.app/name :as text)
+(claim :item/title :the app.item/title :as text)
 (assert (app:main :app/name "main"))
 (view/html (app:main :app/list ?html)
   (app:main :app/name _)
@@ -116,8 +116,8 @@ async fn it_keeps_a_list_as_its_rule_derives_it() -> Result<()> {
 /// row, but a number of the row it stands in, set whole as items come and
 /// go.
 const COUNTED: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:item/title text) :app.item/title)
+(claim :app/name :the app.app/name :as text)
+(claim :item/title :the app.item/title :as text)
 (assert (app:main :app/name "main"))
 (view/html (app:main :app/counted ?html)
   (app:main :app/name _)
@@ -151,8 +151,8 @@ async fn it_keeps_a_count_beside_the_rows_it_counts() -> Result<()> {
 /// Items read as a record whose `due` member is optional, each shown
 /// with its due date where it has one.
 const DATED: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:item/dated {:title text :due (option text)}) :app.item/dated)
+(claim :app/name :the app.app/name :as text)
+(claim :item/dated :the app.item/dated :as {:title text :due (option text)})
 (assert (app:main :app/name "main"))
 (view/html (app:main :app/dated ?html)
   (app:main :app/name _)
@@ -236,11 +236,11 @@ async fn it_orders_rows_no_entry_introduces_by_their_entity() -> Result<()> {
 /// keyed collection: a row the first adds at its end stands before the
 /// first row the second shows, which is not the first of its entities.
 const SIDE_BY_SIDE: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:app/as {text entity}) :app.app.as)
-(claim (:app/bs {text entity}) :app.app.bs)
-(claim (:a/text text) :app.a/text)
-(claim (:b/text text) :app.b/text)
+(claim :app/name :the app.app/name :as text)
+(claim :app/as :the app.app.as :as {text entity})
+(claim :app/bs :the app.app.bs :as {text entity})
+(claim :a/text :the app.a/text :as text)
+(claim :b/text :the app.b/text :as text)
 (assert (app:main :app/name "main"))
 (view/html (app:main :app/two ?html)
   (app:main :app/name _)
@@ -302,9 +302,9 @@ async fn it_stands_a_row_at_a_repeats_end_before_the_next_repeats_first_shown() 
 /// A positional relation read by a spread, an ordered bag: several
 /// members may stand at one position, each its own row.
 const BAG: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:app/entry* {position entity}) :app.app.entry)
-(claim (:item/title text) :app.item/title)
+(claim :app/name :the app.app/name :as text)
+(claim :app/entry* :the app.app.entry :as {position entity})
+(claim :item/title :the app.item/title :as text)
 (assert (app:main :app/name "main"))
 (view/html (app:main :app/bag ?html)
   (app:main :app/name _)
@@ -636,18 +636,18 @@ async fn it_keeps_the_layered_page_as_its_rule_derives_it() -> Result<()> {
 /// they stand in the order of; lists, cards and tags stand in the order
 /// of their entities.
 const BOARDS: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:list/board entity) :app.list/board)
-(claim (:list/name text) :app.list/name)
-(claim (:card/list entity) :app.card/list)
-(claim (:card/title text) :app.card/title)
-(claim (:card/items {text entity}) :app.card.items)
-(claim (:item/text text) :app.item/text)
-(claim (:item/done boolean) :app.item/done)
-(claim (:tag/card entity) :app.tag/card)
-(claim (:tag/text text) :app.tag/text)
-(claim (:board/view any) :app.board/view)
-(deduce (?b :board/view {:name  ?bn
+(claim :board/name :the app.board/name :as text)
+(claim :list/board :the app.list/board :as entity)
+(claim :list/name :the app.list/name :as text)
+(claim :card/list :the app.card/list :as entity)
+(claim :card/title :the app.card/title :as text)
+(claim :card/items :the app.card.items :as {text entity})
+(claim :item/text :the app.item/text :as text)
+(claim :item/done :the app.item/done :as boolean)
+(claim :tag/card :the app.tag/card :as entity)
+(claim :tag/text :the app.tag/text :as text)
+(claim :board/view :the app.board/view :as any)
+(assert (?b :board/view {:name  ?bn
                            :lists [... #{{:name  ?ln
                                         :cards [... #{{:title ?ct
                                                      :items [... {?k {:text ?it :done ?id}}]
@@ -867,7 +867,7 @@ fn variables(trees: &[Syntax], into: &mut Vec<String>) {
 
 /// What a shaped rule means for one subject, read without its levels,
 /// its mount, its host or the shape's own reading of its premises: each
-/// part's rows are the answers of a plain rule, `(deduce (b:1 :oracle/p2*
+/// part's rows are the answers of a plain rule, `(assert (b:1 :oracle/p2*
 /// {:bn ?bn …}) …)`, over the premises the test writes for that part and
 /// the parts above it ([`Level`]), and the value is put together here:
 /// each repeat's rows those that agree with the row it stands in, told
@@ -918,8 +918,8 @@ impl Oracle {
                 .map(|name| format!(":{name} ?{name}"))
                 .collect();
             rules.push_str(&format!(
-                "(claim (:oracle/p{at}* any) :app.oracle/p{at})\n\
-                 (deduce ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
+                "(claim :oracle/p{at}* :the app.oracle/p{at} :as any)\n\
+                 (assert ({subject} :oracle/p{at}* {{:oracle true {}}})\n  {reads})\n",
                 head.join(" "),
             ));
             fields.push(names);
@@ -1390,10 +1390,10 @@ const CARD_MOVED: &str = "a card moved to another list";
 /// A structure six levels deep, the root and five repeats each inside
 /// the one before: nothing caps how deep a shape nests.
 const DEEP: &str = r#"
-(claim (:n/name text) :app.n/name)
-(claim (:n/parent entity) :app.n/parent)
-(claim (:root/deep any) :app.root/deep)
-(deduce (?r :root/deep {:name ?rn
+(claim :n/name :the app.n/name :as text)
+(claim :n/parent :the app.n/parent :as entity)
+(claim :root/deep :the app.root/deep :as any)
+(assert (?r :root/deep {:name ?rn
                       :kids [... #{{:name ?an
                                   :kids [... #{{:name ?bn
                                               :kids [... #{{:name ?cn
@@ -1500,16 +1500,16 @@ async fn it_orders_what_a_moved_row_carries_as_its_rule_means_it() -> Result<()>
 /// A page that places the value of another shaped rule, a call: the
 /// callee's lists stand in the page, kept by the page's levels.
 const CALLED: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/open boolean) :app.board/open)
-(claim (:list/board entity) :app.list/board)
-(claim (:list/name text) :app.list/name)
-(claim (:board/lists any) :app.board/lists)
-(claim (:board/page any) :app.board/page)
-(deduce (?b :board/lists {:lists [... #{{:name ?ln}}]})
+(claim :board/name :the app.board/name :as text)
+(claim :board/open :the app.board/open :as boolean)
+(claim :list/board :the app.list/board :as entity)
+(claim :list/name :the app.list/name :as text)
+(claim :board/lists :the app.board/lists :as any)
+(claim :board/page :the app.board/page :as any)
+(assert (?b :board/lists {:lists [... #{{:name ?ln}}]})
   (?b :board/open true)
   (?l :list/board ?b) (?l :list/name ?ln))
-(deduce (?b :board/page {:title ?bn :lists ?lists})
+(assert (?b :board/page {:title ?bn :lists ?lists})
   (?b :board/name ?bn)
   (?b :board/lists {:lists ?lists}))
 "#;
@@ -1579,17 +1579,17 @@ async fn it_keeps_a_page_that_calls_another_rule_as_its_rule_means_it() -> Resul
 /// entity it reads, found by what it shows, its rows told apart, and
 /// ordered, by that entity.
 const RECORDS: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:list/board entity) :app.list/board)
-(claim (:list/name text) :app.list/name)
-(claim (:card/list entity) :app.card/list)
-(claim (:card/title text) :app.card/title)
-(claim (:item/card entity) :app.item/card)
-(claim (:item/text text) :app.item/text)
-(claim (:tag/card entity) :app.tag/card)
-(claim (:tag/text text) :app.tag/text)
-(claim (:board/view any) :app.board/view)
-(deduce (?b :board/view {:name  ?bn
+(claim :board/name :the app.board/name :as text)
+(claim :list/board :the app.list/board :as entity)
+(claim :list/name :the app.list/name :as text)
+(claim :card/list :the app.card/list :as entity)
+(claim :card/title :the app.card/title :as text)
+(claim :item/card :the app.item/card :as entity)
+(claim :item/text :the app.item/text :as text)
+(claim :tag/card :the app.tag/card :as entity)
+(claim :tag/text :the app.tag/text :as text)
+(claim :board/view :the app.board/view :as any)
+(assert (?b :board/view {:name  ?bn
                        :lists [... #{{:name  ?ln
                                     :cards [... #{{:title ?ct
                                                  :items [... #{{:text ?it}}]
@@ -1662,12 +1662,12 @@ async fn it_keeps_a_structure_of_records_as_its_rule_means_it() -> Result<()> {
 /// board's owner is read at the root, so a board with no items has its
 /// value, and an item is the board's where it has the board's owner.
 const OWNED: &str = r#"
-(claim (:board/owner entity) :app.board/owner)
-(claim (:user/name text) :app.user/name)
-(claim (:item/owner entity) :app.item/owner)
-(claim (:item/text text) :app.item/text)
-(claim (:board/mine any) :app.board/mine)
-(deduce (?b :board/mine {:owner ?n :items [... #{{:text ?it}}]})
+(claim :board/owner :the app.board/owner :as entity)
+(claim :user/name :the app.user/name :as text)
+(claim :item/owner :the app.item/owner :as entity)
+(claim :item/text :the app.item/text :as text)
+(claim :board/mine :the app.board/mine :as any)
+(assert (?b :board/mine {:owner ?n :items [... #{{:text ?it}}]})
   (?b :board/owner ?o) (?o :user/name ?n)
   (?i :item/owner ?o) (?i :item/text ?it))
 "#;
@@ -1755,11 +1755,11 @@ async fn keeps(
 /// Rows of a keyed collection: they stand in the order of their keys,
 /// and a key changed alone moves a row and changes nothing in it.
 const KEYED: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:app/items {text entity}) :app.app.items)
-(claim (:item/title text) :app.item/title)
-(claim (:app/ranked any) :app.app/ranked)
-(deduce (?a :app/ranked {:items [... {?k {:title ?t}}]})
+(claim :app/name :the app.app/name :as text)
+(claim :app/items :the app.app.items :as {text entity})
+(claim :item/title :the app.item/title :as text)
+(claim :app/ranked :the app.app/ranked :as any)
+(assert (?a :app/ranked {:items [... {?k {:title ?t}}]})
   (?a :app/name _)
   (?a :app/items {?k ?i}) (?i :item/title ?t))
 "#;
@@ -1867,12 +1867,12 @@ async fn it_moves_a_row_whose_key_changes_alone() -> Result<()> {
 /// its own, `:todo/position` (`design/notation-integration.md`, "Lists
 /// and reorderable sets"). A move is one write of that attribute.
 const POSITIONED: &str = r#"
-(claim (:app/name text) :app.app/name)
-(claim (:list/todo* entity) :app.list/todo)
-(claim (:todo/position text) :app.todo/position)
-(claim (:todo/title text) :app.todo/title)
-(claim (:app/ordered any) :app.app/ordered)
-(deduce (?l :app/ordered {:items [... {?pos {:title ?title}}]})
+(claim :app/name :the app.app/name :as text)
+(claim :list/todo* :the app.list/todo :as entity)
+(claim :todo/position :the app.todo/position :as text)
+(claim :todo/title :the app.todo/title :as text)
+(claim :app/ordered :the app.app/ordered :as any)
+(assert (?l :app/ordered {:items [... {?pos {:title ?title}}]})
   (?l :app/name _)
   (?l :list/todo* ?t) (?t :todo/position ?pos) (?t :todo/title ?title))
 "#;

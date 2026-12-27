@@ -208,11 +208,11 @@ fn refusal(text: &str) -> Result<Option<Error>> {
 /// A board of todos, each todo's status an unstarred claim, unrestricted
 /// to any layer.
 const STATUS: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/todo* entity) :app.board/todo)
-(claim (:todo/status text) :app.todo/status)
-(claim (:todo/route entity) :app.todo/route)
-(claim (:board/view any) :app.board/view)
+(claim :board/name :the app.board/name :as text)
+(claim :board/todo* :the app.board/todo :as entity)
+(claim :todo/status :the app.todo/status :as text)
+(claim :todo/route :the app.todo/route :as entity)
+(claim :board/view :the app.board/view :as any)
 (assert (b:1 :board/name "Home"))
 (assert (b:1 :board/todo* t:1))"#;
 
@@ -233,10 +233,10 @@ const STATUS: &str = r#"
 async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
+(assert (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
-  (?t :todo/status ?s))"
+  (?t :todo/status ?s :in _))"
     ))
     .await?;
     replica
@@ -295,7 +295,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         "(?t :todo/status ?s :in ?layer) (?b :board/todo* ?t)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) {body})"
+            "{STATUS}\n(assert (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -304,7 +304,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
         "(?t :todo/status ?s :in ?layer) (?t :todo/route ?layer)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
+            "{STATUS}\n(assert (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -313,15 +313,16 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
     // Each leaves the layer to range over every layer, one row a layer,
     // which a set or a starred concept holds.
     for text in [
-        "(deduce (?b :board/view {:name ?n :todos [... #{{:status ?s :route ?r}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?layer))",
-        "(deduce (?b :board/view {:name ?n :todos [... #{{:status ?s}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (unless (?t :todo/route ?layer)))",
-        "(concept (?t :todo/per-layer* {:status ?s :layer ?layer}) (?t :todo/status ?s :in ?layer))",
+        "(assert (?b :board/view {:name ?n :todos [... #{{:status ?s :route ?r}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?layer))",
+        "(assert (?b :board/view {:name ?n :todos [... #{{:status ?s}}]}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status ?s :in ?layer) (unless (?t :todo/route ?layer)))",
+        "(claim :todo/per-layer* :the app.todo/per-layer :as {:layer any :status text})
+         (assert (?t :todo/per-layer* {:status ?s :layer ?layer}) (?t :todo/status ?s :in ?layer))",
     ] {
         let refused = refusal(&format!("{STATUS}\n{text}"))?;
         assert!(refused.is_none(), "{text}: {refused:?}");
     }
     let starred = refusal(&format!(
-        "{STATUS}\n(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
+        "{STATUS}\n(assert (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
     ))?;
     assert!(matches!(&starred, Some(Error::Misnamed(..))), "{starred:?}");
     Ok(())
@@ -338,7 +339,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
 /// read is one value, accepted as well.
 #[dialog_common::test]
 fn only_a_premise_producing_the_layer_binds_it() -> Result<()> {
-    let tags = format!("{STATUS}\n(claim (:todo/tag* text) :app.todo/tag)");
+    let tags = format!("{STATUS}\n(claim :todo/tag* :the app.todo/tag :as text)");
     for body in [
         "(entity ?layer) (?t :todo/status ?s :in ?layer)",
         "(?t :todo/status ?s :in ?layer) (?t :todo/route ?r :in ?other) (?layer = ?other)",
@@ -346,7 +347,8 @@ fn only_a_premise_producing_the_layer_binds_it() -> Result<()> {
         "(?t :todo/status ?s :in ?layer) (?t :todo/tag* _ :in ?layer)",
     ] {
         let refused = refusal(&format!(
-            "{tags}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
+            "{tags}\n(claim :todo/seen* :the app.todo/seen :as {{:status text}})
+                     (assert (?t :todo/seen* {{:status ?s}}) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -355,7 +357,8 @@ fn only_a_premise_producing_the_layer_binds_it() -> Result<()> {
         "(?t :todo/status ?s :in ?layer) (?r = ?layer) (?t :todo/route ?r)",
     ] {
         let refused = refusal(&format!(
-            "{tags}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
+            "{tags}\n(claim :todo/seen* :the app.todo/seen :as {{:status text}})
+                     (assert (?t :todo/seen* {{:status ?s}}) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -405,7 +408,8 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
         ),
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
+            "{STATUS}\n(claim :todo/seen* :the app.todo/seen :as {{:status text}})
+                       (assert (?t :todo/seen* {{:status ?s}}) {body})"
         ))?;
         assert!(
             refused.is_none(),
@@ -422,7 +426,8 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
         "(?t :todo/route ?r) (?t :todo/route (option ?r)) (?t :todo/status ?s :in ?r)",
     ] {
         let refused = refusal(&format!(
-            "{STATUS}\n(concept (?t :todo/seen* {{:status ?s}}) {body})"
+            "{STATUS}\n(claim :todo/seen* :the app.todo/seen :as {{:status text}})
+                       (assert (?t :todo/seen* {{:status ?s}}) {body})"
         ))?;
         assert!(refused.is_none(), "{body}: {refused:?}");
     }
@@ -437,7 +442,7 @@ fn a_read_does_not_bind_its_own_layer() -> Result<()> {
 async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{STATUS}
-(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
+(assert (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/route ?layer)
@@ -484,7 +489,7 @@ async fn an_unstarred_claim_read_in_a_bound_layer_elects_that_layers_value() -> 
 async fn an_unstarred_claim_written_by_two_replicas_elects_one_value_on_both() -> Result<()> {
     let view = format!(
         "{STATUS}
-(deduce (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
+(assert (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/status ?s))"
@@ -526,9 +531,10 @@ async fn an_unstarred_claim_written_by_two_replicas_elects_one_value_on_both() -
 async fn a_field_elected_by_its_greatest_value_is_one_record_a_subject() -> Result<()> {
     let replica = Replica::open(
         r#"
-(claim (:todo/title text) :app.todo/title)
-(claim (:todo/rank integer) :app.todo/rank)
-(concept (?t :todo/best {:rank (max ?rank) :title ?title})
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/rank :the app.todo/rank :as integer)
+(claim :todo/best :the app.todo/best :as {:rank any :title any})
+(assert (?t :todo/best {:rank (max ?rank) :title ?title})
   (?t :todo/title ?title :in ?layer)
   (?layer :todo/rank ?rank))
 (assert (memory:a :todo/rank 1))
@@ -543,9 +549,9 @@ async fn a_field_elected_by_its_greatest_value_is_one_record_a_subject() -> Resu
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("\"Draft\""), "{rows:?}");
     let refused = refusal(
-        r#"(claim (:todo/title text) :app.todo/title)
-(claim (:todo/view {:html any}) :app.todo/view)
-(deduce (?t :todo/view {:html [:p ?title]}) (?t :todo/title ?title :in (max ?layer)))"#,
+        r#"(claim :todo/title :the app.todo/title :as text)
+(claim :todo/view :the app.todo/view :as {:html any})
+(assert (?t :todo/view {:html [:p ?title]}) (?t :todo/title ?title :in (max ?layer)))"#,
     )?;
     assert!(
         matches!(&refused, Some(Error::Unbuilt(_, what)) if what.contains("layer")),
@@ -563,14 +569,15 @@ async fn a_field_elected_by_its_greatest_value_is_one_record_a_subject() -> Resu
 #[dialog_common::test]
 async fn a_field_elected_by_its_least_value_is_one_record_a_subject() -> Result<()> {
     let least = r#"
-(claim (:todo/title text) :app.todo/title)
-(claim (:todo/rank integer) :app.todo/rank)
-(claim (:todo/shown {:title text}) :app.todo/shown)
-(claim (:todo/page {:html any}) :app.todo/page)
-(concept (?t :todo/first {:rank (min ?rank) :title ?title})
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/rank :the app.todo/rank :as integer)
+(claim :todo/shown :the app.todo/shown :as {:title text})
+(claim :todo/page :the app.todo/page :as {:html any})
+(claim :todo/first :the app.todo/first :as {:rank any :title any})
+(assert (?t :todo/first {:rank (min ?rank) :title ?title})
   (?t :todo/title ?title :in ?layer)
   (?layer :todo/rank ?rank))
-(deduce (?t :todo/shown {:title ?title}) (?t :todo/first {:title ?title}))
+(assert (?t :todo/shown {:title ?title}) (?t :todo/first {:title ?title}))
 (view/html (?t :todo/page [:p ?title]) (?t :todo/first {:title ?title}))
 (assert (memory:a :todo/rank 1))
 (assert (memory:b :todo/rank 2))"#;
@@ -616,9 +623,9 @@ async fn a_field_elected_by_its_least_value_is_one_record_a_subject() -> Result<
     );
 
     let refused = refusal(
-        r#"(claim (:todo/title text) :app.todo/title)
-(claim (:todo/rank integer) :app.todo/rank)
-(concept (?t :todo/odd {:hi (max ?rank) :lo (min ?low) :title ?title})
+        r#"(claim :todo/title :the app.todo/title :as text)
+(claim :todo/rank :the app.todo/rank :as integer)
+(assert (?t :todo/odd {:hi (max ?rank) :lo (min ?low) :title ?title})
   (?t :todo/title ?title :in ?layer)
   (?layer :todo/rank ?rank)
   (?layer :todo/rank ?low))"#,
@@ -633,14 +640,15 @@ async fn a_field_elected_by_its_least_value_is_one_record_a_subject() -> Result<
 /// A board's scores, many a board, and the relations the heads below
 /// write.
 const SCORES: &str = r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/score* integer) :app.board/score)
-(claim (:board/best {:best any}) :app.board/best)
-(claim (:board/page {:html any}) :app.board/page)
-(claim (:board/shown {:best any}) :app.board/shown)
-(claim (:board/top-page {:html any}) :app.board/top-page)
-(claim (:board/high {:best any}) :app.board/high)
-(claim (:board/high-page {:html any}) :app.board/high-page)
+(claim :board/name :the app.board/name :as text)
+(claim :board/score* :the app.board/score :as integer)
+(claim :board/best :the app.board/best :as {:best any})
+(claim :board/page :the app.board/page :as {:html any})
+(claim :board/shown :the app.board/shown :as {:best any})
+(claim :board/top-page :the app.board/top-page :as {:html any})
+(claim :board/high :the app.board/high :as {:best any})
+(claim :board/high-page :the app.board/high-page :as {:html any})
+(claim :board/top :the app.board/top :as {:best any})
 (assert (b:1 :board/name "Home"))
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))"#;
@@ -657,7 +665,7 @@ const SCORES: &str = r#"
 /// into is named too, and accepted where the message is raised: their
 /// count, `(count ?x)`, in every head, and their set, `(distinct ?x)`,
 /// in every head but markup, where a set is refused,
-/// `ShapeError::Unspread`; `(list ?x by: ?k)` is not accepted in any of
+/// `ShapeError::Unspread`; `(list ?x :by ?k)` is not accepted in any of
 /// these heads, so the message does not name it. A spread is named as each
 /// place takes it, and each is accepted where the message is raised:
 /// in markup an element a row, `[:ul ... #{[:li ?x]}]` (a spread of the
@@ -666,9 +674,9 @@ const SCORES: &str = r#"
 #[dialog_common::test]
 async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Result<()> {
     for head in [
-        "(concept (?b :board/top {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
-        "(deduce (?b :board/best {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
-        "(deduce (?b :board/page {:html [:p ?x]}) (?b :board/name _) (?b :board/score* ?x))",
+        "(assert (?b :board/top {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
+        "(assert (?b :board/best {:best ?x}) (?b :board/name _) (?b :board/score* ?x))",
+        "(assert (?b :board/page {:html [:p ?x]}) (?b :board/name _) (?b :board/score* ?x))",
         "(view/html (?b :board/page [:p ?x]) (?b :board/name _) (?b :board/score* ?x))",
     ] {
         // A markup head: `{:html [:p ?x]}` in a rule, `[:p ?x]` in a view.
@@ -768,14 +776,16 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 
     let replica = Replica::open(&format!(
         "{SCORES}
-(concept (?b :board/top {{:best (max ?x)}}) (?b :board/name _) (?b :board/score* ?x))
-(concept (?b :board/low {{:best (min ?x)}}) (?b :board/name _) (?b :board/score* ?x))
-(deduce (?b :board/best {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
+(assert (?b :board/top {{:best (max ?x)}}) (?b :board/name _) (?b :board/score* ?x))
+(claim :board/low :the app.board/low :as {{:best any}})
+(assert (?b :board/low {{:best (min ?x)}}) (?b :board/name _) (?b :board/score* ?x))
+(assert (?b :board/best {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
 (view/html (?b :board/page [:ul ... #{{[:li ?x]}}]) (?b :board/name _) (?b :board/score* ?x))
-(deduce (?b :board/shown {{:best ?y}}) (?b :board/top {{:best ?y}}))
+(assert (?b :board/shown {{:best ?y}}) (?b :board/top {{:best ?y}}))
 (view/html (?b :board/top-page [:p ?y]) (?b :board/top {{:best ?y}}))
-(concept (?b :board/every {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
-(deduce (?b :board/high {{:best ?x}}) (?b :board/name _) (?b :board/score* (max ?x)))
+(claim :board/every :the app.board/every :as {{:best any}})
+(assert (?b :board/every {{:best [... #{{?x}}]}}) (?b :board/name _) (?b :board/score* ?x))
+(assert (?b :board/high {{:best ?x}}) (?b :board/name _) (?b :board/score* (max ?x)))
 (view/html (?b :board/high-page [:p ?x]) (?b :board/name _) (?b :board/score* (max ?x)))"
     ))
     .await?;
@@ -846,12 +856,13 @@ async fn the_remedies_an_undetermined_head_names_are_accepted_and_run() -> Resul
 #[dialog_common::test]
 async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view() -> Result<()> {
     let replica = Replica::open(
-        r#"(claim (:board/score* integer) :app.board/score)
-(claim (:board/high {:best integer}) :app.board/high)
-(claim (:board/low {:best integer}) :app.board/low)
-(concept (?b :board/peak {:best ?x}) (?b :board/score* (max ?x)))
-(deduce (?b :board/high {:best ?x}) (?b :board/score* (max ?x)))
-(deduce (?b :board/low {:best ?x}) (?b :board/score* (min ?x)))
+        r#"(claim :board/score* :the app.board/score :as integer)
+(claim :board/high :the app.board/high :as {:best integer})
+(claim :board/low :the app.board/low :as {:best integer})
+(claim :board/peak :the app.board/peak :as {:best integer})
+(assert (?b :board/peak {:best ?x}) (?b :board/score* (max ?x)))
+(assert (?b :board/high {:best ?x}) (?b :board/score* (max ?x)))
+(assert (?b :board/low {:best ?x}) (?b :board/score* (min ?x)))
 (assert (b:1 :board/score* 1))
 (assert (b:1 :board/score* 3))
 (assert (b:2 :board/score* 2))
@@ -891,7 +902,7 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
         "(select (_ :board/score* ?x))",
     ] {
         let refused = refusal(&format!(
-            "(claim (:board/score* integer) :app.board/score)\n{select}"
+            "(claim :board/score* :the app.board/score :as integer)\n{select}"
         ))?;
         assert!(
             matches!(&refused, Some(Error::Refused(why)) if why.contains("reported of no entity")),
@@ -908,12 +919,12 @@ async fn a_read_electing_in_its_term_answers_one_value_a_subject_outside_a_view(
 async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
     let mut replica = Replica::open(
         r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/tag* text) :app.board/tag)
-(claim (:board/view any) :app.board/view)
-(deduce (?b :board/view {:name ?n :tags [... #{{:tag ?g}}]})
+(claim :board/name :the app.board/name :as text)
+(claim :board/tag* :the app.board/tag :as text)
+(claim :board/view :the app.board/view :as any)
+(assert (?b :board/view {:name ?n :tags [... #{{:tag ?g}}]})
   (?b :board/name ?n)
-  (?b :board/tag* ?g))
+  (?b :board/tag* ?g :in _))
 (assert (b:1 :board/name "Home"))"#,
     )
     .await?;
@@ -938,9 +949,9 @@ async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
         r#"{:name "Home" :tags [{:tag "x"} {:tag "y"}]}"#
     );
     let refused = refusal(
-        r#"(claim (:board/tag* text) :app.board/tag)
-(claim (:board/page {:html any}) :app.board/page)
-(deduce (?b :board/page {:html [:p ?g]}) (?b :board/tag* ?g))"#,
+        r#"(claim :board/tag* :the app.board/tag :as text)
+(claim :board/page :the app.board/page :as {:html any})
+(assert (?b :board/page {:html [:p ?g]}) (?b :board/tag* ?g))"#,
     )?;
     assert!(
         matches!(&refused, Some(Error::Shape(ShapeError::Undetermined(_)))),
@@ -959,10 +970,10 @@ async fn a_starred_claim_is_a_collection_of_every_value() -> Result<()> {
 async fn a_starred_claim_of_a_record_keeps_every_value() -> Result<()> {
     let mut replica = Replica::open(
         r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/label* {:name text}) :app.board/label)
-(claim (:board/view any) :app.board/view)
-(deduce (?b :board/view {:name ?n :labels [... #{{:label ?g}}]})
+(claim :board/name :the app.board/name :as text)
+(claim :board/label* :the app.board/label :as {:name text})
+(claim :board/view :the app.board/view :as any)
+(assert (?b :board/view {:name ?n :labels [... #{{:label ?g}}]})
   (?b :board/name ?n)
   (?b :board/label* {:name ?g}))
 (assert (b:1 :board/name "Home"))"#,
@@ -1003,14 +1014,15 @@ async fn a_starred_claim_of_a_record_keeps_every_value() -> Result<()> {
 async fn an_unstarred_concept_of_one_definition_is_one_record_a_subject() -> Result<()> {
     let mut replica = Replica::open(
         r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/todo* entity) :app.board/todo)
-(claim (:todo/title text) :app.todo/title)
-(claim (:todo/done boolean) :app.todo/done)
-(claim (:board/view any) :app.board/view)
-(concept (?t :todo/card {:title ?title :done ?done})
+(claim :board/name :the app.board/name :as text)
+(claim :board/todo* :the app.board/todo :as entity)
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/done :the app.todo/done :as boolean)
+(claim :board/view :the app.board/view :as any)
+(claim :todo/card :the app.todo/card :as {:done boolean :title text})
+(assert (?t :todo/card {:title ?title :done ?done})
   (?t :todo/title ?title :todo/done ?done))
-(deduce (?b :board/view {:name ?n :todos [... #{{:title ?title :done ?done}}]})
+(assert (?b :board/view {:name ?n :todos [... #{{:title ?title :done ?done}}]})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/card {:title ?title :done ?done}))
@@ -1049,14 +1061,15 @@ async fn an_unstarred_concept_of_one_definition_is_one_record_a_subject() -> Res
 async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Result<()> {
     let mut replica = Replica::open(
         r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/doc* entity) :app.board/doc)
-(claim (:doc/imported-title text) :app.doc/imported-title)
-(claim (:doc/edited-title text) :app.doc/edited-title)
-(claim (:board/view any) :app.board/view)
-(concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))
-(concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))
-(deduce (?b :board/view {:name ?n :docs [... #{{:title ?t}}]})
+(claim :board/name :the app.board/name :as text)
+(claim :board/doc* :the app.board/doc :as entity)
+(claim :doc/imported-title :the app.doc/imported-title :as text)
+(claim :doc/edited-title :the app.doc/edited-title :as text)
+(claim :board/view :the app.board/view :as any)
+(claim :doc/card :the app.doc/card :as {:title text})
+(assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))
+(assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))
+(assert (?b :board/view {:name ?n :docs [... #{{:title ?t}}]})
   (?b :board/name ?n)
   (?b :board/doc* ?d)
   (?d :doc/card {:title ?t}))
@@ -1090,13 +1103,14 @@ async fn an_unstarred_concept_of_two_definitions_elects_one_whole_record() -> Re
 async fn a_starred_concept_is_a_collection_of_every_record() -> Result<()> {
     let replica = Replica::open(
         r#"
-(claim (:board/name text) :app.board/name)
-(claim (:doc/imported-title text) :app.doc/imported-title)
-(claim (:doc/edited-title text) :app.doc/edited-title)
-(claim (:board/view any) :app.board/view)
-(concept (?d :doc/titles* {:title ?t}) (?d :doc/imported-title ?t))
-(concept (?d :doc/titles* {:title ?t}) (?d :doc/edited-title ?t))
-(deduce (?b :board/view {:name ?n :titles [... #{{:title ?t}}]})
+(claim :board/name :the app.board/name :as text)
+(claim :doc/imported-title :the app.doc/imported-title :as text)
+(claim :doc/edited-title :the app.doc/edited-title :as text)
+(claim :board/view :the app.board/view :as any)
+(claim :doc/titles* :the app.doc/titles :as {:title text})
+(assert (?d :doc/titles* {:title ?t}) (?d :doc/imported-title ?t))
+(assert (?d :doc/titles* {:title ?t}) (?d :doc/edited-title ?t))
+(assert (?b :board/view {:name ?n :titles [... #{{:title ?t}}]})
   (?b :board/name ?n)
   (?b :doc/titles* {:title ?t}))
 (assert (b:1 :board/name "Home"))
@@ -1128,12 +1142,12 @@ async fn a_starred_concept_is_a_collection_of_every_record() -> Result<()> {
 async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
     let mut replica = Replica::open(
         r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/todo* entity) :app.board/todo)
-(claim (:todo/title text) :app.todo/title)
-(claim (:todo/note text) :app.todo/note)
-(claim (:board/view any) :app.board/view)
-(deduce (?b :board/view {:name ?n :todos [... #{{:title ?title :note ?note}}]})
+(claim :board/name :the app.board/name :as text)
+(claim :board/todo* :the app.board/todo :as entity)
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/note :the app.todo/note :as text)
+(claim :board/view :the app.board/view :as any)
+(assert (?b :board/view {:name ?n :todos [... #{{:title ?title :note ?note}}]})
   (?b :board/name ?n)
   (?b :board/todo* ?t)
   (?t :todo/title ?title :todo/note (option ?note)))
@@ -1163,8 +1177,8 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
 #[dialog_common::test]
 async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> {
     let refused = refusal(
-        r#"(claim (:board/name text) :app.board/name)
-(claim (:board/pages* {:html any}) :app.board/pages)
+        r#"(claim :board/name :the app.board/name :as text)
+(claim :board/pages* :the app.board/pages :as {:html any})
 (view/html (?b :board/pages* ?h) (?b :board/name ?n) (?h = [:p ?n]))"#,
     )?;
     assert!(
@@ -1173,10 +1187,10 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
     );
     let replica = Replica::open(
         r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/tag* text) :app.board/tag)
-(claim (:board/tree any) :app.board/tree)
-(deduce (?b :board/tree {:name ?n :tags [... #{{:tag ?g}}]})
+(claim :board/name :the app.board/name :as text)
+(claim :board/tag* :the app.board/tag :as text)
+(claim :board/tree :the app.board/tree :as any)
+(assert (?b :board/tree {:name ?n :tags [... #{{:tag ?g}}]})
   (?b :board/name ?n)
   (?b :board/tag* ?g))
 (assert (b:1 :board/name "Home"))
@@ -1197,9 +1211,10 @@ async fn a_view_holds_one_page_and_a_tree_head_follows_the_star() -> Result<()> 
     // select.
     let starred = Replica::open(
         r#"
-(claim (:board/name text) :app.board/name)
-(claim (:board/tag* text) :app.board/tag)
-(concept (?b :board/chips* {:tag ?g :html [:span ?g]})
+(claim :board/name :the app.board/name :as text)
+(claim :board/tag* :the app.board/tag :as text)
+(claim :board/chips* :the app.board/chips :as {:html any :tag text})
+(assert (?b :board/chips* {:tag ?g :html [:span ?g]})
   (?b :board/name _)
   (?b :board/tag* ?g))
 (assert (b:1 :board/name "Home"))
@@ -1318,9 +1333,9 @@ async fn two_layers_at_equal_editions_break_their_tie_alike_on_two_replicas() ->
 #[dialog_common::test]
 async fn an_induce_head_writing_several_values_of_one_cell_lands_one() -> Result<()> {
     let text = r#"
-(claim (:board/score* integer) :app.board/score)
-(claim (:board/best integer) :app.board/best)
-(claim (:board/pick {:board entity}) :app.board/pick)
+(claim :board/score* :the app.board/score :as integer)
+(claim :board/best :the app.board/best :as integer)
+(claim :board/pick :the app.board/pick :as {:board entity})
 (induce {:when   #{(_ :board/pick! {:board ?b}) (?b :board/score* ?x)}
          :assert #{(?b :board/best ?x)}})
 (assert (b:1 :board/score* 1))
@@ -1358,74 +1373,6 @@ fn diverged(error: &anyhow::Error) -> bool {
             Some(EvaluationError::FixpointDivergence { .. })
         )
     })
-}
-
-/// A deduction that lies in no one layer gives no row to a read asking
-/// for its layer, and costs that read no other row: `t:1`'s title is in
-/// `memory:a` and its tag in `memory:b`, which have no order, so a
-/// definition of members `:in _` read `:in ?l` answers `t:2` and warns
-/// that it left something out, whichever fact was written first. A read
-/// naming a layer evaluates the definition within it, and one `:in _`
-/// asks for no layer: both answer every row and warn of nothing. So too a
-/// body whose members name the two layers themselves.
-#[dialog_common::test]
-async fn it_leaves_out_and_reports_what_lies_in_no_one_layer() -> Result<()> {
-    let split = [
-        r#"(assert (t:1 :todo/title "split" :in memory:a))"#,
-        r#"(assert (t:1 :todo/tag* "s" :in memory:b))"#,
-    ];
-    let mut said = Vec::new();
-    for writes in [split, [split[1], split[0]]] {
-        let mut replica = Replica::open(
-            r#"(claim (:todo/title text) :app.todo/title)
-(claim (:todo/tag* text) :app.todo/tag)
-(claim (:h/named* text) :app.h/named)
-(concept (?t :h/any* {:x ?x :y ?y}) (?t :todo/title ?x :in _) (?t :todo/tag* ?y :in _))
-(deduce (?t :h/named* ?x)
-  (?t :todo/title ?x :in memory:a) (?t :todo/tag* _ :in memory:b))
-(deduce (?t :h/named* ?x)
-  (?t :todo/title ?x :in :memory) (?t :todo/tag* _ :in :memory))"#,
-        )
-        .await?;
-        replica
-            .write(r#"(assert (t:2 :todo/title "fine")) (assert (t:2 :todo/tag* "ok"))"#)
-            .await?;
-        for write in writes {
-            replica.write(write).await?;
-        }
-        let one = r#"(t:1 :h/any* {:x "split" :y "s"})"#;
-        let two = r#"(t:2 :h/any* {:x "fine" :y "ok"})"#;
-        let (rows, warned) = replica
-            .warned("(select (?t :h/any* {:x ?x :y ?y} :in ?l))")
-            .await?;
-        assert_eq!(rows, [two]);
-        assert!(!warned.is_empty(), "what is left out is reported");
-        for warning in &warned {
-            assert!(
-                warning.contains("may answer differently")
-                    && warning.contains("that read memory:a and memory:b, which have no order"),
-                "{warning}"
-            );
-        }
-        said.push(warned);
-        for layer in ["", ":in _", ":in :memory", ":in memory:a", ":in :session"] {
-            let select = format!("(select (?t :h/any* {{:x ?x :y ?y}} {layer}))");
-            let (rows, warned) = replica.warned(&select).await?;
-            assert_eq!(rows, [one, two], "read {layer}");
-            assert_eq!(warned, Vec::<String>::new(), "read {layer}");
-        }
-        let (rows, warned) = replica.warned("(select (?t :h/named* ?x :in ?l))").await?;
-        assert_eq!(rows, [r#"(t:2 :h/named* "fine")"#]);
-        assert_eq!(warned.len(), 1, "{warned:?}");
-        let (rows, warned) = replica.warned("(select (?t :h/named* ?x :in _))").await?;
-        assert_eq!(
-            rows,
-            [r#"(t:1 :h/named* "split")"#, r#"(t:2 :h/named* "fine")"#]
-        );
-        assert_eq!(warned, Vec::<String>::new());
-    }
-    assert_eq!(said[0], said[1], "whichever fact was written first");
-    Ok(())
 }
 
 /// A select of facts or of a concept kept current, and the rows it holds.
@@ -1471,28 +1418,26 @@ impl Kept {
 /// elected it wins over a value deduced between them. Here `1` stands on a
 /// `w` and a `v` of the primary, one written before and one after the other
 /// layer's `2`. Each is read as stored, through a rule, or as the one value a
-/// rule derives. The other layer deduces `1` too, and a read of each layer
-/// answers it in both.
+/// rule derives. The other layer deduces `1` too, and it is answered once.
 #[dialog_common::test]
 async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
-    const PROGRAM: &str = "(claim (:n/w* integer) :app.n/w)
-(claim (:n/v* integer) :app.n/v)
-(claim (:n/z* integer) :app.n/z)
-(claim (:o/w integer) :app.o/w)
-(claim (:o/v integer) :app.o/v)
-(claim (:m/w* integer) :demo.m/w)
-(claim (:m/v* integer) :demo.m/v)
-(claim (:k/w integer) :demo.k/w)
-(claim (:k/v integer) :demo.k/v)
-(claim (:h/r* integer) :demo.h/r)
-(claim (:h/d* integer) :demo.h/d)
-(deduce (?t :m/w* ?x) (?t :n/w* ?x))
-(deduce (?t :m/v* ?x) (?t :n/v* ?x))
-(deduce (?t :k/w ?x) (?t :o/w ?x))
-(deduce (?t :k/v ?x) (?t :o/v ?x))
-(deduce (?t :h/r* ?x) (?t :n/z* ?x :in _))
-(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))
-(concept (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
+    const PROGRAM: &str = "(claim :n/w* :the app.n/w :as integer)
+(claim :n/v* :the app.n/v :as integer)
+(claim :n/z* :the app.n/z :as integer)
+(claim :o/w :the app.o/w :as integer)
+(claim :o/v :the app.o/v :as integer)
+(claim :m/w* :the demo.m/w :as integer)
+(claim :m/v* :the demo.m/v :as integer)
+(claim :k/w :the demo.k/w :as integer)
+(claim :k/v :the demo.k/v :as integer)
+(claim :h/r* :the demo.h/r :as integer)
+(claim :h/d* :the demo.h/d :as integer)
+(assert (?t :m/w* ?x) (?t :n/w* ?x))
+(assert (?t :m/v* ?x) (?t :n/v* ?x))
+(assert (?t :k/w ?x) (?t :o/w ?x))
+(assert (?t :k/v ?x) (?t :o/v ?x))
+(assert (?t :h/r* ?x) (?t :n/z* ?x :in _))
+(assert (?t :h/d* ?x) (?t :h/r* ?x :in _))";
     let mut wrong = Vec::new();
     for (w, v) in [
         (":n/w*", ":n/v*"),
@@ -1507,7 +1452,7 @@ async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
         ] {
             for (early, late) in [("w", "v"), ("v", "w")] {
                 let mut replica =
-                    Replica::open(&format!("{PROGRAM}\n(deduce (?t :h/r* ?x) {body})")).await?;
+                    Replica::open(&format!("{PROGRAM}\n(assert (?t :h/r* ?x) {body})")).await?;
                 let fact =
                     |name: &str| format!("(assert (n:1 :n/{name}* 1)) (assert (n:1 :o/{name} 1))");
                 replica.write(&fact(early)).await?;
@@ -1526,12 +1471,8 @@ async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
                     replica.write(&format!("(assert (n:8 :n/w* {at}))")).await?;
                 }
                 replica.write(&fact(late)).await?;
-                let rows = replica.rows("(select (n:1 :c/d* {:x ?x :l ?l}))").await?;
-                let mut placed = vec!["(n:1 :c/d* {:l :memory :x 1})"];
-                placed.extend([
-                    "(n:1 :c/d* {:l memory:b :x 1})",
-                    "(n:1 :c/d* {:l memory:b :x 2})",
-                ]);
+                let rows = replica.rows("(select (n:1 :h/d* ?x))").await?;
+                let both = ["(n:1 :h/d* 1)", "(n:1 :h/d* 2)"];
                 let one = electing(asked(&replica, "(select (n:1 :h/r* ?x))")?)?;
                 let mut elected = replica.stack.subscription(one);
                 elected.poll(&replica.operator).await?;
@@ -1540,7 +1481,7 @@ async fn a_value_two_members_bind_stands_as_the_newer_fact() -> Result<()> {
                     .iter()
                     .map(|row| format!("{:?}", row.view("r")))
                     .collect();
-                if rows != placed || elected.len() != 1 || !elected[0].contains('1') {
+                if rows != both || elected.len() != 1 || !elected[0].contains('1') {
                     wrong.push(format!(
                         "{body}, {late} written last: {rows:?}, {elected:?}"
                     ));
@@ -1587,14 +1528,14 @@ fn electing(mut query: ConceptQuery) -> Result<ConceptQuery> {
 /// one value elected of the recursion.
 #[dialog_common::test]
 async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<()> {
-    const CLAIMS: &str = "(claim (:n/w* text) :app.n/w)
-(claim (:n/z* integer) :app.n/z)
-(claim (:n/next* entity) :app.n/next)
-(claim (:h/r* text) :demo.h/r)";
-    const EVERY: &str = "(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))";
-    const PLAIN: &str = "(deduce (?t :h/r* ?x) (?t :n/w* ?x))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u) (?u :h/r* ?x))";
+    const CLAIMS: &str = "(claim :n/w* :the app.n/w :as text)
+(claim :n/z* :the app.n/z :as integer)
+(claim :n/next* :the app.n/next :as entity)
+(claim :h/r* :the demo.h/r :as text)";
+    const EVERY: &str = "(assert (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
+(assert (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))";
+    const PLAIN: &str = "(assert (?t :h/r* ?x) (?t :n/w* ?x))
+(assert (?t :h/r* ?x) (?t :n/next* ?u) (?u :h/r* ?x))";
     const SELECT: &str = "(select (?t :h/r* ?x))";
     for (rules, beside) in [
         (EVERY, "(assert (n:0 :n/z* 2 :in :session))"),
@@ -1656,16 +1597,17 @@ async fn a_recursion_over_several_layers_is_kept_from_what_changed() -> Result<(
 /// what each leaves out.
 #[dialog_common::test]
 async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> Result<()> {
-    const PROGRAM: &str = "(claim (:n/w* text) :app.n/w)
-(claim (:n/v* text) :app.n/v)
-(claim (:n/next* entity) :app.n/next)
-(claim (:h/r* text) :demo.h/r)
-(claim (:h/d* text) :demo.h/d)
-(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _))
-(deduce (?t :h/r* ?x) (?t :n/v* ?x :in _))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
-(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))
-(concept (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
+    const PROGRAM: &str = "(claim :n/w* :the app.n/w :as text)
+(claim :n/v* :the app.n/v :as text)
+(claim :n/next* :the app.n/next :as entity)
+(claim :h/r* :the demo.h/r :as text)
+(claim :h/d* :the demo.h/d :as text)
+(assert (?t :h/r* ?x) (?t :n/w* ?x :in _))
+(assert (?t :h/r* ?x) (?t :n/v* ?x :in _))
+(assert (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
+(assert (?t :h/d* ?x) (?t :h/r* ?x :in _))
+(claim :c/d* :the demo.c/d :as {:l any :x text})
+(assert (?t :c/d* {:x ?x :l ?l}) (?t :h/d* ?x :in ?l))";
     const SELECTS: [&str; 4] = [
         "(select (?t :h/r* ?x))",
         "(select (?t :h/r* ?x :in ?l))",
@@ -1741,34 +1683,29 @@ async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> R
     Ok(())
 }
 
-/// A member said to read every layer, `:in _`, beside one reading what a
-/// cycle of rules derives, which reads every layer too: the definition
-/// holds within whichever layer it is read in. `n:1` is named in one
-/// layer and has its edge in another, and `:n/far*` answers what it
-/// reaches wherever a read names a layer or none, asked once and kept
-/// current from before either fact was written. So the `unless` of
+/// A member of every layer, `:in _`, beside one reading what a cycle of
+/// rules derives from every layer: `n:1` is named in one layer and has its
+/// edge in another, and `:n/far*` answers what it reaches, asked once and
+/// kept current from before either fact was written. So the `unless` of
 /// `:n/alone*` finds it, and that answers nothing. A member said so under
 /// `unless` leaves the definition as it is where it holds nothing, and the
 /// recursive member said so itself is no different.
-///
-/// Read `:in ?l` the row is answered in the layer it lies in, and is left
-/// out and reported where the two layers have no order.
 #[dialog_common::test]
-async fn a_member_of_every_layer_beside_a_recursive_one_answers_in_every_layer() -> Result<()> {
-    const REACH: &str = r#"(claim (:n/name text) :app.n/name)
-(claim (:n/gone text) :app.n/gone)
-(claim (:n/next* entity) :app.n/next)
-(claim (:n/reach* entity) :demo.n/reach)
-(claim (:n/far* entity) :demo.n/far)
-(claim (:n/kept* entity) :demo.n/kept)
-(claim (:n/all* entity) :demo.n/all)
-(claim (:n/alone* text) :demo.n/alone)
-(deduce (?a :n/reach* ?b) (?a :n/next* ?b))
-(deduce (?a :n/reach* ?c) (?a :n/next* ?b) (?b :n/reach* ?c))
-(deduce (?a :n/far* ?c) (?a :n/name _ :in _) (?a :n/reach* ?c))
-(deduce (?a :n/kept* ?c) (?a :n/reach* ?c) (unless (?a :n/gone "yes" :in _)))
-(deduce (?a :n/all* ?c) (?a :n/reach* ?c :in _))
-(deduce (?a :n/alone* ?x) (?a :n/name ?x :in _) (unless (?a :n/far* _)))"#;
+async fn a_member_of_every_layer_beside_a_recursive_one_answers_from_every_layer() -> Result<()> {
+    const REACH: &str = r#"(claim :n/name :the app.n/name :as text)
+(claim :n/gone :the app.n/gone :as text)
+(claim :n/next* :the app.n/next :as entity)
+(claim :n/reach* :the demo.n/reach :as entity)
+(claim :n/far* :the demo.n/far :as entity)
+(claim :n/kept* :the demo.n/kept :as entity)
+(claim :n/all* :the demo.n/all :as entity)
+(claim :n/alone* :the demo.n/alone :as text)
+(assert (?a :n/reach* ?b) (?a :n/next* ?b :in _))
+(assert (?a :n/reach* ?c) (?a :n/next* ?b :in _) (?b :n/reach* ?c))
+(assert (?a :n/far* ?c) (?a :n/name _ :in _) (?a :n/reach* ?c))
+(assert (?a :n/kept* ?c) (?a :n/reach* ?c) (unless (?a :n/gone "yes" :in _)))
+(assert (?a :n/all* ?c) (?a :n/reach* ?c :in _))
+(assert (?a :n/alone* ?x) (?a :n/name ?x :in _) (unless (?a :n/far* _)))"#;
     let layers = [":memory", ":session", "memory:a"];
     for (named, edged) in layers
         .iter()
@@ -1776,7 +1713,7 @@ async fn a_member_of_every_layer_beside_a_recursive_one_answers_in_every_layer()
     {
         let mut replica = Replica::open(REACH).await?;
         let mut kept = Vec::new();
-        for read in ["", ":in :memory", ":in :session", ":in memory:a", ":in _"] {
+        for read in ["", ":in :memory", ":in _"] {
             for relation in ["far*", "kept*", "all*", "alone*"] {
                 let select = format!("(select (?a :n/{relation} ?c {read}))");
                 kept.push((relation, Kept::open(&replica, &select).await?));
@@ -1799,42 +1736,35 @@ async fn a_member_of_every_layer_beside_a_recursive_one_answers_in_every_layer()
             assert_eq!(warned, Vec::<String>::new(), "{said}");
             assert_eq!(kept.poll(&replica).await?, expected, "{said}, kept");
         }
-        let (rows, warned) = replica.warned("(select (?a :n/far* ?c :in ?l))").await?;
-        let unordered = named != edged && named != ":memory" && edged != ":memory";
-        assert_eq!(rows.is_empty(), unordered, "named {named}, edge {edged}");
-        assert_eq!(warned.len(), usize::from(unordered), "{warned:?}");
     }
     Ok(())
 }
 
-/// A concept whose head folds by `count` or `distinct`, read by another's
-/// member `:in _`, folds across every layer whatever layer the other is
-/// read in, at one remove and at two, asked once and kept current. Read
-/// by a member naming no layer it folds the layer read.
+/// A concept whose members read every layer and whose head folds by `count`
+/// or `distinct` folds across every layer, read by another's member at one
+/// remove and at two, asked once and kept current.
 #[dialog_common::test]
-async fn a_member_of_every_layer_reads_a_heads_fold_across_every_layer() -> Result<()> {
-    for (fold, across, primary) in [
-        ("count", ["1", "2"], "1"),
-        (
-            "distinct",
-            [r##"#{"a"}"##, r##"#{"b" "c"}"##],
-            r##"#{"b"}"##,
-        ),
+async fn a_heads_fold_of_members_of_every_layer_folds_across_them() -> Result<()> {
+    for (fold, across) in [
+        ("count", ["1", "2"]),
+        ("distinct", [r##"#{"a"}"##, r##"#{"b" "c"}"##]),
     ] {
         let mut replica = Replica::open(&format!(
-            r#"(claim (:p/name text) :app.p/name)
-(claim (:p/tag* text) :app.p/tag)
-(concept (?t :h/f {{:x ?x :n ({fold} ?n)}}) (?t :p/name ?x) (?t :p/tag* ?n))
-(concept (?t :h/across {{:x ?x :n ?n}}) (?t :h/f {{:x ?x :n ?n}} :in _))
-(concept (?t :h/twice {{:x ?x :n ?n}}) (?t :h/across {{:x ?x :n ?n}}))
-(concept (?t :h/within {{:x ?x :n ?n}}) (?t :h/f {{:x ?x :n ?n}}))"#
+            r#"(claim :p/name :the app.p/name :as text)
+(claim :p/tag* :the app.p/tag :as text)
+(claim :h/f :the demo.h/f :as {{:n any :x text}})
+(assert (?t :h/f {{:x ?x :n ({fold} ?n)}}) (?t :p/name ?x :in _) (?t :p/tag* ?n :in _))
+(claim :h/across :the demo.h/across :as {{:n any :x any}})
+(assert (?t :h/across {{:x ?x :n ?n}}) (?t :h/f {{:x ?x :n ?n}} :in _))
+(claim :h/twice :the demo.h/twice :as {{:n any :x any}})
+(assert (?t :h/twice {{:x ?x :n ?n}}) (?t :h/across {{:x ?x :n ?n}}))"#
         ))
         .await?;
         let row = |concept: &str, of: &str, name: &str, folded: &str| {
             format!(r#"({of} :h/{concept} {{:x "{name}" :n {folded}}})"#)
         };
         let mut watched = Vec::new();
-        for read in ["", ":in :memory", ":in :session", ":in memory:a", ":in _"] {
+        for read in ["", ":in :memory", ":in _"] {
             let select = format!("(select (t:2 :h/twice {{:x ?x :n ?n}} {read}))");
             watched.push((read, replica.watch(&select)?));
         }
@@ -1866,34 +1796,24 @@ async fn a_member_of_every_layer_reads_a_heads_fold_across_every_layer() -> Resu
                 "{fold}: kept, read {read}"
             );
         }
-        assert_eq!(
-            replica
-                .rows("(select (?t :h/within {:x ?x :n ?n}))")
-                .await?,
-            [row("within", "t:2", "m", primary)],
-            "{fold}"
-        );
     }
     Ok(())
 }
 
 /// A concept whose head folds by `min` or `max` and whose every member
-/// reads every layer, or one it names, read `:in ?l`: one row a subject, the one a read
-/// naming a layer answers, in the layer it lies in. A value the fold does
-/// not keep is no answer in its own layer. Kept current as each value is
-/// written, in either order, and as the winner is taken back.
-///
-/// Where the winner lies in no one layer it is left out and reported, and
-/// no other value answers in its place.
+/// reads every layer, or one it names: one row a subject. A value the fold
+/// does not keep is no answer. Kept current as each value is written, in
+/// either order, and as the winner is taken back.
 #[dialog_common::test]
-async fn a_heads_least_or_greatest_of_every_layer_is_one_row_read_in_a_free_layer() -> Result<()> {
-    let ask = "(select (?t :h/f {:x ?x :n ?n} :in ?l))";
+async fn a_heads_least_or_greatest_of_every_layer_is_one_row() -> Result<()> {
+    let ask = "(select (?t :h/f {:x ?x :n ?n}))";
     let row = |n: i32| format!(r#"(n:1 :h/f {{:n {n} :x "a"}})"#);
     for (fold, winner, loser) in [("min", 1, 3), ("max", 3, 1)] {
         let program = format!(
-            r#"(claim (:n/name text) :app.n/name)
-(claim (:n/v* integer) :app.n/v)
-(concept (?t :h/f {{:x ?x :n ({fold} ?n)}}) (?t :n/name ?x :in _) (?t :n/v* ?n :in _))"#
+            r#"(claim :n/name :the app.n/name :as text)
+(claim :n/v* :the app.n/v :as integer)
+(claim :h/f :the demo.h/f :as {{:n any :x any}})
+(assert (?t :h/f {{:x ?x :n ({fold} ?n)}}) (?t :n/name ?x :in _) (?t :n/v* ?n :in _))"#
         );
         let named = program.replace("?x :in _", "?x :in :memory");
         for (program, won, lost) in [
@@ -1928,38 +1848,6 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row_read_in_a_free_laye
                 );
             }
         }
-        let mut replica = Replica::open(&program).await?;
-        let mut kept = Kept::open(&replica, ask).await?;
-        for write in [
-            r#"(n:1 :n/name "a" :in memory:a)"#.to_string(),
-            format!("(n:1 :n/v* {loser})"),
-            format!("(n:1 :n/v* {winner} :in :session)"),
-        ] {
-            replica.write(&format!("(assert {write})")).await?;
-        }
-        let (rows, warned) = replica.warned(ask).await?;
-        assert_eq!(
-            rows,
-            Vec::<String>::new(),
-            "{fold}: {loser} is not the {fold}"
-        );
-        assert!(!warned.is_empty(), "{fold}: what is left out is reported");
-        for warning in &warned {
-            assert!(
-                warning.contains("that read memory:a and session:, which have no order"),
-                "{warning}"
-            );
-        }
-        assert_eq!(
-            kept.poll(&replica).await?,
-            Vec::<String>::new(),
-            "{fold}, kept"
-        );
-        for read in ["", ":in :memory", ":in :session", ":in memory:a", ":in _"] {
-            let select = format!("(select (?t :h/f {{:x ?x :n ?n}} {read}))");
-            let answered = replica.warned(&select).await?;
-            assert_eq!(answered, (vec![row(winner)], vec![]), "{fold}: {select}");
-        }
     }
     Ok(())
 }
@@ -1967,23 +1855,25 @@ async fn a_heads_least_or_greatest_of_every_layer_is_one_row_read_in_a_free_laye
 /// A relation of one value that two rules derive answers one and the same
 /// value a subject in every read, where every premise reads every layer.
 /// One commit writes both values, so they stand level, and one rule cites
-/// a second fact of another layer: the tie is broken by the value alone,
-/// as where every fact lies in the primary, and not by which came first or
-/// by what else a rule cited. So the order of the rules and the names of
+/// a second fact of that commit, in this layer or another durable one: the
+/// tie is broken by the value alone, and not by which came first. A fact of
+/// the session stands newer than any commit, so the rule that cites one
+/// there is the newer and wins. The order of the rules and the names of
 /// their variables change nothing, asked once and kept current.
 #[dialog_common::test]
 async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
-    const CLAIMS: &str = r#"(claim (:n/name text) :app.n/name)
-(claim (:n/alt text) :app.n/alt)
-(claim (:n/v integer) :app.n/v)
-(claim (:h/o text) :demo.h/o)"#;
+    const CLAIMS: &str = r#"(claim :n/name :the app.n/name :as text)
+(claim :n/alt :the app.n/alt :as text)
+(claim :n/v :the app.n/v :as integer)
+(claim :h/o :the demo.h/o :as text)"#;
     let rules = |name: &str| {
         [
-            format!("(deduce (?a :h/o ?{name}) (?a :n/name ?{name} :in _) (?a :n/v _ :in _))"),
-            "(deduce (?a :h/o ?x) (?a :n/alt ?x :in _))".to_string(),
+            format!("(assert (?a :h/o ?{name}) (?a :n/name ?{name} :in _) (?a :n/v _ :in _))"),
+            "(assert (?a :h/o ?x) (?a :n/alt ?x :in _))".to_string(),
         ]
     };
     let mut answers: Vec<Vec<String>> = Vec::new();
+    let mut beside_session: Vec<Vec<String>> = Vec::new();
     for name in ["x", "zz", "a1"] {
         for swapped in [false, true] {
             for layer in [":memory", ":session", "memory:a"] {
@@ -1993,14 +1883,7 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
                 }
                 let mut replica = Replica::open(&format!("{CLAIMS}\n{}", rules.join("\n"))).await?;
                 let mut kept = Vec::new();
-                for read in [
-                    "",
-                    ":in :memory",
-                    ":in :session",
-                    ":in memory:a",
-                    ":in _",
-                    ":in ?l",
-                ] {
+                for read in ["", ":in :memory", ":in _"] {
                     let select = format!("(select (?a :h/o ?x {read}))");
                     kept.push(Kept::open(&replica, &select).await?);
                 }
@@ -2018,7 +1901,10 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
                     let rows = replica.rows(&kept.select).await?;
                     assert_eq!(kept.poll(&replica).await?, rows, "{said}, kept");
                     assert_eq!(rows.len(), 8, "{said}");
-                    answers.push(rows);
+                    match layer {
+                        ":session" => beside_session.push(rows),
+                        _ => answers.push(rows),
+                    }
                 }
             }
         }
@@ -2027,26 +1913,29 @@ async fn a_tie_between_two_rules_is_broken_alike_in_every_read() -> Result<()> {
     assert_eq!(answers.len(), 1, "one answer in every read: {answers:?}");
     let of = |letter: char| answers[0].iter().filter(|row| row.contains(letter)).count();
     assert!(of('N') > 0 && of('A') > 0, "neither rule wins every tie");
+    beside_session.dedup();
+    assert_eq!(beside_session.len(), 1, "{beside_session:?}");
+    let newer = |row: &String| row.contains('N');
+    assert!(beside_session[0].iter().all(newer), "{beside_session:?}");
     Ok(())
 }
 
 /// A relation of one value two rules derive, each reading every layer or
-/// one it names, read `:in ?l`: one value a subject, the newest, which is
-/// what a read naming a layer answers. Where the newest lies in no one
-/// layer it is left out and reported, and the other does not answer.
+/// one it names: one value a subject, the newest, whichever layers it was
+/// derived from.
 #[dialog_common::test]
-async fn a_relation_of_one_value_is_one_row_read_in_a_free_layer() -> Result<()> {
+async fn a_relation_of_one_value_two_rules_derive_is_one_row() -> Result<()> {
     for memory in ["_", ":memory"] {
         let mut replica = Replica::open(&format!(
-            r#"(claim (:n/name text) :app.n/name)
-(claim (:n/alt text) :app.n/alt)
-(claim (:n/flag text) :app.n/flag)
-(claim (:h/o text) :demo.h/o)
-(deduce (?a :h/o ?x) (?a :n/name ?x :in {memory}))
-(deduce (?a :h/o ?x) (?a :n/alt ?x :in _) (?a :n/flag _ :in _))"#
+            r#"(claim :n/name :the app.n/name :as text)
+(claim :n/alt :the app.n/alt :as text)
+(claim :n/flag :the app.n/flag :as text)
+(claim :h/o :the demo.h/o :as text)
+(assert (?a :h/o ?x) (?a :n/name ?x :in {memory}))
+(assert (?a :h/o ?x) (?a :n/alt ?x :in _) (?a :n/flag _ :in _))"#
         ))
         .await?;
-        let ask = "(select (?a :h/o ?x :in ?l))";
+        let ask = "(select (?a :h/o ?x))";
         let mut kept = Kept::open(&replica, ask).await?;
         for (write, expected) in [
             (r#"(n:1 :n/name "old")"#, vec![r#"(n:1 :h/o "old")"#]),
@@ -2055,22 +1944,24 @@ async fn a_relation_of_one_value_is_one_row_read_in_a_free_layer() -> Result<()>
                 r#"(n:1 :n/alt "new" :in :session)"#,
                 vec![r#"(n:1 :h/o "new")"#],
             ),
-            (r#"(n:1 :n/flag "yes" :in memory:a)"#, vec![]),
+            (
+                r#"(n:1 :n/flag "yes" :in memory:a)"#,
+                vec![r#"(n:1 :h/o "new")"#],
+            ),
         ] {
-            if expected.is_empty() {
+            if write.contains("memory:a") {
                 replica.write(r#"(retract (n:1 :n/flag "yes"))"#).await?;
             }
             replica.write(&format!("(assert {write})")).await?;
-            let (rows, warned) = replica.warned(ask).await?;
+            let rows = replica.rows(ask).await?;
             assert_eq!(rows, expected, "{memory}: {write}");
-            assert_eq!(warned.len(), usize::from(expected.is_empty()), "{warned:?}");
             assert_eq!(
                 kept.poll(&replica).await?,
                 expected,
                 "{memory}: {write}, kept"
             );
         }
-        for read in ["", ":in :session", ":in memory:a", ":in _"] {
+        for read in [":in :memory", ":in _"] {
             let select = format!("(select (?a :h/o ?x {read}))");
             assert_eq!(
                 replica.rows(&select).await?,
@@ -2082,14 +1973,12 @@ async fn a_relation_of_one_value_is_one_row_read_in_a_free_layer() -> Result<()>
     Ok(())
 }
 
-/// A definition whose one member reads a relation or a concept `:in _` is
-/// placed as what it reads is, at one remove and at two: the same rows
-/// read `:in ?l`, asked once and kept current, and a report wherever the
-/// other has one. A row that lies in no one layer lies in none however
-/// many rules are between it and the read, whatever they name their
+/// A definition whose one member reads a relation or a concept answers as
+/// what it reads does, at one remove and at two, whichever layers the facts
+/// lie in, asked once and kept current, whatever the rules name their
 /// variables, and a head folding by `max` or `min` is no different.
 #[dialog_common::test]
-async fn a_definition_of_one_member_is_placed_as_what_it_reads_is() -> Result<()> {
+async fn a_definition_of_one_member_answers_as_what_it_reads_does() -> Result<()> {
     let layers = [":memory", ":session", "memory:a"];
     let placed = layers
         .iter()
@@ -2097,29 +1986,34 @@ async fn a_definition_of_one_member_is_placed_as_what_it_reads_is() -> Result<()
     for (one, two) in placed {
         for (value, other) in [("n", "m"), ("m", "n")] {
             let mut replica = Replica::open(&format!(
-                r#"(claim (:n/w integer) :app.n/w)
-(claim (:n/v integer) :app.n/v)
-(claim (:n/z* integer) :app.n/z)
-(claim (:h/a integer) :demo.h/a)
-(claim (:h/b integer) :demo.h/b)
-(claim (:h/c integer) :demo.h/c)
-(claim (:h/d integer) :demo.h/d)
-(claim (:h/e integer) :demo.h/e)
-(deduce (?t :h/a ?{value}) (?t :n/w ?{value} :in _) (?t :n/z* _ :in _))
-(deduce (?t :h/b ?{other}) (?t :h/a ?{other} :in _))
-(deduce (?t :h/c ?{value}) (?t :h/b ?{value} :in _))
-(deduce (?t :h/d ?{value}) (?t :n/v ?{value} :in _) (?t :h/b ?{other} :in _))
-(deduce (?t :h/e ?{other}) (?t :h/d ?{other} :in _))
-(concept (?t :k/a {{:n (max ?n)}}) (?t :n/w ?n :in _) (?t :n/z* _ :in _))
-(concept (?t :k/b {{:n ?n}}) (?t :k/a {{:n ?n}} :in _))
-(concept (?t :k/c {{:n ?n}}) (?t :k/b {{:n ?n}} :in _))
-(concept (?t :k/d {{:n (min ?n)}}) (?t :h/b ?n :in _))
-(concept (?t :k/e {{:n ?n}}) (?t :k/d {{:n ?n}} :in _))"#
+                r#"(claim :n/w :the app.n/w :as integer)
+(claim :n/v :the app.n/v :as integer)
+(claim :n/z* :the app.n/z :as integer)
+(claim :h/a :the demo.h/a :as integer)
+(claim :h/b :the demo.h/b :as integer)
+(claim :h/c :the demo.h/c :as integer)
+(claim :h/d :the demo.h/d :as integer)
+(claim :h/e :the demo.h/e :as integer)
+(assert (?t :h/a ?{value}) (?t :n/w ?{value} :in _) (?t :n/z* _ :in _))
+(assert (?t :h/b ?{other}) (?t :h/a ?{other} :in _))
+(assert (?t :h/c ?{value}) (?t :h/b ?{value} :in _))
+(assert (?t :h/d ?{value}) (?t :n/v ?{value} :in _) (?t :h/b ?{other} :in _))
+(assert (?t :h/e ?{other}) (?t :h/d ?{other} :in _))
+(claim :k/a :the demo.k/a :as {{:n any}})
+(assert (?t :k/a {{:n (max ?n)}}) (?t :n/w ?n :in _) (?t :n/z* _ :in _))
+(claim :k/b :the demo.k/b :as {{:n any}})
+(assert (?t :k/b {{:n ?n}}) (?t :k/a {{:n ?n}} :in _))
+(claim :k/c :the demo.k/c :as {{:n any}})
+(assert (?t :k/c {{:n ?n}}) (?t :k/b {{:n ?n}} :in _))
+(claim :k/d :the demo.k/d :as {{:n any}})
+(assert (?t :k/d {{:n (min ?n)}}) (?t :h/b ?n :in _))
+(claim :k/e :the demo.k/e :as {{:n any}})
+(assert (?t :k/e {{:n ?n}}) (?t :k/d {{:n ?n}} :in _))"#
             ))
             .await?;
             let read = |name: &str| match name.starts_with('k') {
-                true => format!("(select (?t :{name} {{:n ?n}} :in ?l))"),
-                false => format!("(select (?t :{name} ?n :in ?l))"),
+                true => format!("(select (?t :{name} {{:n ?n}}))"),
+                false => format!("(select (?t :{name} ?n))"),
             };
             let mut kept = Vec::new();
             for name in [
@@ -2137,7 +2031,6 @@ async fn a_definition_of_one_member_is_placed_as_what_it_reads_is() -> Result<()
                     kept.poll(&replica).await?;
                 }
             }
-            let lies = one == two || one == ":memory" || two == ":memory";
             for (name, kept) in &mut kept {
                 let said = format!(":{name}, {one} and {two}, value ?{value}");
                 let folded = if name.starts_with("h/d") || name.starts_with("h/e") {
@@ -2145,14 +2038,11 @@ async fn a_definition_of_one_member_is_placed_as_what_it_reads_is() -> Result<()
                 } else {
                     7
                 };
-                let expected = match (lies, name.starts_with('k')) {
-                    (false, _) => Vec::new(),
-                    (true, true) => vec![format!("(n:1 :{name} {{:n {folded}}})")],
-                    (true, false) => vec![format!("(n:1 :{name} {folded})")],
-                };
-                let (rows, warned) = replica.warned(&read(name)).await?;
-                assert_eq!(rows, expected, "{said}");
-                assert_eq!(warned.is_empty(), lies, "{said}: {warned:?}");
+                let expected = vec![match name.starts_with('k') {
+                    true => format!("(n:1 :{name} {{:n {folded}}})"),
+                    false => format!("(n:1 :{name} {folded})"),
+                }];
+                assert_eq!(replica.rows(&read(name)).await?, expected, "{said}");
                 assert_eq!(kept.poll(&replica).await?, expected, "{said}, kept");
             }
         }
@@ -2160,23 +2050,22 @@ async fn a_definition_of_one_member_is_placed_as_what_it_reads_is() -> Result<()
     Ok(())
 }
 
-/// A row a recursion gives is placed by every hop it took: one that lies in
-/// no one layer lies in none for what reads the recursion, however many
-/// hops lie between, and is reported.
+/// A recursion whose premises read every layer follows each hop whichever
+/// layer holds it, two layers with no order between them among them.
 #[dialog_common::test]
-async fn a_row_of_a_recursion_is_placed_by_every_hop() -> Result<()> {
+async fn a_recursion_follows_each_hop_whichever_layer_holds_it() -> Result<()> {
     let mut replica = Replica::open(
-        r#"(claim (:n/w* integer) :app.n/w)
-(claim (:n/z* integer) :app.n/z)
-(claim (:n/next* entity) :app.n/next)
-(claim (:h/r* integer) :demo.h/r)
-(claim (:h/d* integer) :demo.h/d)
-(deduce (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
-(deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
-(deduce (?t :h/d* ?x) (?t :h/r* ?x :in _))"#,
+        r#"(claim :n/w* :the app.n/w :as integer)
+(claim :n/z* :the app.n/z :as integer)
+(claim :n/next* :the app.n/next :as entity)
+(claim :h/r* :the demo.h/r :as integer)
+(claim :h/d* :the demo.h/d :as integer)
+(assert (?t :h/r* ?x) (?t :n/w* ?x :in _) (?t :n/z* _ :in _))
+(assert (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _))
+(assert (?t :h/d* ?x) (?t :h/r* ?x :in _))"#,
     )
     .await?;
-    let read = "(select (?t :h/d* ?x :in ?l))";
+    let read = "(select (?t :h/d* ?x))";
     let mut kept = Kept::open(&replica, read).await?;
     for write in [
         "(assert (n:1 :n/w* 7 :in memory:a))",
@@ -2191,24 +2080,20 @@ async fn a_row_of_a_recursion_is_placed_by_every_hop() -> Result<()> {
         replica.write(write).await?;
         kept.poll(&replica).await?;
     }
-    // `n:1` rests on two layers at the start and `n:6` on it; `n:4` crosses
-    // into a second layer, and `n:5` after it.
-    let expected = vec!["(n:2 :h/d* 5)".to_string(), "(n:3 :h/d* 5)".to_string()];
-    let (rows, warned) = replica.warned(read).await?;
-    assert_eq!(rows, expected);
-    assert_eq!(warned.len(), 1, "{warned:?}");
+    let expected = [(1, 7), (2, 5), (3, 5), (4, 5), (5, 5), (6, 7)]
+        .map(|(at, value)| format!("(n:{at} :h/d* {value})"));
+    assert_eq!(replica.rows(read).await?, expected);
     assert_eq!(kept.poll(&replica).await?, expected, "kept");
     Ok(())
 }
 
-/// A value deduced in several ways is read `:in _` as one of them, chosen
-/// by standing and then by layers, a derivation that lies in a layer over
-/// one that lies in none: never by which rule, member or fact came first.
+/// A value deduced in several ways from several layers is answered once,
+/// whichever rule, member or fact came first.
 #[dialog_common::test]
-async fn a_value_deduced_in_several_ways_is_placed_alike_in_any_order() -> Result<()> {
+async fn a_value_deduced_in_several_ways_is_answered_once_in_any_order() -> Result<()> {
     let rules = [
-        "(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/w* _ :in _))",
-        "(deduce (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/z* _ :in _))",
+        "(assert (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/w* _ :in _))",
+        "(assert (?t :h/i* ?x) (?t :n/u* ?x :in _) (?t :n/z* _ :in _))",
     ];
     let writes = [
         "(assert (n:1 :n/u* 7 :in memory:a))",
@@ -2223,17 +2108,17 @@ async fn a_value_deduced_in_several_ways_is_placed_alike_in_any_order() -> Resul
                 true => (rules[1], rules[0]),
             };
             let mut replica = Replica::open(&format!(
-                r#"(claim (:n/u* integer) :app.n/u)
-(claim (:n/w* integer) :app.n/w)
-(claim (:n/z* integer) :app.n/z)
-(claim (:h/i* integer) :demo.h/i)
-(claim (:h/j* integer) :demo.h/j)
+                r#"(claim :n/u* :the app.n/u :as integer)
+(claim :n/w* :the app.n/w :as integer)
+(claim :n/z* :the app.n/z :as integer)
+(claim :h/i* :the demo.h/i :as integer)
+(claim :h/j* :the demo.h/j :as integer)
 {one}
 {two}
-(deduce (?t :h/j* ?x) (?t :h/i* ?x :in _))"#
+(assert (?t :h/j* ?x) (?t :h/i* ?x :in _))"#
             ))
             .await?;
-            let read = "(select (?t :h/j* ?x :in ?l))";
+            let read = "(select (?t :h/j* ?x))";
             let mut kept = Kept::open(&replica, read).await?;
             for at in 0..writes.len() {
                 replica.write(writes[(from + at) % writes.len()]).await?;
@@ -2241,82 +2126,33 @@ async fn a_value_deduced_in_several_ways_is_placed_alike_in_any_order() -> Resul
             }
             let expected = vec!["(n:1 :h/j* 7)".to_string()];
             let said = format!("rules turned {turn}, writes from {from}");
-            assert_eq!(replica.warned(read).await?.0, expected, "{said}");
+            assert_eq!(replica.rows(read).await?, expected, "{said}");
             assert_eq!(kept.poll(&replica).await?, expected, "{said}, kept");
         }
     }
     Ok(())
 }
 
-/// What a read left out names the layers its rule read, one it names
-/// among them though it held no fact: a member `:in :session` of what
-/// holds in `memory:a` alone read the session.
+/// A deduction of facts in two layers no stack orders, `memory:a` and
+/// `memory:b`: with each premise naming its own layer it answers, in a
+/// select and in a view, and with premises naming none it reads the
+/// primary, which holds neither. What it derives is in the primary, so a
+/// read of it in the one a variable names, `memory:a`, finds stored facts
+/// alone.
 #[dialog_common::test]
-async fn a_report_names_the_layers_read_and_claims_no_fact_in_them() -> Result<()> {
+async fn a_deduction_reads_each_premise_in_the_layer_it_names() -> Result<()> {
     let mut replica = Replica::open(
-        r#"(claim (:n/name text) :app.n/name)
-(concept (?t :h/f {:x ?x}) (?t :n/name ?x :in _))
-(concept (?t :h/g {:x ?x}) (?t :h/f {:x ?x} :in :session))"#,
-    )
-    .await?;
-    replica
-        .write(r#"(assert (n:1 :n/name "a" :in memory:a))"#)
-        .await?;
-    let (rows, warned) = replica.warned("(select (?t :h/g {:x ?x} :in ?l))").await?;
-    assert_eq!(rows, Vec::<String>::new());
-    assert!(!warned.is_empty(), "what is left out is reported");
-    for warning in &warned {
-        assert!(
-            warning.contains("that read memory:a and session:, which have no order"),
-            "{warning}"
-        );
-    }
-    Ok(())
-}
-
-/// A deduced relation whose premises read facts written in two layers no
-/// stack orders, `memory:a` and `memory:b`, read `:in ?l` with `?l` bound
-/// by another premise to `memory:a`.
-///
-/// Its premises name no layer, so it is evaluated within `memory:a` (a
-/// deduced relation read `:in` a layer is evaluated within that layer,
-/// taken by agents 2026-12-19, to confirm): the rank is not there,
-/// so the select answers nothing and the view's subscription polls, where
-/// both failed before; with a rank
-/// written in `memory:a` too, the select answers the card. The same
-/// relation read `:in _` answers the card across the layers (read naming
-/// no layer, it read so too until decision A' of 2026-12-20; it reads the
-/// primary now, which holds nothing of it).
-///
-/// The same deduction with each premise naming its own layer, the two
-/// unordered, lies in no one layer
-/// (`design/notation-integration.md` §5, "A deduction citing two
-/// unordered layers, read `:in ?l`"). Read in a named layer it is
-/// evaluated within that layer too, each member in the layer it names
-/// (decision A', taken by agents 2026-12-20, to confirm: a read naming no
-/// layer names the primary, so a body pinned to its own layers must answer
-/// a read in one): the select of it `:in ?l` answers, and a view's
-/// subscription over it polls the card.
-#[dialog_common::test]
-async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_within_it()
--> Result<()> {
-    let mut replica = Replica::open(
-        r#"(claim (:todo/title text) :app.todo/title)
-(claim (:todo/rank integer) :app.todo/rank)
-(claim (:todo/card {:title text :rank integer}) :app.todo/card)
-(claim (:todo/placed-card {:title text :rank integer}) :app.todo/placed-card)
-(claim (:app/layer entity) :app.app/layer)
-(claim (:todo/page {:html any}) :app.todo/page)
-(claim (:todo/placed-page {:html any}) :app.todo/placed-page)
-(deduce (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
-(deduce (?t :todo/placed-card {:title ?title :rank ?r})
+        r#"(claim :todo/title :the app.todo/title :as text)
+(claim :todo/rank :the app.todo/rank :as integer)
+(claim :todo/card :the app.todo/card :as {:title text :rank integer})
+(claim :todo/placed-card :the app.todo/placed-card :as {:title text :rank integer})
+(claim :app/layer :the app.app/layer :as entity)
+(claim :todo/placed-page :the app.todo/placed-page :as {:html any})
+(assert (?t :todo/card {:title ?title :rank ?r}) (?t :todo/title ?title) (?t :todo/rank ?r))
+(assert (?t :todo/placed-card {:title ?title :rank ?r})
   (?t :todo/title ?title :in memory:a) (?t :todo/rank ?r :in memory:b))
-(view/html (?t :todo/page [:p ?title])
-  (cfg:main :app/layer ?l)
-  (?t :todo/card {:title ?title} :in ?l))
 (view/html (?t :todo/placed-page [:p ?title])
-  (cfg:main :app/layer ?l)
-  (?t :todo/placed-card {:title ?title} :in ?l))"#,
+  (?t :todo/placed-card {:title ?title}))"#,
     )
     .await?;
     replica
@@ -2328,60 +2164,48 @@ async fn a_deduction_citing_two_unordered_layers_read_in_a_bound_layer_answers_w
         .await?;
     assert_eq!(
         replica
-            .rows("(select (?t :todo/card {:title ?title} :in _))")
+            .rows("(select (?t :todo/placed-card {:title ?title}))")
             .await?,
-        [r#"(t:1 :todo/card {:rank 1 :title "A"})"#]
+        [r#"(t:1 :todo/placed-card {:rank 1 :title "A"})"#]
     );
-    assert_eq!(
-        replica
-            .rows("(select (cfg:main :app/layer ?l) (?t :todo/card {:title ?title} :in ?l))")
-            .await?,
-        Vec::<String>::new(),
-        "evaluated within memory:a, which holds no rank"
-    );
-    let mut page = replica.watch("(select (?t :todo/page {:html ?h}))")?;
-    page.poll(&replica).await?;
-    assert_eq!(
-        page.value(),
-        "",
-        "the subscription polls, and holds no page"
-    );
+    let mut placed = replica.watch("(select (?t :todo/placed-page {:html ?h}))")?;
+    placed.poll(&replica).await?;
+    assert!(placed.value().contains("\"A\""), "{}", placed.value());
+    for select in [
+        "(select (?t :todo/card {:title ?title}))",
+        "(select (?t :todo/card {:title ?title} :in _))",
+        "(select (cfg:main :app/layer ?l) (?t :todo/placed-card {:title ?title} :in ?l))",
+    ] {
+        assert_eq!(
+            replica.rows(select).await?,
+            Vec::<String>::new(),
+            "{select}"
+        );
+    }
     replica
-        .write(r#"(assert (t:1 :todo/rank 2 :in memory:a))"#)
+        .write(r#"(assert (t:1 :todo/placed-card {:title "B" :rank 2} :in memory:a))"#)
         .await?;
-    assert_eq!(
-        replica
-            .rows("(select (cfg:main :app/layer ?l) (?t :todo/card {:title ?title} :in ?l))")
-            .await?,
-        ["(cfg:main :app/layer memory:a)"],
-        "memory:a holds a card once it holds a rank: the select answers its row"
-    );
     assert_eq!(
         replica
             .rows("(select (cfg:main :app/layer ?l) (?t :todo/placed-card {:title ?title} :in ?l))")
             .await?,
         ["(cfg:main :app/layer memory:a)"],
-        "evaluated within memory:a, each member in the layer it names"
-    );
-    let mut placed = replica.watch("(select (?t :todo/placed-page {:html ?h}))")?;
-    placed.poll(&replica).await?;
-    assert!(
-        placed.value().contains("\"A\""),
-        "the subscription polls the card: {}",
-        placed.value()
+        "a stored card is in the layer that holds it"
     );
     Ok(())
 }
 
 /// A rule that counts without end is left out of every way its relation is
-/// read, in a layer too: each answers what is written.
+/// read, in a layer too: each answers what is written. The rule concludes in
+/// the primary, so a read of another layer runs no rule and has none to warn
+/// of.
 #[dialog_common::test]
 async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result<()> {
     let mut replica = Replica::open(
-        r#"(claim (:todo/climb* integer) :app.todo/climb)
-(claim (:todo/placed* {:at integer}) :app.todo/placed)
-(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
-(concept (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))"#,
+        r#"(claim :todo/climb* :the app.todo/climb :as integer)
+(claim :todo/placed* :the app.todo/placed :as {:at integer})
+(assert (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
+(assert (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))"#,
     )
     .await?;
     replica
@@ -2396,23 +2220,27 @@ async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result
         let row = row.replace(":todo/climb* ", ":todo/placed* {:at ");
         row.replace(')', "})")
     };
-    for (select, rows) in [
-        ("?n))", vec![two]),
-        ("?n :in memory:a))", vec![one]),
-        ("?n :in _))", vec![one, two]),
-        ("?n :in ?l))", vec![one, two]),
+    for (select, rows, warns) in [
+        ("?n))", vec![two], true),
+        ("?n :in memory:a))", vec![one], false),
+        ("?n :in _))", vec![one, two], true),
+        ("?n :in ?l))", vec![one, two], true),
     ] {
         let climb = format!("(select (?t :todo/climb* {select}");
         let concept = climb.replace(":todo/climb* ?n", ":todo/placed* {:at ?n}");
-        let placed: Vec<String> = rows.iter().map(|row| placed(row)).collect();
-        for (select, rows) in [
-            (climb, rows.iter().map(|row| row.to_string()).collect()),
-            (concept, placed),
-        ] {
+        let mut reads: Vec<(String, Vec<String>)> =
+            vec![(climb, rows.iter().map(|row| row.to_string()).collect())];
+        if warns {
+            reads.push((concept, vec![placed(two)]));
+        }
+        for (select, rows) in reads {
             let (answered, said) = replica.warned(&select).await?;
             assert_eq!(answered, rows, "{select}");
-            assert_eq!(said.len(), 1, "{select}: {said:?}");
-            assert!(said[0].contains("unsettled"), "{select}: {said:?}");
+            assert_eq!(said.len(), usize::from(warns), "{select}: {said:?}");
+            assert!(
+                said.iter().all(|said| said.contains("unsettled")),
+                "{select}: {said:?}"
+            );
         }
     }
     Ok(())
@@ -2430,16 +2258,16 @@ async fn a_rule_without_end_fails_no_read_of_its_relation_in_a_layer() -> Result
 #[dialog_common::test]
 async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<()> {
     let mut replica = Replica::open(
-        r#"(claim (:todo/title text) :app.todo/title)
-(claim (:todo/climb* integer) :app.todo/climb)
-(claim (:todo/page {:html any}) :app.todo/page)
-(claim (:todo/plain {:html any}) :app.todo/plain)
-(claim (:todo/placed* {:at integer}) :app.todo/placed)
-(deduce (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
+        r#"(claim :todo/title :the app.todo/title :as text)
+(claim :todo/climb* :the app.todo/climb :as integer)
+(claim :todo/page :the app.todo/page :as {:html any})
+(claim :todo/plain :the app.todo/plain :as {:html any})
+(claim :todo/placed* :the app.todo/placed :as {:at integer})
+(assert (?t :todo/climb* ?m) (?t :todo/climb* ?n) ({:of ?n :with 1} math-sum ?m))
 (view/html (?t :todo/page [:ul ... #{[:li ?n]}])
   (?t :todo/title _ :in memory:a)
   (?t :todo/climb* ?n))
-(concept (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))
+(assert (?t :todo/placed* {:at ?n}) (?t :todo/climb* ?n))
 (view/html (?t :todo/plain [:h1 ?title]) (?t :todo/title ?title :in memory:a))"#,
     )
     .await?;
@@ -2485,9 +2313,9 @@ async fn a_view_or_concept_nothing_subscribes_to_is_never_evaluated() -> Result<
 async fn it_gathers_a_set_and_a_count_of_a_field_in_a_concepts_head() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{SCORES}
-(claim (:board/scores {{:all any :n any}}) :app.board/scores)
+(claim :board/scores :the app.board/scores :as {{:all any :n any}})
 (assert (b:2 :board/name \"Away\"))
-(concept (?b :board/scores {{:all (distinct ?x) :n (count ?x)}})
+(assert (?b :board/scores {{:all (distinct ?x) :n (count ?x)}})
   (?b :board/name _) (?b :board/score* ?x))"
     ))
     .await?;
@@ -2537,24 +2365,25 @@ async fn it_gathers_a_set_and_a_count_of_a_field_in_a_concepts_head() -> Result<
 /// as a read's term, and `(max ?x)` and `(min ?x)` beside them.
 const FOLDED: &str = r#"
 (assert (b:2 :board/name "Away"))
-(claim (:board/tally {:n any :all any}) :app.board/tally)
-(concept (?b :board/tally {:n ?n :all ?s})
+(claim :board/tally :the app.board/tally :as {:n any :all any})
+(assert (?b :board/tally {:n ?n :all ?s})
   (?b :board/name _) (?b :board/score* (count ?n)) (?b :board/score* (distinct ?s)))
-(concept (?b :board/busy {:n ?n})
+(claim :board/busy :the app.board/busy :as {:n natural})
+(assert (?b :board/busy {:n ?n})
   (?b :board/name _) (?b :board/score* (count ?n)) (?n > 1))
-(claim (:board/many natural) :app.board/many)
-(deduce (?b :board/many ?n) (?b :board/name _) (?b :board/score* (count ?n)))
-(claim (:board/set any) :app.board/set)
-(deduce (?b :board/set (distinct ?x)) (?b :board/score* ?x))
-(claim (:board/top integer) :app.board/top)
-(deduce (?b :board/top ?x) (?b :board/score* (max ?x)))
-(claim (:board/edge {:low integer}) :app.board/edge)
-(concept (?b :board/edge {:low ?x}) (?b :board/score* (min ?x)))
-(claim (:board/tally-page {:html any}) :app.board/tally-page)
+(claim :board/many :the app.board/many :as natural)
+(assert (?b :board/many ?n) (?b :board/name _) (?b :board/score* (count ?n)))
+(claim :board/set :the app.board/set :as any)
+(assert (?b :board/set (distinct ?x)) (?b :board/score* ?x))
+(claim :board/peak :the app.board/peak :as integer)
+(assert (?b :board/peak ?x) (?b :board/score* (max ?x)))
+(claim :board/edge :the app.board/edge :as {:low integer})
+(assert (?b :board/edge {:low ?x}) (?b :board/score* (min ?x)))
+(claim :board/tally-page :the app.board/tally-page :as {:html any})
 (view/html (?b :board/tally-page ?h)
   (?b :board/name ?m) (?b :board/score* (count ?n)) (?b :board/score* (max ?x))
   (?h = [:p ?m " " ?n " " ?x]))
-(claim (:board/count-page {:html any}) :app.board/count-page)
+(claim :board/count-page :the app.board/count-page :as {:html any})
 (view/html (?b :board/count-page ?h)
   (?b :board/name ?m) (?b :board/score* (count ?n))
   (?h = [:p ?m " " ?n]))"#;
@@ -2602,7 +2431,7 @@ async fn an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_an
             &["(b:1 :board/many 2)", "(b:2 :board/many 0)"],
         ),
         ("(select (?b :board/set ?s))", &["(b:1 :board/set #{1 3})"]),
-        ("(select (?b :board/top ?x))", &["(b:1 :board/top 3)"]),
+        ("(select (?b :board/peak ?x))", &["(b:1 :board/peak 3)"]),
         (
             "(select (?b :board/edge ?v))",
             &["(b:1 :board/edge {:low 1})"],
@@ -2734,8 +2563,8 @@ async fn it_refuses_an_aggregator_over_two_reads_and_accepts_one_over_a_records_
 /// the document, answers it.
 #[dialog_common::test]
 async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()> {
-    let rule = "(claim (:board/set any) :app.board/set)
-(deduce (?b :board/set (distinct ?x)) (?b :board/score* ?x))";
+    let rule = "(claim :board/set :the app.board/set :as any)
+(assert (?b :board/set (distinct ?x)) (?b :board/score* ?x))";
     let analyzer = Analyzer::new()?;
     let checked = check(&analyzer, &format!("{SCORES}\n{rule}"));
     let deduced = checked
@@ -2758,7 +2587,7 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
     there.pull(&here).await?;
     // The peer declares the relation to read it, and installs nothing.
     there
-        .write("(claim (:board/set any) :app.board/set)")
+        .write("(claim :board/set :the app.board/set :as any)")
         .await?;
     assert_eq!(
         there.rows("(select (?b :board/set ?s))").await?,
@@ -2778,8 +2607,10 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
 async fn a_premise_reading_a_field_a_concept_gathers_in_its_head_is_refused() -> Result<()> {
     let compared = refusal(&format!(
         "{SCORES}
-(concept (?b :board/counted {{:n (count ?x)}}) (?b :board/name _) (?b :board/score* ?x))
-(concept (?b :board/busy {{:n ?n}}) (?b :board/counted {{:n ?n}}) (?n > 1))"
+(claim :board/counted :the app.board/counted :as {{:n any}})
+(assert (?b :board/counted {{:n (count ?x)}}) (?b :board/name _) (?b :board/score* ?x))
+(claim :board/busy :the app.board/busy :as {{:n any}})
+(assert (?b :board/busy {{:n ?n}}) (?b :board/counted {{:n ?n}}) (?n > 1))"
     ))?;
     assert!(
         matches!(&compared, Some(Error::Unsupported(message))
@@ -2800,11 +2631,11 @@ async fn a_premise_reading_a_field_a_concept_gathers_in_its_head_is_refused() ->
 async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> Result<()> {
     let replica = Replica::open(&format!(
         "{SCORES}
-(claim (:board/motto text) :app.board/motto)
-(claim (:board/card {{:name text :motto (option text) :all any}}) :app.board/card)
+(claim :board/motto :the app.board/motto :as text)
+(claim :board/card :the app.board/card :as {{:name text :motto (option text) :all any}})
 (assert (b:2 :board/name \"Away\"))
 (assert (b:1 :board/motto \"go\"))
-(concept (?b :board/card {{:name ?n :motto (option ?m) :all (distinct ?x)}})
+(assert (?b :board/card {{:name ?n :motto (option ?m) :all (distinct ?x)}})
   (?b :board/name ?n :board/motto (option ?m)) (?b :board/score* ?x))"
     ))
     .await?;
@@ -2844,22 +2675,22 @@ async fn it_reads_a_gathering_concept_by_fewer_fields_and_an_absent_member() -> 
 #[dialog_common::test]
 async fn a_concept_reads_another_that_gathers_by_its_fields() -> Result<()> {
     const READ: &str = r#"
-(claim (:board/card {:name text :all any}) :app.board/card)
-(claim (:board/title {:name text}) :app.board/title)
-(claim (:board/home {:name text}) :app.board/home)
-(claim (:board/other {:name text}) :app.board/other)
-(claim (:board/set {:all any}) :app.board/set)
-(claim (:board/titled {:html any}) :app.board/titled)
-(concept (?b :board/card {:name ?n :all (distinct ?x)})
+(claim :board/card :the app.board/card :as {:name text :all any})
+(claim :board/title :the app.board/title :as {:name text})
+(claim :board/home :the app.board/home :as {:name text})
+(claim :board/other :the app.board/other :as {:name text})
+(claim :board/set :the app.board/set :as {:all any})
+(claim :board/titled :the app.board/titled :as {:html any})
+(assert (?b :board/card {:name ?n :all (distinct ?x)})
   (?b :board/name ?n) (?b :board/score* ?x))"#;
     let mut replica = Replica::open(&format!(
         "{SCORES}
 {READ}
 (assert (b:2 :board/name \"Away\"))
-(concept (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n}}))
-(concept (?b :board/home {{:name ?n}}) (?b :board/card {{:name \"Home\"}}) (?b :board/name ?n))
-(concept (?b :board/other {{:name ?n}}) (?b :board/card {{:name ?n}}) (unless (?n = \"Home\")))
-(concept (?b :board/set {{:all ?s}}) (?b :board/card {{:all ?s}}))
+(assert (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n}}))
+(assert (?b :board/home {{:name ?n}}) (?b :board/card {{:name \"Home\"}}) (?b :board/name ?n))
+(assert (?b :board/other {{:name ?n}}) (?b :board/card {{:name ?n}}) (unless (?n = \"Home\")))
+(assert (?b :board/set {{:all ?s}}) (?b :board/card {{:all ?s}}))
 (view/html (?b :board/titled [:p ?n]) (?b :board/card {{:name ?n}}) (unless (?n = \"Gone\")))"
     ))
     .await?;
@@ -2900,7 +2731,7 @@ async fn a_concept_reads_another_that_gathers_by_its_fields() -> Result<()> {
     assert_eq!(page.value(), "{:html [:p \"Back\"]}");
 
     let refused = refusal(&format!(
-        "{SCORES}\n{READ}\n(concept (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n :all ?a}}) (unless (?a = #{{}})))"
+        "{SCORES}\n{READ}\n(assert (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n :all ?a}}) (unless (?a = #{{}})))"
     ))?;
     assert!(
         matches!(
@@ -2923,16 +2754,16 @@ async fn a_concept_reads_another_that_gathers_by_its_fields() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_what_a_concept_gathers_in_a_rule_and_a_view() -> Result<()> {
     const GATHERED: &str = r#"
-(claim (:board/scores {:all any :n any}) :app.board/scores)
-(claim (:board/all {:all any}) :app.board/all)
-(claim (:board/counted {:html any}) :app.board/counted)
-(concept (?b :board/scores {:all (distinct ?x) :n (count ?x)})
+(claim :board/scores :the app.board/scores :as {:all any :n any})
+(claim :board/all :the app.board/all :as {:all any})
+(claim :board/counted :the app.board/counted :as {:html any})
+(assert (?b :board/scores {:all (distinct ?x) :n (count ?x)})
   (?b :board/name _) (?b :board/score* ?x))"#;
     let mut replica = Replica::open(&format!(
         "{SCORES}
 {GATHERED}
 (assert (b:2 :board/name \"Away\"))
-(deduce (?b :board/all {{:all ?s}}) (?b :board/scores {{:all ?s :n _}}))
+(assert (?b :board/all {{:all ?s}}) (?b :board/scores {{:all ?s :n _}}))
 (view/html (?b :board/counted [:div [:p ?n] [:ul ... #{{[:li ?x]}}]])
   (?b :board/scores {{:all _ :n ?n}}) (?b :board/score* ?x))"
     ))
@@ -2976,7 +2807,7 @@ async fn it_reads_what_a_concept_gathers_in_a_rule_and_a_view() -> Result<()> {
         "(view/html (?b :board/set [:p ?s]) (?b :board/scores {:all ?s :n _}))",
     ] {
         let refused = refusal(&format!(
-            "{SCORES}\n{GATHERED}\n(claim (:board/set {{:html any}}) :app.board/set)\n{markup}"
+            "{SCORES}\n{GATHERED}\n(claim :board/set :the app.board/set :as {{:html any}})\n{markup}"
         ))?;
         assert!(
             matches!(&refused, Some(Error::Shape(ShapeError::Unspread(_)))),
@@ -2998,16 +2829,17 @@ async fn it_reads_what_a_concept_gathers_in_a_rule_and_a_view() -> Result<()> {
 async fn it_answers_a_concept_asked_with_fields_given() -> Result<()> {
     let mut replica = Replica::open(&format!(
         "{SCORES}
-(claim (:todo/title text) :app.todo/title)
-(claim (:todo/status [:todo :done]) :app.todo/status)
-(claim (:todo/open {{:title text}}) :app.todo/open)
-(claim (:todo/rows {{:html any}}) :app.todo/rows)
-(claim (:board/scores {{:all any :n any}}) :app.board/scores)
-(concept (?t :todo/item {{:status ?s :title ?title}}) (?t :todo/title ?title) (?t :todo/status ?s))
-(concept (?t :todo/open {{:title ?x}}) (?t :todo/item {{:status :todo :title ?x}}))
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/status :the app.todo/status :as [:todo :done])
+(claim :todo/open :the app.todo/open :as {{:title text}})
+(claim :todo/rows :the app.todo/rows :as {{:html any}})
+(claim :board/scores :the app.board/scores :as {{:all any :n any}})
+(claim :todo/item :the app.todo/item :as {{:status [:done :todo] :title text}})
+(assert (?t :todo/item {{:status ?s :title ?title}}) (?t :todo/title ?title) (?t :todo/status ?s))
+(assert (?t :todo/open {{:title ?x}}) (?t :todo/item {{:status :todo :title ?x}}))
 (view/html (?b :todo/rows [:ul ... #{{[:li ?x]}}])
   (?b :board/name _) (?t :todo/item {{:status :todo :title ?x}}))
-(concept (?b :board/scores {{:all (distinct ?x) :n (count ?x)}})
+(assert (?b :board/scores {{:all (distinct ?x) :n (count ?x)}})
   (?b :board/name _) (?b :board/score* ?x))
 (assert (t:1 :todo/title \"a\" :todo/status :todo))
 (assert (t:2 :todo/title \"b\" :todo/status :done))"
@@ -3075,11 +2907,13 @@ async fn it_answers_a_concept_asked_with_fields_given() -> Result<()> {
 async fn a_starred_concept_discriminated_by_a_head_constant_narrows_to_it() -> Result<()> {
     let mut replica = Replica::open(
         r#"
-(claim (:doc/draft text) :app.doc/draft)
-(claim (:doc/published text) :app.doc/published)
-(concept (?d :doc/card* {:kind :draft :title ?t}) (?d :doc/draft ?t))
-(concept (?d :doc/card* {:kind :published :title ?t}) (?d :doc/published ?t))
-(concept (?d :doc/drafted* {:title ?t}) (?d :doc/card* {:kind :draft :title ?t}))
+(claim :doc/draft :the app.doc/draft :as text)
+(claim :doc/published :the app.doc/published :as text)
+(claim :doc/card* :the app.doc/card :as {:kind entity :title text})
+(assert (?d :doc/card* {:kind :draft :title ?t}) (?d :doc/draft ?t))
+(assert (?d :doc/card* {:kind :published :title ?t}) (?d :doc/published ?t))
+(claim :doc/drafted* :the app.doc/drafted :as {:title any})
+(assert (?d :doc/drafted* {:title ?t}) (?d :doc/card* {:kind :draft :title ?t}))
 (assert (d:4 :doc/draft "Draft4"))"#,
     )
     .await?;
@@ -3125,10 +2959,11 @@ async fn a_starred_concept_discriminated_by_a_head_constant_narrows_to_it() -> R
 async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narrows() -> Result<()> {
     let mut replica = Replica::open(
         r#"
-(claim (:doc/draft text) :app.doc/draft)
-(claim (:doc/published text) :app.doc/published)
-(concept (?d :doc/card {:kind :draft :title ?t}) (?d :doc/draft ?t))
-(concept (?d :doc/card {:kind :published :title ?t}) (?d :doc/published ?t))
+(claim :doc/draft :the app.doc/draft :as text)
+(claim :doc/published :the app.doc/published :as text)
+(claim :doc/card :the app.doc/card :as {:kind entity :title text})
+(assert (?d :doc/card {:kind :draft :title ?t}) (?d :doc/draft ?t))
+(assert (?d :doc/card {:kind :published :title ?t}) (?d :doc/published ?t))
 (assert (d:4 :doc/draft "Draft4"))"#,
     )
     .await?;
@@ -3163,7 +2998,8 @@ async fn an_unstarred_concept_discriminated_by_a_head_constant_elects_then_narro
 fn it_refuses_a_fold_no_field_takes_in_a_concepts_field() -> Result<()> {
     for word in ["sum", "avg", "count-distinct", "list", "collect"] {
         let text = format!(
-            "{SCORES}\n(concept (?b :board/folded {{:n ({word} ?x)}}) (?b :board/name _) (?b :board/score* ?x))"
+            "{SCORES}\n(claim :board/folded :the app.board/folded :as {{:n any}})
+                       (assert (?b :board/folded {{:n ({word} ?x)}}) (?b :board/name _) (?b :board/score* ?x))"
         );
         let refused = refusal(&text)?;
         assert!(
@@ -3185,13 +3021,13 @@ fn it_refuses_a_fold_no_field_takes_in_a_concepts_field() -> Result<()> {
 #[dialog_common::test]
 async fn it_gathers_every_other_value_beside_a_peers_nan() -> Result<()> {
     let replica = Replica::open(
-        "(claim (:board/name text) :app.board/name)
-(claim (:board/ratio* float) :app.board/ratio)
-(claim (:board/ratios {:all any :n any}) :app.board/ratios)
+        "(claim :board/name :the app.board/name :as text)
+(claim :board/ratio* :the app.board/ratio :as float)
+(claim :board/ratios :the app.board/ratios :as {:all any :n any})
 (assert (b:1 :board/name \"Home\"))
 (assert (b:1 :board/ratio* 0.5))
 (assert (b:1 :board/ratio* 1.5))
-(concept (?b :board/ratios {:all (distinct ?x) :n (count ?x)})
+(assert (?b :board/ratios {:all (distinct ?x) :n (count ?x)})
   (?b :board/name _) (?b :board/ratio* ?x))",
     )
     .await?;
@@ -3229,12 +3065,13 @@ async fn it_gathers_every_other_value_beside_a_peers_nan() -> Result<()> {
 /// order, and where a peer wrote one of them (#1295).
 #[dialog_common::test]
 async fn it_holds_definitions_typing_a_member_otherwise_in_any_document() -> Result<()> {
-    const BASE: &str = "(claim (:doc/n integer) :app.doc/n)
-(claim (:doc/s text) :app.doc/s)
+    const BASE: &str = "(claim :doc/n :the app.doc/n :as integer)
+(claim :doc/s :the app.doc/s :as text)
+(claim :doc/card :the app.doc/card :as {:v any})
 (assert (d:1 :doc/n 3))
 (assert (d:2 :doc/s \"x\"))";
-    const ONE: &str = "(concept (?d :doc/card {:v ?v}) (?d :doc/n ?v))";
-    const TWO: &str = "(concept (?d :doc/card {:v ?v}) (?d :doc/s ?v))";
+    const ONE: &str = "(assert (?d :doc/card {:v ?v}) (?d :doc/n ?v))";
+    const TWO: &str = "(assert (?d :doc/card {:v ?v}) (?d :doc/s ?v))";
     const BOTH: [&str; 2] = ["(d:1 :doc/card {:v 3})", "(d:2 :doc/card {:v \"x\"})"];
     let together = format!("{ONE}\n{TWO}");
     for documents in [vec![together.as_str()], vec![ONE, TWO], vec![TWO, ONE]] {
@@ -3266,16 +3103,16 @@ async fn it_holds_definitions_typing_a_member_otherwise_in_any_document() -> Res
 /// value in the session and in `memory:a`: a title, a rank and an entry
 /// of a keyed relation.
 const OVERRULED: &str = r#"
-(claim (:todo/title text) :app.todo/title)
-(claim (:todo/rank integer) :app.todo/rank)
-(claim (:rec/keyed {text text}) :app.rec.keyed)
-(claim (:rec/keyed-many* {text text}) :app.rec.keyed-many)
-(claim (:rec/one {:a text :b text}) :app.rec/one)
-(claim (:todo/shown {:html any}) :app.todo/shown)
-(claim (:todo/kind text) :app.todo/kind)
-(claim (:todo/none text) :app.todo/none)
-(claim (:todo/poke {:item text}) :app.todo/poke)
-(claim (:todo/seen* text) :app.todo/seen)
+(claim :todo/title :the app.todo/title :as text)
+(claim :todo/rank :the app.todo/rank :as integer)
+(claim :rec/keyed :the app.rec.keyed :as {text text})
+(claim :rec/keyed-many* :the app.rec.keyed-many :as {text text})
+(claim :rec/one :the app.rec/one :as {:a text :b text})
+(claim :todo/shown :the app.todo/shown :as {:html any})
+(claim :todo/kind :the app.todo/kind :as text)
+(claim :todo/none :the app.todo/none :as text)
+(claim :todo/poke :the app.todo/poke :as {:item text})
+(claim :todo/seen* :the app.todo/seen :as text)
 "#;
 
 /// The facts of [`OVERRULED`], `value` and `rank` in `layer`.
@@ -3317,10 +3154,14 @@ async fn a_read_of_one_layer_finds_a_subject_by_what_that_layer_holds() -> Resul
         for find in FINDS {
             let mut replica = Replica::open(&format!(
                 r#"{OVERRULED}
-                   (concept (?t :todo/found {{:kind ?k}}) (?t :todo/kind ?k) {find})
-                   (concept (?t :todo/alone {{:none (option ?n)}}) {find} (?t :todo/none (option ?n)))
-                   (concept (?t :todo/without* {{:x "y"}}) {find} (unless (?t :todo/none "no")))
-                   (concept (?t :todo/unfound {{:kind ?k}}) (?t :todo/kind ?k) (unless (?t :todo/title "mine")))
+                   (claim :todo/found :the app.todo/found :as {{:kind text}})
+                   (assert (?t :todo/found {{:kind ?k}}) (?t :todo/kind ?k) {find})
+                   (claim :todo/alone :the app.todo/alone :as {{:none (option text)}})
+                   (assert (?t :todo/alone {{:none (option ?n)}}) {find} (?t :todo/none (option ?n)))
+                   (claim :todo/without* :the app.todo/without :as {{:x text}})
+                   (assert (?t :todo/without* {{:x "y"}}) {find} (unless (?t :todo/none "no")))
+                   (claim :todo/unfound :the app.todo/unfound :as {{:kind text}})
+                   (assert (?t :todo/unfound {{:kind ?k}}) (?t :todo/kind ?k) (unless (?t :todo/title "mine")))
                    (effect (_ :todo/poke! {{:item ?i}}) @name :app.todo/seeing {find}
                      (assert (?t :todo/seen* ?i)))"#
             ))

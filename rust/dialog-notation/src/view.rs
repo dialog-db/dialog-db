@@ -99,6 +99,8 @@ pub fn text(value: &Value) -> String {
             None => decimal.to_string(),
         },
         Value::Symbol(symbol) => symbol.to_string(),
-        Value::Bytes(_) | Value::Record(_) | Value::Composite(_) => format!("{value:?}"),
+        // As an answer says it: `[1 2]`, `'(app/greet ?who)`.
+        Value::Composite(_) => crate::compile::written(value).to_string(),
+        Value::Bytes(_) | Value::Record(_) => format!("{value:?}"),
     }
 }

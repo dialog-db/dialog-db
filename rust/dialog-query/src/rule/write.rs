@@ -329,9 +329,6 @@ impl Write {
             if self.optional {
                 return refuse("an optional write cannot: a fold of no value is still a value");
             }
-            if matches!(self.layer(), Some(Term::Variable { .. })) {
-                return refuse("needs a layer it names, and this one is a variable");
-            }
         }
         match &self.of {
             Term::Variable { name: Some(_), .. } | Term::Constant(Value::Entity(_)) => {}

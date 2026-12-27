@@ -29,9 +29,10 @@ const HELD: [(&str, &str, &[&str]); 5] = [
 
 /// The claims of every relation read and written here.
 fn claims() -> String {
-    let mut text = String::from("(claim (:w/a any) :mt.w/a) (claim (:w/out* any) :mt.w/out)");
+    let mut text =
+        String::from("(claim :w/a :the mt.w/a :as any) (claim :w/out* :the mt.w/out :as any)");
     for (name, kind, _) in HELD {
-        text.push_str(&format!(" (claim (:w/{name} {kind}) :mt.w/{name})"));
+        text.push_str(&format!(" (claim :w/{name} :the mt.w/{name} :as {kind})"));
     }
     text
 }
@@ -113,7 +114,7 @@ async fn it_matches_reads_of_no_common_type_where_all_are_missing_in_any_order()
                 .submit(&format!("(select (?p :w/a 1) {body})"))
                 .await?;
             notebook
-                .submit(&format!("(deduce (?p :w/out* 1) (?p :w/a 1) {body})"))
+                .submit(&format!("(assert (?p :w/out* 1) (?p :w/a 1) {body})"))
                 .await?;
             let deduced = notebook.submit("(select (?p :w/out* 1))").await?;
             for (rows, _) in [selected, deduced] {
@@ -136,7 +137,7 @@ fn it_refuses_two_number_types_that_may_be_missing_alike_in_any_order() -> Resul
     let mut analyzer = Analyzer::new()?;
     analyzer.applied(&check(&analyzer, &claims()));
     for names in [&["n", "i"][..], &["n", "f"], &["i", "f"], &["n", "i", "f"]] {
-        for form in ["(select (?p :w/a 1) BODY)", "(deduce (?p :w/out* 1) BODY)"] {
+        for form in ["(select (?p :w/a 1) BODY)", "(assert (?p :w/out* 1) BODY)"] {
             let mut said = BTreeSet::new();
             for order in orders(names) {
                 let text = form.replace("BODY", &reads(&order));
@@ -210,16 +211,17 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
             let body = order.join(" ");
             for form in [
                 "",
-                "(concept (?p :c/r* {:t ?t}) BODY)",
-                "(deduce (?p :out/r* ?t) BODY)",
+                "(assert (?p :c/r* {:t ?t}) BODY)",
+                "(assert (?p :out/r* ?t) BODY)",
                 "(deduce {:when #{BODY} :assert #{(?p :out/r* ?t)}})",
             ] {
                 let mut notebook = Notebook::open().await?;
                 notebook
                     .submit(
-                        r#"(claim (:a/t text) :xyz.a/t) (claim (:a/n natural) :xyz.a/n)
-                           (claim (:a/m natural) :xyz.a/m) (claim (:a/b boolean) :xyz.a/b)
-                           (claim (:out/r* text) :xyz.out/r)
+                        r#"(claim :a/t :the xyz.a/t :as text) (claim :a/n :the xyz.a/n :as natural)
+                           (claim :a/m :the xyz.a/m :as natural) (claim :a/b :the xyz.a/b :as boolean)
+                           (claim :out/r* :the xyz.out/r :as text)
+                           (claim :c/r* :the xyz.c/r :as {:t text})
                            (assert (z:1 :a/t "1" :a/n 4 :a/m 4))
                            (assert (z:2 :a/t "2"))
                            (assert (z:3 :a/t "3" :a/n 4))
@@ -228,9 +230,7 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
                     .await?;
                 let ask = match form {
                     "" => format!("(select (?p :a/t ?t) {body})"),
-                    concept if concept.starts_with("(concept") => {
-                        "(select (?p :c/r* {:t ?t}))".to_string()
-                    }
+                    rule if rule.contains(":c/r*") => "(select (?p :c/r* {:t ?t}))".to_string(),
                     _ => "(select (?p :out/r* ?t))".to_string(),
                 };
                 let mut said = Vec::new();
@@ -266,22 +266,26 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
 
 /// What a head says of a variable that `=` ties to one that may be missing
 /// is what it says of that one: a record leaves the member out, a count
-/// counts none, and a head that is the value itself, or a list of it,
-/// concludes nothing. A pair that nothing binds is refused as it was.
+/// counts none, and a list of it concludes nothing. A head that is the value
+/// itself is refused for both, in the map and in the row. A pair that
+/// nothing else says is no condition, and the rule is the one without it.
 #[dialog_common::test]
 async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to() -> Result<()> {
-    let written = async |head: &str, body: &str| -> Result<Vec<String>> {
+    let submitted = async |rule: &str| -> Result<Vec<String>> {
         let mut notebook = Notebook::open().await?;
         notebook
             .submit(
-                r#"(claim (:a/t text) :xyz.a/t) (claim (:a/n natural) :xyz.a/n)
-                   (claim (:out/r* any) :xyz.out/r)
+                r#"(claim :a/t :the xyz.a/t :as text) (claim :a/n :the xyz.a/n :as natural)
+                   (claim :out/r* :the xyz.out/r :as any)
                    (assert (z:1 :a/t "1" :a/n 4)) (assert (z:2 :a/t "2"))"#,
             )
             .await?;
-        let rule = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/r* {head})}}}})");
-        notebook.submitted(&rule).await?;
+        notebook.submitted(rule).await?;
         Ok(notebook.submitted("(select (?p :out/r* ?r))").await?.0)
+    };
+    let written = async |head: &str, body: &str| -> Result<Vec<String>> {
+        let rule = format!("(deduce {{:when #{{{body}}} :assert #{{(?p :out/r* {head})}}}})");
+        submitted(&rule).await
     };
     let read = "(?p :a/t ?t) (?p :a/n (option ?v))";
     for (head, second) in [
@@ -291,8 +295,6 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
         ("[V]", None),
     ] {
         let one = written(&head.replace('V', "?v"), read).await;
-        // A bare head of an optional read is refused before it is a rule,
-        // and one tied to it answers where the value is there.
         if head != "V" {
             let missing = second.map(|value| format!("(z:2 :out/r* {value})"));
             let found = one?;
@@ -305,12 +307,18 @@ async fn it_writes_a_tied_value_that_is_missing_as_it_does_the_one_it_is_tied_to
                 assert_eq!(tied, found, "{head} {tie}");
             }
         } else {
-            let tied = written("?w", &format!("{read} (?v = ?w)")).await?;
-            assert_eq!(tied, ["(z:1 :out/r* 4)"]);
+            let row = format!("(assert (?p :out/r* ?w) {read} (?v = ?w))");
+            let tied = written("?w", &format!("{read} (?v = ?w)")).await;
+            for refused in [one, tied, submitted(&row).await] {
+                let said = format!("{:#}", refused.expect_err("a bare head"));
+                assert!(said.contains("only an optional premise binds"), "{said}");
+            }
         }
     }
-    let unbound = written("?t", "(?p :a/t ?t) (?x = ?y)").await;
-    let said = format!("{:#}", unbound.expect_err("nothing binds ?x or ?y"));
-    assert!(said.contains("do not bind"), "{said}");
+    let plain = written("?t", "(?p :a/t ?t)").await?;
+    assert_eq!(plain.len(), 2, "{plain:?}");
+    assert_eq!(written("?t", "(?p :a/t ?t) (?x = ?y)").await?, plain);
+    let row = submitted("(assert (?p :out/r* ?t) (?p :a/t ?t) (?x = ?y))").await?;
+    assert_eq!(row, plain);
     Ok(())
 }

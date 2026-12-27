@@ -402,9 +402,10 @@ impl SyntaxRules {
         Ok(())
     }
 
-    /// Whether every rule of `operator` was read.
+    /// Whether every rule of `operator` was read. One a host expands itself
+    /// ([`except`](Self::except)) has none to read.
     pub fn holds(&self, operator: &str) -> bool {
-        self.whole.contains(operator)
+        self.whole.contains(operator) || self.kept.contains(operator)
     }
 
     /// The rule of `entity`, on a cycle or not.

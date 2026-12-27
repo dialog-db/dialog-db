@@ -3,11 +3,11 @@
 //!
 //! ```clj
 //! ; one author
-//! (claim (:app/greeting text) :demo.app/greeting)
-//! (concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+//! (claim :app/greeting :the demo.app/greeting :as text)
+//! (assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
 //!   (?form :syntax-form `(app/greet ?who ?text)))
 //! ; another, in another document
-//! (claim (:app/greeting text) :other.app/salute)
+//! (claim :app/greeting :the other.app/salute :as text)
 //! (app/greet person:ada "Hello") ; writes :demo.app/greeting
 //! ```
 //!
@@ -31,7 +31,7 @@
 //! the rule is written ([`unclaimed`]), as far as the template says that the
 //! name is a relation. Any other name with no claim of the author's means what
 //! the document that uses the macro says, and so does a name the form gives. A name a
-//! concept defines is claimed by no one: it is read by its name, in every
+//! view defines is claimed by no one: it is read by its name, in every
 //! document.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,7 +47,7 @@ use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_
 use crate::phase::view::HTML;
 use crate::phase::{self, core::Core};
 use crate::primitive::{QUASIQUOTE, QUOTE};
-use crate::syntax::{Parameters, Said, Syntax};
+use crate::syntax::{Parameters, Said, Syntax, WHILE};
 
 /// The key a rule says its names under.
 pub(super) const NAMES: &str = "names";
@@ -100,7 +100,7 @@ pub(crate) fn is_marked(name: &str) -> bool {
 }
 
 /// `node` with each name in it that `rename` gives another written so: a
-/// keyword, wherever it stands, and the key of a map or of a named part.
+/// keyword, wherever it stands, and the key of a map or of a field.
 fn renamed(node: &Syntax, rename: &mut dyn FnMut(&str) -> Option<String>) -> Syntax {
     match node {
         Syntax::Constant(_) => match node.as_label().and_then(&mut *rename) {
@@ -170,9 +170,7 @@ fn concluded(core: &Core) -> impl Iterator<Item = &Syntax> {
 /// The names the claims in `node` are of: those a template makes.
 fn claims_made(node: &Syntax, made: &mut BTreeSet<String>) {
     if node.applies() == Some("claim")
-        && let Some(head) = node.operand().and_then(|operand| operand.items.first())
-        && let Syntax::Application(relation, _) = head
-        && let Some(name) = relation.as_label()
+        && let Some(name) = phase::claim::claimed(node)
     {
         made.insert(name.to_string());
     }
@@ -236,8 +234,11 @@ impl Named {
             if value.applies() == Some(QUASIQUOTE)
                 && let Some(template) = value.operand().and_then(|of| of.items.first())
             {
-                claims_made(template, &mut named.defined);
-                named.form(template, true);
+                // A template is held with a struct as one part of a call, and
+                // the core forms are read by field.
+                let template = template.clone().folded();
+                claims_made(&template, &mut named.defined);
+                named.form(&template, true);
             }
         }
         named
@@ -283,9 +284,9 @@ impl Named {
             return;
         }
         let items = form.operand().map_or(&[][..], |parts| &parts.items);
-        match form.applies() {
+        match form.word() {
             // The first part names what the form defines.
-            Some(word @ ("concept" | HTML)) => {
+            Some(word @ (WHILE | HTML)) => {
                 if let Some((head, body)) = items.split_first() {
                     self.defined.extend(relations_of(head));
                     if word == HTML {
@@ -385,7 +386,7 @@ pub(super) fn said(core: &Core) -> Result<Option<Vec<Claim>>, Error> {
     let claims = phase::members(names).ok_or_else(|| {
         Error::Refused(format!(
             "`:{NAMES}` {names}: it is the set of the claims of the names a rule's templates \
-             write, `#{{(claim (:app/greeting text) :demo.app/greeting)}}`"
+             write, `#{{(claim :app/greeting :the demo.app/greeting :as text)}}`"
         ))
     })?;
     let claims = claims
@@ -831,7 +832,9 @@ impl Meanings {
     pub(super) fn claims_of(&self, name: &str) -> String {
         let claims = self.meaning(name.trim_start_matches(':'));
         let claims = claims.into_iter().flat_map(|(_, claims)| claims);
-        let claims: Vec<String> = claims.map(|claim| claim.form.to_string()).collect();
+        let claims: Vec<String> = claims
+            .map(|claim| phase::claim::spelled(&claim.form).to_string())
+            .collect();
         claims.join(" ")
     }
 
@@ -854,7 +857,7 @@ impl Meanings {
             told = told.replace(name.trim_end_matches('*'), plain.trim_end_matches('*'));
             if own(relations, &plain).next().is_some() && !self.is_own(name, relations) {
                 let claims: Vec<String> = (claims.iter())
-                    .map(|claim| format!("`{}`", claim.form))
+                    .map(|claim| format!("`{}`", phase::claim::spelled(&claim.form)))
                     .collect();
                 others.push(format!(
                     "`:{plain}` is what the author of the macro claims, {}",

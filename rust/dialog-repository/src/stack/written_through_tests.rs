@@ -2,7 +2,8 @@
 //! that type: an integer 4 over a stored 4.3 changes nothing, since that is
 //! what an integer reads there already, and a 5 replaces it (#1510). In
 //! every layer, whether a commit writes, a concept does, or a rule a command
-//! fires.
+//! fires. And a number retracted through the type takes out the claim a read
+//! through it returns as that number: an integer 4 takes the 4.3.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -11,7 +12,7 @@ use anyhow::Result;
 use dialog_corpus::{Cardinality, Changes, Entity, Statement as _, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
-use dialog_query::concept::descriptor::ConceptDescriptor;
+use dialog_query::concept::descriptor::{ConceptDescriptor, ConceptStatement};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::types::Any;
@@ -21,7 +22,7 @@ use serde_json::json;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::test_repo;
-use crate::{LayerDeclaration, LayerType, Stack};
+use crate::{LayerDeclaration, LayerType, Retractions, Stack};
 use std::slice::from_ref;
 
 const LAYERS: [&str; 4] = ["memory:", "memory:notes", "session:", "session:state"];
@@ -70,8 +71,9 @@ fn cell(lens: Option<&str>, layer: &str) -> Result<ConceptDescriptor> {
     )?)
 }
 
-/// The rule that writes a command's value into the cell through `lens`.
-fn rule(lens: Option<&str>, layer: &str) -> Result<InductiveRule> {
+/// The rule that makes `act`, an `assert!` or a `retract!`, of a command's
+/// value in the cell through `lens`.
+fn rule(act: &str, lens: Option<&str>, layer: &str) -> Result<InductiveRule> {
     let var = |name: &str| json!({ "?": { "name": name } });
     let mut read = json!({ "the": "cmd.put/value" });
     let mut write = json!({ "the": "p/x", "cardinality": "one", "in": layer });
@@ -80,7 +82,7 @@ fn rule(lens: Option<&str>, layer: &str) -> Result<InductiveRule> {
         write["as"] = json!(lens);
     }
     Ok(serde_json::from_value(json!({
-        "assert!": { "with": { "value": write } },
+        act: { "with": { "value": write } },
         "when": [{
             "assert": { "with": {
                 "value": read,
@@ -130,6 +132,20 @@ async fn holding<S: PeerSpace>(
     Ok(stack)
 }
 
+/// The cell's concept of `t:0` with `value`.
+fn statement(lens: Option<&str>, value: &Value, layer: &str) -> Result<ConceptStatement> {
+    let concept = cell(lens, layer)?;
+    let mut statement = match value.clone() {
+        Value::UnsignedInt(number) => concept.create().with("value", number),
+        Value::SignedInt(number) => concept.create().with("value", number),
+        Value::Float(number) => concept.create().with("value", number),
+        other => panic!("{other:?} is no number"),
+    }
+    .build()?;
+    statement.this = entity("t:0");
+    Ok(statement)
+}
+
 /// Writes `value` through `lens` into the cell of `t:0` in `layer`.
 async fn write<S: PeerSpace>(
     stack: &Stack,
@@ -150,42 +166,108 @@ async fn write<S: PeerSpace>(
             kind(lens),
         ),
         Writer::Concept => {
-            let concept = cell(lens, layer)?;
-            let mut statement = match value.clone() {
-                Value::UnsignedInt(number) => concept.create().with("value", number),
-                Value::SignedInt(number) => concept.create().with("value", number),
-                Value::Float(number) => concept.create().with("value", number),
-                other => panic!("{other:?} is no number"),
-            }
-            .build()?;
-            statement.this = entity("t:0");
-            statement.assert(&mut changes);
+            statement(lens, value, layer)?.assert(&mut changes);
         }
         Writer::Command => {
-            stack
-                .transaction()
-                .assert(rule(lens, layer)?)
-                .commit()
-                .publish()
-                .perform(env)
-                .await?;
-            for (the, is) in [
-                ("cmd.put/value", value.clone()),
-                ("cmd.put/target", Value::Entity(entity("t:0"))),
-            ] {
-                changes.associate_in(
-                    entity("channel:"),
-                    the.parse()?,
-                    entity("put:1"),
-                    is,
-                    Cardinality::Many,
-                );
-            }
+            command(
+                stack,
+                env,
+                rule("assert!", lens, layer)?,
+                value,
+                &mut changes,
+            )
+            .await?;
         }
     }
     stack.assert(changes).perform(env).await?;
     stack.settle(env).await?;
     Ok(())
+}
+
+/// Installs `rule`, and puts the command it answers with `value` in
+/// `changes`.
+async fn command<S: PeerSpace>(
+    stack: &Stack,
+    env: &Peer<S, Session>,
+    rule: InductiveRule,
+    value: &Value,
+    changes: &mut Changes,
+) -> Result<()> {
+    stack
+        .transaction()
+        .assert(rule)
+        .commit()
+        .publish()
+        .perform(env)
+        .await?;
+    for (the, is) in [
+        ("cmd.put/value", value.clone()),
+        ("cmd.put/target", Value::Entity(entity("t:0"))),
+    ] {
+        changes.associate_in(
+            entity("channel:"),
+            the.parse()?,
+            entity("put:1"),
+            is,
+            Cardinality::Many,
+        );
+    }
+    Ok(())
+}
+
+/// Retracts `value` through `lens` from the cell of `t:0` in `layer`.
+async fn retract<S: PeerSpace>(
+    stack: &Stack,
+    env: &Peer<S, Session>,
+    writer: Writer,
+    lens: Option<&str>,
+    value: &Value,
+    layer: &str,
+) -> Result<()> {
+    let mut changes = Changes::new();
+    match writer {
+        Writer::Changes => retraction(&mut changes, lens, value, layer)?,
+        Writer::Concept => statement(lens, value, layer)?.retract(&mut changes),
+        Writer::Command => {
+            command(
+                stack,
+                env,
+                rule("retract!", lens, layer)?,
+                value,
+                &mut changes,
+            )
+            .await?;
+        }
+    }
+    stack.assert(changes).perform(env).await?;
+    stack.settle(env).await?;
+    Ok(())
+}
+
+/// Puts the retraction of `value` through `lens` from the cell of `t:0` in
+/// `layer` in `changes`.
+fn retraction(changes: &mut Changes, lens: Option<&str>, value: &Value, layer: &str) -> Result<()> {
+    changes.dissociate_through_in(
+        entity(layer),
+        "p/x".parse()?,
+        entity("t:0"),
+        value.clone(),
+        Cardinality::One,
+        kind(lens),
+    );
+    Ok(())
+}
+
+/// The query of what `t:0` holds of the attribute `value` describes.
+fn reading(value: serde_json::Value) -> Result<PremiseQuery> {
+    let mut terms = Parameters::new();
+    terms.insert("this".into(), Term::Constant(Value::Entity(entity("t:0"))));
+    terms.insert("value".into(), Term::<Any>::var("value"));
+    let premise = Premise::Assert(Proposition::Concept(ConceptQuery {
+        predicate: serde_json::from_value(json!({ "with": { "value": value } }))?,
+        terms,
+    }));
+    Ok(PremiseQuery::new(vec![premise], ["value"])?)
 }
 
 /// Every value the cell of `t:0` holds in `layer`, as it is stored.
@@ -194,16 +276,7 @@ async fn held<S: PeerSpace>(
     env: &Peer<S, Session>,
     layer: &str,
 ) -> Result<Vec<Value>> {
-    let mut terms = Parameters::new();
-    terms.insert("this".into(), Term::Constant(Value::Entity(entity("t:0"))));
-    terms.insert("value".into(), Term::<Any>::var("value"));
-    let premise = Premise::Assert(Proposition::Concept(ConceptQuery {
-        predicate: serde_json::from_value(json!({
-            "with": { "value": { "the": "p/x", "cardinality": "many", "in": layer } }
-        }))?,
-        terms,
-    }));
-    let query = PremiseQuery::new(vec![premise], ["value"])?;
+    let query = reading(json!({ "the": "p/x", "cardinality": "many", "in": layer }))?;
     let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
     let mut values: Vec<Value> = rows
         .iter()
@@ -435,5 +508,178 @@ async fn it_restores_the_number_a_typed_write_left() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// What a cell holds, the type retracted through, the number retracted, and
+/// what the cell then holds.
+fn retracted() -> Vec<Case> {
+    vec![
+        // An integer reads 4.3 as 4 and -4.3 as -5, so those go.
+        (vec![float(4.3)], Some("integer:"), integer(4), vec![]),
+        (vec![float(4.3)], Some("natural:"), natural(4), vec![]),
+        (vec![float(-4.3)], Some("integer:"), integer(-5), vec![]),
+        // It reads no 5 there, and no -4.
+        (
+            vec![float(4.3)],
+            Some("integer:"),
+            integer(5),
+            vec![float(4.3)],
+        ),
+        (
+            vec![float(-4.3)],
+            Some("integer:"),
+            integer(-4),
+            vec![float(-4.3)],
+        ),
+        // A float and a claim of any value take the number itself only.
+        (
+            vec![float(4.3)],
+            Some("float:"),
+            float(4.0),
+            vec![float(4.3)],
+        ),
+        (vec![float(4.3)], None, natural(4), vec![float(4.3)]),
+        (vec![float(4.3)], Some("float:"), float(4.3), vec![]),
+        // Of two an integer reads as 4, the newest goes, which a read
+        // returns, and the other is read next.
+        (
+            vec![float(4.3), float(4.7)],
+            Some("integer:"),
+            integer(4),
+            vec![float(4.3)],
+        ),
+        (
+            vec![float(4.7), float(4.3)],
+            Some("integer:"),
+            integer(4),
+            vec![float(4.7)],
+        ),
+        // The integer reads the newer 5.1 as 5 here, so no 4 was read.
+        (
+            vec![float(4.3), float(5.1)],
+            Some("integer:"),
+            integer(4),
+            vec![float(4.3), float(5.1)],
+        ),
+        // A natural does not see the newer -4.3, and reads the 4.3.
+        (
+            vec![float(4.3), float(-4.3)],
+            Some("natural:"),
+            natural(4),
+            vec![float(-4.3)],
+        ),
+    ]
+}
+
+/// Every retraction in every layer by every writer.
+async fn retracts_through_the_type<S: PeerSpace>(
+    peers: &(Peer<S, Session>, Peer<S>),
+) -> Result<()> {
+    let env = &peers.0;
+    let mut wrong = Vec::new();
+    for (before, lens, value, after) in retracted() {
+        for layer in LAYERS {
+            for writer in WRITERS {
+                let stack = holding(peers, &before, layer).await?;
+                retract(&stack, env, writer, lens, &value, layer).await?;
+                let found = held(&stack, env, layer).await?;
+                if !alike(&found, &after) {
+                    wrong.push(format!(
+                        "{value:?} through {lens:?} from {before:?} in {layer} by {writer:?}: \
+                         {found:?}, not {after:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// #1510: a number retracted through a claim's type takes out the claim the
+/// type reads as that number, and nothing else.
+#[dialog_common::test]
+async fn it_retracts_what_the_type_reads_as_the_number() -> Result<()> {
+    retracts_through_the_type(&test_session_with_peer().await).await
+}
+
+/// The same on the filesystem provider, which the web has none of; there
+/// [`it_retracts_what_the_type_reads_as_the_number`] covers it.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_retracts_what_the_type_reads_as_the_number_on_disk() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    retracts_through_the_type(&filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A retraction and a write of one cell in one commit come out in order: the
+/// integer 4 written after the 4.3 went is a 4, which is how one who reads
+/// integers writes a 4 there. A transaction reads the same before it is
+/// committed, and its caller is told that the retraction took a fact.
+#[dialog_common::test]
+async fn it_writes_the_number_a_retraction_before_it_made_room_for() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    let lens = Some("integer:");
+    for (number, then, after) in [
+        (4, Some(4), vec![natural(4)]),
+        (4, None, vec![]),
+        // No 5 is there, and the 4 then leaves the 4.3.
+        (5, Some(4), vec![float(4.3)]),
+    ] {
+        for layer in LAYERS {
+            let at = format!("{number} then {then:?} in {layer}");
+            let stack = holding(&peers, &[float(4.3)], layer).await?;
+            let mut changes = Changes::new();
+            retraction(&mut changes, lens, &integer(number), layer)?;
+            if let Some(then) = then {
+                statement(lens, &integer(then), layer)?.assert(&mut changes);
+            }
+            let retractions = Retractions::new();
+            let transaction = stack.transaction().integrate(changes).tell(&retractions);
+
+            let query = reading(json!({ "the": "p/x", "cardinality": "many", "in": layer }))?;
+            let rows: Vec<PremiseRow> = transaction
+                .query()
+                .select(query)
+                .perform(env)
+                .try_vec()
+                .await?;
+            let read: Vec<Value> = rows
+                .iter()
+                .filter_map(|row| row.get("value").cloned())
+                .collect();
+            assert!(alike(&read, &after), "{at}, read: {read:?}, not {after:?}");
+
+            transaction.commit().publish().perform(env).await?;
+            stack.settle(env).await?;
+            let found = held(&stack, env, layer).await?;
+            assert!(alike(&found, &after), "{at}: {found:?}, not {after:?}");
+            let told = retractions.take();
+            let told: Vec<_> = told
+                .iter()
+                .map(|told| (told.fact.is.reads_as(&integer(number)), told.held))
+                .collect();
+            assert_eq!(told, [(true, number == 4)], "{at}");
+        }
+    }
+    Ok(())
+}
+
+/// A retraction through the type in a session layer that holds no number of
+/// the cell hides the 4.3 the primary holds beneath it, which stays stored.
+#[dialog_common::test]
+async fn it_hides_the_number_beneath_a_session_layer() -> Result<()> {
+    let peers = test_session_with_peer().await;
+    let env = &peers.0;
+    let stack = holding(&peers, &[float(4.3)], "memory:").await?;
+    let lens = Some("integer:");
+    retract(&stack, env, Writer::Changes, lens, &integer(4), "session:").await?;
+    let query = reading(json!({ "the": "p/x", "as": "float:" }))?;
+    let rows: Vec<PremiseRow> = stack.query().select(query).perform(env).try_vec().await?;
+    assert!(rows.is_empty(), "hidden: {rows:?}");
+    let beneath = stack.primary().stack().perform(env).await?;
+    assert_eq!(held(&beneath, env, "memory:").await?, [float(4.3)]);
     Ok(())
 }

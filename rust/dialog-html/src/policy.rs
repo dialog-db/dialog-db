@@ -574,7 +574,7 @@ mod tests {
             "[:a {:href [\"https://example.org/\" ?n]}]",
             "[:a {:href \"#top\"}]",
             "[:div {:style \"display: block;\" :class ?c :title ?t} ?text]",
-            "[:button {:on/click (todo/add text: ?t)} \"Add\"]",
+            "[:button {:on/click (todo/add {:text ?t})} \"Add\"]",
         ] {
             assert!(read(text).is_ok(), "{text}: {:?}", read(text));
         }
@@ -808,7 +808,7 @@ mod tests {
         for text in [
             "[:div [:section [:article [:h2 ?t] [:p ?x] [:ul [:li [:span ?s]]] [:ol [:li ?y]]]]]",
             "[:a {:href [\"/n/\" ?n]} [:img {:src [\"/i/\" ?n] :alt ?t}]]",
-            "[:form [:button {:on/click (todo/add text: ?t)} \"Add\"]]",
+            "[:form [:button {:on/click (todo/add {:text ?t})} \"Add\"]]",
             "[:table [:tr [:td ?x]]]",
             "[:video {:poster [\"/p/\" ?n]}]",
             "[:example-notebook [:notebook-save] [:view-source ?s] [:example-table] [:example-notebook-index]]",

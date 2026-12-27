@@ -180,6 +180,9 @@ pub struct TypeEnv {
     seen: BTreeMap<String, Kind>,
     /// What the premises hold each of those as ([`Self::lowered`]).
     met: BTreeMap<String, Kind>,
+    /// The type the head sees each variable the premises meet in as, of a
+    /// lowered body ([`Self::lowered`]).
+    met_as: BTreeMap<String, Kind>,
     /// The variables of the head that stand for a record or a collection it
     /// makes, each made by an equality among the premises ([`Self::makes`]).
     made: BTreeSet<String>,
@@ -641,6 +644,7 @@ impl TypeEnv {
             tied,
             typed_slots,
             met,
+            met_as: BTreeMap::new(),
             apart,
             seen,
             made,
@@ -1542,6 +1546,27 @@ impl TypeEnv {
         }
     }
 
+    /// The variables a concept read of `premises` binds through `float:`.
+    fn read_as_floats(premises: &[Premise]) -> HashSet<String> {
+        let float = Primitive::from(ValueType::Float);
+        let mut floats = HashSet::new();
+        for premise in premises {
+            let Premise::Assert(Proposition::Concept(query)) = premise else {
+                continue;
+            };
+            for (field, term) in query.terms.iter() {
+                let way =
+                    field_kind(&query.predicate, field).and_then(|kind| kind.number_reading());
+                if let Some((name, way)) = term.name().zip(way)
+                    && way.primitive_part() == float
+                {
+                    floats.insert(name.to_string());
+                }
+            }
+        }
+        floats
+    }
+
     /// The variables an optional attribute read of `premises` binds its
     /// value to, a read whose whole value may be missing
     /// (`OptionalAttributeQuery`). A negated premise types nothing.
@@ -2252,6 +2277,11 @@ impl TypeEnv {
         &self.seen
     }
 
+    /// The type the head sees the variable `name` of a lowered body as.
+    pub(crate) fn met_as(&self, name: &str) -> Option<&Kind> {
+        self.met_as.get(name)
+    }
+
     /// Whether `premise` makes a record or a collection of the head: what it
     /// holds is concluded, so each number of it is what its type sees
     /// ([`Self::seen`]).
@@ -2305,7 +2335,10 @@ impl TypeEnv {
             )))
         }));
         let mut types = self.clone();
-        types.seen.clear();
+        types.met_as = mem::take(&mut types.seen)
+            .into_iter()
+            .map(|(name, kind)| (met(&name), kind))
+            .collect();
         for (name, kind) in mem::take(&mut types.met) {
             types.by_name.insert(met(&name), kind);
         }

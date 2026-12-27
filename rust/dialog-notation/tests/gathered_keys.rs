@@ -11,9 +11,10 @@ mod session;
 use session::Notebook;
 
 const CLAIMED: &str = "
-    (claim (:z/title text) :app.z/title)
-    (claim (:z/log {text entity}) :app.z.log)
-    (claim (:z/tag* text) :app.z/tag)";
+    (claim :z/title :the app.z/title :as text)
+    (claim :z/log :the app.z.log :as {text entity})
+    (claim :z/tag* :the app.z/tag :as text)
+    (claim :z/keys :the app.z/keys :as any)";
 
 /// `page:1` holds `e:1` under two keys, and `e:2` under one.
 const HELD: &str = "
@@ -38,7 +39,7 @@ async fn read(fields: &str, more: &str, asked: &str) -> Result<[Vec<String>; 2]>
     notebook.submit(HELD).await?;
     notebook
         .submit(&format!(
-            "(concept (?p :z/keys {fields}) (?p :z/title _) (?p :z/log {{?k ?m}}) {more})"
+            "(assert (?p :z/keys {fields}) (?p :z/title _) (?p :z/log {{?k ?m}}) {more})"
         ))
         .await?;
     let select = &format!("(select (page:1 :z/keys {asked}))");

@@ -14,8 +14,7 @@
 use super::settle::{premise_of, terms, terms_of};
 use super::write::{member, shape};
 use super::{
-    Comparison, Constraint, Fact, Fold, Gathered, Layer, Member, Pick, Premise, Shape, Term,
-    WriteError,
+    Comparison, Constraint, Fact, Fold, Gathered, Layer, Member, Premise, Shape, Term, WriteError,
 };
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeSet, HashMap};
@@ -48,15 +47,11 @@ pub(super) fn once(when: &mut Vec<Member>, written: &BTreeSet<String>) -> Result
             }
             here.is_some_and(|place| !place.named)
         };
-        let premise = premise_of(held);
-        if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
-            premise
-            && blank(LAYER)
-        {
-            *layer = Layer::Unsaid;
-        }
+        // A layer stays the variable it is: with `_` the read would find what
+        // rules conclude too. Its place comes before those of the terms.
+        blank(LAYER);
         let mut at = LAYER;
-        terms(premise, &mut |term, _| {
+        terms(premise_of(held), &mut |term, _| {
             at += 1;
             if let Term::Variable { kind, .. } = term
                 && blank(at)
@@ -163,14 +158,13 @@ impl Rule {
             rule.uses[variable].places += index;
             places.push(index);
         };
-        if let Premise::Fact(Fact { layer, pick, .. })
-        | Premise::Gathered(Gathered { layer, pick, .. }) = premise
+        if let Premise::Fact(Fact { layer, .. }) | Premise::Gathered(Gathered { layer, .. }) =
+            premise
             && let Layer::Variable(name) = &*layer
         {
-            // This one is asked for in each layer, and with `_` in all of them
-            // together. Under `unless` the two say the same.
-            let open = !holds || *pick == Pick::Many;
-            place(self, name, LAYER, open);
+            // This one reads the facts stored in each layer, and `_` what
+            // rules conclude beside them.
+            place(self, name, LAYER, false);
             *layer = Layer::Unsaid;
         }
         let mut stands = LAYER;

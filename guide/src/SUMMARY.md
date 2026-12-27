@@ -14,5 +14,6 @@
 - [Queries](./queries.md)
 - [Layers and Commands](./layers.md)
 - [Definitions](./definitions.md)
+- [Metaprogramming](./metaprogramming.md)
 
 [Looking Ahead](./ahead.md)

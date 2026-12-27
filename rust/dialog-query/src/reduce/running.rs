@@ -30,10 +30,11 @@
 //! What a running value gives is otherwise the row
 //! [`Reduce::fold_rows`] gives for the same rows: every fold above is a
 //! function of the multiset of its present inputs, and each keeps
-//! exactly what that function needs.
+//! exactly what that function needs. The one thing it leaves out is what a
+//! computed value stands as: the rows a standing fold keeps carry no
+//! standing, and nothing elects among what it gives.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use super::{Aggregator, Input, Reduce, ReduceEntry, encode, order, prefers};
 use crate::corpus::Value;
@@ -179,13 +180,7 @@ impl Running {
         };
         for (entry, accumulator) in reduce.entries.iter().zip(&mut self.entries) {
             let input = match row.lookup(&entry.input) {
-                Ok(Binding::Present(value)) => {
-                    let standing = entry
-                        .input
-                        .name()
-                        .and_then(|variable| row.standing_of(variable));
-                    (value, standing, row.layers())
-                }
+                Ok(Binding::Present(value)) => Input::of(entry, value, row),
                 // An absent input is skipped by every fold.
                 Ok(Binding::Absent) => continue,
                 Err(_) => return false,
@@ -234,18 +229,7 @@ impl Running {
                     row.bind(&out, value)?
                 }
                 Accumulator::Extreme { chosen, .. } => match chosen {
-                    Some(((value, standing, layers), _)) => {
-                        row.bind(&out, value.clone())?;
-                        row.read_from_each(layers);
-                        // A chosen value stands as the fact it was bound
-                        // from, as a fold of the rows cites it.
-                        if let Some(standing) = standing {
-                            row.cite_variable_standing(
-                                &Arc::from(entry.field.as_str()),
-                                standing.clone(),
-                            );
-                        }
-                    }
+                    Some((chosen, _)) => chosen.bind(&entry.field, &mut row)?,
                     None => row.bind_absent(&out)?,
                 },
             }
@@ -273,7 +257,7 @@ impl Accumulator {
                 true
             }
             Accumulator::Distinct(values) => {
-                let bytes = input.0.identity_key();
+                let bytes = input.value.identity_key();
                 match step {
                     Step::Add => *values.entry(bytes).or_insert(0) += 1,
                     Step::Remove => match values.get_mut(&bytes) {
@@ -287,7 +271,7 @@ impl Accumulator {
                 true
             }
             Accumulator::Sum { positive, negative } => {
-                let value = match input.0 {
+                let value = match input.value {
                     Value::UnsignedInt(value) => match i128::try_from(value) {
                         Ok(value) => value,
                         Err(_) => return false,
@@ -309,10 +293,10 @@ impl Accumulator {
                 }
             }
             Accumulator::Extreme { chosen, held } => {
-                let Ok(bytes) = encode(&input.0) else {
+                let Ok(bytes) = encode(&input.value) else {
                     return false;
                 };
-                let Some(((value, standing, layers), chosen_bytes)) = chosen.as_ref() else {
+                let Some((held_input, chosen_bytes)) = chosen.as_ref() else {
                     return match step {
                         Step::Add => {
                             *chosen = Some((input, bytes));
@@ -325,21 +309,21 @@ impl Accumulator {
                 // Every value kept orders against the chosen one, so the
                 // group's values are all of one variant and a fold of its
                 // rows refuses none of them.
-                if order(&input.0, value).is_none() {
+                if order(&input.value, &held_input.value).is_none() {
                     return false;
                 }
-                let candidate = (&input.0, input.1.as_ref());
-                let incumbent = (value, standing.as_ref());
+                let candidate = (&input.value, input.standing.as_ref());
+                let incumbent = (&held_input.value, held_input.standing.as_ref());
                 let ahead = prefers(entry, None, candidate, incumbent);
                 let behind = prefers(entry, None, incumbent, candidate);
                 // What a fold of the rows keeps between the two: its
                 // choice over every row is the greatest under one total
-                // order (the value, its standing, its bytes, then the
-                // layers it was read from), so taking rows one at a time
-                // chooses the same.
+                // order (the value, its standing, its bytes, then how new
+                // its row is), so taking rows one at a time chooses the
+                // same.
                 let tied = chosen_bytes
                     .cmp(&bytes)
-                    .then_with(|| input.2.preference(layers));
+                    .then_with(|| input.newer.cmp(&held_input.newer));
                 let same = !ahead && !behind && tied.is_eq();
                 let wins = ahead || (!behind && tied.is_gt());
                 match step {
@@ -373,7 +357,6 @@ mod tests {
 
     use super::*;
     use crate::reduce::ReduceEntry;
-    use dialog_corpus::{Entity, LayerId};
 
     fn row(group: &str, value: Option<Value>) -> Match {
         let mut row = Match::new();
@@ -458,7 +441,6 @@ mod tests {
             Aggregator::Min,
             Aggregator::Max,
         ];
-        let layers: [Entity; 2] = ["session:".parse()?, "memory:a".parse()?];
         let mut random = Random(0x5eed_0001);
         let mut stepped = 0;
         for aggregator in aggregators {
@@ -469,13 +451,7 @@ mod tests {
                 for step in 0..300 {
                     let add = rows.is_empty() || random.below(3) != 0;
                     let changed = if add {
-                        let mut added = row("a", values[random.below(values.len())].clone());
-                        for layer in &layers[..random.below(3)] {
-                            added.read_from(Some(LayerId::of(layer)));
-                        }
-                        if random.below(2) == 0 {
-                            added.read_from(Some(LayerId::of(&layers[1])));
-                        }
+                        let added = row("a", values[random.below(values.len())].clone());
                         rows.push(added.clone());
                         added
                     } else {
@@ -501,14 +477,6 @@ mod tests {
                     }
                     if let Some(value) = &value {
                         let expected = folded(&reduce, &rows);
-                        let whole = reduce.clone().fold_rows(&rows);
-                        if let (Some(row), Ok(whole)) = (value.finish(&reduce)?, whole) {
-                            assert_eq!(
-                                row.layers().as_slice(),
-                                whole[0].layers().as_slice(),
-                                "{aggregator}, step {step}: the layers of the row chosen"
-                            );
-                        }
                         match running(&reduce, value)? {
                             Some(binding) => assert_eq!(
                                 Ok(Some(binding)),
