@@ -19093,8 +19093,7 @@ and names the rule.
 
 ### Compatibility and migration
 
-- The least key in a set (#1561) rewrites nothing a replica stores. A stored
-  view shows the least key from the first time this release draws it.
+- The least key in a set (#1561) rewrites nothing a replica stores.
 - A form that holds `...` among the parts of a list, a set or a call, with
   or without a backtick before it, has another value, and so another
   entity, when this release reads its text. No release before this one
