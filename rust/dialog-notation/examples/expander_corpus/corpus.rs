@@ -75,8 +75,8 @@ pub const CORPUS: &[Macro] = &[
         name: "view",
         source: "tests/view.rs, tests/query_word.rs (`app/query`)",
         old: r#"(deduce {:when #{(expand (app/view ?head ?premise))}
-         :assert #{(syntax (concept ?head ?premise))}} @name :app/view)"#,
-        new: r#"(concept (?f :syntax-expansion* `(concept ?head ?premise))
+         :assert #{(syntax (assert ?head ?premise))}} @name :app/view)"#,
+        new: r#"(assert (?f :syntax-expansion* `(assert ?head ?premise))
   (?f :syntax-form `(app/view ?head ?premise)))"#,
         waits: None,
         cases: &[
@@ -102,8 +102,8 @@ pub const CORPUS: &[Macro] = &[
         name: "memo-kind",
         source: "tests/notation.rs (`app/memo-kind` twice, `app/my-kind` twice)",
         old: r#"(deduce {:when #{(expand (app/memo-kind ?name))}
-         :assert #{(syntax (concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}} @name :app/memo-kind)"#,
-        new: r#"(concept (?f :syntax-expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))
+         :assert #{(syntax (assert (?t ?name {:text ?x}) (?t :memo/text ?x)))}} @name :app/memo-kind)"#,
+        new: r#"(assert (?f :syntax-expansion* `(assert (?t ?name {:text ?x}) (?t :memo/text ?x)))
   (?f :syntax-form `(app/memo-kind ?name)))"#,
         waits: None,
         cases: &[
@@ -117,7 +117,7 @@ pub const CORPUS: &[Macro] = &[
         source: "src/check.rs, tests/descriptions.rs (`app/declare-text`)",
         old: r#"(deduce {:when #{(expand (app/memo-claim ?rel ?the))}
          :assert #{(syntax (claim (?rel text) ?the))}} @name :app/memo-claim)"#,
-        new: r#"(concept (?f :syntax-claim* `(claim (?rel text) ?the))
+        new: r#"(assert (?f :syntax-claim* `(claim (?rel text) ?the))
   (?f :syntax-form `(app/memo-claim ?rel ?the)))"#,
         waits: None,
         cases: &[same(
@@ -130,7 +130,7 @@ pub const CORPUS: &[Macro] = &[
         source: "tests/display_macro.rs (`app/frob`)",
         old: r#"(deduce {:when #{(expand (app/frob ?r ?the))}
          :assert #{(syntax (claim (?r {:page entity}) {:the ?the}))}} @name :command)"#,
-        new: r#"(concept (?f :syntax-claim* `(claim (?r {:page entity}) {:the ?the}))
+        new: r#"(assert (?f :syntax-claim* `(claim (?r {:page entity}) {:the ?the}))
   (?f :syntax-form `(app/frob ?r ?the)))"#,
         waits: None,
         cases: &[same(
@@ -157,11 +157,11 @@ pub const CORPUS: &[Macro] = &[
         name: "pair",
         source: "tests/notation.rs (`app/pair` twice)",
         old: r#"(deduce {:when #{(expand (app/pair ?a ?b))}
-         :assert #{(syntax (concept (?t ?a ?x) (?t :c/k ?x)))
+         :assert #{(syntax (assert (?t ?a ?x) (?t :c/k ?x)))
                    (syntax (deduce {:when #{(?t :c/k ?x)}
                                     :assert #{(?t ?b ?x)} :name ?b}))}} @name :app/pair)"#,
         new: r#"(deduce {:when #{(?f :syntax-form `(app/pair ?a ?b))}
-         :assert #{(?f :syntax-expansion* `(concept (?t ?a ?x) (?t :c/k ?x)))
+         :assert #{(?f :syntax-expansion* `(assert (?t ?a ?x) (?t :c/k ?x)))
                    (?f :syntax-expansion* `(deduce {:when #{(?t :c/k ?x)}
                                                     :assert #{(?t ?b ?x)}}))}})"#,
         waits: None,
@@ -172,10 +172,10 @@ pub const CORPUS: &[Macro] = &[
         source: "tests/notation.rs (`app/mc`, four tests)",
         old: r#"(deduce {:when #{(expand (app/mc ?n ?f ?a))}
          :assert #{(syntax (claim (?n {:x natural}) ?f))
-                   (syntax (concept (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)"#,
+                   (syntax (assert (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)"#,
         new: r#"(deduce {:when #{(?g :syntax-form `(app/mc ?n ?f ?a))}
          :assert #{(?g :syntax-expansion* `(claim (?n {:x natural}) ?f))
-                   (?g :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}})"#,
+                   (?g :syntax-expansion* `(assert (?t ?a ?y) (?t :c/k ?y)))}})"#,
         waits: None,
         cases: &[same("a claim and a concept", "(app/mc :k/a :xyz.k/a :k/b)")],
     },
@@ -183,11 +183,11 @@ pub const CORPUS: &[Macro] = &[
         name: "both",
         source: "tests/retract_rule.rs",
         old: r#"(deduce {:when #{(expand (app/both ?a ?b))}
-         :assert #{(syntax (concept (?t ?a {:m ?y}) (?t :c/k ?y)))
-                   (syntax (concept (?t ?b {:m ?y}) (?t :c/k ?y)))}} @name :both)"#,
+         :assert #{(syntax (assert (?t ?a {:m ?y}) (?t :c/k ?y)))
+                   (syntax (assert (?t ?b {:m ?y}) (?t :c/k ?y)))}} @name :both)"#,
         new: r#"(deduce {:when #{(?f :syntax-form `(app/both ?a ?b))}
-         :assert #{(?f :syntax-expansion* `(concept (?t ?a {:m ?y}) (?t :c/k ?y)))
-                   (?f :syntax-expansion* `(concept (?t ?b {:m ?y}) (?t :c/k ?y)))}})"#,
+         :assert #{(?f :syntax-expansion* `(assert (?t ?a {:m ?y}) (?t :c/k ?y)))
+                   (?f :syntax-expansion* `(assert (?t ?b {:m ?y}) (?t :c/k ?y)))}})"#,
         waits: None,
         cases: &[
             same("two concepts", "(app/both :k/w* :k/z*)"),
@@ -202,10 +202,10 @@ pub const CORPUS: &[Macro] = &[
                              (?item ?flag ?was)
                              (?was boolean-not ?flipped)
                              (assert (?item ?flag ?flipped))))}} @name :grocery/toggle)"#,
-        new: r#"(concept (?f :syntax-expansion* `(effect (_ ?command {:item ?item})
-                                   (?item ?flag ?was)
-                                   (?was boolean-not ?flipped)
-                                   (assert (?item ?flag ?flipped))))
+        new: r#"(assert (?f :syntax-expansion* `(effect (_ ?command {:item ?item})
+                                  (?item ?flag ?was)
+                                  (?was boolean-not ?flipped)
+                                  (assert (?item ?flag ?flipped))))
   (?f :syntax-form `(app/toggle ?flag ?command)))"#,
         waits: None,
         cases: &[same(
@@ -220,9 +220,9 @@ pub const CORPUS: &[Macro] = &[
          :assert #{(syntax (assert (card:a :card/title "one")))}} @name :app/title)
 (deduce {:when #{(expand (app/title ?c))}
          :assert #{(syntax (assert (?c :card/title "two")))}} @name :app/title-one)"#,
-        new: r#"(concept (?f :syntax-expansion* `(assert (card:a :card/title "one")))
+        new: r#"(assert (?f :syntax-expansion* `(assert (card:a :card/title "one")))
   (?f :syntax-form `(app/title)))
-(concept (?f :syntax-expansion* `(assert (?c :card/title "two")))
+(assert (?f :syntax-expansion* `(assert (?c :card/title "two")))
   (?f :syntax-form `(app/title ?c)))"#,
         waits: None,
         cases: &[
@@ -241,9 +241,9 @@ pub const CORPUS: &[Macro] = &[
          :assert #{(syntax (assert (card:a :card/title "one")))}} @name :app/one)
 (deduce {:when #{(expand (app/title*))}
          :assert #{(syntax (assert (card:b :card/title "two")))}} @name :app/two)"#,
-        new: r#"(concept (?f :syntax-expansion* `(assert (card:a :card/title "one")))
+        new: r#"(assert (?f :syntax-expansion* `(assert (card:a :card/title "one")))
   (?f :syntax-form `(app/title*)))
-(concept (?f :syntax-expansion* `(assert (card:b :card/title "two")))
+(assert (?f :syntax-expansion* `(assert (card:b :card/title "two")))
   (?f :syntax-form `(app/title*)))"#,
         waits: None,
         cases: &[same("two rules take one form", "(app/title*)")],
@@ -255,9 +255,9 @@ pub const CORPUS: &[Macro] = &[
          :assert #{(syntax (assert (?x :grocery/done true)))}} @name :mark)
 (deduce {:when #{(expand (app/mark ?x ... _))}
          :assert #{(syntax (assert (?x :grocery/done false)))}} @name :mark-many)"#,
-        new: r#"(concept (?f :syntax-expansion* `(assert (?x :grocery/done true)))
+        new: r#"(assert (?f :syntax-expansion* `(assert (?x :grocery/done true)))
   (?f :syntax-form `(app/mark ?x)))
-(concept (?f :syntax-expansion* `(assert (?x :grocery/done false)))
+(assert (?f :syntax-expansion* `(assert (?x :grocery/done false)))
   (?f :syntax-form `(app/mark ?x ... _)))"#,
         waits: None,
         cases: &[
@@ -288,17 +288,17 @@ pub const CORPUS: &[Macro] = &[
         new: r#"(deduce {:when #{(?f :syntax-form `(app/both ?form))}
          :assert #{(?f :syntax-expansion* ?form)
                    (?f :syntax-expansion* `(assert (app:main :app/title "Home")))}})
-(concept (?f :syntax-expansion* `(app/both ?form))
+(assert (?f :syntax-expansion* `(app/both ?form))
   (?f :syntax-form `(app/nest ?form)))"#,
         waits: None,
         cases: &[
             same(
                 "the form given and one more",
-                "(app/both (concept (?p :app/name {:t ?t}) (?p :app/title ?t)))",
+                "(app/both (assert (?p :app/name {:t ?t}) (?p :app/title ?t)))",
             ),
             same(
                 "through another macro",
-                "(app/nest (concept (?p :app/name {:t ?t}) (?p :app/title ?t)))",
+                "(app/nest (assert (?p :app/name {:t ?t}) (?p :app/title ?t)))",
             ),
             same(
                 "a macro inside its own use",
@@ -311,7 +311,7 @@ pub const CORPUS: &[Macro] = &[
         source: "tests/display_macro.rs (`app/page`)",
         old: r#"(deduce {:when #{(expand (app/page ?p ?t ?m))}
          :assert #{(syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}} @name :page)"#,
-        new: r#"(concept (?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))
+        new: r#"(assert (?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))
   (?f :syntax-form `(app/page ?p ?t ?m)))"#,
         waits: None,
         cases: &[
@@ -331,10 +331,10 @@ pub const CORPUS: &[Macro] = &[
         source: "tests/display_macro.rs (`app/pages`)",
         old: r#"(deduce {:when #{(expand (app/pages ?p ?t ?m))}
          :assert #{(syntax (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
-                   (syntax (concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)"#,
+                   (syntax (assert (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)"#,
         new: r#"(deduce {:when #{(?f :syntax-form `(app/pages ?p ?t ?m))}
          :assert #{(?f :syntax-expansion* `(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
-                   (?f :syntax-expansion* `(concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}})"#,
+                   (?f :syntax-expansion* `(assert (?p :app/aside {:html ?m}) (?p :app/title ?t)))}})"#,
         waits: None,
         cases: &[same("a view and a concept", "(app/pages ?p ?t [:h2 ?t])")],
     },
@@ -342,7 +342,7 @@ pub const CORPUS: &[Macro] = &[
         name: "go-page",
         source: "tests/display_macro.rs (`app/go-page`)",
         old: r#"(deduce {:when #{(expand (app/go-page ?p ?t ?m))}
-         :assert #{(syntax (claim (:app/go {:page entity}) :demo.app/go))
+         :assert #{(syntax (claim :app/go :the demo.app/go :as {:page entity}))
                    (syntax (view/html (?p :app/page ?m) (?p :app/title ?t)))}} @name :go-page)"#,
         new: r#"(deduce {:when #{(?f :syntax-form `(app/go-page ?p ?t ?m))}
          :assert #{(?f :syntax-expansion* `(claim (:app/go {:page entity}) :demo.app/go))
@@ -359,7 +359,7 @@ pub const CORPUS: &[Macro] = &[
         old: r#"(deduce {:when #{(expand (app/panel ?p))}
          :assert #{(syntax (view/html (?p :app/aside [:h1 {:onclick (:app/open! {:page ?p})} ?t])
                              (?p :app/title ?t)))}} @name :panel)"#,
-        new: r#"(concept (?f :syntax-expansion*
+        new: r#"(assert (?f :syntax-expansion*
              `(view/html (?p :app/aside [:h1 {:onclick (:app/open! {:page ?p})} ?t])
                 (?p :app/title ?t)))
   (?f :syntax-form `(app/panel ?p)))"#,
@@ -375,13 +375,13 @@ pub const CORPUS: &[Macro] = &[
          :assert #{(refusal ?who "is a list, and a greeting names someone" :app/list-greeted)}} @name :app/greet)
 (deduce {:when #{(expand (app/greet ?who))}
          :assert #{(refusal ?who "is not greeted yet")}} @name :app/greet)"#,
-        new: r#"(concept (?f :syntax-error* {:at ?who :reason "is a keyword, and a greeting names someone"})
+        new: r#"(assert (?f :syntax-error* {:at ?who :reason "is a keyword, and a greeting names someone"})
   (?f :syntax-form `(app/greet ?who))
   (keyword ?who))
-(concept (?f :syntax-error* {:at ?who :reason "is a list, and a greeting names someone"})
+(assert (?f :syntax-error* {:at ?who :reason "is a list, and a greeting names someone"})
   (?f :syntax-form `(app/greet ?who))
   (list ?who))
-(concept (?f :syntax-error* {:at ?who :reason "is not greeted yet"})
+(assert (?f :syntax-error* {:at ?who :reason "is not greeted yet"})
   (?f :syntax-form `(app/greet ?who))
   (unless (keyword ?who))
   (unless (list ?who)))"#,
@@ -402,7 +402,7 @@ pub const CORPUS: &[Macro] = &[
         new: r#"(deduce {:when #{(?f :syntax-form `(app/twice ?a))}
          :assert #{(?f :syntax-expansion* `(assert ?a))
                    (?f :syntax-expansion* `(frobnicate ?a))}})
-(concept (?f :syntax-expansion* `(frobnicate ?x))
+(assert (?f :syntax-expansion* `(frobnicate ?x))
   (?f :syntax-form `(app/nothing ?x)))"#,
         waits: None,
         cases: &[
@@ -422,11 +422,11 @@ pub const CORPUS: &[Macro] = &[
          :assert #{(syntax (app/deepen [[[[[[[[?x]]]]]]]]))}} @name :deepen)
 (deduce {:when #{(expand (app/again ?x))}
          :assert #{(syntax (app/again ?x))}} @name :again)"#,
-        new: r#"(concept (?f :syntax-expansion* `(app/grow [?x ?x]))
+        new: r#"(assert (?f :syntax-expansion* `(app/grow [?x ?x]))
   (?f :syntax-form `(app/grow ?x)))
-(concept (?f :syntax-expansion* `(app/deepen [[[[[[[[?x]]]]]]]]))
+(assert (?f :syntax-expansion* `(app/deepen [[[[[[[[?x]]]]]]]]))
   (?f :syntax-form `(app/deepen ?x)))
-(concept (?f :syntax-expansion* `(app/again ?x))
+(assert (?f :syntax-expansion* `(app/again ?x))
   (?f :syntax-form `(app/again ?x)))"#,
         waits: None,
         cases: &[
@@ -507,11 +507,11 @@ pub const CORPUS: &[Macro] = &[
         cases: &[
             same(
                 "a short name",
-                "(concept (?i :grocery/item {:name ?n :done ?d}) (?i :grocery/name ?n) (?i :grocery/done ?d))",
+                "(assert (?i :grocery/item {:name ?n :done ?d}) (?i :grocery/name ?n) (?i :grocery/done ?d))",
             ),
             Case {
                 what: "a relation in full",
-                form: "(concept (?i :demo.grocery/entry {:name ?n}) (?i :grocery/name ?n))",
+                form: "(assert (?i :demo.grocery/entry {:name ?n}) (?i :grocery/name ?n))",
                 respelled: None,
                 decided: Some(Decided {
                     forms: Some(
@@ -524,12 +524,12 @@ pub const CORPUS: &[Macro] = &[
             },
             same(
                 "a starred relation in full",
-                "(concept (?i :demo.grocery/label* ?n) (?i :grocery/name ?n))",
+                "(assert (?i :demo.grocery/label* ?n) (?i :grocery/name ?n))",
             ),
             same("no premise", "(concept (item:1 :grocery/kind \"fruit\"))"),
             same(
                 "a head of two relations",
-                "(concept (?i {:grocery/a ?n :grocery/b ?n}) (?i :grocery/name ?n))",
+                "(assert (?i {:grocery/a ?n :grocery/b ?n}) (?i :grocery/name ?n))",
             ),
         ],
     },
@@ -541,7 +541,7 @@ pub const CORPUS: &[Macro] = &[
         waits: None,
         cases: &[Case {
             what: "markup bound by an equality",
-            form: "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
+            form: "(assert (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
             respelled: None,
             decided: Some(Decided {
                 forms: Some(
@@ -562,12 +562,12 @@ pub const CORPUS: &[Macro] = &[
         cases: &[
             same(
                 "the greatest",
-                "(concept (?t :todo/best {:rank (max ?rank) :title ?title})
+                "(assert (?t :todo/best {:rank (max ?rank) :title ?title})
   (?t :todo/rank* ?rank) (?t :todo/title ?title))",
             ),
             same(
                 "the least",
-                "(concept (?t :todo/first {:rank (min ?rank) :title ?title})
+                "(assert (?t :todo/first {:rank (min ?rank) :title ?title})
   (?t :todo/rank* ?rank) (?t :todo/title ?title))",
             ),
         ],
@@ -581,12 +581,12 @@ pub const CORPUS: &[Macro] = &[
         cases: &[
             refused(
                 "a head and premises",
-                "(deduce (?i :item/fresh ?n) (?i :item/name ?n) (?i :item/tag* \"new\"))",
+                "(assert (?i :item/fresh ?n) (?i :item/name ?n) (?i :item/tag* \"new\"))",
                 "#1625: `concept` is the written form, and `deduce` takes a map",
             ),
             refused(
                 "several heads",
-                "(deduce* [(?i :item/named ?n) (?i :item/known ?n)] (?i :item/name ?n))",
+                "(deduce {:when #{(?i :item/name ?n)} :assert #{(?i :item/named ?n) (?i :item/known ?n)}})",
                 "#1625: `deduce*` is removed; the map form concludes several facts",
             ),
             same(
@@ -675,55 +675,55 @@ const CORE_FORM_CASES: &[Case] = &[
 /// form writes is no longer chosen by the order of rules, so both are
 /// read into the same facts of the form.
 const CORE_FORM: &str = r#"
-(claim (:app.do/assert* any) :app.do.form/assert)
-(claim (:app.do/retract* any) :app.do.form/retract)
-(claim (:app.do/derive* any) :app.do.form/derive)
-(claim (:app.do/writes* boolean) :app.do.form/writes)
-(claim (:app.do/derives* boolean) :app.do.form/derives)
+(claim :app.do/assert* :the app.do.form/assert :as any)
+(claim :app.do/retract* :the app.do.form/retract :as any)
+(claim :app.do/derive* :the app.do.form/derive :as any)
+(claim :app.do/writes* :the app.do.form/writes :as boolean)
+(claim :app.do/derives* :the app.do.form/derives :as boolean)
 
-(concept (?f :app.do/assert* ?fact)
+(assert (?f :app.do/assert* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
-(concept (?f :app.do/retract* ?fact)
+(assert (?f :app.do/retract* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
-(concept (?f :app.do/derive* ?fact)
+(assert (?f :app.do/derive* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(derive ?fact)))
-(concept (?f :app.do/assert* ?fact)
+(assert (?f :app.do/assert* ?fact)
   (?f :syntax-form `(app/do {:assert #{... ?facts} ... _}))
   (?facts collection-member ?fact))
-(concept (?f :app.do/retract* ?fact)
+(assert (?f :app.do/retract* ?fact)
   (?f :syntax-form `(app/do {:retract #{... ?facts} ... _}))
   (?facts collection-member ?fact))
-(concept (?f :app.do/derive* ?fact)
+(assert (?f :app.do/derive* ?fact)
   (?f :syntax-form `(app/do {:deduce #{... ?facts} ... _}))
   (?facts collection-member ?fact))
 
-(concept (?f :app.do/writes* true) (?f :app.do/assert* _))
-(concept (?f :app.do/writes* true) (?f :app.do/retract* _))
-(concept (?f :app.do/derives* true) (?f :app.do/derive* _))
+(assert (?f :app.do/writes* true) (?f :app.do/assert* _))
+(assert (?f :app.do/writes* true) (?f :app.do/retract* _))
+(assert (?f :app.do/derives* true) (?f :app.do/derive* _))
 
-(concept (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts}))
+(assert (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts}))
   (?f :syntax-form `(app/do {:when (option #{... ?premise}) ... _}))
   (?f :app.do/writes* true)
   (?f :app.do/assert* (distinct ?asserts))
   (?f :app.do/retract* (distinct ?retracts)))
-(concept (?f :syntax-deduction* `(deduce {:when #{... ?premise} :assert ?derives}))
+(assert (?f :syntax-deduction* `(deduce {:when #{... ?premise} :assert ?derives}))
   (?f :syntax-form `(app/do {:when (option #{... ?premise}) ... _}))
   (?f :app.do/derives* true)
   (?f :app.do/derive* (distinct ?derives)))
 
-(concept (?f :syntax-expansion* `(app/do {:assert #{... ?fact} :when #{... ?premise}}))
+(assert (?f :syntax-expansion* `(app/do {:assert #{... ?fact} :when #{... ?premise}}))
   (?f :syntax-form `(app/assert-each #{... ?fact} ... ?premise)))
-(concept (?f :syntax-expansion* `(app/do {:retract #{... ?fact} :when #{... ?premise}}))
+(assert (?f :syntax-expansion* `(app/do {:retract #{... ?fact} :when #{... ?premise}}))
   (?f :syntax-form `(app/retract-each #{... ?fact} ... ?premise)))
-(concept (?f :syntax-expansion* `(app/do {:deduce #{... ?fact} :when #{... ?premise}}))
+(assert (?f :syntax-expansion* `(app/do {:deduce #{... ?fact} :when #{... ?premise}}))
   (?f :syntax-form `(app/derive-each #{... ?fact} ... ?premise)))
-(concept (?f :syntax-expansion* `(app/do {:deduce #{?fact} :when #{... ?premise}}))
+(assert (?f :syntax-expansion* `(app/do {:deduce #{?fact} :when #{... ?premise}}))
   (?f :syntax-form `(app/derive ?fact ... ?premise))
   (fact ?fact))
 "#;
@@ -731,50 +731,50 @@ const CORE_FORM: &str = r#"
 /// The `effect` of the prelude with no formula: each part of its body is
 /// told by its shape, and each kind gathered.
 const EFFECT: &str = r#"
-(claim (:syntax.effect/assert* any) :syntax.of.effect/assert)
-(claim (:syntax.effect/retract* any) :syntax.of.effect/retract)
-(claim (:syntax.effect/premise* any) :syntax.of.effect/premise)
-(claim (:syntax.effect/write* any) :syntax.of.effect/write)
-(claim (:syntax.effect/writes* boolean) :syntax.of.effect/writes)
+(claim :syntax.effect/assert* :the syntax.of.effect/assert :as any)
+(claim :syntax.effect/retract* :the syntax.of.effect/retract :as any)
+(claim :syntax.effect/premise* :the syntax.of.effect/premise :as any)
+(claim :syntax.effect/write* :the syntax.of.effect/write :as any)
+(claim :syntax.effect/writes* :the syntax.of.effect/writes :as boolean)
 
-(concept (?f :syntax.effect/assert* ?fact)
+(assert (?f :syntax.effect/assert* ?fact)
   (?f :syntax-form `(effect _ ... ?body))
   (?body collection-member ?part)
   (?part = `(assert ?fact)))
-(concept (?f :syntax.effect/retract* ?fact)
+(assert (?f :syntax.effect/retract* ?fact)
   (?f :syntax-form `(effect _ ... ?body))
   (?body collection-member ?part)
   (?part = `(retract ?fact)))
-(concept (?f :syntax.effect/premise* ?part)
+(assert (?f :syntax.effect/premise* ?part)
   (?f :syntax-form `(effect _ ... ?body))
   (?body collection-member ?part)
   (unless (?f :syntax.effect/write* ?part)))
-(concept (?f :syntax.effect/write* ?part)
+(assert (?f :syntax.effect/write* ?part)
   (?f :syntax-form `(effect _ ... ?body))
   (?body collection-member ?part)
   (?part = `(assert ?fact)))
-(concept (?f :syntax.effect/write* ?part)
+(assert (?f :syntax.effect/write* ?part)
   (?f :syntax-form `(effect _ ... ?body))
   (?body collection-member ?part)
   (?part = `(retract ?fact)))
-(concept (?f :syntax.effect/writes* true) (?f :syntax.effect/assert* _))
-(concept (?f :syntax.effect/writes* true) (?f :syntax.effect/retract* _))
+(assert (?f :syntax.effect/writes* true) (?f :syntax.effect/assert* _))
+(assert (?f :syntax.effect/writes* true) (?f :syntax.effect/retract* _))
 
-(concept (?f :syntax-induction*
-             `(induce {:when #{(?subject ?on ?value) ... ?premise} :assert ?asserts :retract ?retracts :on ?on}))
+(assert (?f :syntax-induction*
+            `(induce {:when #{(?subject ?on ?value) ... ?premise} :assert ?asserts :retract ?retracts :on ?on}))
   (?f :syntax-form `(effect (?subject ?on ?value) ... _))
   (?f :syntax.effect/writes* true)
   (?f :syntax.effect/premise* (distinct ?premise))
   (?f :syntax.effect/assert* (distinct ?asserts))
   (?f :syntax.effect/retract* (distinct ?retracts)))
 
-(concept (?f :syntax-error* {:at ?head :reason "is the head of an effect that writes nothing: its body holds what it writes, `(assert (?todo :todo/status ?next))` or `(retract …)`"})
+(assert (?f :syntax-error* {:at ?head :reason "is the head of an effect that writes nothing: its body holds what it writes, `(assert (?todo :todo/status ?next))` or `(retract …)`"})
   (?f :syntax-form `(effect ?head ... _))
   (?f :syntax-form `(effect (_ _ _) ... _))
   (unless (?f :syntax.effect/writes* true)))
-(concept (?f :syntax-error* {:at ?f :reason "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`"})
+(assert (?f :syntax-error* {:at ?f :reason "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`"})
   (?f :syntax-form `(effect)))
-(concept (?f :syntax-error* {:at ?f :reason "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`"})
+(assert (?f :syntax-error* {:at ?f :reason "has no head: an effect's first part is the fact of its trigger, `(effect (?todo :todo/toggle! {}) @name :app.todo/flip …)`"})
   (?f :syntax-form `(effect _ ... _))
   (unless (?f :syntax-form `(effect (_ _ _) ... _))))
 "#;
@@ -783,10 +783,10 @@ const EFFECT: &str = r#"
 /// (`metaprogramming.md`, "Who may define what"). It gives no claim: what
 /// the record holds follows from the claims its premises read.
 const CONCEPT: &str = r#"
-(deduce {:when #{(?f :syntax-form `(concept (?subject ?relation ?value) ... ?premise))
+(deduce {:when #{(?f :syntax-form `(assert (?subject ?relation ?value) ... ?premise))
                  (keyword ?relation)}
          :assert #{(?f :syntax-expansion* `(deduce {:when #{... ?premise} :assert #{(?subject ?relation ?value)}}))}})
-(concept (?f :syntax-error* {:at ?head :reason "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`"})
-  (?f :syntax-form `(concept ?head ... _))
-  (unless (?f :syntax-form `(concept (_ _ _) ... _))))
+(assert (?f :syntax-error* {:at ?head :reason "is no head of a concept: it is one relation of one subject, `(?t :todo/card {:title ?x})`"})
+  (?f :syntax-form `(assert ?head ... _))
+  (unless (?f :syntax-form `(assert (_ _ _) ... _))))
 "#;

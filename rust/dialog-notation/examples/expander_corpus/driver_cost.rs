@@ -24,20 +24,20 @@ use tokio::runtime::{Builder, Runtime};
 
 /// `app/do` of the corpus, and the forms over it.
 const CORE_FORM: &str = r#"
-(claim (:app.do/assert* any) :app.do.form/assert)
-(claim (:app.do/retract* any) :app.do.form/retract)
-(claim (:app.do/writes* boolean) :app.do.form/writes)
-(concept (?f :app.do/assert* ?fact)
+(claim :app.do/assert* :the app.do.form/assert :as any)
+(claim :app.do/retract* :the app.do.form/retract :as any)
+(claim :app.do/writes* :the app.do.form/writes :as boolean)
+(assert (?f :app.do/assert* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(assert ?fact)))
-(concept (?f :app.do/retract* ?fact)
+(assert (?f :app.do/retract* ?fact)
   (?f :syntax-form `(app/do {:effect #{... ?effects} ... _}))
   (?effects collection-member ?effect)
   (?effect = `(retract ?fact)))
-(concept (?f :app.do/writes* true) (?f :app.do/assert* _))
-(concept (?f :app.do/writes* true) (?f :app.do/retract* _))
-(concept (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts}))
+(assert (?f :app.do/writes* true) (?f :app.do/assert* _))
+(assert (?f :app.do/writes* true) (?f :app.do/retract* _))
+(assert (?f :syntax-induction* `(induce {:when #{... ?premise} :assert ?asserts :retract ?retracts}))
   (?f :syntax-form `(app/do {:when (option #{... ?premise}) ... _}))
   (?f :app.do/writes* true)
   (?f :app.do/assert* (distinct ?asserts))
@@ -48,7 +48,7 @@ const CORE_FORM: &str = r#"
 /// `app/do`.
 fn rule(at: usize) -> String {
     format!(
-        "(concept (?f :syntax-expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
+        "(assert (?f :syntax-expansion* `(app/do {{:effect #{{(assert ?fact)}} :when #{{... ?premise}}}}))
            (?f :syntax-form `(many/w{at} ?fact ... ?premise)))\n"
     )
 }
@@ -61,7 +61,7 @@ fn usage(at: usize, nth: usize) -> Result<Syntax> {
 }
 
 /// The guide's `app/greet`: one step to a core form.
-const GREET: &str = "(concept (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
+const GREET: &str = "(assert (?f :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?f :syntax-form `(app/greet ?who ?text)))\n";
 
 fn greeting(nth: usize) -> Result<Syntax> {

@@ -265,7 +265,7 @@ pub fn declare(trees: &[Syntax], relations: &mut Relations) -> Vec<(usize, Refus
 
 /// What the concepts `trees` define come to, before they are declared
 /// ([`infer`], [`declare_concept`]): the relations each a rule of a
-/// tree's expansion is named for, `(concept …)` written, a rule about
+/// tree's expansion is named for, `(assert …)` written, a rule about
 /// syntax's or `view/html`'s, or a `deduce` with a `:name`, whether it
 /// infers its claim or its expansion holds one; and each claim such a
 /// tree's expansion holds beside its rules, no rule of it owns, declared
@@ -478,24 +478,12 @@ fn declare_with(
     for (at, tree) in trees.iter().enumerate() {
         for tree in claims(tree, words) {
             match Claim::read(&tree) {
-                Ok(claim) => match relations.uncardinal(&claim) {
-                    Some(known) => refused.push((
-                        at,
-                        (
-                            Vec::new(),
-                            Error::Uncardinal(
-                                super::claim::spelled(&claim.form).to_string(),
-                                super::claim::spelled(&known.form).to_string(),
-                            ),
-                        ),
-                    )),
-                    None => match relations.supplants(&claim) {
-                        Some(error) => refused.push((at, (Vec::new(), error))),
-                        None => {
-                            declared.push((at, claim.clone()));
-                            relations.declare(claim);
-                        }
-                    },
+                Ok(claim) => match relations.supplants(&claim) {
+                    Some(error) => refused.push((at, (Vec::new(), error))),
+                    None => {
+                        declared.push((at, claim.clone()));
+                        relations.declare(claim);
+                    }
                 },
                 Err(refusal) => refused.push((at, refusal)),
             }
@@ -875,7 +863,15 @@ fn declare_concept(
         }
         None => {
             let value = resolve::concept_value(&head.form, &when, &core.when, relations);
-            if relations.has_concept(name, &value) {
+            // What it gives is held to a claim that has its members, as any
+            // write through it is, where its head is resolved.
+            let members = |claim: &Claim| match (&claim.value, &value) {
+                (Type::Record(declared), Type::Record(given)) => given
+                    .iter()
+                    .all(|(member, _)| declared.iter().any(|(name, _)| name == member)),
+                _ => true,
+            };
+            if relations.declared(name).iter().any(members) {
                 return Ok(None);
             }
             let claim = super::claim::to_declare(name, &value.form().to_string());
@@ -1488,16 +1484,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             if !refused {
                 if let Some((mut claim, (fold, domain, name))) = heads.remove(&at) {
                     let the = format!("{domain}/{name}");
-                    let named = super::fold::named(
-                        &fold,
-                        &the,
-                        &mut claim,
-                        &mut laid,
-                        asked.as_mut(),
-                        relations,
-                    )
-                    .map_err(|error| (Path::new(), error))
-                    .and_then(|named| Ok((named, Claim::read(&claim)?)));
+                    let named =
+                        super::fold::named(&fold, &the, &mut claim, &mut laid, asked.as_mut())
+                            .map_err(|error| (Path::new(), error))
+                            .and_then(|named| Ok((named, Claim::read(&claim)?)));
                     match named {
                         Ok((named, claim)) => {
                             relations.declare_transient(claim, named.clone());
@@ -1509,7 +1499,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                         }
                     }
                 } else {
-                    for (read, stored) in super::fold::renamed_by_rule(&mut laid, relations) {
+                    for (read, stored) in super::fold::renamed_by_rule(&mut laid) {
                         relations.store_fold(read, stored);
                     }
                 }

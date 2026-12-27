@@ -14,9 +14,9 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim (:v/f float) :xyz.v/f)
-(claim (:v/i integer) :xyz.v/i)
-(claim (:v/n natural) :xyz.v/n)"#;
+(claim :v/f :the xyz.v/f :as float)
+(claim :v/i :the xyz.v/i :as integer)
+(claim :v/n :the xyz.v/n :as natural)"#;
 
 /// `number` written out with a point, `1.0e-46` and not `1e-46`.
 fn pointed(number: f64) -> String {

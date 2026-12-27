@@ -387,7 +387,6 @@ fn word(error: &Error) -> &str {
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
         Error::Cardinality(..) => "cardinality",
-        Error::Uncardinal(..) => "uncardinal",
         Error::Mistyped(..) => "mistyped",
         Error::EventType(..) => "event-type",
         Error::Starred(_) => "starred",
@@ -544,7 +543,7 @@ mod tests {
     fn it_analyzes_the_forms_together_each_said_at_its_place() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
         let forms: Vec<Value> = parse(
-            "(claim (:t/name text) :xyz.t/name)
+            "(claim :t/name :the xyz.t/name :as text)
              (select (?x :t/name ?n))",
         )?
         .iter()
@@ -580,8 +579,8 @@ mod tests {
             Ok(said(
                 &analyzer,
                 &[
-                    value("(claim (:t/name text) :xyz.t/name)")?,
-                    value("(claim (:t/loud text) :xyz.t/loud)")?,
+                    value("(claim :t/name :the xyz.t/name :as text)")?,
+                    value("(claim :t/loud :the xyz.t/loud :as text)")?,
                     value(text)?,
                 ],
             )
@@ -589,7 +588,7 @@ mod tests {
             .map(|row| (cell(row, "code").clone(), cell(row, "path").clone()))
             .collect())
         };
-        let rule = "(deduce (?t :t/loud ?x) (?t :t/name ?x)";
+        let rule = "(assert (?t :t/loud ?x) (?t :t/name ?x)";
         let path = |of: &str| {
             data::tuple(vec![Value::String(of.into())]).expect("a path of one segment encodes")
         };
@@ -602,7 +601,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            rows("(deduce (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
+            rows("(assert (?t :t/loud ?x) (?t :t/name ?x @name :a/b))")?.as_slice(),
             [(Value::String(code), _)] if code == "misplaced-said"
         ));
 

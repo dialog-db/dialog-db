@@ -412,17 +412,15 @@ impl Facts {
         self.scan_within(&Window::new(&selector), Row::clone)
     }
 
-    /// The numbers the cell `the` of `of` holds, the one a read returns last.
-    fn numbers(&self, the: &Relation, of: &Entity) -> Vec<Value> {
+    /// The values the cell `the` of `of` holds, the one a read returns last.
+    fn values(&self, the: &Relation, of: &Entity) -> Vec<Value> {
         let rows = self.cell(of, the).into_iter();
-        let numbers = rows.filter(|row| row.fact.is.data_type().is_number());
         Cardinality::ordered(
-            numbers
-                .map(|row| {
-                    let standing = row.standing();
-                    (row.fact.is, Some(standing))
-                })
-                .collect(),
+            rows.map(|row| {
+                let standing = row.standing();
+                (row.fact.is, Some(standing))
+            })
+            .collect(),
         )
     }
 
@@ -873,13 +871,13 @@ impl Frozen {
         }
     }
 
-    /// What `changes` does to the line, a retraction through a number type
-    /// as one of the fact held here that the type reads as the number.
-    /// Where the line holds none it hides the number itself beneath: a
-    /// commit, which reads what is beneath, names that fact before.
+    /// What `changes` does to the line, a retraction as one of each fact
+    /// held here that it takes ([`Changes::name_retracted`]). Where the line
+    /// holds none it hides the value itself beneath: a commit, which reads
+    /// what is beneath, names that fact before.
     fn instructions(&self, mut changes: Changes) -> Vec<Instruction> {
         for (the, of) in changes.cells_retracted_through() {
-            changes.name_retracted(&the, &of, self.facts.numbers(&the, &of));
+            changes.name_retracted(&the, &of, self.facts.values(&the, &of));
         }
         changes.into_instructions()
     }
@@ -1377,9 +1375,9 @@ impl Ephemeral {
         self.state.read().now.scan(selector)
     }
 
-    /// The numbers the cell `the` of `of` holds, the one a read returns last.
-    pub(crate) fn numbers(&self, the: &Relation, of: &Entity) -> Vec<Value> {
-        self.state.read().now.facts.numbers(the, of)
+    /// The values the cell `the` of `of` holds, the one a read returns last.
+    pub(crate) fn values(&self, the: &Relation, of: &Entity) -> Vec<Value> {
+        self.state.read().now.facts.values(the, of)
     }
 
     /// What `take` makes of each fact of attribute `the` this line holds, in
