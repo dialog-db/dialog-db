@@ -387,22 +387,35 @@ impl<'a> Ways<'a> {
             let asked = self.names(&premises);
             premises.extend(self.comes_by(&part.from, &asked, &theirs));
             // A condition may be about something that a part above it finds,
-            // but for a list beside this that shows it.
+            // but for a list beside this that shows it. Then this finds it
+            // as that part would: by the way there from what it stands on,
+            // and with all that is said of what is found on it.
+            let had = self.names(&taken);
+            let from: BTreeSet<String> = part.from.0.union(&part.from.1).cloned().collect();
+            let settled = determined(&from, self.premises, self.functional);
+            let mut found: BTreeSet<String> = BTreeSet::new();
             loop {
                 let bound = premises.union(&taken).copied();
                 let bound = self.names(&bound.filter(|premise| self.binds[*premise]).collect());
                 let mut open = self.names(&premises);
                 open.retain(|name| !bound.contains(name) && !part.known.contains(name));
+                open.extend(found.iter().cloned());
                 let finds = |premise: &usize| {
                     let above = owners[*premise].is_some_and(|owner| owner != at);
                     let names = &self.read[*premise];
-                    above && self.binds[*premise] && names.iter().any(|name| open.contains(name))
+                    let new = !premises.contains(premise) && !taken.contains(premise);
+                    let about = names.iter().any(|name| open.contains(name));
+                    new && above && self.binds[*premise] && about
                 };
-                let more: Vec<usize> = (0..self.premises.len()).filter(finds).collect();
+                let more: BTreeSet<usize> = (0..self.premises.len()).filter(finds).collect();
                 if more.is_empty() {
                     break;
                 }
+                let names = self.names(&more);
                 premises.extend(more);
+                premises.extend(self.comes_by(&part.from, &names, &theirs));
+                found.extend(names);
+                found.retain(|name| !settled.contains(name) && !had.contains(name));
             }
             // What a row shows is read by it, also where nothing ties it to
             // another thing: first what nothing determines, as what reads
