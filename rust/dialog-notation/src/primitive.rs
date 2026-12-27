@@ -382,8 +382,9 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
             };
             let Some((of, by)) = read else {
                 return Err(Error::Refused(format!(
-                    "{node} folds one thing: `(count ?t)`, or `(list ?t :by ?position)`, the \
-                     one fold that takes the position it orders by"
+                    "{node} folds one thing: `(count ?t)`, or one thing by another: `(list ?t :by \
+                     ?position)` in that order, `(max ?t :by ?rank)` and `(min ?t :by ?rank)` \
+                     the one of the greatest or the least"
                 )));
             };
             Term::Fold {
@@ -403,15 +404,30 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     })
 }
 
-/// What the fold `node` lists and the position it orders it by, where it is
-/// `(list ?t :by ?position)`.
+/// What the fold `node` is of and what it goes by, where it says both: `(list
+/// ?t :by ?position)`, `(max ?t :by ?rank)` or `(min ?t :by ?rank)`.
 pub(crate) fn listed(node: &Syntax) -> Option<(&Syntax, &Syntax)> {
-    let operand = node.operand().filter(|_| node.applies() == Some(LIST))?;
+    let operand = node
+        .operand()
+        .filter(|_| matches!(node.applies(), Some(LIST | "max" | "min")))?;
     match operand.items.as_slice() {
         [of, by, position] if operand.terms.is_empty() && by.as_label() == Some("by") => {
             Some((of, position))
         }
         _ => None,
+    }
+}
+
+/// What the fold `node` picks one of, where it is `(max ?t)`, `(max ?t :by
+/// ?rank)`, or a `min` of either: the fold's value is one of the values of
+/// ?t.
+pub(crate) fn picked(node: &Syntax) -> Option<&Syntax> {
+    let operand = node
+        .operand()
+        .filter(|_| matches!(node.applies(), Some("max" | "min")))?;
+    match operand.items.as_slice() {
+        [of] if operand.terms.is_empty() => Some(of),
+        _ => listed(node).map(|(of, _)| of),
     }
 }
 
