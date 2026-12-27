@@ -14,6 +14,61 @@ says how to cut a release.
 
 ## Unreleased
 
+### The short `deduce` is refused, and `concept` is warned of
+
+[#2045](https://github.com/dialog-db/dialog-db/pull/2045), for
+[#1625](https://github.com/dialog-db/dialog-db/issues/1625) and
+[#1982](https://github.com/dialog-db/dialog-db/issues/1982).
+
+A rule has one short form, `(assert HEAD premise…)`, and one written out,
+`(deduce {:when #{premise…} :assert #{fact…}})`.
+
+What this changes for you:
+
+- `(deduce HEAD premise…)` and `(deduce* [HEAD…] premise…)` are refused,
+  `Error::Retired`. The message shows the same rule: written with `assert`, or
+  as a map where the rule concludes several facts, names no entity, has a
+  `:name`, or ties a number by `=`.
+- `(assert HEAD … (?n = 4))` puts the number in the place of `?n`, as `concept`
+  did, and a `deduce` keeps the two apart. Under a claim of `integer` a stored
+  `4.3` is found by the `deduce` and not by the `assert`, until
+  [#1592](https://github.com/dialog-db/dialog-db/issues/1592). So such a rule
+  keeps its answers as a map.
+- `concept` is still read as `assert` is, and each form that writes it is
+  warned of. Whoever uses a stored macro whose template writes it is not.
+- `scripts/respell-rules.py PATH…` rewrites both words, to a map where one is
+  needed. `scripts/respell-claims.py PATH…` rewrites claims to `(claim :a/b
+  :the x.a/b :as text)`. Every text of the repository is rewritten so.
+- What is said of a rule, `@name :app/open` among it, is stored for an `assert`
+  as it was for a `concept`: of the rule, and of the relation it concludes. The
+  short `deduce` stored it of the rule alone, as the map does.
+- A name among the parts of an `assert`, `:name :app/open`, is refused by
+  `Error::NameWithin`, which says to write `@name`. It was refused as a key
+  written twice.
+- A macro whose template writes the short `deduce` or `deduce*` is refused where
+  it is defined, with the same message.
+
+Why: `assert` says what the short `deduce` said, so one of the two was one word
+too many to learn.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and a stored rule runs as before, in whichever
+  form it was written.
+- A rule written with `concept` or `(deduce HEAD premise…)` has the identity it
+  had when it is written in its new form, so writing it again stores no second
+  one.
+- One exception: a `deduce*` whose premises tie a variable by `=`, to a text or
+  to another variable. It kept the `=` as a premise. A map puts what is tied in
+  its place, as `assert` does, so it is another rule. A replica that holds the
+  old one and is given the new one holds both, until the old one is retracted.
+  The message says so of such a rule, and `scripts/respell-rules.py` lists each
+  it rewrites. The old identity can no longer be written. A few such rules, with
+  a variable tied twice, are refused as a map.
+- A stored macro whose template writes the short `deduce` is refused where it is
+  used, with the message above, and nothing else is affected. Define it again to
+  replace it.
+
 ### A rule about syntax may say `:in :memory`
 
 [#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
@@ -66,6 +121,10 @@ What this changes for you:
   store the fact.
 - An `assert` in an `effect` is as it was: it stores its fact, and has no
   premises of its own.
+- A rule concludes through the claim of its relation as any write does: an
+  entry into a keyed claim, `(assert (?item :grocery/aisle* {?name "dairy"})
+  …)`, was refused with "no claim with its record is declared". What the claim
+  cannot hold is refused by what is wrong with it.
 - A `concept` with no premise has no `assert` that says the same. Markup that
   is always shown is written `(view/html HEAD)`.
 - `scripts/respell-rules.py PATH…` rewrites text in the older word, and lists
@@ -78,6 +137,11 @@ how a claim comes to hold.
 
 #### Compatibility and migration
 
+- A rule keeps its identity through the change of spelling, so nothing stored is
+  rewritten and there is nothing to run. A stored macro whose template writes
+  `(deduce HEAD premise…)` is refused where it is used. No release ships
+  `dialog-notation`, so only a replica written from `main` or an integration
+  branch may hold one: define the macro again.
 - Nothing stored is rewritten. A rule is one entity under either word, since
   the word is not in what is stored.
 - A macro whose template writes `concept` holds that word as data. Rewriting
@@ -540,8 +604,8 @@ What this changes for you:
   `Error::BlankInput` in the notation. In the Rust API it is
   `TypeError::BlankInput`, from the compile of a rule and from
   `PremiseQuery::new`.
-- `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose fallback or result is a
-  blank, run as before.
+- `(?a = _)`, `(?l = [_ 1])`, and a `coalesce` whose result is a blank, run as
+  before.
 
 Why: what a check accepts has to run, and no rule another replica stored may stop
 a read.
@@ -1875,6 +1939,32 @@ parts of a call) had no form short of a rule for each length. The syntax
 rules need it for a pattern or a template written once for each part, and
 any rule over a list of records needs it as much.
 
+### A `coalesce` refuses a blank as its fallback
+
+[#2030](https://github.com/dialog-db/dialog-db/pull/2030), for [#1647](https://github.com/dialog-db/dialog-db/issues/1647).
+
+`({:source ?a :fallback _} coalesce ?b)` was accepted. A blank has no value to
+fall back to, so a row whose source has none was dropped.
+
+What this changes for you:
+
+- It is `Error::BlankInput` at the check, in every form that holds premises,
+  asserted or under `unless`.
+- To drop the rows that have no value, ask for the value: `(?e :c/v ?a)` in place
+  of `(?e :c/v (option ?a))`, with no `coalesce`.
+- The Rust API takes such a `coalesce` as before, and a stored rule that holds
+  one answers as before. The text of that rule can not be submitted again as it
+  is.
+- A stored macro whose template writes a blank fallback can no longer be used: the
+  form that uses it is refused with the same error, until the macro is replaced.
+
+Why: a fallback that gives nothing is a mistake its author can cure, and it lost
+rows silently.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+
 ### A list pattern says the last items of a list
 
 A list pattern (`dialog-query`, `ListPattern`) may name items after its run:
@@ -2235,6 +2325,36 @@ accepted has to be one that is read back.
   stored it is a rule that answered nothing, such as `1 + 2` times `1.5`. 0.5.0
   also stores a body reads first, and typed it so before it took a rule, so no
   store of 0.5.0 holds one it could not read back.
+
+### An effect on a derived relation costs what a commit changed, not what the relation holds
+
+[#1837](https://github.com/dialog-db/dialog-db/pull/1837), for [#1398](https://github.com/dialog-db/dialog-db/issues/1398).
+
+An effect whose trigger a rule derives was evaluated over the whole relation,
+before the commit and after it, to find the rows that came to hold. It is
+evaluated at the entities the commit can have moved a row at.
+
+What this changes for you:
+
+- With 6,000 titles and a label derived from each, the first commit after a
+  pull of one title takes 2 round trips and 3 blocks, where it took 4 and 50.
+  With 60,000 it takes 4 and 5, where it took 12 and 428, and a title written
+  locally takes about 1 ms, where it took about a second.
+- The relation is still read whole where a commit or a pull brings or
+  retracts a rule, where a rule on the way to the trigger reads itself, where
+  a rule reads what another one folds or the `max` or `min` of what another
+  one derives, and where more than 256 documents
+  changed or are reached, or more than 64 through one of them. Where a changed
+  document turns out to be linked from more than 64 others, finding that out
+  takes up to 3 round trips more than before, and up to 4 with two effects.
+
+Why: a local write waited for a read of everything an effect watches, offline
+too.
+
+#### Compatibility and migration
+
+- Nothing stored or synced changes, no rule's identity moves, and there is
+  nothing to run.
 
 ### A window over a keyed list reads the entries of the window, however it is written
 
