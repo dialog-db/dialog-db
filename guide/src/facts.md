@@ -63,7 +63,7 @@ The cardinality an attribute gets unless it says otherwise is one: a read return
 
 Two apps can declare different attributes over the same relation, one reading a quantity as a whole number and another as it is. The facts do not change. Most of this guide can say attribute for both, since the grocery list reads each relation one way. The indexes in the next chapter do too: the relation's place in a key is called the attribute, which is where EAV, AEV and VAE get their A.
 
-Domains that start with `dialog.` are reserved. An app must not assert or retract facts in them, and Dialog rejects a transaction that tries. They are reserved so that Dialog can keep its own things in the same tree as an app's data, as facts, with no risk that the two collide: rules and concepts, the record of each commit, stored assets, and other bookkeeping the later chapters describe.
+Domains that start with `dialog.` are reserved. An app must not assert or retract facts in them, and Dialog rejects a transaction that tries. They are reserved so that Dialog can keep its own things in the same tree as an app's data, as facts, with no risk that the two collide: rules, the record of each commit, stored assets, and other bookkeeping the later chapters describe.
 
 > ℹ️ If you are building something that Dialog itself might adopt one day, do not put it in a `dialog.` domain. Put your own name in front, as in `myorg.dialog.`, so the relation reads `myorg.dialog.presence/cursor`. The facts are yours and cannot collide with anything Dialog adds later, and the name still shows where the idea is meant to end up.
 
@@ -93,7 +93,7 @@ An entity value is how facts link things together. If Bob adds `the demo.grocery
 Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a form can be a value. A backtick before it says so, under an attribute that takes `any` value:
 
 ```clj
-(claim (:shop/request any) :demo.shop/request)
+(claim :shop/request :the demo.shop/request :as any)
 
 (assert (note:1 :shop/request `(shop/buy item:2 2)))
 ```
@@ -101,9 +101,9 @@ Text in Dialog's notation is made of forms, such as `(shop/buy item:2 2)`, and a
 A variable in the form is the value it is bound to. Where a form is read, a variable takes the part that stands in its place, and `... _` takes the parts after it:
 
 ```clj
-(claim (:shop/wanted entity) :demo.shop/wanted)
+(claim :shop/wanted :the demo.shop/wanted :as entity)
 
-(concept (?note :shop/wanted ?item)
+(assert (?note :shop/wanted ?item)
   (?note :shop/request `(shop/buy ?item ... _)))
 ```
 
