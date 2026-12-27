@@ -91,6 +91,10 @@ fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
         "(select (?t :t/level* ?p))",
         "(select (?t :t/level* ?p) (?t :t/size* (max ?n)))",
         "(assert (?t :o/pick {:v (max ?n)}) (?t :t/size* ?n) (?t :t/level* ?p))",
+        "(assert (?t :o/any* 1) (?t :t/size* ?n) (unless (?t :t/size* (max ?n))))",
+        // A case is only what the `unless` reads, and what is elected is any
+        // entity.
+        "(assert (?t :o/pick {:v (max ?e)}) (?t :t/any* ?e) (unless (?t :t/level* ?e)))",
     ] {
         let (refused, kept) = checked(form)?;
         assert!(refused.is_empty(), "{form}: {refused:?}");
