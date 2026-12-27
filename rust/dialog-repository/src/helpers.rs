@@ -564,10 +564,13 @@ impl<P> Counting<P> {
     ///
     /// Unlike [`fetch_chain`](Self::fetch_chain), this does not count two
     /// reads as two because chance answered one of them first. Nor does
-    /// chance decide what the program finds answered when it looks: over one
-    /// tree the count is the same each time. What it asks for may still
-    /// depend on the order of the answers, and so may the trips, so a test
-    /// asks in each ([`Order::ALL`]).
+    /// how soon the store answers decide what the program finds answered
+    /// when it looks. What it asks for may still depend on the order of the
+    /// answers, and so may the trips, so a test asks in each ([`Order::ALL`]).
+    ///
+    /// Two things still make the count vary: another tree, so a test builds
+    /// its own from a fixed seed, and a program that itself asks in another
+    /// order from run to run.
     ///
     /// That a program can go no further is seen by looking, so it goes by
     /// time in three cases:
