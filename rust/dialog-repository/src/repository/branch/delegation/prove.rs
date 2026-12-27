@@ -1494,4 +1494,154 @@ mod tests {
         );
         Ok(())
     }
+
+    /// Put `fact` in the tree of `harness`'s head with a value too large for
+    /// its key, the block that would hold the value stored nowhere.
+    async fn hole(harness: &Harness, fact: &Fact, later: bool) -> Result<()> {
+        use dialog_corpus::{ArchiveDelta, AttributeKey, Datum, EntityKey, State, ValueKey};
+        let (branch, session) = (&harness.branch, &harness.operator);
+        let store = erased(session);
+        let mut head = branch.revision().expect("a head");
+        let tree = crate::Index::at(
+            branch.subject(),
+            dialog_common::Blake3Hash::from(*head.tree.hash()),
+        );
+        let manifest = tree.manifest(&store).await?;
+        let mut datum = Datum::for_fact(fact);
+        let mut version = head.version();
+        if later {
+            version = dialog_corpus::history::Version::new(version.origin, version.edition.successor());
+        }
+        datum.absorb_versions([&version]);
+        let mut edited = tree.edit();
+        for key in [
+            EntityKey::from_fact(fact, &manifest).into_key(),
+            AttributeKey::from_fact(fact, &manifest).into_key(),
+            ValueKey::from_fact(fact, &manifest).into_key(),
+        ] {
+            // `QZ` stands for two bytes that are no text.
+            let mut bytes = key.as_ref().to_vec();
+            if let Some(at) = bytes.windows(2).position(|w| w == b"QZ") { bytes[at..at + 2].copy_from_slice(b"\xff\xfe"); }
+            let key = dialog_corpus::Key::from(bytes);
+            edited = edited.insert(key, State::Added(datum.clone()), &store).await?;
+        }
+        let mut delta = ArchiveDelta::zero();
+        let edited = edited.persist(delta.nodes())?;
+        crate::repository::archive::persist(&branch.subject(), &mut delta, session).await?;
+        head.tree = crate::TreeReference::from(*edited.root().as_bytes());
+        head.signature = dialog_effects::authority::Attest::new(head.payload())
+            .perform(session)
+            .await?;
+        branch.reset(head).perform_unchecked(session).await?;
+        Ok(())
+    }
+
+    /// What the walk says beside a value that is held nowhere. It prints and
+    /// asserts nothing.
+    #[tokio::test]
+    async fn zz_holes() -> Result<()> {
+        let large = || Value::String("x".repeat(20_000));
+        for (what, the, second) in [
+            ("no hole, one grant", None, false),
+            ("another attribute of the grant's entity, one grant", Some("note/body"), false),
+            ("another attribute of the grant's entity, a second grant", Some("note/body"), true),
+            ("the grant's issuer beside the true one, one grant", Some(DELEGATION_ISSUER), false),
+            ("the grant's expiration, a second grant", Some(DELEGATION_EXPIRATION), true),
+        ] {
+            let harness = Harness::new("holes").await?;
+            let (space, holder) = (signer().await, signer().await);
+            harness
+                .retain(delegate(&space, &holder, UcanSubject::Specific(space.did())).await)
+                .await?;
+            let grants = harness.branch.claims()
+                .select(Selector::new().the(DELEGATION_AUDIENCE.parse()?))
+                .to_owned().perform(&harness.operator).await?;
+            futures_util::pin_mut!(grants);
+            let entity = grants.next().await.expect("the grant")?.of;
+            if second {
+                harness.retain(delegate(&space, &holder, UcanSubject::Any).await).await?;
+            }
+            if let Some(the) = the {
+                hole(&harness, &Fact { the: the.parse()?, of: entity, is: large() }, false).await?;
+            }
+            let said = harness.branch.delegations()
+                .prove(holder.did(), scope(&space, &["storage"]))
+                .perform(&harness.operator).await;
+            println!("ZH {what}: {}", match said { Ok(proof) => format!("proves, {} links", proof.proofs().len()), Err(e) => format!("{e:?}").chars().take(230).collect() });
+        }
+        // One cell of a one-valued relation: an older value that reads, and a
+        // later one that is held nowhere.
+        let harness = Harness::new("holes").await?;
+        let cell = |is| Fact { the: "member/role".parse().unwrap(), of: "member:a".parse().unwrap(), is };
+        let sound = dialog_corpus::Instruction::Assert(cell(Value::String("admin".into())), dialog_corpus::Cardinality::One);
+        let other = Fact { the: "member/role".parse()?, of: "member:b".parse()?, is: Value::String("guest".into()) };
+        let other = dialog_corpus::Instruction::Assert(other, dialog_corpus::Cardinality::One);
+        harness.branch.commit(futures_util::stream::iter([sound, other])).perform(&harness.operator).await?;
+        hole(&harness, &cell(large()), true).await?;
+        for (what, of) in [("the cell with the hole", Some("member:a")), ("another cell", Some("member:b")), ("the relation", None)] {
+            let selector = Selector::new().the("member/role".parse()?);
+            let selector = match of { Some(of) => selector.of(of.parse()?), None => selector };
+            let rows = harness.branch.claims().select(selector).to_owned().perform(&harness.operator).await?;
+            futures_util::pin_mut!(rows);
+            let mut said = vec![];
+            while let Some(row) = rows.next().await {
+                said.push(match row { Ok(fact) => format!("{} {}", fact.of, format!("{:?}", fact.is).chars().take(20).collect::<String>()), Err(e) => format!("error {e}") });
+            }
+            println!("ZH select of {what}: {said:?}");
+        }
+        Ok(())
+    }
+
+    /// What the walk says beside a delegation record that a plain commit
+    /// wrote, its facts readable and no envelope behind it.
+    #[tokio::test]
+    async fn zz_planted() -> Result<()> {
+        for (what, issuer, subject_of, command) in [
+            ("nothing", None, true, "/"),
+            ("an issuer that is no DID", Some("nobody"), true, "/"),
+            ("an issuer that is a DID, no envelope", Some("did:key:z6MkffDZCkCTWreg8868fG1FGFogcJj5X6PY93pPcWDn9bob"), true, "/"),
+            ("an issuer that is no DID, any subject", Some("nobody"), false, "/"),
+            ("text that is not UTF-8 on the true grant", Some("QZ"), true, "/"),
+            ("an issuer that is no DID, another command", Some("nobody"), true, "/other"),
+        ] {
+            for second in [false, true] {
+                let mut said = std::collections::BTreeMap::<String, usize>::new();
+                for _ in 0..20 {
+                    let harness = Harness::new("planted").await?;
+                    let (space, holder) = (signer().await, signer().await);
+                    harness.retain(delegate(&space, &holder, UcanSubject::Specific(space.did())).await).await?;
+                    if second { harness.retain(delegate(&space, &holder, UcanSubject::Any).await).await?; }
+                    if let Some(issuer) = issuer {
+                        let entity = dialog_artifacts_entity(&space.did().to_string());
+                        if issuer == "QZ" {
+                            let grants = harness.branch.claims().select(Selector::new().the(DELEGATION_AUDIENCE.parse()?)).to_owned().perform(&harness.operator).await?;
+                            futures_util::pin_mut!(grants);
+                            let of = grants.next().await.expect("the grant")?.of;
+                            hole(&harness, &Fact { the: "note/body".parse()?, of, is: Value::String("QZ".into()) }, false).await?;
+                            let proof = harness.branch.delegations().prove(holder.did(), scope(&space, &["storage"])).perform(&harness.operator).await;
+                            *said.entry(match proof { Ok(_) => "proves".into(), Err(e) => format!("{e:?}").chars().take(120).collect() }).or_default() += 1;
+                            continue;
+                        }
+                        let facts = [
+                            (DELEGATION_AUDIENCE, holder.did().to_string()),
+                            (DELEGATION_ISSUER, issuer.to_string()),
+                            (DELEGATION_SUBJECT, if subject_of { space.did().to_string() } else { ANY_SUBJECT.to_string() }),
+                            (DELEGATION_COMMAND, command.to_string()),
+                        ];
+                        for (the, is) in facts {
+                            hole(&harness, &Fact { the: the.parse()?, of: entity.clone(), is: Value::String(is) }, false).await?;
+                        }
+                    }
+                    let proof = harness.branch.delegations().prove(holder.did(), scope(&space, &["storage"])).perform(&harness.operator).await;
+                    *said.entry(match proof { Ok(_) => "proves".into(), Err(e) => format!("{e:?}").chars().take(120).collect() }).or_default() += 1;
+                }
+                println!("ZP {what}, {} grants: {said:?}", if second { 2 } else { 1 });
+            }
+        }
+        Ok(())
+    }
+
+    fn dialog_artifacts_entity(of: &str) -> dialog_corpus::Entity {
+        format!("asset:{}", dialog_common::Blake3Hash::hash(of.as_bytes()).to_string().trim_start_matches("blake3#")).parse().unwrap()
+    }
 }
