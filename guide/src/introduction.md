@@ -58,7 +58,7 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 12. [Commands and Effects](./commands.md): how an app asks for a change, and how the list says what the request means.
 13. [The View](./view.md): the page as one more thing derived from the facts, and how a change comes back as one edit.
 14. [Sharing the List](./sharing.md): personas, profiles and peers, what reaches Alice, and what two people writing at once come to.
-15. [Layers and Commands](./layers.md): facts that are not stored or synced, and how an app asks for a change.
+15. [Layers](./layers.md): facts that stay on one device, and a rule that reads them beside the shared list.
 16. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
 17. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
 

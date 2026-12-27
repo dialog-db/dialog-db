@@ -16,7 +16,7 @@
 - [Commands and Effects](./commands.md)
 - [The View](./view.md)
 - [Sharing the List](./sharing.md)
-- [Layers and Commands](./layers.md)
+- [Layers](./layers.md)
 - [Definitions](./definitions.md)
 - [Metaprogramming](./metaprogramming.md)
 

@@ -140,6 +140,8 @@ mod gathered_keys;
 mod guide_commands;
 #[path = "guide_definitions.rs"]
 mod guide_definitions;
+#[path = "guide_layers.rs"]
+mod guide_layers;
 #[path = "guide_macros.rs"]
 mod guide_macros;
 #[path = "guide_model.rs"]
