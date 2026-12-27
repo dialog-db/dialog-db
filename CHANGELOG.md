@@ -115,11 +115,13 @@ retraction that named another was the one use that did not.
 
 #### Compatibility and migration
 
-- A rule whose head elects a field, into a claim that lists cases (#2096), is
-  another rule where it is defined again: the reads of its candidates are held
-  to the cases. Nothing is rewritten. One stored before goes on as it was
-  until its document is evaluated again, and the one before it is then to be
-  retracted, as for any rule that changes.
+- Every rule whose head elects a field, `{:rank (min ?r) :state ?c}`, is
+  another rule where it is defined again. It is stored as one rule (#2042),
+  and its reads are held to what its claim asks (#2096): to the cases the
+  claim lists, and, where a premise or an `unless` reads as `any` a variable
+  the head writes, to the type the claim says. Nothing is rewritten. One
+  stored before goes on beside the new one until it is retracted, so retract
+  it when its document is evaluated again.
 - Nothing stored is rewritten. A stored rule that retracts through a relation of
   one value now takes the last value alone, by the count it was stored with. To
   have it take any, submit it again with a star.
@@ -1243,6 +1245,29 @@ What this changes for you:
 Why: what is accepted has to run, and a peer could write such a rule and break
 the reads of its conclusion on every replica that pulled it.
 
+### Breaking: a rule whose head elects a field is judged by the claim of what it concludes
+
+[#2133](https://github.com/dialog-db/dialog-db/pull/2133), for [#2096](https://github.com/dialog-db/dialog-db/issues/2096).
+
+`(assert (?s :s/pick {:rank (min ?r) :state ?c}) premise…)` keeps one record
+of a subject, the one of the least `:rank`. What it wrote was not compared
+with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
+
+What this changes for you:
+
+- A field that lists its cases may elect, `:state (min ?c)`, where `?c` is
+  read from one that lists the same or fewer. It was refused, and the message
+  asked for `([:a :b] ?c)`, which was refused with the same message.
+- A record with a case the claim does not list is no candidate. One that a
+  peer wrote, or one read through `any`, could be elected, and the subject
+  then answered nothing though it had a record that is listed.
+- **Refused, and taken before:** a field read from one that lists a case the
+  claim does not (`Error::Unlisted`), and a value of another type, a text
+  where the claim says `natural` (`Error::Mistyped`).
+
+Why: a rule that is accepted has to conclude what its claim says, and what a
+message advises has to be accepted.
+
 ### Breaking: rules about syntax are evaluated in one place, and the expander is gone
 
 For [#1461](https://github.com/dialog-db/dialog-db/issues/1461). `design/macros/expander-inventory.md` argues it.
@@ -1348,29 +1373,6 @@ What this changes for you:
   what to write instead: the members of the record that may be missing.
 
 Why: a plain `?nick` skipped whoever had none and did not say so.
-
-### Breaking: a rule whose head elects a field is judged by the claim of what it concludes
-
-[#2133](https://github.com/dialog-db/dialog-db/pull/2133), for [#2096](https://github.com/dialog-db/dialog-db/issues/2096).
-
-`(assert (?s :s/pick {:rank (min ?r) :state ?c}) premise…)` keeps one record
-of a subject, the one of the least `:rank`. What it wrote was not compared
-with the claim of `:s/pick`. Now it is, as for a head that elects nothing.
-
-What this changes for you:
-
-- A field that lists its cases may elect, `:state (min ?c)`, where `?c` is
-  read from one that lists the same or fewer. It was refused, and the message
-  asked for `([:a :b] ?c)`, which was refused with the same message.
-- A record with a case the claim does not list is no candidate. One that a
-  peer wrote, or one read through `any`, could be elected, and the subject
-  then answered nothing though it had a record that is listed.
-- **Refused, and taken before:** a field read from one that lists a case the
-  claim does not (`Error::Unlisted`), and a value of another type, a text
-  where the claim says `natural` (`Error::Mistyped`).
-
-Why: a rule that is accepted has to conclude what its claim says, and what a
-message advises has to be accepted.
 
 ### Breaking: a rule concludes no case that its target does not list
 
