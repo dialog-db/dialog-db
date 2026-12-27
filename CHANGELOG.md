@@ -2588,9 +2588,12 @@ or the other way round. The next poll put it right.
 What this changes for you:
 
 - A poll finds such a write in the branch and in every memory layer it went
-  into, or in none of them.
+  into, or in none of them, where one writer at a time writes through a stack.
 - The same holds of a commit that writes into the branch and takes a fact out
   of its session overlay.
+- Two that write at once can still leave it half done, as before: the one that
+  is answered last lands its memory shares last, also where its write came
+  first ([#1971](https://github.com/dialog-db/dialog-db/issues/1971)).
 - What a stack records of where its layers stand, and what a dispatch writes
   into channels, still follow the write. A query that is not live still reads
   the branch and the layers one after the other.

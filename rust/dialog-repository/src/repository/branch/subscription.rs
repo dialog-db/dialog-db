@@ -943,7 +943,7 @@ impl Fixed {
 /// sees a commit that lands between two of them (#678).
 ///
 /// The head and the memory layers are taken together
-/// ([`lines_at`](Subscription::lines_at)), so a dispatch into both on
+/// ([`Shown`](super::shown::Shown)), so a dispatch into both on
 /// another thread is in all of them or in none (#1910).
 struct Reading<'a> {
     /// The branch at the poll's head.
@@ -1236,19 +1236,27 @@ where
         // the primary's session store stand: a resolution that changed
         // re-evaluates, whatever else moved. When the head moved while it
         // was read, and the stack holds what the new one declares, the
-        // poll begins again at that head. It does where the head moved by
-        // the time the memory lines are taken, too: what moved it may have
-        // written into them.
-        //
-        // What is written into a memory line while the poll reads is the
-        // next poll's to find, as a commit is.
-        let (current, generation, (session, memories)) = loop {
-            let current = self.branch.revision();
-            let Some(generation) = self.resolve(env, current.as_ref()).await? else {
-                continue;
-            };
-            if let Some(lines) = self.lines_at(current.as_ref()) {
-                break (current, generation, lines);
+        // poll begins again at the head there is now. A commit that lands
+        // meanwhile and declares nothing is the next poll's to find, and so
+        // is what is written into a memory line: a poll that waited for the
+        // head to rest would last as long as its writer.
+        let (current, generation, session, memories) = loop {
+            // The head and the lines as they stand together: a write into
+            // the branch and a layer is in both or in neither. Taken in
+            // place, as every poll does it, whatever changed.
+            let (current, session, memories): (_, _, Vec<(Entity, Fixed)>);
+            {
+                let _whole = self.branch.shown().whole();
+                current = self.branch.revision();
+                session = Fixed::of(self.branch.overlay());
+                memories = self
+                    .memories()
+                    .iter()
+                    .map(|(layer, memory)| (layer.clone(), Fixed::of(memory)))
+                    .collect();
+            }
+            if let Some(generation) = self.resolve(env, current.as_ref()).await? {
+                break (current, generation, session, memories);
             }
         };
         let sequence = session.sequence();
@@ -1397,24 +1405,6 @@ where
     /// name, in the stack's order; none without a stack.
     fn memories(&self) -> Vec<(Entity, Ephemeral)> {
         self.stack.as_ref().map(Stack::memories).unwrap_or_default()
-    }
-
-    /// The branch's session overlay and each memory layer, by name, as they
-    /// stand while the branch stands at `head`; `None` when it has left it.
-    /// A write into the branch and a layer is in both or in neither
-    /// ([`Shown`](super::shown::Shown)).
-    fn lines_at(&self, head: Option<&Revision>) -> Option<(Fixed, Vec<(Entity, Fixed)>)> {
-        self.branch.shown().take(|| {
-            if self.branch.revision().as_ref() != head {
-                return None;
-            }
-            let memories = self.memories();
-            let fixed = |(layer, memory): &(Entity, Ephemeral)| (layer.clone(), Fixed::of(memory));
-            Some((
-                Fixed::of(self.branch.overlay()),
-                memories.iter().map(fixed).collect(),
-            ))
-        })
     }
 
     /// The sequence each memory layer stands at now, parallel to

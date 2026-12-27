@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 use crate::helpers::{Interposing, Under, test_repo};
-use crate::{Delta, Subscription};
+use crate::{Delta, Subscription, session_layer};
 
 /// A page's label (`page/label`), in the branch.
 #[derive(Attribute, Clone, PartialEq)]
@@ -144,6 +144,67 @@ async fn it_shows_the_overlay_as_the_head_moves() -> Result<()> {
     Ok(())
 }
 
+/// A commit to the primary lands while a poll reads what the head declares:
+/// the poll answers as of the head it began at, and the next one finds the
+/// commit. One that began again at each new head would last as long as its
+/// writer.
+#[dialog_common::test]
+async fn it_answers_at_the_head_it_began_at() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let stack = branch.stack().perform(&session).await?;
+    let label = |text: &str| Label::of(page()).is(text.to_string());
+    let mut note = Changes::new();
+    the!("page/note")
+        .of(page())
+        .is("a note".to_string())
+        .at(session_layer())
+        .assert(&mut note);
+    stack
+        .assert(label("one"))
+        .assert(note)
+        .perform(&session)
+        .await?;
+    let mut live: Subscription<Query<Page>> = stack.subscription(Query::<Page>::default());
+    let mut rows = Vec::new();
+    apply(&mut rows, live.poll(&session).await?);
+    assert_eq!(said(&rows), [("one".into(), "a note".into())]);
+
+    // Past the stack, so the poll has the new head's declarations to read.
+    let relabel = |from: &str, to: &str| {
+        stack
+            .primary()
+            .transaction()
+            .retract(label(from))
+            .assert(label(to))
+            .commit()
+            .publish()
+    };
+    relabel("one", "two").perform(&session).await?;
+    let env = Interposing::new(session.clone());
+    let primary = stack.primary().clone();
+    env.under(Under::NodeRead, 1, move |session| {
+        Box::pin(async move {
+            primary
+                .transaction()
+                .retract(Label::of(page()).is("two".to_string()))
+                .assert(Label::of(page()).is("three".to_string()))
+                .commit()
+                .publish()
+                .perform(session)
+                .await
+                .expect("the commit lands");
+        })
+    });
+    apply(&mut rows, live.poll(&env).await?);
+    assert!(env.fired(), "the commit landed under the poll");
+    assert_eq!(said(&rows), [("two".into(), "a note".into())]);
+    apply(&mut rows, live.poll(&session).await?);
+    assert_eq!(said(&rows), [("three".into(), "a note".into())]);
+    Ok(())
+}
+
 /// One thread writes one number into a label of the branch and a note of
 /// `session:`, again and again, while another polls: every answer holds one
 /// number twice. Without the lock both are shown under, about one write in
@@ -157,7 +218,6 @@ fn it_shows_a_write_on_another_thread_whole() -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
-    use crate::session_layer;
     use tokio::runtime::{Builder, Runtime};
 
     const WRITES: usize = 500;
