@@ -10,6 +10,9 @@ use dialog_notation::Error;
 mod session;
 use session::Notebook;
 
+#[path = "support/driven.rs"]
+mod driven;
+
 const CLAIMS: &str = r#"
     (claim (:m/go text) :xyz.m/go)
     (claim (:m/a* any) :xyz.m/a)
@@ -22,6 +25,7 @@ const CLAIMS: &str = r#"
     (claim (:d/c* any) :xyz.d/c)
     (deduce (?t :d/a* ?v) (?t :m/a* ?v))
     (deduce (?t :d/c* ?v) (?t :m/c* ?v))
+    (claim :out/found :the xyz.out/found :as {:go text})
     (claim (:out/rule* boolean) :xyz.out/rule)
     (claim (:out/effect* boolean) :xyz.out/effect)
     (claim (:out/induce* boolean) :xyz.out/induce)
@@ -62,7 +66,7 @@ fn forms(unless: &str) -> [(&'static str, String, String); 5] {
         (
             "effect",
             format!(
-                r#"(effect (?x :m/go "k") @name :app/e (unless {unless}) (assert (?x :out/effect* true)))"#
+                r#"(effect @name :app/e (?x :m/go "k") (unless {unless}) (assert (?x :out/effect* true)))"#
             ),
             asked("effect"),
         ),
@@ -148,10 +152,14 @@ async fn it_reads_a_pattern_and_an_entry_beside_another_relation() -> Result<()>
         "(?x :m/r* {:v 3 :w _} :m/a* 5)",
         "(?x :m/a* 5 :m/e* {:k 3})",
         "(?x :m/e* {:k 3} :m/a* 5)",
+        // An entry at any key.
+        "(?x :m/e* {_ 3} :m/a* 5)",
     ] {
         leaves(unless, &["t:1", "t:2"]).await?;
     }
-    Ok(())
+    // No two entries at any key are one key.
+    leaves("(?x :m/a* 7) (?x :m/e* {_ 8})", &["t:3"]).await?;
+    leaves("(?x :m/e* {_ 8}) (?x :m/e* {_ 7})", &["t:2", "t:3"]).await
 }
 
 /// A page's select kept standing answers what it answers asked anew, as the
@@ -310,7 +318,7 @@ async fn it_gives_one_rule_one_identity_in_every_order() -> Result<()> {
     ] {
         let rule =
             format!(r#"{CLAIMS} (deduce (?x :out/rule* true) (?x :m/go "k") (unless {unless}))"#);
-        let checked = dialog_notation::check(&dialog_notation::Analyzer::new()?, &rule);
+        let checked = driven::check(&dialog_notation::Analyzer::new()?, &rule).await?;
         assert!(checked.refusals().next().is_none(), "{unless}");
         let rules: Vec<String> = checked
             .steps()
@@ -393,5 +401,35 @@ async fn it_says_that_a_layer_goes_with_one_relation() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// A stored rule about syntax says one relation in an `unless`, so one whose
+/// fact is of several is refused where it is written, in either order, and
+/// one of each relation is taken.
+#[dialog_common::test]
+async fn it_refuses_a_fact_of_several_relations_in_a_rule_about_syntax() -> Result<()> {
+    let rule = |unless: &str| {
+        format!(
+            "{CLAIMS} (deduce (?f :syntax-expansion* `(select (?x :m/n ?n)))
+                      (?f :syntax-form `(my/reads ?n)) {unless})"
+        )
+    };
+    for unless in [
+        "(unless (?f :m/a* 5 :m/c* 3))",
+        "(unless (?f :m/c* 3 :m/a* 5))",
+    ] {
+        let checked = driven::check(&dialog_notation::Analyzer::new()?, &rule(unless)).await?;
+        let refused: Vec<String> = checked.refusals().map(|said| format!("{said:?}")).collect();
+        assert!(
+            matches!(refused.as_slice(), [one] if one.contains("Unsupported")
+                && one.contains("holds one relation")),
+            "{unless}: {refused:?}"
+        );
+    }
+    let two = rule("(unless (?f :m/a* 5)) (unless (?f :m/c* 3))");
+    let checked = driven::check(&dialog_notation::Analyzer::new()?, &two).await?;
+    let refused: Vec<String> = checked.refusals().map(|said| format!("{said:?}")).collect();
+    assert_eq!(refused, Vec::<String>::new());
     Ok(())
 }

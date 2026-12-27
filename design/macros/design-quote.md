@@ -1,5 +1,32 @@
 # Quote and syntax-quote
 
+**Superseded in part, 2026-12-27** (#1550, #1573). The maintainer decided that a list and a tuple are two values ("follow clojure here and separate list from vec", 2026-12-24), that a form is allowed as a value "just like in the view we allow a view tree" (2026-12-25), and that a form shown as a value has its backtick (2026-12-26). The section below is what is built; what follows it is the record of what stood before.
+
+## A form as a value
+
+| written | value |
+|---|---|
+| `"text"`, `42`, `true`, `todo:1`, `:open` | itself |
+| `app/greet`, `?who`, `_` | the symbol |
+| `(app/greet ?who 1)` | the list of `app/greet`, `?who` and `1` |
+| `[1 ?x]` | the tuple |
+| `{:a 1}` | the map, its key the text `a` |
+| `#{1 2}` | the set |
+| `... ?rest` | the symbol `...` and what follows it |
+| `@name :x` | the symbol `@name` and what follows it, last in its list. `Syntax::value` gives it; a document says `@name` of a definition alone |
+
+- **`'form`** is that value. A variable in it is the symbol.
+- **`` `form ``** is that value with what each variable is bound to in its place. Written, it is built; read, it is a pattern, and a variable takes the part that stands where it does. `_` is any part, `... ?rest` the parts not named, as a list in a list and as a tuple in a tuple. There is no `~`: a variable is filled in, and a form after a quote inside the backtick is not. Under a key `(option ?x)` marks an entry that may be missing; `(option 1)`, with nothing to fill in, is that list, and `'(option ?x)` is the quoted list.
+- **A map after a backtick is closed**, read or written, as a pattern of a rule about syntax is. So the pattern a form is matched by is the form it was built by.
+- **What stays refused.** Parentheses with neither mark; a second backtick inside the first, with a variable in it; a variable for the key of a map; and what no value holds, a key or a member said twice.
+- **An answer says a list after a quote**, `'(app/greet person:ada "Hello")`, since there is nothing in it to fill in, and it reads back as the value answered.
+
+It is the value a stored rule about syntax already holds its patterns in, and the value the engine's own definitions are kept as (`dialog_query::definition`), so there is one encoding of a form in a space.
+
+The rules that rules about syntax are lowered to still evaluate over a map for each node (`syntax_rules/node.rs`). A rule there has to tell what a user's text says from what the rule itself says, the keyword key `:a` from the text `"a"` among them, which the value above does not. That map is made and read in one compile, and is never stored or answered.
+
+## Before
+
 **Decided, by the maintainer, 2026-11-26.** Both quotes, as a Lisp user expects them:
 
 - `'form` is the form as data, and a `?x` in it is a literal variable.

@@ -495,20 +495,64 @@ fn it_refuses_a_shaped_read_no_premise_can_make() {
     }
 }
 
-/// A shaped premise under `unless` is refused where the rule is made: it
-/// is a read and an equality, and a negation is of one premise.
-#[dialog_common::test]
-fn it_refuses_a_negated_shaped_premise() {
+/// A rule concluding `app/seen` of what `app/name` names, unless `absent`.
+fn denying(absent: Json) -> Json {
     let mut rule = deduce(
         vec![read("app/name", var("x"), var("n"))],
         vec![write("app/seen", var("x"), var("n"))],
     );
-    rule["unless"] = json!([read("app/item", var("x"), map(&[("a", var("a"))], None))]);
-    let descriptor: DeduceDescriptor = serde_json::from_value(rule).expect("reads");
-    assert!(matches!(
-        descriptor.compile(),
-        Err(TypeError::TypeInference { reason }) if reason.contains("negated")
-    ));
+    rule["unless"] = json!([absent]);
+    rule
+}
+
+/// A shaped premise under `unless` is refused where the rule is made while
+/// it is several, a read and an equality or a read and its key: a negation
+/// is of one premise.
+#[dialog_common::test]
+fn it_refuses_a_negated_shaped_premise_that_is_several() {
+    for absent in [
+        read("app/item", var("x"), map(&[("a", var("a"))], None)),
+        keyed(
+            "app.list",
+            var("x"),
+            text("a"),
+            map(&[("a", var("a"))], None),
+        ),
+        keyed("app.list", var("x"), var("n"), json!(3)),
+    ] {
+        let descriptor: DeduceDescriptor =
+            serde_json::from_value(denying(absent.clone())).expect("reads");
+        let made = descriptor.compile();
+        assert!(
+            matches!(
+                &made,
+                Err(TypeError::TypeInference { reason }) if reason.contains("negated")
+            ),
+            "{absent}: {made:?}"
+        );
+    }
+}
+
+/// A read of an entry under `unless` is one premise where its key is a text
+/// or blank and its value a term. The rule is stored as it was written, and
+/// what is read back is that rule.
+#[dialog_common::test]
+fn it_keeps_a_negated_read_of_an_entry() {
+    let blank = || json!({ "?": {} });
+    let mut identities = BTreeSet::new();
+    for absent in [
+        keyed("app.list", var("x"), blank(), json!(3)),
+        keyed("app.list", var("x"), blank(), blank()),
+        keyed("app.list", var("x"), blank(), var("n")),
+        keyed("app.list", var("x"), text("a"), json!(3)),
+        keyed("app.list", var("x"), text("a"), blank()),
+    ] {
+        let rule = denying(absent);
+        let (bytes, identity) = stored(&rule);
+        let read: DeductiveRule = body::decode(&bytes).expect("reads back");
+        assert_eq!(read.this(), identity, "{rule}");
+        assert!(identities.insert(identity), "{rule}: a rule of its own");
+    }
 }
 
 /// A write holding a pattern with a blank cannot be built, and an

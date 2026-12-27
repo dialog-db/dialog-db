@@ -372,7 +372,7 @@ impl Premises {
         }
         if let Some(part) = self.within.first() {
             let mut names = Vec::new();
-            held.variables(&mut names);
+            held.mentioned(&mut names);
             if let Some(name) = names.first()
                 && self.unaligned.is_none()
             {

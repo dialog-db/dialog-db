@@ -90,6 +90,7 @@ use super::{
     Refusal, Refusals, fact_parts, formula_parts, is_fact, keyword, listing, member, option, typed,
     written_type,
 };
+use crate::primitive::{QUASIQUOTE, QUOTE, TYPED};
 
 /// A use of a short name: the name written, what it referred to, its
 /// arguments where it is a concept's, and the part of the core form it
@@ -538,7 +539,7 @@ fn concluded(
     role: Role,
     relations: &Relations,
 ) -> Result<(Fact, Option<Use>), Refusal> {
-    if let Some(fact) = primitive_fact(member)? {
+    if let Some(mut fact) = primitive_fact(member)? {
         if matches!(role, Role::Write | Role::Retract) && fact.layer == Syntax::Blank {
             return Err((
                 member.written(&[Segment::Operator]),
@@ -547,11 +548,11 @@ fn concluded(
         }
         placed(&fact, member)?;
         if set == "assert" {
-            conclusion_layer(&fact, member, core.kind)?;
+            conclusion_layer(&mut fact, member, core.kind)?;
         }
         // A primitive fact names the attribute it writes in full: one a
-        // concept derives into is refused as a write through its claim
-        // is. Its retract is let through: it is how a fact an older
+        // view derives into is refused as a write through its claim is.
+        // Its retract is let through: it is how a fact an older
         // release stored under the attribute is taken away.
         if role == Role::Write
             && set == "assert"
@@ -585,7 +586,7 @@ fn concluded(
     }
     placed(&fact, member)?;
     if set == "assert" {
-        conclusion_layer(&fact, member, core.kind)?;
+        conclusion_layer(&mut fact, member, core.kind)?;
     }
     Ok((fact, Some(used)))
 }
@@ -702,24 +703,25 @@ pub(crate) fn unread_by_syntax(core: &Core) -> Option<Error> {
     }
 }
 
-/// A deduced fact is in no layer (the maintainer: "inductive rules may;
-/// a UI handler may not; a concept may not, since a deduced fact is in no
-/// layer"): a deduction that says where its conclusion goes, by `:in` or
-/// by the layer of the claim it concludes, is refused. Into a channel it
-/// is [`Error::Concluded`], since a channel fact lasts one invocation and
-/// a deduction holds while its premises hold; into any other layer, named
-/// or a variable, [`Error::Placed`].
-fn conclusion_layer(fact: &Fact, member: &Member, kind: Kind) -> Result<(), Refusal> {
-    if kind != Kind::Deduce || fact.layer == Syntax::Blank {
+/// The layer a deduction concludes `fact` in (#1848): the one its `:in`
+/// names, and the primary where it says none, so one naming `:memory` is
+/// the rule that says none. Into a channel it is refused,
+/// [`Error::Concluded`], since a channel fact lasts one invocation and a
+/// deduction holds while its premises hold.
+fn conclusion_layer(fact: &mut Fact, member: &Member, kind: Kind) -> Result<(), Refusal> {
+    if kind != Kind::Deduce {
         return Ok(());
     }
-    let channel = matches!(&fact.layer, Syntax::Constant(Value::Entity(layer)) if layer.as_str().starts_with("channel:"))
-        || fact.layer.as_label() == Some(crate::primitive::CHANNEL);
-    let error = match channel {
-        true => Error::Concluded(member.form.to_string()),
-        false => Error::Placed(member.form.to_string(), fact.layer.to_string()),
-    };
-    Err((member.written(&[]), error))
+    if is_channel(&fact.layer) {
+        return Err((
+            member.written(&[]),
+            Error::Concluded(member.form.to_string()),
+        ));
+    }
+    if fact.layer.as_label() == Some(crate::primitive::MEMORY) {
+        fact.layer = Syntax::Blank;
+    }
+    Ok(())
 }
 
 /// The first write of `asserted` (or retracted) whose value, or a
@@ -817,6 +819,16 @@ pub(crate) fn claim_of<'a>(
 /// another. From the ones known it concludes nothing, or, of a number, that
 /// number read as one of the type written.
 fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
+    let said: std::collections::BTreeSet<String> =
+        unmet_writes(core, relations).into_values().collect();
+    said.into_iter().collect()
+}
+
+/// What [`unmet`] says, by the write and the variable it is of.
+pub(crate) fn unmet_writes(
+    core: &Core,
+    relations: &Relations,
+) -> std::collections::BTreeMap<(String, String), String> {
     let premises: Vec<Syntax> = core.when.iter().map(|member| member.form.clone()).collect();
     let concepts: std::collections::BTreeSet<String> = premises
         .iter()
@@ -825,12 +837,12 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
         .map(|name| format!("`:{name}`"))
         .collect();
     let asked = written_types(core, &[], relations).asked;
+    let mut said = std::collections::BTreeMap::new();
     if concepts.is_empty() || asked.is_empty() {
-        return Vec::new();
+        return said;
     }
     let concepts = concepts.into_iter().collect::<Vec<_>>().join(" and ");
     let types = super::view::types_checked(&premises, relations, Claim::reads);
-    let mut said = std::collections::BTreeSet::new();
     for (name, writes) in asked {
         for (kind, write) in writes {
             let Some(bound) = types
@@ -849,11 +861,12 @@ fn unmet(core: &Core, relations: &Relations) -> Vec<String> {
                 given: None,
             };
             if misfit.never() {
-                said.insert(misfit.unmet(&concepts));
+                let of = (misfit.write.clone(), misfit.variable.clone());
+                said.insert(of, misfit.unmet(&concepts));
             }
         }
     }
-    said.into_iter().collect()
+    said
 }
 
 /// Each part of `value`, written where a value of `kind` stands, that a
@@ -1213,7 +1226,46 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
                 .map(|item| narrowed(item, kind, always))
                 .collect::<Result<_, Error>>()?,
         ),
+        (form, Type::Any) if form.applies() == Some(QUASIQUOTE) => narrowed_form(form, always)?,
         _ => is.clone(),
+    })
+}
+
+/// [`narrowed`] of a form after a backtick, or of a part of one: a type is
+/// said of a variable there as [`TYPED`], since `(text ?x)` is a form.
+fn narrowed_form(form: &Syntax, always: &Asks) -> Result<Syntax, Error> {
+    let part = |part: &Syntax| narrowed_form(part, always);
+    Ok(match form {
+        Syntax::Variable(name) => match narrowing(name, always)? {
+            Some(word) => super::apply(TYPED, vec![super::apply(&word, vec![form.clone()])]),
+            None => form.clone(),
+        },
+        // What a run takes is a list or a map, whatever is in it.
+        run if matches!(crate::pattern::rest_of(run), Some(Syntax::Variable(_))) => run.clone(),
+        quoted if quoted.applies() == Some(QUOTE) => quoted.clone(),
+        Syntax::Application(operator, operand) => Syntax::Application(
+            Box::new(part(operator)?),
+            crate::syntax::Parameters {
+                items: operand.items.iter().map(part).collect::<Result<_, _>>()?,
+                terms: (operand.terms.iter())
+                    .map(|(label, term)| Ok((label.clone(), part(term)?)))
+                    .collect::<Result<_, Error>>()?,
+            },
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(part).collect::<Result<_, _>>()?),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    let dots =
+                        matches!(key, Syntax::Reference(dots) if dots == crate::pattern::REST);
+                    let kept = dots || super::option(value).is_some();
+                    let value = if kept { value.clone() } else { part(value)? };
+                    Ok((key.clone(), value))
+                })
+                .collect::<Result<_, Error>>()?,
+        ),
+        other => other.clone(),
     })
 }
 
@@ -1221,8 +1273,9 @@ fn narrowed(is: &Syntax, kind: &Type, always: &Asks) -> Result<Syntax, Error> {
 /// by, `(?w = {:a ?a})`, whichever is written first.
 fn taken_apart(premise: &Syntax) -> Option<(&String, &Syntax)> {
     match formula_parts(premise)? {
-        (Syntax::Variable(whole), "=", pattern @ (Syntax::Map(_) | Syntax::Tuple(_)))
-        | (pattern @ (Syntax::Map(_) | Syntax::Tuple(_)), "=", Syntax::Variable(whole)) => {
+        (Syntax::Variable(whole), "=", pattern) | (pattern, "=", Syntax::Variable(whole))
+            if super::is_composite(pattern) =>
+        {
             Some((whole, pattern))
         }
         _ => None,
@@ -2865,7 +2918,7 @@ pub(crate) fn formula(premise: &Premise) -> Result<(), Error> {
         "count" => Err(Error::Unsupported(format!(
             "{tree} counts the rows its premises match: a count of rows is a read's term, \
              `(?l :list/item* (count ?n))`, binding ?n to how many items ?l has, or a field of a \
-             concept, `(concept (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
+             rule's head, `(assert (?l :list/size {{:n (count ?t)}}) (?l :list/item* ?t))`, \
              grouped by the rest of its record"
         ))),
         asked if crate::supplied::NAMES.contains(&asked) => Err(Error::Unsupported(format!(
@@ -2889,7 +2942,7 @@ pub(crate) fn fact(
 }
 
 /// Whether `layer` is the channel, or a named one, `channel:outbox`.
-fn is_channel(layer: &Syntax) -> bool {
+pub(crate) fn is_channel(layer: &Syntax) -> bool {
     layer.as_label() == Some(crate::primitive::CHANNEL)
         || matches!(layer, Syntax::Constant(Value::Entity(at)) if at.as_str().starts_with("channel:"))
 }
@@ -3011,14 +3064,14 @@ fn resolved(
                 )),
             ));
         }
-        // What a concept or a view concludes is in no layer, so a read of
-        // it in one would find nothing: the layer is named on the premises
-        // that read stored facts.
+        // What a view concludes is in the primary, and nothing else is held
+        // under its relation, so a read of it in another layer would find
+        // nothing: the layer is named on the premises that read there.
         let everywhere = *at == Syntax::Blank || at.as_label() == Some(crate::primitive::MEMORY);
         if role == Role::Read
             && !everywhere
             && !is_channel(at)
-            && let Some(relation) = relations.concluded(&claim.the)
+            && let Some(relation) = relations.viewed(&claim.the)
         {
             return Err((at_layer(), Error::InNoLayer(relation, at.to_string())));
         }
@@ -3033,10 +3086,11 @@ fn resolved(
             (None, Role::Conclude) => Syntax::Blank,
         }
     };
-    // A concept is read and never written: a write of the attribute a
-    // concept or a view derives into is refused here, where the author
-    // can act on it, naming the relations it reads, which are what is
-    // written. A write into the channel, `(:item/card! {…})` or `:in
+    // A view, and a concept no claim is declared for, is read and never
+    // written: a write of the attribute it derives into is refused here,
+    // where the author can act on it, naming the relations it reads, which
+    // are what is written. One a claim is declared for is written as any
+    // relation is. A write into the channel, `(:item/card! {…})` or `:in
     // channel:…`, is not refused: a page's host checks a handler's send
     // again each time it fires, so refusing it would break a handler
     // accepted before the concept was defined. A read of the relation in
@@ -3538,7 +3592,7 @@ fn type_of(bound: &super::view::Bound) -> Type {
             }
         }
         Bound::Written(Syntax::Constant(constant)) => constant_type(constant),
-        Bound::Written(Syntax::Tuple(_) | Syntax::Map(_)) => Type::Record(Vec::new()),
+        Bound::Written(written) if super::is_composite(written) => Type::Record(Vec::new()),
         Bound::Written(_) | Bound::Set | Bound::Number | Bound::Float => Type::Any,
     }
 }
@@ -3901,7 +3955,7 @@ pub(crate) fn tied_across_number_types(
 /// through claims of two types no value is of, with the refusal of it:
 /// `(?p :a/n ?x) (?q :a/i ?x)`, or `(?p :a/n ?x) (?q :a/i ?y) (?x = ?y)`,
 /// a variable read as `natural` and as `integer`. Variables a positive
-/// equality of two variables ties, `(?x = ?y)` or `(== ?x is: ?y)`, are one
+/// equality of two variables ties, `(?x = ?y)` or `(== {:of ?x :is ?y})`, are one
 /// value: the rule Dialog-DB runs reads them as one variable. A fact of
 /// several relations is each of its relations. A value's type is what
 /// every read of it holds, the meet of them ([`primitives`]), so the reads
@@ -4382,7 +4436,7 @@ pub(crate) fn tied_to_what_its_read_cannot_hold(
 }
 
 /// The two variables a positive equality of `premise` ties, `(?x = ?y)`
-/// or `(== ?x is: ?y)`; none for any other premise.
+/// or `(== {:of ?x :is ?y})`; none for any other premise.
 fn tied_variables(premise: &Syntax) -> Option<(&str, &str)> {
     match formula_parts(premise) {
         Some((Syntax::Variable(this), "=" | "==", Syntax::Variable(is))) => Some((this, is)),

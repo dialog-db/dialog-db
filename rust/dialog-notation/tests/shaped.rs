@@ -183,7 +183,7 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
             ] {
                 let checked = check(&Analyzer::new()?, &format!("{HELD} {gathers} {refused}"));
                 let refusal = checked.refusals().find_map(|said| said.refusal.clone());
-                let each = "`(concept (?s :name/each* ?x) \u{2026})`";
+                let each = "`(assert (?s :name/each* ?x) \u{2026})`";
                 let instead = format!("`(?s :name/each* ({word} ?n))`");
                 assert!(
                     matches!(&refusal, Some(Error::Unsupported(why))
@@ -438,8 +438,8 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
 
     for repeat in [
         "(... {:title ?title})",
-        "(... {:title ?title} key: ?t)",
-        "(... {:title ?title} by: ?title)",
+        "(... {:title ?title} {:key ?t})",
+        "(... {:title ?title} {:by ?title})",
     ] {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, TODOS)?;

@@ -4889,7 +4889,10 @@ impl<'a> QueryEnv<'a> {
                 None => CorpusIndex::empty_in(source.as_view().subject()),
             };
             let (from, to) = (at(from), at(to));
-            let changes = from.differentiate_covered(&to, &cover, &self.env, &self.env);
+            // Through the one object the other differences read by, so that
+            // the tree's is compiled once.
+            let env: &dyn TreeEnv = self.env;
+            let changes = from.differentiate_covered(&to, &cover, &env, &env);
             let mut changes = Box::pin(changes);
             if !matches!(changes.try_next().await, Ok(None)) {
                 return false;

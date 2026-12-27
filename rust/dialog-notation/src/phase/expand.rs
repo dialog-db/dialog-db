@@ -93,7 +93,7 @@
 //!    `it_receives_one_invocation_from_data_a_rule_and_a_handler`
 //!    (`tests/commands.rs`).
 //! 5. **A handler no display macro holds**, a send or an options map
-//!    under an `on<kind>` key of markup a concept, a rule or a select
+//!    under an `on<kind>` key of markup a rule or a select
 //!    computes as a value, is refused where it is written,
 //!    `Error::Handler` ([`unheld_handler`]): no display checked it, so
 //!    nothing says a page could bind it. A display macro's markup holds
@@ -562,7 +562,7 @@ fn place_made(core: &mut Core, placed: &[(Syntax, Path)]) {
         .iter_mut()
         .chain(retract.iter_mut())
         .chain(when.iter_mut())
-        .chain(unless.iter_mut())
+        .chain(unless.iter_mut().flatten())
         .filter(|member| member.made);
     for member in members {
         let digest = digests(&nodes_of(&member.form), true)[0];
@@ -619,6 +619,70 @@ fn printed(form: Syntax) -> Result<Syntax, Error> {
     }
 }
 
+/// The name `form`, a `deduce`, or one of the forms it stands for, says among
+/// its parts, `:name :app/overdue`: in the map of a core form, beside it,
+/// or after the head of a short one. What a rule is called is said of it,
+/// `@name` ([`Error::NameWithin`]).
+pub(crate) fn named(form: &Syntax) -> Option<&Syntax> {
+    if let Some(each) = several(form) {
+        return each.iter().find_map(named);
+    }
+    if !matches!(form.applies(), Some("deduce" | "deduce*")) {
+        return None;
+    }
+    let operand = form.operand()?;
+    if let Some(name) = operand.terms.get("name") {
+        return Some(name);
+    }
+    let is_name = |key: &Syntax| super::member(key) == Some("name");
+    match operand.items.as_slice() {
+        [Syntax::Map(entries)] => entries
+            .iter()
+            .find_map(|(key, value)| is_name(key).then_some(value)),
+        [] => None,
+        [_, attributes @ ..] => attributes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take_while(|[key, _]| key.as_label().is_some())
+            .find_map(|[key, value]| is_name(key).then_some(value)),
+    }
+}
+
+/// `form` without what [`named`] finds in it: what a rule about syntax gave
+/// a rule it made, which says nothing of that rule and was never kept.
+#[cfg(feature = "repository")]
+pub(crate) fn unnamed(form: &Syntax) -> Syntax {
+    let mut form = form.clone();
+    if several(&form).is_some() {
+        if let Syntax::Application(_, operand) = &mut form {
+            operand.items = operand.items.iter().map(unnamed).collect();
+        }
+        return form;
+    }
+    while named(&form).is_some() {
+        let Syntax::Application(_, operand) = &mut form else {
+            break;
+        };
+        if operand.terms.remove("name").is_some() {
+            continue;
+        }
+        match operand.items.as_mut_slice() {
+            [Syntax::Map(entries)] => {
+                entries.retain(|(key, _)| super::member(key) != Some("name"));
+            }
+            items => {
+                let at = (1..items.len())
+                    .step_by(2)
+                    .find(|at| super::member(&items[*at]) == Some("name"));
+                let Some(at) = at else { break };
+                operand.items.drain(at..at + 2);
+            }
+        }
+    }
+    form
+}
+
 /// The core form among the forms `form` stands for, and the claim beside
 /// it.
 fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
@@ -628,7 +692,7 @@ fn parts(form: &Syntax) -> (Option<Syntax>, Option<Syntax>) {
     let mut core = None;
     let mut claim = None;
     for form in forms {
-        match form.applies() {
+        match form.word() {
             Some("claim") => claim = Some(form),
             Some(word) if Kind::of(word).is_some() => core = Some(form),
             _ => {}
@@ -656,7 +720,7 @@ fn fresh(form: &Syntax) -> String {
 
 /// The children of `node`, each with the step to it, in the order
 /// [`parts_of`] takes them.
-pub(super) fn children(node: &Syntax) -> Vec<(Segment, &Syntax)> {
+pub(crate) fn children(node: &Syntax) -> Vec<(Segment, &Syntax)> {
     let mut next = Vec::new();
     match node {
         Syntax::Application(operator, operand) => {
@@ -1343,7 +1407,7 @@ impl Words {
             let Some(node) = super::node_at(&whole, &inner.path) else {
                 continue;
             };
-            let held = match node.applies() {
+            let held = match node.word() {
                 // What a backtick holds is syntax a rule holds, and what
                 // is quoted is data: no form in it is expanded where it
                 // stands.
@@ -1545,6 +1609,15 @@ impl Words {
             by_macro,
             placed: Vec::new(),
         };
+        // The key is Dialog's own on the way: a `concept` becomes a `deduce`
+        // that says its relation by it, so only the form as given is asked.
+        if !self.lowered
+            && let Some(name) = named(form)
+        {
+            let at = form.locate(name).unwrap_or_default();
+            let error = Error::NameWithin(name.to_string());
+            return refused(steps, (at, error), false);
+        }
         loop {
             let step = match self.once(&at, form, &bound).map_err(|refused| *refused) {
                 Ok(Some(step)) => step,
@@ -1649,7 +1722,7 @@ impl Words {
         let mut claims = Vec::new();
         let of_several = forms.len() > 1;
         for each in forms {
-            match each.applies() {
+            match each.word() {
                 Some("claim") => claims.push(each),
                 Some(word) if Kind::of(word).is_some() => written.push(each),
                 // A command on its own is the write of it.
@@ -1702,7 +1775,7 @@ impl Words {
                 && let Err(error) = crate::pattern::collected::check(
                     crate::pattern::collected::Over::Data,
                     core.when.iter().map(|member| &member.form),
-                    core.unless.iter().map(|member| &member.form),
+                    core.unless.iter().flatten().map(|member| &member.form),
                     core.assert
                         .iter()
                         .chain(&core.retract)
@@ -1779,7 +1852,7 @@ pub(crate) fn owned(claims: &[Syntax], core: &Core) -> Option<Syntax> {
         .cloned()
 }
 
-/// The refusal of `premise`, `(?x = markup)`, or `(== ?x is: markup)` as
+/// The refusal of `premise`, `(?x = markup)`, or `(== {:of ?x :is markup})` as
 /// a query's body writes it, where its markup holds a handler no view
 /// holds ([`unheld`]); none for any other premise.
 pub(crate) fn unheld_handler(premise: &Syntax) -> Option<Error> {
@@ -1802,7 +1875,7 @@ fn held_by_no_view(handler: String) -> Error {
         "a handler binds an event only in the markup of a display macro, which checks it, \
          `(view/html (?t :todo/row ?row) \
          (?t :todo/title ?title) (?row = [:li {:onclick (:todo/pick! {:item ?t})} ?title]))`: \
-         markup a concept, a rule or a select computes as a value is checked by no display, \
+         markup a rule or a select computes as a value is checked by no display, \
          so nothing says a page could bind its handler"
             .into(),
     )

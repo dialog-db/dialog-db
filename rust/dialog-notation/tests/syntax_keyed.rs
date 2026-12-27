@@ -69,7 +69,13 @@ const FIXTURES: &[(&str, &str)] = &[
 fn trees(text: &str) -> Result<Vec<Syntax>> {
     read(text)?
         .iter()
-        .map(|form| Ok(Syntax::try_from(form)?))
+        .map(|form| {
+            // What is said of a form, `@name`, is no part of it.
+            Ok(match Syntax::try_from(form)? {
+                Syntax::Said(form, _) => *form,
+                form => form,
+            })
+        })
         .collect()
 }
 
@@ -101,8 +107,7 @@ fn calls<'a>(tree: &'a Syntax, out: &mut Vec<&'a Syntax>) {
 /// How many keyword pairs the form's rule reads out of `form`; `None`
 /// where it reads none because a keyword stands twice.
 fn pairs(form: &Syntax) -> Option<usize> {
-    let before = form.operand().map_or(0, |operand| operand.terms.len());
-    keyed(form).map(|(named, ..)| named.operand().map_or(0, |operand| operand.terms.len()) - before)
+    keyed(form).map(|(named, ..)| named.operand().map_or(0, |operand| operand.terms.len()))
 }
 
 /// Where the pairs of `form` are by the form's rule: the first part
@@ -225,11 +230,11 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
     );
     // Every call with pairs is a fact, `(?e :name ?n)`: a keyword and its
     // value after a subject that is no word. What is said of a form,
-    // `@name :app/flip`, is no part of the call. The `(option …)` around
+    // `@name :app/flip`, is no part of the call, and not counted. The `(option …)` around
     // a key a form may leave out is a call too.
     assert_eq!(
         (tops, top_paired, all, paired, worded, twice),
-        (381, 0, 1505, 511, 0, 0)
+        (411, 0, 1628, 540, 0, 0)
     );
     Ok(())
 }

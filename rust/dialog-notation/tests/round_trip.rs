@@ -83,7 +83,7 @@ const FOLDED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :ca
 (claim (:list/titles any) {:the :app.list/titles :cardinality :one})
 (claim (:list/size natural) {:the :app.list/size :cardinality :one})
 (deduce {:when   #{(?list :list/item {?position ?todo}) (?todo :todo/title ?title)}
-         :assert #{(?list :list/titles (list ?title by: ?position))
+         :assert #{(?list :list/titles (list ?title :by ?position))
                    (?list :list/size (count ?todo))}})";
 
 /// A record read with no `...`, a typed member among them, which is
@@ -661,7 +661,7 @@ fn it_refuses_a_write_of_an_open_record() -> Result<()> {
 fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
     for (name, text, claims) in [
         ("grocery", GROCERY, 6),
-        ("haiku-todo", TODO, 14),
+        ("haiku-todo", TODO, 18),
         ("toggle", TOGGLE, 3),
         ("pair", PAIR, 3),
         ("keyed", KEYED, 2),
