@@ -43,16 +43,16 @@ A name the form passes means what the text that wrote the form says.
 Reading turns text into forms, and a form is a value like any other. To a rule, each one is a fact:
 
 ```clj
-(form:F :syntax-form (app/greet person:ada "Hello"))
+(form:F :syntax-form `(app/greet person:ada "Hello"))
 ```
 
-The entity `form:F` is the hash of the form, so the same form written in two places is one entity. Nobody writes these facts. The compiler gives them for the forms it is compiling, and they hold for that compile alone, the way a deduced fact holds while its premises do. So they are in no layer, a rule reads them with no `:in`, and nothing that watches a layer ever sees one. The text itself is never stored.
+The backtick says that what follows is syntax: here the form itself is the value, and it is not expanded. The entity `form:F` is the hash of the form, so the same form written in two places is one entity. Nobody writes these facts. The compiler gives them for the forms it is compiling, and they hold for that compile alone, the way a deduced fact holds while its premises do. So they are in no layer, a rule reads them with no `:in`, and nothing that watches a layer ever sees one. The text itself is never stored.
 
 That is all a rule about syntax needs. It reads `:syntax-form` like a rule reads any relation, and the query engine runs it. Dialog has no separate machinery for macros.
 
 ## Patterns
 
-A backtick says that what follows is syntax. Inside it:
+A rule matches a form with a pattern, written under a backtick too. Inside it:
 
 - A constant matches itself. `app/greet` matches only `app/greet`.
 - A variable, `?who`, matches any one part and binds it.
