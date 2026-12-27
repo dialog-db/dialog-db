@@ -628,7 +628,8 @@ where
                     // lacks does not name the layer: the tree read wherever
                     // the stack reads it itself.
                     if !is_unread(&error)
-                        && !unread_through(&given, changes, &error, crate::erased(env)).await
+                        && !unread_through(&given, changes, &$rule, &error, crate::erased(env))
+                            .await
                     {
                         return Err(error);
                     }
@@ -1562,9 +1563,13 @@ fn writes_unread(rule: &InductiveRule, durables: &[DurableLayer]) -> bool {
 /// Whether `error` is of a read that met a block the tree of a durable layer
 /// lacks, one that `changes` does not write into. The tree is then held as one
 /// that does not read through.
+///
+/// Or whether it met a value too large for its row that such a layer holds a
+/// key of. The tree reads then, so `effect` alone is held to wait for it.
 async fn unread_through(
     given: &Reads<'_>,
     changes: &Changes,
+    effect: &Entity,
     error: &CommitError,
     store: &dyn TreeEnv,
 ) -> bool {
@@ -1591,6 +1596,15 @@ async fn unread_through(
             state.fault(&revision.tree, why);
         }
         return true;
+    }
+    for durable in given.durables {
+        let Some(revision) = &durable.revision else {
+            continue;
+        };
+        if Box::pin(state.holds_value(&revision.tree, &text, store)).await {
+            state.lack(effect.clone(), durable.layer.clone());
+            return true;
+        }
     }
     false
 }

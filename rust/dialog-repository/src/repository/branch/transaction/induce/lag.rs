@@ -549,6 +549,11 @@ async fn lag<Env: RuleEnv>(
         .cloned()
         .collect();
     let mut left = Behind::level(layer.clone());
+    let marks = part_lacking(reads, &mut behind);
+    for mark in take(&mut behind.marks) {
+        left.mark_moved(mark.rules, mark.stand, mark.moved);
+    }
+    let mut asleep = left.asleep().rules.unwrap_or_default();
     let mut catching: Vec<(BTreeSet<Entity>, Stand)> = Vec::new();
     // A rule that no claim holds any more, where all of them read, is gone.
     let part = |left: &mut Behind, rules: BTreeSet<Entity>, stand: &Stand| {
@@ -558,7 +563,7 @@ async fn lag<Env: RuleEnv>(
         }
         held
     };
-    for mark in behind.marks {
+    for mark in marks {
         let held = part(&mut left, mark.rules, &mark.stand);
         catching.push((held, mark.stand));
     }
@@ -580,7 +585,6 @@ async fn lag<Env: RuleEnv>(
     });
     let mut ran = Vec::new();
     let mut caught = Vec::new();
-    let mut asleep = BTreeSet::new();
     for (turned, rules, stand) in try_join_all(turns).await? {
         match turned {
             Turned::Joins => left.level.extend(rules),
@@ -622,6 +626,26 @@ async fn lag<Env: RuleEnv>(
     Ok((lagging, caught))
 }
 
+/// The marks of the rules of `behind` that may run, taken out of it. The ones
+/// that wait for a large value the stack found missing stay in it.
+fn part_lacking(reads: Reads<'_>, behind: &mut Behind) -> Vec<Mark> {
+    let marks = take(&mut behind.marks);
+    let Some(state) = reads.state else {
+        return marks;
+    };
+    let mut runs = Vec::new();
+    for mut mark in marks {
+        let lacks = |rule: &Entity| state.lacks(rule).is_some();
+        let (waits, rules): (BTreeSet<_>, _) = take(&mut mark.rules).into_iter().partition(lacks);
+        behind.mark_moved(waits, mark.stand.clone(), mark.moved.clone());
+        mark.rules = rules;
+        if !mark.rules.is_empty() {
+            runs.push(mark);
+        }
+    }
+    runs
+}
+
 /// How this commit goes on with the rules of the primary that met a layer
 /// that did not read (`behind`): they wait while one does not, and then run
 /// over what came since they last ran.
@@ -646,7 +670,8 @@ async fn resumed<Env: RuleEnv>(
         return Ok((lagging, Vec::new()));
     }
     let layer = memory_layer();
-    let turns = take(&mut behind.marks).into_iter();
+    let marks = part_lacking(reads, &mut behind);
+    let turns = marks.into_iter();
     let turns = turns.map(async |mark| {
         let Mark {
             rules,
