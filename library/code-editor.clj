@@ -2,10 +2,10 @@
 ; languages it knows, from tonk's
 ; rust/tonk-core/assets/library/code-editor.yaml at 1d7b904. Read after core.
 ;
-; The languages' own files, `language/*.yaml`, are written by
-; rust/tonk-code/scripts/build.mjs: each is the two claims below, a name, its
-; words and its source, so its port is that script's.
+; The languages between the two lines below, and each of `language/*.clj`, are
+; written by rust/tonk-code/scripts/build.mjs.
 
+; BEGIN GENERATED: languages
 ; The language's name, for people.
 (claim :language/name :the xyz.tonk.code-editor.language/name :as text)
 
@@ -16,53 +16,16 @@
 ; evaluated against the editor's own CodeMirror modules.
 (claim :language/source :the xyz.tonk.code-editor.language/source :as text)
 
-; A language <code-editor> highlights, a record for each of its words.
-(claim :code-editor/language :the xyz.tonk.code-editor/language :as {:name text :word text :source text})
-(assert (?this :code-editor/language* {:name ?name :word ?word :source ?source})
-  (?this :language/name ?name)
-  (?this :language/word* ?word)
-  (?this :language/source ?source))
-
-; The editor. Its source is JavaScript in files beside this one, put in by
-; `embed.py`.
-(assert (id:code-editor :name/referent tonk:element/code-editor))
-(assert (tonk:element/code-editor :element/description
-          "A CodeMirror code editor; `language` names a `code-editor/language` the space has, and `change` carries each edit."))
-(assert (tonk:element/code-editor :element/method {"connected" "@include ./code-editor/connected.js"}))
-(assert (tonk:element/code-editor :element/method {"disconnected" "@include ./code-editor/disconnected.js"}))
-(assert (tonk:element/code-editor :element/method {"attribute-changed" "@include ./code-editor/attribute-changed.js"}))
-(assert (tonk:element/code-editor :element/method {"mount" "@include ./code-editor/mount.js"}))
-(assert (tonk:element/code-editor :element/method {"language" "@include ./code-editor/language.js"}))
-(assert (tonk:element/code-editor :element/method {"resolve" "@include ./code-editor/resolve.js"}))
-(assert (tonk:element/code-editor :element/method {"request" "@include ./code-editor/request.js"}))
-(assert (tonk:element/code-editor :element/method {"query" "@include ./code-editor/query.js"}))
-(assert (tonk:element/code-editor :element/method {"watch" "@include ./code-editor/watch.js"}))
-(assert (tonk:element/code-editor :element/method {"unwatch" "@include ./code-editor/unwatch.js"}))
-(assert (tonk:element/code-editor :element/method {"emit" "@include ./code-editor/emit.js"}))
-(assert (tonk:element/code-editor :element/method {"core" "@include ./code-editor/core.js"}))
-(assert (tonk:element/code-editor :element/getter {"value" "(self) => self.__code?.editor?.view.state.doc.toString() ?? self.getAttribute('value') ?? ''
-"}))
-(assert (tonk:element/code-editor :element/getter {"view" "(self) => self.__code?.editor?.view ?? null
-"}))
-(assert (tonk:element/code-editor :element/setter {"value" "(self, next) => {
-  const text = String(next ?? '');
-  const editor = self.__code?.editor;
-  if (editor) editor.setValue(text);
-  else if (self.getAttribute('value') !== text) self.setAttribute('value', text);
-}
-"}))
-
-; The languages the editor comes with.
 (assert (tonk:code-editor/language/yaml :language/name "YAML"))
 (assert (tonk:code-editor/language/yaml :language/source "@include ./code-editor/language/yaml.js"))
 (assert (tonk:code-editor/language/yaml :language/word* "yaml"))
 (assert (tonk:code-editor/language/yaml :language/word* "yml"))
+
 (assert (tonk:code-editor/language/dialog-yaml :language/name "Dialog YAML"))
 (assert (tonk:code-editor/language/dialog-yaml :language/source "@include ./code-editor/language/dialog-yaml.js"))
 (assert (tonk:code-editor/language/dialog-yaml :language/word* "dialog-yaml"))
 (assert (tonk:code-editor/language/dialog-yaml :language/word* "dialog"))
 
-; The languages a space can install.
 (assert (tonk:library/language/c :component/name "language/c"))
 (assert (tonk:library/language/cpp :component/name "language/cpp"))
 (assert (tonk:library/language/cql :component/name "language/cql"))
@@ -204,3 +167,40 @@
 (assert (tonk:library/language/msgenny :component/name "language/msgenny"))
 (assert (tonk:library/language/vue :component/name "language/vue"))
 (assert (tonk:library/language/angular-template :component/name "language/angular-template"))
+; END GENERATED: languages
+
+; A language <code-editor> highlights, a record for each of its words.
+(claim :code-editor/language :the xyz.tonk.code-editor/language :as {:name text :word text :source text})
+(assert (?this :code-editor/language* {:name ?name :word ?word :source ?source})
+  (?this :language/name ?name)
+  (?this :language/word* ?word)
+  (?this :language/source ?source))
+
+; The editor. Its source is JavaScript in files beside this one, put in by
+; `embed.py`.
+(assert (id:code-editor :name/referent tonk:element/code-editor))
+(assert (tonk:element/code-editor :element/description
+          "A CodeMirror code editor; `language` names a `code-editor/language` the space has, and `change` carries each edit."))
+(assert (tonk:element/code-editor :element/method {"connected" "@include ./code-editor/connected.js"}))
+(assert (tonk:element/code-editor :element/method {"disconnected" "@include ./code-editor/disconnected.js"}))
+(assert (tonk:element/code-editor :element/method {"attribute-changed" "@include ./code-editor/attribute-changed.js"}))
+(assert (tonk:element/code-editor :element/method {"mount" "@include ./code-editor/mount.js"}))
+(assert (tonk:element/code-editor :element/method {"language" "@include ./code-editor/language.js"}))
+(assert (tonk:element/code-editor :element/method {"resolve" "@include ./code-editor/resolve.js"}))
+(assert (tonk:element/code-editor :element/method {"request" "@include ./code-editor/request.js"}))
+(assert (tonk:element/code-editor :element/method {"query" "@include ./code-editor/query.js"}))
+(assert (tonk:element/code-editor :element/method {"watch" "@include ./code-editor/watch.js"}))
+(assert (tonk:element/code-editor :element/method {"unwatch" "@include ./code-editor/unwatch.js"}))
+(assert (tonk:element/code-editor :element/method {"emit" "@include ./code-editor/emit.js"}))
+(assert (tonk:element/code-editor :element/method {"core" "@include ./code-editor/core.js"}))
+(assert (tonk:element/code-editor :element/getter {"value" "(self) => self.__code?.editor?.view.state.doc.toString() ?? self.getAttribute('value') ?? ''
+"}))
+(assert (tonk:element/code-editor :element/getter {"view" "(self) => self.__code?.editor?.view ?? null
+"}))
+(assert (tonk:element/code-editor :element/setter {"value" "(self, next) => {
+  const text = String(next ?? '');
+  const editor = self.__code?.editor;
+  if (editor) editor.setValue(text);
+  else if (self.getAttribute('value') !== text) self.setAttribute('value', text);
+}
+"}))

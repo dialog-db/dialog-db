@@ -66,3 +66,10 @@ text (`compare/embed.py`).
 `compare/draftp.py` and `handp.py` drafted the first, `viewp.py` the views and
 `elemp.py` the elements; `cmpp.py`, `cmpp2.py` and `drawp.py` compare rows and
 pages with tonk's own CLI. They are how this was made, not a converter to keep.
+
+## The languages
+
+`tonk-code/build.mjs` is tonk's rust/tonk-code/scripts/build.mjs, changed to
+write the notation: `library/language/*.clj` and the part of `code-editor.clj`
+between its two GENERATED lines. The JavaScript beside them is tonk's, not
+copied here; the script writes the same bytes.
