@@ -1402,7 +1402,7 @@ impl<'a> QueryEnv<'a> {
 
     /// The stored rules as they stood before what arrived (see
     /// [`Composite::earlier`]).
-    fn earlier(&self) -> Before {
+    pub(crate) fn earlier(&self) -> Before {
         self.layered.as_deref()?.earlier.clone()
     }
 
@@ -1633,11 +1633,11 @@ impl<'a> QueryEnv<'a> {
             .chain(once(&self.overlay))
     }
 
-    /// The numbers the first line's session overlay holds of the cell `the`
+    /// The values the first line's session overlay holds of the cell `the`
     /// of `of`, the one a read of it returns last.
-    pub(crate) fn overlay_numbers(&self, the: &dialog_corpus::Relation, of: &Entity) -> Vec<Value> {
+    pub(crate) fn overlay_values(&self, the: &dialog_corpus::Relation, of: &Entity) -> Vec<Value> {
         let line = self.sources.first();
-        line.map_or_else(Vec::new, |source| source.overlay().numbers(the, of))
+        line.map_or_else(Vec::new, |source| source.overlay().values(the, of))
     }
 
     /// The layers' choosing writes a read of `input` meets, each cell
@@ -4877,7 +4877,10 @@ impl<'a> QueryEnv<'a> {
                 None => CorpusIndex::empty_in(source.as_view().subject()),
             };
             let (from, to) = (at(from), at(to));
-            let changes = from.differentiate_covered(&to, &cover, &self.env, &self.env);
+            // Through the one object the other differences read by, so that
+            // the tree's is compiled once.
+            let env: &dyn TreeEnv = self.env;
+            let changes = from.differentiate_covered(&to, &cover, &env, &env);
             let mut changes = Box::pin(changes);
             if !matches!(changes.try_next().await, Ok(None)) {
                 return false;

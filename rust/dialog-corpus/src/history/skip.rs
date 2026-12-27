@@ -112,16 +112,24 @@ pub fn carry_skips(
 /// `parent`, reading the parent's record from `history` — exactly one
 /// record lookup, memo-warm on a held branch handle.
 ///
-/// A parent whose record has not been replicated yields an empty table —
-/// skips are an accelerator, never a correctness requirement.
+/// A parent whose record has not been replicated, or is not one this
+/// replica can read or trust, yields an empty table: skips are an
+/// accelerator, never a correctness requirement, and a peer wrote that
+/// record. A store that fails to answer is still an error.
 pub async fn extend_skips<H: History>(
     history: &H,
     parent: &Version,
 ) -> Result<Vec<Version>, DialogCorpusError> {
-    let Some(record) = history.revision_record(parent).await? else {
-        return Ok(Vec::new());
-    };
-    Ok(carry_skips(parent, &record.parents, &record.skips))
+    match history.revision_record(parent).await {
+        Ok(Some(record)) => Ok(carry_skips(parent, &record.parents, &record.skips)),
+        Ok(None) => Ok(Vec::new()),
+        Err(DialogCorpusError::InvalidSignature(reason))
+        | Err(DialogCorpusError::InvalidValue(reason)) => {
+            tracing::warn!(%parent, %reason, "going on without the skip links of a record this replica cannot read");
+            Ok(Vec::new())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]

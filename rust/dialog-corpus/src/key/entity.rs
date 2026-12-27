@@ -25,6 +25,23 @@ impl EntityKey<Key> {
     pub fn into_key(self) -> Key {
         self.0
     }
+
+    /// The first and the last key of the cell this key is in: its entity and
+    /// attribute, with any value. What [`min`](KeyViewConstruct::min) and
+    /// [`max`](KeyViewConstruct::max) give once both are set on them, each
+    /// encoded once.
+    pub(crate) fn cell(&self) -> (Key, Key) {
+        let entity = self.entity().0.to_vec();
+        let attribute = self.attribute().0.to_vec();
+        let bound = |upper, entity, attribute| {
+            let parts = KeyParts::bound(ENTITY_KEY_TAG, upper, Some(entity), Some(attribute), None);
+            Key::from(varkey::build_key(&parts))
+        };
+        (
+            bound(false, entity.clone(), attribute.clone()),
+            bound(true, entity, attribute),
+        )
+    }
 }
 
 impl KeyViewConstruct for EntityKey<Key> {
@@ -166,5 +183,43 @@ where
 
     fn try_from(value: Vec<u8>) -> Result<Self, Self::Error> {
         Ok(EntityKey(K::try_from(value)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+    use super::*;
+    use crate::Value;
+
+    /// The bounds of a cell are the bytes the setters give, for a value held
+    /// in its key and for one that spills.
+    #[dialog_common::test]
+    fn it_bounds_a_cell_as_the_setters_do() {
+        for is in [
+            Value::String("Ada".into()),
+            Value::UnsignedInt(7),
+            Value::Bytes(vec![0, 255, 0]),
+            Value::String("long".repeat(5000)),
+        ] {
+            let fact = Fact {
+                the: "person/name".parse().expect("relation"),
+                of: "id:ada".parse().expect("entity"),
+                is,
+            };
+            let key = EntityKey::from_fact(&fact, &Manifest::default());
+            let set = |bound: EntityKey<Key>| {
+                bound
+                    .set_entity(key.entity())
+                    .set_attribute(key.attribute())
+                    .into_key()
+            };
+            let (first, last) = key.cell();
+            assert_eq!(first, set(KeyViewConstruct::min()));
+            assert_eq!(last, set(KeyViewConstruct::max()));
+            assert!(first <= key.0 && key.0 <= last);
+        }
     }
 }

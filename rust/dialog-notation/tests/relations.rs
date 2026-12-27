@@ -22,24 +22,20 @@ use session::Notebook;
 /// one picked.
 const CLAIMS: &str = r#"
 ; A grocery item's name.
-(claim (:grocery/name text)
-  {:the :demo.grocery/name :cardinality :one})
+(claim :grocery/name :the demo.grocery/name :as text)
 
 ; Whether it has been picked up.
-(claim (:grocery/done boolean)
-  {:the :demo.grocery/done :cardinality :one})
+(claim :grocery/done :the demo.grocery/done :as boolean)
 
 ; Labels. An item can have several.
-(claim (:grocery/tag* text)
-  {:the :demo.grocery/tag :cardinality :many})
+(claim :grocery/tag* :the demo.grocery/tag :as text)
 
 ; How an item is shown.
-(claim (:grocery/card {:title text :note (option text)})
-  {:the :demo.grocery/card :cardinality :one})
+(claim :grocery/card :the demo.grocery/card
+  :as {:title text :note (option text)})
 
 ; Marking an item done. A command: it wakes rules and is not kept.
-(claim (:grocery/pick {:item entity})
-  {:the :demo.grocery/pick})
+(claim :grocery/pick :the demo.grocery/pick :as {:item entity})
 "#;
 
 /// The refusals `text`, after `CLAIMS`, meets.
@@ -126,7 +122,7 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
 
 /// A rule written in the agreed spelling, its head and its premises,
 /// compiles to the engine rule its primitive form does: the same entity.
-/// Written as an `induce` of short names, and as a derived `(deduce fact
+/// Written as an `induce` of short names, and as a derived `(assert fact
 /// premise…)`; written as an effect, it is the rule labeled with its name
 /// and trigger, another entity. (The older spelling's compiler ties a
 /// constant in a head with an equality among the premises, a body of
@@ -157,7 +153,7 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
     let older_deduce = r#"(deduce
          {:when   #{(:memory claim-one {:the :demo.grocery/done :of ?i :is true})}
           :assert #{(_ claim-many {:the :demo.grocery/tag :of ?i :is "done"})}})"#;
-    let agreed_deduce = "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))";
+    let agreed_deduce = "(assert (?i :grocery/tag* \"done\") (?i :grocery/done true))";
     let older = rules(CLAIMS, older_deduce)?;
     assert_eq!(older.len(), 1, "{older:?}");
     assert!(older[0].starts_with("deduce rule:"), "{older:?}");
@@ -166,25 +162,25 @@ fn it_compiles_a_rule_in_the_agreed_spelling_to_the_rule_of_its_primitive_form()
 }
 
 /// A fact of several relations as a head is one rule over the
-/// premises, a write a relation: the rule `deduce*` makes of the facts
+/// premises, a write a relation: the rule a `deduce` makes of the facts
 /// written apart, and not the rules each relation alone makes.
 #[dialog_common::test]
 fn it_makes_one_rule_of_a_head_of_several() -> Result<()> {
     let both = rules(
         CLAIMS,
-        "(deduce (?i :grocery/tag* \"done\" :grocery/name \"x\") (?i :grocery/done true))",
+        "(deduce {:when #{(?i :grocery/done true)} :assert #{(?i :grocery/tag* \"done\" :grocery/name \"x\")}})",
     )?;
     assert_eq!(both.len(), 1, "{both:?}");
     assert_eq!(
         rules(
             CLAIMS,
-            "(deduce* [(?i :grocery/tag* \"done\") (?i :grocery/name \"x\")] (?i :grocery/done true))",
+            "(deduce {:when #{(?i :grocery/done true)} :assert #{(?i :grocery/tag* \"done\") (?i :grocery/name \"x\")}})",
         )?,
         both
     );
     let tag = rules(
         CLAIMS,
-        "(deduce (?i :grocery/tag* \"done\") (?i :grocery/done true))",
+        "(assert (?i :grocery/tag* \"done\") (?i :grocery/done true))",
     )?;
     assert_ne!(tag, both);
     Ok(())
@@ -272,14 +268,12 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // A member that may be missing is read `(option ?n)`
     // (`tests/phases.rs` reads one back, present and absent).
     assert!(refusals("(select (?i :grocery/card {:title ?t :note (option ?n)}))")?.is_empty());
-    let refused = refusals(
-        "(claim (:grocery/aisles (list text)) {:the :demo.grocery/aisles :cardinality :one})",
-    )?;
+    let refused = refusals("(claim :grocery/aisles :the demo.grocery/aisles :as (list text))")?;
     assert!(
         matches!(refused.as_slice(), [Error::Unsupported(message)] if message.contains("(list …)")),
         "{refused:?}"
     );
-    let refused = refusals("(claim (:grocery/size text) {:the :size :cardinality :one})")?;
+    let refused = refusals("(claim :grocery/size :the size :as text)")?;
     assert!(
         matches!(refused.as_slice(), [Error::Refused(message)] if message.contains("dotted domain")),
         "{refused:?}"
@@ -289,8 +283,8 @@ fn it_refuses_what_a_claim_does_not_say() -> Result<()> {
     // each).
     assert!(
         refusals(
-            "(claim (:grocery/size text) {:the :demo.grocery/size :cardinality :one})
-             (claim (:grocery/size natural) {:the :demo.grocery/size-n :cardinality :one})",
+            "(claim :grocery/size :the demo.grocery/size :as text)
+             (claim :grocery/size :the demo.grocery/size-n :as natural)",
         )?
         .is_empty()
     );
@@ -324,8 +318,9 @@ fn it_shows_a_claim_back_in_its_head() -> Result<()> {
     }
     // Written in the head with its members in order, it shows back as
     // written, to the character.
-    let card = "(claim (:grocery/card {:note (option text) :title text}) \
-                {:the :demo.grocery/card :cardinality :one})";
+    // (older-claim-spelling: a claim's form is kept in it.)
+    let card =
+        "(claim (:grocery/card {:note (option text) :title text}) {:the :demo.grocery/card})";
     assert_eq!(declared(card, "grocery/card")?[0].form.to_string(), card);
     Ok(())
 }
@@ -336,28 +331,28 @@ fn it_shows_a_claim_back_in_its_head() -> Result<()> {
 const CLAIM_HEADS: [(&str, &str); 6] = [
     (
         "grocery/done",
-        "(claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})",
+        "(claim :grocery/done :the demo.grocery/done :as boolean)",
     ),
     (
         "grocery/card",
-        "(claim (:grocery/card {:note (option text) :title text})
-           {:the :demo.grocery/card :cardinality :one})",
+        "(claim :grocery/card :the demo.grocery/card
+           :as {:note (option text) :title text})",
     ),
     (
         "doc/meta",
-        "(claim (:doc/meta {:text text}) {:the :demo.doc/meta :cardinality :one})",
+        "(claim :doc/meta :the demo.doc/meta :as {:text text})",
     ),
     (
         "list/item",
-        "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})",
+        "(claim :list/item :the app.list.item :as {text entity})",
     ),
     (
         "todo/status",
-        "(claim (:todo/status [:todo :done]) {:the :app.todo/status :cardinality :one})",
+        "(claim :todo/status :the app.todo/status :as [:todo :done])",
     ),
     (
         "html/render*",
-        "(claim (:html/render* any) {:the :app.html/render :cardinality :many})",
+        "(claim :html/render* :the app.html/render :as any)",
     ),
 ];
 
@@ -368,16 +363,14 @@ const CLAIM_HEADS: [(&str, &str); 6] = [
 /// and a document that writes such a claim writes nothing.
 #[dialog_common::test]
 async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
-    for claim in
-        ["(claim (:demo.grocery/done boolean) {:the :demo.grocery/done :cardinality :one})"]
-    {
+    for claim in ["(claim :demo.grocery/done :the demo.grocery/done :as boolean)"] {
         let refused = refusals(claim)?;
         assert!(
             matches!(refused.as_slice(), [Error::Refused(message)]
                 if message.contains("names the relation :demo.grocery/done in full")
                     && message.contains("a claim names a short relation")
                     && message.contains("`:the`")
-                    && message.contains("(claim (:grocery/done boolean)")
+                    && message.contains("(claim :grocery/done :the demo.grocery/done :as boolean)")
                     && !message.contains("(entity")),
             "{refused:?}"
         );
@@ -421,8 +414,8 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
         );
         notebook
             .submit(
-                "(claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
-                 (claim (:other/done boolean) {:the :demo.other/done :cardinality :one})",
+                "(claim :grocery/done :the demo.grocery/done :as boolean)
+                 (claim :other/done :the demo.other/done :as boolean)",
             )
             .await?;
         assert!(
@@ -444,10 +437,8 @@ async fn it_refuses_a_claim_of_a_relation_named_in_full() -> Result<()> {
     // full name, and is not refused: the claim is the expansion's, not
     // one the document writes (`tests/phases.rs`).
     assert!(
-        refusals(
-            "(concept (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))"
-        )?
-        .is_empty()
+        refusals("(assert (?item :demo.grocery/entry {:name ?name}) (?item :grocery/name ?name))")?
+            .is_empty()
     );
     Ok(())
 }
@@ -501,31 +492,35 @@ fn it_reads_the_forms_of_the_haiku_todo_list_it_can() -> Result<()> {
         table,
         [
             (9, "accepted"),   // claim :command/status
-            (13, "accepted"),  // claim :route/path
-            (17, "accepted"),  // claim :site/param {keyword any}
-            (24, "accepted"),  // claim :todo/title
-            (28, "accepted"),  // claim :todo/status
-            (32, "accepted"),  // claim :todo/due
-            (36, "accepted"),  // claim :todo/tag
-            (41, "accepted"),  // claim :list/item {text entity}
-            (45, "accepted"),  // claim :list/name
-            (53, "accepted"),  // query :todo/card, asked in tests/pages.rs
-            (60, "accepted"),  // query :todo/open
-            (64, "accepted"),  // query :list/entry
-            (69, "accepted"),  // query :list/remaining: (?count count ?todo)
-            (85, "accepted"),  // claim :todo/create, its subject derived
-            (92, "accepted"),  // assert* :todo/add, under the invocation
-            (101, "accepted"), // claim :todo/complete
-            (105, "accepted"), // assert :todo/mark-done, the invocation left out
-            (111, "accepted"), // claim :todo/rename
-            (115, "accepted"), // assert* :todo/retitle
-            (130, "accepted"), // claim :list/page
-            (133, "accepted"), // view :list/page: ... #{X} repeats markup
-            (142, "accepted"), // claim :todo/page
-            (145, "accepted"), // view :todo/page, a handler in its markup
-            (155, "accepted"), // list:home's name
-            (157, "accepted"), // send :todo/create!
-            (158, "accepted"), // send :todo/create!
+            (12, "accepted"),  // claim :route/path
+            (15, "accepted"),  // claim :site/param {keyword any}
+            (21, "accepted"),  // claim :todo/title
+            (24, "accepted"),  // claim :todo/status
+            (27, "accepted"),  // claim :todo/due
+            (30, "accepted"),  // claim :todo/tag*
+            (34, "accepted"),  // claim :list/item {text entity}
+            (37, "accepted"),  // claim :list/name
+            (42, "accepted"),  // claim :todo/card
+            (46, "accepted"),  // query :todo/card, asked in tests/pages.rs
+            (52, "accepted"),  // claim :todo/open
+            (54, "accepted"),  // query :todo/open
+            (57, "accepted"),  // claim :list/entry*
+            (60, "accepted"),  // query :list/entry
+            (64, "accepted"),  // claim :list/remaining
+            (66, "accepted"),  // query :list/remaining: (?count count ?todo)
+            (82, "accepted"),  // claim :todo/create, its subject derived
+            (89, "accepted"),  // send :todo/create!
+            (98, "accepted"),  // claim :todo/complete
+            (102, "accepted"), // effect :todo/complete!
+            (108, "accepted"), // claim :todo/rename
+            (112, "accepted"), // effect :todo/rename!
+            (127, "accepted"), // claim :list/page
+            (129, "accepted"), // view :list/page: ... #{X} repeats markup
+            (138, "accepted"), // claim :todo/page
+            (140, "accepted"), // view :todo/page, a handler in its markup
+            (150, "accepted"), // assert :list/name
+            (152, "accepted"), // send :todo/create!
+            (153, "accepted"), // send :todo/create!
         ]
     );
     assert!(

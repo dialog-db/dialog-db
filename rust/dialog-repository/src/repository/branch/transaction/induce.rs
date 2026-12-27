@@ -88,8 +88,8 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select,
-    Selector, Statement, Undo, Value, ValueDataType,
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, HeldValues, Instruction,
+    Relation, Select, Selector, Statement, Undo, Value, ValueDataType,
 };
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
@@ -103,7 +103,7 @@ use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term, Type,
 };
-use futures_util::future::{join, try_join, try_join_all, try_join3};
+use futures_util::future::{self, Either, join, join_all, try_join, try_join_all, try_join3};
 use futures_util::{StreamExt as _, TryStreamExt};
 
 use super::{DurableLayer, StackContext};
@@ -124,7 +124,7 @@ use crate::rules::{
 };
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
-use crate::{CommitError, RemoteSite, Revision, Staged};
+use crate::{CommitError, Entry, RemoteSite, Report, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
@@ -177,6 +177,9 @@ pub(crate) struct Reads<'a> {
     /// Whether the commit writes rules the line holds in another form
     /// ([`Staged::restates`]).
     pub(crate) restates: bool,
+    /// Where the commit names the rules it set aside for not settling, if
+    /// its author asked ([`Staged::report`]).
+    pub(crate) report: Option<&'a Report>,
 }
 
 /// Whose rules a pass of the first round runs, and over what.
@@ -550,7 +553,15 @@ where
             // last half of the rounds, the cycle's whatever its period, are
             // set aside first, and the rounds run again. Only rules this
             // commit installs left deriving fail it.
-            let installing = installed_rules(changes);
+            //
+            // An upgrade's commit installs none in that sense: a rule it
+            // moves was the line's before it, whoever wrote it, and is set
+            // aside as one held is. Refusing would leave every other rule
+            // of the line unmoved.
+            let installing = match reads.restates {
+                true => BTreeSet::new(),
+                false => installed_rules(changes),
+            };
             let mut unsettling: BTreeSet<Entity> = take(&mut contributed);
             if unsettling.iter().any(|rule| installing.contains(rule)) {
                 unsettling.extend(take(&mut late));
@@ -1090,7 +1101,7 @@ where
                             }
                         });
                         // Boxed, so a commit that fires none does not carry it.
-                        Box::pin(fire_triggered(
+                        let fired = Box::pin(fire_triggered(
                             &rule,
                             trigger,
                             transient_head,
@@ -1098,8 +1109,19 @@ where
                             &view,
                             before.as_ref(),
                             &mut emits,
-                        ))
-                        .await?
+                        ));
+                        // The commit reads the cells it writes itself once its
+                        // rules have run. They are read beside the first
+                        // firing that reads the tree, which waits for none.
+                        let own = Box::pin(async {
+                            if round == 1 {
+                                lag::landing(&dispatch.view, changes, env).await;
+                            }
+                        });
+                        match future::select(own, fired).await {
+                            Either::Left(((), fired)) => fired.await?,
+                            Either::Right((fired, _)) => fired?,
+                        }
                     }
                     (false, None) => {
                         fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await?
@@ -1200,6 +1222,11 @@ where
         previous = Some((view, landing));
     }
 
+    if let Some(report) = reads.report {
+        for rule in unsettled {
+            report.record(Entry::Unsettled { rule });
+        }
+    }
     aside.extend(unsettled_reasons);
     owing.installed = installed_rules(changes);
     Ok((induced, ticks, round, aside, asserted, owing))
@@ -1563,6 +1590,23 @@ pub(crate) async fn probe_lines<Env: RuleEnv>(
         }
     }
     Ok(faulted)
+}
+
+/// Read what a dispatch over `composite`, with the primary at `view`,
+/// resolves first ([`Dispatch::over`]), every line together: the relations
+/// the stored rules watch and read. What is found is kept for the head, so
+/// the dispatch that follows reads nothing for a line read here, and this
+/// reads nothing where it is kept already. A line that does not read is left
+/// to the dispatch, which says why.
+pub(crate) async fn ahead<Env: RuleEnv>(view: View<'_>, composite: Option<&Composite>, env: &Env) {
+    let layers = composite.into_iter().flat_map(|composite| {
+        let lines = composite.sources.iter().zip(&composite.names).skip(1);
+        lines
+            .filter(|(_, name)| name.is_some())
+            .map(|(source, _)| source.as_view())
+    });
+    let lines = once(view).chain(layers);
+    join_all(lines.map(|line| Dispatch::resolve(line, env))).await;
 }
 
 /// The trigger-index attributes, built once.
@@ -2069,7 +2113,7 @@ impl<'a> Dispatch<'a> {
         let marker = claims(&archive, &head.tree, &TRANSIENT, Some(concept), store);
         let marker = marker
             .await
-            .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))?;
+            .map_err(|error| CommitError::probing("committed", error))?;
         let verdict = !marker.is_empty();
         let cache = self.view.rule_cache();
         cache.record_transient(concept.clone(), head.clone(), verdict);
@@ -2260,12 +2304,12 @@ where
     let stream = crate::Select::from_view(view.clone(), selector)
         .perform(env)
         .await
-        .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))?;
+        .map_err(|error| CommitError::probing("committed", error))?;
     stream
         .map(|item| item.and_then(|view| view.to_owned()))
         .try_collect()
         .await
-        .map_err(|error| CommitError::Induction(format!("committed probe: {error}")))
+        .map_err(|error| CommitError::probing("committed", error))
 }
 
 /// Collect the facts a selector matches in the layered view.
@@ -2275,12 +2319,12 @@ async fn select<'a>(
 ) -> Result<Vec<Fact>, CommitError> {
     let stream = Provider::<Select<'_>>::execute(view, selector)
         .await
-        .map_err(|error| CommitError::Induction(format!("dispatch probe: {error}")))?;
+        .map_err(|error| CommitError::probing("dispatch", error))?;
     stream
         .map(|item| item.and_then(|view| view.to_owned()))
         .try_collect()
         .await
-        .map_err(|error| CommitError::Induction(format!("dispatch probe: {error}")))
+        .map_err(|error| CommitError::probing("dispatch", error))
 }
 
 /// Where a firing writes what its matches derive, and how each match is
@@ -2485,7 +2529,7 @@ async fn foresee<Env: RuleEnv>(
             .then(|| arrivals_undone(&view, composite, stimulus.placed(&arrived), &[]));
         let before = before.as_ref();
         let aside = &mut Vec::new();
-        let matches = triggered_matches(rule, trigger, &stimulus, &view, before, aside);
+        let matches = triggered_matches(rule, trigger, false, &stimulus, &view, before, aside);
         // Each match apart too: what one writes is read beside another's.
         let emitted = Box::pin(matches).await?.into_iter().map(async |matched| {
             let mut scratch = Scratch::default();
@@ -2728,6 +2772,13 @@ async fn seeded_matches<'a>(
             Some((premises, query)) => (query, Some(premises.as_slice())),
             None => (query, None),
         };
+        // A stored number is read through the type the rule gives the variable
+        // too, so a row's is: a 7.5 of a field of any type is the 7 of the
+        // `integer` it is written into, and the rule finds in the store the
+        // number it was woken by.
+        let numbers = rows.iter().any(|row| row.is.data_type().is_number());
+        let typed = numbers.then(|| Planner::typed(query.clone(), &rule.analysis().types));
+        let query = typed.as_ref().unwrap_or(query);
         let groups = match seeding {
             Seeding::Grouped => seed_groups(query, rows),
             Seeding::PerRow => (0..rows.len()).map(|at| vec![at]).collect(),
@@ -3251,8 +3302,8 @@ async fn emit_matches<'a>(
                     let write = asserting(fact, cardinality, lens);
                     shared.push((layer, write, Polarity::Assert));
                 }
-                // A retracting write dissociates the exact bound triple,
-                // cardinality-independent.
+                // A retraction names the fact it takes (see
+                // `name_retracted`), whatever its cardinality.
                 (_, Polarity::Retract) => {
                     dialog_corpus::Update::dissociate(&mut retracted, fact.the, fact.of, fact.is);
                 }
@@ -3372,34 +3423,46 @@ async fn emit_matches<'a>(
     Ok(())
 }
 
-/// `cells`, with each that retracts a number through a number type as one of
-/// the fact its type reads as the number in the round view, as a commit names
-/// it. One bound for a channel, which `loops` tells, is a row of that
-/// channel and stays as it is.
+/// `cells`, with each retraction as those of the facts it takes in the round
+/// view, as a commit names them ([`Change::RetractThrough`]). One bound for a
+/// channel, which `loops` tells, is a row of that channel and stays as it is.
 async fn name_retracted(
     view: &QueryEnv<'_>,
     cells: Vec<WrittenCell>,
     loops: impl Fn(Option<&Entity>) -> bool,
 ) -> Result<Vec<WrittenCell>, CommitError> {
-    let through = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
-        let lens = lens.filter(|lens| lens.compares(is, *cardinality))?;
-        (*polarity == Polarity::Retract && !loops(layer.as_ref())).then_some(lens)
+    let unnamed = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
+        if *polarity != Polarity::Retract || loops(layer.as_ref()) {
+            return None;
+        }
+        Some(Change::retraction(is.clone(), *cardinality, *lens)).filter(Change::unnamed)
     };
-    if !cells.iter().any(|cell| through(cell).is_some()) {
+    let name = async |(_, of, the, _, _, _, layer): &WrittenCell, change: Change| {
+        let from = layer.clone().unwrap_or_else(memory_layer);
+        let held = super::succession::held_in(view, &from, the, of).await?;
+        Ok::<_, CommitError>(change.named(&mut HeldValues::from(held)))
+    };
+    // Read together: no cell waits for another. A round that retracts
+    // nothing, as most do, is left as it is.
+    let reads = cells
+        .iter()
+        .filter_map(|cell| Some(name(cell, unnamed(cell)?)));
+    let mut taken = try_join_all(reads).await?.into_iter();
+    if taken.len() == 0 {
         return Ok(cells);
     }
     let mut named = Vec::with_capacity(cells.len());
     for cell in cells {
-        let Some(lens) = through(&cell) else {
+        if unnamed(&cell).is_none() {
             named.push(cell);
             continue;
-        };
-        let (polarity, of, the, is, cardinality, _, layer) = cell;
-        let from = layer.clone().unwrap_or_else(memory_layer);
-        let mut held = super::succession::held_in(view, &from, &the, &of).await?;
-        let change = Change::RetractThrough(is, lens).named(&mut held);
-        let is = change.value().clone();
-        named.push((polarity, of, the, is, cardinality, None, layer));
+        }
+        let (polarity, of, the, _, cardinality, _, layer) = cell;
+        for change in taken.next().into_iter().flatten() {
+            let is = change.value().clone();
+            let (of, the, layer) = (of.clone(), the.clone(), layer.clone());
+            named.push((polarity, of, the, is, cardinality, None, layer));
+        }
     }
     Ok(named)
 }
@@ -3481,6 +3544,21 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
         };
         let Ok(Binding::Present(value)) = matched.lookup(write.value()) else {
             continue;
+        };
+        // A number a formula makes is of the body until here: the head reads
+        // it through its type, and a match past the type's range writes
+        // nothing.
+        let types = &rule.analysis().types;
+        let read = write.value().name();
+        let value = match read.and_then(|name| types.concluded_as(name)) {
+            Some(kind) if value.data_type().is_number() => match kind.view(value) {
+                Some(value) => value,
+                None => return Ok(Vec::new()),
+            },
+            Some(kind) if !kind.primitive_part().contains(value.data_type()) => {
+                return Ok(Vec::new());
+            }
+            _ => value,
         };
         // A collection write lands under `domain/key`, the key being
         // what the body bound to the write's key.
@@ -3586,6 +3664,12 @@ fn held_as(kind: Option<&Kind>, value: Value) -> Value {
     if !value.data_type().is_number() {
         return value;
     }
+    // A float has two zeros, which are one number: `-0.0 + 0.0` is `0.0`,
+    // and any other float stays as it is.
+    let value = match value {
+        Value::Float(float) => Value::Float(float + 0.0),
+        value => value,
+    };
     let held = |kind: &Kind| {
         kind.view(value.clone())
             .filter(|viewed| viewed.same_number(&value))
@@ -6030,6 +6114,12 @@ mod tests {
             branch.rule_cache().footprint(&head).is_none(),
             "a rule install invalidates the footprint; the next dispatch rescans"
         );
+
+        // Read ahead of a commit, it is kept for the commit of that head.
+        branch.transaction().read_ahead(&operator).await;
+        let ahead = branch.rule_cache().footprint(&head);
+        let ahead = ahead.expect("what was read ahead is kept");
+        assert_eq!((ahead.on.len(), ahead.reads.len()), (1, 0));
         Ok(())
     }
 
@@ -6226,6 +6316,7 @@ mod tests {
                 stacked: false,
                 asleep: &[],
                 restates: false,
+                report: None,
                 declarations: &super::Declarations::none(),
             },
             &mut changes,

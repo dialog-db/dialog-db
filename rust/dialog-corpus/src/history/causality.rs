@@ -53,7 +53,8 @@ pub trait History: ConditionalSend + ConditionalSync {
 
     /// The [`RevisionRecord`] minted by the revision identified by
     /// `version` — its parents, skip links, and attribution, atomically.
-    /// `None` means the revision has not been replicated.
+    /// `None` means the revision has not been replicated, or no value of its
+    /// record can be had: it spilled to a block that is held nowhere.
     ///
     /// Implementations reading storage that may hold peer-supplied blocks
     /// (like [`TreeHistory`](super::TreeHistory)) verify the record against

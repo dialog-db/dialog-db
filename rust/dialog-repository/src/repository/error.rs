@@ -876,28 +876,30 @@ pub enum PullError {
     #[error("Download after pull failed: {0}")]
     Download(#[from] DownloadError),
 
-    /// The upstream's head is another revision under the version of this
-    /// branch's own head (#705): a replica writing with this branch's key
-    /// built on the same head as this one and minted the same version over
-    /// another tree. Every context that holds one of the two claims the
-    /// other, so neither can be merged into the other without dropping a
-    /// write; the pull is refused and writes nothing (see
+    /// The upstream's head and this branch's hold different commits under one
+    /// version. Two replicas wrote with one key on one branch, a backup
+    /// restored on a second machine and its original, say, and each minted
+    /// the same versions for commits of its own: at the two heads (#705), or
+    /// below them (#1832), and then the upstream's head can be another
+    /// writer's that merged them. Every context that holds one of two such
+    /// commits claims the other, so neither head can be merged into the other
+    /// without dropping a write; the pull is refused and writes nothing (see
     /// [`PushError::WriterRacedItself`]). One key's writers must write
     /// one at a time; concurrent writers each need a key of their own.
     /// To recover, drop this head's write: pull the upstream into a
     /// replica that has not written, and write again there.
     #[error(
-        "Branch {branch}'s head {}@{} has a rival on the upstream: another replica writing as \
-         this one minted the same version over another tree (ours {:?}, theirs {:?}). One key \
-         must not write concurrently from two replicas; give each writer its own key",
-        .ours.edition, .ours.origin(), .ours.tree, .theirs.tree
+        "Branch {branch}'s head {}@{} and the upstream's {}@{} hold different commits under one \
+         version, so two replicas wrote with one key (ours {:?}, theirs {:?}). One key must not \
+         write concurrently from two replicas; give each writer its own key",
+        .ours.edition, .ours.origin(), .theirs.edition, .theirs.origin(), .ours.tree, .theirs.tree
     )]
     WriterRacedItself {
         /// The local branch whose pull was refused.
         branch: String,
         /// This branch's head.
         ours: Box<Revision>,
-        /// The upstream's head, of the same version over another tree.
+        /// The upstream's head.
         theirs: Box<Revision>,
     },
 
@@ -1346,6 +1348,29 @@ mod tests {
 
     use super::*;
 
+    /// Only a block a remote did not serve is one to fetch later: bytes that
+    /// do not verify, a storage that fails here and an access refused are not.
+    #[dialog_common::test]
+    fn it_tells_a_block_not_fetched_from_other_failures() {
+        let silent = || Rejection::unavailable("no network");
+        let through = |error: ArchiveError| DialogSearchTreeError::Storage(error.into());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::Tree(fetched).unfetched());
+        let fetched = through(ArchiveError::Rejected(silent()));
+        assert!(CommitError::probing("committed", fetched).unfetched());
+
+        for other in [
+            DialogStorageError::Storage("the disk".into()),
+            DialogStorageError::Verification("other bytes".into()),
+            DialogStorageError::Rejected(Rejection::Unclassified {
+                detail: "no".into(),
+            }),
+        ] {
+            let error = CommitError::probing("committed", DialogSearchTreeError::Storage(other));
+            assert!(!error.unfetched(), "{error}");
+        }
+    }
+
     fn revoked() -> AuthorizeError {
         AuthorizeError::Revoked {
             subject: dialog_capability::did!(
@@ -1530,6 +1555,35 @@ pub enum SnapshotError {
     /// Accessing the archive backend failed.
     #[error(transparent)]
     Storage(#[from] DialogStorageError),
+}
+
+impl CommitError {
+    /// `error`, met by the probe `what` that finds the rules a commit fires.
+    /// A block no remote served stays told apart ([`unfetched`](Self::unfetched)).
+    ///
+    /// Out of line: written into the read of a probe, it is paid for by each
+    /// commit that meets no error.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn probing(what: &str, error: impl Into<DialogCorpusError>) -> Self {
+        match error.into() {
+            error @ DialogCorpusError::Rejected(_) => Self::Fact(error),
+            error => Self::Induction(format!("{what} probe: {error}")),
+        }
+    }
+
+    /// Whether the commit failed because it reads a block this replica does
+    /// not hold and the remote it would come from did not answer, as where
+    /// there is no network. Nothing was written, and the same commit may
+    /// succeed once the remote answers.
+    pub fn unfetched(&self) -> bool {
+        let rejection = match self {
+            Self::Fact(DialogCorpusError::Rejected(rejection)) => Some(rejection),
+            Self::Tree(error) => error.rejection(),
+            _ => None,
+        };
+        rejection.is_some_and(Rejection::is_transient)
+    }
 }
 
 impl From<IdentityError> for CommitError {

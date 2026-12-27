@@ -90,7 +90,8 @@ pub struct Write {
     /// The value: a body variable, a constant, or a map or a list of
     /// patterns the body binds every variable of, which the write
     /// builds. A retraction's value may be a blank: it retracts every
-    /// value the cell holds.
+    /// value the cell holds, and of an attribute of cardinality one the
+    /// one a read returns, whatever it is.
     pub is: Pattern,
     /// The key of the entry, for a write into a keyed collection: a body
     /// variable or a text.
@@ -328,9 +329,6 @@ impl Write {
             }
             if self.optional {
                 return refuse("an optional write cannot: a fold of no value is still a value");
-            }
-            if matches!(self.layer(), Some(Term::Variable { .. })) {
-                return refuse("needs a layer it names, and this one is a variable");
             }
         }
         match &self.of {

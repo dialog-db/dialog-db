@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::shown::Shown;
 use crate::repository::archive::routes;
 use crate::repository::branch::induction::OwedCell;
 use crate::{Branch, BranchReference, Ephemeral, HeldCaches, ResolveError};
@@ -45,7 +46,8 @@ impl OpenBranch {
         }
 
         let revision = self.branch.revision();
-        super::resolve_readable(&revision, env).await?;
+        let shown = Shown::default();
+        super::resolve_readable(&revision, &shown, env).await?;
 
         let tracking = self.branch.tracking();
         tracking.resolve().perform(env).await?;
@@ -83,6 +85,7 @@ impl OpenBranch {
             dropped: caches.dropped,
             layer_metadata_cache: caches.metadata,
             overlay: Ephemeral::session_store(),
+            shown,
             answers: Arc::default(),
             routes: held.routes(),
         };

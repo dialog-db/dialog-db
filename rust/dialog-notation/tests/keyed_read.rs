@@ -18,22 +18,25 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// A list whose members a rule concludes, each to-do under its title,
 /// and one member written; the concepts and the rule reading it.
 const LISTED: &str = r#"
-(claim (:list/item* {text entity}) :xyz.list.item)
-(claim (:todo/title text) :xyz.todo/title)
-(deduce (list:todos :list/item* {?title ?t})
+(claim :list/item* :the xyz.list.item :as {text entity})
+(claim :todo/title :the xyz.todo/title :as text)
+(assert (list:todos :list/item* {?title ?t})
   (?t :todo/title ?title))
 
-(concept (?l :list/keyed* {:key ?k :member ?r})
+(claim :list/keyed* :the xyz.list/keyed :as {:key text :member entity})
+(assert (?l :list/keyed* {:key ?k :member ?r})
   (?l :list/item* {?k ?r}))
-(concept (?l :list/second* {:member ?r})
+(claim :list/second* :the xyz.list/second :as {:member entity})
+(assert (?l :list/second* {:member ?r})
   (?l :list/item* {"b" ?r}))
-(concept (?l :list/span* {:key ?k})
+(claim :list/span* :the xyz.list/span :as {:key text})
+(assert (?l :list/span* {:key ?k})
   (?l :list/item* {?k ?r})
   ("a" <= ?k)
   (?k < "c"))
 
-(claim (:todo/listed* text) :xyz.todo/listed)
-(deduce (?r :todo/listed* ?k)
+(claim :todo/listed* :the xyz.todo/listed :as text)
+(assert (?r :todo/listed* ?k)
   (?l :list/item* {?k ?r}))
 "#;
 
@@ -121,11 +124,12 @@ async fn a_rule_reads_an_unstarred_entry_another_rule_concludes() -> Result<()> 
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(claim (:list/lead {text entity}) {:the :xyz.list.lead :cardinality :one})
-               (claim (:todo/title text) :xyz.todo/title)
-               (deduce (list:todos :list/lead {"b" todo:b})
-                 (todo:b :todo/title "b"))
-               (concept (?l :list/led* {:key ?k :member ?r})
+            r#"(claim :list/lead :the xyz.list.lead :as {text entity})
+               (claim :todo/title :the xyz.todo/title :as text)
+               (deduce {:when #{(todo:b :todo/title "b")}
+                        :assert #{(list:todos :list/lead {"b" todo:b})}})
+               (claim :list/led* :the xyz.list/led :as {:key text :member entity})
+               (assert (?l :list/led* {:key ?k :member ?r})
                  (?l :list/lead {?k ?r}))
                (assert (list:todos :list/lead {"a" todo:a}))
                (assert (todo:b :todo/title "b"))"#,
@@ -155,8 +159,8 @@ async fn a_recursion_through_a_keyed_read_reaches_its_fixpoint() -> Result<()> {
     let mut notebook = listed().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(claim (:list/next entity) :xyz.list/next)
-               (deduce (?after :list/item* {?k ?r})
+            r#"(claim :list/next :the xyz.list/next :as entity)
+               (assert (?after :list/item* {?k ?r})
                  (?l :list/item* {?k ?r})
                  (?l :list/next ?after))
                (assert (list:todos :list/next list:then))
@@ -187,8 +191,8 @@ async fn a_recursion_through_a_read_at_a_key_reaches_its_fixpoint() -> Result<()
     let mut notebook = listed().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(claim (:list/next entity) :xyz.list/next)
-               (deduce (?after :list/item* {"b" ?r})
+            r#"(claim :list/next :the xyz.list/next :as entity)
+               (assert (?after :list/item* {"b" ?r})
                  (?l :list/item* {"b" ?r})
                  (?l :list/next ?after))
                (assert (list:todos :list/next list:then))
@@ -217,8 +221,8 @@ async fn a_view_of_a_keyed_read_keeps_the_entries_a_rule_concludes() -> Result<(
     let mut notebook = listed().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(claim (:list/shown {:html any}) :xyz.list/shown)
-               (claim (:list/name text) :xyz.list/name)
+            r#"(claim :list/shown :the xyz.list/shown :as {:html any})
+               (claim :list/name :the xyz.list/name :as text)
                (assert (list:todos :list/name "to-dos"))
                (view/html (?l :list/shown [:ol ... #{[:li ?k]}])
                  (?l :list/name _)
@@ -267,7 +271,7 @@ async fn rule_deriving(notebook: &mut Notebook, on: &str) -> Result<String> {
     let rows = answers(
         notebook,
         &format!(
-            "(claim (:rule/derives entity) :dialog.rule/derives)
+            "(claim :rule/derives :the dialog.rule/derives :as entity)
              (select (?r :rule/derives {on}))"
         ),
     )
@@ -289,12 +293,13 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(claim (:list/item* {text entity}) :xyz.list.item)
-               (claim (:todo/title text) :xyz.todo/title)
-               (concept (?l :list/keyed* {:key ?k :member ?r})
+            r#"(claim :list/item* :the xyz.list.item :as {text entity})
+               (claim :todo/title :the xyz.todo/title :as text)
+               (claim :list/keyed* :the xyz.list/keyed :as {:key text :member entity})
+               (assert (?l :list/keyed* {:key ?k :member ?r})
                  (?l :list/item* {?k ?r}))
-               (claim (:list/shown {:html any}) :xyz.list/shown)
-               (claim (:list/name text) :xyz.list/name)
+               (claim :list/shown :the xyz.list/shown :as {:html any})
+               (claim :list/name :the xyz.list/name :as text)
                (assert (list:todos :list/name "to-dos"))
                (assert (list:todos :list/item* {"a" todo:a}))
                (assert (todo:b :todo/title "b"))
@@ -311,7 +316,7 @@ async fn a_view_of_a_keyed_read_follows_the_concluding_rule_coming_and_going() -
 
     let (_, diagnostics) = notebook
         .submit(
-            r#"(deduce (list:todos :list/item* {?title ?t})
+            r#"(assert (list:todos :list/item* {?title ?t})
                  (?t :todo/title ?title))"#,
         )
         .await?;
@@ -347,14 +352,15 @@ async fn a_written_and_a_concluded_entry_at_one_unstarred_key_elect_one() -> Res
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(claim (:list/lead {text entity}) {:the :xyz.list.lead :cardinality :one})
-               (claim (:todo/title text) :xyz.todo/title)
-               (concept (?l :list/led* {:key ?k :member ?r})
+            r#"(claim :list/lead :the xyz.list.lead :as {text entity})
+               (claim :todo/title :the xyz.todo/title :as text)
+               (claim :list/led* :the xyz.list/led :as {:key text :member entity})
+               (assert (?l :list/led* {:key ?k :member ?r})
                  (?l :list/lead {?k ?r}))
                (assert (list:todos :list/lead {"b" todo:a}))
                (assert (todo:b :todo/title "b"))
-               (deduce (list:todos :list/lead {"b" todo:b})
-                 (todo:b :todo/title "b"))"#,
+               (deduce {:when #{(todo:b :todo/title "b")}
+                        :assert #{(list:todos :list/lead {"b" todo:b})}})"#,
         )
         .await?;
     anyhow::ensure!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -389,11 +395,12 @@ async fn a_rule_reads_concluded_entries_at_odd_keys_as_a_select_does() -> Result
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(claim (:list/item* {text entity}) :xyz.list.item)
-               (claim (:todo/title text) :xyz.todo/title)
-               (concept (?l :list/keyed* {:key ?k :member ?r})
+            r#"(claim :list/item* :the xyz.list.item :as {text entity})
+               (claim :todo/title :the xyz.todo/title :as text)
+               (claim :list/keyed* :the xyz.list/keyed :as {:key text :member entity})
+               (assert (?l :list/keyed* {:key ?k :member ?r})
                  (?l :list/item* {?k ?r}))
-               (deduce (list:todos :list/item* {?title ?t})
+               (assert (list:todos :list/item* {?title ?t})
                  (?t :todo/title ?title))
                (assert (todo:e :todo/title ""))
                (assert (todo:d :todo/title "1"))
@@ -446,11 +453,12 @@ async fn a_rule_reads_the_members_another_rule_places_in_a_positional_collection
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            r#"(claim (:list/item* {position entity}) :xyz.list.item)
-               (claim (:todo/on entity) :xyz.todo/on)
-               (concept (?l :list/placed* {:at ?at :member ?r})
+            r#"(claim :list/item* :the xyz.list.item :as {position entity})
+               (claim :todo/on :the xyz.todo/on :as entity)
+               (claim :list/placed* :the xyz.list/placed :as {:at text :member entity})
+               (assert (?l :list/placed* {:at ?at :member ?r})
                  (?l :list/item* {?at ?r}))
-               (deduce (?l :list/item* {?at ?t})
+               (assert (?l :list/item* {?at ?t})
                  (?t :todo/on ?l)
                  ({:member ?t :after "" :before ""} position ?at))
                (assert (todo:a :todo/on list:todos))

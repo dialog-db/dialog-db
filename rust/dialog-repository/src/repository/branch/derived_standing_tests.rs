@@ -1,5 +1,7 @@
-//! A derived value stands as the fact that bound it, whatever else the
-//! body of its rule reads (`notes/attribute-heads.md`).
+//! A derived value stands as the newest fact the body of its rule read,
+//! and of two that stand as one newer fact beside them the one drawn from
+//! the newer is elected (`notes/attribute-heads.md`). Here the facts read
+//! beside the values are the same for both, so the values' own facts decide.
 //!
 //! Each concept premise runs in a scope of its own and names its value as
 //! every other does. What a scope hands out must not be read as the
@@ -192,7 +194,8 @@ async fn it_reads_the_newest_derived_value_beside_an_unrelated_premise_on_the_fi
 }
 
 /// A value two and three rules pass on, each naming it otherwise and
-/// reading an unrelated fact beside it, stands as the fact it began as.
+/// reading an unrelated fact beside it, is elected by the fact it began as
+/// where the facts beside it are the same.
 async fn passes_a_standing_on<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,

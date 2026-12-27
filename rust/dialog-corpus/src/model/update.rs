@@ -11,7 +11,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::mem::take;
+use std::num::NonZeroU64;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::vec::IntoIter;
 
@@ -37,14 +39,16 @@ pub enum Change {
     AssertThrough(Value, ValueDataType),
     /// Retract a value from an entity-attribute pair.
     Retract(Value),
-    /// Retract a number of a cardinality one attribute, through the number
-    /// type the attribute declares: the claim a read through the type returns
-    /// as the number goes, as a stored `4.3` does for an integer `4`. Which it
-    /// is is known where the cell is read: a commit, and a read of a
-    /// transaction, name it ([`Changes::name_retracted`]) and hold a
-    /// [`Retract`](Self::Retract) of it instead. The value is always a
-    /// number.
-    RetractThrough(Value, ValueDataType),
+    /// Retract a value as a read of the cell under the cardinality, and
+    /// through the number type if any, returns it. Under
+    /// [`Cardinality::One`] the claim that read returns goes where it is the
+    /// value, as a stored `4.3` is an integer `4`, and nothing does where the
+    /// read returns another. Under [`Cardinality::Many`] every claim that
+    /// reads as the value goes. Which they are is known where the cell is
+    /// read: a commit, and a read of a transaction, name them
+    /// ([`Changes::name_retracted`]) and hold a [`Retract`](Self::Retract) of
+    /// each instead. Made by [`retraction`](Self::retraction).
+    RetractThrough(Value, Cardinality, Option<ValueDataType>),
 }
 
 impl Change {
@@ -54,7 +58,7 @@ impl Change {
             Change::Assert(value, _)
             | Change::AssertThrough(value, _)
             | Change::Retract(value)
-            | Change::RetractThrough(value, _) => value,
+            | Change::RetractThrough(value, ..) => value,
         }
     }
 
@@ -80,7 +84,8 @@ impl Change {
     /// The number type the change is made through, if any.
     pub fn lens(&self) -> Option<ValueDataType> {
         match self {
-            Change::AssertThrough(_, lens) | Change::RetractThrough(_, lens) => Some(*lens),
+            Change::AssertThrough(_, lens) => Some(*lens),
+            Change::RetractThrough(_, _, lens) => *lens,
             Change::Assert(..) | Change::Retract(_) => None,
         }
     }
@@ -92,46 +97,142 @@ impl Change {
             .is_some_and(|cardinality| cardinality.elects())
     }
 
-    /// The change this one is, once the fact a retraction through a type
-    /// takes is named: a retraction of the claim a read through the type
-    /// returns, where it reads as the number, or of the number itself where
-    /// it does not. Another claim that reads as the number stays, and a read
-    /// returns it next. Every other change is itself.
-    ///
-    /// `held` is the numbers the cell holds, in the order an election puts
-    /// them in, the one a read returns last ([`Cardinality::ordered`]). An
-    /// assertion leaves in it what the write leaves in the cell, for a
-    /// retraction after it. A retraction leaves it be: two of one number, by
-    /// two rules of a round for example, take the one claim both read.
-    pub fn named(self, held: &mut Vec<Value>) -> Change {
-        let read = |held: &[Value], lens: Option<ValueDataType>| {
-            let sees =
-                |value: &&Value| lens.is_none_or(|lens| (*value).clone().viewed_as(lens).is_some());
-            held.iter().rev().find(sees).cloned()
-        };
-        let returns = |held: &[Value], number: &Value, lens| {
-            read(held, lens).filter(|value| value.reads_through(number, lens))
-        };
-        match &self {
-            Change::RetractThrough(number, lens) => {
-                let taken = returns(held, number, Some(*lens));
-                return Change::Retract(taken.unwrap_or_else(|| number.clone()));
-            }
-            Change::Assert(value, _) | Change::AssertThrough(value, _)
-                if value.data_type().is_number() =>
-            {
-                if self.elects() {
-                    if returns(held, value, self.lens()).is_some() {
-                        return self;
-                    }
-                    held.pop();
-                }
-                held.retain(|other| other != value);
-                held.push(value.clone());
-            }
-            _ => {}
+    /// The retraction of `is` from an attribute of `cardinality` that
+    /// declares the type `lens`, if any: a [`Retract`](Self::Retract) of the
+    /// value itself where a read under many gives each value as it is
+    /// stored, and otherwise a [`RetractThrough`](Self::RetractThrough).
+    pub fn retraction(is: Value, cardinality: Cardinality, lens: Option<ValueDataType>) -> Self {
+        let lens = lens.filter(|lens| lens.compares(&is, Cardinality::One));
+        match cardinality.elects() || lens.is_some() {
+            true => Change::RetractThrough(is, cardinality, lens),
+            false => Change::Retract(is),
         }
-        self
+    }
+
+    /// Whether the change is a retraction whose facts are not named yet
+    /// ([`RetractThrough`](Self::RetractThrough)).
+    pub fn unnamed(&self) -> bool {
+        matches!(self, Change::RetractThrough(..))
+    }
+
+    /// The changes this one is, once the facts a
+    /// [`RetractThrough`](Self::RetractThrough) takes are named: a retraction
+    /// of each. It is none where the cell holds the value and a read under
+    /// one returns another. Where the cell does not hold the value it is a
+    /// retraction of the value itself, which hides one beneath a session
+    /// layer that holds none and does nothing anywhere else. Every other
+    /// change is itself.
+    ///
+    /// `held` is left as the change leaves the cell, for the one after it: of
+    /// two retractions in a row the second takes the value the first left
+    /// last. Two rules of a round read one cell, so each is named by itself.
+    ///
+    /// Only the values of the change's own stratum count, as of a write
+    /// ([`Value::stratum`]).
+    pub fn named(self, held: &mut HeldValues) -> Vec<Change> {
+        match &self {
+            Change::RetractThrough(is, cardinality, lens) => {
+                let reads = |value: &&Value| value.reads_through(is, *lens);
+                let taken: Vec<Value> = match cardinality {
+                    Cardinality::One => held
+                        .last(is, *lens)
+                        .filter(reads)
+                        .cloned()
+                        .into_iter()
+                        .collect(),
+                    Cardinality::Many => held.values().filter(reads).cloned().collect(),
+                };
+                // One the commit took out already is not the last, whether it
+                // is still stored beneath what a read elects or not.
+                let elected = *cardinality == Cardinality::One && held.gone.contains(is);
+                if taken.is_empty() && !held.contains(is) && !elected {
+                    return vec![Change::Retract(is.clone())];
+                }
+                taken.iter().for_each(|value| held.remove(value));
+                return taken.into_iter().map(Change::Retract).collect();
+            }
+            Change::Assert(is, _) | Change::AssertThrough(is, _) => {
+                if self.elects() {
+                    let lens = self.lens();
+                    let read = held.last(is, lens);
+                    if read.is_some_and(|value| value.reads_through(is, lens)) {
+                        return vec![self];
+                    }
+                    if let Some(newest) = held.last(is, None).cloned() {
+                        held.remove(&newest);
+                    }
+                }
+                held.write(is.clone());
+            }
+            Change::Retract(is) => held.remove(is),
+        }
+        vec![self]
+    }
+}
+
+/// The values a cell holds as the writes of one commit go over it, in the
+/// order an election puts them in, the one a read returns last
+/// ([`Cardinality::ordered`]).
+///
+/// The writes of one commit stand equal, so which of them is last falls to
+/// the value ([`Value::tiebreak`]), as it does in every read, and not to the
+/// order they were made in.
+#[derive(Debug, Clone, Default)]
+pub struct HeldValues {
+    /// The ones held before, in order.
+    before: Vec<Value>,
+    /// The ones the commit wrote, which stand past those.
+    written: Vec<Value>,
+    /// The ones the commit took out or replaced.
+    gone: Vec<Value>,
+}
+
+impl From<Vec<Value>> for HeldValues {
+    fn from(before: Vec<Value>) -> Self {
+        Self {
+            before,
+            ..Self::default()
+        }
+    }
+}
+
+impl HeldValues {
+    /// The values, the last one last.
+    pub fn values(&self) -> impl DoubleEndedIterator<Item = &Value> {
+        self.before.iter().chain(&self.written)
+    }
+
+    /// Whether the cell holds `value`.
+    pub fn contains(&self, value: &Value) -> bool {
+        self.values().any(|held| held == value)
+    }
+
+    /// The value a read of the stratum of `is` returns, of the ones `lens`
+    /// sees.
+    fn last(&self, is: &Value, lens: Option<ValueDataType>) -> Option<&Value> {
+        let stratum = is.stratum();
+        self.values().rfind(|value| {
+            value.stratum() == stratum
+                && lens.is_none_or(|lens| (*value).clone().viewed_as(lens).is_some())
+        })
+    }
+
+    fn remove(&mut self, value: &Value) {
+        if self.contains(value) {
+            self.gone.push(value.clone());
+        }
+        self.before.retain(|held| held != value);
+        self.written.retain(|held| held != value);
+    }
+
+    fn write(&mut self, value: Value) {
+        self.remove(&value);
+        self.gone.retain(|gone| *gone != value);
+        let at = self
+            .written
+            .iter()
+            .position(|held| value_beats(held, &value));
+        self.written.insert(at.unwrap_or(self.written.len()), value);
     }
 }
 
@@ -327,15 +428,19 @@ pub enum Settled {
 
 /// The standing of a candidate: the deepest revision version the claim
 /// behind it carries, as the edition and the hash of that version, and
-/// how far past that claim the candidate stands. Ordered as an election
-/// orders candidates: a versioned claim beats an unversioned one, a
-/// deeper version a shallower, then a successor beats what it succeeds.
+/// how far past that claim the candidate stands. A value a rule derived
+/// stands at the newest claim that contributed to it. Ordered as an
+/// election orders candidates: a versioned claim beats an unversioned
+/// one, a deeper version a shallower, then a successor beats what it
+/// succeeds, then the value drawn from the newer claim the other.
+// How a version is held is this module's own; the rest of a standing is
+// plain data.
+#[allow(clippy::partial_pub_fields)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Standing {
-    /// The deepest revision version the claim carries, as its edition
-    /// and the hash of the version. `None` for a claim no revision
-    /// carries yet.
-    pub version: Option<(Edition, [u8; 32])>,
+    /// The deepest revision version the claim carries, or [`UNVERSIONED`]
+    /// for a claim no revision carries yet.
+    version: Landed,
     /// How many rewrites stand between the claim and this candidate:
     /// zero for the claim itself, one for the conclusion of a rule
     /// whose body read the claim and derived another value for its
@@ -345,27 +450,120 @@ pub struct Standing {
     /// successor stands strictly after what it succeeds, as a written
     /// one does, and before every claim of a newer version.
     pub succession: u32,
+    /// Where the claim a derived value was drawn from stands, when a newer
+    /// one contributed beside it, and so says when the value stands. It
+    /// tells apart two values one rule derives beside the same newer claim.
+    /// `None` where it is the version and the succession above.
+    drawn: Option<Arc<Drawn>>,
 }
+
+/// A version as a standing orders it: its edition plus two, and its hash. A
+/// standing is kept for every row a scan reads, and an edition leaves no
+/// number for a claim of no version, or for no standing at all, which would
+/// each take a word more. The last three editions there are share a number,
+/// and are ordered by the hash.
+type Landed = (NonZeroU64, [u8; 32]);
+
+/// What a claim of no version carries: below every version.
+const UNVERSIONED: Landed = (NonZeroU64::MIN, [0; 32]);
+
+/// The version and the succession of the claim a value was drawn from.
+type Drawn = (Landed, u32);
 
 impl Standing {
     /// The standing of a claim: at `version`, succeeded by nothing.
     pub fn new(version: Option<(Edition, [u8; 32])>) -> Self {
+        let landed = |(edition, hash): (Edition, _)| {
+            let past = UNVERSIONED.0.saturating_add(1);
+            (past.saturating_add(edition.value()), hash)
+        };
         Standing {
-            version,
+            version: version.map_or(UNVERSIONED, landed),
             succession: 0,
+            drawn: None,
         }
+    }
+
+    /// Whether the claim carries a version: a commit has landed it.
+    pub fn is_versioned(&self) -> bool {
+        self.version != UNVERSIONED
+    }
+
+    /// The standing of a value drawn from a claim standing as this one, that
+    /// `newest`, the newest claim beside it, contributed to as well: as new
+    /// as `newest`, and between two such values the one whose own claim is
+    /// the newer.
+    pub fn beside(&self, newest: &Standing) -> Self {
+        let mut standing = newest.clone();
+        standing.draw(self.drawn());
+        standing
+    }
+
+    /// Whether the claim this value was drawn from is newer than the one
+    /// `other` was.
+    #[inline]
+    pub fn is_drawn_later(&self, other: &Standing) -> bool {
+        self.drawn() > other.drawn()
+    }
+
+    /// Whether this standing says more than `held`: it is newer, or its
+    /// value was drawn from a newer claim. What [`raise`](Self::raise) would
+    /// move.
+    pub fn raises(&self, held: &Standing) -> bool {
+        self > held || self.is_drawn_later(held)
+    }
+
+    /// Stand as the newer of this standing and `other`, two of one value,
+    /// drawn from the newer of the two claims they were drawn from. The two
+    /// are raised apart, so what a value stands as does not depend on the
+    /// order its derivations are met in.
+    pub fn raise(&mut self, other: &Standing) {
+        let drawn = (self.drawn.is_some() || other.drawn.is_some())
+            .then(|| self.drawn().max(other.drawn()));
+        let newer = *self < *other;
+        match drawn {
+            None if newer => *self = other.clone(),
+            None => {}
+            Some((version, succession)) => {
+                let drawn = (*version, succession);
+                if newer {
+                    *self = other.clone();
+                }
+                self.draw((&drawn.0, drawn.1));
+            }
+        }
+    }
+
+    /// Where the claim the value was drawn from stands.
+    fn drawn(&self) -> (&Landed, u32) {
+        match &self.drawn {
+            Some(drawn) => (&drawn.0, drawn.1),
+            None => (&self.version, self.succession),
+        }
+    }
+
+    /// Say the value was drawn from the claim at `drawn`.
+    fn draw(&mut self, drawn: (&Landed, u32)) {
+        self.drawn =
+            (drawn != (&self.version, self.succession)).then(|| Arc::new((*drawn.0, drawn.1)));
     }
 }
 
 impl Ord for Standing {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         self.version
             .cmp(&other.version)
             .then_with(|| self.succession.cmp(&other.succession))
+            .then_with(|| match (&self.drawn, &other.drawn) {
+                (None, None) => Ordering::Equal,
+                _ => self.drawn().cmp(&other.drawn()),
+            })
     }
 }
 
 impl PartialOrd for Standing {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
@@ -426,13 +624,12 @@ pub trait Update {
     /// Retract that the `attribute` of `entity` is `value`.
     fn dissociate(&mut self, the: Relation, of: Entity, is: Value);
 
-    /// [`dissociate`](Self::dissociate), through `lens`, the type the
-    /// attribute declares: of an attribute of [`Cardinality::One`] and a
-    /// number, the claim the attribute's own read returns as the number goes,
-    /// whatever number it stores ([`Change::RetractThrough`]). A type of
-    /// anything else, and [`Cardinality::Many`], make it a
-    /// [`dissociate`](Self::dissociate), as does a target that keeps no
-    /// types.
+    /// [`dissociate`](Self::dissociate), as the attribute's own read
+    /// returns the value, by its `cardinality` and `lens`, the type it
+    /// declares ([`Change::RetractThrough`]): under [`Cardinality::One`] the
+    /// newest claim goes where it reads as the value, and no older one does;
+    /// under [`Cardinality::Many`] every claim that reads as it goes. A
+    /// target that keeps neither makes it a [`dissociate`](Self::dissociate).
     fn dissociate_through(
         &mut self,
         the: Relation,
@@ -1342,13 +1539,13 @@ impl Changes {
         cells
     }
 
-    /// The cells bound for the primary that hold a retraction through a
-    /// type, each once, in order: the ones to
+    /// The cells bound for the primary that hold a retraction whose facts
+    /// are not named ([`Change::unnamed`]), each once, in order: the ones to
     /// [name the retracted facts of](Self::name_retracted).
     pub fn cells_retracted_through(&self) -> Vec<(Relation, Entity)> {
         let mut cells: Vec<(Relation, Entity)> = self
             .iter()
-            .filter(|(_, _, change)| matches!(change, Change::RetractThrough(..)))
+            .filter(|(_, _, change)| change.unnamed())
             .map(|(of, the, _)| (the.clone(), of.clone()))
             .collect();
         cells.sort();
@@ -1356,11 +1553,11 @@ impl Changes {
         cells
     }
 
-    /// Put in place of each retraction through a type of one cell bound for
-    /// the primary the retraction of the fact it takes, of `held`, the numbers
-    /// the cell holds, the one a read returns last, and of what the batch
-    /// asserts there before it ([`Change::named`]).
-    pub fn name_retracted(&mut self, the: &Relation, of: &Entity, mut held: Vec<Value>) {
+    /// Put in place of each such retraction of one cell bound for the primary
+    /// the retractions of the facts it takes, of `held`, the values the cell
+    /// holds, the one a read returns last, and of what the batch asserts
+    /// there before it ([`Change::named`]).
+    pub fn name_retracted(&mut self, the: &Relation, of: &Entity, held: Vec<Value>) {
         let Some(cell) = self
             .facts
             .get_mut(of)
@@ -1368,9 +1565,10 @@ impl Changes {
         else {
             return;
         };
+        let mut held = HeldValues::from(held);
         *cell = take(cell)
             .into_iter()
-            .map(|change| change.named(&mut held))
+            .flat_map(|change| change.named(&mut held))
             .collect();
     }
 
@@ -1535,7 +1733,7 @@ impl Changes {
                             },
                             lens,
                         ),
-                        Change::Retract(value) | Change::RetractThrough(value, _) => {
+                        Change::Retract(value) | Change::RetractThrough(value, ..) => {
                             Instruction::Retract(Fact {
                                 the: attribute.clone(),
                                 of: entity.clone(),
@@ -1712,16 +1910,13 @@ impl Update for Changes {
         cardinality: Cardinality,
         lens: Option<ValueDataType>,
     ) {
-        let Some(lens) = lens.filter(|lens| lens.compares(&is, cardinality)) else {
-            return self.dissociate(the, of, is);
-        };
         self.application_write(None, &the, &of);
         self.facts
             .entry(of)
             .or_default()
             .entry(the)
             .or_default()
-            .push(Change::RetractThrough(is, lens));
+            .push(Change::retraction(is, cardinality, lens));
     }
 
     fn associate_in(
@@ -1789,9 +1984,6 @@ impl Update for Changes {
         cardinality: Cardinality,
         lens: Option<ValueDataType>,
     ) {
-        let Some(lens) = lens.filter(|lens| lens.compares(&is, cardinality)) else {
-            return self.dissociate_in(layer, the, of, is);
-        };
         self.application_write(Some(&layer), &the, &of);
         self.layers
             .entry(layer)
@@ -1800,7 +1992,7 @@ impl Update for Changes {
             .or_default()
             .entry(the)
             .or_default()
-            .push(Change::RetractThrough(is, lens));
+            .push(Change::retraction(is, cardinality, lens));
     }
 
     fn record(&mut self, the: Relation, of: Entity, is: Value, cardinality: Cardinality) {
@@ -2044,14 +2236,15 @@ impl Statement for Changes {
                         (Change::Retract(value), false) => {
                             update.dissociate(attribute.clone(), entity.clone(), value)
                         }
-                        (Change::RetractThrough(value, lens), false) => update.dissociate_through(
-                            attribute.clone(),
-                            entity.clone(),
-                            value,
-                            Cardinality::One,
-                            Some(lens),
-                        ),
-                        (Change::Retract(value) | Change::RetractThrough(value, _), true) => {
+                        (Change::RetractThrough(value, cardinality, lens), false) => update
+                            .dissociate_through(
+                                attribute.clone(),
+                                entity.clone(),
+                                value,
+                                cardinality,
+                                lens,
+                            ),
+                        (Change::Retract(value) | Change::RetractThrough(value, ..), true) => {
                             update.unrecord(attribute.clone(), entity.clone(), value)
                         }
                     }
@@ -2086,16 +2279,10 @@ impl Statement for Changes {
                             (Change::Retract(is), false) => {
                                 update.dissociate_in(layer, the, of, is)
                             }
-                            (Change::RetractThrough(is, lens), false) => update
-                                .dissociate_through_in(
-                                    layer,
-                                    the,
-                                    of,
-                                    is,
-                                    Cardinality::One,
-                                    Some(lens),
-                                ),
-                            (Change::Retract(is) | Change::RetractThrough(is, _), true) => {
+                            (Change::RetractThrough(is, cardinality, lens), false) => {
+                                update.dissociate_through_in(layer, the, of, is, cardinality, lens)
+                            }
+                            (Change::Retract(is) | Change::RetractThrough(is, ..), true) => {
                                 update.unrecord_in(layer, the, of, is)
                             }
                         }
@@ -2326,6 +2513,72 @@ mod tests {
         }
     }
 
+    /// A retraction under one takes the claim a read returns, where that is
+    /// the value, and no older one; under many it takes every claim that
+    /// reads as the value. A value the cell does not hold is retracted as
+    /// itself, for a layer that hides it beneath.
+    #[dialog_common::test]
+    fn a_retraction_takes_what_its_cardinality_reads() {
+        use super::{Cardinality, Change, Changes, Entity, Relation, Update as _, Value};
+        use crate::ValueDataType::SignedInt;
+        use Cardinality::{Many, One};
+        let the: Relation = "p/tag".parse().expect("a relation");
+        let of: Entity = "p:1".parse().expect("an entity");
+        let text = |text: &str| Value::String(text.into());
+        let (dairy, organic) = (text("dairy"), text("organic"));
+        let both = vec![dairy.clone(), organic.clone()];
+        let (four, five, float) = (Value::UnsignedInt(4), Value::UnsignedInt(5), Value::Float);
+        for (held, is, cardinality, lens, gone) in [
+            (both.clone(), &organic, One, None, vec![organic.clone()]),
+            (both.clone(), &dairy, One, None, vec![]),
+            (both.clone(), &dairy, Many, None, vec![dairy.clone()]),
+            (
+                vec![organic.clone()],
+                &dairy,
+                One,
+                None,
+                vec![dairy.clone()],
+            ),
+            // A number is a claim of another relation, so it hides no text.
+            (
+                vec![dairy.clone(), five.clone()],
+                &dairy,
+                One,
+                None,
+                vec![dairy.clone()],
+            ),
+            (vec![four.clone(), five.clone()], &four, One, None, vec![]),
+            (
+                vec![four.clone(), five.clone()],
+                &four,
+                One,
+                Some(SignedInt),
+                vec![],
+            ),
+            (
+                vec![float(4.3), five.clone(), float(4.7)],
+                &four,
+                Many,
+                Some(SignedInt),
+                vec![float(4.3), float(4.7)],
+            ),
+            (vec![float(4.3)], &four, Many, None, vec![four.clone()]),
+        ] {
+            let mut changes = Changes::new();
+            changes.dissociate_through(the.clone(), of.clone(), is.clone(), cardinality, lens);
+            changes.name_retracted(&the, &of, held.clone());
+            let named: Vec<_> = changes
+                .iter()
+                .map(|(_, _, change)| change.clone())
+                .collect();
+            let gone: Vec<_> = gone.into_iter().map(Change::Retract).collect();
+            assert_eq!(
+                named, gone,
+                "{is:?} under {cardinality} through {lens:?} over {held:?}"
+            );
+        }
+    }
+
     /// Undoing a batch takes out the values it wrote and no other: a 4
     /// written through an integer over a 4.3 leaves the 4.3 when undone.
     #[dialog_common::test]
@@ -2415,6 +2668,41 @@ mod tests {
             (&triage, Some(&claim)),
             (&todo, Some(&successor))
         ));
+    }
+
+    /// A value stands as the newest claim beside the one it was drawn from,
+    /// and of two that stand as one newer claim the one drawn from the newer
+    /// is elected. What two derivations of one value stand as is the same
+    /// whichever is met first, and says as much as either.
+    #[dialog_common::test]
+    fn a_derived_value_stands_as_the_newest_claim_beside_its_own() {
+        use super::{Edition, Standing};
+        let at = |edition: u64| Standing::new(Some((Edition::new(edition), [0; 32])));
+        let (first, second, beside) = (at(1), at(2), at(5));
+        let (older, newer) = (first.beside(&beside), second.beside(&beside));
+        assert!(newer > older);
+        assert!(older > at(4) && newer < at(6));
+        assert_eq!(beside.beside(&beside), beside);
+        assert_eq!(older.beside(&at(7)), first.beside(&at(7)));
+
+        // The bytes a row of a scan spends on where it stands.
+        assert!(size_of::<Option<Standing>>() <= 56);
+        assert!(at(u64::MAX) > at(u64::MAX - 3));
+        assert!(at(0) > Standing::new(None) && !Standing::new(None).is_versioned());
+
+        // One derivation is the newer, the other drawn from the newer claim.
+        let (one, other) = (at(1).beside(&at(5)), at(3).beside(&at(4)));
+        assert!(one > other && other.raises(&one) && one.raises(&other));
+        let raised = |mut standing: Standing, by: &Standing| {
+            standing.raise(by);
+            standing
+        };
+        let both = raised(one.clone(), &other);
+        assert_eq!(both, raised(other.clone(), &one));
+        assert_eq!(both, at(3).beside(&at(5)));
+        assert!(!one.raises(&both) && !other.raises(&both));
+        assert_eq!(raised(at(2), &at(3)), at(3));
+        assert_eq!(raised(at(3), &at(2)), at(3));
     }
 
     /// Between claims that stand equal, `last` elects by the hash of the

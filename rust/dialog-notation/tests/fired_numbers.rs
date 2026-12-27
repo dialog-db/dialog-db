@@ -36,14 +36,14 @@ async fn written(
     let mut notebook = Notebook::open().await?;
     for line in [
         format!(
-            "(claim (:a/n* {claim}) :eg.a/n) (claim (:a/raw* any) :eg.a/n)
-             (claim (:a/one {claim}) :eg.a/one) (claim (:a/rawone any) :eg.a/one)
-             (claim (:b/n* {claim}) :eg.b/n) (claim (:b/any* any) :eg.b/n)
-             (claim (:b/one {claim}) :eg.b/one) (claim (:b/rawone any) :eg.b/one)
-             (claim (:o/rule* any) :eg.o/rule) (claim (:o/effect* any) :eg.o/effect)
-             (claim (:o/induce* any) :eg.o/induce)"
+            "(claim :a/n* :the eg.a/n :as {claim}) (claim :a/raw* :the eg.a/n :as any)
+             (claim :a/one :the eg.a/one :as {claim}) (claim :a/rawone :the eg.a/one :as any)
+             (claim :b/n* :the eg.b/n :as {claim}) (claim :b/any* :the eg.b/n :as any)
+             (claim :b/one :the eg.b/one :as {claim}) (claim :b/rawone :the eg.b/one :as any)
+             (claim :o/rule* :the eg.o/rule :as any) (claim :o/effect* :the eg.o/effect :as any)
+             (claim :o/induce* :the eg.o/induce :as any)"
         ),
-        format!("(deduce (?x :o/rule* {value}) {head} {rest})"),
+        format!("(assert (?x :o/rule* {value}) {head} {rest})"),
         format!("(effect {head} @name :ef.x/e {rest} (assert (?x :o/effect* {value})))"),
         format!("(induce {{:when #{{{head} {rest}}} :assert #{{(?x :o/induce* {value})}}}})"),
     ] {

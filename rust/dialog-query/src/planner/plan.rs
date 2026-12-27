@@ -53,13 +53,6 @@ pub struct Header {
     /// its reads ([`Ranges`]), shared by every step of the rule. `None` when
     /// the rule compares nothing that gives a range, which is most rules.
     pub ranges: Option<Arc<Ranges>>,
-    /// Of a formula under `unless`, each output variable the rule reads
-    /// through a sized number type ([`Kind::sized_view`]), with its type: the
-    /// formula reads the value it makes through the type before it
-    /// compares it with the row's, as the same formula outside `unless`
-    /// binds its value through an equality of the type
-    /// ([`viewed_outputs`]). `None` for every other step.
-    pub viewed: Option<Arc<Vec<(String, Kind)>>>,
     /// Of a concept read, any caller-narrowed undeclared fields and whether a
     /// declared field's caller variable carries a different kind. Computed
     /// once when the plan step is built; `None` in the common case so
@@ -306,7 +299,7 @@ impl Plan {
             Plan::Concept(header, query) => {
                 query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
             }
-            Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
+            Plan::Formula(_, query) => query.evaluate(selection, env),
             Plan::Constraint(_, constraint) => constraint.evaluate(selection),
             Plan::Resolver(_, query) => query.evaluate(env, selection),
             Plan::Negate(_, inner) => negate(*inner, selection, env, descent),
@@ -404,9 +397,7 @@ impl Plan {
                 header.narrowing,
                 descent,
             )),
-            Plan::Formula(header, query) => {
-                Box::pin(query.evaluate_viewed(selection, env, header.viewed))
-            }
+            Plan::Formula(_, query) => Box::pin(query.evaluate(selection, env)),
             Plan::Constraint(_, constraint) => Box::pin(constraint.evaluate(selection)),
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
             Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),
@@ -831,47 +822,7 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
                 _ => Proposition::OptionalAttribute(Box::new(maybe)),
             }
         }
-        Proposition::Concept(query) => {
-            // Project the rule-level kinds onto the concept's
-            // parameter terms. This records what the surrounding
-            // rule proved about each variable at the boundary: the
-            // projection consumed by diagnostics today and by
-            // checked execution later. (Row-level enforcement at the
-            // boundary is the consuming premise's job: a narrowed
-            // variable arriving Absent is filtered by whichever
-            // scalar slot demanded it.)
-            // A field of a number type keeps it where the rule meets it
-            // with another, as an attribute read does ([`narrow_attribute`]).
-            let mut terms = Parameters::new();
-            for (param, term) in query.terms.iter() {
-                let stamped = term.name().and_then(|name| {
-                    let kind = types.get(name)?;
-                    let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
-                    let kind = match own {
-                        own if types.reads_apart(name)
-                            && let Some(stored) = as_stored(own.as_ref(), kind) =>
-                        {
-                            stored
-                        }
-                        Some(own)
-                            if types.reads_apart(name) || crosses_number_types(&own, kind) =>
-                        {
-                            match kind.is_optional() {
-                                true => own.optional(),
-                                false => own,
-                            }
-                        }
-                        _ => kind.clone(),
-                    };
-                    Some(Term::typed_var(name.to_string(), kind))
-                });
-                terms.insert(param.clone(), stamped.unwrap_or_else(|| term.clone()));
-            }
-            Proposition::Concept(ConceptQuery {
-                terms,
-                predicate: query.predicate,
-            })
-        }
+        Proposition::Concept(query) => Proposition::Concept(narrow_concept(query, types)),
         Proposition::Constraint(Constraint::Equality(equality)) => Proposition::Constraint(
             read_literals(Constraint::Equality(equality.typed(types)), types),
         ),
@@ -881,10 +832,6 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
         other => other,
     }
 }
-
-/// The suffix of the variable a formula derives a value into that the
-/// rule reads through a sized number type ([`viewed_outputs`]).
-pub(crate) const DERIVED: &str = "~derived";
 
 /// The suffix of the variable a formula reads a number from that two reads
 /// give in types of their own ([`viewed_inputs`]).
@@ -952,59 +899,6 @@ pub(crate) fn viewed_inputs(
     renamed
 }
 
-/// `formula`, and the variables the rule types as a sized number type
-/// ([`Kind::sized_view`]) that it derives read through the type: such an
-/// output is derived into a variable of its own, and an equality binds
-/// the rule's variable to it through the type, as a scan's value is
-/// bound, so a quotient concluded into a `natural:8` field is the
-/// whole number below it, and one past a `natural:8` field's range concludes
-/// nothing. A formula's own cells type its terms, so the type cannot
-/// ride on the formula. A formula deriving no such variable is pushed
-/// into `into` as it is, at the cost, at planning alone, of a copy of
-/// its terms and one lookup of each output's kind.
-pub(crate) fn viewed_outputs(formula: FormulaQuery, types: &TypeEnv, into: &mut Vec<Premise>) {
-    let cells = formula.cells();
-    let parameters = formula.parameters();
-    let mut viewed: Vec<(String, String, Kind)> = Vec::new();
-    for (cell, term) in parameters.iter() {
-        let output = cells
-            .get(cell)
-            .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional));
-        let Some(name) = term.name().filter(|_| output) else {
-            continue;
-        };
-        if let Some(kind) = types.get(name).filter(|kind| kind.sized_view().is_some()) {
-            viewed.push((name.to_string(), format!("{name}{DERIVED}"), kind.clone()));
-        }
-    }
-    if viewed.is_empty() {
-        into.push(Premise::Assert(Proposition::Formula(formula)));
-        return;
-    }
-    let renamed = parameters.map_terms(|term| {
-        match viewed
-            .iter()
-            .find(|(name, _, _)| term.name() == Some(name.as_str()))
-        {
-            Some((_, derived, _)) => Term::var(derived),
-            None => term.clone(),
-        }
-    });
-    let Ok(renamed) = formula.with_parameters(renamed) else {
-        into.push(Premise::Assert(Proposition::Formula(formula)));
-        return;
-    };
-    into.push(Premise::Assert(Proposition::Formula(renamed)));
-    for (name, derived, kind) in viewed {
-        into.push(Premise::Assert(Proposition::Constraint(
-            Constraint::Equality(Equality::new(
-                Term::typed_var(name, kind),
-                Term::var(derived),
-            )),
-        )));
-    }
-}
-
 fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
     // Stamp the attribute/entity variables with their rule-level
     // kinds. This is how a prefix refinement proved by a sibling
@@ -1042,6 +936,52 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
         return query.with_type(stored);
     }
     query.with_type(kind.clone())
+}
+
+/// `query` with the rule-level kinds on its parameter terms. This records
+/// what the surrounding rule proved about each variable at the boundary: the
+/// projection consumed by diagnostics today and by checked execution later.
+/// (Row-level enforcement at the boundary is the consuming premise's job: a
+/// narrowed variable arriving Absent is filtered by whichever scalar slot
+/// demanded it.)
+///
+/// A field of a number type keeps it where the rule meets it with another, as
+/// an attribute read does ([`narrow_attribute`]).
+pub(super) fn narrow_concept(query: ConceptQuery, types: &TypeEnv) -> ConceptQuery {
+    let mut terms = Parameters::new();
+    for (param, term) in query.terms.iter() {
+        let stamped = term.name().and_then(|name| {
+            let kind = types.get(name)?;
+            let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
+            let kind = match own {
+                own if types.reads_apart(name)
+                    && let Some(stored) = as_stored(own.as_ref(), kind) =>
+                {
+                    stored
+                }
+                Some(own) if types.reads_apart(name) || crosses_number_types(&own, kind) => {
+                    match kind.is_optional() {
+                        true => own.optional(),
+                        false => own,
+                    }
+                }
+                _ => kind.clone(),
+            };
+            // The head reads what the body concludes through its own type,
+            // once every premise holds, so the body is read within the range
+            // of that type.
+            let kind = match types.concluded_as(name) {
+                Some(sized) => kind.within_range_of(sized),
+                None => kind,
+            };
+            Some(Term::typed_var(name.to_string(), kind))
+        });
+        terms.insert(param.clone(), stamped.unwrap_or_else(|| term.clone()));
+    }
+    ConceptQuery {
+        terms,
+        predicate: query.predicate,
+    }
 }
 
 /// `inferred`, the type a rule infers for a variable, as a read of type `own`

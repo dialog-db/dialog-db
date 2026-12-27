@@ -47,26 +47,11 @@ pub struct Compiled {
     pub description: Option<String>,
 }
 
-/// Compile `definition`, knowing of no relation: a shape's read `(:many
-/// …)` holds many values a subject, as no claim says otherwise. A view
-/// that shows a value of an unstarred concept or record claim at its
-/// root is compiled by [`compile_declared`].
+/// Compile `definition`. How many values a read gives of its subject is
+/// what the read says, `claim-one` or `claim-many`, whatever is claimed of
+/// its relation: one relation may be claimed both ways.
 pub fn compile(definition: &Definition) -> Result<Compiled, Error> {
-    compile_with(
-        definition,
-        &Shapes::new(),
-        &std::collections::BTreeSet::new(),
-    )
-}
-
-/// Compile `definition` over what `relations` declare: a shape's read of
-/// an unstarred concept or record claim holds one value a subject
-/// (`design/views/differential-subscriptions.md`, §3.1).
-pub fn compile_declared(
-    definition: &Definition,
-    relations: &super::claim::Relations,
-) -> Result<Compiled, Error> {
-    compile_with(definition, &Shapes::new(), &relations.functional())
+    compile_with(definition, &Shapes::new())
 }
 
 /// The rules whose value is structured, by their relation: what a rule
@@ -75,15 +60,7 @@ pub(crate) type Shapes = std::collections::BTreeMap<String, crate::view::shape::
 
 /// Compile `definition`, a read of a relation of `shapes` placed whole in
 /// its value a call of that rule.
-/// `functional` holds the relations read `(:many …)` that hold one value
-/// a subject, unstarred concepts and claims of a record, by attribute:
-/// what a shape's rows are told apart by
-/// (`design/views/differential-subscriptions.md`, §3.1).
-pub(crate) fn compile_with(
-    definition: &Definition,
-    shapes: &Shapes,
-    functional: &std::collections::BTreeSet<String>,
-) -> Result<Compiled, Error> {
+pub(crate) fn compile_with(definition: &Definition, shapes: &Shapes) -> Result<Compiled, Error> {
     let description = match definition.key("description") {
         Some(Syntax::Constant(Value::String(text))) => Some(text.clone()),
         _ => None,
@@ -93,7 +70,7 @@ pub(crate) fn compile_with(
     // layer, one value a layer: many a subject, star or none (R45). The
     // shape's own count of a read (`view::shape::one`) takes the read so,
     // premise by premise, for a view and for `singular` alike.
-    if let Some(shaped) = shaped(definition, shapes, functional)? {
+    if let Some(shaped) = shaped(definition, shapes)? {
         return Ok(Compiled {
             steps: vec![Step::Shaped(Box::new(shaped))],
             name,
@@ -115,7 +92,7 @@ pub(crate) fn compile_with(
             crate::view::shape::spread::said(&repeat)
         )));
     }
-    singular(definition, functional)?;
+    singular(definition)?;
     dialog_owned(definition)?;
     let label = label(definition)?;
     let steps = rules(&sent(definition)?, description.as_deref(), label)?;
@@ -171,7 +148,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 
 /// Refuse a deduction of a relation holding one value a subject whose
 /// one definition would give a subject several candidates: a head field
-/// its premises do not determine from the subject is
+/// its premises do not determine from the subject and its layer is
 /// [`ShapeError::Undetermined`](crate::view::shape::ShapeError), as it is
 /// for a view, which is such a rule. Its candidates would be several
 /// winners of one definition, where the author meant one: an election or
@@ -179,10 +156,7 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
 /// this: it writes, once a match, and two writes of one cell in one
 /// commit are settled by that commit's election, the same on every
 /// replica.
-fn singular(
-    definition: &Definition,
-    functional: &std::collections::BTreeSet<String>,
-) -> Result<(), Error> {
+fn singular(definition: &Definition) -> Result<(), Error> {
     if definition.kind != Kind::Deduce {
         return Ok(());
     }
@@ -198,11 +172,8 @@ fn singular(
         if fact.selector != Selector::One {
             continue;
         }
-        if let Some(hole) =
-            crate::view::shape::undetermined(&fact.of, &fact.is, &premises, &|relation| {
-                functional.contains(relation)
-            })
-        {
+        let hole = crate::view::shape::undetermined(&fact.of, &fact.layer, &fact.is, &premises);
+        if let Some(hole) = hole {
             return Err(crate::view::shape::ShapeError::Undetermined(hole).into());
         }
     }
@@ -213,11 +184,7 @@ fn singular(
 /// term, where the check gave it the comment above it, its description.
 /// A read of a relation of `shapes` placed whole in its value is a call
 /// of that rule ([`compile_with`]).
-pub(crate) fn compiled_with(
-    form: &Syntax,
-    shapes: &Shapes,
-    functional: &std::collections::BTreeSet<String>,
-) -> Result<Vec<Step>, Error> {
+pub(crate) fn compiled_with(form: &Syntax, shapes: &Shapes) -> Result<Vec<Step>, Error> {
     let mut definition = Definition::read(form).map_err(|(_, error)| error)?;
     if definition.key("description").is_none()
         && let Some(said) = form
@@ -226,7 +193,7 @@ pub(crate) fn compiled_with(
     {
         definition.keys.push(("description".into(), said.clone()));
     }
-    compile_with(&definition, shapes, functional).map(|compiled| compiled.steps)
+    compile_with(&definition, shapes).map(|compiled| compiled.steps)
 }
 
 /// `definition`, where it is a send as data, with the entity of each
@@ -268,7 +235,6 @@ fn sent(definition: &Definition) -> Result<Definition, Error> {
 fn shaped(
     definition: &Definition,
     shapes: &Shapes,
-    functional: &std::collections::BTreeSet<String>,
 ) -> Result<Option<crate::view::shape::Shaped>, Error> {
     let [fact] = definition.assert.as_slice() else {
         return Ok(None);
@@ -293,17 +259,34 @@ fn shaped(
     if fact.selector != Selector::One && repeated(&value).is_none() {
         return Ok(None);
     }
+    // A form after a backtick is built and taken apart by the engine: a
+    // variable stands in its place, and a premise says it is the form.
+    let mut forms = Vec::new();
+    let value = crate::view::shape::apart(&value, &mut forms)?;
     let mut keys = Keys::default();
     let mut premises = Vec::new();
     for premise in &definition.when {
         premises.push(match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            Premise::Fact(fact) => {
+                let mut fact = keys.apart(fact);
+                if matches!(&fact.the, The::Attribute(read) if shapes.contains_key(read)) {
+                    fact.is = crate::view::shape::apart(&fact.is, &mut forms)?;
+                }
+                engine_read(&fact)?
+            }
             other => engine_premise(other)?,
         });
     }
+    for (name, form) in forms {
+        premises.push(engine_premise(&Premise::Constraint {
+            left: Syntax::Variable(name),
+            name: "=".into(),
+            right: form,
+        })?);
+    }
     for premise in &definition.unless {
         let read = match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            Premise::Fact(fact) => engine_absent(fact)?,
             other => engine_premise(other)?,
         };
         premises.push(Syntax::Application(
@@ -319,10 +302,7 @@ fn shaped(
     };
     crate::view::shape::recursive(relation, &premises)?;
     let (value, premises) = crate::view::shape::elided(&value, premises);
-    let shaped =
-        crate::view::shape::Shaped::new(relation, &fact.of, &value, premises, &|relation| {
-            functional.contains(relation)
-        })?;
+    let shaped = crate::view::shape::Shaped::new(relation, &fact.of, &value, premises)?;
     shaped.lowerable()?;
     Ok(Some(shaped))
 }
@@ -369,9 +349,10 @@ pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>
 }
 
 /// `tree` with the variable `name` replaced by `by`.
-fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
+pub(super) fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(variable) if variable == name => by.clone(),
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => tree.clone(),
         Syntax::Application(operator, operand) => Syntax::Application(
             Box::new(substitute(operator, name, by)),
             Parameters {
@@ -468,10 +449,7 @@ fn rules(
     let unless = definition
         .unless
         .iter()
-        .map(&mut apart)
-        .collect::<Vec<_>>()
-        .iter()
-        .map(premise)
+        .map(absent)
         .collect::<Result<Vec<_>, _>>()?;
     // How a number is spelled types no write: one a claim of a number type
     // writes or retracts stands typed by it, and any other is as it is,
@@ -581,6 +559,16 @@ fn premise(premise: &Premise) -> Result<primitive::Premise, Error> {
     }
 }
 
+/// [`premise`] under `unless` ([`engine_absent`]).
+fn absent(member: &Premise) -> Result<primitive::Premise, Error> {
+    match member {
+        Premise::Fact(fact) => Ok(primitive::Premise::Read(primitive::read(&engine_absent(
+            fact,
+        )?)?)),
+        other => premise(other),
+    }
+}
+
 /// `(:word inner)`.
 fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
     Ok(Syntax::Application(
@@ -680,8 +668,22 @@ pub(crate) fn position(key: &Syntax) -> Option<String> {
 }
 
 /// The fact `fact`, a read or a write, as the engine
-/// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`.
+/// reads one: `(demo.grocery {:of ?item :done (:one (:boolean ?done))})`. An
+/// entry at any key, `{_ ?x}`, is read at a variable named for its domain,
+/// so that a row can say which.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
+    read_at(fact, |domain| Syntax::Variable(format!("{domain}-key")))
+}
+
+/// `fact` under `unless`, as the engine reads one ([`engine_read`]). What
+/// must not hold binds nothing, so any key, `_`, stays blank.
+pub(crate) fn engine_absent(fact: &Fact) -> Result<Syntax, Error> {
+    read_at(fact, |_| Syntax::Blank)
+}
+
+/// `fact` as the engine reads one, a key left blank as `any` says it of the
+/// collection's domain.
+fn read_at(fact: &Fact, any: impl Fn(&str) -> Syntax) -> Result<Syntax, Error> {
     let (operator, label, key) = match &fact.the {
         The::Attribute(attribute) => {
             let (domain, name) = attribute.split_once('/').ok_or_else(|| {
@@ -699,7 +701,7 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
         The::Entry { domain, key, by } => {
             let key = match (key, by) {
                 (Syntax::Variable(_), _) => key.clone(),
-                (Syntax::Blank, _) => Syntax::Variable(format!("{domain}-key")),
+                (Syntax::Blank, _) => any(domain),
                 (other, Keyed::Position) => {
                     Syntax::Constant(Value::String(position(other).ok_or_else(|| {
                         Error::Unpositioned(fact.form().to_string(), other.to_string())
@@ -877,7 +879,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
 }
 
 /// A formula, a constraint or a type as the engine reads one:
-/// `(?d boolean-not ?f)` is `(:boolean-not ?d is: ?f)`.
+/// `(?d boolean-not ?f)` is `(:boolean-not {:of ?d :is ?f})`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
     let tree = premise.form();
     let label = |word: &str| syntax::entity(&format!("{word}:")).map(Syntax::Constant);
@@ -915,8 +917,18 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     ]),
                     None => BTreeMap::from([("is".to_string(), right.clone())]),
                 };
+                if let Some((cases, _)) = super::listing(right) {
+                    let cases = cases.into_iter().map(keyword).collect();
+                    terms.insert("as".into(), Syntax::Reference("entity".into()));
+                    terms.insert("cases".into(), Syntax::Tuple(cases));
+                }
                 for (key, part) in entries {
                     match member(key) {
+                        // Dialog-DB drops the rows whose source has no value,
+                        // which a premise that asks for one says.
+                        Some("fallback") if *part == Syntax::Blank => {
+                            return Err(Error::BlankInput(tree.to_string(), "`:fallback`".into()));
+                        }
                         Some(cell @ ("source" | "fallback")) => {
                             terms.insert(cell.to_string(), part.clone());
                         }

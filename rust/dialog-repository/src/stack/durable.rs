@@ -125,7 +125,7 @@ use dialog_effects::memory::Resolve;
 use dialog_search_tree::{DialogSearchTreeError, NodeBody, NoveltyOp, nodes};
 use dialog_storage::DialogStorageError;
 use futures_util::StreamExt as _;
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all, try_join};
 use parking_lot::RwLock;
 
 use dialog_capability::Fork;
@@ -300,8 +300,14 @@ pub(crate) async fn pointed(
     layer: &Entity,
     store: &dyn TreeEnv,
 ) -> Result<Vec<Pointed>, DialogCorpusError> {
-    let revisions = cell(archive, root, &branch_revision_attr(), layer, store).await?;
-    let trees = cell(archive, root, &branch_tree_attr(), layer, store).await?;
+    // Neither depends on the other, and what else the tree holds may put
+    // them in different blocks, so they are asked for together.
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let (revisions, trees) = try_join(
+        cell(archive, root, &the_revision, layer, store),
+        cell(archive, root, &the_tree, layer, store),
+    )
+    .await?;
     let mut pointed = Vec::new();
     for (value, versions) in revisions {
         let Value::Entity(revision) = value else {
@@ -323,6 +329,32 @@ pub(crate) async fn pointed(
         }
     }
     Ok(pointed)
+}
+
+/// Read the first of the pointers `root` holds, of whatever layer, so that
+/// the block they lie in is held when [`pointed`] asks for a layer's. For a
+/// read that has to learn the layers from the same tree first: what else
+/// the tree holds may put the two in different blocks, and one would then
+/// wait for the other. A failure is left for [`pointed`] to say.
+pub(crate) async fn begin_pointed(
+    archive: &ArchiveScope,
+    root: &TreeReference,
+    store: &dyn TreeEnv,
+) {
+    let tree = Index::at(
+        Subject::from(archive.subject().clone()),
+        NodeHash::from(*root.hash()),
+    );
+    let (the_revision, the_tree) = (branch_revision_attr(), branch_tree_attr());
+    let first = |the| {
+        let (tree, store) = (&tree, &store);
+        async move {
+            let entries = tree.stream_range(AttributeKey::claims(the, None), store);
+            futures_util::pin_mut!(entries);
+            let _ = entries.next().await;
+        }
+    };
+    join(first(&the_revision), first(&the_tree)).await;
 }
 
 /// The range of the attribute index every `dialog.branch/tree` claim of
@@ -537,23 +569,14 @@ pub(crate) fn corrupt(error: &CommitError) -> bool {
 /// that is not here from a storage that failed ([`judge`]).
 pub(crate) struct Local<'a>(pub(crate) &'a dyn TreeEnv);
 
-/// What the nodes of a tree are read through.
-pub(crate) trait Nodes:
-    Provider<nodes::Read<CorpusNode>> + Provider<nodes::Preload<CorpusNode>> + ConditionalSync
-{
-}
-
-impl<T> Nodes for T where
-    T: Provider<nodes::Read<CorpusNode>>
-        + Provider<nodes::Preload<CorpusNode>>
-        + ConditionalSync
-        + ?Sized
-{
-}
-
 /// A store that notes a tree node no store holds, the local archive and
 /// what the replica tracks both having answered: one that could not be
 /// asked now is not noted.
+///
+/// A whole [`TreeEnv`], though a difference reads nodes alone through it: the
+/// tree code is then compiled for that one object. A second copy, for an
+/// object of its own, costs every read of a tree the calls that a sole caller
+/// has inlined.
 pub(crate) struct Noting<'a> {
     pub(crate) store: &'a dyn TreeEnv,
     pub(crate) gone: &'a AtomicBool,
@@ -577,6 +600,47 @@ impl Provider<nodes::Read<CorpusNode>> for Noting<'_> {
 impl Provider<nodes::Preload<CorpusNode>> for Noting<'_> {
     fn execute(&self, preload: nodes::Preload<CorpusNode>) -> Resume<'_, ()> {
         Provider::<nodes::Preload<CorpusNode>>::execute(self.store, preload)
+    }
+}
+
+impl Provider<nodes::Write<CorpusNode>> for Noting<'_> {
+    fn execute(
+        &self,
+        write: <nodes::Write<CorpusNode> as Command>::Input,
+    ) -> Resume<'_, <nodes::Write<CorpusNode> as Command>::Output> {
+        Provider::<nodes::Write<CorpusNode>>::execute(self.store, write)
+    }
+}
+
+impl Provider<Get> for Noting<'_> {
+    fn execute(&self, get: <Get as Command>::Input) -> Resume<'_, <Get as Command>::Output> {
+        Provider::<Get>::execute(self.store, get)
+    }
+}
+
+impl Provider<ArchiveLoad> for Noting<'_> {
+    fn execute(&self, load: ArchiveLoad) -> Resume<'_, <ArchiveLoad as Command>::Output> {
+        Provider::<ArchiveLoad>::execute(self.store, load)
+    }
+}
+
+impl Provider<BlobLoad> for Noting<'_> {
+    fn execute(&self, load: BlobLoad) -> Resume<'_, <BlobLoad as Command>::Output> {
+        Provider::<BlobLoad>::execute(self.store, load)
+    }
+}
+
+impl dialog_common::Holds for Noting<'_> {
+    fn held(&self, key: &str) -> Option<dialog_common::Held> {
+        self.store.held(key)
+    }
+
+    fn hold(&self, key: String, handle: dialog_common::Held) {
+        self.store.hold(key, handle)
+    }
+
+    fn held_or(&self, key: &str, make: &dyn Fn() -> dialog_common::Held) -> dialog_common::Held {
+        self.store.held_or(key, make)
     }
 }
 
@@ -820,6 +884,33 @@ impl Pinned {
             unread: vec![Vec::new(); count],
             blocked: vec![None; count],
         }
+    }
+
+    /// Whether every layer stands here where it stands in `other`: at a
+    /// revision of the same version, over the same tree.
+    ///
+    /// Not a comparison of the revisions as a whole. The one a write
+    /// through this stack left is the head it minted, and the same one
+    /// read back through its pointer lacks what a head alone carries: its
+    /// count, its format and its signature ([`revision_of`]).
+    ///
+    /// The version alone would not do. Two writers of one key can mint two
+    /// revisions of one version (dialog-db/dialog-db#705), and the tree
+    /// tells them apart: it is named by its content, which holds the
+    /// revision's own signed record and what it wrote.
+    pub(crate) fn stands_as(&self, other: &Self) -> bool {
+        self.revisions.len() == other.revisions.len()
+            && self
+                .revisions
+                .iter()
+                .zip(&other.revisions)
+                .all(|pair| match pair {
+                    (Some(here), Some(there)) => {
+                        here.tree == there.tree && here.version() == there.version()
+                    }
+                    (None, None) => true,
+                    _ => false,
+                })
     }
 
     /// Hold the layer at `index`, named `layer`, as `claims` read it: at
@@ -2029,6 +2120,7 @@ async fn merge_two<Env: MintEnv + TreeEnv>(
         (&base, &upstream, local),
         ours_context.clone(),
         strangers,
+        None,
         durables.archive(),
         store,
     )
