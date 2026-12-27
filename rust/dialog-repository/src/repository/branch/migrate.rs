@@ -48,8 +48,8 @@ use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::META_NAME;
 use dialog_corpus::tree::rekey::rekey_tree;
 use dialog_corpus::{
-    ArchiveDelta, Cardinality, Changes, DialogCorpusError, Entity, Fact, Instruction, NUMBER_BAND, Relation,
-    Selector, Statement, Update, Value,
+    ArchiveDelta, Cardinality, Changes, DialogCorpusError, Entity, Fact, Instruction, NUMBER_BAND,
+    Relation, Selector, Statement, Update, Value,
 };
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -64,7 +64,7 @@ use dialog_query::attribute::The;
 use dialog_query::rule::statement::name_attr;
 use dialog_search_tree::Manifest;
 use dialog_search_tree::nodes;
-use futures_util::future::{try_join, try_join3, try_join_all};
+use futures_util::future::{try_join, try_join_all, try_join3};
 use futures_util::{TryStreamExt as _, stream};
 use std::collections::BTreeMap;
 use std::mem::take;
@@ -612,7 +612,10 @@ impl EndMigration {
             ));
         }
         let (mut batch, mut rules) = Box::pin(convert(batch, env)).await?;
-        let persona = batch.migrating.iter_mut().map(|held| take(&mut held.persona));
+        let persona = batch
+            .migrating
+            .iter_mut()
+            .map(|held| take(&mut held.persona));
         let persona: Vec<Instruction> = persona.flatten().collect();
         if !persona.is_empty() {
             let commit = Commit::new(batch.staged_view(), stream::iter(persona));

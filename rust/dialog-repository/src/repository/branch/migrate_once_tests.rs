@@ -23,7 +23,6 @@ use dialog_query::{
 };
 use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
 use dialog_varsig::Principal as _;
-use futures_util::channel::mpsc::unbounded;
 use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::{Value as Json, json};
@@ -31,6 +30,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::{fs, io};
 use tempfile::TempDir;
+use tokio::sync::mpsc::unbounded_channel;
 
 use crate::helpers::arrive;
 use crate::rules::source_attr;
@@ -605,11 +605,14 @@ async fn it_refuses_a_push_until_the_migration() -> Result<()> {
     assert_eq!(shared.revision(), None, "nothing is pushed");
 
     main.set_upstream(&shared).perform(&store.session).await?;
-    let (tick, ticks) = unbounded();
+    let (tick, ticks) = unbounded_channel::<()>();
+    let ticks = stream::unfold(ticks, |mut ticks| async move {
+        ticks.recv().await.map(|tick| (tick, ticks))
+    });
     let every = main.replicate(Download::MinimalRanges).every(ticks);
     let mut done = Box::pin(every.perform(&store.session));
     for _ in 0..3 {
-        tick.unbounded_send(())?;
+        tick.send(())?;
     }
     let told = done.next().await;
     assert!(
@@ -622,7 +625,7 @@ async fn it_refuses_a_push_until_the_migration() -> Result<()> {
     // Nothing more is told, however often the host ticks.
     assert!(done.next().now_or_never().is_none());
     store.migrate(&main).await?;
-    tick.unbounded_send(())?;
+    tick.send(())?;
     let pushed = done.next().await;
     assert!(
         matches!(&pushed, Some(Ok(Replicated::Pushed(head))) if Some(head) == main.revision().as_ref()),
@@ -703,7 +706,7 @@ async fn it_reports_the_rules_of_a_layer() -> Result<()> {
     let [notes] = &migrated.layers[..] else {
         panic!("one layer: {:?}", migrated.layers);
     };
-    assert_eq!(notes.layer, "memory:notes".parse()?);
+    assert_eq!(notes.layer, "memory:notes".parse::<Entity>()?);
     let rules = notes.rules.clone().expect("the layer reads");
     let mut concludes: Vec<String> = rules
         .iter()
