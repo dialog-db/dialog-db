@@ -72,6 +72,77 @@ Why: no rule a peer can write may stop a replica from working.
 
 - Nothing stored is rewritten, and no rule changes its identity.
 
+### Breaking: what is said of a use of a macro is stored
+
+[#2004](https://github.com/dialog-db/dialog-db/pull/2004), for [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
+
+`@name` and any other `@key value` on a form that a rule about syntax takes, or
+that has a part one takes, was dropped, and nothing said so. It is now a fact about
+each definition the form comes to.
+
+What this changes for you:
+
+- `(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)` names the
+  effect the form gives, and `(retract (effect :grocery/toggle! @name
+  :demo.grocery/flip))` finds it. So does an effect with a premise that a rule about
+  syntax takes.
+- A form that comes to several definitions has the fact stored of each.
+- On a form that comes to no definition, such as one that gives an `assert`, it is
+  `Error::MisplacedSaid`, as on an `assert` written by hand.
+- A form that a rule about syntax carries over from inside another keeps what is
+  said of it, beside what is said of the one around it: `(app/do (effect …
+  @description "a") @name :app/b)` has both. One relation of one value said of both
+  is `Error::SaidTwice`, as it is twice on one form.
+
+Why: who writes a form says what it is called, and no rule about syntax has to pass
+that along.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
+- A name that was dropped before is stored when its document is applied again,
+  beside the rule it already gave.
+- An older release reads the new facts as it reads those of any other definition.
+
+### Breaking: a rule is named with `@name`, and `:name` in one is refused
+
+[#1993](https://github.com/dialog-db/dialog-db/pull/1993), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481) and the first part of [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
+
+What a rule is called is no part of what the rule is, so it is said of the form:
+`(deduce {:when #{…} :assert #{…}} @name :app.todo/overdue)`. A `:name` among the
+parts of a `deduce` was still taken, with a warning in a rule and with none in a
+rule about syntax.
+
+What this changes for you:
+
+- `(deduce {… :name :app/x})` and `(deduce HEAD :name :app/x …)` are
+  `Error::NameWithin`, in a rule and in a rule about syntax. The message shows the
+  form with `@name`. `induce` and `effect` refused `:name` before.
+- A rule about syntax takes `@name`, and any other `@key value` a claim is
+  declared for. Each is stored as a fact beside the rule, as for any other rule.
+  All of them were refused there before.
+- `(deduce {…} name: :app/x)`, beside the map, is refused too.
+- A rule about syntax whose template writes a `deduce` with a `:name` is refused
+  where it is written.
+- The warning about a `:name` in a rule is gone.
+- An `@name` on a form that stands in the same document as a rule about syntax is
+  stored.
+
+Why: the same rule under two names is one rule, and one way to write the name says
+so.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity. A name was never
+  part of it.
+- A document that writes `:name` in a `deduce` has to write `@name`: after the map,
+  or in the same place where the head comes first.
+- A rule about syntax that is already stored, or that a peer wrote, and whose
+  template writes a `deduce` with a `:name`, is used as before. The rule it gives
+  has no name, as before, and each use is warned of it.
+- An older release reads the name of a rule about syntax as a fact like any other,
+  and does nothing with it.
+
 ### A premise that needs a value refuses a blank
 
 [#1912](https://github.com/dialog-db/dialog-db/pull/1912), for [#1903](https://github.com/dialog-db/dialog-db/issues/1903).
@@ -146,9 +217,9 @@ the app reads in place cannot be told from one that failed.
 - Nothing stored is rewritten, and no fact is stored in a new form.
 - A rule that retracts a number through a claim of a number type is stored with
   that type, so it is another rule than the one an earlier release stored for
-  the same document. An effect submitted again under its name replaces the
-  earlier one. An `induce` with no name submitted again stands beside it:
-  retract the earlier one.
+  the same document. An effect or an `induce` submitted again stands beside the
+  earlier one, under the same name too, and both fire: retract the earlier one
+  first.
 - A rule stored before that retracts a number written out says the type the
   number was spelled in, `natural` for a `4`, and is now retracted through
   that. An older release retracts the number the rule names, as it did.
@@ -1561,7 +1632,7 @@ the expansion.
 ```clj
 ; before
 (deduce {:when #{(expand (app/overdue ?t)) (:keyword ?r)}
-         :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})
+         :assert #{(syntax (?t :todo/overdue true))}} @name :app/overdue)
 
 ; now
 (deduce (?f :syntax/expansion* `(?t :todo/overdue true))
@@ -1623,7 +1694,7 @@ among the premises of a rule, under `(unless …)`, in a head and in markup.
 
 ```clj
 (deduce {:when #{(expand (app/overdue ?t))}
-         :assert #{(syntax (?t :todo/overdue true))} :name :app/overdue})
+         :assert #{(syntax (?t :todo/overdue true))}} @name :app/overdue)
 
 (concept (?t :todo/on-time {:title ?title})
   (?t :todo/title ?title)

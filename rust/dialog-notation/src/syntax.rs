@@ -1286,6 +1286,15 @@ impl Syntax {
         }
     }
 
+    /// The form without what is said of it, `@key value`.
+    #[cfg(feature = "repository")]
+    pub(crate) fn bare(&self) -> &Syntax {
+        match self {
+            Syntax::Said(form, _) => form.bare(),
+            form => form,
+        }
+    }
+
     /// What this application's operator is applied to.
     pub fn operand(&self) -> Option<&Parameters> {
         match self {

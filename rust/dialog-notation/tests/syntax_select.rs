@@ -27,19 +27,19 @@ const CLAIMS: &str = r#"
 /// over 4 and under 1; `(app/sized ?t ?n)` by two that read one attribute
 /// through two types; and `(app/titled ?t)` by one.
 const RULES: &str = r#"
-(deduce (?f :syntax-expansion* `(?t :todo/done true)) :name :app/done
+(deduce (?f :syntax-expansion* `(?t :todo/done true)) @name :app/done
   (?f :syntax-form `(app/over ?t)))
-(deduce (?f :syntax-expansion* `(?t :todo/dropped true)) :name :app/dropped
+(deduce (?f :syntax-expansion* `(?t :todo/dropped true)) @name :app/dropped
   (?f :syntax-form `(app/over ?t)))
-(deduce (?f :syntax-expansion* `(?n > 4)) :name :app/much
+(deduce (?f :syntax-expansion* `(?n > 4)) @name :app/much
   (?f :syntax-form `(app/large ?n)))
-(deduce (?f :syntax-expansion* `(?n < 1)) :name :app/none
+(deduce (?f :syntax-expansion* `(?n < 1)) @name :app/none
   (?f :syntax-form `(app/large ?n)))
-(deduce (?f :syntax-expansion* `(?t :todo/size ?n)) :name :app/whole
+(deduce (?f :syntax-expansion* `(?t :todo/size ?n)) @name :app/whole
   (?f :syntax-form `(app/sized ?t ?n)))
-(deduce (?f :syntax-expansion* `(?t :todo/exact ?n)) :name :app/exact
+(deduce (?f :syntax-expansion* `(?t :todo/exact ?n)) @name :app/exact
   (?f :syntax-form `(app/sized ?t ?n)))
-(deduce (?f :syntax-expansion* `(?t :todo/title _)) :name :app/titled
+(deduce (?f :syntax-expansion* `(?t :todo/title _)) @name :app/titled
   (?f :syntax-form `(app/titled ?t)))
 "#;
 

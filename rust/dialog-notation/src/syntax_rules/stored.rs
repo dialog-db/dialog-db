@@ -47,7 +47,7 @@
 //! in a map's pattern, a key written as text where a name can stand, a
 //! premise in a named layer, a test of what kind of node a part is
 //! (`(list ?x)`, `(keyword ?x)`), and what is said of a rule beside its body.
-//! The rule's `:name` is no part of the rule and is left out: two rules that
+//! The rule's `@name` is no part of the rule and is left out: two rules that
 //! differ in it alone are one, and it is a fact about that rule's entity.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,11 +102,6 @@ pub(super) fn stored_by(
 ) -> Result<SyntaxRule, Error> {
     let read = lower::read(rule, &phase::Words::new())?;
     let read = by_author(read, relations);
-    // The name is no part of the rule, and is held to what any rule's is.
-    let named = read.core.keys.iter().find(|(key, _)| key == "name");
-    if let Some((key, name)) = named.filter(|(_, name)| name.as_label().is_none()) {
-        return Err(Error::Unnamed(key.clone(), name.to_string()));
-    }
     let stored = defined(&read, &attributes(claims)).map_err(|error| match error {
         Error::Refused(why) => Error::Refused(format!("{rule}: {why}")),
         error => error,
@@ -165,18 +160,17 @@ pub(super) fn saying_names(rule: &Syntax, relations: &Relations) -> Result<Synta
         return Ok(rule.clone());
     }
     let mut core = read.core;
-    // A `concept` is given the relation it defines for a name.
-    core.keys
-        .retain(|(key, _)| key != "name" || read.name.is_some());
     core.keys.push((NAMES.into(), names::form(&read.names)));
-    Ok(core.form())
+    Ok(match rule {
+        Syntax::Said(_, said) => Syntax::Said(Box::new(core.form()), said.clone()),
+        _ => core.form(),
+    })
 }
 
 /// The rule `read` is, as it is stored, and not whether the driver reads it.
 pub(super) fn defined(read: &lower::Read, kept: &Kept) -> Result<SyntaxRule, Error> {
     let core = &read.core;
-    let known = |key: &str| key == "name" || key == NAMES;
-    if let Some((key, form)) = core.keys.iter().find(|(key, _)| !known(key)) {
+    if let Some((key, form)) = core.keys.iter().find(|(key, _)| key != NAMES) {
         return Err(unsupported(form, &format!("the key `:{key}`")));
     }
     let mut when = Vec::new();

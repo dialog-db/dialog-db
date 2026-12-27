@@ -946,7 +946,8 @@ pub enum Error {
     /// said of it, `@name :app.todo/flip`.
     #[error(
         "`:name {0}` is no part of a rule: what a rule is called is said of its form, a \
-         keyword after `@name`, as in `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)`"
+         keyword after `@name`, as in `(effect (?t :todo/toggle! {{}}) @name :app.todo/flip …)` \
+         or `(deduce {{…}} @name :app.todo/overdue)`"
     )]
     NameWithin(String),
     /// No rule says what a form is.

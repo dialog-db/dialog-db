@@ -200,7 +200,7 @@ A form can carry relations about itself, written `@key value` among its parts:
   (assert (?item :grocery/done ?flipped)))
 ```
 
-The relation becomes a fact about each definition the form gives. No rule about syntax has to pass it along. A name given this way finds a rule; it is no part of what the rule is. Two rules are the same rule when their stored form is the same.
+The relation becomes a fact about each definition the form gives. No rule about syntax has to pass it along. A name given this way finds a rule; it is no part of what the rule is. Two rules are the same rule when their stored form is the same. A rule about syntax takes a name the same way.
 
 ## Who may define what
 
@@ -231,6 +231,6 @@ A rule can reach a replica that cannot use it, because a newer Dialog wrote it o
 
 <div class="aside">
 
-**What is not built yet.** A form that expands to a rule about syntax does not put that rule in force for its own text, only for the next one ([#1796](https://github.com/dialog-db/dialog-db/issues/1796)). An `@name` on a rule about syntax is not stored with it, so changing a rule means retracting the old one and asserting the new ([#1774](https://github.com/dialog-db/dialog-db/issues/1774)).
+**What is not built yet.** A form that expands to a rule about syntax does not put that rule in force for its own text, only for the next one ([#1796](https://github.com/dialog-db/dialog-db/issues/1796)). Changing a rule means retracting the old one and asserting the new, also when both have one `@name` ([#1774](https://github.com/dialog-db/dialog-db/issues/1774)).
 
 </div>
