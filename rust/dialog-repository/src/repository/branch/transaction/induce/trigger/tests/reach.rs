@@ -10,9 +10,11 @@
 use anyhow::{Context as _, Result};
 use dialog_corpus::{Cardinality, Changes, Update as _, Value};
 use dialog_peer::helpers::test_session_with_peer;
+use dialog_query::concept::query::ConceptQuery;
+use dialog_query::query::Output as _;
 use dialog_query::rule::DeduceDescriptor;
 use dialog_query::rule::canonical::Label;
-use dialog_query::{DeductiveRule, InductiveRule};
+use dialog_query::{ConceptConclusion, DeductiveRule, InductiveRule, Parameters, Term, Type};
 use serde_json::{Value as Json, json};
 
 use super::super::super::oracle;
@@ -332,5 +334,136 @@ async fn it_fires_where_a_derived_trigger_moved_as_if_read_whole() -> Result<()>
             }
         }
     }
+    Ok(())
+}
+
+/// `the` of `of` read as an integer, bound to `is`.
+fn integer(the: &str, of: &str, is: &str) -> Json {
+    let mut read = read(the, of, is);
+    read["assert"]["with"]["value"]["as"] = json!("integer:");
+    read
+}
+
+/// A number written through its attribute's type fires an effect on what is
+/// derived of it where the type reads another number, and not where it reads
+/// the one the cell holds already: a 4 over a stored 4.3. At the document
+/// written and at one that links to it, neither of them by reading the
+/// relation whole, whichever layer the number is written into.
+#[dialog_common::test]
+async fn it_fires_for_a_number_written_through_its_type_only_where_it_moved() -> Result<()> {
+    for layer in [PRIMARY, NOTES, "session:"] {
+        let fires = fires_for_a_number_that_moved(layer);
+        fires.await.with_context(|| layer.to_owned())?;
+    }
+    Ok(())
+}
+
+async fn fires_for_a_number_that_moved(layer: &str) -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let branch = declared(&operator, &peer).await?;
+    let derives = |when: Json| -> Result<DeductiveRule> {
+        let rule: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [{
+                "attribute": { "the": "doc/label", "as": "integer:", "cardinality": "many" },
+                "of": var("this"),
+                "is": var("is")
+            }],
+            "when": when
+        }))?;
+        Ok(rule.compile()?)
+    };
+    let seen = json!({ "the": "log/seen", "as": "integer:", "cardinality": "many" });
+    let effect: InductiveRule = serde_json::from_value(json!({
+        "assert!": { "with": { "seen": seen } },
+        "when": [integer("doc/label", "this", "seen")]
+    }))?;
+    let effect = effect.labeled(Label {
+        trigger: Some("doc/label".into()),
+    })?;
+    let mut link = Changes::new();
+    let to = Value::Entity("doc:0".parse()?);
+    link.associate("doc/link".parse()?, "doc:1".parse()?, to, Cardinality::One);
+    branch
+        .transaction()
+        .assert(derives(json!([integer("doc/size", "this", "is")]))?)
+        .assert(derives(json!([
+            read("doc/link", "this", "to"),
+            integer("doc/size", "to", "is")
+        ]))?)
+        .assert(effect)
+        .assert(link)
+        .commit()
+        .publish()
+        .perform(&operator)
+        .await?;
+    branch.refresh(&operator).await?;
+    let stack = branch.stack().perform(&operator).await?;
+
+    let through: Type = serde_json::from_value(json!("integer:"))?;
+    let write = |is: Value, lens: Option<Type>| -> Result<Changes> {
+        let mut changes = Changes::new();
+        let (the, of) = ("doc/size".parse()?, "doc:0".parse()?);
+        match layer {
+            PRIMARY => changes.associate_through(the, of, is, Cardinality::One, lens),
+            layer => {
+                changes.associate_through_in(layer.parse()?, the, of, is, Cardinality::One, lens);
+            }
+        }
+        Ok(changes)
+    };
+    // What the effect logged since the last time, taken out again, so that
+    // the same number logged once more is seen.
+    let logged = async || -> Result<Vec<(String, Value)>> {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::var("this"));
+        terms.insert("seen".into(), Term::var("seen"));
+        let predicate = serde_json::from_value(json!({ "with": { "seen": seen } }))?;
+        let rows: Vec<ConceptConclusion> = stack
+            .query()
+            .select(ConceptQuery { predicate, terms })
+            .perform(&operator)
+            .try_vec()
+            .await?;
+        let (mut found, mut taken) = (Vec::new(), Changes::new());
+        for row in rows {
+            let seen = row.source().value_of("seen").context("a number")?.clone();
+            taken.dissociate("log/seen".parse()?, row.entity().clone(), seen.clone());
+            found.push((row.entity().to_string(), seen));
+        }
+        stack.assert(taken).perform(&operator).await?;
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
+    };
+    let both = |is: i64| ["doc:0", "doc:1"].map(|of| (of.to_owned(), Value::SignedInt(is.into())));
+
+    let _ = oracle::take_full_firings();
+    stack
+        .assert(write(Value::Float(4.3), None)?)
+        .perform(&operator)
+        .await?;
+    assert_eq!(
+        logged().await?,
+        both(4),
+        "{layer}: an integer reads 4 of a 4.3"
+    );
+    stack
+        .assert(write(Value::SignedInt(4.into()), Some(through))?)
+        .perform(&operator)
+        .await?;
+    assert_eq!(
+        logged().await?,
+        [],
+        "{layer}: the cell reads as a 4 already"
+    );
+    stack
+        .assert(write(Value::SignedInt(5.into()), Some(through))?)
+        .perform(&operator)
+        .await?;
+    assert_eq!(logged().await?, both(5), "{layer}: a 5 is another number");
+    assert_eq!(
+        oracle::take_full_firings(),
+        0,
+        "the relation was read whole"
+    );
     Ok(())
 }
