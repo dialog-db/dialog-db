@@ -1,0 +1,191 @@
+//! `(max ?p)` and `(min ?p)` where `?p` is one of a listing's cases,
+//! `[:low :mid :high]`, are refused at the check: a listing means the same in
+//! any order, so none of its cases is the greatest (#1195). They answered by
+//! the names, `:mid` for that listing. What the refusal says to write is run
+//! here too, and a rule a peer stored so is run as it stands.
+
+// One writer commits at a time here, so no commit loses its branch's race.
+#![allow(deprecated)]
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+use anyhow::Result;
+use dialog_notation::compiler::check;
+use dialog_notation::live::Live;
+use dialog_notation::{Analyzer, Error};
+use dialog_repository::Download;
+
+#[path = "support/session.rs"]
+mod session;
+
+use session::Notebook;
+
+const CLAIMS: &str = "(claim :t/level* :the mx.t/level :as [:low :mid :high])
+    (claim :t/any* :the mx.t/any :as entity)
+    (claim :t/size* :the mx.t/size :as natural)
+    (claim :o/any* :the mx.o/any :as any)
+    (claim :o/pick :the mx.o/pick :as {:v any})
+    (claim :o/page :the mx.o/page :as {:html any})";
+
+/// What the check of `document` after [`CLAIMS`] refuses, and whether it keeps
+/// a step of it.
+fn checked(document: &str) -> Result<(Vec<Error>, bool)> {
+    let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
+    let claims = check(&analyzer, CLAIMS);
+    assert!(
+        claims.diagnostics().is_empty(),
+        "{:?}",
+        claims.diagnostics()
+    );
+    analyzer.applied(&claims);
+    let checked = check(&analyzer, document);
+    let refused = checked.diagnostics().iter();
+    let refused = refused.filter_map(|diagnostic| diagnostic.refusal.clone());
+    Ok((refused.collect(), !checked.steps().is_empty()))
+}
+
+/// Every form that elects, in its head or in a premise, is refused alike, and
+/// nothing of it is kept.
+#[dialog_common::test]
+fn it_refuses_the_greatest_of_a_listings_cases() -> Result<()> {
+    for word in ["max", "min"] {
+        for form in [
+            "(select (?t :t/level* (max ?p)))",
+            "(select (?t :o/any* ?p) (?t :t/level* (max ?p)))",
+            "(select (?t :o/any* (max ?p)) (?t :t/level* ?p))",
+            "(assert (?t :o/any* ?p) (?t :t/level* (max ?p)))",
+            "(assert (?t :o/pick {:v ?p}) (?t :t/level* (max ?p)))",
+            "(assert (?t :o/pick {:v (max ?p)}) (?t :t/level* ?p))",
+            "(assert (?t :o/pick {:v (max ?p)}) (?t :t/any* ([:low :mid] ?p)))",
+            "(assert (?t :o/pick {:v (max ?q)}) (?t :t/level* ?p) (?q = ?p))",
+            "(assert (?t :o/pick {:v (max ?p)}) (?t :t/any* ?p) (?t :t/level* ?p))",
+            "(assert (?t :o/any* 1) (?t :t/any* ?p) (unless (?t :t/level* (max ?p))))",
+            "(deduce {:when #{(?t :t/level* (max ?p))} :assert #{(?t :o/any* ?p)}})",
+            "(effect (?t :t/any* _) @name :mx.app/pick (?t :t/level* (max ?p)) (assert (?t :o/any* ?p)))",
+            "(view/html (?t :o/page [:p ?p]) (?t :t/level* (max ?p)))",
+        ] {
+            let form = form.replace("max", word);
+            let (refused, kept) = checked(&form)?;
+            assert!(
+                matches!(refused.as_slice(), [Error::Unranked(said, _, _)] if said == word),
+                "{form}: {refused:?}"
+            );
+            assert!(!kept, "{form}");
+        }
+    }
+    let (refused, _) = checked("(select (?t :t/level* (max ?p)))")?;
+    let said = refused[0].to_string();
+    assert!(said.contains("[:low :mid :high]"), "{said}");
+    assert!(said.contains("{:rank (max ?rank) :state ?p}"), "{said}");
+    Ok(())
+}
+
+/// What has an order is elected as before: a number, an entity of no listing,
+/// and a number beside a listing's case.
+#[dialog_common::test]
+fn it_takes_the_greatest_of_what_has_an_order() -> Result<()> {
+    for form in [
+        "(select (?t :t/size* (max ?n)))",
+        "(select (?t :t/any* (max ?e)))",
+        "(select (?t :t/level* ?p))",
+        "(select (?t :t/level* ?p) (?t :t/size* (max ?n)))",
+        "(assert (?t :o/pick {:v (max ?n)}) (?t :t/size* ?n) (?t :t/level* ?p))",
+    ] {
+        let (refused, kept) = checked(form)?;
+        assert!(refused.is_empty(), "{form}: {refused:?}");
+        assert!(kept, "{form}");
+    }
+    Ok(())
+}
+
+/// What the refusal says to write: a number for each case, in a record of a
+/// starred relation, and one rule that elects by the number. The first case
+/// that holds is shown, whenever each was written, and the next one once it is
+/// taken back; one asked anew and one kept answer alike.
+#[dialog_common::test]
+async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let (_, told) = notebook
+        .submit(
+            "(claim :s/seeding :the mx.s/seeding :as boolean)
+             (claim :s/held :the mx.s/held :as boolean)
+             (claim :s/known :the mx.s/known :as boolean)
+             (claim :s/case* :the mx.s/case :as {:rank natural :state entity})
+             (claim :s/picked :the mx.s/picked :as {:rank natural :state entity})
+             (claim :s/state :the mx.s/state :as [:seeding :held :remote])
+             (assert (?s :s/case* {:rank 0 :state :seeding}) (?s :s/seeding true :in _))
+             (assert (?s :s/case* {:rank 1 :state :held}) (?s :s/held true))
+             (assert (?s :s/case* {:rank 2 :state :remote}) (?s :s/known true))
+             (assert (?s :s/picked {:rank (min ?r) :state ?c}) (?s :s/case* {:rank ?r :state ?c}))
+             (assert (?s :s/state ?c) (?s :s/picked {:state ([:seeding :held :remote] ?c)}))",
+        )
+        .await?;
+    assert!(told.is_empty(), "{told:?}");
+    let select = "(select (?s :s/state ?c))";
+    let query = notebook.select(select)?;
+    let mut standing = Live::from(&notebook.branch).standing(query)?;
+    for (write, shown) in [
+        ("(assert (s:1 :s/seeding true :in :session))", "seeding"),
+        ("(assert (s:1 :s/known true))", "seeding"),
+        ("(assert (s:1 :s/held true))", "seeding"),
+        ("(retract (s:1 :s/seeding true :in :session))", "held"),
+        ("(retract (s:1 :s/held true))", "remote"),
+        ("(assert (s:1 :s/held true))", "held"),
+    ] {
+        notebook.submit(write).await?;
+        let expected = vec![format!("(s:1 :s/state :{shown})")];
+        assert_eq!(notebook.submit(select).await?.0, expected, "{write}");
+        if let Some(rows) = standing.poll(&notebook.operator).await? {
+            let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+            assert_eq!(rows, expected, "live: {write}");
+        }
+    }
+    Ok(())
+}
+
+/// A rule that elects among cases comes from a peer that claims them as
+/// entities, which have the order of their names. It runs here as it does
+/// there, where this replica claims a listing, and what else is read answers
+/// as before; the same rule written here is refused.
+#[dialog_common::test]
+async fn it_runs_a_peers_rule_that_elects_by_the_names() -> Result<()> {
+    let rule = "(assert (?t :o/pick {:v (max ?p)}) (?t :t/level* ?p))";
+    let pick = "(claim :o/pick :the mx.o/pick :as {:v any})";
+    let entities = format!("(claim :t/level* :the mx.t/level :as entity) {pick}");
+    let listing = format!("(claim :t/level* :the mx.t/level :as [:low :mid :high]) {pick}");
+    let (mut peer, mut here) = Notebook::open_two().await?;
+    peer.submit(&entities).await?;
+    peer.submit(rule).await?;
+    for level in ["low", "mid", "high"] {
+        peer.submit(&format!("(assert (t:1 :t/level* :{level}))"))
+            .await?;
+    }
+    here.branch
+        .set_upstream(&peer.branch)
+        .perform(&here.operator)
+        .await?;
+    here.branch
+        .pull(Download::MinimalRanges)
+        .perform(&here.operator)
+        .await?;
+    here.reopen(&[&listing])?;
+    assert_eq!(
+        here.submit("(select (?t :o/pick {:v ?p}))").await?.0,
+        ["(t:1 :o/pick {:v :mid})"]
+    );
+    assert_eq!(
+        here.submit("(select (?t :t/level* ?p))").await?.0.len(),
+        3,
+        "the facts read as before"
+    );
+    let refused = here.submit(rule).await;
+    let refused = refused
+        .as_ref()
+        .map_err(|error| error.downcast_ref::<Error>());
+    assert!(
+        matches!(refused, Err(Some(Error::Unranked(..)))),
+        "{refused:?}"
+    );
+    Ok(())
+}

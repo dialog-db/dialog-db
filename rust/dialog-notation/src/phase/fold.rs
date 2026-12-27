@@ -525,7 +525,7 @@ fn fold_beside(tree: &Syntax) -> Option<(&Syntax, String)> {
 
 /// The words a select's head folds its rows by, `(max ?v)`: the
 /// electors, which a concept's head folds a field by too.
-const HEAD_FOLDS: [&str; 2] = ["max", "min"];
+pub(super) const HEAD_FOLDS: [&str; 2] = ["max", "min"];
 
 /// Of a select, its head, the fold its value applies, the variable it
 /// folds and the premises after the head, where the head's value folds a

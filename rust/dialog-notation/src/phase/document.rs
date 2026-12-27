@@ -1025,6 +1025,47 @@ fn equated_right(tree: &Syntax) -> Syntax {
     }
 }
 
+/// The premises of the form `tree`: a select's items, its head among them, and
+/// what a rule, an effect or a view reads. `None` of a form that reads nothing.
+fn premises_of(tree: &Syntax, display: &dyn Fn(&str) -> bool) -> Option<Vec<Syntax>> {
+    let operand = tree.operand()?;
+    let premises: Vec<Syntax> = match tree.word() {
+        Some("select") => operand.items.clone(),
+        Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(is_fact) => {
+            operand.items.get(1..).unwrap_or_default().to_vec()
+        }
+        // An effect's head is a premise, and so is each part of its
+        // body but its attributes and its writes, `(assert …)` and
+        // `(retract …)`.
+        Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
+            let (head, mut rest) = operand.items.split_first()?;
+            while let [key, _, after @ ..] = rest
+                && key.as_label().is_some()
+            {
+                rest = after;
+            }
+            std::iter::once(head.clone())
+                .chain(
+                    rest.iter()
+                        .filter(|part| !matches!(part.applies(), Some("assert" | "retract")))
+                        .cloned(),
+                )
+                .collect()
+        }
+        // The map form, `(deduce {:when #{…} :assert #{…}})`: the
+        // members of its `:when`.
+        Some(WHILE | "deduce" | "induce") => match when_of(operand) {
+            Some(Syntax::Map(members)) => {
+                members.iter().map(|(_, member)| member.clone()).collect()
+            }
+            _ => return None,
+        },
+        Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
+        _ => return None,
+    };
+    Some(premises)
+}
+
 /// Put `trees` through the phases, declaring into `relations`, and
 /// keeping into `rules` the rules about syntax they write. A view whose
 /// markup repeats, or places the markup of another such view, is read as
@@ -1073,7 +1114,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
     let display = |word: &str| words.builtin(word).is_some();
     let folding = trees
         .iter()
-        .any(|tree| super::fold::reads_a_fold(tree, &display));
+        .any(|tree| super::fold::reads_a_fold(tree, &display) || super::unranked::elects(tree));
     let mut declared = match folding {
         true => relations.clone(),
         false => Relations::default(),
@@ -1105,6 +1146,17 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         }
         false => BTreeSet::new(),
     };
+    // The least or the greatest of a listing's cases is refused as written,
+    // before a fold or an election is made of it.
+    for (at, tree) in trees.iter().enumerate() {
+        if refused.iter().any(|(held, _)| *held == at) || !super::unranked::elects(tree) {
+            continue;
+        }
+        let premises = premises_of(tree, &display).unwrap_or_default();
+        refused.extend(
+            super::unranked::unranked(tree, &premises, &declared).map(|refusal| (at, refusal)),
+        );
+    }
     for (at, tree) in trees.iter_mut().enumerate() {
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
@@ -1156,44 +1208,8 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
         if refused.iter().any(|(held, _)| *held == at) {
             continue;
         }
-        let Some(operand) = tree.operand() else {
+        let Some(premises) = premises_of(tree, &display) else {
             continue;
-        };
-        let premises: Vec<Syntax> = match tree.word() {
-            Some("select") => operand.items.clone(),
-            Some(WHILE | "deduce" | "induce") if operand.items.first().is_some_and(is_fact) => {
-                operand.items.get(1..).unwrap_or_default().to_vec()
-            }
-            // An effect's head is a premise, and so is each part of its
-            // body but its attributes and its writes, `(assert …)` and
-            // `(retract …)`.
-            Some(EFFECT) if operand.items.first().is_some_and(is_fact) => {
-                let Some((head, mut rest)) = operand.items.split_first() else {
-                    continue;
-                };
-                while let [key, _, after @ ..] = rest
-                    && key.as_label().is_some()
-                {
-                    rest = after;
-                }
-                std::iter::once(head.clone())
-                    .chain(
-                        rest.iter()
-                            .filter(|part| !matches!(part.applies(), Some("assert" | "retract")))
-                            .cloned(),
-                    )
-                    .collect()
-            }
-            // The map form, `(deduce {:when #{…} :assert #{…}})`: the
-            // members of its `:when`.
-            Some(WHILE | "deduce" | "induce") => match when_of(operand) {
-                Some(Syntax::Map(members)) => {
-                    members.iter().map(|(_, member)| member.clone()).collect()
-                }
-                _ => continue,
-            },
-            Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
-            _ => continue,
         };
         if let Err(errors) = super::closure::self_held(&premises) {
             refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));

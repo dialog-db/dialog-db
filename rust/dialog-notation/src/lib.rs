@@ -465,6 +465,7 @@ impl Error {
             Error::AttributeDomain(a, b) => Error::AttributeDomain(a, b),
             Error::UnstarredPosition(a, b) => Error::UnstarredPosition(a, b),
             Error::ElectsOne(form, relation, word) => Error::ElectsOne(say(&form), relation, word),
+            Error::Unranked(word, variable, listing) => Error::Unranked(word, variable, listing),
             Error::ClaimLayer(a, b, c) => Error::ClaimLayer(a, b, c),
             Error::FormLayer(a, b) => Error::FormLayer(say(&a), b),
             Error::InNoLayer(relation, layer) => Error::InNoLayer(relation, layer),
@@ -1302,6 +1303,17 @@ pub enum Error {
         claim = .1.trim_end_matches('!')
     )]
     ElectsOne(String, String, String),
+    /// The least or the greatest of a listing's cases, `(max ?p)` where `?p` is
+    /// one of `[:low :mid :high]`: a listing means the same in any order, so
+    /// none of its cases is the greatest. The electing word, the variable and
+    /// the listing.
+    #[error(
+        "`({0} {1})` asks for {least} of the cases {2}, and a listing gives its cases no order: \
+         give each case a number, in a record of a starred relation, `{{:rank 0 :state :a}}`, \
+         and elect by the number, `{{:rank ({0} ?rank) :state {1}}}`",
+        least = if .0 == "min" { "the least" } else { "the greatest" }
+    )]
+    Unranked(String, String, String),
     /// A view whose head's relation is starred: a page is one tree a
     /// subject, so a view's relation holds one. A tree a subject holds
     /// several of is a concept or a rule whose head holds the tree.

@@ -394,6 +394,7 @@ fn word(error: &Error) -> &str {
         Error::AttributeDomain(..) => "attribute-domain",
         Error::UnstarredPosition(..) => "unstarred-position",
         Error::ElectsOne(..) => "elects-one",
+        Error::Unranked(..) => "unranked",
         Error::ClaimLayer(..) => "claim-layer",
         Error::FormLayer(..) => "form-layer",
         Error::InNoLayer(..) => "in-no-layer",
