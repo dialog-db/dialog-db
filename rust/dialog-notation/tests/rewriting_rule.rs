@@ -7,6 +7,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, ensure};
+use dialog_notation::Query;
+use dialog_query::ConceptConclusion;
 
 #[path = "support/session.rs"]
 mod session;
@@ -219,13 +221,14 @@ async fn it_stands_as_new_as_a_premise_of_constants() -> Result<()> {
     Ok(())
 }
 
-/// Every row a subscription holds, in an order of its own.
-fn held(read: &dialog_repository::Subscription<dialog_query::ConceptQuery>) -> Vec<String> {
-    let mut rows: Vec<String> = (read.results().iter())
-        .map(|row| format!("{row:?}"))
-        .collect();
-    rows.sort();
-    rows
+/// Every row `rows` of `query` says, in order.
+fn told(query: &Query, rows: &[ConceptConclusion]) -> Result<Vec<String>> {
+    let mut said = rows
+        .iter()
+        .map(|row| Ok(query.row(row)?.to_string()))
+        .collect::<Result<Vec<_>>>()?;
+    said.sort();
+    Ok(said)
 }
 
 /// `into` takes what `from`, a branch beside it, holds.
@@ -258,15 +261,11 @@ async fn it_follows_the_cell_in_a_subscription() -> Result<()> {
         let write = format!(r#"(assert (a:1 :n/e "{value}"))"#);
         notebook.submit(&write).await?;
         live.poll(&notebook.operator).await?;
-        let rows = held(&live);
-        assert_eq!(rows.len(), 1, "{value}: {rows:?}");
-        assert!(
-            rows[0].contains(&format!("{answer:?}")),
-            "{value}: {rows:?}"
-        );
+        let rows = told(&query, live.results())?;
+        assert_eq!(rows, [format!("(a:1 :n/e {answer:?})")], "{value}");
         let mut anew = notebook.branch.subscribe(query.select.clone());
         anew.poll(&notebook.operator).await?;
-        assert_eq!(rows, held(&anew), "{value}");
+        assert_eq!(rows, told(&query, anew.results())?, "{value}");
     }
     Ok(())
 }
