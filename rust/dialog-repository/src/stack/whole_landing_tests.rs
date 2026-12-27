@@ -675,3 +675,216 @@ fn it_shows_a_write_on_another_thread_whole() -> Result<()> {
     assert_eq!(said(&rows), [(last.clone(), last)]);
     Ok(())
 }
+
+/// `label` in the branch and `note` in `session:`, each in the place of the last.
+fn says(label: &str, note: &str) -> Changes {
+    let one = dialog_query::Cardinality::One;
+    let mut changes = Changes::new();
+    let l = the!("page/label").of(page()).is(label.to_string());
+    l.cardinality(one).assert(&mut changes);
+    let n = the!("page/note").of(page()).is(note.to_string());
+    n.cardinality(one).at(session_layer()).assert(&mut changes);
+    changes
+}
+
+async fn seen<S: PeerSpace>(
+    stack: &crate::Stack,
+    session: &Peer<S, Session>,
+) -> Result<Vec<(String, String)>> {
+    let mut rows = Vec::new();
+    let mut live: Subscription<Query<Page>> = stack.subscription(Query::<Page>::default());
+    apply(&mut rows, live.poll(session).await?);
+    Ok(said(&rows))
+}
+
+/// PROBE A: a write that failed or was dropped, then the same facts for the
+/// branch with another note.
+#[dialog_common::test]
+async fn zz_a_the_write_made_again() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let mut wrong = Vec::new();
+    for dropped in [true, false] {
+        for at in 1.. {
+            let repo = test_repo(&session, &peer).await;
+            let branch = repo.branch("main").open().perform(&session).await?;
+            let stack = branch.stack().perform(&session).await?;
+            stack.assert(says("0", "0")).perform(&session).await?;
+            if dropped {
+                let env = Interposing::new(session.clone());
+                let stopped = Arc::new(Notify::new());
+                let stop = stopped.clone();
+                env.under(Under::CellWrite, at, move |_| {
+                    Box::pin(async move {
+                        stop.notify_one();
+                        pending::<()>().await;
+                    })
+                });
+                let write = Box::pin(stack.assert(says("1", "first")).perform(&env));
+                if let Either::Left(_) = select(write, Box::pin(stopped.notified())).await {
+                    break;
+                }
+            } else {
+                let env = Failing::new(session.clone());
+                env.refuse(Refusal::Cell, at);
+                let _ = stack.assert(says("1", "first")).perform(&env).await;
+                if env.failed() == 0 {
+                    break;
+                }
+            }
+            stack.assert(says("1", "again")).perform(&session).await?;
+            let then = seen(&stack, &session).await?;
+            stack.primary().refresh(&session).await?;
+            let after = seen(&stack, &session).await?;
+            let want = [("1".to_string(), "again".to_string())];
+            if then != want || after != want {
+                wrong.push(format!(
+                    "dropped {dropped}, cell {at}: {then:?}, read again {after:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// PROBE B: two writers of the same facts for the branch, another reads the head.
+#[dialog_common::test]
+async fn zz_b_a_refused_write_of_the_same_facts() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let mut wrong = Vec::new();
+    for at in 1..6 {
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let stack = branch.stack().perform(&session).await?;
+        stack.assert(says("0", "0")).perform(&session).await?;
+        let outer = Interposing::new(session.clone());
+        let found = Arc::new(Mutex::new(Vec::new()));
+        let (other, kept) = (stack.clone(), found.clone());
+        outer.under(Under::CellWrite, at, move |session| {
+            Box::pin(async move {
+                // The second writer: its head is taken, and read by a third
+                // before it is answered.
+                for cell in 1..6 {
+                    let env = Interposing::new(session.clone());
+                    let (third, kept) = (other.clone(), kept.clone());
+                    env.under(Under::CellTaken, cell, move |session| {
+                        Box::pin(async move {
+                            third.primary().refresh(session).await.expect("read");
+                            let rows = seen(&third, session).await.expect("read");
+                            kept.lock().push(rows);
+                        })
+                    });
+                    if cell == 1 {
+                        other
+                            .assert(says("1", "second"))
+                            .perform(&env)
+                            .await
+                            .expect("lands");
+                    }
+                }
+                let rows = seen(&other, session).await.expect("read");
+                kept.lock().push(rows);
+            })
+        });
+        let first = stack.assert(says("1", "first")).perform(&outer).await;
+        let left = seen(&stack, &session).await?;
+        wrong.push(format!(
+            "cell {at}: {:?}, first {:?}, left {left:?}",
+            found.lock(),
+            first.is_ok()
+        ));
+    }
+    panic!("{}", wrong.join("\n"));
+}
+
+/// PROBE C: the branch opened twice. The first write waits for its answer; one
+/// through the other handle builds on it; a third through the first stack lands.
+#[dialog_common::test]
+async fn zz_c_a_branch_opened_twice() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let mut wrong = Vec::new();
+    for at in 1.. {
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let stack = branch.stack().perform(&session).await?;
+        stack.assert(says("0", "0")).perform(&session).await?;
+        let env = Interposing::new(session.clone());
+        let (other, twin) = (stack.clone(), repo.branch("main"));
+        env.under(Under::CellTaken, at, move |session| {
+            Box::pin(async move {
+                let twin = twin.open().perform(session).await.expect("opens");
+                let twin = twin.stack().perform(session).await.expect("opens");
+                twin.assert(says("2", "2"))
+                    .perform(session)
+                    .await
+                    .expect("lands");
+                other
+                    .assert(says("3", "3"))
+                    .perform(session)
+                    .await
+                    .expect("lands");
+            })
+        });
+        stack.assert(says("1", "1")).perform(&env).await?;
+        if !env.fired() {
+            break;
+        }
+        stack.primary().refresh(&session).await?;
+        let after = seen(&stack, &session).await?;
+        if after != [("3".to_string(), "3".to_string())] {
+            wrong.push(format!("cell {at}: {after:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// PROBE D: a write into `session:` alone, of what it read in the branch,
+/// overtaken at each cell it puts.
+#[dialog_common::test]
+async fn zz_d_a_write_of_memory_alone() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let mut wrong = Vec::new();
+    for at in 1.. {
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let stack = branch.stack().perform(&session).await?;
+        stack.assert(says("0", "0")).perform(&session).await?;
+        // Past the rules, so that the next write moves their mark.
+        let fact = dialog_corpus::Fact {
+            the: "page/other".parse()?,
+            of: page(),
+            is: Value::String("x".into()),
+        };
+        branch
+            .commit(futures_util::stream::iter(vec![
+                dialog_corpus::Instruction::Assert(fact, dialog_corpus::Cardinality::Many),
+            ]))
+            .perform(&session)
+            .await?;
+        let env = Interposing::new(session.clone());
+        let other = stack.clone();
+        env.under(Under::CellWrite, at, move |session| {
+            Box::pin(async move {
+                other
+                    .assert(says("2", "2"))
+                    .perform(session)
+                    .await
+                    .expect("lands");
+            })
+        });
+        let mut changes = Changes::new();
+        // It read the label "0", and notes it.
+        let n = the!("page/note").of(page()).is("of label 0".to_string());
+        n.cardinality(dialog_query::Cardinality::One)
+            .at(session_layer())
+            .assert(&mut changes);
+        let done = stack.assert(changes).perform(&env).await;
+        if !env.fired() {
+            break;
+        }
+        let left = seen(&stack, &session).await?;
+        wrong.push(format!("cell {at}: {:?} {left:?}", done.is_ok()));
+    }
+    panic!("{}", wrong.join("\n"));
+}
