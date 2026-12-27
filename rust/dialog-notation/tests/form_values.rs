@@ -42,6 +42,54 @@ async fn refusal(notebook: &mut Notebook, document: &str) -> Result<Error> {
     }
 }
 
+/// Writes `value` past the notation, as a peer or an earlier build does.
+async fn put(notebook: &mut Notebook, of: &str, value: Value) -> Result<()> {
+    let statement = AttributeStatement {
+        the: the!("xyz.t/form"),
+        of: of.parse::<Entity>()?,
+        is: value,
+        cardinality: Some(Cardinality::One),
+    };
+    notebook
+        .branch
+        .transact(|transaction| {
+            let statement = statement.clone();
+            async move { Ok::<_, CommitError>(transaction.assert(statement)) }
+        })
+        .perform(&notebook.operator)
+        .await?;
+    notebook.branch.refresh(&notebook.operator).await?;
+    Ok(())
+}
+
+/// The map an earlier build kept `'(greet ?who)` as.
+fn kept_before() -> Result<Value> {
+    let kind = |word: &str| Ok::<_, anyhow::Error>(Value::Entity(format!("{word}:").parse()?));
+    let map = |fields: Vec<(&str, Value)>| {
+        let fields = fields
+            .into_iter()
+            .map(|(key, value)| (Value::String(key.into()), value));
+        Ok::<_, anyhow::Error>(Value::Composite(Composite::map(fields)?))
+    };
+    map(vec![
+        ("type", kind("application")?),
+        (
+            "operator",
+            map(vec![
+                ("type", kind("reference")?),
+                ("name", Value::Symbol("/greet".parse()?)),
+            ])?,
+        ),
+        (
+            "operand",
+            Value::Composite(Composite::tuple([map(vec![
+                ("type", kind("variable")?),
+                ("name", Value::String("who".into())),
+            ])?])?),
+        ),
+    ])
+}
+
 /// A form with nothing to fill in is one value after a backtick and after a
 /// quote, is answered as it reads back, and is found by what it is.
 #[dialog_common::test]
@@ -413,5 +461,207 @@ async fn it_keeps_a_quote_beside_a_fold_and_in_what_a_macro_makes() -> Result<()
     assert_eq!(rows, ["(note:1 :t/form '(todo 3))"]);
     let rows = answers(&mut notebook, "(select (?x :t/rest _))").await?;
     assert_eq!(rows, ["(x:1 :t/rest {:n 2 :as '(f ?tag)})"]);
+    Ok(())
+}
+
+/// One text says one value whatever stands beside it: a quote under a key
+/// keeps its form as it is, `(option ?x)` included, and a list `(option 1)`
+/// there is that list.
+#[dialog_common::test]
+async fn it_says_one_value_beside_a_variable_and_beside_a_constant() -> Result<()> {
+    for held in [
+        "'(option 1)",
+        "(option 1)",
+        "'(option ?who)",
+        "'(g ?who)",
+        "'[1 ?who]",
+    ] {
+        let mut notebook = open(&[
+            "(assert (x:1 :t/who 7))",
+            &format!("(assert (x:2 :t/form `(f {{:a {held} :b 7}})))"),
+            &format!("(concept (?x :t/word `(f {{:a {held} :b ?who}})) (?x :t/who ?who))"),
+        ])
+        .await?;
+        let said = format!("'(f {{:a {held} :b 7}})");
+        let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
+        assert_eq!(rows, [format!("(x:2 :t/form {said})")]);
+        let rows = answers(&mut notebook, "(select (?x :t/word _))").await?;
+        assert_eq!(rows, [format!("(x:1 :t/word {said})")]);
+        let select = format!("(select (?x :t/form `(f {{:a {held} :b ?b}})))");
+        let rows = answers(&mut notebook, &select).await?;
+        assert_eq!(rows, [format!("(x:2 :t/form {said})")], "{select}");
+    }
+    Ok(())
+}
+
+/// A quoted struct is a struct as data: to a macro, in what a macro makes, and
+/// in an answer.
+#[dialog_common::test]
+async fn it_takes_a_quoted_struct_through_a_macro() -> Result<()> {
+    let mut notebook = open(&[
+        "(concept (?form :syntax-expansion* `(assert (?note :t/form ?x)))
+           (?form :syntax-form `(app/raw ?note ?x)))",
+        "(concept (?form :syntax-expansion* `(assert (?note :t/form '{:a ?x})))
+           (?form :syntax-form `(app/made ?note ?x)))",
+        "(app/raw n:1 '{:a 1})",
+        "(app/raw n:2 `{:a 1})",
+        "(app/made n:3 1)",
+        "(assert (n:4 :t/form '(f '{:a 1})))",
+    ])
+    .await?;
+    let rows = answers(&mut notebook, "(select (?x :t/form _))").await?;
+    assert_eq!(
+        rows,
+        [
+            "(n:1 :t/form {:a 1})",
+            "(n:2 :t/form {:a 1})",
+            "(n:3 :t/form {:a 1})",
+            "(n:4 :t/form '(f '{:a 1}))",
+        ]
+    );
+    Ok(())
+}
+
+/// A form beside a fold in a head is the value it is anywhere: a pattern
+/// takes it apart, and an answer says it after a quote whatever its variable
+/// is bound to.
+#[dialog_common::test]
+async fn it_reads_a_form_beside_a_fold() -> Result<()> {
+    for (bound, said) in [
+        ("7", "(f 7)"),
+        ("'(g ?q 1)", "(f (g ?q 1))"),
+        ("'?q", "(f ?q)"),
+    ] {
+        let mut notebook = open(&[
+            "(claim (:t/tag* text) :xyz.t/tag)",
+            r#"(assert (x:1 :t/tag* "a")) (assert (x:1 :t/tag* "b"))"#,
+            &format!("(assert (x:1 :t/word {bound}))"),
+            "(concept (?x :t/form {:n (count ?tag) :f `(f ?w)}) (?x :t/tag* ?tag) (?x :t/word ?w))",
+        ])
+        .await?;
+        let row = format!("(x:1 :t/form {{:n 2 :f '{said}}})");
+        for select in [
+            "(select (?x :t/form _))",
+            "(select (?x :t/form {:n ?n :f ?f}))",
+            "(select (?x :t/form {:n ?n :f `(f ?q)}))",
+            "(select (?x :t/form {:n ?n :f `(f ... ?rest)}))",
+            &format!("(select (?x :t/form {{:n ?n :f '{said}}}))"),
+        ] {
+            let rows = answers(&mut notebook, select).await?;
+            let sorted = |row: &str| {
+                let mut parts: Vec<char> = row.chars().collect();
+                parts.sort();
+                parts
+            };
+            assert_eq!(rows.len(), 1, "{select}");
+            assert_eq!(sorted(&rows[0]), sorted(&row), "{select}: {}", rows[0]);
+        }
+        for select in [
+            "(select (?x :t/form {:n ?n :f `(g ?q)}))",
+            "(select (?x :t/form {:n ?n :f `[f ?q]}))",
+            "(select (?x :t/form {:n ?n :f `(f ?n)}))",
+        ] {
+            let rows = answers(&mut notebook, select).await?;
+            assert!(rows.is_empty(), "{select}: {rows:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A use of a macro may hold a struct with a key of several parts, where the
+/// macro names a variable of its own as where it names none.
+#[dialog_common::test]
+async fn it_expands_a_struct_with_a_key_of_several_parts() -> Result<()> {
+    let mut notebook = open(&[
+        "(assert (z:1 :t/who 7))",
+        "(concept (?form :syntax-expansion* `(assert (z:1 :t/word ?v)))
+           (?form :syntax-form `(app/one {?k ?v})))",
+        "(concept (?form :syntax-expansion* `(concept (?e :t/rest ?v) (?e :t/who _)))
+           (?form :syntax-form `(app/two {?k ?v})))",
+        "(app/one {(f 1) 5})",
+        "(app/two {(f 1) 5})",
+    ])
+    .await?;
+    let rows = answers(&mut notebook, "(select (?x :t/word _))").await?;
+    assert_eq!(rows, ["(z:1 :t/word 5)"]);
+    let rows = answers(&mut notebook, "(select (?x :t/rest _))").await?;
+    assert_eq!(rows, ["(z:1 :t/rest 5)"]);
+    Ok(())
+}
+
+/// A page shows a form as an answer says it.
+#[dialog_common::test]
+async fn it_shows_a_form_in_a_page() -> Result<()> {
+    let mut notebook = open(&[
+        "(claim (:t/page {:html any}) :xyz.t/page)",
+        "(assert (z:1 :t/form '(g ?q 1)))",
+        "(concept (?x :t/page {:html [:p ?f]}) (?x :t/form ?f))",
+    ])
+    .await?;
+    let mut page = notebook
+        .page(
+            "(select (z:1 :t/page {:html ?h}))",
+            dialog_html::StringHost::default(),
+        )
+        .await?;
+    notebook.frame(&mut page).await?;
+    let html = page.html.host().html();
+    assert!(html.contains("(g ?q 1)"), "{html}");
+    assert!(!html.contains("Composite"), "{html}");
+    Ok(())
+}
+
+/// A name of no domain is one symbol, with its slash or without.
+#[dialog_common::test]
+async fn it_reads_a_symbol_of_no_domain_as_one() -> Result<()> {
+    let mut notebook = open(&["(assert (x:1 :t/form [1 /todo]))"]).await?;
+    for select in [
+        "(select (?x :t/form [1 /todo]))",
+        "(select (?x :t/form `[1 /todo]))",
+        "(select (?x :t/form '[1 todo]))",
+    ] {
+        let rows = answers(&mut notebook, select).await?;
+        assert_eq!(rows, ["(x:1 :t/form [1 /todo])"], "{select}");
+    }
+    Ok(())
+}
+
+/// A form an earlier build kept is the map it is, written here or pulled from
+/// a peer: it is answered as that map, no pattern of a form takes it, and
+/// what else is read stays as it was. It is retracted as that map.
+#[dialog_common::test]
+async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
+    const MAP: &str = "{:operand [{:name \"who\" :type :variable}] \
+         :operator {:name greet :type :reference} :type :application}";
+    let (mut here, mut peer) = Notebook::open_two().await?;
+    here.submit(CLAIMS).await?;
+    peer.submit(CLAIMS).await?;
+    here.submit("(concept (?x :t/word ?who) (?x :t/form `(greet ?who)))")
+        .await?;
+    peer.submit("(assert (x:1 :t/form `(greet 1)))").await?;
+    put(&mut peer, "x:2", kept_before()?).await?;
+    here.branch
+        .set_upstream(&peer.branch)
+        .perform(&here.operator)
+        .await?;
+    here.branch
+        .pull(dialog_repository::Download::MinimalRanges)
+        .perform(&here.operator)
+        .await?;
+    for notebook in [&mut here, &mut peer] {
+        let rows = answers(notebook, "(select (?x :t/form `(greet ?who)))").await?;
+        assert_eq!(rows, ["(x:1 :t/form '(greet 1))"]);
+        let rows = answers(notebook, "(select (?x :t/form '(greet ?who)))").await?;
+        assert!(rows.is_empty(), "{rows:?}");
+        let rows = answers(notebook, "(select (?x :t/form {:type :application ... _}))").await?;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].starts_with("(x:2 :t/form {"), "{rows:?}");
+    }
+    let rows = answers(&mut here, "(select (?x :t/word _))").await?;
+    assert_eq!(rows, ["(x:1 :t/word 1)"]);
+    peer.submit(&format!("(retract (x:2 :t/form {MAP}))"))
+        .await?;
+    let rows = answers(&mut peer, "(select (?x :t/form _))").await?;
+    assert_eq!(rows, ["(x:1 :t/form '(greet 1))"]);
     Ok(())
 }

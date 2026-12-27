@@ -13,10 +13,10 @@
 | `{:a 1}` | the map, its key the text `a` |
 | `#{1 2}` | the set |
 | `... ?rest` | the symbol `...` and what follows it |
-| `@name :x` | the symbol `@name` and what follows it, last in its list |
+| `@name :x` | the symbol `@name` and what follows it, last in its list. `Syntax::value` gives it; a document says `@name` of a definition alone |
 
 - **`'form`** is that value. A variable in it is the symbol.
-- **`` `form ``** is that value with what each variable is bound to in its place. Written, it is built; read, it is a pattern, and a variable takes the part that stands where it does. `_` is any part, `... ?rest` the parts not named, as a list in a list and as a tuple in a tuple. There is no `~`: a variable is filled in, and a form after a quote inside the backtick is not.
+- **`` `form ``** is that value with what each variable is bound to in its place. Written, it is built; read, it is a pattern, and a variable takes the part that stands where it does. `_` is any part, `... ?rest` the parts not named, as a list in a list and as a tuple in a tuple. There is no `~`: a variable is filled in, and a form after a quote inside the backtick is not. Under a key `(option ?x)` marks an entry that may be missing; `(option 1)`, with nothing to fill in, is that list, and `'(option ?x)` is the quoted list.
 - **A map after a backtick is closed**, read or written, as a pattern of a rule about syntax is. So the pattern a form is matched by is the form it was built by.
 - **What stays refused.** Parentheses with neither mark; a second backtick inside the first, with a variable in it; a variable for the key of a map; and what no value holds, a key or a member said twice.
 - **An answer says a list after a quote**, `'(app/greet person:ada "Hello")`, since there is nothing in it to fill in, and it reads back as the value answered.

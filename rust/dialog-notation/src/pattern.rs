@@ -1019,6 +1019,10 @@ pub(crate) fn called(tree: Syntax) -> Syntax {
     else {
         return tree;
     };
+    // `'{:a 1}` is a struct as data, no call with a field.
+    if crate::phase::is_data(&tree) {
+        return tree;
+    }
     if entries.is_empty()
         || !burn(COPY.saturating_mul(entries.len()))
         || crate::select::is_set(&operand.items[0])

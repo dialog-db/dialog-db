@@ -53,7 +53,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dialog_corpus::{Composite, Entity, Relation, Value};
+use dialog_corpus::{Composite, Entity, Value};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::definition::{Definition, Member, Pick, Premise, The};
 use dialog_query::formula::name::{NAMESPACE, short};
@@ -910,13 +910,7 @@ fn map(entries: Vec<(&str, Value)>) -> Result<Value, Error> {
 
 /// The symbol `name` is: one with a domain as it is, any other of none.
 fn symbol(name: &str) -> Result<Value, Error> {
-    let relation = match name.split_once('/') {
-        Some((domain, _)) if !domain.is_empty() => Relation::try_from(name.to_string()),
-        _ => Relation::try_from(format!("/{name}")),
-    };
-    relation
-        .map(Value::Symbol)
-        .map_err(|error| Error::Refused(format!("{name}: {error}")))
+    crate::data::symbol(name).map_err(|error| Error::Refused(format!("{name}: {error}")))
 }
 
 fn items(value: &Value) -> Option<Vec<Value>> {

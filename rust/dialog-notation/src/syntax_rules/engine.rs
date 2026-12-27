@@ -3825,7 +3825,8 @@ impl Walk {
     /// `written` takes as step `count` of its chain.
     ///
     /// It is the first six bytes, in hexadecimal, of the reference of
-    /// the text that says the three: the reference of the written form,
+    /// the text that says the three: the reference of the written form
+    /// ([`Syntax::node`], which tells `:a` from `"a"`),
     /// the place, and the step. So it is the same wherever and whenever
     /// the written form is expanded by the same rules, whatever other
     /// forms stand beside it and whatever order they are asked about
@@ -3841,7 +3842,7 @@ impl Walk {
         let top = match &self.reference {
             Some(reference) => reference.clone(),
             None => {
-                let reference = written.reference()?.as_bytes().to_base58();
+                let reference = written.node()?.reference().as_bytes().to_base58();
                 self.reference.insert(reference).clone()
             }
         };
@@ -3959,7 +3960,7 @@ fn way(node: &Syntax, path: &[Segment]) -> Result<String, Error> {
             }
             (Syntax::Map(entries), Segment::Value(index)) => match entries.get(*index) {
                 Some((_, member)) if crate::select::is_set(at) => (
-                    format!("/#{}", member.reference()?.as_bytes().to_base58()),
+                    format!("/#{}", member.node()?.reference().as_bytes().to_base58()),
                     Some(member),
                 ),
                 Some((key, value)) => (format!("/{key}"), Some(value)),

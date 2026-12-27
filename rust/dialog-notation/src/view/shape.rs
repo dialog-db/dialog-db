@@ -1380,6 +1380,60 @@ pub struct Subscription {
     /// author could write back. `None` for a select of the older
     /// spelling.
     pub said: Option<String>,
+    /// The forms after a backtick in what it asks, each with the variable
+    /// that stands in its place in `value` ([`apart`]).
+    forms: Vec<(String, Syntax)>,
+}
+
+/// `value` with a variable in place of each form after a backtick in it,
+/// which `forms` takes with the variable, and each quoted form as the value
+/// it is. What a handler invokes stays as it is.
+pub(crate) fn apart(
+    value: &Syntax,
+    forms: &mut Vec<(String, Syntax)>,
+) -> Result<Syntax, crate::Error> {
+    let mut each = |items: &[Syntax]| {
+        items
+            .iter()
+            .map(|item| apart(item, forms))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(match value {
+        form if crate::phase::is_data(form) => match crate::phase::wrapped(form, "quote") {
+            Some(held) => Syntax::Constant(held.value()?),
+            None => {
+                let name = crate::syntax::tagged("form", &forms.len().to_string());
+                forms.push((name.clone(), form.clone()));
+                Syntax::Variable(name)
+            }
+        },
+        Syntax::Tuple(items) => Syntax::Tuple(each(items)?),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    let value = match key {
+                        Syntax::Reference(name) if name.starts_with("on/") => value.clone(),
+                        _ => apart(value, forms)?,
+                    };
+                    Ok((key.clone(), value))
+                })
+                .collect::<Result<_, crate::Error>>()?,
+        ),
+        // The row of a repeat, and a member that may be missing.
+        Syntax::Application(operator, operand)
+            if spread::is_rows(value) || crate::phase::option(value).is_some() =>
+        {
+            Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items: each(&operand.items)?,
+                    terms: operand.terms.clone(),
+                },
+            )
+        }
+        other => other.clone(),
+    })
 }
 
 /// The read `(domain {:of subject :name term})` as the analyzer writes one: its
@@ -1679,11 +1733,15 @@ impl Subscription {
                 layer: layer.to_string(),
             }));
         }
+        // A quote of a form no value says stays as it is, and fits nothing.
+        let mut forms = Vec::new();
+        let value = apart(value, &mut forms).unwrap_or_else(|_| value.clone());
         Some(Ok(Self {
             shaped: shaped.clone(),
             subject: subject.clone(),
-            value: value.clone(),
+            value,
             said: None,
+            forms,
         }))
     }
 
@@ -1729,6 +1787,16 @@ impl Subscription {
                 };
                 if !bind(&self.value, &value, &mut bound) {
                     return None;
+                }
+                for (name, form) in &self.forms {
+                    let Some(Syntax::Constant(held)) = bound.get(name) else {
+                        return None;
+                    };
+                    for (name, part) in crate::compile::parts_of(form, held)? {
+                        if !bind(&Syntax::Variable(name), &Syntax::Constant(part), &mut bound) {
+                            return None;
+                        }
+                    }
                 }
                 let filled = answered(&self.value, &bound);
                 if let Some(relation) = &self.said {

@@ -805,6 +805,20 @@ fn form(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                 {
                     Ok(run)
                 }
+                // A list that starts with one of these is other syntax after
+                // a backtick, where a variable in it is filled in.
+                (false, Some(Syntax::Reference(word)))
+                    if [
+                        crate::primitive::QUOTE,
+                        crate::primitive::QUASIQUOTE,
+                        crate::primitive::TYPED,
+                    ]
+                    .contains(&word.as_str()) =>
+                {
+                    Err(Error::Unsupported(format!(
+                        "a list that starts with the name `{word}` in a form after a backtick"
+                    )))
+                }
                 (false, Some(operator)) => Ok(Syntax::Application(
                     Box::new(operator),
                     crate::syntax::Parameters {
@@ -822,14 +836,14 @@ fn form(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
                     dialog_query::Value::String(name) => key(name),
                     other => Syntax::try_from(other)?,
                 };
-                // A list `(option x)` under a key is quoted, for an entry
-                // that may be missing is written so.
-                let value = match form(value)? {
-                    mark if super::option(&mark).is_some() => {
-                        super::apply(crate::primitive::QUOTE, vec![mark])
-                    }
-                    value => value,
-                };
+                let value = form(value)?;
+                // `(option ?x)` under a key is an entry that may be missing.
+                if super::option(&value).is_some() && crate::compile::says_more(&value) {
+                    return Err(Error::Unsupported(format!(
+                        "the list {value} under a key in a form after a backtick: it marks an \
+                         entry that may be missing there"
+                    )));
+                }
                 entries.push((key, value));
             }
             if let Some(rest) = map.rest() {
