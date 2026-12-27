@@ -189,8 +189,9 @@ impl Exit {
         });
         match memo {
             Some(memo) => memo.remember_exit(exit.clone()),
-            // Whether rows are kept on the descent may have changed since it
-            // was asked above, and a part of them is never kept as them all.
+            // A part of the rows is never kept as them all, also if keeping
+            // were switched on since it was asked above. Nothing switches it
+            // on in the middle of a read today.
             None if whole => descent.settle(&exit),
             None => {}
         }
