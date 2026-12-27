@@ -85,26 +85,32 @@ pub(crate) fn lower(premises: Vec<Premise>, number: &mut u64) -> Result<Vec<Prem
 
 /// The writes of a head with each bound a term states taken off it, and the
 /// type predicates holding them, which the body then asks; `None` where they
-/// state none. A match whose value lies outside one makes none of the
-/// rule's writes, as where the body states it. Refused where the body need
-/// not give the value: a blank, and a value a match may lack.
+/// state none. A match whose value lies outside one makes none of the rule's
+/// writes and gives its folds nothing, as where the body states it; a match
+/// that lacks the value of an optional write makes the others. Refused of a
+/// retraction of whatever a cell holds: its value is of no match.
 pub(crate) fn lower_writes(writes: &Writes) -> Result<Option<(Writes, Vec<Premise>)>, TypeError> {
     let mut found = false;
+    let mut lacked: Vec<&str> = Vec::new();
     for (_, write) in writes.iter() {
-        let terms = [Some(&write.of), write.key.as_ref()];
-        let terms = terms.into_iter().flatten().chain(write.value_terms());
+        let by = write.fold.as_ref().and_then(|fold| fold.by.as_ref());
+        let placed = [Some(&write.of), write.key.as_ref(), by];
+        let terms = placed.into_iter().flatten().chain(write.value_terms());
         for term in terms {
             let Some(kind) = interval(term) else {
                 continue;
             };
             found = true;
-            if term.is_blank() || write.optional || write.fold.is_some() {
+            if term.is_blank() {
                 return Err(TypeError::UncheckedBound {
-                    place: format!("The write of {}", write.the()),
+                    place: format!("The retraction of {}", write.the()),
                     bounds: kind.to_string(),
-                    instead: "read the value in the body and ask its `type` there",
+                    instead: "read the value in the body, bounded there, and retract that",
                 });
             }
+        }
+        if write.optional {
+            lacked.extend(write.value_terms().filter_map(Term::name));
         }
     }
     if !found {
@@ -112,7 +118,22 @@ pub(crate) fn lower_writes(writes: &Writes) -> Result<Option<(Writes, Vec<Premis
     }
     let held = Held::default();
     let bare = writes.map_terms(|term| held.take(term));
-    Ok(Some((bare, held.premises())))
+    let mut premises = held.asked.into_inner();
+    for predicate in &mut premises {
+        if predicate
+            .of
+            .name()
+            .is_some_and(|name| lacked.contains(&name))
+        {
+            predicate.is = predicate.is.clone().optional();
+        }
+    }
+    Ok(Some((bare, premises.into_iter().map(asking).collect())))
+}
+
+/// The premise asking `predicate`.
+fn asking(predicate: TypeOf) -> Premise {
+    Premise::Assert(Proposition::Constraint(Constraint::TypeOf(predicate)))
 }
 
 /// The bounds the terms of a query asked by itself state: the terms without
@@ -205,12 +226,6 @@ impl Held {
     }
 
     fn premises(self) -> Vec<Premise> {
-        self.asked
-            .into_inner()
-            .into_iter()
-            .map(|predicate| {
-                Premise::Assert(Proposition::Constraint(Constraint::TypeOf(predicate)))
-            })
-            .collect()
+        self.asked.into_inner().into_iter().map(asking).collect()
     }
 }

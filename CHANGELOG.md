@@ -2300,8 +2300,10 @@ What this changes for you:
 - `unless` denies by the values within the bound alone. Under "unless its size
   is an integer at least 5", a thing of size 3 was held back and is concluded.
 - **A bound that nothing can check is refused**, with
-  `TypeError::UncheckedBound`: in a head, on a blank, on a value a match may
-  lack, and on a value that is folded. Ask the value's `type` in the body.
+  `TypeError::UncheckedBound`: on the blank of a retraction, which takes back
+  whatever a cell holds. Read the value in the body, bounded, and retract that.
+- In a head that folds, the bound is of each value folded: a count of values
+  "at least 5" counts those.
 - A `ConceptQuery` or a `PremiseQuery` whose terms state a bound holds it too.
   An attribute query you build in Rust and run by itself does not: the interval
   of its type is the range it scans, and what lies outside is yours to filter.
@@ -19044,9 +19046,8 @@ and names the rule.
   releases answer such a rule apart. Under `unless` it answers more rows: 0.5
   ignored the bound there too, so "unless its size is an integer at least 5"
   left out a thing of size 3, and here it is concluded. One that states a
-  bound no match can be asked (on a value its head folds, leaves blank or may
-  lack) is set aside, reported under `dialog.rule/invalid`, and answers
-  nothing.
+  bound on the blank of a retraction is set aside, reported under
+  `dialog.rule/invalid`, and takes nothing back.
 - A form that holds `...` among the parts of a list, a set or a call, with
   or without a backtick before it, has another value, and so another
   entity, when this release reads its text. No release before this one

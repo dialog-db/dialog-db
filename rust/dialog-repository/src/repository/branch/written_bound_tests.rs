@@ -19,8 +19,8 @@ use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::ConceptQuery;
 use dialog_query::error::TypeError;
 use dialog_query::query::Output as _;
-use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::rule::write::DeduceDescriptor;
+use dialog_query::rule::{DeductiveRuleDescriptor, InduceDescriptor};
 use dialog_query::types::Any;
 use dialog_query::{
     AttributeStatement, Cardinality, ConceptConclusion, DeductiveRule, Parameters, Premise,
@@ -497,46 +497,127 @@ async fn it_denies_by_a_value_within_the_bound_alone() -> Result<()> {
     Ok(())
 }
 
-/// The document of a rule counting each thing's values into `demo.t/kept`,
-/// the count typed `typed`.
-fn counting(typed: Json) -> Json {
-    json!({
+/// A bound in a head that folds is of what is folded, and one of a value a
+/// match may lack leaves the head's other writes to a match without it.
+#[dialog_common::test]
+async fn it_holds_a_bound_in_a_head_that_folds_or_may_lack_it() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let least = json!({ "type": { "int": {} }, ">=": 5 });
+    let var = |name: &str| json!({ "?": { "name": name } });
+    let bounded = json!({ "?": { "name": "value", "type": least } });
+    let counted = json!({
         "deduce": [{
             "attribute": { "the": "demo.t/kept" },
-            "of": { "?": { "name": "this" } },
-            "is": { "?": { "name": "value", "type": typed } },
+            "of": var("this"),
+            "is": bounded,
             "fold": { "apply": "count" }
         }],
         "when": [{
-            "assert": { "with": { "value": { "the": "demo.t/value" } } },
-            "where": {
-                "this": { "?": { "name": "this" } },
-                "value": { "?": { "name": "value" } }
-            }
+            "assert": { "with": {
+                "value": { "the": "demo.t/value", "cardinality": "many" }
+            } },
+            "where": { "this": var("this"), "value": var("value") }
         }]
+    });
+    let lacking = json!({
+        "deduce": [
+            { "attribute": { "the": "demo.t/kept" }, "of": var("this"), "is": var("name") },
+            {
+                "attribute": { "the": "demo.t/size" },
+                "of": var("this"),
+                "is": bounded,
+                "optional": true
+            }
+        ],
+        "when": [{
+            "assert": { "with": {
+                "name": { "the": "demo.t/name" },
+                "value": { "the": "demo.t/value", "cardinality": "many", "optional": true }
+            } },
+            "where": { "this": var("this"), "name": var("name"), "value": var("value") }
+        }]
+    });
+    for (document, answer) in [
+        (counted, vec![("t:both", Value::UnsignedInt(2))]),
+        (
+            lacking,
+            vec![
+                ("t:both", Value::String("n".into())),
+                ("t:none", Value::String("n".into())),
+            ],
+        ),
+    ] {
+        let rule = serde_json::from_value::<DeduceDescriptor>(document.clone())?.compile()?;
+        assert_eq!(
+            DeductiveRule::decode(&rule.encode())
+                .expect("the body reads back")
+                .this(),
+            rule.this()
+        );
+        let repo = test_repo(&session, &peer).await;
+        let branch = repo.branch("main").open().perform(&session).await?;
+        let mut transaction = branch.transaction().assert(&rule);
+        for (this, values) in [
+            ("t:both", vec![3, 7, 9]),
+            ("t:small", vec![3]),
+            ("t:none", vec![]),
+        ] {
+            let fact = |the: &str, is: Value| -> Result<AttributeStatement> {
+                Ok(AttributeStatement {
+                    the: Relation::from(the.parse::<CorpusRelation>()?),
+                    of: this.parse::<Entity>()?,
+                    is,
+                    cardinality: Some(Cardinality::Many),
+                })
+            };
+            transaction = transaction.assert(fact("demo.t/name", Value::String("n".into()))?);
+            for value in values {
+                transaction = transaction.assert(fact("demo.t/value", Value::UnsignedInt(value))?);
+            }
+        }
+        transaction.commit().publish().perform(&session).await?;
+        let answers = branch
+            .query()
+            .select(asking()?)
+            .perform(&session)
+            .try_vec()
+            .await?;
+        assert_eq!(rows(&answers), expected(&answer), "{document}");
+    }
+    Ok(())
+}
+
+/// The document of an effect that takes back what each thing's `demo.t/kept`
+/// holds, whatever it is, where its value is said `typed`.
+fn clearing(typed: Option<Json>) -> Json {
+    let mut whatever = json!({ "?": {} });
+    if let Some(typed) = typed {
+        whatever["?"]["type"] = typed;
+    }
+    json!({
+        "when": [{
+            "assert": { "with": { "value": { "the": "demo.t/value" } } },
+            "where": { "this": { "?": { "name": "this" } }, "value": { "?": {} } }
+        }],
+        "induce": { "retract": [{
+            "attribute": { "the": "demo.t/kept" },
+            "of": { "?": { "name": "this" } },
+            "is": whatever
+        }] }
     })
 }
 
-/// A bound nothing can check is refused when the rule compiles: of a write
-/// that folds many values into one, and of one whose value nothing gives.
+/// A bound nothing can check is refused when the rule compiles: that of what
+/// a retraction takes back whatever it is.
 #[dialog_common::test]
-fn it_refuses_a_bound_nothing_can_check() {
+fn it_refuses_a_bound_nothing_can_check() -> Result<()> {
     let least = json!({ "type": { "int": {} }, ">=": 5 });
-    let mut blank = counting(least.clone());
-    blank["deduce"][0]["is"] = json!({ "?": { "type": least } });
-    blank["deduce"][0]
-        .as_object_mut()
-        .expect("a write")
-        .remove("fold");
-    for document in [counting(least), blank] {
-        let refused = serde_json::from_value::<DeduceDescriptor>(document.clone())
-            .expect("the rule reads")
-            .compile();
-        assert!(
-            matches!(refused, Err(TypeError::UncheckedBound { .. })),
-            "{document}: {refused:?}"
-        );
-    }
+    let refused = serde_json::from_value::<InduceDescriptor>(clearing(Some(least)))?.compile();
+    assert!(
+        matches!(refused, Err(TypeError::UncheckedBound { .. })),
+        "{refused:?}"
+    );
+    Ok(())
 }
 
 /// A rule keeps the bound as its author wrote it: its body reads back as the
@@ -588,17 +669,15 @@ fn bounding(body: &[u8]) -> Result<Vec<u8>> {
     Ok(serde_ipld_dagcbor::to_vec(&json)?)
 }
 
-/// A rule a peer stored that bounds what it folds, which no check of this
-/// release lets through: the branch opens, the rule answers
-/// nothing and is reported, and a rule beside it answers.
+/// A rule a peer stored that bounds what it takes back whatever it is, which
+/// no check of this release lets through: the branch opens, the rule is
+/// reported and takes nothing back, and a rule beside it answers.
 async fn refused_body_scenario<S: PeerSpace>(
     session: &Peer<S, Session>,
     peer: &Peer<S>,
 ) -> Result<()> {
-    let plain = serde_json::from_value::<DeduceDescriptor>(counting(json!({
-        "type": { "int": {} }
-    })))?
-    .compile()?;
+    let typed = json!({ "type": { "int": {} } });
+    let plain = serde_json::from_value::<InduceDescriptor>(clearing(Some(typed)))?.compile()?;
     let body = bounding(&plain.encode())?;
     assert_ne!(body, plain.encode(), "the bound is put in");
     let beside = keeping(

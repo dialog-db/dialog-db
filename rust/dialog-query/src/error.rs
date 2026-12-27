@@ -571,16 +571,15 @@ pub enum TypeError {
         bounds: String,
     },
 
-    /// A premise under `unless`, or a write, states bounds in the type of a
-    /// value it holds, where nothing can check them: a negation asks whether
-    /// any fact matches and gives no value to check. The bounds of a `type`
-    /// premise are checked under `unless` as outside it.
+    /// A write states bounds in the type of a value where nothing can check
+    /// them: a retraction of a blank takes back whatever its cell holds, which
+    /// is of no match of the rule.
     #[error(
         "{place} bounds a value where the bound cannot be checked, {bounds}: \
          {instead}"
     )]
     UncheckedBound {
-        /// The premise or the write, as written.
+        /// The write that states them.
         place: String,
         /// The type with its bounds.
         bounds: String,

@@ -663,26 +663,24 @@ fn compile_rule_as<T: Compile>(
     }
     let mut number = 0u64;
     let premises = pattern::lower_with(premises, pattern::Lowering::Concepts, &mut number);
+    // A premise or a write that states a bound in the type of a term runs as
+    // more than one too (see `stated`), of a rule its writer compiles: the
+    // engine makes its own of what that one runs as. A write's bounds are
+    // taken off it as it is written, before a pattern or a fold is lowered.
+    let stating = spelling == Spelling::Stored;
+    let bare = match writes.as_ref().filter(|_| stating) {
+        Some(writes) => stated::lower_writes(writes)?,
+        None => None,
+    };
     // A write's lowering names what it adds apart from a premise's: a
     // whole by its pattern alone, a retracted value by its relation.
-    let lowered_writes = writes.as_ref().and_then(|writes| writes.lowered(&mut 0));
-    // So is a premise or a write that states a bound in the type of a term
-    // (see `stated`), of a rule its writer compiles: the engine makes its own
-    // of what that one runs as.
-    let stating = spelling == Spelling::Stored;
-    let lowered_writes = match writes.as_ref().filter(|_| stating) {
-        Some(writes) => {
-            let run = lowered_writes.as_ref().map_or(writes, |(run, _)| run);
-            match stated::lower_writes(run)? {
-                Some((bare, asked)) => {
-                    let mut premises = lowered_writes.map_or_else(Vec::new, |(_, more)| more);
-                    premises.extend(asked);
-                    Some((bare, premises))
-                }
-                None => lowered_writes,
-            }
+    let lowered_writes = match bare {
+        Some((bare, asked)) => {
+            let (run, mut premises) = bare.lowered(&mut 0).unwrap_or((bare, Vec::new()));
+            premises.extend(asked);
+            Some((run, premises))
         }
-        None => lowered_writes,
+        None => writes.as_ref().and_then(|writes| writes.lowered(&mut 0)),
     };
     let holds_shaped =
         premises.iter().any(shaped::lowers) || (stating && premises.iter().any(stated::states));
