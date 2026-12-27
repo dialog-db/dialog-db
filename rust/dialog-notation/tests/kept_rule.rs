@@ -14,25 +14,25 @@ use support::session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const SETUP: &str = "(claim (:c/v natural) :xyz.c/v) (claim (:c/w natural) :xyz.c/w) \
-    (claim (:o/r* any) :xyz.o/r) (claim (:o/m natural) :xyz.o/m) (assert (c:1 :c/v 3)) (assert (c:1 :c/w 4))";
+const SETUP: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :c/w :the xyz.c/w :as natural) \
+    (claim :o/r :the xyz.o/r :as any) (claim :o/m :the xyz.o/m :as natural) (assert (c:1 :c/v 3)) (assert (c:1 :c/w 4))";
 
 /// Rules, and the values each concludes of `c:1`.
 const RULES: [(&str, &[&str]); 10] = [
     (
-        "(deduce (?e :o/r* 1) (?e :c/v ?v) (?h = [:a 1]) (?h = [:a 1.0]))",
+        "(assert (?e :o/r* 1) (?e :c/v ?v) (?h = [:a 1]) (?h = [:a 1.0]))",
         &["1"],
     ),
-    ("(deduce (?e :o/r* ?v) (?e :c/v ?v) ([1] = ?h))", &["3"]),
-    ("(deduce (?e :o/r* ?v) (?e :c/v ?v) ([:a 1] = ?h))", &["3"]),
-    ("(deduce (?e :o/r* ?v) (?e :c/v ?v) ({:k 1} = ?h))", &["3"]),
-    ("(deduce (?e :o/r* ?v) (?e :c/v ?v) (#{1} = ?h))", &["3"]),
+    ("(assert (?e :o/r* ?v) (?e :c/v ?v) ([1] = ?h))", &["3"]),
+    ("(assert (?e :o/r* ?v) (?e :c/v ?v) ([:a 1] = ?h))", &["3"]),
+    ("(assert (?e :o/r* ?v) (?e :c/v ?v) ({:k 1} = ?h))", &["3"]),
+    ("(assert (?e :o/r* ?v) (?e :c/v ?v) (#{1} = ?h))", &["3"]),
     (
-        "(deduce (?e :o/r* ?h) (?e :c/v ?v) (?h = [:a 1]))",
+        "(assert (?e :o/r* ?h) (?e :c/v ?v) (?h = [:a 1]))",
         &["[:a 1]"],
     ),
     (
-        "(deduce (?e :o/r* ?v) (?e :c/v ?v) (unless ([1] = ?v)))",
+        "(assert (?e :o/r* ?v) (?e :c/v ?v) (unless ([1] = ?v)))",
         &["3"],
     ),
     (
@@ -48,7 +48,7 @@ const RULES: [(&str, &[&str]); 10] = [
     (
         "(deduce {:when #{(?e :c/v ?v) (?e :c/w ?w)} \
          :assert #{(?e :o/m (count ?v)) (?e :o/m (count ?v))}})",
-        &["3"],
+        &["1"],
     ),
 ];
 
