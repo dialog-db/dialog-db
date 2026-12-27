@@ -2538,6 +2538,36 @@ document that defines it is refused when it is read again. An effect stored
 while the concept was there goes on firing for what the concept answers, and
 storing it again under its name does not replace it.
 
+### Breaking: a stack is replicated with its layers, which are merged after each pull
+
+[#2066](https://github.com/dialog-db/dialog-db/pull/2066), for [#1780](https://github.com/dialog-db/dialog-db/issues/1780).
+
+`Stack::replicate` keeps a stack in step with its upstreams, as
+`Branch::replicate` does a branch. A durable layer that this replica and a
+peer both wrote is merged right after the pull that brings the peer's side.
+
+What this changes for you:
+
+- **If you hold a stack, replicate the stack and not its primary.** Replace
+  `stack.primary().replicate(download)` with `stack.replicate(download)`; the
+  ways, the ticks and what the stream answers are the same.
+  `Branch::replicate` still merges no layer: until a `Stack::sync` or a commit
+  into the layer, a read finds the newer side alone, and an effect fires on
+  that.
+- The merge is a commit of the primary, made in the background. It waits for
+  the round trips that the next commit into the layer waited for, and that
+  commit then waits for none.
+- `ReplicateError::Commit` is new: a merge that failed. It is tried again on
+  what comes next, a tick included. A `match` on `ReplicateError` has to name
+  it.
+- `Replicate` has a third parameter, what is replicated, `Branch` by default.
+- `Stack::sync` and a replication merge several layers at once and not one
+  after the other.
+
+Why: background replication called the branch's pull, which knows nothing of
+layers, so rows a peer wrote, or this replica, were missing from every read
+until something else happened to merge them.
+
 ### A cold join waits no longer where the local store is slow
 
 [#1707](https://github.com/dialog-db/dialog-db/pull/1707), for [#1699](https://github.com/dialog-db/dialog-db/issues/1699).
