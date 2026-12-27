@@ -17,7 +17,7 @@ use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Error, Step, stage};
+use dialog_notation::{Analyzer, Error, LeftOut, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::{ConceptConclusion, ConceptQuery};
@@ -283,10 +283,9 @@ async fn an_unstarred_claim_read_bare_elects_one_value_across_layers() -> Result
 /// layer, many a subject (R45, the maintainer, 2026-12-19, superseding
 /// 2026-12-13's refusal), accepted where a set holds them, whatever order
 /// the premises are written in. Bound by another premise, written before
-/// or after it, the read is one value and accepted too. A starred read of
-/// the unstarred claim does not exist: the star belongs to the relation's
-/// declaration, and a read of `:todo/status*` is refused as misnamed,
-/// `Error::Misnamed`. (`layer_cardinality.rs` pins what each answers, and
+/// or after it, the read is one value and accepted too. A starred read,
+/// `:todo/status*`, is of every value of each layer, and is accepted where a
+/// set holds them. (`layer_cardinality.rs` pins what each answers, and
 /// the refusal of a single-valued place fed by every layer's value.)
 #[dialog_common::test]
 fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<()> {
@@ -324,7 +323,7 @@ fn an_unstarred_claim_read_in_a_free_layer_reads_every_layers_value() -> Result<
     let starred = refusal(&format!(
         "{STATUS}\n(assert (?b :board/view {{:name ?n :todos [... #{{{{:status ?s}}}}]}}) (?b :board/name ?n) (?b :board/todo* ?t) (?t :todo/status* ?s :in ?layer))"
     ))?;
-    assert!(matches!(&starred, Some(Error::Misnamed(..))), "{starred:?}");
+    assert!(starred.is_none(), "{starred:?}");
     Ok(())
 }
 
@@ -1165,6 +1164,57 @@ async fn an_optional_read_of_one_value_a_subject_is_determined() -> Result<()> {
     Ok(())
 }
 
+/// A tree that shows a relation claimed both ways reads the value elected
+/// through the name with no star and a row a value through the starred
+/// one, in one subscription: the rows are told apart by the value, though
+/// the relation is claimed as one as well, and a write through either name
+/// changes what each reads.
+#[dialog_common::test]
+async fn a_tree_reads_one_relation_through_both_its_names() -> Result<()> {
+    let one = "(claim :board/tag :the app.board/tag :as text)";
+    let many = "(claim :board/tag* :the app.board/tag :as text)";
+    for claims in [format!("{one} {many}"), format!("{many} {one}")] {
+        let mut replica = Replica::open(&format!(
+            r#"{claims}
+(claim :board/tree :the app.board/tree :as any)
+(assert (?b :board/tree {{:newest ?n :tags [... #{{{{:tag ?g}}}}]}})
+  (?b :board/tag ?n)
+  (?b :board/tag* ?g))
+(assert (b:1 :board/tag* "x"))"#
+        ))
+        .await?;
+        replica.write(r#"(assert (b:1 :board/tag* "y"))"#).await?;
+        let select = "(select (b:1 :board/tree ?v))";
+        let mut watched = replica.watch(select)?;
+        assert_eq!(watched.identity(), ["g"]);
+        for (write, tree) in [
+            ("", r#"{:newest "y" :tags [{:tag "x"} {:tag "y"}]}"#),
+            (
+                r#"(assert (b:1 :board/tag "z"))"#,
+                r#"{:newest "z" :tags [{:tag "x"} {:tag "z"}]}"#,
+            ),
+            (
+                r#"(assert (b:1 :board/tag* "w"))"#,
+                r#"{:newest "w" :tags [{:tag "w"} {:tag "x"} {:tag "z"}]}"#,
+            ),
+            (
+                r#"(retract (b:1 :board/tag "w"))"#,
+                r#"{:newest "z" :tags [{:tag "x"} {:tag "z"}]}"#,
+            ),
+        ] {
+            replica.write(write).await?;
+            watched.poll(&replica).await?;
+            assert_eq!(watched.value(), tree, "{write}");
+            assert_eq!(
+                replica.rows(select).await?,
+                [format!("(b:1 :board/tree {tree})")],
+                "{write}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A view's relation holds one page a subject: a starred view is refused
 /// at the check, `Error::StarredView` (the maintainer, 2026-12-13). A tree
 /// a subject holds several of is a concept whose head holds it. Unstarred,
@@ -1411,6 +1461,46 @@ impl Kept {
         }
         Ok(&self.held)
     }
+}
+
+/// A rule set aside because it closes a cycle through an election is named as
+/// left out by a live query, and is no longer named once it is retracted, as
+/// a query asked anew says at each step (#1342).
+#[dialog_common::test]
+async fn a_live_query_stops_naming_a_rule_left_out_once_it_is_retracted() -> Result<()> {
+    let mut replica = Replica::open(
+        "(claim :c/next :the xyz.c/next :as entity) (claim :c/mark :the xyz.c/mark :as text)
+         (claim :c/many* :the xyz.c/many :as natural)
+         (claim :app/top :the xyz.app/top :as {:mark text :best natural})
+         (assert (c:1 :c/next c:2)) (assert (c:2 :c/next c:3))
+         (assert (c:3 :c/mark \"m\")) (assert (c:3 :c/many* 3))",
+    )
+    .await?;
+    replica
+        .write("(assert (?x :app/top {:mark ?m :best (max ?v)}) (?x :c/mark ?m) (?x :c/many* ?v))")
+        .await?;
+    replica
+        .write("(assert (?x :c/mark ?m) (?x :c/next ?y) (?y :app/top {:mark ?m :best ?b}))")
+        .await?;
+    let mut kept = Kept::open(&replica, "(select (?x :c/mark ?m))").await?;
+    let (rows, warned) = replica.warned(&kept.select).await?;
+    assert_eq!(rows, ["(c:3 :c/mark \"m\")"]);
+    assert_eq!(kept.held, rows);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    let rule = match kept.standing.left_out().as_slice() {
+        [LeftOut::Rule { rule, .. }] => rule.clone(),
+        other => bail!("the rule is left out: {other:?}"),
+    };
+
+    replica.write(&format!("(retract {rule})")).await?;
+    kept.poll(&replica).await?;
+    let (rows, warned) = replica.warned(&kept.select).await?;
+    assert_eq!(rows, ["(c:3 :c/mark \"m\")"]);
+    assert_eq!(kept.held, rows);
+    assert_eq!(warned, Vec::<String>::new());
+    let left = kept.standing.left_out();
+    assert!(left.is_empty(), "{left:?}");
+    Ok(())
 }
 
 /// A value two members bind stands as the newer of the two facts, whichever
@@ -1680,6 +1770,37 @@ async fn a_kept_recursion_answers_as_a_fresh_one_whatever_its_table_holds() -> R
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A deduction from two layers that have no order is answered, and nothing
+/// is left out, asked anew and live: a live query went on naming it as left
+/// out after it was answered (#1342).
+#[dialog_common::test]
+async fn it_leaves_out_no_deduction_of_two_layers_without_an_order() -> Result<()> {
+    let mut replica = Replica::open(
+        "(claim :n/w* :the app.n/w :as text) (claim :n/v* :the app.n/v :as text)
+         (claim :h/r* :the demo.h/r :as text)
+         (assert (?t :h/r* ?x) (?t :n/v* ?x :in _) (?t :n/w* ?x :in _))",
+    )
+    .await?;
+    let mut kept = Kept::open(&replica, "(select (?t :h/r* ?x :in ?l))").await?;
+    for write in [
+        "(assert (n:1 :n/v* \"x\" :in memory:a)) (assert (n:1 :n/w* \"x\" :in memory:b))",
+        "(assert (n:1 :n/v* \"x\")) (assert (n:1 :n/w* \"x\"))",
+    ] {
+        replica.write(write).await?;
+        kept.poll(&replica).await?;
+        let (rows, warned) = replica.warned(&kept.select).await?;
+        assert_eq!(rows, ["(n:1 :h/r* \"x\")"], "{write}");
+        assert_eq!(kept.held, rows, "live: {write}");
+        assert_eq!(warned, Vec::<String>::new(), "{write}");
+        assert!(
+            kept.standing.left_out().is_empty(),
+            "live: {write}: {:?}",
+            kept.standing.left_out()
+        );
+    }
     Ok(())
 }
 

@@ -241,7 +241,7 @@ fn it_names_a_claim_that_can_be_written_for_a_pick_in_the_channel() -> Result<()
         panic!("{errors:?}");
     };
     let said = error.to_string();
-    assert!(said.contains("claim the relation as `:k/r*`"), "{said}");
+    assert!(said.contains("read every value, `:k/r*`"), "{said}");
     assert!(!said.contains("!*"), "{said}");
     let (errors, kept) = checked("(select (?x :k/s*! (max ?v)))")?;
     assert!(errors.is_empty() && kept, "{errors:?}");

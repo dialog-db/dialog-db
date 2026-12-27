@@ -66,7 +66,7 @@ pub(crate) mod view;
 pub(crate) mod whole;
 
 pub use self::claim::{Claim, Relations, Type, invocation};
-pub use self::compile::{Compiled, compile, compile_declared};
+pub use self::compile::{Compiled, compile};
 pub use self::core::{Core, Kind, Member};
 pub use self::document::declare;
 pub use self::expand::{Expanded, Expansion, Macro, Words, expand, expand_all, expand_once, steps};
@@ -357,6 +357,27 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
         }
         Syntax::Tuple(_) if name == "=" => Some((&**input, name, output)),
         _ => None,
+    }
+}
+
+/// `head`, a fact, with the value a fold of it picks one of in place of the
+/// fold, `(max {:at ?at :item ?i} :by ?at)`: what the fact holds, whichever
+/// of them the fold picks.
+pub(crate) fn concluded(head: &Syntax) -> Syntax {
+    if let Some(of) = crate::primitive::picked(head) {
+        return of.clone();
+    }
+    match head {
+        Syntax::Application(operator, operand) if head.applies().is_none() => {
+            let mut operand = operand.clone();
+            operand
+                .items
+                .iter_mut()
+                .chain(operand.terms.values_mut())
+                .for_each(|part| *part = concluded(part));
+            Syntax::Application(operator.clone(), operand)
+        }
+        _ => head.clone(),
     }
 }
 
