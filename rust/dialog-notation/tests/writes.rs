@@ -262,6 +262,7 @@ fn it_refuses_a_name_among_the_parts_of_a_deduce() -> Result<()> {
     for name in [":a/z", ":out/text*"] {
         let mut refused: Vec<String> = forms(&format!(":name {name}")).into();
         refused.push(format!("(deduce {core} :name {name}}})"));
+        refused.push(format!("(deduce {core}}} name: {name})"));
         for form in refused {
             for checked in [check(&analyzer, &form), check_forms(&analyzer, &form)] {
                 assert!(checked.steps().is_empty(), "{form}");

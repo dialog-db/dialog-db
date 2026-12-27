@@ -620,8 +620,8 @@ fn printed(form: Syntax) -> Result<Syntax, Error> {
 }
 
 /// The name `form`, a `deduce`, or one of the forms it stands for, says among
-/// its parts, `:name :app/overdue`: in the map of a core form, or after the
-/// head of a short one. What a rule is called is said of it, `@name`
+/// its parts, `:name :app/overdue`: in the map of a core form, beside it,
+/// `name: :app/overdue`, or after the head of a short one. What a rule is called is said of it, `@name`
 /// ([`Error::NameWithin`]).
 pub(crate) fn named(form: &Syntax) -> Option<&Syntax> {
     if let Some(each) = several(form) {
@@ -631,12 +631,15 @@ pub(crate) fn named(form: &Syntax) -> Option<&Syntax> {
         return None;
     }
     let operand = form.operand()?;
+    if let Some(name) = operand.terms.get("name") {
+        return Some(name);
+    }
     let is_name = |key: &Syntax| super::member(key) == Some("name");
     match operand.items.as_slice() {
         [Syntax::Map(entries)] => entries
             .iter()
             .find_map(|(key, value)| is_name(key).then_some(value)),
-        [] => operand.terms.get("name"),
+        [] => None,
         [_, attributes @ ..] => attributes
             .as_chunks::<2>()
             .0
@@ -644,6 +647,39 @@ pub(crate) fn named(form: &Syntax) -> Option<&Syntax> {
             .take_while(|[key, _]| key.as_label().is_some())
             .find_map(|[key, value]| is_name(key).then_some(value)),
     }
+}
+
+/// `form` without what [`named`] finds in it: what a rule about syntax gave
+/// a rule it made, which says nothing of that rule and was never kept.
+pub(crate) fn unnamed(form: &Syntax) -> Syntax {
+    let mut form = form.clone();
+    if several(&form).is_some() {
+        if let Syntax::Application(_, operand) = &mut form {
+            operand.items = operand.items.iter().map(unnamed).collect();
+        }
+        return form;
+    }
+    while named(&form).is_some() {
+        let Syntax::Application(_, operand) = &mut form else {
+            break;
+        };
+        if operand.terms.remove("name").is_some() {
+            continue;
+        }
+        match operand.items.as_mut_slice() {
+            [Syntax::Map(entries)] => {
+                entries.retain(|(key, _)| super::member(key) != Some("name"));
+            }
+            items => {
+                let at = (1..items.len())
+                    .step_by(2)
+                    .find(|at| super::member(&items[*at]) == Some("name"));
+                let Some(at) = at else { break };
+                operand.items.drain(at..at + 2);
+            }
+        }
+    }
+    form
 }
 
 /// The core form among the forms `form` stands for, and the claim beside

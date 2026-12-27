@@ -1076,6 +1076,39 @@ pub(super) fn written_as_rule(form: &Syntax) -> bool {
     matches!(form.bare().applies(), Some(word) if word == Kind::Deduce.word() || word == CONCEPT)
 }
 
+/// The name a rule that `form`, a rule about syntax, writes for the form it
+/// is given would have among its parts, `:name :app/overdue`: every use of
+/// the rule would write it, and it is no part of a rule
+/// ([`phase::expand::named`]).
+pub(super) fn template_named(form: &Syntax) -> Option<&Syntax> {
+    let mut open = vec![form.bare()];
+    while let Some(part) = open.pop() {
+        match part {
+            Syntax::Application(operator, operand) => {
+                if let [relation, value, ..] = operand.items.as_slice()
+                    && [Conclusion::Expansion, Conclusion::Deduction]
+                        .iter()
+                        .any(|made| relation.as_label() == Some(made.written()))
+                    && value.applies() == Some("quasiquote")
+                    && let Some(made) = value.operand().and_then(|quoted| quoted.items.first())
+                    && let Some(name) = phase::expand::named(made.bare())
+                {
+                    return Some(name);
+                }
+                open.push(operator);
+                open.extend(&operand.items);
+                open.extend(operand.terms.values());
+            }
+            Syntax::Map(entries) => {
+                open.extend(entries.iter().flat_map(|(key, value)| [key, value]));
+            }
+            Syntax::Tuple(items) => open.extend(items),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The keyword `@name` says of `form`, where it says one.
 fn name_said(form: &Syntax) -> Option<String> {
     let Syntax::Said(_, said) = form else {

@@ -31,9 +31,12 @@ What this changes for you:
 - A rule about syntax takes `@name`, and any other `@key value` a claim is
   declared for. Each is stored as a fact beside the rule, as for any other rule.
   All of them were refused there before.
+- `(deduce {…} name: :app/x)`, beside the map, is refused too.
+- A rule about syntax whose template writes a `deduce` with a `:name` is refused
+  where it is written.
 - The warning about a `:name` in a rule is gone.
 - An `@name` on a form that stands in the same document as a rule about syntax is
-  stored. It is no part of what that rule reads.
+  stored, where no rule about syntax takes the form or a part of it.
 
 Why: the same rule under two names is one rule, and one way to write the name says
 so.
@@ -42,8 +45,11 @@ so.
 
 - Nothing stored is rewritten, and no rule changes its identity. A name was never
   part of it.
-- A document that writes `:name` in a `deduce` has to move the name after the map,
-  as `@name`.
+- A document that writes `:name` in a `deduce` has to write `@name`: after the map,
+  or in the same place where the head comes first.
+- A rule about syntax that is already stored, or that a peer wrote, and whose
+  template writes a `deduce` with a `:name`, is used as before. The rule it gives
+  has no name, as before, and each use is warned of it.
 - An older release reads the name of a rule about syntax as a fact like any other,
   and does nothing with it.
 

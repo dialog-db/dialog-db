@@ -422,11 +422,12 @@ type Placed = (Vec<(usize, Step)>, Vec<(usize, Diagnostic)>);
 /// The facts said of `rules`, the rules about syntax of the text `trees`,
 /// `@key value` among a rule's parts, each about the entity its rule is stored
 /// under; and a refusal of each that cannot be written, with its place.
-/// `claims` are those of the text, which may be of a key.
+/// `beside` are the other forms of the text, which may claim a key or derive
+/// its relation.
 fn said_of(
     analyzer: &Analyzer,
     trees: &[Syntax],
-    claims: &[Syntax],
+    beside: &[Syntax],
     rules: &[(usize, SyntaxRule)],
 ) -> Placed {
     let mut relations = BTreeMap::new();
@@ -441,7 +442,7 @@ fn said_of(
         return (Vec::new(), Vec::new());
     }
     let mut judge = analyzer.clone();
-    judge.analyze_forms(claims);
+    judge.analyze_forms(beside);
     let (facts, refused) = crate::relate::relate(&relations, &defined, &BTreeSet::new(), &judge);
     let refused = refused
         .into_iter()
@@ -498,8 +499,9 @@ impl Own {
         let refusal = |at: usize, error: Error| {
             let mut path = vec![Segment::Item(at)];
             if matches!(error, Error::NameWithin(_)) {
-                let name =
-                    phase::expand::named(trees[at].bare()).and_then(|name| trees[at].locate(name));
+                let name = phase::expand::named(trees[at].bare())
+                    .or_else(|| lower::template_named(&trees[at]))
+                    .and_then(|name| trees[at].locate(name));
                 path.extend(name.unwrap_or_default());
             }
             (
@@ -545,6 +547,9 @@ impl Own {
             .into_iter()
             .filter(|tree| tree.applies() == Some("claim"))
             .collect();
+        let beside: Vec<Syntax> = (place.iter().filter(|at| !about.contains(at)))
+            .map(|at| trees[*at].bare().clone())
+            .collect();
         for at in about {
             if let Some(error) = unclaimed(&trees[at], &known) {
                 own.refused.push(refusal(at, error));
@@ -563,7 +568,7 @@ impl Own {
                 Err(error) => own.refused.push(refusal(at, error)),
             }
         }
-        let (facts, refused) = said_of(analyzer, trees, &claims, &own.rules);
+        let (facts, refused) = said_of(analyzer, trees, &beside, &own.rules);
         own.facts = facts;
         own.refused.extend(refused);
         own
@@ -688,8 +693,20 @@ pub(super) fn relations(analyzer: &Analyzer, trees: &[Syntax]) -> Relations {
 
 /// What is refused of the rules about syntax at `about` in the text whose
 /// forms are `trees`, each with its place: that one leaves out, where the
-/// form gives nothing for it, a key whose claim says it is always there.
+/// form gives nothing for it, a key whose claim says it is always there, or
+/// that it writes a rule with a name among its parts, which would refuse
+/// every use of it.
 fn left_out(analyzer: &Analyzer, trees: &[Syntax], about: &[usize]) -> Vec<(usize, Error)> {
+    let named: Vec<(usize, Error)> = about
+        .iter()
+        .filter_map(|at| {
+            let name = lower::template_named(trees.get(*at)?)?;
+            Some((*at, Error::NameWithin(name.to_string())))
+        })
+        .collect();
+    if !named.is_empty() {
+        return named;
+    }
     let mut marked = Vec::new();
     let mut words = None;
     for at in about {
@@ -956,9 +973,26 @@ fn compiled(
                     ..one
                 }));
                 for form in expanded.forms {
-                    let form = if as_written { &trees[*at] } else { &form };
+                    let form = if as_written {
+                        trees[*at].clone()
+                    } else if let Some(name) = phase::expand::named(&form) {
+                        // A rule an earlier release or a peer stored may
+                        // still write it, and who uses the rule can't mend it.
+                        said.push(Diagnostic::warned(
+                            Some(trees[*at].clone()),
+                            place(),
+                            format!(
+                                "the rule about syntax that this form is expanded by writes `:name \
+                                 {name}` in the rule it gives, where it says nothing: that rule \
+                                 has no name"
+                            ),
+                        ));
+                        phase::expand::unnamed(&form)
+                    } else {
+                        form
+                    };
                     origin.push((*at, as_written));
-                    made.push(place_names(form));
+                    made.push(place_names(&form));
                 }
             }
             Err(error) => said.push(Diagnostic::refused(

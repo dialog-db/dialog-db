@@ -486,7 +486,8 @@ async fn it_withdraws_a_stored_rule_about_syntax() -> Result<()> {
 
 /// What is said of a rule about syntax is a fact beside it, as of any rule: two
 /// that differ in it alone are one, which has what both say, of Dialog's
-/// relations and of an author's, and withdrawing the rule takes it all.
+/// relations and of an author's. Withdrawing the rule takes what Dialog's
+/// relations say, and leaves a fact of an author's, as of any rule.
 #[dialog_common::test]
 async fn it_writes_what_is_said_of_a_rule_about_syntax_beside_it() -> Result<()> {
     let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
@@ -536,6 +537,94 @@ async fn it_writes_what_is_said_of_a_rule_about_syntax_beside_it() -> Result<()>
     run(&mut analyzer, &branch, &text, &reader).await?;
     assert!(rows("dialog.meta/name").await?.is_empty());
     assert!(rows("dialog.meta/description").await?.is_empty());
+    assert_eq!(rows("demo.my/tag").await?.len(), 2);
+    Ok(())
+}
+
+/// A rule about syntax that writes a rule with a name among its parts, for
+/// which `{}` stands.
+const NAMING: &str = "(deduce {
+  :when   #{(?f :syntax-form `(app/pair ?b ?c))}
+  :assert #{(?f :syntax-expansion* `(deduce (?t ?b ?x) {} (?t ?c ?x)))}})";
+
+const PAIRED: &str = "(claim (:app/copy* text) :demo.app/copy) (app/pair :app/copy* :app/greeting)";
+
+/// A name among the parts of the rule a template writes is refused where the
+/// template is written, and nothing of the text lands.
+#[dialog_common::test]
+async fn it_refuses_a_rule_about_syntax_that_names_what_it_writes_inside() -> Result<()> {
+    let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
+    let before = branch.revision();
+    let text = format!("{GREETING} {}", NAMING.replace("{}", ":name :app/x"));
+    let mut analyzer = Analyzer::new()?;
+    for checked in [
+        check(&analyzer, &branch, &text, &reader).await?,
+        check_forms(&analyzer, &branch, &text, &reader).await?,
+    ] {
+        let refusals: Vec<_> = checked.refusals().collect();
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert!(
+            matches!(&refusals[0].refusal, Some(Error::NameWithin(name)) if name == ":app/x"),
+            "{refusals:?}"
+        );
+        let said = refusals[0].span.and_then(|span| span.text(&text));
+        assert_eq!(said, Some(":app/x"), "{refusals:?}");
+        assert!(!(checked.steps().iter()).any(|step| matches!(step, Step::Syntax(_))));
+    }
+    let checked = check(&analyzer, &branch, &text, &reader).await?;
+    let applied = apply(&mut analyzer, &branch, &checked, &reader).await;
+    assert!(matches!(applied, Err(ApplyError::Refused(_))));
+    assert_eq!(branch.revision(), before);
+    Ok(())
+}
+
+/// One that a peer stored is used all the same, with a warning: the rule it
+/// writes is the one it would write without the name, and has none.
+#[dialog_common::test]
+async fn it_uses_a_stored_rule_that_names_what_it_writes_inside() -> Result<()> {
+    let mut made = Vec::new();
+    for name in [":name ?b", ""] {
+        let rule = stored(&tree(&NAMING.replace("{}", name))?, &[])?;
+        let (reader, branch) = replica(vec![rule]).await?;
+        let mut analyzer = Analyzer::new()?;
+        let text = format!("{GREETING} {PAIRED}");
+        let (checked, _) = run(&mut analyzer, &branch, &text, &reader).await?;
+        let warned = checked.diagnostics().iter().filter(|said| {
+            said.severity() == dialog_notation::Severity::Warning && said.message.contains(":name")
+        });
+        assert_eq!(warned.count(), usize::from(!name.is_empty()), "{name}");
+        assert!(!(checked.steps().iter()).any(|step| matches!(step, Step::Relate(_))));
+        let rules: Vec<_> = (checked.steps().iter())
+            .filter_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rules.len(), 1, "{name}");
+        made.push(rules);
+    }
+    assert_eq!(made[0], made[1]);
+    Ok(())
+}
+
+/// What is said of a rule about syntax is judged by every definition of the
+/// text: a relation a concept beside it derives takes no fact.
+#[dialog_common::test]
+async fn it_refuses_a_derived_relation_said_of_a_rule_about_syntax() -> Result<()> {
+    let (reader, branch) = replica(vec![stored(&tree(HAIL)?, &[])?]).await?;
+    let text = format!(
+        "{GREETING} (claim (:my/tag* text) :demo.my/tag) \
+         (concept (?r :my/tag* ?x) (?r :app/greeting ?x)) \
+         (app/greet person:1 \"hi\") {}",
+        GREET.replace("}})", "}} @my/tag* \"a\")")
+    );
+    let checked = check(&Analyzer::new()?, &branch, &text, &reader).await?;
+    let refusals: Vec<_> = checked.refusals().collect();
+    assert!(
+        matches!(refusals.as_slice(), [said] if matches!(said.refusal, Some(Error::Derived(..)))),
+        "{refusals:?}"
+    );
+    assert!(checked.steps().is_empty());
     Ok(())
 }
 
