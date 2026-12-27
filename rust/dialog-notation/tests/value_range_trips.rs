@@ -390,6 +390,88 @@ async fn one_row_of_a_large_relation_fetches_only_its_own_leaves() -> Result<()>
     Ok(())
 }
 
+/// The rows of a value whose cells are at hand beside what else their
+/// entities have are read by them, however many there are, and the relation is
+/// not fetched for its own order.
+#[tokio::test(start_paused = true)]
+async fn many_rows_whose_cells_are_held_fetch_nothing() -> Result<()> {
+    const FACTS: usize = 3_000;
+    let _alone = simulation::counting().await;
+    let site = site_of(Seed::new(1_833), CLAIMS, 1, |own, _| {
+        for number in 0..FACTS {
+            for (the, is) in [("eg.v/a", number), ("eg.v/b", number % 4)] {
+                let is = Value::UnsignedInt(is as u128);
+                let of = entity((number * 7_919) % FACTS)?;
+                own.associate_in(layer(0)?, the.parse()?, of, is, Cardinality::One);
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    let replica = Replica::of(&site, false).await?;
+    // Reads more of each entity, so the cells of `b` come beside the rest.
+    let (rows, _) = replica.read("(select (?p :v/b 3) (?p :v/a ?v))").await?;
+    assert_eq!(rows, FACTS / 4);
+    let (rows, cost) = replica.read("(select (?p :v/b 3))").await?;
+    assert_eq!(rows, FACTS / 4);
+    assert_eq!((cost.trips, cost.blocks), (0, 0));
+    Ok(())
+}
+
+/// A small relation is read whole for a few of its rows, by a replica that
+/// holds nothing. The next read of those rows finds them by their own leaves,
+/// in the order of their values, and not in the whole relation again, which
+/// gives them by entity.
+#[tokio::test(start_paused = true)]
+async fn few_rows_are_read_by_themselves_once_they_are_held() -> Result<()> {
+    const FACTS: usize = 1_000;
+    let _alone = simulation::counting().await;
+    let site = site_of(Seed::new(1_832), CLAIMS, 1, |own, _| {
+        for number in 0..FACTS {
+            let (the, of) = ("eg.v/a".parse()?, entity((number * 7_919) % FACTS)?);
+            let is = Value::UnsignedInt(number as u128);
+            own.associate_in(layer(0)?, the, of, is, Cardinality::One);
+        }
+        Ok(())
+    })
+    .await?;
+    let asked = "(select (?p :v/a ?v) (?v >= 500) (?v < 510))";
+    let replica = Replica::of(&site, false).await?;
+    let (rows, cost) = replica.read(asked).await?;
+    assert_eq!(rows, 10);
+    assert!(cost.trips <= 3 && cost.blocks <= 8, "{cost:?}");
+    let checked = check(
+        &replica.analyzer,
+        StoredRules::None,
+        asked,
+        &replica.session,
+    )
+    .await?;
+    let query = checked.steps().iter().find_map(|step| match step {
+        Step::Query(query) => Some(query),
+        _ => None,
+    });
+    let query = query.context("a query")?;
+    let mut layer = replica.stack.query();
+    for rule in query.rules().iter() {
+        layer = layer.with(rule.clone());
+    }
+    let read = layer.select(query.select.clone());
+    let mut read = pin!(read.perform(&replica.session));
+    let mut values = Vec::new();
+    while let Some(row) = read.next().await {
+        let row = row?;
+        // The one field that holds a number, whatever the query names it.
+        let mut numbers = row
+            .terms()
+            .iter()
+            .filter_map(|(field, _)| row.get(field).ok());
+        values.push(numbers.next().context("a number")?);
+    }
+    assert_eq!(values, (500..510).collect::<Vec<u128>>());
+    Ok(())
+}
+
 /// A relation read by a value that each row before it bound asks for the
 /// values of many rows at once, and for their cells: it waits a few round
 /// trips and not one for each row.

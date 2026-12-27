@@ -70,14 +70,18 @@ const SHARE: u64 = 4;
 /// is over some two hundred leaves.
 const NODES: usize = 8;
 
-/// How many rows of a range are read to see whether their cells are at hand. A
-/// range of more is not judged by them: rows of one value go by entity, so the
-/// first may all have their cells in one block, which was read for another
-/// reason.
+/// How many rows of a range are read at a time to see whether their cells are
+/// at hand. A range of more is not judged by the first of them alone: rows of
+/// one value go by entity, so those may all have their cells in one block,
+/// which was read for another reason.
 const READ: usize = 256;
 
 /// How many of those rows, spread over them, have their cells looked for.
 const LOOKED_AT: usize = 8;
+
+/// The most rows that are read for it. Where the cells looked for were at
+/// hand until there, the others are taken to be.
+const READ_AT_MOST: usize = 4096;
 
 /// The most cells asked for at once, as many as an evaluation has under way.
 const TOGETHER: u64 = 1024;
@@ -112,6 +116,9 @@ const TOGETHER: u64 = 1024;
 ///   leaves, and one at hand, which waits for nothing.
 /// - More than a [`FEW`] leaves are asked for together only once the reader has
 ///   taken a row, as it may stop there.
+/// - A range too narrow to cover a leaf whole is asked for beside the relation
+///   it is read by, so that the next read of it is by its own leaves and not
+///   by the whole relation again.
 ///
 /// So what is held of either read serves the next, whichever it is, and a
 /// relation that grows past the point where the choice turns fetches what is
@@ -176,6 +183,12 @@ where
         if !rest {
             ahead(&relation).await;
         }
+        // A few rows are not worth the relation once it is held. Their own
+        // leaves come beside its own, in the same round trip, and the next
+        // read finds the rows by them.
+        if within.within == 0 {
+            ahead(&range).await;
+        }
         return (Way::Whole { rest }, None);
     }
     let rest = within.leaves > FEW;
@@ -230,42 +243,80 @@ async fn cells_at_hand<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
-    let mut first = Vec::with_capacity(READ);
-    while first.len() < READ
-        && let Some(row) = rows.next().await
-    {
-        first.push(row);
-    }
-    let read = first.len();
-    let step = read.div_ceil(LOOKED_AT).max(1);
-    let looked_at = first.iter().rev().step_by(step);
-    let cells: Vec<_> = looked_at
-        .filter_map(|row| cell(row.as_ref().ok()?))
-        .collect();
-    let rows: Rows<'a> = Box::pin(stream::iter(first).chain(rows));
-    if read == READ {
-        let held = match relation {
-            Some(relation) => Provider::<AtHand>::execute(env, relation.clone()).await,
-            None => false,
-        };
-        return (held.then_some(true), rows);
-    }
-    let ways = [false, true]
-        .into_iter()
-        .take(1 + usize::from(relation.is_some()));
-    'ways: for beside in ways {
-        for cell in &cells {
-            let cell = match beside {
-                true => cell.clone().by_attribute(),
-                false => cell.clone(),
-            };
-            if !Provider::<AtHand>::execute(env, cell).await {
-                continue 'ways;
+    let ways: &[bool] = match relation {
+        Some(_) => &[false, true],
+        None => &[false],
+    };
+    let mut ways = ways.iter().copied();
+    let mut way = ways.next();
+    let (mut read, mut cells) = (Vec::with_capacity(READ), Vec::new());
+    while let Some(beside) = way {
+        let before = read.len();
+        while read.len() < before + READ
+            && let Some(row) = rows.next().await
+        {
+            read.push(row);
+        }
+        let ended = read.len() < before + READ;
+        if before == 0
+            && read.len() > LOOKED_AT
+            && let Some(relation) = relation
+            && Provider::<AtHand>::execute(env, relation.clone()).await
+        {
+            way = Some(true);
+            break;
+        }
+        let step = (read.len() - before).div_ceil(LOOKED_AT).max(1);
+        let looked_at = read[before..].iter().rev().step_by(step);
+        let new = looked_at.filter_map(|row| cell(row.as_ref().ok()?));
+        let seen = cells.len();
+        cells.extend(new);
+        if !are_at_hand(env, &cells[seen..], beside).await {
+            // What was found the one way so far has yet to be looked for the
+            // other.
+            way = ways.next();
+            if let Some(beside) = way
+                && !are_at_hand(env, &cells, beside).await
+            {
+                way = None;
             }
         }
-        return (Some(beside), rows);
+        if ended || read.len() >= READ_AT_MOST {
+            break;
+        }
     }
-    (None, rows)
+    // Cells read beside the relation's others are found so again: some of them
+    // being at hand the other way is no sign that the rest are.
+    if way == Some(false)
+        && read.len() > LOOKED_AT
+        && relation.is_some()
+        && are_at_hand(env, &cells, true).await
+    {
+        let all: Vec<_> = read
+            .iter()
+            .filter_map(|row| cell(row.as_ref().ok()?))
+            .collect();
+        way = Some(!are_at_hand(env, &all, false).await);
+    }
+    (way, Box::pin(stream::iter(read).chain(rows)))
+}
+
+/// Whether each of `cells` is at hand, `beside` those of the relation's other
+/// entities or each beside what else its entity has.
+async fn are_at_hand<'a, Env>(env: &'a Env, cells: &[Selector<Constrained>], beside: bool) -> bool
+where
+    Env: crate::Scope<'a>,
+{
+    for cell in cells {
+        let cell = match beside {
+            true => cell.clone().by_attribute(),
+            false => cell.clone(),
+        };
+        if !Provider::<AtHand>::execute(env, cell).await {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
