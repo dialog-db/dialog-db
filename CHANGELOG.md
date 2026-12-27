@@ -44,6 +44,10 @@ What this changes for you:
 - After a pull ask `needs_migration` again. It answers from what the replica
   holds, with no round trip. A read of what such a rule concludes reports it,
   `Entry::RuleSkipped` with `RuleError::Older`.
+- `Subscriber::report` (new) says what a live query of a stack leaves out, such
+  rules among it. A poll after which it says something else is delivered, with
+  an empty `Delta` where no row moved, so a notice can go once the rules no
+  longer wait. Call `Stack::schedule_poll` after a migration.
 - `Branch::upgrade_rules` is gone. `Branch::migrate` does what it did, and is
   enough for a branch whose application stores no rules.
 - `Branch::migration` begins one your application adds its own commits to. All

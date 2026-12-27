@@ -588,6 +588,56 @@ async fn it_waits_for_the_migration_under_a_commit_of_its_own_records() -> Resul
     Ok(())
 }
 
+/// A live query says which rules wait for the migration, and says when none
+/// does any more: also where the rules that moved add no row to it.
+#[dialog_common::test]
+async fn it_tells_a_live_query_when_its_rules_no_longer_wait() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    let main = store.branch("main").await?;
+    let stack = main.stack().perform(&store.session).await?;
+    let read = |of: &str| -> Result<ConceptQuery> {
+        let mut terms = Parameters::new();
+        terms.insert("this".into(), Term::from(Value::Entity(of.parse()?)));
+        terms.insert("out".into(), Term::var("out"));
+        let predicate = alias()?;
+        Ok(ConceptQuery { predicate, terms })
+    };
+    let mut ann = stack.subscribe(read("user:ann")?);
+    let mut nobody = stack.subscribe(read("user:nobody")?);
+    stack.settle(&store.session).await?;
+    let waits = |missed: &Entry| {
+        matches!(
+            missed,
+            Entry::RuleSkipped {
+                reason: RuleError::Older { .. },
+                ..
+            }
+        )
+    };
+    for reader in [&mut ann, &mut nobody] {
+        let first = reader.poll();
+        assert!(matches!(first.as_slice(), [first] if first.is_empty()));
+        assert!(reader.report().iter().any(waits), "{:?}", reader.report());
+    }
+
+    store.migrate(&main).await?;
+    stack.schedule_poll();
+    assert_eq!(stack.settle(&store.session).await?, 2);
+    for (reader, rows) in [(&mut ann, 1), (&mut nobody, 0)] {
+        let told = reader.poll();
+        let [told] = told.as_slice() else {
+            panic!("told once: {}", told.len());
+        };
+        assert_eq!((told.asserted.len(), told.retracted.len()), (rows, 0));
+        assert!(!reader.report().iter().any(waits), "{:?}", reader.report());
+    }
+
+    // Nothing moved since, so nothing is told.
+    stack.schedule_poll();
+    assert_eq!(stack.settle(&store.session).await?, 0);
+    Ok(())
+}
+
 /// A push is refused until the migration, as a commit is, so a head of this
 /// release that reaches a peer holds no rule that waits. Replication goes on
 /// pulling, says it once, and pushes after the migration.

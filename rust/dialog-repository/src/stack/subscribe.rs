@@ -38,6 +38,11 @@
 //! nothing. [`Subscriber::results`] reads the whole current set, for an
 //! embedder that sends that rather than the change.
 //!
+//! What the evaluation left out, a rule that waits for the migration say,
+//! is said by [`Subscriber::report`]. A poll that finds something else left
+//! out delivers too, with a [`Delta`] that holds no row where none moved: a
+//! reader that shows what is missing hears when it no longer is.
+//!
 //! The stack holds its subscriptions weakly: a subscription lives as
 //! long as a reader of it does, and goes, with its evaluation, when its
 //! last reader is dropped or closed ([`Subscriber::close`]). A reader
@@ -92,7 +97,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::{Delta, OpenStackEnv, Stack, Subscription};
+use crate::{Delta, Entry as Missed, OpenStackEnv, Stack, Subscription};
 
 pub use dialog_query::QueryHash;
 
@@ -212,6 +217,8 @@ struct State<C> {
     evaluated: bool,
     /// The result set as the last poll left it.
     results: Vec<C>,
+    /// What the evaluation left out, as the last poll left it.
+    report: Vec<Missed>,
     /// The evaluation's counts as the last poll left them.
     recomputes: usize,
     maintenances: usize,
@@ -261,20 +268,31 @@ where
                 _ => None,
             };
             let (recomputes, maintenances) = (engine.recomputes(), engine.maintenances());
+            let report = engine.report().entries();
             *self.engine.lock() = Some(engine);
             let delta = polled?;
             let mut state = self.state.lock();
             state.recomputes = recomputes;
             state.maintenances = maintenances;
-            let (Some(delta), Some(results)) = (delta, results) else {
-                return Ok(Polled::Unchanged);
-            };
+            let known = |missed: &Missed| state.report.contains(missed);
+            let reported = report.len() != state.report.len() || !report.iter().all(known);
+            state.report = report;
             let first = !state.evaluated;
-            state.evaluated = true;
-            state.results = results;
+            let delta = match (delta, results) {
+                (Some(delta), Some(results)) => {
+                    state.evaluated = true;
+                    state.results = results;
+                    delta
+                }
+                _ if first => return Ok(Polled::Unchanged),
+                _ => Delta {
+                    asserted: Vec::new(),
+                    retracted: Vec::new(),
+                },
+            };
             // The first evaluation is delivered even when it found
             // nothing: it is each reader's whole result set.
-            if delta.is_empty() && !first {
+            if delta.is_empty() && !first && !reported {
                 return Ok(Polled::Unchanged);
             }
             for (_, queue) in &mut state.readers {
@@ -350,6 +368,7 @@ impl Stack {
             state: Mutex::new(State {
                 evaluated: false,
                 results: Vec::new(),
+                report: Vec::new(),
                 recomputes: 0,
                 maintenances: 0,
                 readers: Vec::new(),
@@ -489,6 +508,19 @@ where
     /// it; empty before its first evaluation.
     pub fn results(&self) -> Vec<Q::Conclusion> {
         self.subscription.state.lock().results.clone()
+    }
+
+    /// What the result set leaves out, as the last poll of the subscription
+    /// left it: a rule set aside, or one an earlier release stored that waits
+    /// for the migration ([`RuleError::Older`](crate::RuleError::Older)). Empty
+    /// before its first evaluation. See [`Subscription::report`].
+    ///
+    /// [`Branch::migrate`](crate::Branch::migrate) writes past the stack, so
+    /// follow it with [`Stack::schedule_poll`]: the next
+    /// [`settle`](Stack::settle) delivers to a reader whose report changed,
+    /// whether or not a row moved.
+    pub fn report(&self) -> Vec<Missed> {
+        self.subscription.state.lock().report.clone()
     }
 
     /// Whether the subscription has been evaluated.
