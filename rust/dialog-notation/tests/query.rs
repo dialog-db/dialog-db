@@ -50,6 +50,7 @@ const TODOS: &str = r#"
 
 /// The cards of the to-dos, each with the whole of its tags.
 const CARD: &str = r#"
+    (claim (:todo/card {:tags any :title text}) :xyz.todo/card)
     (concept (?t :todo/card {:title ?title :tags (distinct ?g)})
       (?t :todo/title ?title)
       (?t :todo/tag* ?g))
@@ -69,7 +70,8 @@ async fn it_answers_a_row_for_each_way_its_conditions_hold() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(
-            "(concept (?t :todo/tagged* {:title ?title :tag ?g})
+            "(claim (:todo/tagged* {:tag text :title text}) :xyz.todo/tagged)
+             (concept (?t :todo/tagged* {:title ?title :tag ?g})
                (?t :todo/title ?title)
                (?t :todo/tag* ?g))",
         )
@@ -350,7 +352,8 @@ async fn it_counts_what_was_collected() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(
-            "(concept (?t :todo/counted {:title ?title :tags (count ?g)})
+            "(claim (:todo/counted {:tags any :title text}) :xyz.todo/counted)
+             (concept (?t :todo/counted {:title ?title :tags (count ?g)})
                (?t :todo/title ?title)
                (?t :todo/tag* ?g))",
         )
@@ -364,7 +367,7 @@ async fn it_counts_what_was_collected() -> Result<()> {
     );
     let summed = refused(
         &mut notebook,
-        "(concept (?t :todo/summed {:n (sum ?g)})
+        "(claim (:todo/summed {:n any}) :xyz.todo/summed) (concept (?t :todo/summed {:n (sum ?g)})
            (?t :todo/title ?title)
            (?t :todo/tag* ?g))",
     )
@@ -406,8 +409,10 @@ const LABELLED: &str = r#"
     (claim (:item/raw-tag* text) :xyz.item/tag)
     (claim (:item/label* text) :xyz.item/label)
     (claim (:item/source text) :xyz.item/source)
+    (claim (:item/tag* text) :demo.item/tag)
     (concept (?t :item/tag* ?g) (?t :item/raw-tag* ?g))
     (concept (?t :item/tag* ?g) (?t :item/label* ?g) (?t :item/source _))
+    (claim (:item/card {:tags any :title text}) :xyz.item/card)
     (concept (?t :item/card {:title ?title :tags (distinct ?g)})
       (?t :item/title ?title)
       (?t :item/tag* ?g))"#;
@@ -449,6 +454,7 @@ async fn it_collects_in_the_entity_position() -> Result<()> {
             r#"(claim (:list/name text) :xyz.list/name)
                (claim (:task/list entity) :xyz.task/list)
                (claim (:task/state keyword) :xyz.task/state)
+               (claim (:list/open {:open any}) :xyz.list/open)
                (concept (?l :list/open {:open (distinct ?t)})
                  (?l :list/name _)
                  (?t :task/list ?l)
@@ -484,7 +490,7 @@ async fn it_refuses_a_concept_of_an_entity_that_only_gathers() -> Result<()> {
     let mut notebook = todos().await?;
     let error = refused(
         &mut notebook,
-        "(concept (?t :todo/bag {:tags (distinct ?g)})
+        "(claim (:todo/bag {:tags any}) :xyz.todo/bag) (concept (?t :todo/bag {:tags (distinct ?g)})
            (?t :todo/tag* ?g))",
     )
     .await;
@@ -506,7 +512,8 @@ async fn it_gathers_a_term_its_gathered_premise_binds_alone() -> Result<()> {
     let mut notebook = todos().await?;
     notebook
         .submit(
-            "(concept (?t :todo/loose {:title ?title :tags (distinct ?g)})
+            "(claim (:todo/loose {:tags any :title text}) :xyz.todo/loose)
+             (concept (?t :todo/loose {:title ?title :tags (distinct ?g)})
                (?t :todo/title ?title)
                (?u :todo/tag* ?g))",
         )
@@ -565,7 +572,7 @@ async fn it_refuses_a_concept_that_gathers_from_itself() -> Result<()> {
     let mut notebook = todos().await?;
     let error = refused(
         &mut notebook,
-        "(concept (?t :todo/loop {:x (distinct ?x)})
+        "(claim (:todo/loop {:x any}) :xyz.todo/loop) (concept (?t :todo/loop {:x (distinct ?x)})
            (?t :todo/title _)
            (?t :todo/loop ?x))",
     )
@@ -685,7 +692,9 @@ async fn it_pins_that_a_collection_is_a_set() -> Result<()> {
     notebook
         .submit(
             r#"(claim (:memo/text text) :xyz.memo/text)
+               (claim (:memo/texts {:all any}) :xyz.memo/texts)
                (concept (memo:all :memo/texts {:all (distinct ?x)}) (?m :memo/text ?x))
+               (claim (:memo/size {:texts any}) :xyz.memo/size)
                (concept (memo:all :memo/size {:texts (count ?x)}) (?m :memo/text ?x))
                (assert (memo:1 :memo/text "same"))
                (assert (memo:2 :memo/text "same"))
@@ -714,7 +723,8 @@ async fn it_tells_a_count_what_it_counts() -> Result<()> {
     notebook.submit(base).await?;
     let counted = refused(
         &mut notebook,
-        "(concept (?t :q/ents {:n (count ?t)}) (?t :item/title ?x))",
+        "(claim (:q/ents {:n any}) :demo.q/ents)
+         (concept (?t :q/ents {:n (count ?t)}) (?t :item/title ?x))",
     )
     .await;
     assert!(
@@ -723,7 +733,8 @@ async fn it_tells_a_count_what_it_counts() -> Result<()> {
     );
     let summed = refused(
         &mut notebook,
-        "(concept (item:all :q/sum {:n (sum ?all)}) (?t :item/title ?all))",
+        "(claim (:q/sum {:n any}) :demo.q/sum)
+         (concept (item:all :q/sum {:n (sum ?all)}) (?t :item/title ?all))",
     )
     .await;
     assert!(
@@ -746,7 +757,8 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
     // In a concept's field, `collect` is no fold a field takes.
     let in_field = refused(
         &mut notebook,
-        "(concept (todo:all :todo/titles {:all (collect ?all)}) (?t :todo/title ?all))",
+        "(claim (:todo/titles {:all any}) :xyz.todo/titles)
+         (concept (todo:all :todo/titles {:all (collect ?all)}) (?t :todo/title ?all))",
     )
     .await;
     assert!(
@@ -754,7 +766,10 @@ async fn it_refuses_collect_as_the_word_before_distinct() -> Result<()> {
         "{in_field:?}"
     );
     notebook
-        .submit("(concept (todo:all :todo/titles {:all (distinct ?all)}) (?t :todo/title ?all))")
+        .submit(
+            "(claim (:todo/titles {:all any}) :xyz.todo/titles)
+                 (concept (todo:all :todo/titles {:all (distinct ?all)}) (?t :todo/title ?all))",
+        )
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?i :todo/titles ?all))").await?,

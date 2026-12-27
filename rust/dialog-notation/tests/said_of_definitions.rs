@@ -1,7 +1,7 @@
 //! What is said of a form, `@key value`, as facts about each definition
 //! the form gives (#1464).
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use dialog_notation::apply::Writer;
 use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::{Analyzer, ApplyError, Checked, Error, Step, apply, compile, parse};
@@ -127,7 +127,8 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
     let installed = rules(two)?.len();
     assert!(installed > 0);
     assert_eq!(count(two)?, installed);
-    let concept = "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
+    let concept = "(claim (:todo/item {:title text}) :xyz.todo/item)
+                   (concept (?t :todo/item {:title ?x}) (?t :todo/title ?x) @name :todo/item)";
     let checked = check(&analyzer()?, concept);
     let mut of: Vec<String> = checked
         .steps()
@@ -138,9 +139,11 @@ async fn it_says_it_of_each_definition_of_the_form() -> Result<()> {
         })
         .collect();
     of.sort();
-    let [Step::Deduce(rule), ..] = checked.steps() else {
-        anyhow::bail!("a concept is derived by a rule: {:?}", checked.steps());
-    };
+    let rule = checked.steps().iter().find_map(|step| match step {
+        Step::Deduce(rule) => Some(rule),
+        _ => None,
+    });
+    let rule = rule.context("a concept is derived by a rule")?;
     let concluded = rule.conclusion().this().to_string();
     assert_eq!(of, [concluded, rule.this().to_string()]);
     assert_eq!(

@@ -80,6 +80,7 @@ async fn it_reads_an_edition_under_every_type_a_stored_number_is_read_under() ->
 
 const REVISIONS: &str = "(claim (:rev/edition natural) :dialog.revision/edition)
 (claim (:rev/issuer entity) :dialog.revision/issuer)
+(claim (:rev/made {:edition natural :issuer entity}) :app.rev/made)
 (concept (?r :rev/made {:edition ?e :issuer ?i}) (?r :rev/edition ?e) (?r :rev/issuer ?i))";
 
 #[dialog_common::test]

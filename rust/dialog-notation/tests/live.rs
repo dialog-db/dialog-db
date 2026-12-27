@@ -131,6 +131,7 @@ impl<E: Holds> Holds for Flaky<E> {
 const TAGGED: &str = r#"
     (claim (:task/title text) :xyz.task/title)
     (claim (:task/tag* text) :xyz.task/tag)
+    (claim (:task/pair* {:tag text :title text}) :xyz.task/pair)
     (concept (?t :task/pair* {:title ?title :tag ?g})
       (?t :task/title ?title)
       (?t :task/tag* ?g))
@@ -354,6 +355,7 @@ async fn it_meets_no_evaluation_error_from_data_a_views_premises_cannot_use() ->
 #[dialog_common::test]
 async fn it_keeps_a_select_standing_through_a_retract_of_every_claim() -> Result<()> {
     const NAMED: &str = "(claim (:p/n text) :xyz.p/n)
+         (claim (:p/name text) :xyz.p/name)
          (concept (?t :p/name ?n) (?t :p/n ?n))";
     let select = "(select (?t :p/name ?n))";
     let mut notebook = Notebook::open().await?;
@@ -396,6 +398,7 @@ async fn it_keeps_a_select_of_a_premise_election_over_a_listed_type_standing() -
         .submit(
             "(claim (:account/status* [:suspended :active :registered :archived])
                :xyz.account/status)
+             (claim (:account/standing {:status [:active :archived :registered :suspended]}) :xyz.account/standing)
              (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",
         )
         .await?;
