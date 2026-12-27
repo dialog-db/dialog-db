@@ -8,7 +8,7 @@ use anyhow::Result;
 
 #[path = "support/session.rs"]
 mod session;
-use session::Notebook;
+use session::{Notebook, beside_unstored};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -36,7 +36,7 @@ const FACT: &str = "(?x :t/name ?a :t/rec {:a 1 ...})";
 async fn holding(definitions: &str) -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(&format!("{CLAIMS} {definitions}")).await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(beside_unstored(&said).is_empty(), "{said:?}");
     for write in HELD {
         notebook.submit(write).await?;
     }

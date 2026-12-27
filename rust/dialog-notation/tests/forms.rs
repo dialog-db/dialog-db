@@ -17,7 +17,7 @@ use dialog_notation::{Analyzer, Checked, Error, Segment, Step, parse_document};
 
 #[path = "support/session.rs"]
 mod session;
-use session::Notebook;
+use session::{Notebook, beside_unstored};
 
 /// A grocery list, and two commands whose payloads are records of
 /// several members.
@@ -522,7 +522,7 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
     const PLUMBER: &str = "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R";
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook.submit(&accepted_forms()?).await?;
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(beside_unstored(&diagnostics).is_empty(), "{diagnostics:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/name ?n))").await?,
         [r#"(list:home :list/name "Home")"#]

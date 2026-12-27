@@ -20,7 +20,7 @@ use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
-use session::Notebook;
+use session::{Notebook, beside_unstored};
 
 /// The todo list, its commands declared as claims.
 const TODO: &str = include_str!("fixtures/haiku-todo.clj");
@@ -728,7 +728,7 @@ async fn it_runs_the_todo_list_each_todo_under_its_own_invocation() -> Result<()
     let (_, diagnostics) = notebook
         .submit(&format!("{}\n{MADE_UNDER}", accepted(false)?))
         .await?;
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(beside_unstored(&diagnostics).is_empty(), "{diagnostics:?}");
     assert_eq!(
         rows(&mut notebook, "(select (?l :list/name ?n))").await?,
         [r#"(list:home :list/name "Home")"#]
@@ -1154,7 +1154,7 @@ async fn it_sends_a_member_that_may_be_missing() -> Result<()> {
     let (_, said) = notebook
         .submit(&format!("{}\n{SCHEDULE}", accepted(true)?))
         .await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(beside_unstored(&said).is_empty(), "{said:?}");
     let (milk, plumber) = (
         "id:2nJkdMfiFegmNPemVxGsnG7hZNaWt1vW59Ljf4LsC3sV",
         "id:FGR5X2jSnCkobRto7DSwK1Xos8cFndG35iR1sLjnSz6R",

@@ -16,7 +16,7 @@ use dialog_query::SetPatternError;
 
 #[path = "support/session.rs"]
 mod session;
-use session::Notebook;
+use session::{Notebook, beside_unstored};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -433,7 +433,7 @@ async fn it_folds_a_collected_read_through_several_definitions() -> Result<()> {
                (assert (item:2 :item/title "Two"))"#
         ))
         .await?;
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(beside_unstored(&diagnostics).is_empty(), "{diagnostics:?}");
     assert_eq!(
         report(&mut notebook, "(select (?t :item/card ?card))").await?,
         vec![

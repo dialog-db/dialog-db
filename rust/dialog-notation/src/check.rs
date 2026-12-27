@@ -1185,16 +1185,10 @@ fn compiled_under(
                 shaped.name
             ));
         }
-        // A page's views are defined by the app that shows them, each time it
-        // starts. Any other rule is expected to be stored as rules are.
+        // A page's views are defined by the app that shows them, each time
+        // it starts. Any other rule is expected to be stored.
         if !crate::view::shape::is_view(&shaped.value) {
-            shaped.warnings.push(format!(
-                "this rule of {} is not stored: its value holds a list with an item for each \
-                 match, or it reads a rule or a view that is not stored, and such a rule answers \
-                 only in the program that defines it. A replica that syncs this branch finds \
-                 none of what it concludes, unless its program defines the rule too",
-                shaped.name
-            ));
+            shaped.warnings.push(shaped.unstored());
         }
         analyzer.keep_shape(shaped);
     }

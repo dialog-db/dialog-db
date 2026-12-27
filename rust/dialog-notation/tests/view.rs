@@ -25,7 +25,7 @@ use dialog_notation::{Analyzer, Error, Step, Syntax};
 
 #[path = "support/session.rs"]
 mod session;
-use session::Notebook;
+use session::{Notebook, beside_unstored};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -100,7 +100,7 @@ fn refusal(documents: &[&str], asked: &str) -> Error {
 /// Write a document to the branch.
 async fn write(notebook: &mut Notebook, text: &str) -> Result<()> {
     let (_, diagnostics) = notebook.submit(text).await?;
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(beside_unstored(&diagnostics).is_empty(), "{diagnostics:?}");
     Ok(())
 }
 

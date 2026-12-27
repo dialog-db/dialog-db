@@ -1484,6 +1484,38 @@ fn everywhere(layer: &Syntax) -> bool {
 }
 
 impl Shaped {
+    /// What the author is told of this rule: that it is kept in the memory of
+    /// the program that defines it and nowhere else.
+    pub(crate) fn unstored(&self) -> String {
+        let (because, premise) = match spread::first(&self.value) {
+            Some(spread::Repeated::Count) => (
+                "its value holds a count beside other parts",
+                Some("(count ?n)"),
+            ),
+            Some(spread::Repeated::Set) => (
+                "its value holds a set of what it matches",
+                Some("(distinct ?all)"),
+            ),
+            Some(spread::Repeated::List) => {
+                ("its value holds a list with an item for each match", None)
+            }
+            None => ("it reads a view, or a rule that is not stored", None),
+        };
+        let instead = premise.map_or_else(String::new, |premise| {
+            format!(
+                ". Where all it folds is one relation, fold in a premise, \
+                 `(?of :relation* {premise})`, and conclude the variable: that rule is stored"
+            )
+        });
+        format!(
+            "this rule of {} is not stored: {because}, and such a rule is not stored yet. It \
+             answers in this program until it stops. Another device finds nothing of what it \
+             concludes, and neither does this one after a restart, until the rule is defined \
+             there again{instead}",
+            self.name
+        )
+    }
+
     /// What to write to join on what this value gathers, `(count ?x)`: a
     /// concept of the values, gathered where a premise reads it. The premise
     /// the shape gathers in may not say it itself, where what it gathers is

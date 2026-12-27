@@ -98,6 +98,17 @@ pub fn leaks(message: &str) -> Vec<String> {
     found
 }
 
+/// `diagnostics` without the warning that a rule is not stored, which
+/// `unstored.rs` pins: a rule that gathers rows has it whatever else it is
+/// a test of.
+#[allow(dead_code)]
+pub fn beside_unstored(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|said| !said.message.contains("is not stored: "))
+        .collect()
+}
+
 /// A branch and the syntax submitted to it so far.
 pub struct Notebook<E = Peer<VolatileSpace, Session>> {
     pub operator: E,

@@ -10,7 +10,7 @@ use dialog_repository::Stack;
 
 #[path = "support/session.rs"]
 mod session;
-use session::Notebook;
+use session::{Notebook, beside_unstored};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -385,7 +385,7 @@ fn it_tells_a_repeat_apart_by_its_entity() -> Result<()> {
            (?b :board/name _) (?t :todo/board ?b) (?t :todo/title ?title))",
     )?;
     assert!(
-        titles.diagnostics().is_empty(),
+        beside_unstored(titles.diagnostics()).is_empty(),
         "{:?}",
         titles.diagnostics()
     );
@@ -524,7 +524,7 @@ fn it_says_nothing_of_a_repeat_over_values_alone() -> Result<()> {
         "(deduce (?b :board/tags {:tags [... #{?tag}]}) (?b :board/name _) (?b :board/tag ?tag))",
     )?;
     assert!(
-        values.diagnostics().is_empty(),
+        beside_unstored(values.diagnostics()).is_empty(),
         "{:?}",
         values.diagnostics()
     );

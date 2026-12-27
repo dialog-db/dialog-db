@@ -21,7 +21,7 @@ use dialog_notation::{Analyzer, Error, Segment};
 
 #[path = "support/session.rs"]
 mod session;
-use session::Notebook;
+use session::{Notebook, beside_unstored};
 
 /// The todo list.
 const TODO: &str = include_str!("fixtures/haiku-todo.clj");
@@ -54,7 +54,7 @@ fn analyzer() -> Result<Analyzer> {
 async fn todos() -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(&accepted()?).await?;
-    assert!(said.is_empty(), "{said:?}");
+    assert!(beside_unstored(&said).is_empty(), "{said:?}");
     Ok(notebook)
 }
 

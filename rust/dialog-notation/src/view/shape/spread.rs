@@ -116,6 +116,37 @@ pub(crate) fn is_rows(tree: &Syntax) -> bool {
     matches!(tree, Syntax::Application(operator, _) if rows(operator))
 }
 
+/// The first repeat in `tree`, as its author says it: a count, a set or a
+/// list.
+pub(crate) fn first(tree: &Syntax) -> Option<Repeated> {
+    match tree {
+        Syntax::Application(operator, operand) => match &**operator {
+            Syntax::Reference(name) if name == Gather::Count.operator() => Some(Repeated::Count),
+            Syntax::Reference(name) if name == Gather::Distinct.operator() => Some(Repeated::Set),
+            Syntax::Reference(name) if name == ROWS => Some(Repeated::List),
+            _ => first(operator)
+                .or_else(|| operand.items.iter().find_map(first))
+                .or_else(|| operand.terms.values().find_map(first)),
+        },
+        Syntax::Tuple(items) => items.iter().find_map(first),
+        Syntax::Map(entries) => entries
+            .iter()
+            .find_map(|(key, value)| first(key).or_else(|| first(value))),
+        _ => None,
+    }
+}
+
+/// What a repeat gathers its rows into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repeated {
+    /// How many, `(count ?todo)`.
+    Count,
+    /// Each distinct value, `(distinct ?tag)`.
+    Set,
+    /// An item for each, `[... #{?todo}]`.
+    List,
+}
+
 /// The row a repeat node holds, and the key it is ordered by where it
 /// is keyed.
 pub(crate) fn parts(tree: &Syntax) -> Option<(&Syntax, Option<&str>)> {

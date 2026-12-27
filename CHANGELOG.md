@@ -14,6 +14,31 @@ says how to cut a release.
 
 ## Unreleased
 
+### The check says which rules are not stored
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#2041](https://github.com/dialog-db/dialog-db/issues/2041).
+
+A rule whose value holds a list of what it matches, or a count or a set
+beside other parts, `{:name ?name :items (count ?item)}`, is kept in the memory
+of the program that defines it, and so is one that reads a view. Another
+device over the same data answered nothing for it, and nothing said so. The
+check now does.
+
+What this changes for you:
+
+- Each such rule gets a warning where it is defined, which names it, says why
+  it is not stored and that it answers in this program until it stops. The rule
+  works as before. A program that shows warnings shows one for each such rule
+  whenever it defines them.
+- A count or a set of one relation can be written as a premise, and the rule
+  is stored: `(?list :list/item* (count ?many))` beside `{:name ?name :items
+  ?many}`. The warning says it.
+- A view gets no warning. No view is stored, and each program defines its own
+  when it starts.
+
+Why: the rules are to be stored too (#2041). Until they are, an answer that is
+empty on another device should not be found out there.
+
 ### A rule about syntax may say `:in :memory`
 
 [#2029](https://github.com/dialog-db/dialog-db/pull/2029), for [#1848](https://github.com/dialog-db/dialog-db/issues/1848).
