@@ -4,8 +4,8 @@
 //!
 //! An effect fires on the relation in its head alone
 //! (dialog-db/dialog-db#1339). Where that relation is derived, a commit
-//! reads it as it stood before the commit too, and that read may put no
-//! round trip behind another. No scenario of the Replication gate commits
+//! reads it as it stood before the commit too, where the commit can have
+//! moved it, and that read may put no round trip behind another. No scenario of the Replication gate commits
 //! where an effect is stored, so this test is what holds the count.
 //!
 //! Native only, as the whole harness is: requests are served in lockstep
@@ -61,11 +61,11 @@ const PULLED: usize = 8;
 
 /// The round trips a commit takes after a pull that moved every layer, where
 /// its write triggers a derived head, whatever number of layers there is.
-const SETTLED: u64 = 6;
+const SETTLED: u64 = 2;
 
 /// The same where the write only marks the documents the pull changed: what
 /// the pull brought is read ahead for.
-const FORESEEN: u64 = 5;
+const FORESEEN: u64 = 2;
 
 type Operator = Peer<VolatileSpace, Session>;
 
@@ -498,13 +498,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger",
             on(1, derived, 0, all),
             Commit::Title,
-            [8, 8],
+            [6, 6],
         ),
         (
             "a derived trigger, few titled",
             on(1, derived, 0, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "a derived trigger, the first titled",
@@ -516,31 +516,31 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "three rules behind the trigger",
             behind(3, all),
             Commit::Title,
-            [11, 11],
+            [5, 5],
         ),
         (
             "three rules behind the trigger, few titled",
             behind(3, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "ten rules behind the trigger",
             behind(10, all),
             Commit::Title,
-            [24, 24],
+            [7, 7],
         ),
         (
             "ten rules behind the trigger, few titled",
             behind(10, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "ten rules behind the trigger pulled, few titled",
             behind(10, 20),
             Commit::KindAfterPull,
-            [3, 3],
+            [2, 2],
         ),
         (
             "another premise, derived trigger",
@@ -558,13 +558,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger of eight",
             on(8, derived, 0, all),
             Commit::Title,
-            [8, 8],
+            [5, 5],
         ),
         (
             "a derived trigger of eight, few titled",
             on(8, derived, 0, 20),
             Commit::Title,
-            [7, 7],
+            [5, 5],
         ),
         ("an effect", on(0, stored, 0, all), Commit::Effect, [37, 37]),
         (
@@ -583,7 +583,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger, one layer",
             on(1, derived, 1, all),
             Commit::Title,
-            [8, 8],
+            [6, 6],
         ),
         (
             "a trigger, three layers",
@@ -595,13 +595,13 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger, three layers",
             on(1, derived, 3, all),
             Commit::Title,
-            [8, 8],
+            [6, 6],
         ),
         (
             "a derived trigger, three layers, few titled",
             on(1, derived, 3, 20),
             Commit::Title,
-            [6, 6],
+            [5, 5],
         ),
         (
             "a trigger pulled",
@@ -613,7 +613,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
             "a derived trigger pulled",
             on(1, derived, 0, all),
             Commit::KindAfterPull,
-            [4, 4],
+            [2, 2],
         ),
         (
             "a derived trigger pulled, few titled",
@@ -656,7 +656,7 @@ async fn it_takes_no_round_trip_more_where_effects_are_stored() -> Result<()> {
     // second at the earliest. None is more than it took there, the first
     // alone or the two together: 5, 11 and 32 round trips for the first
     // with a head of any layer, by one, three and ten layers, and 6, 12 and
-    // 33 with a derived one. The layers are read together (#1349), so the
+    // 33 with a derived one. A derived one read whole took 5 (#1398). The layers are read together (#1349), so the
     // bounds do not follow how many there are. Where a commit on the branch
     // alone comes first, it takes one, and the next takes what the first
     // would have.

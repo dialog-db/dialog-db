@@ -35,7 +35,18 @@ Here is the list cut down to one of each, so that each can be followed all the w
   (?item :grocery/item {:name ?name :done ?done}))
 ```
 
-A **claim** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. An entity has one value of it. A name that ends in a star, as in `(claim :grocery/tag* :the demo.grocery/tag :as text)`, holds many. A claim says nothing of a layer.
+A **claim** gives a relation a short name and says what it holds. `:the` names the relation and `:as` the type of its value: `:grocery/done` is a short name for the relation `demo.grocery/done`, whose value is a boolean. The rest of the text says `:grocery/done` and never spells the relation again. A claim says nothing of a layer, and nothing of how many values an entity has.
+
+How many is said where the relation is used. `:grocery/tag` is the last value written, and `:grocery/tag*`, with a star, is every value. Both come with the one claim `(claim :grocery/tag :the demo.grocery/tag :as text)`:
+
+```clojure
+(?item :grocery/tag ?tag)                 ; the last tag
+(?item :grocery/tag* ?tag)                ; every tag, one row each
+(assert (item:1 :grocery/tag "dairy"))    ; dairy takes the place of the last tag
+(assert (item:1 :grocery/tag* "dairy"))   ; dairy is added beside the others
+```
+
+A definition whose head holds one value refuses a premise that may give several: `(assert (?item :grocery/label {:tag ?tag}) (?item :grocery/tag* ?tag))` is an error. Drop the star to read the last tag, pick one with `(max ?tag)`, gather them with `(distinct ?tag)`, or star the head to give one record a tag. The values one rule writes are written at once, so none of them is the last: a rule that asserts both `:grocery/tag` and `:grocery/tag*` of one item gets a warning.
 
 The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Channels](./channels.md)).
 
@@ -102,7 +113,7 @@ The Out of each step below is the In of the next.
 
 Reading parses the text into forms. The layout is gone. What is left is data: lists, keywords and variables that later steps can take apart. A comma is a blank inside `[ ]`, `{ }` and `#{ }`.
 
-A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app declares its own with a claim, `(claim :docs/tag* :the demo.docs/tag :as keyword)`, and writes `@docs/tag* :list, :toggle`.
+A comment directly above a form is that form's description. An `@key value` among a form's parts, such as `@name :demo.grocery/flip`, says something about the definition. Neither is a part of what the definition means. Each becomes a fact about it, beside it in the store. A name with no domain, such as `@name`, is Dialog's own. An app declares its own with a claim, `(claim :docs/tag :the demo.docs/tag :as keyword)`, and writes `@docs/tag* :list, :toggle`.
 
 **Out:**
 
@@ -146,7 +157,7 @@ What comes out is a **primitive fact**, the one shape every read and every write
 (:memory claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
 ```
 
-First the layer the fact is in. Then how its values are picked: `claim-one` where the claim has no star, `claim-many` where it has one. Then a record of `:the`, the relation; `:of`, the entity; and `:is`, the value. A type stands around the variable it types.
+First the layer the fact is in. Then how its values are picked: `claim-one` where the relation is written with no star, `claim-many` where it is written with one. Then a record of `:the`, the relation; `:of`, the entity; and `:is`, the value. A type stands around the variable it types.
 
 **Out:**
 
@@ -268,7 +279,7 @@ A rule needs the same premise before it can conclude `?n`, since it cannot concl
 
 Neither needs the mark, and nor does a value written out, `(?item :grocery/quantity 2)`. They bind no variable, so there is none that could turn out to be empty.
 
-Writing follows the same rule. An effect or a macro that may have nothing to write says `(option ?n)`, and where there is nothing the fact is left out. That is refused when the claim is not optional, because what may be missing cannot be passed for what is always there. A relation of many values, `:grocery/tag*`, takes it as it is, since an item may have no tags.
+Writing follows the same rule. An effect or a macro that may have nothing to write says `(option ?n)`, and where there is nothing the fact is left out. That is refused when the claim is not optional, because what may be missing cannot be passed for what is always there. A read of every value, `:grocery/tag*`, takes it as it is, since an item may have no tags.
 
 A record may have members that are missing, and the same rule holds for them. Claimed `(claim :grocery/order :the demo.grocery/order :as {:item entity :note (option text)})`, an order is read `(?o :grocery/order {:item ?item :note (option ?note)})`, and a plain `?note` there is refused.
 

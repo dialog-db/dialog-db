@@ -504,6 +504,20 @@ pub(crate) mod evaluations {
     pub(crate) fn take_folded_rows() -> usize {
         FOLDED_ROWS.with(|count| count.replace(0))
     }
+
+    thread_local! {
+        static SETTLED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Note that a cycle of rules was evaluated to its fixpoint.
+    pub(crate) fn note_settled() {
+        SETTLED.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The fixpoints evaluated since the last take.
+    pub(crate) fn take_settled() -> usize {
+        SETTLED.with(|count| count.replace(0))
+    }
 }
 
 /// The bytes a bound entity is remembered by: its identity
