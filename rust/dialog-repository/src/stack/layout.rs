@@ -156,8 +156,12 @@ pub(crate) fn declared_in(changes: &Changes) -> Vec<Written> {
         .iter()
         .filter(|(_, attribute, _)| **attribute == the)
         .map(|(of, _, change)| match change {
-            Change::Assert(value, _) => (of.clone(), true, value.clone()),
-            Change::Retract(value) => (of.clone(), false, value.clone()),
+            Change::Assert(value, _) | Change::AssertThrough(value, _) => {
+                (of.clone(), true, value.clone())
+            }
+            Change::Retract(value) | Change::RetractThrough(value, _) => {
+                (of.clone(), false, value.clone())
+            }
         })
         .collect()
 }

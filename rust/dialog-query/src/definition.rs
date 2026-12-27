@@ -6,35 +6,46 @@
 //! have. [`Definition::write`] gives the value back.
 //!
 //! ```text
-//! definition ::= (deduce {:when set :assert set})
+//! definition ::= (deduce {:when set :assert set :names names?})
 //!             |  (induce {:when set :assert set? :retract set? :on attribute?})
 //! member     ::= premise | (unless premise)
-//! premise    ::= fact | formula | constraint | (type term)
+//! premise    ::= fact | gathered | formula | constraint | (type term) | (node term)
 //! fact       ::= (layer pick {:the relation :of term :is shape :deduced term?})
+//! gathered   ::= (layer pick {:the relation :of term :is (count ?0)})
+//!             |  (layer pick {:the relation :of term :is (distinct ?0)})
 //! write      ::= (layer pick {:the relation :of term :is shape})
 //!             |  (layer pick {:the relation :of term :is fold})    under :assert
 //! layer      ::= entity | _ | ?0
-//! pick       ::= claim/one | claim/many | claim/max | claim/min
+//! pick       ::= dialog/claim-one | dialog/claim-many | dialog/claim-max | dialog/claim-min
 //! relation   ::= :domain/name
 //!             |  {:domain :domain :name term}
 //!             |  {:domain :domain :name term :by :position}
 //! fold       ::= (count ?0) | (distinct ?0) | (list ?0 by ?1)
-//! formula    ::= (shape name shape)
-//! constraint ::= (shape name shape)          =, <, <=, >, >=, starts-with
+//! formula    ::= (shape name shape)          dialog/math-sum, dialog/coalesce, …
+//! constraint ::= (shape name shape)          dialog/=, dialog/<, dialog/<=,
+//!                                            dialog/>, dialog/>=, dialog/starts-with
 //! shape      ::= term | record | tuple | list | (option shape)
 //! record     ::= {key shape ...} | {key shape ... `...` term}
 //! tuple      ::= [shape ...] | [shape ... `...` term]
-//! list       ::= (quasiquote (item ...)) | (quasiquote (item ... `...` item))
-//! item       ::= ?0 | _ | scalar | (item ...) | [item ...] | {key item ...}
+//! list       ::= (quasiquote (part ...)) | (quasiquote #{member ...})
+//! part       ::= item | `...` item                    in a list or a tuple
+//! item       ::= ?0 | _ | scalar | (part ...) | [part ...] | {key item ...}
+//!             |  {key item ... ?0 item} | {key item ... `...` {?0 item}}
+//!             |  #{member ...}
+//! member     ::= item | (`...` item)
 //! term       ::= ?0 | _ | (type ?0) | (type _) | constant | (type number)
 //! type       ::= text, natural8, decimal, decimal2, … | [entity ...]
+//! names      ::= {name #{claim ...} ...}
+//! claim      ::= {:the symbol :many boolean :type value}
+//! node       ::= keyword | application | list | set | map | variable | fact | relation
 //! constant   ::= scalar | (quote value)
 //! ```
 //!
 //! # As a value
 //!
 //! A `( )` is a list, a `[ ]` a tuple, a `{ }` a map keyed by text and a
-//! `#{ }` a set. A word, `deduce`, `claim/one`, `?0`, `_` or `=`, is a symbol,
+//! `#{ }` a set. A word, `deduce`, `dialog/claim-one`, `?0`, `_` or `dialog/=`,
+//! is a symbol,
 //! and `:demo.grocery/done` is the entity `demo.grocery/done:`.
 //!
 //! A list with no quote is always one of the forms above, so a list that is
@@ -46,6 +57,18 @@
 //! symbol. So the type of a variable there is said beside it, by the premise
 //! `(text ?0)`, and data that holds one of the three symbols cannot stand
 //! beside a variable.
+//!
+//! What stands under a quasiquote may say `...` anywhere among the parts of a
+//! list or a tuple, and before any shape: `(app/do ... (assert ?0) ?1)`. A set
+//! stands there too. It has no order, so in one `...` and the shape after it
+//! are one member, the list `(... ?0)`. A member that would be such a list
+//! itself has no value, and is refused.
+//!
+//! A map there may have one entry whose key is a variable, `{?0 ?1}`: an entry
+//! of any key. After `...` it is every entry not named, each such a one.
+//!
+//! A premise `(keyword ?0)` asks what kind of node of a form a part is, as it
+//! is written, and says nothing of a value: it stands in a rule about syntax.
 //!
 //! A definition is written in one way. `'1` says no more than `1`, nor
 //! `` `[?0] `` than `[?0]`, so [`Definition::read`] refuses the longer one:
@@ -63,6 +86,19 @@
 //! author writes `4`. No other constant takes a type, and none stands under a
 //! backtick, where `(integer 4)` is a list. Whether the type has the number,
 //! as `natural` has no `-4`, is for what lowers it.
+//!
+//! What stands between two shapes, and the pick of a fact, is a name of
+//! Dialog's in full. An author leaves `dialog/` out, `(?a math-sum ?b)`. A
+//! definition does not, and one that does is refused as
+//! [`ReadError::Spelling`]. A name under `dialog/` that this release has no
+//! formula of is read: a newer one may have it, and what lowers it says so.
+//!
+//! `:names` says what the names a rule's templates write mean: for each
+//! keyword of what it concludes that a claim of its author's declares, that
+//! claim, under the name with no star and no `!`. The keyword stays in the
+//! template as its author wrote it, since it may be data. A name that no
+//! conclusion writes is no part of the rule, and [`Definition::canonical`]
+//! leaves it out.
 //!
 //! # What this does not decide
 //!
@@ -88,10 +124,15 @@ use std::collections::BTreeSet;
 mod built;
 mod canonical;
 mod error;
+mod named;
+mod names;
 mod number;
 mod once;
 mod read;
 mod settle;
+pub mod syntax;
+#[cfg(test)]
+mod syntax_tests;
 #[cfg(test)]
 mod tests;
 mod tie;
@@ -99,7 +140,9 @@ mod word;
 mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
-pub use word::TypeWord;
+pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
+pub use names::{Claimed, Names};
+pub use word::{NodeWord, TypeWord};
 
 /// A rule in its primitive form. See the [module](self). Two are equal where
 /// they are written as one value, whatever order their parts are held in.
@@ -134,6 +177,9 @@ pub struct Deduce {
     /// `:assert`: what it concludes, at least one. A conclusion is in no
     /// layer, so the layer of each is [`Layer::Unsaid`].
     pub assert: Vec<Write>,
+    /// `:names`: what the names its templates write mean. Left out where there
+    /// is none.
+    pub names: Names,
 }
 
 /// What an inductive rule says.
@@ -172,6 +218,15 @@ pub enum Premise {
     Constraint(Constraint),
     /// `(text ?0)`: the term is of a type. The term says which.
     Typed(Term),
+    /// A read of every value at once, `(distinct ?0)` or `(count ?0)`.
+    Gathered(Gathered),
+    /// `(keyword ?0)`: the term is a node of a form, of a kind.
+    Node {
+        /// Which kind.
+        kind: NodeWord,
+        /// A variable or a blank, of no type.
+        of: Term,
+    },
 }
 
 /// `(layer pick {:the … :of … :is … :deduced …})`: a read.
@@ -190,6 +245,23 @@ pub struct Fact {
     /// `:deduced`: whether the fact is one a rule concluded. Left out where
     /// the read takes both.
     pub deduced: Option<Term>,
+}
+
+/// `(layer pick {:the … :of … :is (distinct ?0)})`: a read of every value of a
+/// relation at once, as one value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gathered {
+    /// The layer it reads.
+    pub layer: Layer,
+    /// Which of the values it finds it takes.
+    pub pick: Pick,
+    /// `:the`: the relation.
+    pub the: The,
+    /// `:of`: the entity.
+    pub of: Term,
+    /// `:is`: what they are gathered into, a [`Fold::Count`] or a
+    /// [`Fold::Distinct`].
+    pub is: Fold,
 }
 
 /// `(layer pick {:the … :of … :is …})`: a fact a rule concludes, asserts or
@@ -260,13 +332,13 @@ pub enum Layer {
 /// stands beside them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
-    /// `claim/one`: the one that is elected.
+    /// `dialog/claim-one`: the one that is elected.
     One,
-    /// `claim/many`: each.
+    /// `dialog/claim-many`: each.
     Many,
-    /// `claim/max`: the greatest. A write has none.
+    /// `dialog/claim-max`: the greatest. A write has none.
     Max,
-    /// `claim/min`: the least. A write has none.
+    /// `dialog/claim-min`: the least. A write has none.
     Min,
 }
 
@@ -292,7 +364,8 @@ pub enum The {
 pub struct Formula {
     /// What it is given.
     pub input: Shape,
-    /// Its name, `math/sum`.
+    /// Its name in full, `dialog/math-sum` (see
+    /// [`name`](crate::formula::name)).
     pub name: String,
     /// What it gives.
     pub output: Shape,
@@ -312,17 +385,17 @@ pub struct Constraint {
 /// The check a [`Constraint`] makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Comparison {
-    /// `=`
+    /// `dialog/=`
     Equal,
-    /// `<`
+    /// `dialog/<`
     Less,
-    /// `<=`
+    /// `dialog/<=`
     LessOrEqual,
-    /// `>`
+    /// `dialog/>`
     Greater,
-    /// `>=`
+    /// `dialog/>=`
     GreaterOrEqual,
-    /// `starts-with`
+    /// `dialog/starts-with`
     StartsWith,
 }
 
@@ -337,8 +410,13 @@ pub enum Shape {
     Record {
         /// Its entries. A key is a constant that is no composite.
         entries: Vec<(Value, Shape)>,
-        /// `... ?1`: the entries not named, as a map.
-        rest: Option<Term>,
+        /// `{?0 ?1}` under a quasiquote: an entry of a key that is not named,
+        /// a variable or a blank.
+        each: Option<Box<(Term, Shape)>>,
+        /// `... ?1`: the entries not named, as a map. Under a quasiquote it may
+        /// be a [`Shape::Record`] of one `each` alone, `... {?0 ?1}`: each of
+        /// them.
+        rest: Option<Box<Shape>>,
     },
     /// `[?0 ?1 ... ?2]`: a tuple, taken apart from its start.
     Tuple(Items),
@@ -347,6 +425,25 @@ pub enum Shape {
     /// `(option ?0)`: the value where there is one, and absence where there is
     /// none.
     Optional(Box<Shape>),
+    /// `#{(assert ?0) (... ?1)}` under a quasiquote: a set. Its members have no
+    /// order.
+    Set(Vec<Shape>),
+    /// `... SHAPE` under a quasiquote, among the parts of a list, a tuple or a
+    /// set: as many parts as there are, each of the shape. In a list or a
+    /// tuple one that is last and before a variable or a blank is
+    /// [`Items::rest`], and is not written so.
+    Spread(Box<Shape>),
+}
+
+impl Shape {
+    /// Whether it is a record of one entry whose key is not named and nothing
+    /// else, `{?0 ?1}`.
+    fn is_each(&self) -> bool {
+        matches!(
+            self,
+            Shape::Record { entries, each: Some(_), rest: None } if entries.is_empty()
+        )
+    }
 }
 
 /// The items of a tuple or a list.
