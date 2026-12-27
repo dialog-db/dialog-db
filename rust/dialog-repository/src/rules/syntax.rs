@@ -249,6 +249,19 @@ impl SyntaxRules {
         self
     }
 
+    /// These rules without those of `entities`, whether read already or not: as
+    /// they would be used if the branch did not store them.
+    pub fn without<'e>(mut self, entities: impl IntoIterator<Item = &'e Entity>) -> Self {
+        for entity in entities {
+            self.rules.remove(entity);
+            self.parted.remove(entity);
+            self.set_aside.remove(entity);
+            self.read.insert(entity.clone());
+        }
+        self.part_joint();
+        self
+    }
+
     /// Reads the rules that take part in expanding a form of one of
     /// `operators`, those not read before, looked up together. Whether any
     /// operator was new. One that is Dialog's own has no rule and is not

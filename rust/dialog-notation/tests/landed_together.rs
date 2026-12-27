@@ -1522,7 +1522,8 @@ async fn it_sets_aside_what_has_more_readings_than_it_tries() -> Result<()> {
                 false => {
                     kept.is_empty()
                         && documents[0].steps().is_empty()
-                        && matches!(said.as_slice(), [Error::Several(..)])
+                        && !said.is_empty()
+                        && said.iter().all(|said| matches!(said, Error::Several(..)))
                 }
             };
             if !right
