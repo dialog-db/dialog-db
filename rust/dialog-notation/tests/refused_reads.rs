@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, check};
+use dialog_notation::{Analyzer, compiler::check};
 
 #[path = "support/spellings.rs"]
 mod spellings;

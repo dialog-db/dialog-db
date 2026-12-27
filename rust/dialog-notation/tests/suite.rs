@@ -166,6 +166,8 @@ mod keyed_read_cycle;
 mod laid_families;
 #[path = "landed.rs"]
 mod landed;
+#[path = "last_installed_goes.rs"]
+mod last_installed_goes;
 #[path = "layer_after_commit.rs"]
 mod layer_after_commit;
 #[path = "layer_cardinality.rs"]
@@ -216,6 +218,8 @@ mod live;
 mod live_equal_rows;
 #[path = "live_in_layers.rs"]
 mod live_in_layers;
+#[path = "lone_of_member.rs"]
+mod lone_of_member;
 #[path = "lower.rs"]
 mod lower;
 #[path = "many_negated.rs"]
@@ -416,6 +420,8 @@ mod typed_blanks;
 mod typed_constants;
 #[path = "typed_listings.rs"]
 mod typed_listings;
+#[path = "unless_any_key.rs"]
+mod unless_any_key;
 #[path = "unless_missing.rs"]
 mod unless_missing;
 #[path = "unless_number_types.rs"]
