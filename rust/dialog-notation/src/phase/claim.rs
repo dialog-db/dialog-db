@@ -463,9 +463,14 @@ impl Type {
                 };
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
-            // A quoted form, `'(1 2)`, is the form as data, a value of several
-            // parts, whatever kind of value a list is.
-            (_, quoted) if quoted.applies() == Some(crate::primitive::QUOTE) => {
+            // A form as data, `'(1 2)` or `` `(todo ?t) ``, is a value only
+            // where any value is.
+            (_, quoted)
+                if matches!(
+                    quoted.applies(),
+                    Some(crate::primitive::QUOTE | crate::primitive::QUASIQUOTE)
+                ) =>
+            {
                 Some(format!("{value} where {} stands", self.form()))
             }
             // No value written out: a name, or an application that is

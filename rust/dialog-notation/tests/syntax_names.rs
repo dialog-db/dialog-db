@@ -655,7 +655,7 @@ fn it_tells_two_rules_apart_by_what_their_names_mean() -> Result<()> {
     // The text it is told as says what it means, and is the same rule.
     let form = told([&ours])?.remove(0);
     let text = form.to_string();
-    assert!(text.contains("names:"), "{text}");
+    assert!(text.contains(":names"), "{text}");
     assert!(text.contains("demo.app/greeting"), "{text}");
     assert_eq!(store(&text, &[])?.entity(), ours.entity());
     assert_eq!(store(&text, &[OTHER])?.entity(), ours.entity());

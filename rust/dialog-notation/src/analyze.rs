@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::phase::claim::{Concept, Defined, Derivation, Type};
-use crate::primitive::QUOTE;
+use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::written::{Path, Segment};
 use crate::{Error, Syntax};
 use dialog_corpus::{Entity, Value};
@@ -291,6 +291,7 @@ impl State {
             into: &mut BTreeSet<String>,
         ) {
             match markup {
+                data if crate::phase::is_data(data) => {}
                 Syntax::Application(operator, operand) => {
                     let name = match operator.as_ref() {
                         Syntax::Reference(name) => Some(name.as_str()),
@@ -402,7 +403,7 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
             }
             continue;
         };
-        if part.applies() == Some(QUOTE) {
+        if matches!(part.applies(), Some(QUOTE | QUASIQUOTE)) {
             continue;
         }
         // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
@@ -867,6 +868,13 @@ impl Analyzer {
             beside.state.relations.declare(claim);
         }
         beside
+    }
+
+    /// Whether this is an analyzer of the rules that rules about syntax are
+    /// lowered to ([`Analyzer::for_lowered`]).
+    #[cfg(feature = "repository")]
+    pub(crate) fn is_for_lowered(&self) -> bool {
+        self.state.words.is_lowered()
     }
 
     /// An analyzer of the rules that rules about syntax are lowered to
@@ -1820,7 +1828,7 @@ fn sized_floats(tree: &Syntax, way: &mut Path, found: &mut Vec<(Path, String)>) 
     match tree {
         Syntax::Reference(word) if sized(word) => found.push((way.clone(), word.clone())),
         Syntax::Application(operator, operand) => {
-            if tree.applies() == Some("quote") {
+            if matches!(tree.applies(), Some(QUOTE | QUASIQUOTE)) {
                 return;
             }
             match operator.as_label().filter(|word| sized(word)) {

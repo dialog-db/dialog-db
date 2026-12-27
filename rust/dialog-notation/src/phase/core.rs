@@ -349,9 +349,9 @@ impl Core {
             return Ok(None);
         };
         // The map, `(induce {:when …})`, or, as the reader gives a call
-        // written as one struct of field names, its keys as named parts,
-        // `(induce when: …)`. A named part beside the map, the
-        // `description:` the check puts in, is a key too.
+        // written as one struct of field names, its fields by
+        // name. A field held beside the map, the `:description` the check
+        // puts in, is a key too.
         let mut entries: Vec<(&str, &Syntax, Path, Path)> = Vec::new();
         match operand.items.as_slice() {
             [map @ Syntax::Map(written)] => {

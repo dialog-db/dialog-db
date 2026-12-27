@@ -438,8 +438,8 @@ fn it_refuses_a_repeat_that_is_no_spread() -> Result<()> {
 
     for repeat in [
         "(... {:title ?title})",
-        "(... {:title ?title} key: ?t)",
-        "(... {:title ?title} by: ?title)",
+        "(... {:title ?title} {:key ?t})",
+        "(... {:title ?title} {:by ?title})",
     ] {
         let mut analyzer = Analyzer::new()?;
         checked(&mut analyzer, TODOS)?;

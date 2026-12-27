@@ -595,7 +595,7 @@ async fn a_form_with_an_expansion_and_a_result_is_both() -> Result<()> {
     assert_eq!(
         made,
         [
-            r#"(induce assert: #{(?p :greeting/text "hello")})"#,
+            r#"(induce {:assert #{(?p :greeting/text "hello")}})"#,
             r#"(app/said ?p "hi")"#
         ]
     );
@@ -3257,14 +3257,13 @@ async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
                 Ok(&["(app/any)", "(app/one 2 :k)"]),
             ),
             (without, "(app/ask 2 1)", Ok(&["(app/any)"])),
+            // A struct is one of them.
+            (
+                each,
+                "(app/ask 1 {:b 3})",
+                Ok(&["(app/one 1)", "(app/one {:b 3})"]),
+            ),
         ],
-    )
-    .await?;
-    // The engine alone fits a form with named parts to no pattern that
-    // says none (`design/macros/engine-gaps.md`).
-    comes_to(
-        &[Eval::Inverted],
-        &[(each, "(app/ask 1 b: 3)", Ok(&["(app/one 1)"]))],
     )
     .await
 }

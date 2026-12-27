@@ -35,7 +35,7 @@
 //! So the rule means one thing wherever it is used, and two authors who claim
 //! one name as two relations wrote two rules. A name the author claims nowhere
 //! is what the form that uses the rule means by it. The parts of a call
-//! written with names, `(app/do name: ?n)`, are the call of a map, which is
+//! written with names, `(app/do {:name ?n})`, are the call of a map, which is
 //! how the reader gives `(app/do {:name ?n})` too.
 //!
 //! What stands between two parts, a formula, a comparison or a pick, is stored
@@ -813,7 +813,7 @@ fn data(form: &Form) -> Result<Value, Error> {
             for part in parts {
                 match part {
                     Part::Bare(form) => run(&mut held, form)?,
-                    Part::Named(name, form) => {
+                    Part::Field(name, form) => {
                         named.push((Value::String(name.clone()), data(form)?));
                     }
                     Part::Said(key, _) => {
@@ -1225,6 +1225,24 @@ mod tests {
     fn peers(text: &str) -> Result<SyntaxRule, Error> {
         let read = lower::read(&one(text)?, &phase::Words::new())?;
         defined(&read, &attributes(&[]))
+    }
+
+    /// A stored rule holds a form as the value the form is anywhere else
+    /// ([`Syntax::value`]).
+    #[dialog_common::test]
+    fn it_stores_a_form_as_the_value_it_is() -> Result<(), Error> {
+        for text in [
+            "(app/greet ?who \"Hello\" 1 1.5 -2 true :open item:1 _)",
+            "(f [1 (g ?x)] {:a 1 \"b c\" 2 ?key 3} #{1 (g ?x)} #{} {})",
+            "(f ... ?rest)",
+            "[?first ... ?between ?last]",
+            "(f #{... (g ?x) ... ?rest} {:a ?a ... ?others})",
+            "(f {:of ?x :a 1})",
+            "((f 1) 2)",
+        ] {
+            assert_eq!(data(&one(text)?.form())?, one(text)?.value()?, "{text}");
+        }
+        Ok(())
     }
 
     /// Each thing a rule may say that the engine does not take yet, one of

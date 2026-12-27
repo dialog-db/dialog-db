@@ -657,7 +657,7 @@ const SCORES: &str = r#"
 /// into is named too, and accepted where the message is raised: their
 /// count, `(count ?x)`, in every head, and their set, `(distinct ?x)`,
 /// in every head but markup, where a set is refused,
-/// `ShapeError::Unspread`; `(list ?x by: ?k)` is not accepted in any of
+/// `ShapeError::Unspread`; `(list ?x :by ?k)` is not accepted in any of
 /// these heads, so the message does not name it. A spread is named as each
 /// place takes it, and each is accepted where the message is raised:
 /// in markup an element a row, `[:ul ... #{[:li ?x]}]` (a spread of the

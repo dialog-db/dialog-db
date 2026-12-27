@@ -440,6 +440,11 @@ pub fn check_trees(analyzer: &Analyzer, trees: Vec<Syntax>) -> Checked {
 /// [`check`] of a text already parsed, or of trees with what `written` says
 /// of them.
 pub(crate) fn check_parsed(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
+    #[cfg(feature = "repository")]
+    let parsed = match analyzer.is_for_lowered() {
+        true => crate::syntax_rules::quoted_as_nodes(parsed),
+        false => parsed,
+    };
     let again = parsed.clone();
     let mut checked = checked_without(analyzer, parsed, BTreeSet::new());
     let Retracted { gone, refused } = checked.retracted();
@@ -1545,10 +1550,13 @@ mod tests {
             let formula =
                 |depth: usize| format!("{}?n{}", "(+ 1 : ".repeat(depth), ")".repeat(depth));
             let quoted = |depth: usize| format!("{}x", "'".repeat(depth));
-            // `(assert (xyz.note note:1 v: X))` holds X two forms down.
+            // `(assert (xyz.note {:of note:1 :v X}))` holds X two forms down.
             for deep in [list(DEPTH - 2), quoted(DEPTH - 2)] {
                 let analyzer = Analyzer::new()?;
-                let checked = check(&analyzer, &format!("(assert (xyz.note note:1 v: {deep}))"));
+                let checked = check(
+                    &analyzer,
+                    &format!("(assert (xyz.note {{:of note:1 :v {deep}}}))"),
+                );
                 assert!(checked.refusals().next().is_none() || checked.steps.is_empty());
                 for tree in &checked.analyzed {
                     let _ = tree.value();
@@ -1558,7 +1566,7 @@ mod tests {
             let checked = check(
                 &analyzer,
                 &format!(
-                    "(rule (xyz.out ?t n: {}) (xyz.in ?t n: ?n))",
+                    "(rule (xyz.out {{:of ?t :n {}}}) (xyz.in {{:of ?t :n ?n}}))",
                     formula((DEPTH - 3) / 2)
                 ),
             );
@@ -1566,19 +1574,23 @@ mod tests {
                 let _ = tree.value();
             }
             for deep in [
-                format!("(select (xyz.note ?n v: {}))", list(DEPTH)),
-                format!("(select (xyz.note ?n v: {}))", quoted(DEPTH)),
+                format!("(select (xyz.note {{:of ?n :v {}}}))", list(DEPTH)),
+                format!("(select (xyz.note {{:of ?n :v {}}}))", quoted(DEPTH)),
                 format!("{}x{}", "(".repeat(2000), ")".repeat(2000)),
             ] {
                 let analyzer = Analyzer::new()?;
-                let checked = check(&analyzer, &format!("{deep}\n(select (xyz.a ?a n: ?n))"));
+                let checked = check(
+                    &analyzer,
+                    &format!("{deep}\n(select (xyz.a {{:of ?a :n ?n}}))"),
+                );
                 let refusals: Vec<&Diagnostic> = checked.refusals().collect();
                 assert!(
                     matches!(refusals.as_slice(), [refused] if matches!(&refused.refusal, Some(Error::Read(why)) if why.contains("nested"))
                         && refused.span.is_some()),
                     "{refusals:?}"
                 );
-                let parsed = crate::parse_document(&format!("{deep}\n(select (xyz.a ?a n: ?n))"));
+                let parsed =
+                    crate::parse_document(&format!("{deep}\n(select (xyz.a {{:of ?a :n ?n}}))"));
                 assert_eq!(parsed.trees.len(), 1, "the form beside it is read");
             }
             Ok(())
@@ -1956,7 +1968,7 @@ mod tests {
 
     /// A concept's lines are declared as the primitive forms read them: a type,
     /// a cardinality, a variant's cases and an entry of a collection each give
-    /// the line its type, its cardinality and its parameter name.
+    /// the line its type, its cardinality and its field name.
     #[test]
     fn it_declares_every_line_as_its_primitive_read() -> Result<(), Error> {
         let checked = check(
@@ -2161,12 +2173,12 @@ mod tests {
         Ok(())
     }
 
-    /// The reader refuses repeated parameter names (`of:` twice) at the form
+    /// The reader refuses a field a struct says twice (`:of`) at the form
     /// that says them.
     #[dialog_common::test]
     fn it_refuses_what_a_record_and_three_dots_may_not_say() -> Result<(), Error> {
         let analyzer = Analyzer::new()?;
-        let text = "(claim (:a/n natural) :xyz.a/n)\n  (f of: 1 of: 2)";
+        let text = "(claim (:a/n natural) :xyz.a/n)\n  (f {:of 1 :of 2})";
         let checked = check(&analyzer, text);
         let [refused] = checked.diagnostics.as_slice() else {
             panic!("one refusal of {text}: {:?}", checked.diagnostics);
@@ -2176,7 +2188,7 @@ mod tests {
             "{text}: {refused:?}"
         );
         assert!(
-            refused.message.contains("says `of:` twice"),
+            refused.message.contains("says `:of` twice"),
             "{}",
             refused.message
         );
@@ -2230,7 +2242,7 @@ mod tests {
         serde_json::to_value(descriptor).expect("a descriptor writes")["the"].clone()
     }
 
-    /// A line gives the parameter name its value goes by in the concept's head,
+    /// A line gives the field name its value goes by in the concept's head,
     /// and the attribute descriptor it compiles to, a line written as a
     /// read's field and one over a collection alike.
     #[dialog_common::test]

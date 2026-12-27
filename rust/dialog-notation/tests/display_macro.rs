@@ -1169,8 +1169,8 @@ async fn it_types_what_a_primitive_deduce_sends_against_the_commands_field() -> 
     for (binds, sent) in [("", "?t"), (r#"(?n = "x")"#, "?n")] {
         let refusals = refusals_of(&format!(
             "(deduce {{:when #{{(?p :app/title ?t) {binds}}}
-                      :assert #{{(?p :app/page {{:html [:h1 {{:on/click (app/open! page: \
-             {sent})}} ?t]}})}}}})"
+                      :assert #{{(?p :app/page {{:html [:h1 {{:on/click (app/open! {{:page \
+             {sent}}})}} ?t]}})}}}})"
         ))
         .await?;
         assert!(

@@ -100,7 +100,7 @@ pub(crate) fn is_marked(name: &str) -> bool {
 }
 
 /// `node` with each name in it that `rename` gives another written so: a
-/// keyword, wherever it stands, and the key of a map or of a named part.
+/// keyword, wherever it stands, and the key of a map or of a field.
 fn renamed(node: &Syntax, rename: &mut dyn FnMut(&str) -> Option<String>) -> Syntax {
     match node {
         Syntax::Constant(_) => match node.as_label().and_then(&mut *rename) {
@@ -234,8 +234,11 @@ impl Named {
             if value.applies() == Some(QUASIQUOTE)
                 && let Some(template) = value.operand().and_then(|of| of.items.first())
             {
-                claims_made(template, &mut named.defined);
-                named.form(template, true);
+                // A template is held with a struct as one part of a call, and
+                // the core forms are read by field.
+                let template = template.clone().folded();
+                claims_made(&template, &mut named.defined);
+                named.form(&template, true);
             }
         }
         named

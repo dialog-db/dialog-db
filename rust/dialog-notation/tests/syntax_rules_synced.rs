@@ -91,7 +91,7 @@ const PARTS: [&str; 6] = [
       :when   #{(?f :syntax-form `(app/in {:a ?x}))}
       :assert #{(?f :syntax-expansion* `(assert (?x :app/out {:b ?x})))}})",
     "(deduce {
-      :when   #{(?f :syntax-form `(app/by who: ?who text: ?text))}
+      :when   #{(?f :syntax-form `(app/by {:who ?who :text ?text}))}
       :assert #{(?f :syntax-expansion* `(app/greet ?who ?text))}})",
     "(deduce {
       :when   #{(?f :syntax-form `(app/none #{} ?who))}
@@ -113,7 +113,7 @@ const FORMS: [&str; 9] = [
     "(app/hail person:2)",
     "(app/do {:effect #{(assert (person:3 :app/name \"C\"))} :why \"so\"})",
     "(app/in {:a person:4})",
-    "(app/by text: \"hi\" who: person:5)",
+    "(app/by {:text \"hi\" :who person:5})",
     "(app/none #{} person:6)",
     "(app/any {:a 1})",
     "(app/pass person:8 {:note 1})",

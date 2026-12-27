@@ -98,7 +98,7 @@ fn it_expands_a_view_that_repeats_to_one_rule_whose_head_holds_its_markup() -> R
                   :assert #{(?list :list/view
                               {:html [:section [:h1 ?name]
                                        [:ul ... {?position [:li [:span ?status] ?title
-                                                  [:button {:on/click (todo/complete! todo: ?todo)} "Done"]]}]]})}
+                                                  [:button {:on/click (todo/complete! {:todo ?todo})} "Done"]]}]]})}
                   :name   :list/view})"#
         )
         .to_string()]
@@ -640,7 +640,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title
                             [:button "Done"]])}
-         :assert #{(?list :list/rows (list ?row by: ?position))}})
+         :assert #{(?list :list/rows (list ?row :by ?position))}})
 (claim (:list/view {:html any}) {:the :app.list/view})
 (view/html (?list :list/view ?view)
   (?list :list/name ?name)

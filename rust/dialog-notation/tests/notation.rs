@@ -2598,8 +2598,8 @@ async fn it_elects_one_of_two_writes_of_one_round_whatever_their_order() -> Resu
             )
             .await?,
             vec![
-                "(xyz.todo todo:1 state: :done)",
-                "(xyz.todo todo:1 state: :open)",
+                "(xyz.todo {:of todo:1 :state :done})",
+                "(xyz.todo {:of todo:1 :state :open})",
             ],
             "both writes are in the cell"
         );
@@ -2811,7 +2811,7 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
     repointed.submit(second).await?;
     assert_eq!(
         report(&mut repointed, every).await?,
-        vec!["(xyz.name name:todo referent: concept:b)"]
+        vec!["(xyz.name {:of name:todo :referent concept:b})"]
     );
 
     let mut twice = Notebook::open().await?;
@@ -2820,8 +2820,8 @@ async fn it_tells_a_name_that_was_repointed_from_one_claimed_twice() -> Result<(
     assert_eq!(
         report(&mut twice, every).await?,
         vec![
-            "(xyz.name name:todo referent: concept:a)",
-            "(xyz.name name:todo referent: concept:b)",
+            "(xyz.name {:of name:todo :referent concept:a})",
+            "(xyz.name {:of name:todo :referent concept:b})",
         ]
     );
     assert_eq!(
@@ -2884,18 +2884,17 @@ async fn it_keeps_a_form_on_a_branch_under_the_entity_that_names_it() -> Result<
     Ok(())
 }
 
-/// A kept form is a composite value, so a query takes it apart by a
-/// pattern like any struct: the forms that apply a name are found by
-/// the shape of an application, with no code that knows what a form is.
+/// A kept form is a value, so a query takes it apart by a pattern like any
+/// other: the forms that apply a name are the lists that begin with it, with
+/// no code that knows what a form is.
 #[dialog_common::test]
 async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     let mut notebook = Notebook::open().await?;
-    let is: AttributeDescriptor =
-        serde_json::from_value(json!({ "the": "syntax.form/is", "as": "composite:map" }))?;
+    let is: AttributeDescriptor = serde_json::from_value(json!({ "the": "syntax.form/is" }))?;
     let mut entities = Vec::new();
     for text in [
         "(todo ?t)",
-        "(todo state: :open ?t)",
+        "(todo {:state :open :of ?t})",
         "(done ?t)",
         "[todo ?t]",
     ] {
@@ -2915,96 +2914,51 @@ async fn it_finds_a_kept_form_by_a_pattern_over_its_tree() -> Result<()> {
     }
     notebook.branch.refresh(&notebook.operator).await?;
 
-    // Every application of `todo`, whatever it is applied to. A
-    // reference holds its name as a symbol of no domain, written
-    // `/todo`. The tuple that starts with `todo` applies nothing.
-    let mut applies = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:type :application
-                                     :operator {:type :reference :name /todo}
-                                     :operand _}))",
-    )
-    .await?;
-    applies.sort();
-    let mut expected = vec![
-        format!(
-            "({} :form/is {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
-            entities[0]
-        ),
-        format!(
-            "({} :form/is {{:operand {{:items [{{:name \"t\" :type :variable}}] :terms {{:state {{:type :constant :value :open}}}} :type :parameters}} :operator {{:name /todo :type :reference}} :type :application}})",
-            entities[1]
-        ),
+    let found = async |notebook: &mut Notebook, pattern: &str| -> Result<Vec<String>> {
+        let select =
+            format!("(claim (:form/is any) :syntax.form/is) (select (?f :form/is {pattern}))");
+        let mut rows = report(notebook, &select).await?;
+        rows.sort();
+        Ok(rows)
+    };
+    let kept = [
+        "'(todo ?t)",
+        "'(todo {:of ?t :state :open})",
+        "'(done ?t)",
+        "`[todo ?t]",
     ];
-    expected.sort();
-    assert_eq!(applies, expected);
-
-    // Taken further apart: the applications, by the shape of their
-    // parameters, whatever name they apply. A struct that is read is
-    // open, so `terms: {}` is any terms at all and not "no named
-    // part": a read has no way to say a record holds nothing more.
-    let bare = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:type :application
-                                     :operator {:type :reference :name ?name}
-                                     :operand {:type :parameters :items ?items :terms {}}}))",
-    )
-    .await?;
-    assert_eq!(bare.len(), 3, "{bare:?}");
-    for applied in [0, 1, 2] {
-        assert!(bare.iter().any(|row| row.contains(&entities[applied])));
+    for (pattern, forms) in [
+        // Every application of `todo`, whatever it is applied to. The tuple
+        // that starts with `todo` applies nothing.
+        ("`(todo ... _)", vec![0, 1]),
+        // The applications, whatever name they apply.
+        ("`(?name ... _)", vec![0, 1, 2]),
+        ("`(?name ?part)", vec![0, 1, 2]),
+        ("`(todo {:state ?state ... _})", vec![1]),
+        ("[_ _]", vec![3]),
+        ("`[todo _]", vec![3]),
+        // One that is applied to a variable, whatever it is called, is told
+        // from others by the symbol the variable is.
+        ("'(todo ?t)", vec![0]),
+        ("'(todo ?other)", vec![]),
+    ] {
+        let rows = found(&mut notebook, pattern).await?;
+        assert_eq!(rows.len(), forms.len(), "{pattern}: {rows:?}");
+        for form in forms {
+            let entity = &entities[form];
+            assert!(
+                rows.iter().any(|row| row.contains(entity)
+                    && (form == 3 || row.ends_with(&format!("{})", kept[form])))),
+                "{pattern}: {rows:?}"
+            );
+        }
     }
-
-    // A tuple is no application, so it has no such shape, and it has
-    // one of its own.
-    let tuples = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:type :tuple :items ?items}))",
-    )
-    .await?;
-    assert_eq!(tuples.len(), 1, "{tuples:?}");
-    assert!(tuples[0].contains(&entities[3]));
-
-    // With a rest, a pattern says only what it asks about: every kept
-    // form that applies a name, whatever else its nodes hold.
-    let named = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:operator {:name ?name ... ?reference} ... ?node}))",
-    )
-    .await?;
-    assert_eq!(named.len(), 3, "{named:?}");
-
-    // The parts of a node are a list, which `[ ]` takes apart: the kept
-    // tuple of two parts.
-    let pairs = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:type :tuple :items [_ _]}))",
-    )
-    .await?;
-    assert_eq!(pairs.len(), 1, "{pairs:?}");
-    assert!(pairs[0].contains(&entities[3]));
-    // And by a run: every application whose first part is a variable.
-    let first = report(
-        &mut notebook,
-        "(claim (:form/is any) :syntax.form/is)
-         (select (?f :form/is {:operand {:items [{:type :variable :name ?variable} ... ?more]
-                                               ... ?parameters}
-                                     ... ?node}))",
-    )
-    .await?;
-    assert_eq!(first.len(), 3, "{first:?}");
     Ok(())
 }
 
-/// A list is `[1 2 3]` where a value stands, the only spelling of one,
-/// the one list the data model has, and a pattern of it takes a kept one
-/// apart. `... ?run` after its items is the ones after them, and `...`
-/// alone takes them and binds nothing. A list comes back written `[ ]`.
+/// A tuple is `[1 2 3]` where a value stands, and a pattern of it takes a
+/// kept one apart. `... ?run` after its items is the ones after them, and
+/// `...` alone takes them and binds nothing. It comes back written `[ ]`.
 #[dialog_common::test]
 async fn it_keeps_a_list_and_takes_it_apart_by_its_first_items() -> Result<()> {
     let mut notebook = Notebook::open().await?;
@@ -4550,7 +4504,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             },
         ),
         (
-            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) (?n = (+ 1 : ?x)))",
+            "(select (?t :out/m (max ?n)) (?t :c/v* ?x) (?n = (+ 1 ?x)))",
             |error| {
                 matches!(error, Error::Unsupported(why)
                 if why.contains("?x)) is none of these"))

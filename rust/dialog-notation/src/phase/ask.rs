@@ -34,7 +34,7 @@ fn asks_supplied(items: &[Syntax]) -> bool {
 
 /// Lowers an infix supplied formula `({:text ?s} syntax-read {:at ?n :tree ?t})`
 /// in a `select` into the internal keyword-headed application the supplied
-/// evaluator reads (`(:syntax.read text: ?s at: ?n tree: ?t)`).
+/// evaluator reads (`(:syntax.read {:text ?s :at ?n :tree ?t})`).
 fn supplied_formula(
     tree: &Syntax,
     input: &Syntax,
@@ -186,7 +186,7 @@ fn lowered(
         return Err((
             Path::new(),
             Error::Refused(format!(
-                "{tree} has named parts: a select takes a fact and its premises"
+                "{tree} is applied to a struct: a select takes a fact and its premises"
             )),
         )
             .into());

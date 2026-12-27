@@ -90,7 +90,7 @@ const HAND_WRITTEN: &str = r#"(claim (:list/rows any) {:the :app.list/rows :card
 (deduce {:when   #{(?list :list/item {?position ?todo})
                    (?todo :todo/title ?title :todo/status ?status)
                    (?row = [:li [:span ?status] ?title])}
-         :assert #{(?list :list/rows (list ?row by: ?position))}})
+         :assert #{(?list :list/rows (list ?row :by ?position))}})
 (claim (:list/view {:html any}) {:the :app.list/view})
 (view/html (?list :list/view ?view)
   (?list :list/rows ?rows)

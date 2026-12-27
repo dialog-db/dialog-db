@@ -1403,7 +1403,7 @@ fn folding(
         lifted.claims.push(claim);
         lifted.rules.push(rule);
         // A select reporting the fold answers it as the relation
-        // folded, `(app.board b:1 score: 2)`.
+        // folded, `(app.board {:of b:1 :score 2})`.
         if let Some((domain, name)) = relations
             .claims(named)
             .first()
@@ -1437,6 +1437,7 @@ fn folding(
 fn placed(tree: Syntax, name: &str, value: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(found) if found == name => value.clone(),
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => tree,
         Syntax::Application(operator, mut operand) => {
             operand.items = operand
                 .items
@@ -1537,6 +1538,7 @@ pub(super) fn unnamed(tree: &Syntax) -> Syntax {
 fn renamed(tree: Syntax, from: &str, to: &str) -> Syntax {
     match tree {
         Syntax::Variable(name) if name == from => Syntax::Variable(to.to_string()),
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => tree,
         Syntax::Application(operator, mut operand) => {
             operand.items = operand
                 .items

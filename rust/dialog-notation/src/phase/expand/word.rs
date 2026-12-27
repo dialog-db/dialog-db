@@ -112,7 +112,7 @@ fn parts(operand: &Parameters) -> Option<Parts<'_>> {
 }
 
 /// Refused where `operand`, of `form`, has a part written with a name,
-/// `(concept head name: x)`: what `form` becomes has no place for it.
+/// `(concept {:of head :name x})`: what `form` becomes has no place for it.
 fn unnamed(form: &Syntax, operand: &Parameters) -> Result<(), Refused> {
     match operand.terms.iter().next() {
         Some((label, item)) => Err(refused(form, crate::pattern::named_part(label, item))),

@@ -708,7 +708,7 @@ impl<'a, E: Writer> Session<'a, E> {
 
 /// A single-layer read of `item`'s title, as the select answers it.
 fn titled(item: &str, title: &str) -> Vec<String> {
-    vec![format!(r#"(app.todo {item} title: "{title}")"#)]
+    vec![format!(r#"(app.todo {{:of {item} :title "{title}"}})"#)]
 }
 
 fn pair(title: &str, source: &str) -> (String, String) {
@@ -767,7 +767,7 @@ async fn interaction_table<E: Writer>(at: &mut Session<'_, E>) -> Result<Table> 
             "(select (:memory claim-one {{:the :app.todo/done :of {t} :is ?done}}))"
         ))
         .await?,
-        [format!("(app.todo {t} done: false)")],
+        [format!("(app.todo {{:of {t} :done false}})")],
         "Base holds T open"
     );
     at.create("draft", 2.0).await?;
@@ -2435,7 +2435,7 @@ async fn it_takes_typed_text_as_a_value_and_never_as_notation() -> Result<()> {
         assert_eq!(
             at.title_in(":memory", &t).await?,
             [format!(
-                "(app.todo {t} title: {})",
+                "(app.todo {{:of {t} :title {}}})",
                 dialog_notation::Syntax::Constant(dialog_corpus::Value::String(typed.into()))
             )],
             "{typed:?} is the title"
@@ -3280,7 +3280,10 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
             at.rows(&done_in(":memory")).await?,
             at.rows(&done_in("memory:draft")).await?
         ),
-        (vec![format!("(app.todo {t} done: false)")], Vec::new()),
+        (
+            vec![format!("(app.todo {{:of {t} :done false}})")],
+            Vec::new()
+        ),
         "row b: T's status is Base's; draft holds none"
     );
     assert_eq!(
@@ -3420,8 +3423,8 @@ async fn it_runs_the_milestone_1_demo() -> Result<()> {
             at.rows(&done_in("memory:review")).await?,
         ),
         (
-            vec![format!("(app.todo {t} done: false)")],
-            vec![format!("(app.todo {t} done: true)")],
+            vec![format!("(app.todo {{:of {t} :done false}})")],
+            vec![format!("(app.todo {{:of {t} :done true}})")],
             Vec::new(),
         ),
         "step 3: the tick lands in draft alone"

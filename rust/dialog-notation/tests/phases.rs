@@ -787,7 +787,7 @@ fn it_compiles_the_primitive_forms_to_the_rules_the_written_ones_compile_to() ->
                           {:the :demo.grocery/row :of ?item
                            :is {:html [:li
                                        [:input {:type "checkbox" :checked ?done
-                                                :on/change (grocery/toggle! item: ?item)}]
+                                                :on/change (grocery/toggle! {:item ?item})}]
                                        ?name]}})}})"#,
     )?;
     assert_eq!(primitive, written);
@@ -1152,7 +1152,7 @@ async fn it_tells_a_member_named_as_a_type_word_from_a_dictionary() -> Result<()
     let dictionary =
         one("(claim (:doc/index {text entity}) {:the :demo.doc.index :cardinality :one})");
     // The reader reads the record the name is applied to as the call of
-    // its fields, `(:doc/meta text: text)`; the claim shows it back as
+    // its fields, `(:doc/meta {:text text})`; the claim shows it back as
     // the record, and the dictionary as the dictionary.
     let shown = |claim: &Syntax| -> Result<String> {
         Ok(phase::Claim::read(claim)

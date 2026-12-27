@@ -720,7 +720,7 @@ fn fresh(form: &Syntax) -> String {
 
 /// The children of `node`, each with the step to it, in the order
 /// [`parts_of`] takes them.
-pub(super) fn children(node: &Syntax) -> Vec<(Segment, &Syntax)> {
+pub(crate) fn children(node: &Syntax) -> Vec<(Segment, &Syntax)> {
     let mut next = Vec::new();
     match node {
         Syntax::Application(operator, operand) => {
@@ -1852,7 +1852,7 @@ pub(crate) fn owned(claims: &[Syntax], core: &Core) -> Option<Syntax> {
         .cloned()
 }
 
-/// The refusal of `premise`, `(?x = markup)`, or `(== ?x is: markup)` as
+/// The refusal of `premise`, `(?x = markup)`, or `(== {:of ?x :is markup})` as
 /// a query's body writes it, where its markup holds a handler no view
 /// holds ([`unheld`]); none for any other premise.
 pub(crate) fn unheld_handler(premise: &Syntax) -> Option<Error> {

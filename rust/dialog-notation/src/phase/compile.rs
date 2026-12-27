@@ -375,6 +375,7 @@ pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>
 fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(variable) if variable == name => by.clone(),
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => tree.clone(),
         Syntax::Application(operator, operand) => Syntax::Application(
             Box::new(substitute(operator, name, by)),
             Parameters {
@@ -690,7 +691,7 @@ pub(crate) fn position(key: &Syntax) -> Option<String> {
 }
 
 /// The fact `fact`, a read or a write, as the engine
-/// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`. An
+/// reads one: `(demo.grocery {:of ?item :done (:one (:boolean ?done))})`. An
 /// entry at any key, `{_ ?x}`, is read at a variable named for its domain,
 /// so that a row can say which.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
@@ -901,7 +902,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
 }
 
 /// A formula, a constraint or a type as the engine reads one:
-/// `(?d boolean-not ?f)` is `(:boolean-not ?d is: ?f)`.
+/// `(?d boolean-not ?f)` is `(:boolean-not {:of ?d :is ?f})`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
     let tree = premise.form();
     let label = |word: &str| syntax::entity(&format!("{word}:")).map(Syntax::Constant);
