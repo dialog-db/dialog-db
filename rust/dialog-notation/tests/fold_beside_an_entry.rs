@@ -17,11 +17,11 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-(claim :e/at* :the xyz.e/at :as integer)
+(claim :e/at :the xyz.e/at :as integer)
 (claim :p/lo :the xyz.p/lo :as integer)
-(claim :app/best* :the xyz.best :as {text integer})
+(claim :app/best :the xyz.best :as {text integer})
 (claim :app/top :the xyz.app/top :as integer)
-(claim :rule/quarantined* :the dialog.rule/quarantined :as entity)
+(claim :rule/quarantined :the dialog.rule/quarantined :as entity)
 "#;
 
 /// Not in their order, so that the newest is neither the greatest nor the

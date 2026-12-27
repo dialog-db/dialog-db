@@ -21,11 +21,11 @@ mod session;
 
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :t/level* :the mx.t/level :as [:low :mid :high])
-    (claim :t/only* :the mx.t/only :as [:done])
-    (claim :t/any* :the mx.t/any :as entity)
-    (claim :t/size* :the mx.t/size :as natural)
-    (claim :o/any* :the mx.o/any :as any)
+const CLAIMS: &str = "(claim :t/level :the mx.t/level :as [:low :mid :high])
+    (claim :t/only :the mx.t/only :as [:done])
+    (claim :t/any :the mx.t/any :as entity)
+    (claim :t/size :the mx.t/size :as natural)
+    (claim :o/any :the mx.o/any :as any)
     (claim :o/pick :the mx.o/pick :as {:v any})
     (claim :o/ranked :the mx.o/ranked :as {:rank any :v any})
     (claim :o/case :the mx.o/case :as [:low :mid])
@@ -158,7 +158,7 @@ async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
             "(claim :s/seeding :the mx.s/seeding :as boolean)
              (claim :s/held :the mx.s/held :as boolean)
              (claim :s/known :the mx.s/known :as boolean)
-             (claim :s/case* :the mx.s/case :as {:rank natural :state entity})
+             (claim :s/case :the mx.s/case :as {:rank natural :state entity})
              (claim :s/picked :the mx.s/picked :as {:rank natural :state entity})
              (claim :s/state :the mx.s/state :as [:seeding :held :remote])
              (assert (?s :s/case* {:rank 0 :state :seeding}) (?s :s/seeding true :in _))
@@ -199,8 +199,8 @@ async fn it_elects_the_first_case_that_holds_by_a_number() -> Result<()> {
 async fn it_runs_a_peers_rule_that_elects_by_the_names() -> Result<()> {
     let rule = "(assert (?t :o/pick {:v (max ?p)}) (?t :t/level* ?p))";
     let pick = "(claim :o/pick :the mx.o/pick :as {:v any})";
-    let entities = format!("(claim :t/level* :the mx.t/level :as entity) {pick}");
-    let listing = format!("(claim :t/level* :the mx.t/level :as [:low :mid :high]) {pick}");
+    let entities = format!("(claim :t/level :the mx.t/level :as entity) {pick}");
+    let listing = format!("(claim :t/level :the mx.t/level :as [:low :mid :high]) {pick}");
     let (mut peer, mut here) = Notebook::open_two().await?;
     peer.submit(&entities).await?;
     peer.submit(rule).await?;

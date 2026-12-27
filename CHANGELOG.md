@@ -2175,40 +2175,6 @@ read.
   takes no record of a relation, so a form that writes one is refused:
   submit the rule again and retract the old one.
 
-### A list pattern says what each item of a list is
-
-A list pattern (`dialog-query`, `ListPattern`) may give a pattern for each
-item its run takes, in place of a variable for the run:
-`[?first, ...each {sku: ?skus, count: ?counts}]` matches a list every item of
-which, after the first, is such a record, and binds `?skus` and `?counts`
-each to a list, of what it took of each item in order, the empty list where
-there are none. Built, it is the pattern once for each place of the lists its
-variables hold. Before, a rule could read the items of a list only one place
-at a time.
-
-What this changes for you:
-
-- New: `ListPattern::with_each` and `ListPattern::each`. A variable written
-  twice in the pattern takes one value of an item; a run inside it takes a
-  list of lists. Last items may follow it (`with_after`).
-- A list whose variables hold lists of different lengths, or no list, builds
-  no value, and the row is dropped, as with a rest that is no map. A pattern
-  for each item that names no variable matches and is never built: like a
-  blank, it makes the pattern no constant (`Pattern::has_blank`,
-  `is_constant`, `is_bound`).
-- A variable inside such a pattern is typed as the list it holds; what it
-  takes of one item is matched untyped.
-- The notation writes it `[... PATTERN]`, in a read, a constraint and a
-  head: `(deduce (?o :order/skus ?skus) (?o :order/lines [... {:sku
-  ?skus}]))`, and `[?head ... [?id ?quantity]]`.
-- A rule that holds one stores it under `each` in place of `...` in the
-  pattern's wire form, and the rule's identity covers it.
-
-Why: reading or building every item of a list (the lines of an order, the
-parts of a call) had no form short of a rule for each length. The syntax
-rules need it for a pattern or a template written once for each part, and
-any rule over a list of records needs it as much.
-
 ### Breaking: the greatest or the least of a listing's cases is refused
 
 [#2153](https://github.com/dialog-db/dialog-db/pull/2153), for [#1195](https://github.com/dialog-db/dialog-db/issues/1195).
@@ -2253,6 +2219,40 @@ leaves its meaning open.
   runs as it did, by their names, and an older release reads it. Its text is
   refused when it is submitted again: write it with numbers, and retract the
   stored one. Nothing reports such a rule yet, one a peer wrote included.
+
+### A list pattern says what each item of a list is
+
+A list pattern (`dialog-query`, `ListPattern`) may give a pattern for each
+item its run takes, in place of a variable for the run:
+`[?first, ...each {sku: ?skus, count: ?counts}]` matches a list every item of
+which, after the first, is such a record, and binds `?skus` and `?counts`
+each to a list, of what it took of each item in order, the empty list where
+there are none. Built, it is the pattern once for each place of the lists its
+variables hold. Before, a rule could read the items of a list only one place
+at a time.
+
+What this changes for you:
+
+- New: `ListPattern::with_each` and `ListPattern::each`. A variable written
+  twice in the pattern takes one value of an item; a run inside it takes a
+  list of lists. Last items may follow it (`with_after`).
+- A list whose variables hold lists of different lengths, or no list, builds
+  no value, and the row is dropped, as with a rest that is no map. A pattern
+  for each item that names no variable matches and is never built: like a
+  blank, it makes the pattern no constant (`Pattern::has_blank`,
+  `is_constant`, `is_bound`).
+- A variable inside such a pattern is typed as the list it holds; what it
+  takes of one item is matched untyped.
+- The notation writes it `[... PATTERN]`, in a read, a constraint and a
+  head: `(deduce (?o :order/skus ?skus) (?o :order/lines [... {:sku
+  ?skus}]))`, and `[?head ... [?id ?quantity]]`.
+- A rule that holds one stores it under `each` in place of `...` in the
+  pattern's wire form, and the rule's identity covers it.
+
+Why: reading or building every item of a list (the lines of an order, the
+parts of a call) had no form short of a rule for each length. The syntax
+rules need it for a pattern or a template written once for each part, and
+any rule over a list of records needs it as much.
 
 ### A `coalesce` refuses a blank as its fallback
 

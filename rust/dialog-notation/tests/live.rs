@@ -395,7 +395,7 @@ async fn it_keeps_a_select_of_a_premise_election_standing() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (_, diagnostics) = notebook
         .submit(
-            "(claim :account/status* :the xyz.account/status
+            "(claim :account/status :the xyz.account/status
                :as entity)
              (claim :account/standing :the xyz.account/standing :as {:status entity})
              (assert (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))",

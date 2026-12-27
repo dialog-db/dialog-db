@@ -103,8 +103,8 @@ async fn it_concludes_no_other_case_however_the_value_comes() -> Result<()> {
     let claims = "(claim :c/on :the xyz.c/on :as text)
         (claim :c/s :the xyz.c/s :as [:done :todo]) (claim :c/other :the xyz.c/s :as [:done :huge])
         (claim :c/r :the xyz.c/r :as {:m [:done :todo]}) (claim :c/r2 :the xyz.c/r :as {:m [:done :huge]})
-        (claim :c/k* :the xyz.c.k :as {text [:done :todo]}) (claim :c/k2* :the xyz.c.k :as {text [:done :huge]})
-        (claim :c/many* :the xyz.c/many :as any)
+        (claim :c/k :the xyz.c.k :as {text [:done :todo]}) (claim :c/k2 :the xyz.c.k :as {text [:done :huge]})
+        (claim :c/many :the xyz.c/many :as any)
         (claim :c/any :the xyz.c/any :as any) (claim :c/list :the xyz.c/list :as any)
         (claim :c/none :the xyz.c/none :as [:done :todo])
         (claim :out/s :the xyz.out/s :as [:done :todo])";
