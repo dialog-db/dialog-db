@@ -156,6 +156,10 @@ mod cycle_growth_tests;
 #[cfg(test)]
 mod cycle_pick_tests;
 #[cfg(test)]
+mod cycle_type_tests;
+#[cfg(test)]
+mod cycle_way_tests;
+#[cfg(test)]
 mod derived_optional_tests;
 #[cfg(test)]
 mod derived_standing_tests;
