@@ -39,8 +39,8 @@ differs from a new one. Tags: `own`, a rule reads the entry it concludes; `var`,
 a variable key; `q` and three digits, whether `E`, `R` and `P` set a rule aside.
 
 - `E/P`, `E/whole`, `P/whole` and `LIVE` are always a bug.
-- `E/R` is a bug where the tag ends in `q000`. With a rule set aside it can be
-  the verdict that differs: a rule that reads the entry it concludes is exempt
+- `E/R` is a bug where the tag has neither `own` nor `var`, or ends in `q000`.
+  Otherwise it can be the verdict that differs: a rule that reads the entry it concludes is exempt
   as an entry and not as a relation, and a rule with a variable key is five
   rules as relations. Read those by hand.
 
