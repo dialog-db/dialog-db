@@ -91,9 +91,16 @@ pub struct Fold<G, Q> {
 impl<G: Application, Q: Application> Fold<G, Q> {
     /// Fold the rows of `inputs` with `reduce`, one row for each row of
     /// `groups`. The grouping fields of `reduce` are variables both
-    /// queries bind; an input row joins the group row it agrees with on
-    /// them. A group no input row joins is folded over inputs that are
-    /// all absent.
+    /// queries bind. An input row joins a group row where the two agree on
+    /// every name both bind, a grouping field or not. A group that no input
+    /// row has the grouping fields of is folded over inputs that are all
+    /// absent.
+    ///
+    /// So a group whose inputs have its grouping fields and differ from it in
+    /// another name is lost: it has no row, and no error says so. The inputs
+    /// may be a fold, and then the names `reduce` gives its folds are among
+    /// what it binds: one named as a variable of `groups` is compared with
+    /// it, a set of values with one of them. Give it a name of its own.
     ///
     /// The fold is over the distinct combinations of the variables the two
     /// queries answer ([`Application::binds`], [`Reduce::over`]): however many
@@ -101,14 +108,6 @@ impl<G: Application, Q: Application> Fold<G, Q> {
     /// once. So a sum of salaries is over the people where `inputs` answers
     /// the person too, and over the salaries where it answers only those. A
     /// query that does not say what it answers has each row counted.
-    ///
-    /// A fold read by another query, as the inputs of a fold around it are,
-    /// is joined with that query's rows on every name both bind: the grouping
-    /// fields and the names `reduce` gives its folds alike. All of them must
-    /// agree. A fold named as a variable the other query binds is compared
-    /// with that variable's value, a set of values with one of them, and
-    /// where they differ there is no row and no error: give it a name of its
-    /// own.
     pub fn new(groups: G, inputs: Q, reduce: Reduce) -> Self {
         let reduce = match (groups.binds(), inputs.binds()) {
             (Some(groups), Some(inputs)) => {
@@ -269,9 +268,11 @@ impl<G, Q> Fold<G, Q> {
     }
 
     /// Fold the group rows `groups`, each joined with the input rows
-    /// `inputs` gives for its [`key`](Self::key), or, where it gives
-    /// none, with each input absent, by [`Reduce::fold`]: one folded row
-    /// for each key among `groups` that some joined row is left for.
+    /// `inputs` gives for its [`key`](Self::key) that agree with it on every
+    /// other name both bind, or, where it gives none, with each input
+    /// absent, by [`Reduce::fold`]: one folded row for each key among
+    /// `groups` that some joined row is left for, and none for a key whose
+    /// inputs all disagree.
     ///
     /// This is the whole of a fold: [`evaluate`](Application::evaluate)
     /// calls it once with every group, and a subscription of a fold
