@@ -1115,6 +1115,23 @@ What this changes for you:
 
 Why: a plain `?nick` skipped whoever had none and did not say so.
 
+### A sync keeps a commit that lands while it merges a layer
+
+[#2015](https://github.com/dialog-db/dialog-db/pull/2015).
+
+`Stack::sync` merges a `memory:<name>` layer that two replicas wrote, and points
+the primary at the merge. A commit into that layer that landed between the two
+was lost: it had succeeded, and no read of the layer gave it any more. Now the
+sync merges the layer again at the head the commit left.
+
+What this changes for you:
+
+- Nothing to change. A sync that no commit overtakes reads and waits for what it
+  did.
+- A row lost this way before does not come back by itself. Write it again.
+
+Why: a commit that has succeeded is kept.
+
 ### Breaking: a macro says which keys of what it asserts may be missing
 
 [#1685](https://github.com/dialog-db/dialog-db/issues/1685).
@@ -2882,6 +2899,31 @@ finish reading.
 
 - Nothing is rewritten. What an older replica holds reads as before, and it
   reads what this release writes, at the cost it had.
+
+### A commit lands on a head whose revision record cannot be read
+
+[#2020](https://github.com/dialog-db/dialog-db/pull/2020), for [#2009](https://github.com/dialog-db/dialog-db/issues/2009).
+
+A commit reads the record of the revision it stands on, to carry its skip links
+along. Where a peer had published a head whose record cannot be read, a replica
+that adopted it could not commit: the record's value was held nowhere, its
+signature was not its issuer's, or its bytes were no record's.
+
+What this changes for you:
+
+- The commit lands, without skip links. Its own record is sound, and the commit
+  after it carries links as always.
+- `Download::QueriedRanges` reads that record during the pull, and no longer
+  refuses the pull for it.
+- `History::revision_record` on a tree answers `None` where the record's value
+  is held nowhere. It answered `InvalidValue`. So `novelty` and `context_of` name the
+  revision as missing, `log` ends there, and `common_ancestor` answers
+  `IncompleteHistory`, as where the record was never replicated. A record with a
+  bad signature is still refused with `InvalidSignature`.
+- A store that fails to answer is an error, as before.
+
+Why: a peer wrote that record, and what a peer wrote may not stop a replica from
+committing. The links make a walk shorter and decide nothing.
 
 ### A field that may be missing is missing for every read of its type
 
