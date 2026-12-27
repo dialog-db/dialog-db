@@ -173,13 +173,18 @@ pub(crate) fn watch<T: Typed>(
     let Some(kind) = interval(term) else {
         return;
     };
+    // Nothing is changed in the common read, a scan whose value is named.
+    if let (true, Some(name)) = (scans, term.name()) {
+        bounds.push(TypeOf::new(Term::<Any>::var(name), kind));
+        return;
+    }
     let name = term.name().unwrap_or(blank).to_string();
-    bounds.push(TypeOf::new(Term::<Any>::var(name.clone()), kind.clone()));
-    let kind = match scans {
-        true => kind,
+    let read = match scans {
+        true => kind.clone(),
         false => kind.without_interval(),
     };
-    *term = Term::<T>::var(name).with_kind(kind);
+    *term = Term::<T>::var(name.as_str()).with_kind(read);
+    bounds.push(TypeOf::new(Term::<Any>::var(name), kind));
 }
 
 /// The rows of a query asked by itself that hold every one of `bounds`. A
