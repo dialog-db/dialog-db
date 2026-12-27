@@ -142,7 +142,7 @@ mod word;
 mod write;
 
 pub use error::{BuildError, CanonicalError, Part, ReadError, Unsayable, WriteError};
-pub use lower::{LowerError, Lowered, Place};
+pub use lower::{LowerError, Lowered, OfSyntax, Place};
 pub use named::{NamedDefinition, NamedError, SIZE, VERSION, names_definition, version_of};
 pub use names::{Claimed, Names};
 pub use word::{NodeWord, TypeWord};

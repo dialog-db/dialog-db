@@ -328,26 +328,35 @@ fn it_refuses_what_the_engine_does_not_run() {
         "?1",
     ));
 
-    // What a rule about syntax alone says.
-    for held in [
-        "(_ dialog/claim-one {:the :a/c :of ?0 :is (count ?2)})",
-        "(_ dialog/claim-many {:the :a/c :of ?0 :is (distinct ?2)})",
-        "(keyword ?1)",
-        "(unless (keyword ?1))",
-        "(_ dialog/claim-one {:the :a/c :of ?0 :is `(a ... (b ?2))})",
-        "(_ dialog/claim-one {:the :a/c :of ?0 :is `(... ?2 b)})",
-        "(_ dialog/claim-one {:the :a/c :of ?0 :is `(a #{?2 1})})",
-        "(_ dialog/claim-one {:the :a/c :of ?0 :is `(a {?2 ?3})})",
-        "(_ dialog/claim-one {:the :a/c :of ?0 :is `(a {:k ?4 ... {?2 ?3}})})",
+    // What a rule about syntax alone says, wherever it stands.
+    let of_a = |held: &str| format!("(_ dialog/claim-one {{:the :a/c :of ?0 :is {held}}})");
+    for (held, said) in [
+        (of_a("(count ?2)"), OfSyntax::Gathered),
+        (of_a("(distinct ?2)"), OfSyntax::Gathered),
+        ("(keyword ?1)".into(), OfSyntax::Node),
+        ("(unless (keyword ?1))".into(), OfSyntax::Node),
+        (of_a("`(a ... (b ?2))"), OfSyntax::Spread),
+        (of_a("`(... ?2 b)"), OfSyntax::Spread),
+        (of_a("`(a #{?2 1})"), OfSyntax::Set),
+        (of_a("`(a {?2 ?3})"), OfSyntax::Entry),
+        (of_a("`(a {:k ?4 ... {?2 ?3}})"), OfSyntax::Entry),
     ] {
+        let error = when(&held);
         assert!(
-            matches!(when(held), LowerError::OfSyntax(_)),
-            "{held}: {}",
-            when(held)
+            matches!(&error, LowerError::OfSyntax { what, .. } if *what == said),
+            "{held}: {error}"
         );
     }
-    for written in ["`(a #{?1 1})", "`(... ?1 b)", "`(a #{?1})"] {
-        assert!(matches!(is(written), LowerError::OfSyntax(_)), "{written}");
+    for (written, said) in [
+        ("`(a #{?1 1})", OfSyntax::Set),
+        ("`(... ?1 b)", OfSyntax::Spread),
+        ("`(a {?1 1})", OfSyntax::Entry),
+    ] {
+        let error = is(written);
+        assert!(
+            matches!(&error, LowerError::OfSyntax { what, .. } if *what == said),
+            "{written}: {error}"
+        );
     }
     let Definition::Deduce(mut named) = definition(&concluding(one, "`(:a/c ?1)")) else {
         panic!("a deduction");
@@ -358,10 +367,13 @@ fn it_refuses_what_the_engine_does_not_run() {
         kind: Value::Boolean(true),
     };
     named.names.insert("a/c".into(), vec![claimed]);
-    assert_eq!(
-        Definition::Deduce(named).lower().map(|_| ()),
-        Err(LowerError::OfSyntax("`:names`".into()))
-    );
+    assert!(matches!(
+        Definition::Deduce(named).lower(),
+        Err(LowerError::OfSyntax {
+            what: OfSyntax::Names,
+            ..
+        })
+    ));
 
     let place = |error: LowerError| match error {
         LowerError::Misplaced { place, .. } => place,

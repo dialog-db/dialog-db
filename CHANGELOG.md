@@ -112,9 +112,11 @@ What this changes for you:
 - Only a quotient of whole numbers built in Rust is refused, with
   `Unsayable::WholeQuotient`, and nothing an author can write is: the quotient
   of the notation divides whole numbers too, and reads each as a float.
-- What only a rule about syntax says, such as `:names`, `(count ?0)` in a read
-  or a set, is refused with `LowerError::OfSyntax`: a compile runs such a rule
-  and no query does.
+- What only a rule about syntax says is refused with `LowerError::OfSyntax`,
+  since a compile runs such a rule and no query does: `:names`, a read of every
+  value at once as `(?p :app/tag* (count ?n))`, the kind of a node as `(keyword
+  ?part)`, a set of parts as `#{(assert ?fact)}`, `...` before a part as
+  `(app/do ... (assert ?fact) ?last)`, and an entry of any key as `{?key ?value}`.
 
 Why: a rule is to be stored as its definition, and what is stored has to run.
 

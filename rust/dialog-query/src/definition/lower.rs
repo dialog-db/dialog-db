@@ -173,6 +173,36 @@ impl fmt::Display for Place {
     }
 }
 
+/// What a definition says in a rule about syntax alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OfSyntax {
+    /// `:names`, what the names its templates write mean.
+    Names,
+    /// `(count ?0)` or `(distinct ?0)` in a fact that is read.
+    Gathered,
+    /// `(keyword ?0)`, the kind of a node.
+    Node,
+    /// `#{?0}`, a set of parts.
+    Set,
+    /// `(... ?0 b)`, a `...` before a part.
+    Spread,
+    /// `{?0 ?1}`, an entry of any key.
+    Entry,
+}
+
+impl fmt::Display for OfSyntax {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            OfSyntax::Names => "`:names`, what the names of a template mean",
+            OfSyntax::Gathered => "every value read at once, as in `(?p :app/tag* (count ?n))`",
+            OfSyntax::Node => "the kind of a node, as in `(keyword ?part)`",
+            OfSyntax::Set => "a set of parts, as in `#{(assert ?fact)}`",
+            OfSyntax::Spread => "`...` before a part, as in `(app/do ... (assert ?fact) ?last)`",
+            OfSyntax::Entry => "an entry of any key, as in `{?key ?value}`",
+        })
+    }
+}
+
 /// Why a definition is no rule the engine runs.
 #[derive(Clone, Debug, PartialEq, Error)]
 pub enum LowerError {
@@ -257,10 +287,17 @@ pub enum LowerError {
         /// The cell.
         cell: String,
     },
-    /// What a rule about syntax alone says, which a compile reads and no query
-    /// runs: how a form is taken apart, and what the names it writes mean.
-    #[error("{0} is said in a rule about syntax alone, which a compile runs and no query does")]
-    OfSyntax(String),
+    /// What a rule about syntax alone says, which a compile runs and no query
+    /// does: how a form is taken apart, and what the names it writes mean.
+    #[error(
+        "{found} has {what}, which only a rule about syntax says: a compile runs it, and no query does"
+    )]
+    OfSyntax {
+        /// Which of them.
+        what: OfSyntax,
+        /// The premise, or the shape, that says it.
+        found: String,
+    },
     /// The name of a relation the engine does not take.
     #[error("{relation} names no relation: {reason}")]
     Relation {
@@ -332,7 +369,7 @@ impl Definition {
 impl Deduce {
     fn lower(&self) -> Result<DeductiveRule, LowerError> {
         if !self.names.is_empty() {
-            return Err(LowerError::OfSyntax("`:names`".into()));
+            return of_syntax_alone(OfSyntax::Names, "the rule".into());
         }
         no_syntax(&self.when, &[&self.assert])?;
         let mut rule = self.clone();
@@ -593,28 +630,9 @@ fn name_blanks(members: &mut [Member], taken: &mut BTreeSet<String>) {
 /// Refuses what a rule about syntax alone says, wherever it stands: a reading
 /// of every value at once, the kind of a node, and a shape of a form's parts.
 fn no_syntax(members: &[Member], writes: &[&Vec<Write>]) -> Result<(), LowerError> {
-    fn plain(shape: &Shape) -> bool {
-        match shape {
-            Shape::Term(_) => true,
-            Shape::Record {
-                entries,
-                each,
-                rest,
-            } => {
-                each.is_none()
-                    && entries.iter().all(|(_, held)| plain(held))
-                    && matches!(rest.as_deref(), None | Some(Shape::Term(_)))
-            }
-            Shape::Tuple(items) | Shape::List(items) => items.first.iter().all(plain),
-            Shape::Set(_) | Shape::Spread(_) => false,
-            Shape::Optional(held) => plain(held),
-        }
-    }
     let mut found = BTreeSet::new();
     let mut see = |shape: &Shape| {
-        if !plain(shape) {
-            found.insert(spelled_shape(shape));
-        }
+        found.extend(of_syntax(shape).map(|what| (what, spelled_shape(shape))));
     };
     let mut premises = BTreeSet::new();
     for member in members {
@@ -630,8 +648,11 @@ fn no_syntax(members: &[Member], writes: &[&Vec<Write>]) -> Result<(), LowerErro
                 see(&formula.output);
             }
             Premise::Typed(_) => {}
-            Premise::Gathered(_) | Premise::Node { .. } => {
-                premises.insert(spelled_premise(premise));
+            Premise::Gathered(_) => {
+                premises.insert((OfSyntax::Gathered, spelled_premise(premise)));
+            }
+            Premise::Node { .. } => {
+                premises.insert((OfSyntax::Node, spelled_premise(premise)));
             }
         }
     }
@@ -642,8 +663,33 @@ fn no_syntax(members: &[Member], writes: &[&Vec<Write>]) -> Result<(), LowerErro
     }
     // The least of them, so that no order of the premises shows.
     match premises.into_iter().chain(found).next() {
-        Some(found) => Err(LowerError::OfSyntax(found)),
+        Some((what, found)) => of_syntax_alone(what, found),
         None => Ok(()),
+    }
+}
+
+fn of_syntax_alone<T>(what: OfSyntax, found: String) -> Result<T, LowerError> {
+    Err(LowerError::OfSyntax { what, found })
+}
+
+/// What `shape` says that only a rule about syntax does.
+fn of_syntax(shape: &Shape) -> Option<OfSyntax> {
+    match shape {
+        Shape::Term(_) => None,
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => {
+            let each = each.as_ref().map(|_| OfSyntax::Entry);
+            let held = entries.iter().filter_map(|(_, held)| of_syntax(held));
+            let rest = rest.as_deref().and_then(of_syntax);
+            held.chain(each).chain(rest).min()
+        }
+        Shape::Tuple(items) | Shape::List(items) => items.first.iter().filter_map(of_syntax).min(),
+        Shape::Set(_) => Some(OfSyntax::Set),
+        Shape::Spread(_) => Some(OfSyntax::Spread),
+        Shape::Optional(held) => of_syntax(held),
     }
 }
 
@@ -817,9 +863,8 @@ impl Body {
                 kind: Some(kind),
             }) => Ok(typed(EngineTerm::var(named(name)), kind_of(kind)?)),
             Premise::Typed(term) => misplaced(Place::Typed, term),
-            Premise::Gathered(_) | Premise::Node { .. } => {
-                Err(LowerError::OfSyntax(spelled_premise(premise)))
-            }
+            Premise::Gathered(_) => of_syntax_alone(OfSyntax::Gathered, spelled_premise(premise)),
+            Premise::Node { .. } => of_syntax_alone(OfSyntax::Node, spelled_premise(premise)),
         }
     }
 
@@ -1728,14 +1773,15 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
     };
     Ok(match shape {
         Shape::Term(term) => leaf(term)?.into(),
-        Shape::Set(_) | Shape::Spread(_) => return Err(LowerError::OfSyntax(spelled_shape(shape))),
+        Shape::Set(_) => return of_syntax_alone(OfSyntax::Set, spelled_shape(shape)),
+        Shape::Spread(_) => return of_syntax_alone(OfSyntax::Spread, spelled_shape(shape)),
         Shape::Record {
             entries,
             each,
             rest: run,
         } => {
             if each.is_some() {
-                return Err(LowerError::OfSyntax(spelled_shape(shape)));
+                return of_syntax_alone(OfSyntax::Entry, spelled_shape(shape));
             }
             let map = MapPattern::new(
                 entries
@@ -1746,7 +1792,7 @@ fn pattern(shape: &Shape) -> Result<Pattern, LowerError> {
             match run {
                 Some(run) => match &**run {
                     Shape::Term(run) => map.with_rest(rest(run)?),
-                    _ => return Err(LowerError::OfSyntax(spelled_shape(shape))),
+                    _ => return of_syntax_alone(OfSyntax::Entry, spelled_shape(shape)),
                 },
                 None => map,
             }
