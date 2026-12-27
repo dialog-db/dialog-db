@@ -15,8 +15,6 @@ use crate::concept::descriptor::ConceptDescriptor;
 use crate::corpus::Value;
 use crate::error::EvaluationError;
 use crate::parameters::Parameters;
-#[cfg(test)]
-use crate::recall::fixpoints;
 use crate::selection::Match;
 use crate::selective::Ranking;
 use crate::session::ProgramAnalysis;
@@ -130,7 +128,8 @@ impl Exit {
     /// What `reading` reads of the concept `query` asks for, by the fixpoint
     /// of the cycle that `rules` found it on in `analysis`, evaluated once a
     /// query. One kept up by a subscription is carried over its changes
-    /// instead.
+    /// instead, and its rows are kept for one read that asks for that
+    /// ([`Descent::keeping`]).
     pub(crate) async fn of<'a, Env>(
         query: &ConceptQuery,
         rules: &ConceptRules,
@@ -147,8 +146,9 @@ impl Exit {
         if let Some(exit) = memo.and_then(|memo| memo.exit(concept, analysis, &reading)) {
             return Ok(exit);
         }
-        #[cfg(test)]
-        fixpoints::note();
+        if let Some(exit) = descent.settled(concept, analysis, &reading) {
+            return Ok(exit);
+        }
         let rows = match rules.continuation() {
             Some(continuation) => continuation.rows(concept, analysis, env, descent).await?,
             None => fixpoint::evaluate_within(concept, analysis, env, descent).await?,
@@ -173,8 +173,9 @@ impl Exit {
             rows,
             by_entity: OnceLock::new(),
         });
-        if let Some(memo) = memo {
-            memo.remember_exit(exit.clone());
+        match memo {
+            Some(memo) => memo.remember_exit(exit.clone()),
+            None => descent.settle(&exit),
         }
         Ok(exit)
     }
@@ -236,7 +237,7 @@ mod tests {
 
     use crate::attribute::AttributeStatement;
     use crate::query::Output as _;
-    use crate::recall::fixpoints;
+    use crate::recall::evaluations;
     use crate::rule::{DeductiveRule, DeductiveRuleDescriptor};
     use crate::session::RuleRegistry;
     use crate::source::test::TestEnv;
@@ -346,13 +347,13 @@ mod tests {
                 )?))
             })
             .collect::<Result<Vec<_>>>()?;
-        fixpoints::take();
+        evaluations::take_settled();
         let rows = Planner::from(premises)
             .plan(&Environment::new())?
             .evaluate(Match::new().seed(), &source)
             .try_vec()
             .await?;
-        let evaluated = fixpoints::take();
+        let evaluated = evaluations::take_settled();
         let mut said = Vec::new();
         for row in rows {
             let of = row.lookup(&Term::<Any>::var("d"))?.content()?;

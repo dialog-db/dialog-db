@@ -2135,10 +2135,15 @@ impl ConceptQuery {
     /// as the terms ask (see [`DEDUCED`] and [`CAUSE`]),
     /// and elected under the field's cardinality or by `ranking`.
     ///
-    /// A relation on a cycle of rules is read by its fixpoint, which
-    /// keeps no deduction or cause of a row: a read asking for either
-    /// there is refused. A `ranking` picks among the rows of the finished
-    /// fixpoint.
+    /// A relation on a cycle of rules is read by its fixpoint, whose rows
+    /// keep neither: they are of a value, however many ways it came to be. A
+    /// read asking for either is made once the cycle is settled, so it is
+    /// answered as one of a relation on no cycle is: from the stored claims
+    /// and the relation's own rules, applied once, whose premises read the
+    /// settled rows. Those are kept for the read
+    /// ([`Descent::keeping`]), which applies the rules for each entity it is
+    /// asked about. A `ranking` picks among the rows of the finished fixpoint,
+    /// or among those candidates.
     pub(crate) fn read_relation<'a, Env, M: Selection + 'a>(
         self,
         rules: ConceptRules,
@@ -2154,22 +2159,9 @@ impl ConceptQuery {
         // A read in a layer no rule concludes in is of stored facts alone, and
         // on no cycle.
         let rules = rules.concluding_in(&LayersRead::of(&self.predicate, Some(&self.terms)));
-        if rules.recursion().is_some() {
-            let asks = self.terms.get(DEDUCED).is_some() || self.terms.get(CAUSE).is_some();
-            if asks {
-                let relation = self
-                    .predicate
-                    .attribute_field()
-                    .map(|(_, field)| field.the().to_string())
-                    .unwrap_or_default();
-                return Box::pin(stream::once(future::ready(Err(EvaluationError::Store(
-                    format!(
-                        "`{relation}` is derived on a cycle of rules, whose rows keep no \
-                         cause or whether they were deduced: an attribute read asking \
-                         for one is not supported there"
-                    ),
-                )))));
-            }
+        let asks = self.terms.get(DEDUCED).is_some() || self.terms.get(CAUSE).is_some();
+        let settled = rules.recursion().is_some();
+        if settled && !asks {
             return match ranking {
                 Some(ranking) => {
                     let descent = descent.root();
@@ -2187,9 +2179,17 @@ impl ConceptQuery {
         // The rows are boxed for the read to hand to its driver, and what
         // reads the relation is held in that box, where it had a box of
         // its own.
-        let descent = descent.root();
+        let descent = match settled {
+            true => descent.keeping(),
+            false => descent.root(),
+        };
         let selection = Input::within(descent.clone(), selection);
-        let identity = self.identity();
+        // A read asking of a cycle has no name on the derivation path: the
+        // settled read of the same relation its rules make is no second turn.
+        let identity = match settled {
+            true => Identity::default(),
+            false => self.identity(),
+        };
         let reading = descent.clone();
         Box::pin(Nested::within(
             descent,

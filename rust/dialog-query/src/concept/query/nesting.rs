@@ -72,9 +72,12 @@
 //! analysis has it. A cycle of reads repeats a concept and a key, since
 //! the keys a program's rules name are finitely many.
 
+use super::exit::{Exit, Exiting};
+use crate::concept::descriptor::ConceptDescriptor;
 use crate::error::EvaluationError;
 use crate::memo::Memo;
 use crate::selection::Match;
+use crate::session::ProgramAnalysis;
 use core::mem::{replace, take};
 use core::pin::Pin;
 use core::ptr::addr_eq;
@@ -193,6 +196,9 @@ struct State<'a> {
     /// The reads handed to the driver, waiting to be advanced. Each
     /// takes itself out of here when dropped.
     waiting: Vec<Arc<dyn Advance<'a> + 'a>>,
+    /// What was read out of the cycles read here, once a read asks for it to
+    /// be kept ([`Descent::keeping`]); `None` until one does.
+    settled: Option<Vec<Arc<Exit>>>,
 }
 
 /// How a read about to be polled is polled.
@@ -296,6 +302,42 @@ impl<'a> Descent<'a> {
     /// This descent, or one of its own where there is none yet.
     pub(crate) fn root(self) -> Self {
         Descent(Some(Self::shared(self.0)))
+    }
+
+    /// [`root`](Self::root), keeping the rows of each cycle of rules read on
+    /// it for the next read of the same: for a read that makes the same ones
+    /// over and over. An evaluation reads one state of the facts and of the
+    /// rules, so what a cycle settled at stays right for as long as it lasts.
+    /// A query keeps the same on its memo, and this is for a read without one:
+    /// a subscription's, whose cycles are carried from poll to poll, or one of
+    /// an environment that remembers nothing.
+    pub(crate) fn keeping(self) -> Self {
+        let shared = Self::shared(self.0);
+        lock(&shared).settled.get_or_insert_default();
+        Descent(Some(shared))
+    }
+
+    /// What `reading` read of `concept`, on a cycle of rules, by `analysis`,
+    /// if that is kept.
+    pub(crate) fn settled(
+        &self,
+        concept: &ConceptDescriptor,
+        analysis: &Arc<ProgramAnalysis>,
+        reading: &Exiting,
+    ) -> Option<Arc<Exit>> {
+        let state = lock(self.0.as_ref()?);
+        let mut kept = state.settled.as_ref()?.iter();
+        let found = kept.find(|exit| exit.answers(concept, analysis, reading));
+        found.cloned()
+    }
+
+    /// Keeps `exit` for [`settled`](Self::settled), where a read asked for
+    /// that.
+    pub(crate) fn settle(&self, exit: &Arc<Exit>) {
+        let Some(shared) = &self.0 else { return };
+        if let Some(settled) = &mut lock(shared).settled {
+            settled.push(exit.clone());
+        }
     }
 
     /// Whether a read has rooted this descent: whether reads polled

@@ -528,26 +528,19 @@ pub(crate) mod evaluations {
     pub(crate) fn take_folded_rows() -> usize {
         FOLDED_ROWS.with(|count| count.replace(0))
     }
-}
-
-/// How many times a cycle of rules was evaluated for a read outside it: what
-/// a test asserts one query does once.
-#[cfg(test)]
-pub(crate) mod fixpoints {
-    use std::cell::Cell;
 
     thread_local! {
-        static COUNT: Cell<usize> = const { Cell::new(0) };
+        static SETTLED: Cell<usize> = const { Cell::new(0) };
     }
 
-    /// Note one evaluation.
-    pub(crate) fn note() {
-        COUNT.with(|count| count.set(count.get() + 1));
+    /// Note that a cycle of rules was evaluated to its fixpoint.
+    pub(crate) fn note_settled() {
+        SETTLED.with(|count| count.set(count.get() + 1));
     }
 
-    /// The evaluations noted since the last take.
-    pub(crate) fn take() -> usize {
-        COUNT.with(|count| count.replace(0))
+    /// The fixpoints evaluated since the last take.
+    pub(crate) fn take_settled() -> usize {
+        SETTLED.with(|count| count.replace(0))
     }
 }
 
