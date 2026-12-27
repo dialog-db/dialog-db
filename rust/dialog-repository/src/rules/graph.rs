@@ -194,7 +194,9 @@ impl RuleEdit {
                 (_, Some(Self::Unread)) => return None,
                 (Change::Assert(_, Cardinality::Many), edit) => edit,
                 (Change::Assert(..) | Change::AssertThrough(..), _) => return None,
-                (Change::Retract(_), edit) => edit.map(|_| Self::Withdrawn),
+                (Change::Retract(_) | Change::RetractThrough(..), edit) => {
+                    edit.map(|_| Self::Withdrawn)
+                }
             };
             if indexed.last() == Some(&of) {
                 indexed.pop();

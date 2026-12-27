@@ -502,10 +502,10 @@ pub const FORMS: [&str; 22] = [
     "quote",
     "quasiquote",
     "distinct",
-    "dialog/position",
-    "syntax/read",
-    "syntax/expand",
-    "syntax/analyze",
+    "position",
+    "syntax-read",
+    "syntax-expand",
+    "syntax-analyze",
 ];
 
 /// Whether a document may not name `name`, a relation or an attribute
@@ -961,13 +961,34 @@ fn made<'a>(
             if let Some(note) = note.as_mut() {
                 note.order = order;
             }
-            let application = Syntax::Application(Box::new(operator?), operand);
+            let operator = operator?;
+            shorten(&operator, &mut operand);
+            let application = Syntax::Application(Box::new(operator), operand);
             match relations.is_empty() {
                 true => application,
                 false => Syntax::Said(Box::new(application), relations),
             }
         }
     })
+}
+
+/// Writes the name of a relation of syntax short where it is the relation of a
+/// fact of `subject`: `:dialog/syntax-form` is `:syntax-form`. A keyword anywhere
+/// else is data.
+fn shorten(subject: &Syntax, operand: &mut Parameters) {
+    if matches!(subject, Syntax::Reference(_)) {
+        return;
+    }
+    for relation in operand.items.iter_mut().step_by(2) {
+        let name = relation
+            .as_label()
+            .and_then(|name| name.strip_prefix(dialog_query::formula::name::NAMESPACE))
+            .filter(|name| name.starts_with("syntax-"))
+            .map(str::to_string);
+        if let Some(name) = name {
+            *relation = crate::phase::keyword(&name);
+        }
+    }
 }
 
 impl TryFrom<&Form> for Syntax {
@@ -2379,10 +2400,7 @@ mod tests {
                 "(xyz.todo/title {:of todo:1 :is \"Milk\"})",
                 "(xyz.todo/title todo:1 is: \"Milk\")",
             ),
-            (
-                "(dialog/position {:of ?b :after ?a})",
-                "(dialog/position ?b after: ?a)",
-            ),
+            ("(position {:of ?b :after ?a})", "(position ?b after: ?a)"),
             ("(f {:this ?t})", "(f this: ?t)"),
         ] {
             let (trees, written) = crate::parse_written(structured)?;

@@ -274,9 +274,9 @@ const LAYERED_TOGGLE: &str = "
 (claim (:grocery/done boolean) {:the :demo.grocery/done :cardinality :one})
 (claim (:grocery/toggle {:item entity :layer entity}) {:the :demo.grocery/toggle})
 (induce {:when   #{(_ :grocery/toggle! {:item ?item :layer ?layer})
-                   (?layer claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
-                   (?done boolean/not ?flipped)}
-         :assert #{(?layer claim/one {:the :demo.grocery/done :of ?item :is ?flipped})}})";
+                   (?layer claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+                   (?done boolean-not ?flipped)}
+         :assert #{(?layer claim-one {:the :demo.grocery/done :of ?item :is ?flipped})}})";
 
 /// A rule of the generic form whose write names the layer a premise
 /// bound, `?layer`, writes into the layer the value was read from: an
@@ -294,7 +294,7 @@ async fn writes_back_into_the_layer_it_read<E: Writer>(
         branch,
         &stack,
         operator,
-        "(induce {:assert #{(:session claim/one {:the :demo.grocery/done :of item:1 :is false})}})",
+        "(induce {:assert #{(:session claim-one {:the :demo.grocery/done :of item:1 :is false})}})",
     )
     .await?;
     let held = |stack: &Stack| -> Result<Vec<String>> {
@@ -391,13 +391,13 @@ const NOTES: &str = r#"
 (claim (:note/kept text) {:the :xyz.note/kept :cardinality :one})
 (induce {:when   #{(?n :note/title ?t)}
          :assert #{(?n :note/echo ?t)}})
-(induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
-         :assert #{(:memory claim/one {:the :xyz.note/kept :of ?n :is ?t})}})"#;
+(induce {:when   #{(_ claim-one {:the :xyz.note/title :of ?n :is (text ?t)})}
+         :assert #{(:memory claim-one {:the :xyz.note/kept :of ?n :is ?t})}})"#;
 
 /// A title of `of` written into the primary, durable.
 fn title(of: &str, text: &str) -> String {
     format!(
-        r#"(induce {{:assert #{{(:memory claim/one {{:the :xyz.note/title :of {of} :is "{text}"}})}}}})"#
+        r#"(induce {{:assert #{{(:memory claim-one {{:the :xyz.note/title :of {of} :is "{text}"}})}}}})"#
     )
 }
 
@@ -466,7 +466,7 @@ async fn lands_a_short_form_write_in_the_primary<E: Writer>(
         operator,
         &format!(
             r#"(assert (n:1 :note/draft "primary")) {}
-               (induce {{:assert #{{(session:notes claim/one {{:the :xyz.note/draft :of n:2 :is "noted"}})}}}})"#,
+               (induce {{:assert #{{(session:notes claim-one {{:the :xyz.note/draft :of n:2 :is "noted"}})}}}})"#,
             title("n:1", "one")
         ),
     )
@@ -562,10 +562,10 @@ async fn it_refuses_a_write_into_any_layer() -> Result<()> {
     let mut analyzer = Analyzer::new()?.with_policies(dialog_html::policies());
     answers(&mut analyzer, &branch, &operator, NOTES).await?;
     for text in [
-        r#"(induce {:assert #{(_ claim/one {:the :xyz.note/draft :of d:1 :is "hi"})}})"#,
-        r#"(induce {:retract #{(_ claim/one {:the :xyz.note/draft :of d:1 :is "hi"})}})"#,
-        r#"(induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
-                    :assert #{(_ claim/one {:the :xyz.note/draft :of ?n :is ?t})}})"#,
+        r#"(induce {:assert #{(_ claim-one {:the :xyz.note/draft :of d:1 :is "hi"})}})"#,
+        r#"(induce {:retract #{(_ claim-one {:the :xyz.note/draft :of d:1 :is "hi"})}})"#,
+        r#"(induce {:when   #{(_ claim-one {:the :xyz.note/title :of ?n :is (text ?t)})}
+                    :assert #{(_ claim-one {:the :xyz.note/draft :of ?n :is ?t})}})"#,
     ] {
         refuses_and_writes_nothing(&mut analyzer, &branch, &operator, text, |error| {
             matches!(error, Error::Unplaced(_))
@@ -592,23 +592,23 @@ async fn it_refuses_a_layer_of_no_scheme() -> Result<()> {
     answers(&mut analyzer, &branch, &operator, NOTES).await?;
     for (text, layer) in [
         (
-            r#"(induce {:when   #{(:active claim/one {:the :xyz.note/title :of ?n :is (text ?t)})}
+            r#"(induce {:when   #{(:active claim-one {:the :xyz.note/title :of ?n :is (text ?t)})}
                         :assert #{(?n :note/draft ?t)}})"#,
             "active:",
         ),
         (
-            r#"(induce {:when   #{(_ claim/one {:the :xyz.note/title :of ?n :is (text ?t)})
-                                  (unless (:active claim/one {:the :xyz.note/echo :of ?n :is (text _)}))}
+            r#"(induce {:when   #{(_ claim-one {:the :xyz.note/title :of ?n :is (text ?t)})
+                                  (unless (:active claim-one {:the :xyz.note/echo :of ?n :is (text _)}))}
                         :assert #{(?n :note/draft ?t)}})"#,
             "active:",
         ),
         (
-            r#"(induce {:assert #{(:mail claim/one {:the :xyz.note/draft :of d:1 :is "hi"})}})"#,
+            r#"(induce {:assert #{(:mail claim-one {:the :xyz.note/draft :of d:1 :is "hi"})}})"#,
             "mail:",
         ),
         (
             "(induce {:when    #{(?n :note/title ?t)}
-                      :retract #{(:active claim/one {:the :xyz.note/draft :of ?n :is _})}})",
+                      :retract #{(:active claim-one {:the :xyz.note/draft :of ?n :is _})}})",
             "active:",
         ),
     ] {
