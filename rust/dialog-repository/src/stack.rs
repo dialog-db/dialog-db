@@ -829,12 +829,16 @@ impl Stack {
             durables,
             pinned,
             state: self.inner.durables.clone(),
+            repoints: false,
             channels,
             received,
             scheduled: self.inner.subscriptions.scheduled(),
         })
     }
 }
+
+#[cfg(test)]
+mod sync_race_tests;
 
 #[cfg(test)]
 mod tests {

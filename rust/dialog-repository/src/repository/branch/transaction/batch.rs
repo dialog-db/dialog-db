@@ -150,6 +150,9 @@ pub struct TransactionBatch {
     /// once the publish has won, the layers stand where the chain left
     /// them. `None` for a chain committed on the branch alone.
     pinned: Option<(Arc<Durables>, Pinned)>,
+    /// Whether the chain writes where the primary points them itself (see
+    /// [`StackContext::repoints`]).
+    repoints: bool,
     /// The commands the chain's transactions dispatched themselves, the
     /// writes into `control:` among them, and their writes into the
     /// other channels, named for each: with [`induced`](Self::induced),
@@ -377,6 +380,7 @@ impl BatchPublish {
             revisions,
             durables,
             pinned,
+            repoints,
             dispatched,
             channels,
             ticks: _,
@@ -417,7 +421,9 @@ impl BatchPublish {
                         pinned.revisions[at] = Some(revision);
                     }
                 }
-                pinned.at = Some(tip.tree.clone());
+                // Held as read at no head when the commit wrote the pointers
+                // itself, so that whoever writes next reads them first.
+                pinned.at = (!repoints).then(|| tip.tree.clone());
                 state.set(pinned);
             }
         };
@@ -809,6 +815,7 @@ impl TransactionCommit<&Branch> {
             .stack
             .as_ref()
             .map(|stack| (stack.state.clone(), stack.pinned.clone()));
+        let repoints = self.stack.as_ref().is_some_and(|stack| stack.repoints);
         let (outcome, induced, shares, durables, dispatched, ticks) = Box::pin(mint_link(
             View::at(Live::Branch(branch), base.as_ref()),
             |profile, issuer| branch.commit_identity(profile, issuer),
@@ -855,6 +862,7 @@ impl TransactionCommit<&Branch> {
                 revisions,
                 durables,
                 pinned,
+                repoints,
                 dispatched,
                 channels,
                 ticks,
@@ -891,6 +899,7 @@ impl TransactionCommit<&Branch> {
                     revisions,
                     durables,
                     pinned,
+                    repoints,
                     dispatched,
                     channels,
                     ticks,
@@ -960,6 +969,7 @@ impl TransactionCommit<TransactionBatch> {
                 .as_ref()
                 .map(|stack| (stack.state.clone(), stack.pinned.clone()));
         }
+        batch.repoints |= self.stack.as_ref().is_some_and(|stack| stack.repoints);
         let staged = take(&mut batch.durables);
 
         let (outcome, induced, shares, durables, dispatched, ticks) = Box::pin(mint_link(

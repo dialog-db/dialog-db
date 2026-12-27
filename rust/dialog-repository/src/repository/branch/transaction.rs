@@ -128,6 +128,10 @@ pub(crate) struct StackContext {
     /// were read at, and its publish records where it left them.
     pub(crate) pinned: Pinned,
     pub(crate) state: Arc<Durables>,
+    /// Whether the transaction itself writes where the primary points the
+    /// layers, as a sync's merge does. Its publish then leaves the stack to
+    /// read them again, as it does not know where they stand.
+    pub(crate) repoints: bool,
     /// The stack's channels, the loopback first: the publish lands on
     /// each one's outside end what the transaction wrote into it, the
     /// commands it dispatched in the loopback's.
@@ -208,6 +212,15 @@ impl<L: Line> Transaction<L> {
     /// its memory layers instead of landing in the tree.
     pub(crate) fn with_stack(mut self, stack: StackContext) -> Self {
         self.stack = Some(stack);
+        self
+    }
+
+    /// Say that this transaction, one through a stack, writes where the
+    /// primary points the stack's durable layers itself.
+    pub(crate) fn repointing(mut self) -> Self {
+        if let Some(stack) = &mut self.stack {
+            stack.repoints = true;
+        }
         self
     }
 

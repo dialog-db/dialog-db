@@ -11,10 +11,11 @@ use thiserror::Error;
 use crate::erased;
 use crate::repository::branch::resolve::resolve;
 use crate::stack::durable::{merge, pointed};
+use crate::stack::invoke::MAX_RERUNS;
 
 use crate::{
-    CommitError, Download, PullEnv, PullError, PushError, RemoteSite, ResolveUpstreamsError, Stack,
-    StackEnv,
+    CommitError, Download, PublishError, PullEnv, PullError, PushError, RemoteSite,
+    ResolveUpstreamsError, Stack, StackEnv,
 };
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
@@ -85,9 +86,10 @@ impl Stack {
     /// pull rebases local commits over pulled ones, our writes winning on
     /// the cells they touch and theirs standing elsewhere, and the
     /// primary is pointed at the merged tree alone, as a dispatch through
-    /// the stack. The push uploads the pointed trees before the primary's
-    /// head, so a replica that pulls the head finds every tree it points
-    /// at upstream.
+    /// the stack. A commit that lands while the layers are merged is kept:
+    /// they are merged again at the head it left. The push uploads the
+    /// pointed trees before the primary's head, so a replica that pulls the
+    /// head finds every tree it points at upstream.
     ///
     /// After the pull, and again after the push, the stack records
     /// where every layer stands that stands somewhere other than it last
@@ -134,34 +136,61 @@ impl SyncStack<'_> {
             )
             .await?;
         }
-        let mut merged = Changes::new();
-        if primary.revision() != head {
+        let mut at = primary.revision();
+        let moved = at != head;
+        if moved {
             // The pull moved the primary under the stack's subscriptions.
             stack.schedule_poll();
         }
-        if let Some(pulled) = primary.revision()
-            && primary.revision() != head
-        {
-            let archive = durables.archive();
-            for (at, layer) in layers.iter().enumerate() {
-                let claims = pointed(&archive, &pulled.tree, layer, erased(env))
-                    .await
-                    .map_err(CommitError::from)?;
-                let ours = before.revisions.get(at).cloned().flatten();
-                merged.merge(Box::pin(merge(durables, layer, &claims, ours.as_ref(), env)).await?);
+        let archive = durables.archive();
+        let mut reruns = 0;
+        loop {
+            let mut merged = Changes::new();
+            if let Some(pulled) = at.as_ref().filter(|_| moved) {
+                for (index, layer) in layers.iter().enumerate() {
+                    let claims = pointed(&archive, &pulled.tree, layer, erased(env))
+                        .await
+                        .map_err(CommitError::from)?;
+                    let ours = before.revisions.get(index).cloned().flatten();
+                    let merging = merge(durables, layer, &claims, ours.as_ref(), env);
+                    merged.merge(Box::pin(merging).await?);
+                }
             }
-        }
-        stack.repoint(env).await?;
-        // One dispatch writes the merged pointers and records, in
-        // `session:`, the revisions the pull moved; with no pointer to
-        // write, it runs only when a revision moved, to record it.
-        if !merged.is_empty() || stack.unrecorded() {
-            let repointed = !merged.is_empty();
-            Box::pin(stack.assert(merged).perform(env)).await?;
-            // The merged pointers were written as facts of the primary,
-            // not by a write into the layers: read them back.
-            if repointed {
-                durables.refresh(primary.revision().as_ref(), env).await?;
+            stack.repoint(env).await?;
+            // One dispatch writes the merged pointers and records, in
+            // `session:`, the revisions the pull moved; with no pointer to
+            // write, it runs only when a revision moved, to record it.
+            if merged.is_empty() {
+                if stack.unrecorded() {
+                    Box::pin(stack.invocation().perform(env)).await?;
+                }
+                break;
+            }
+            match Box::pin(stack.pointing(merged, at).perform(env)).await {
+                // The merged pointers were written as facts of the primary,
+                // not by a write into the layers: read them back.
+                Ok(_) => {
+                    // Again where a commit landed meanwhile: what is read
+                    // of an earlier head is not where the layers stand.
+                    for _ in 0..=MAX_RERUNS {
+                        if !durables.stale(primary.revision().as_ref()) {
+                            break;
+                        }
+                        stack.repoint(env).await?;
+                    }
+                    break;
+                }
+                // Somebody committed while the layers were merged, into one
+                // of them perhaps: they are merged again where the head
+                // points them now.
+                Err(CommitError::Publish(PublishError::VersionMismatch { .. }))
+                    if reruns < MAX_RERUNS =>
+                {
+                    reruns += 1;
+                    stack.refresh(env).await?;
+                    at = primary.revision();
+                }
+                Err(error) => return Err(error.into()),
             }
         }
         if !primary.pushes().is_empty() {
