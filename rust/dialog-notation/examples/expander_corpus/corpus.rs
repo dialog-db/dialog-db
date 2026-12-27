@@ -518,8 +518,8 @@ pub const CORPUS: &[Macro] = &[
                         "(deduce {:when #{(?i :grocery/name ?n)}
                                   :assert #{(?i :demo.grocery/entry {:name ?n})}})",
                     ),
-                    why: "the guide, `definitions.md`: a concept needs no claim, so the compiler \
-                          infers it for a full name as for a short one",
+                    why: "the guide, `definitions.md`: a concept named in full is its own claim, \
+                          and one of a short name needs one",
                 }),
             },
             same(

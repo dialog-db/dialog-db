@@ -344,6 +344,17 @@ fn forms_of(form: &Syntax) -> Vec<Syntax> {
         .unwrap_or_else(|| vec![form.clone()])
 }
 
+/// The relations the views of `tree` are of, by the name each is written
+/// by: a rule a macro writes beside a view is none.
+fn viewed(tree: &Syntax, words: &Words) -> BTreeSet<String> {
+    let views = traced(tree, words).macroed;
+    let heads = views.iter().filter_map(|(_, view, _)| {
+        let head = view.operand()?.items.first()?;
+        super::fact_parts(head)?.1.as_label().map(String::from)
+    });
+    heads.collect()
+}
+
 /// `tree` traced through `words` ([`Traced`]): which forms a built-in
 /// macro took, whether one refused, and, for each form it stood for at
 /// its last step, whether a macro made it. A step at one
@@ -669,9 +680,10 @@ fn infer(
     }
     for (at, Expanded { cores, claims }) in &expanded {
         let (at, tree) = (*at, &trees[*at]);
-        // A display macro's form is a view.
-        let view = words.walked(tree).steps.iter().any(|step| step.builtin);
+        let viewed = viewed(tree, words);
         for core in cores {
+            let name = core.key("name").and_then(Syntax::as_label);
+            let view = name.is_some_and(|name| viewed.contains(name));
             let declared = owned(claims, core);
             let concept = declare_concept(tree, core, declared, view, relations);
             if let Ok(found) = &concept {
