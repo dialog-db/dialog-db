@@ -20,6 +20,7 @@ const FACTS: &str = r#"
 (claim (:a/f float) :xyz.a/f)
 (claim (:a/t text) :xyz.a/t)
 (claim (:o/v any) :xyz.o/v)
+(claim (:o/k {:x any}) :xyz.o/k)
 (assert (x:1 :a/n 3))
 (assert (x:1 :a/i 3))
 (assert (x:1 :a/f 1e20))
