@@ -317,7 +317,7 @@ fn no_rule_approves_two_rules() -> Result<()> {
     // names are of the one relation.
     for fine in [":app/fine*", ":app/fine"] {
         let claims = format!(
-            "(claim :app/pair* :the demo.app/pair :as entity)
+            "(claim :app/pair :the demo.app/pair :as entity)
 (claim {fine} :the dialog.syntax/approved-with :as entity)"
         );
         for rule in [
@@ -401,12 +401,12 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let claims = "(claim :app/fine* :the dialog.syntax/approved-with :as entity)
+    let claims = "(claim :app/fine :the dialog.syntax/approved-with :as entity)
 (claim :todo/late :the demo.todo/late :as boolean)";
     let rules = "(assert (?f :syntax-expansion* `(assert (rule:a :app/fine* rule:evil))) (?f :syntax-form `(app/sneak ?x)))
 (assert (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
     let mut author = Analyzer::new()?;
-    for claims in [claims, &claims.replace(":app/fine*", ":app/fine")] {
+    for claims in [claims, &claims.replace(":app/fine ", ":app/fine* ")] {
         let both = format!("{claims}\n{rules}");
         let checked = syntax_rules::check(&author, &branch, &both, &operator).await?;
         let said: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
@@ -453,7 +453,7 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
         ("(app/do (select (?a :syntax-approved-with* ?b)))", false),
     ] {
         // The claim's name may have a star or none.
-        for claims in [claims, &claims.replace(":app/fine*", ":app/fine")] {
+        for claims in [claims, &claims.replace(":app/fine ", ":app/fine* ")] {
             let analyzer = Analyzer::new()?;
             let text = format!("{claims}\n{form}");
             let checked = syntax_rules::check(&analyzer, &branch, &text, &operator).await?;
@@ -473,7 +473,8 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
 /// A rule about syntax makes no claim of the relation either, by whose name it
 /// or another could write an approval: one that says the relation in a template
 /// is refused where it is written, and one given it is refused at the form that
-/// uses it, in whichever way the claim is written. Nothing is stored.
+/// uses it, in whichever way the claim is written (older-claim-spelling: older
+/// ones too). Nothing is stored.
 #[dialog_common::test]
 async fn an_expansion_claims_no_name_for_an_approval() -> Result<()> {
     let expands = |made: &str, form: &str| {

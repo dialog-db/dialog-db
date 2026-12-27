@@ -29,9 +29,9 @@ use dialog_repository::{Branch, CommitError, Revision, Stack};
 /// two session layers need no declaration: a write into one creates it.
 const LAYERS: &str = r#"
 (claim :note/text :the xyz.note/text :as text)
-(claim :note/shown* :the xyz.note/shown :as text)
+(claim :note/shown :the xyz.note/shown :as text)
 (claim :note/copy :the xyz.note/copy :as text)
-(claim :note/picked* :the xyz.note/picked :as text)
+(claim :note/picked :the xyz.note/picked :as text)
 (claim :note/layer :the xyz.note/layer :as entity)
 (induce {:assert #{(:memory claim-one {:the :dialog.layer/type :of memory:kept :is branch:})}})"#;
 
@@ -350,7 +350,7 @@ const PICKED: &str = r#"
 const PICKS: &str = "(select (_ claim-many {:the :xyz.note/picked :of ?n :is ?t}))";
 
 /// A concept of what [`PICKED`] derives.
-const PICKED_CONCEPT: &str = "(claim :note/picks* :the xyz.note/picks :as text)
+const PICKED_CONCEPT: &str = "(claim :note/picks :the xyz.note/picks :as text)
                               (assert (?n :note/picks* ?t) (?n :note/picked* ?t))";
 
 /// A select of [`PICKED_CONCEPT`]: what is kept standing.

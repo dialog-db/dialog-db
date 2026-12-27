@@ -481,7 +481,7 @@ async fn it_joins_a_concluded_relation_by_exact_value() -> Result<()> {
 
     // A relation of many values a subject reads its candidates alike.
     let (_, said) = notebook
-        .submit("(claim :dm/v* :the xyz.dm/v :as float)\n(assert (?p :dm/v* ?x) (?p :a/f ?x))")
+        .submit("(claim :dm/v :the xyz.dm/v :as float)\n(assert (?p :dm/v* ?x) (?p :a/f ?x))")
         .await?;
     assert!(said.iter().all(|said| said.refusal.is_none()), "{said:?}");
     for (_, other, others) in CONCLUDED {
@@ -549,7 +549,7 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
     ])
     .await?;
     notebook
-        .submit("(claim :a/k* :the out.a/k :as entity)")
+        .submit("(claim :a/k :the out.a/k :as entity)")
         .await?;
     let mut wrong = Vec::new();
     for (at, body) in [
@@ -573,7 +573,7 @@ async fn it_refuses_an_option_read_across_number_types_in_every_spelling() -> Re
     .enumerate()
     {
         notebook
-            .submit(&format!("(claim :o{at}/k* :the out.o{at}/k :as entity)"))
+            .submit(&format!("(claim :o{at}/k :the out.o{at}/k :as entity)"))
             .await?;
         for document in [
             format!("(select {body})"),
@@ -630,7 +630,7 @@ async fn it_concludes_a_met_number_into_either_of_its_types() -> Result<()> {
     {
         notebook
             .submit(&format!(
-                "(claim :w{at}/v* :the xyz.w{at}/v :as {claim}) (assert (?p :w{at}/v* ?x) {body})"
+                "(claim :w{at}/v :the xyz.w{at}/v :as {claim}) (assert (?p :w{at}/v* ?x) {body})"
             ))
             .await?;
         assert_eq!(
