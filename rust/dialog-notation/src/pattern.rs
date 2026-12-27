@@ -1034,15 +1034,12 @@ pub(crate) fn called(tree: Syntax) -> Syntax {
         return Syntax::Application(operator, operand);
     };
     let mut parameters = Parameters::default();
-    let own = matches!(&*operator, Syntax::Reference(name) if name.contains('/'));
-    let alone = entries.len() == 1;
     for (key, value) in entries {
         let label = field_name(&key).unwrap_or_default().to_string();
         parameters.terms.insert(label, value);
     }
-    // What `:of` holds stands first, but for an app's own operator applied
-    // to a struct of nothing else (`Form::of`).
-    if !(own && alone)
+    // What `:of` holds beside another field stands first (`Form::of`).
+    if parameters.terms.len() > 1
         && let Some(of) = parameters.terms.remove("of")
     {
         parameters.items.push(of);

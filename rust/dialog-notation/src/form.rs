@@ -135,15 +135,16 @@ impl Form {
     }
 
     /// What the `:of` holds of the struct an application is applied to
-    /// alone. An operator of an app's own, `(app/greet {:of ?t})`, has a
-    /// struct with no other field as it is written.
+    /// alone, beside another field. A struct of nothing else is the one part
+    /// it is: `(:app/sum {:of 3})` is a fact of a record of one member, and
+    /// `(:app/sum 3)` one of another value.
     pub(crate) fn of(&self) -> Option<&Form> {
         let fields = self.parts().iter().filter_map(|part| match part {
             Part::Field(name, form) => Some((name, form)),
             _ => None,
         });
         let alone = fields.clone().count() == 1;
-        if alone && matches!(self.head(), Some(name) if name.contains('/')) {
+        if alone {
             return None;
         }
         if self
