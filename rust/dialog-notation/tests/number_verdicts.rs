@@ -15,12 +15,12 @@ use session::Notebook;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const FACTS: &str = r#"
-(claim (:a/n natural) :xyz.a/n)
-(claim (:a/i integer) :xyz.a/i)
-(claim (:a/f float) :xyz.a/f)
-(claim (:a/t text) :xyz.a/t)
-(claim (:o/v any) :xyz.o/v)
-(claim (:o/k {:x any}) :xyz.o/k)
+(claim :a/n :the xyz.a/n :as natural)
+(claim :a/i :the xyz.a/i :as integer)
+(claim :a/f :the xyz.a/f :as float)
+(claim :a/t :the xyz.a/t :as text)
+(claim :o/v :the xyz.o/v :as any)
+(claim :o/k :the xyz.o/k :as {:x any})
 (assert (x:1 :a/n 3))
 (assert (x:1 :a/i 3))
 (assert (x:1 :a/f 1e20))
@@ -64,13 +64,13 @@ fn forms(premises: &[&str]) -> Vec<(String, Option<&'static str>)> {
     }
     for body in orders(premises, true) {
         let relation = Some("(select (?p :o/v ?v))");
-        forms.push((format!("(deduce (?p :o/v ?x) {body})"), relation));
+        forms.push((format!("(assert (?p :o/v ?x) {body})"), relation));
         forms.push((
             format!("(deduce {{:when #{{{body}}} :assert #{{(?p :o/v ?x)}}}})"),
             relation,
         ));
         forms.push((
-            format!("(concept (?p :o/k {{:x ?x}}) {body})"),
+            format!("(assert (?p :o/k {{:x ?x}}) {body})"),
             Some("(select (?p :o/k ?v))"),
         ));
     }
@@ -293,7 +293,7 @@ async fn it_refuses_a_value_no_formula_makes_in_every_form() -> Result<()> {
         }
     }
     // Said where it is written, under `unless` too.
-    let form = "(deduce (?p :o/v ?x) (?p :a/t ?x) (unless (?x text-length 3.5)))";
+    let form = "(assert (?p :o/v ?x) (?p :a/t ?x) (unless (?x text-length 3.5)))";
     let mut notebook = Notebook::open().await?;
     notebook.submit(FACTS).await?;
     let said = format!("{:#}", notebook.submit(form).await.expect_err(form));
