@@ -3752,9 +3752,10 @@ async fn it_writes_beside_a_value_that_may_be_missing_what_the_page_writes() -> 
 }
 
 /// The outermost element of its layer that shows a missing value is left out,
-/// each value taken by itself on the page as it is written, so the order of the
-/// reads of such values decides nothing, and an element that shows two such values is taken
-/// wherever it stands. On a page opened then as on one open all along.
+/// each value taken by itself on the page as it is written. So the order of
+/// the reads of such values decides nothing, and an element that shows two of
+/// them is taken wherever it stands. On a page opened then as on one open all
+/// along.
 #[dialog_common::test]
 async fn it_leaves_out_the_same_element_for_a_missing_value_in_every_order() -> Result<()> {
     let page = [
