@@ -760,7 +760,8 @@ async fn a_collection_on_a_cycle_still_sets_aside_a_rule_on_other_keys() -> Resu
 /// answers what a fresh read of it does after each write. A fact of another
 /// relation that a rule beside the loop reads (`by/from`) is no entry, and
 /// neither is one of a domain whose name begins with the collection's. Read
-/// `:in ?l` it answers the entries stored in each layer, and none derived.
+/// `:in ?l` it answers the entries stored in each layer, and those derived
+/// in memory, where a rule saying nothing concludes.
 #[dialog_common::test]
 async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() -> Result<()> {
     let claims = r#"
@@ -820,7 +821,7 @@ async fn a_live_read_of_entries_on_a_loop_holds_no_fact_of_another_relation() ->
         let has = |text: &str| keys.iter().any(|row| row.contains(text));
         let in_layers = read != reads[0];
         assert!(has("open") && has("own"), "{read}: {keys:?}");
-        assert_eq!(has("yes"), !in_layers, "a derived entry, {read}: {keys:?}");
+        assert!(has("yes"), "a derived entry, {read}: {keys:?}");
         assert_eq!(has("beside"), in_layers, "the session's, {read}: {keys:?}");
     }
     Ok(())
