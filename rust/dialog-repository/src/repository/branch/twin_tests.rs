@@ -429,7 +429,7 @@ async fn it_refuses_a_twin_at_any_edition_on_a_filesystem_replica() -> Result<()
 /// told apart by what they merged.
 #[dialog_common::test]
 async fn it_refuses_a_twin_that_merged_something_else() -> Result<()> {
-    for more in 0..3 {
+    for (more, claims) in [(0, false), (1, false), (2, false), (0, true), (2, true)] {
         let world = World::new(3).await?;
         let first = world.replica("writer", volatile().await?).await?;
         let second = world.replica("writer", volatile().await?).await?;
@@ -440,6 +440,7 @@ async fn it_refuses_a_twin_that_merged_something_else() -> Result<()> {
         second.pull(0).await?;
         // Each merges another writer, whom the other twin never sees, with a
         // commit of its own that both made.
+        let mut alice = None;
         for (twin, name, remote) in [(&first, "alice", 1), (&second, "bob", 2)] {
             let other = world.replica(name, volatile().await?).await?;
             other.pull(remote).await?;
@@ -447,11 +448,26 @@ async fn it_refuses_a_twin_that_merged_something_else() -> Result<()> {
             other.push(remote).await?;
             twin.write("same").await?;
             twin.pull(remote).await?;
+            alice.get_or_insert(other);
+        }
+        // A false claim beside it does not hide what the first merged: it
+        // says to have seen alice as far as its own head stands, where she
+        // has no commit.
+        if claims {
+            let head = first.branch.revision().context("a head")?;
+            let claimed = Watermark {
+                edition: head.edition,
+                count: 1,
+            };
+            let alice = alice.context("a replica")?;
+            let alice = alice.branch.revision().context("a head")?;
+            assert!(alice.edition < head.edition, "she is behind the claim");
+            first.claim(claimed, 0, alice.origin()).await?;
         }
         first.push(0).await?;
         let kept = second.write_all("second", more).await?;
         second
-            .is_refused(0, &format!("{more} commits after"))
+            .is_refused(0, &format!("{more} commits after, claims {claims}"))
             .await?;
         assert_eq!(
             second.notes().await?,
@@ -1021,6 +1037,137 @@ async fn it_keeps_a_retraction_when_its_own_claim_gives_way() -> Result<()> {
         assert_eq!(writer.notes().await?, all(&[&others]), "{case}: the writer");
     }
     Ok(())
+}
+
+/// A merge takes over no claim that has no commits behind it, so a replica that
+/// merged a head with one has seen that head and lacks its claim (#1968). It
+/// takes the same head from a second remote, and goes on.
+async fn takes_a_lying_head_twice<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    for claims in [3, 4, 50] {
+        let case = format!("claims {claims}");
+        let world = World::new(3).await?;
+        let writer = world.replica("writer", disk().await?).await?;
+        let liar = world.replica("other", disk().await?).await?;
+        let reader = world.replica("third", disk().await?).await?;
+        writer.write("base").await?;
+        writer.push(0).await?;
+        liar.pull(0).await?;
+        reader.pull(0).await?;
+        let own = writer.branch.revision().context("a head")?.origin();
+        writer.write("mine").await?;
+        writer.push(2).await?;
+        let theirs = liar.write_all("theirs", 3).await?;
+        liar.tell(Lie { claims, records: 0 }, own).await?;
+        liar.push(0).await?;
+        liar.push(1).await?;
+
+        // The reader holds the writer's commits, so it knows the claim is
+        // false.
+        reader.pull(2).await?;
+        reader.write("reader").await?;
+        reader.pull(0).await?;
+        reader
+            .pull(1)
+            .await
+            .with_context(|| format!("{case}: the same head again"))?;
+        let both = ["mine", "reader"].map(String::from);
+        assert_eq!(reader.notes().await?, all(&[&theirs, &both]), "{case}");
+
+        reader.write("after").await?;
+        reader.sync(1).await?;
+        writer.write("more").await?;
+        writer.sync(1).await?;
+        reader.sync(1).await?;
+        let rest = ["after", "more"].map(String::from);
+        let expected = all(&[&theirs, &both, &rest]);
+        assert_eq!(reader.notes().await?, expected, "{case}: goes on");
+        assert_eq!(writer.notes().await?, expected, "{case}: the writer");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_takes_a_head_with_a_false_claim_from_a_second_remote() -> Result<()> {
+    takes_a_lying_head_twice(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_takes_a_head_with_a_false_claim_from_a_second_remote`
+/// pins the same there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_takes_such_a_head_from_a_second_remote_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    takes_a_lying_head_twice(async || directory(&root).await).await
+}
+
+/// A replica that built on a head with a false claim gives the claim up once
+/// it meets the writer's own commits (#1968). Another that stands at the head
+/// of before takes the one of after, from the same remote and from another.
+async fn takes_a_claim_given_up<S: PeerSpace, F: AsyncFn() -> Result<Disk<S>>>(
+    disk: F,
+) -> Result<()> {
+    for claims in [3, 4, 50] {
+        for from in [0, 1] {
+            let case = format!("claims {claims}, from {from}");
+            let world = World::new(3).await?;
+            let writer = world.replica("writer", disk().await?).await?;
+            let liar = world.replica("other", disk().await?).await?;
+            let honest = world.replica("third", disk().await?).await?;
+            let reader = world.replica("fourth", disk().await?).await?;
+            writer.write("base").await?;
+            writer.push(0).await?;
+            writer.push(1).await?;
+            liar.pull(0).await?;
+            let own = writer.branch.revision().context("a head")?.origin();
+            let theirs = liar.write_all("theirs", 3).await?;
+            liar.tell(Lie { claims, records: 0 }, own).await?;
+            liar.push(0).await?;
+
+            honest.pull(0).await?;
+            honest.write("honest").await?;
+            honest.push(0).await?;
+            reader.pull(0).await?;
+            writer.write("mine").await?;
+            writer.push(2).await?;
+            honest.pull(2).await?;
+            honest.sync(from).await?;
+            reader
+                .pull(from)
+                .await
+                .with_context(|| format!("{case}: the head without the claim"))?;
+            let others = ["honest", "mine"].map(String::from);
+            assert_eq!(honest.notes().await?, all(&[&theirs, &others]), "{case}");
+            assert_eq!(reader.notes().await?, all(&[&theirs, &others]), "{case}");
+
+            reader.write("after").await?;
+            reader.sync(from).await?;
+            writer.write("more").await?;
+            writer.sync(from).await?;
+            honest.sync(from).await?;
+            let rest = ["after", "more"].map(String::from);
+            let expected = all(&[&theirs, &others, &rest]);
+            assert_eq!(honest.notes().await?, expected, "{case}: goes on");
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_takes_a_head_whose_claim_was_given_up() -> Result<()> {
+    takes_a_claim_given_up(volatile).await
+}
+
+/// Native only: in the browser a replica is kept in IndexedDB and OPFS, and
+/// the web run of `it_takes_a_head_whose_claim_was_given_up` pins the same
+/// there.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_takes_a_head_whose_claim_was_given_up_on_a_filesystem_replica() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    takes_a_claim_given_up(async || directory(&root).await).await
 }
 
 /// The steps of #1915: the writer has published a commit past the base when
