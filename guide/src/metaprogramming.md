@@ -19,7 +19,7 @@ Some things Alice and Bob buy every week. Bob wants a second checkbox on each it
 (claim :grocery/toggle-weekly :the demo.grocery/toggle-weekly :as {:item entity})
 ```
 
-It also takes an effect. Bob has one that flips `:grocery/done`. He copies it and changes two names:
+It also takes an effect. The toggle of [Commands and Effects](./commands.md#an-effect) reads whether an item is done from its line, and a line has no weekly flag in it. So Bob writes the toggle to read its flag directly, and takes the first one back by its name, as he took back a rule in [Joining Two Apps](./adapting.md#an-item-that-is-the-right-thing), so that one tap is not received twice. Then he copies the new one and changes two names:
 
 ```clj
 (effect (_ :grocery/toggle! {:item ?item})
@@ -41,7 +41,7 @@ Bob would rather write only what differs:
 (app/toggle :grocery/toggle-weekly! :grocery/weekly)
 ```
 
-Dialog refuses this. *Nothing says what `(app/toggle :grocery/toggle-weekly! :grocery/weekly)` is.* So something has to say it.
+Dialog refuses this. *Nothing says what `(app/toggle :grocery/toggle-weekly! :grocery/weekly)` is.* So something has to say it. The word has a namespace, `app/`, as every word an app adds must: a word without one is [Dialog's](#whose-word-it-is).
 
 ## A form is a value
 
@@ -259,7 +259,7 @@ A premise like `(text ?flag)` tests what kind of thing a part is. Neither of Bob
 
 Alice adds the weekly checkbox to her view and taps it for the eggs. Nothing happens.
 
-The eggs were on the list before there was a weekly flag. They have no `:grocery/weekly`, so the premise `(?item ?flag ?value)` finds nothing, and an effect whose premises find nothing writes nothing. Bob's copies had the same mistake, and he never met it, because every item he tapped had been given the flag. Now the mistake is in one place.
+The eggs were on the list before there was a weekly flag. They have no `:grocery/weekly`, so the premise `(?item ?flag ?value)` finds nothing, and an effect whose premises find nothing writes nothing. It is the mistake the line kept Bob's first toggle from. His copies read the flag itself and had it, and he never met it, because every item he tapped had been given the flag. Now the mistake is in one place.
 
 Alice mends it there. A flag that is missing should count as false. `(option ?value)` reads the flag whether or not there is one, and `coalesce` gives its `:source` where that has a value and its `:fallback` where it has none:
 
@@ -296,7 +296,7 @@ That does no harm here. Both read the flag as it stood when the command arrived,
 
 ## When both are meant
 
-Alice opens the list and finds the eggs changed, and not by her. The list should say who changed an item last. Each device already keeps its user in the session, so that is one more effect on every toggle.
+Alice opens the list and finds the eggs changed, and not by her. The list should say who changed an item last. A device keeps who is using it in its session, beside [the shop it is in](./layers.md), so that is one more effect on every toggle.
 
 Bob leaves Alice's rule alone and adds a rule beside it, for the same form:
 
