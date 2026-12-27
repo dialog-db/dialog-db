@@ -30,7 +30,7 @@ use std::task::{Context, Poll, Waker};
 
 use dialog_corpus::Entity;
 use dialog_query::EvaluationError;
-use dialog_query::unmade::ValueLimit;
+use dialog_query::unmade::{LeftOut, ValueLimit};
 use futures_util::{Stream, TryStreamExt as _};
 use pin_project_lite::pin_project;
 
@@ -77,9 +77,11 @@ pub enum Entry {
         reason: String,
     },
     /// Rows were left out because a value each would hold is past a limit
-    /// one value is held to. What else the same rule or query gives is in
-    /// the answer. Said once for each rule and limit, whatever the number
-    /// of rows, and it names neither the value nor what it was made of.
+    /// one value is held to: rows every other premise of the rule or the
+    /// query takes. What else the same rule or query gives is in the answer.
+    /// Said once for each rule and limit, whatever the number of rows, once
+    /// the query has given its last row, and it names neither the value nor
+    /// what it was made of.
     RowsLeftOut {
         /// The rule that would have made the value, as the store holds it;
         /// `None` where the query itself would have.
@@ -129,6 +131,9 @@ struct Shared {
     finished: AtomicBool,
     waited: AtomicBool,
     reads: Mutex<Vec<RuleRead>>,
+    /// The rows left out for a value past a limit that no one looked at yet
+    /// ([`Report::leave_out`]).
+    unmade: Mutex<Vec<LeftOut>>,
     /// The epoch the environment's run began at, plus one, or zero while
     /// no run noted one: see [`Report::run`].
     run: AtomicU64,
@@ -208,16 +213,39 @@ impl Report {
         waiting.into_iter().for_each(Waker::wake);
     }
 
-    /// Report that rows were left out because a value would be past `limit`:
-    /// by each of `rules`, or by the query where there is none.
-    pub(crate) fn leave_out(&self, rules: &[Entity], limit: ValueLimit) {
-        if rules.is_empty() {
+    /// Hold `row`, left out for a value past a limit, until whoever runs the
+    /// query asks whether it is a missing one
+    /// ([`QueryEnv::settle_left_out`](crate::repository::branch::session::QueryEnv::settle_left_out)).
+    pub(crate) fn leave_out(&self, row: LeftOut) {
+        self.unmade().push(row);
+    }
+
+    /// The rows held by [`leave_out`](Self::leave_out).
+    pub(crate) fn unmade(&self) -> MutexGuard<'_, Vec<LeftOut>> {
+        self.shared
+            .unmade
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Report that `row`, or one like it, is missing: of each rule that would
+    /// have made it, or of the query where there is none.
+    pub(crate) fn miss(&self, row: &LeftOut) {
+        let limit = row.limit;
+        if row.rules.is_empty() {
             return self.record(Entry::RowsLeftOut { rule: None, limit });
         }
-        for rule in rules {
+        for rule in row.rules.iter() {
             let rule = Some(rule.clone());
             self.record(Entry::RowsLeftOut { rule, limit });
         }
+    }
+
+    /// Whether rows are missing for a value past a limit.
+    pub(crate) fn misses_rows(&self) -> bool {
+        let inner = self.inner();
+        let mut entries = inner.entries.iter();
+        entries.any(|entry| matches!(entry, Entry::RowsLeftOut { .. }))
     }
 
     /// Mark the query done: a report stream ends after the entries

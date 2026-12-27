@@ -449,6 +449,7 @@ impl<'a, Q: Application> TransactionSelectQuery<'a, Q> {
                 for await result in driven {
                     yield result?;
                 }
+                query_env.settle_left_out().await;
             },
             report,
         )

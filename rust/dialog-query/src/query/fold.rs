@@ -378,7 +378,7 @@ where
                 }
             }
             for limit in met {
-                env.leave_out_of(&Maker::Query, limit);
+                env.leave_out_of(&Maker::default(), limit);
             }
             // The caller's rows, each joined to the folded rows it
             // agrees with.

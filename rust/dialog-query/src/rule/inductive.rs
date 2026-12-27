@@ -131,7 +131,7 @@ impl InductiveRule {
 
     /// Whose the premises of this rule are.
     pub fn maker(&self) -> Maker {
-        Maker::held_as([self.this()])
+        Maker::held_as([self.this()], &self.analysis)
     }
 
     /// Required operand names of the head.

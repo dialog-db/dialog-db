@@ -66,7 +66,6 @@ use crate::selection::{Binding, Match};
 use crate::source::{DerivesRelation, SelectRules};
 use crate::term::Term;
 use crate::types::Any;
-use crate::unmade::Maker;
 use crate::{Entity, Environment, Value};
 
 /// The attributes the rules reachable from a concept read as
@@ -1253,7 +1252,6 @@ impl Plans {
             Planner::with_types(body.premises().to_vec(), body.types().clone())
                 .plan(scope)
                 .ok()
-                .map(|plan| plan.made_by(|| Maker::Nobody))
         };
         if let Some((_, kept)) = self.0.iter().find(|(known, _)| known == scope) {
             debug_assert!(*kept == plan(), "a plan kept is the plan made again");

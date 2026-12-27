@@ -370,7 +370,7 @@ impl FormulaQuery {
         matched: Match,
         cache: &FormulaCache,
     ) -> Result<Vec<Match>, EvaluationError> {
-        self.expand_viewed(matched, cache, None, |_| {})
+        self.expand_viewed(matched, cache, None, |_, _| {})
     }
 
     /// [`expand_with`](Self::expand_with), each output named in `viewed`
@@ -382,7 +382,7 @@ impl FormulaQuery {
         matched: Match,
         cache: &FormulaCache,
         viewed: Option<Arc<Vec<(String, Kind)>>>,
-        told: impl Fn(ValueLimit),
+        told: impl Fn(ValueLimit, &Match),
     ) -> Result<Vec<Match>, EvaluationError> {
         let formula = Arc::new(self.clone());
         let Some(parameters) = self.adapt_literals(&matched) else {
@@ -398,7 +398,16 @@ impl FormulaQuery {
                 if matched.is_bounded() {
                     return Err(outgrown());
                 }
-                told(ValueLimit::Size);
+                // A text it is compared with is within the limit, and not it.
+                let schema = self.schema();
+                let compared = parameters.iter().any(|(cell, term)| {
+                    let field = schema.get(cell);
+                    field.is_some_and(|field| !field.requirement.is_required())
+                        && matched.lookup(term).is_ok()
+                });
+                if !compared {
+                    told(ValueLimit::Size, &matched);
+                }
                 return Ok(vec![]);
             }
         }
@@ -422,7 +431,7 @@ impl FormulaQuery {
         selection: M,
         env: &Env,
     ) -> impl Selection {
-        self.evaluate_viewed(selection, env, None, |_| {})
+        self.evaluate_viewed(selection, env, None, |_, _| {})
     }
 
     /// [`evaluate`](Self::evaluate), each output named in `viewed` read
@@ -434,7 +443,7 @@ impl FormulaQuery {
         selection: M,
         env: &Env,
         viewed: Option<Arc<Vec<(String, Kind)>>>,
-        told: impl Fn(ValueLimit) + ConditionalSend,
+        told: impl Fn(ValueLimit, &Match) + ConditionalSend,
     ) -> impl Selection {
         let formula = self;
         let cache = FormulaCache::of(env);

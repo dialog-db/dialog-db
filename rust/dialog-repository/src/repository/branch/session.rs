@@ -37,7 +37,7 @@ use dialog_query::source::{
     AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled,
 };
 use dialog_query::type_system::reads_concluded;
-use dialog_query::unmade::{LeavesOut, ValueLimit};
+use dialog_query::unmade::{self, LeavesOut, Question};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::{KeyRanges, Manifest};
@@ -47,6 +47,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::pin;
 use std::ptr;
+use std::slice;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock};
@@ -958,6 +959,7 @@ impl<'a, Q: Application> SelectQuery<'a, Q> {
                 for await result in driven {
                     yield result?;
                 }
+                query_env.settle_left_out().await;
             },
             report,
         )
@@ -4697,6 +4699,86 @@ impl QueryEnv<'_> {
         self.shared.entries()
     }
 
+    /// Report what the reads of this environment left out for a value past a
+    /// limit, now that they ended: each rule, and each limit, that left out a
+    /// row every other premise takes. One such row says it, so the rest are
+    /// not asked about.
+    ///
+    /// Asked at the end, as the premises that follow the one that makes the
+    /// value are not asked about the row before. A row whose premises cannot
+    /// be read is reported too, as nothing says it is not missing.
+    pub(crate) async fn settle_left_out(&self) {
+        let rows = take(&mut *self.shared.unmade());
+        if rows.is_empty() {
+            return;
+        }
+        Box::pin(self.ask_left_out(rows)).await;
+    }
+
+    async fn ask_left_out(&self, rows: Vec<unmade::LeftOut>) {
+        let mut missing = HashSet::new();
+        for row in rows {
+            let kind = (row.rules.clone(), row.limit);
+            if !missing.contains(&kind) && self.missing(&row, |_| true).await {
+                self.shared.miss(&row);
+                missing.insert(kind);
+            }
+        }
+    }
+
+    /// Whether `row`, which was left out, is a missing one, in a body one of
+    /// whose rows `counts`.
+    async fn missing(
+        &self,
+        row: &unmade::LeftOut,
+        counts: impl Fn(&Match) -> bool + ConditionalSync,
+    ) -> bool {
+        let (plan, seed) = match row.question() {
+            Question::Missing => return counts(&row.held()),
+            Question::Refused => return false,
+            Question::Asked(plan, seed) => (plan, seed),
+        };
+        // What the asking leaves out itself is nobody's to be told.
+        let mut asking = self.clone();
+        asking.reporting = false;
+        asking.shared = Report::default();
+        let asking = &asking;
+        let counts = &counts;
+        let asked = asking.setting_aside(|| {
+            let rows = plan.clone().evaluate(seed.clone().seed(), asking);
+            let rows = rows.try_filter(move |row| ready(counts(row)));
+            asking.collect(rows.take(1))
+        });
+        asked.await.map_or(true, |found| !found.is_empty())
+    }
+
+    /// [`settle_left_out`](Self::settle_left_out) of the rows `rule` itself
+    /// left out, for a firing that writes only the matches that `counts`.
+    pub(crate) async fn settle_left_out_of(
+        &self,
+        rule: &Entity,
+        counts: impl Fn(&Match) -> bool + ConditionalSync,
+    ) {
+        let mut own = Vec::new();
+        self.shared.unmade().retain(|row| {
+            let theirs = *row.rules != *slice::from_ref(rule);
+            own.extend((!theirs).then(|| row.clone()));
+            theirs
+        });
+        for row in own {
+            if Box::pin(self.missing(&row, &counts)).await {
+                self.shared.miss(&row);
+                return;
+            }
+        }
+    }
+
+    /// Whether the reads of this environment left out a row for a value past
+    /// a limit that nobody asked about, which are then forgotten.
+    pub(crate) fn forgets_left_out(&self) -> bool {
+        !take(&mut *self.shared.unmade()).is_empty()
+    }
+
     /// This environment with nothing recording its reads: what a test
     /// assembles afresh, to compare with what a cache served, without
     /// that work joining the demand or the reads of what is served.
@@ -5749,8 +5831,8 @@ impl<'a> QueryEnv<'a> {
 }
 
 impl LeavesOut for QueryEnv<'_> {
-    fn leave_out(&self, rules: &[Entity], limit: ValueLimit) {
-        self.shared.leave_out(rules, limit);
+    fn leave_out(&self, row: unmade::LeftOut) {
+        self.shared.leave_out(row);
     }
 }
 

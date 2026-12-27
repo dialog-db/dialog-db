@@ -498,7 +498,7 @@ impl DeductiveRule {
     /// Whose the premises of this rule are, where no other says which rules
     /// it was split or rewritten from.
     pub fn maker(&self) -> Maker {
-        Maker::held_as(self.compiled_identity().as_slice())
+        Maker::held_as(self.compiled_identity().as_slice(), &self.analysis)
     }
 
     /// [`plan`](Self::plan), for a caller that narrows the variables in

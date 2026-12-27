@@ -68,11 +68,11 @@ pub struct Header {
     /// evaluation pays only a pointer check.
     pub narrowing: Option<Arc<ConceptNarrowing>>,
     /// Of a step that makes a value ([`Plan::makes`]), whose premise it is,
-    /// to say so where the value is past a limit. The query's own until the
-    /// plan is said to be a rule's ([`Conjunction::made_by`]).
+    /// to say so where the value is past a limit. `None` until the plan is
+    /// said to be somebody's ([`Conjunction::made_by`]).
     ///
     /// [`Conjunction::made_by`]: super::Conjunction::made_by
-    pub maker: Maker,
+    pub maker: Option<Maker>,
 }
 
 /// The ranges a rule's comparisons give the reads among its premises. One
@@ -308,6 +308,7 @@ impl Plan {
     where
         Env: crate::Scope<'a>,
     {
+        let made = self.made();
         match self {
             Plan::Scan(header, query) => scan(*query, header, selection, env, descent),
             Plan::OptionalScan(_, query) => query.evaluate_within(env, selection, descent),
@@ -315,10 +316,11 @@ impl Plan {
                 query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
             }
             Plan::Formula(header, query) => {
-                query.evaluate_viewed(selection, env, header.viewed, telling(header.maker, env))
+                let told = telling(header.maker, made, env);
+                query.evaluate_viewed(selection, env, header.viewed, told)
             }
             Plan::Constraint(header, constraint) => {
-                constraint.evaluate_telling(selection, telling(header.maker, env))
+                constraint.evaluate_telling(selection, telling(header.maker, made, env))
             }
             Plan::Resolver(_, query) => query.evaluate(env, selection),
             Plan::Negate(_, inner) => negate(*inner, selection, env, descent),
@@ -334,18 +336,31 @@ impl Plan {
         proposition.slots().iter().filter_map(Check::of).collect()
     }
 
-    /// The header of the step that makes a text or a composite of what it
-    /// reads, if this is one or the negation of one.
-    pub(super) fn makes(&mut self) -> Option<&mut Header> {
+    /// Whether this step makes a text or a composite of what it reads. A
+    /// negated one does not: a row it leaves out for want of the value is one
+    /// the negation keeps.
+    pub(super) fn makes(&self) -> bool {
         match self {
-            Plan::Formula(header, query) => query.makes_text().then_some(header),
-            Plan::Constraint(header, Constraint::Equality(equality)) => {
+            Plan::Formula(_, query) => query.makes_text(),
+            Plan::Constraint(_, Constraint::Equality(equality)) => {
                 let shaped = |side: &Pattern| !matches!(side, Pattern::Term(_));
-                (shaped(&equality.this) || shaped(&equality.is)).then_some(header)
+                shaped(&equality.this) || shaped(&equality.is)
             }
-            Plan::Negate(_, inner) => inner.makes(),
-            _ => None,
+            _ => false,
         }
+    }
+
+    /// Hold this step as one `maker` makes.
+    pub(super) fn hold(&mut self, maker: Maker) {
+        if let Plan::Formula(header, _) | Plan::Constraint(header, _) = self {
+            header.maker = Some(maker);
+        }
+    }
+
+    /// The premise of a step that makes a value and says so. The inner step
+    /// of a negation has no maker, and says nothing.
+    fn made(&self) -> Option<Premise> {
+        (self.makes() && self.header().maker.is_some()).then(|| self.as_premise())
     }
 
     /// Whether this step can answer one binding with several rows: once for
@@ -416,6 +431,7 @@ impl Plan {
     where
         Env: crate::Scope<'a>,
     {
+        let made = self.made();
         match self {
             // A scan boxes its own stream; boxing it again would only add
             // an allocation.
@@ -431,11 +447,12 @@ impl Plan {
                 descent,
             )),
             Plan::Formula(header, query) => {
-                let told = telling(header.maker, env);
+                let told = telling(header.maker, made, env);
                 Box::pin(query.evaluate_viewed(selection, env, header.viewed, told))
             }
             Plan::Constraint(header, constraint) => {
-                Box::pin(constraint.evaluate_telling(selection, telling(header.maker, env)))
+                let told = telling(header.maker, made, env);
+                Box::pin(constraint.evaluate_telling(selection, told))
             }
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
             Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),
@@ -444,12 +461,18 @@ impl Plan {
     }
 }
 
-/// What tells `env` of each row a step `maker` holds leaves out.
+/// What tells `env` of each row `premise`, one `maker` holds, leaves out:
+/// nothing where there is none.
 fn telling<'a, Env: crate::Scope<'a>>(
-    maker: Maker,
+    maker: Option<Maker>,
+    premise: Option<Premise>,
     env: &'a Env,
-) -> impl Fn(ValueLimit) + ConditionalSend + 'a {
-    move |limit| env.leave_out_of(&maker, limit)
+) -> impl Fn(ValueLimit, &Match) + ConditionalSend + 'a {
+    move |limit, row| {
+        if let (Some(maker), Some(premise)) = (&maker, &premise) {
+            env.leave_out_row(maker, premise.clone(), limit, row);
+        }
+    }
 }
 
 /// The rows of an attribute scan, the step `header` heads. A scan of the

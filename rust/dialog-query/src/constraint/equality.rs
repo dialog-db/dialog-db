@@ -280,7 +280,7 @@ impl Equality {
     /// A stream of matches that satisfy the constraint, with any necessary
     /// variable bindings added through inference.
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
-        self.evaluate_telling(selection, |_| {})
+        self.evaluate_telling(selection, |_, _| {})
     }
 
     /// [`evaluate`](Self::evaluate), telling `outgrown` of each row left
@@ -288,7 +288,7 @@ impl Equality {
     pub(crate) fn evaluate_telling<M: Selection>(
         self,
         selection: M,
-        outgrown: impl Fn(ValueLimit) + ConditionalSend,
+        outgrown: impl Fn(ValueLimit, &Match) + ConditionalSend,
     ) -> impl Selection {
         try_stream! {
             for await candidate in selection {
@@ -387,7 +387,7 @@ impl Equality {
         base: Match,
         this: &Pattern,
         is: &Pattern,
-        outgrown: impl Fn(ValueLimit),
+        outgrown: impl Fn(ValueLimit, &Match),
     ) -> Result<Option<Match>, EvaluationError> {
         // A term absent in the row filters it, unless the term is of a
         // kind that may be absent: as a member of a map, the record is
@@ -410,7 +410,7 @@ impl Equality {
             (Made::Value(value), _) => (value, is),
             (_, Made::Value(value)) => (value, this),
             (Made::Outgrown(limit), _) | (_, Made::Outgrown(limit)) => {
-                outgrown(limit);
+                outgrown(limit, &base);
                 return Ok(None);
             }
             (Made::Nothing, Made::Nothing) => {

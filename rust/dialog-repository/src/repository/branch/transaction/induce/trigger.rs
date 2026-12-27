@@ -37,6 +37,7 @@ use dialog_corpus::{Change, Changes, Entity, Fact, Instruction, Relation, Update
 use dialog_query::rule::statement::Reach;
 use dialog_query::selection::Standing;
 use dialog_query::type_system::Type as Kind;
+use dialog_query::unmade::Maker;
 use dialog_query::{
     Any, Environment, EvaluationError, InductiveRule, Match, Planner, Premise, Proposition, Term,
 };
@@ -524,7 +525,12 @@ pub(super) async fn triggered_matches<'a>(
         match Planner::with_types(trigger.premises.clone(), Arc::clone(&rule.analysis().types))
             .plan(&Environment::new())
         {
-            Ok(plan) => plan.made_by(|| rule.maker()),
+            Ok(plan) => {
+                let types = &rule.analysis().types;
+                plan.made_by(|| {
+                    Maker::new([rule.this()], trigger.premises.clone(), Arc::clone(types))
+                })
+            }
             Err(error) => {
                 aside.push(planning(rule, "its firing", error));
                 return Ok(Vec::new());
@@ -581,13 +587,12 @@ pub(super) async fn triggered_matches<'a>(
             })
             || held.as_ref().is_some_and(|held| !held[at].contains(row))
     };
-    matches.retain(|matched| {
-        trigger
-            .reads
-            .iter()
-            .enumerate()
-            .any(|(at, read)| read.row(matched).is_some_and(|row| touched(at, &row)))
-    });
+    let fired = |matched: &Match| {
+        let mut reads = trigger.reads.iter().enumerate();
+        reads.any(|(at, read)| read.row(matched).is_some_and(|row| touched(at, &row)))
+    };
+    matches.retain(fired);
+    view.settle_left_out_of(&rule.this(), fired).await;
     Ok(matches)
 }
 

@@ -32,7 +32,7 @@ use serde_json::{Value as Json, json};
 
 use crate::helpers::{arrive, test_repo};
 use crate::rules::error::set_aside_attr;
-use crate::{Branch, CommitError, Download, Entry, Report, RuleError};
+use crate::{Branch, CommitError, Download, Entry, Report, RuleError, Subscription};
 
 fn var(name: &str) -> Json {
     json!({ "?": { "name": name } })
@@ -94,6 +94,10 @@ fn holding(the: &str) -> Result<PremiseQuery> {
 fn put(changes: &mut Changes, the: &str, of: &str, is: Value) -> Result<()> {
     changes.associate(the.parse()?, of.parse()?, is, Cardinality::Many);
     Ok(())
+}
+
+fn entity(name: &str) -> Value {
+    Value::Entity(name.parse().expect("an entity"))
 }
 
 fn text(text: &str) -> Value {
@@ -323,8 +327,29 @@ async fn it_answers_beside_a_fact_that_makes_a_rule_meet_the_limit() -> Result<(
     Ok(())
 }
 
-/// A subscription says it of a fact that arrives after it answered, when it
-/// maintains the one thing the fact is about.
+/// What `live` answers and says after a poll, which is what the query says
+/// anew.
+async fn polled<S: PeerSpace>(
+    branch: &Branch,
+    session: &Peer<S, Session>,
+    live: &mut Subscription<PremiseQuery>,
+    query: &PremiseQuery,
+) -> Result<(usize, Vec<Entry>)> {
+    live.poll(session).await?;
+    let (rows, report) = branch
+        .query()
+        .select(query.clone())
+        .perform(session)
+        .try_report()
+        .await?;
+    let said = (live.results().len(), live.report().entries());
+    assert_eq!(said, (rows.len(), report.entries()));
+    Ok(said)
+}
+
+/// A subscription says it of a fact that arrives after it answered, while it
+/// maintains the things the facts are about, and stops saying it once the
+/// row is there.
 #[dialog_common::test]
 async fn it_says_live_what_a_fact_arriving_later_leaves_out() -> Result<()> {
     let (session, peer) = test_session_with_peer().await;
@@ -337,20 +362,190 @@ async fn it_says_live_what_a_fact_arriving_later_leaves_out() -> Result<()> {
     put(&mut facts, "s/holds", "t:1", text("flat"))?;
     arrive(&main, session, facts).await?;
 
-    let mut live = main.subscribe(holding("s/listed")?);
-    live.poll(session).await?;
-    assert_eq!((live.results().len(), live.report().entries()), (1, vec![]));
-
-    let mut later = Changes::new();
-    put(&mut later, "s/holds", "t:2", nested(MAX_DEPTH)?)?;
-    put(&mut later, "s/holds", "t:3", text("flat"))?;
-    arrive(&main, session, later).await?;
-    live.poll(session).await?;
-    assert_eq!(live.results().len(), 2);
+    let query = holding("s/listed")?.this("t")?;
+    let mut live = main.subscribe(query.clone());
     assert_eq!(
-        live.report().entries(),
-        [left_out(Some(&rule.this()), ValueLimit::Depth)]
+        polled(&main, session, &mut live, &query).await?,
+        (1, vec![])
     );
+    let mut flat = Changes::new();
+    put(&mut flat, "s/holds", "t:3", text("flat"))?;
+    arrive(&main, session, flat).await?;
+    assert_eq!(
+        polled(&main, session, &mut live, &query).await?,
+        (2, vec![])
+    );
+    assert_eq!((live.maintenances(), live.recomputes()), (1, 1));
+
+    let deep = nested(MAX_DEPTH)?;
+    let mut later = Changes::new();
+    put(&mut later, "s/holds", "t:2", deep.clone())?;
+    arrive(&main, session, later).await?;
+    let missing = left_out(Some(&rule.this()), ValueLimit::Depth);
+    assert_eq!(
+        polled(&main, session, &mut live, &query).await?,
+        (2, vec![missing])
+    );
+    assert_eq!((live.maintenances(), live.recomputes()), (2, 1));
+
+    let mut back = Changes::new();
+    back.dissociate("s/holds".parse()?, "t:2".parse()?, deep);
+    put(&mut back, "s/holds", "t:2", text("flat"))?;
+    arrive(&main, session, back).await?;
+    assert_eq!(
+        polled(&main, session, &mut live, &query).await?,
+        (3, vec![])
+    );
+    Ok(())
+}
+
+/// A rule that makes its value before it asks another premise says a row is
+/// left out where the other premise takes the row, and not before: a fact
+/// that completes the row makes a live query say it, and one that goes makes
+/// it stop.
+#[dialog_common::test]
+async fn it_says_live_what_a_join_leaves_out() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let rule = deducing(
+        "s/joined",
+        listing("n"),
+        vec![read("s/next", "b", "t"), read("s/holds", "b", "n")],
+    )?;
+    let next = |changes: &mut Changes| put(changes, "s/next", "t:1", entity("t:3"));
+    let holds = |changes: &mut Changes| put(changes, "s/holds", "t:1", nested(MAX_DEPTH)?);
+    let missing = [left_out(Some(&rule.this()), ValueLimit::Depth)];
+    let query = holding("s/joined")?.this("t")?;
+    // Both at once, or either first.
+    for order in ["both", "next", "holds"] {
+        let repo = test_repo(session, &peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let mut facts = Changes::new();
+        rule.clone().assert(&mut facts);
+        put(&mut facts, "s/next", "t:0", entity("t:2"))?;
+        put(&mut facts, "s/holds", "t:0", text("flat"))?;
+        arrive(&main, session, facts).await?;
+        let mut live = main.subscribe(query.clone());
+        let said = polled(&main, session, &mut live, &query).await?;
+        assert_eq!(said, (1, vec![]), "{order}");
+
+        let (mut first, mut second) = (Changes::new(), Changes::new());
+        match order {
+            "both" => {
+                next(&mut first)?;
+                holds(&mut first)?;
+            }
+            "next" => {
+                next(&mut first)?;
+                holds(&mut second)?;
+            }
+            _ => {
+                holds(&mut first)?;
+                next(&mut second)?;
+            }
+        }
+        if order != "both" {
+            arrive(&main, session, first).await?;
+            let said = polled(&main, session, &mut live, &query).await?;
+            assert_eq!(said, (1, vec![]), "{order}");
+            first = second;
+        }
+        arrive(&main, session, first).await?;
+        let said = polled(&main, session, &mut live, &query).await?;
+        assert_eq!(said, (1, missing.to_vec()), "{order}");
+
+        let mut gone = Changes::new();
+        gone.dissociate("s/next".parse()?, "t:1".parse()?, entity("t:3"));
+        arrive(&main, session, gone).await?;
+        let said = polled(&main, session, &mut live, &query).await?;
+        assert_eq!(said, (1, vec![]), "{order}");
+    }
+    Ok(())
+}
+
+/// Nothing is said where another premise leaves the row out, whichever is
+/// asked first: one that finds nothing, one that compares the value with what
+/// is stored, one that compares it through another variable, and one under
+/// `unless`. Said where every one takes it, `unless` a value that is no value
+/// among them.
+#[dialog_common::test]
+async fn it_says_a_row_is_left_out_only_where_every_other_premise_takes_it() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let unless = |the: &str, of: &str, is: &str| -> Result<Premise> {
+        Ok(!Premise::Assert(serde_json::from_value(read(the, of, is))?))
+    };
+    let holds = || read("s/holds", "t", "n");
+    let makes = || equal(var("m"), listing("n"));
+    let same = || equal(var("k"), var("m"));
+    let cases: Vec<(&str, Vec<Json>, Vec<Premise>, bool)> = vec![
+        ("alone", vec![holds(), makes()], vec![], true),
+        ("renamed", vec![holds(), makes(), same()], vec![], true),
+        (
+            "found",
+            vec![holds(), makes(), read("s/want", "t", "w")],
+            vec![],
+            true,
+        ),
+        (
+            "not found",
+            vec![holds(), makes(), read("s/none", "t", "w")],
+            vec![],
+            false,
+        ),
+        (
+            "compared",
+            vec![holds(), makes(), read("s/want", "t", "m")],
+            vec![],
+            false,
+        ),
+        (
+            "compared, renamed",
+            vec![holds(), makes(), same(), read("s/want", "t", "k")],
+            vec![],
+            false,
+        ),
+        (
+            "unless none",
+            vec![holds(), makes()],
+            vec![unless("s/none", "t", "n")?],
+            true,
+        ),
+        (
+            "unless one",
+            vec![holds(), makes()],
+            vec![unless("s/holds", "t", "n")?],
+            false,
+        ),
+        (
+            "unless the value",
+            vec![holds(), makes()],
+            vec![unless("s/want", "t", "m")?],
+            true,
+        ),
+    ];
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let mut facts = Changes::new();
+    put(&mut facts, "s/holds", "t:1", nested(MAX_DEPTH)?)?;
+    put(&mut facts, "s/want", "t:1", text("flat"))?;
+    arrive(&main, session, facts).await?;
+    for (name, asserted, negated, says) in cases {
+        let mut premises = Vec::new();
+        for premise in asserted {
+            premises.push(Premise::Assert(serde_json::from_value(premise)?));
+        }
+        premises.extend(negated);
+        // In the order written and the other way round.
+        for _ in 0..2 {
+            let query = PremiseQuery::new(premises.clone(), ["t"])?;
+            let (rows, said) = answered(&main, session, &query).await?;
+            assert_eq!(rows, BTreeSet::new(), "{name}");
+            let expected = says.then(|| left_out(None, ValueLimit::Depth));
+            assert_eq!(said, Vec::from_iter(expected), "{name}");
+            premises.reverse();
+        }
+    }
     Ok(())
 }
 
@@ -384,8 +579,8 @@ async fn it_names_the_query_where_the_query_makes_the_value() -> Result<()> {
         ],
         &["t", "m"],
     )?;
-    let (rows, _) = answered(&main, session, &compares).await?;
-    assert_eq!(rows, BTreeSet::new());
+    let (rows, said) = answered(&main, session, &compares).await?;
+    assert_eq!((rows, said), (BTreeSet::new(), vec![]));
     Ok(())
 }
 
@@ -656,6 +851,49 @@ async fn it_commits_beside_a_rule_that_meets_the_limit() -> Result<()> {
             "rule {blamed} left out what it would derive of a value {limit}, which no value may be"
         );
         assert_eq!(said, [Value::String(expected)], "{reads}");
+    }
+    Ok(())
+}
+
+/// An inductive rule says it where the row would have been written: not
+/// where another premise of its body finds nothing.
+#[dialog_common::test]
+async fn it_commits_beside_a_rule_whose_row_another_premise_leaves_out() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let rule: InduceDescriptor = serde_json::from_value(json!({
+        "induce": { "assert": [{
+            "attribute": { "the": "log/listed", "cardinality": "many" },
+            "of": var("t"),
+            "is": listing("n")
+        }] },
+        "when": [read("s/holds", "t", "n"), read("s/next", "t", "u")]
+    }))?;
+    let rule = rule.compile()?;
+    for found in [false, true] {
+        let repo = test_repo(session, &peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let mut rules = Changes::new();
+        rule.clone().assert(&mut rules);
+        arrive(&main, session, rules).await?;
+        let mut staged = Changes::new();
+        put(&mut staged, "s/holds", "t:1", nested(MAX_DEPTH)?)?;
+        if found {
+            put(&mut staged, "s/next", "t:1", entity("t:2"))?;
+        }
+        let report = Report::default();
+        main.transaction()
+            .assert(staged)
+            .reporting(&report)
+            .commit()
+            .publish()
+            .perform(session)
+            .await?;
+        let missing = found.then(|| left_out(Some(&rule.this()), ValueLimit::Depth));
+        assert_eq!(report.entries(), Vec::from_iter(missing), "{found}");
+        let selector = Selector::new().the(set_aside_attr()).of(rule.this());
+        let aside = main.overlay().scan(&selector).len();
+        assert_eq!(aside, usize::from(found));
     }
     Ok(())
 }

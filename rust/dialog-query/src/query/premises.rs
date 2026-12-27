@@ -21,6 +21,7 @@ use crate::rule::{refuse_blank_inputs, refuse_outgrown};
 use crate::selection::{self, Match};
 use crate::term::Term;
 use crate::types::Any;
+use crate::unmade::Maker;
 use serde::ser::SerializeStruct as _;
 use serde::{Serialize, Serializer};
 
@@ -115,7 +116,9 @@ impl PremiseQuery {
             );
         refuse_blank_inputs(&lowered)?;
         refuse_outgrown(&lowered)?;
-        let plan = Planner::with_types(premises.clone(), types.clone()).plan(&Environment::new())?;
+        let plan = Planner::with_types(premises.clone(), types.clone())
+            .plan(&Environment::new())?
+            .made_by(|| Maker::new([], lowered.clone(), types.clone()));
         let query = Self {
             plan: Arc::new(plan),
             premises: Arc::new(premises),
@@ -284,7 +287,10 @@ impl Application for PremiseQuery {
             Planner::with_types((*self.premises).clone(), self.types.clone())
                 .plan(&scope)
                 .ok()
-                .map(Arc::new)
+                .map(|plan| {
+                    let body = || (*self.lowered).clone();
+                    Arc::new(plan.made_by(|| Maker::new([], body(), self.types.clone())))
+                })
         });
         let Some(plan) = scoped.clone() else {
             return Restriction::Unsupported;

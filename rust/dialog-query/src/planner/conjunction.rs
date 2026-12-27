@@ -127,8 +127,8 @@ impl Conjunction {
     ///
     /// [`LeavesOut`]: crate::unmade::LeavesOut
     pub fn made_by(mut self, maker: impl Fn() -> Maker) -> Self {
-        for header in self.steps.iter_mut().filter_map(Plan::makes) {
-            header.maker = maker();
+        for step in self.steps.iter_mut().filter(|step| step.makes()) {
+            step.hold(maker());
         }
         self
     }

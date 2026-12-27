@@ -99,6 +99,7 @@ use dialog_query::error::TypeError;
 use dialog_query::rule::inductive::Polarity;
 use dialog_query::rule::statement::Reach;
 use dialog_query::type_system::Type as Kind;
+use dialog_query::unmade::Maker;
 use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term, Type,
@@ -1153,6 +1154,7 @@ where
         // What a rule makes past a limit is no row, which stops nothing else
         // the round derives, and is reported beside what was set aside: of
         // the rules that fired, and of the rules they read.
+        view.settle_left_out().await;
         for entry in view.left_out() {
             if let Entry::RowsLeftOut {
                 rule: Some(rule),
@@ -2859,9 +2861,10 @@ async fn evaluate_seed<'a, 'r>(
         };
         let analysis = rule.analysis();
         let premises = premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
+        let maker = Maker::new([rule.this()], premises.clone(), analysis.types.clone());
         let plan =
             Planner::with_types(premises, analysis.types.clone()).plan_seeded(&scope, &matched)?;
-        Ok(plan.map(|plan| (plan.made_by(|| rule.maker()), matched)))
+        Ok(plan.map(|plan| (plan.made_by(|| maker.clone()), matched)))
     };
     let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
     else {

@@ -1330,6 +1330,10 @@ where
                         self.memory_sequences = sequences;
                         return Ok(None);
                     }
+                    // Which change brings back a row left out for a value past
+                    // a limit is not kept, so what is said of such rows is
+                    // said by evaluating them all.
+                    Touched::Facts { .. } if self.report.misses_rows() => {}
                     Touched::Facts {
                         subjects,
                         asserted,
@@ -1909,8 +1913,10 @@ where
                 })
                 .await?
                 {
-                    Some(entities) => entities,
-                    None => return Ok(None),
+                    // A row the search left out for a value past a limit is
+                    // one whose thing it did not find.
+                    Some(entities) if !query_env.forgets_left_out() => entities,
+                    _ => return Ok(None),
                 }
             } else if let Some(body) = self.query.body() {
                 // A body asked with no rule (a premise query): its heads
@@ -1936,8 +1942,10 @@ where
                 })
                 .await?
                 {
-                    Some(entities) => entities,
-                    None => return Ok(None),
+                    // A row the search left out for a value past a limit is
+                    // one whose thing it did not find.
+                    Some(entities) if !query_env.forgets_left_out() => entities,
+                    _ => return Ok(None),
                 }
             } else {
                 subjects.clone()
@@ -2051,7 +2059,7 @@ where
             // does (see `crate::repository::fetch`).
             let queue = Provider::<Speculation>::execute(env, ()).await;
             let results = Box::pin(query.clone().perform(&query_env));
-            Driven::new(
+            let rows = Driven::new(
                 results,
                 vec![reading.primary.clone()],
                 env,
@@ -2059,7 +2067,9 @@ where
                 query_env.ahead(),
             )
             .try_vec()
-            .await
+            .await?;
+            query_env.settle_left_out().await;
+            Ok(rows)
         })
     }
 
@@ -2113,7 +2123,7 @@ where
             // continuation's reads warm through the ambient queue.
             let queue = Provider::<Speculation>::execute(env, ()).await;
             let results = Box::pin(self.query.clone().perform(&query_env));
-            Driven::new(
+            let rows = Driven::new(
                 results,
                 vec![reading.primary.clone()],
                 env,
@@ -2121,7 +2131,9 @@ where
                 query_env.ahead(),
             )
             .try_vec()
-            .await
+            .await?;
+            query_env.settle_left_out().await;
+            Ok(rows)
         })
     }
 }

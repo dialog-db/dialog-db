@@ -10,8 +10,9 @@ pub use conjunction::*;
 pub use disjunction::*;
 use feasibility::Needs;
 pub(crate) use feasibility::categorize;
+use fit::Fit;
+pub(crate) use fit::Given;
 pub use fit::{Check, PlanChecks};
-use fit::{Fit, Given};
 use order::{Costs, Order, Taken};
 pub(crate) use plan::field_kind;
 pub use plan::*;
@@ -30,7 +31,6 @@ use crate::schema::{RANGE_SCAN_COST, Requirement};
 use crate::selection::Match;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
-use crate::unmade::Maker;
 use crate::{Environment, Premise, Term};
 use core::mem;
 use std::sync::Arc;
@@ -259,7 +259,7 @@ impl Planner {
                     ranges: shared.clone(),
                     viewed,
                     narrowing,
-                    maker: Maker::default(),
+                    maker: None,
                 },
             ));
         }

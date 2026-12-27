@@ -21,7 +21,7 @@ pub use starts_with::StartsWith;
 pub use type_of::TypeOf;
 
 use crate::pattern::Pattern;
-use crate::selection::Selection;
+use crate::selection::{Match, Selection};
 use crate::types::Any;
 use crate::unmade::ValueLimit;
 use crate::{Environment, Parameters, Schema, Term};
@@ -229,7 +229,7 @@ impl Constraint {
 
     /// Evaluates the constraint against the current selection of matches.
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
-        self.evaluate_telling(selection, |_| {})
+        self.evaluate_telling(selection, |_, _| {})
     }
 
     /// [`evaluate`](Self::evaluate), telling `outgrown` of each row left
@@ -238,7 +238,7 @@ impl Constraint {
     pub(crate) fn evaluate_telling<M: Selection>(
         self,
         selection: M,
-        outgrown: impl Fn(ValueLimit) + ConditionalSend,
+        outgrown: impl Fn(ValueLimit, &Match) + ConditionalSend,
     ) -> impl Selection {
         match self {
             Constraint::Equality(c) => c.evaluate_telling(selection, outgrown),
