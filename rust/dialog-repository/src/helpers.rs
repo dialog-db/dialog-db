@@ -573,17 +573,19 @@ impl<P> Counting<P> {
     /// order from run to run.
     ///
     /// That a program can go no further is seen by looking, so it goes by
-    /// time in three cases:
+    /// time in four cases:
     ///
     /// - A wait of some 6 ms with no effect running and nothing waking the
     ///   program, as for a timer, ends a round. Where no read is held then,
     ///   it panics.
     /// - So does a local read that takes 200 ms.
+    /// - Beside an effect the program left, a remote read that takes 4 s loses
+    ///   its turn, and is answered once it is here.
     /// - A timer that wakes the program every few milliseconds keeps the
     ///   round open, and the count never ends.
     ///
-    /// The first two put a read that waited for nothing in a round of its
-    /// own, which counts a trip too many.
+    /// The first three can put a read that waited for nothing in a round of
+    /// its own, which counts a trip too many.
     pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
         self.gate.rounds(order, work).await
     }
