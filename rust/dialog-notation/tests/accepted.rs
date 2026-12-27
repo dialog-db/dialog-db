@@ -153,6 +153,7 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
             "a positional relation used without a star: a position holds every member \
              written at it, as the engine keeps a sequence",
             r#"(claim :app/item :the demo.app.item :as {position entity})
+               (claim :app/first :the demo.app/first :as {:item entity})
                (concept (?p :app/first {:item ?t}) (?p :app/item {?at ?t}))"#,
             Then::Refused(
                 |error| matches!(error, Error::UnstarredPosition(_, starred) if starred == ":app/item*"),

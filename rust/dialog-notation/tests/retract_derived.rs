@@ -122,6 +122,66 @@ async fn says_what_was_stored<E: Writer>(branch: &Branch, env: &E) -> Result<()>
     Ok(())
 }
 
+/// Of a relation of several values a retraction through the plain name takes
+/// the last alone, and each form is told what it did itself: one that names
+/// an earlier value finds nothing, and one after it that takes the value is
+/// said to.
+async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Result<()> {
+    let mut analyzer = Analyzer::new()?;
+    let claim = "(claim :todo/tag :the xyz.todo/tag :as text)";
+    did(&mut analyzer, branch, env, claim).await?;
+    let retract = |name: &str, tag: &str| format!(r#"(retract (todo:9 {name} "{tag}"))"#);
+    let (a, b) = (retract(":todo/tag", "a"), retract(":todo/tag", "b"));
+    let (any_a, any_b) = (retract(":todo/tag*", "a"), retract(":todo/tag*", "b"));
+    for (text, expected) in [
+        (format!("{a} {any_a}"), "0-"),
+        (format!("{a} {any_a} {a}"), "0-0"),
+        (format!("{b} {a}"), "--"),
+        (format!("{a} {b} {a}"), "0--"),
+        (format!("{any_b} {a} {b}"), "--0"),
+        (format!("{a} {a}"), "00"),
+    ] {
+        for tag in ["a", "b"] {
+            let anew = format!(
+                r#"(retract (todo:9 :todo/tag* "{tag}")) (assert (todo:9 :todo/tag* "{tag}"))"#
+            );
+            did(&mut analyzer, branch, env, &anew).await?;
+        }
+        let said = did(&mut analyzer, branch, env, &text).await?;
+        assert_eq!(said, expected, "{text}");
+    }
+    // What the document itself asserted is known without the commit.
+    let asserted = r#"(assert (todo:8 :todo/tag* "a")) (assert (todo:8 :todo/tag* "b"))"#;
+    for (retracted, expected) in [("a b a", "++0--"), ("b a b", "++--0")] {
+        let retracts: Vec<String> = retracted
+            .split(' ')
+            .map(|tag| format!(r#"(retract (todo:8 :todo/tag "{tag}"))"#))
+            .collect();
+        let text = format!("{asserted} {}", retracts.join(" "));
+        let said = did(&mut analyzer, branch, env, &text).await?;
+        assert_eq!(said, expected, "{text}");
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_says_which_retraction_took_the_value() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    let branch = repo.branch("main").open().perform(&operator).await?;
+    says_which_took_the_value(&branch, &operator).await
+}
+
+/// On the filesystem provider, the native one; the web runs the volatile
+/// one's, `it_says_which_retraction_took_the_value`.
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_says_which_retraction_took_the_value_on_a_filesystem_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (operator, branch) = filesystem::branch(root.path()).await?;
+    says_which_took_the_value(&branch, &operator).await
+}
+
 #[dialog_common::test]
 async fn it_says_what_was_stored_on_a_volatile_branch() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;

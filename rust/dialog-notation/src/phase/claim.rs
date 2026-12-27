@@ -23,10 +23,10 @@
 //! :session)`; a write naming none is written into the primary, and a
 //! read naming none reads the primary, in a definition as anywhere.
 //!
-//! A name that ends in `*`, `(:grocery/tag* text)`, holds many values a
-//! subject, and any other one: an `assert` of it adds a value, and of
-//! one with no star supersedes the value before. `:cardinality :one`
-//! or `:many` is still read where it agrees with the name
+//! A claim says no count: `:grocery/tag` is the last value where it is
+//! used, and `:grocery/tag*` every one. A name claimed with the star,
+//! `(:grocery/tag* text)`, gives both names too. `:cardinality :one` or
+//! `:many` is still read where it agrees with the name
 //! ([`Claim::starred`], [`Claim::unstarred_many`]). The star is the
 //! short name's, not the attribute's, which is written without it.
 //!
@@ -834,8 +834,8 @@ impl Claim {
     /// written in, its form is the claim with the head of the short name
     /// and the map: one claim, of one reference, in every spelling.
     ///
-    /// A name that ends in `*` holds many values a subject, and any other
-    /// one ([`Claim::starred`]); `:cardinality` need not be said, and a
+    /// A name may end in `*` ([`Claim::starred`]), and gives the relation
+    /// both names either way; `:cardinality` need not be said, and a
     /// name ending in `*` that says `:one` is refused
     /// ([`Error::Cardinality`]). A name with no star that says `:many`,
     /// of a record or a scalar, is refused where the document is
@@ -1129,8 +1129,9 @@ impl Claim {
                                 path(at),
                                 format!(
                                     "{tree} gives `:cardinality` {said}: it is `:one` or \
-                                     `:many`, and need not be said: a name ending in `*`, \
-                                     `:todo/tag*`, holds many values, and any other one"
+                                     `:many`, and need not be said: a use of the name reads \
+                                     the last value, and one ending in `*`, `:todo/tag*`, \
+                                     every one"
                                 ),
                             ));
                         }

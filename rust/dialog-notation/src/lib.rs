@@ -1236,7 +1236,7 @@ pub enum Error {
     /// A claim whose `:cardinality`, the one given, says the opposite
     /// of its name: a name ending in `*` holds many values a subject,
     /// any other one. The claim as written, and what to write instead.
-    #[error("{0} says `:cardinality {1}`, and its name says otherwise: {2}")]
+    #[error("{0} says `:cardinality {1}`: {2}")]
     Cardinality(String, String, String),
     /// A write whose value, or a collection's key, is a variable its
     /// premises read as a type of which no value is of the type the
@@ -1288,15 +1288,15 @@ pub enum Error {
     )]
     UnstarredPosition(String, String),
     /// A premise that elects, `(?t :todo/rank (max ?r))`, of a relation
-    /// whose name has no star: a subject holds one value of it, so there
+    /// used with no star: the read is of the last value alone, so there
     /// is nothing to elect among, and the election would count a value a
     /// concurrent write lost to the relation's own. Read `:in _` it is
     /// refused alike: the greatest of the layers' values is elected in a
     /// concept's head. The premise as written, the relation and the
     /// electing word.
     #[error(
-        "{0} elects by `{2}` where {1} has no star, and so holds one value a subject: take the \
-         `{2}` away and keep the rest as it is, or claim the relation as `{claim}*` to hold many. \
+        "{0} elects by `{2}` where {1} has no star, and so reads the last value alone: take the \
+         `{2}` away and keep the rest as it is, or read every value, `{claim}*`. \
          The `{2}` of its values in several layers is elected in a head, `(assert (?e :my/pick \
          {{:v ({2} ?v)}}) (?e {claim} ?v :in ?layer))`",
         claim = .1.trim_end_matches('!')

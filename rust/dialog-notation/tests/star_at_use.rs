@@ -282,6 +282,50 @@ async fn it_retracts_no_value_but_the_last_through_the_plain_name() -> Result<()
     Ok(())
 }
 
+/// Of two retractions in one document the second is of what the first left
+/// last, as it is where each is a document of its own.
+#[dialog_common::test]
+async fn it_retracts_twice_in_one_document_as_in_two() -> Result<()> {
+    let plain = r#"(retract (item:1 :grocery/tag "dairy"))"#;
+    let blank = "(retract (item:1 :grocery/tag _))";
+    for (first, second, left) in [
+        (
+            r#"(retract (item:1 :grocery/tag "organic"))"#,
+            plain,
+            vec![],
+        ),
+        (
+            r#"(retract (item:1 :grocery/tag* "organic"))"#,
+            plain,
+            vec![],
+        ),
+        (blank, blank, vec![]),
+        // dairy is not the last yet.
+        (
+            plain,
+            r#"(retract (item:1 :grocery/tag "organic"))"#,
+            vec!["dairy"],
+        ),
+        (
+            r#"(assert (item:1 :grocery/tag* "vegan"))"#,
+            blank,
+            vec!["dairy", "organic"],
+        ),
+    ] {
+        for documents in [
+            vec![format!("{first} {second}")],
+            vec![first.to_string(), second.to_string()],
+        ] {
+            let mut notebook = tagged().await?;
+            for document in &documents {
+                notebook.submit(document).await?;
+            }
+            assert_eq!(values(&mut notebook, ALL).await?, left, "{documents:?}");
+        }
+    }
+    Ok(())
+}
+
 /// A retraction of a blank takes the last value through the plain name and
 /// every value through the starred one, in a document and in an effect.
 #[dialog_common::test]

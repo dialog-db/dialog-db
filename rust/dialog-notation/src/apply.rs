@@ -218,13 +218,15 @@ impl DocumentReport {
     /// transaction [tell](Transaction::tell), and calls this once it has
     /// committed.
     pub fn told(&mut self, retractions: Vec<Retraction>) {
-        let found: HashMap<(Cell, Value), bool> = retractions
+        let found: HashMap<(Cell, Value), (bool, usize)> = retractions
             .into_iter()
             .map(|told| {
                 let cell = (told.layer, told.fact.the, told.fact.of);
-                ((cell, told.fact.is), told.held)
+                ((cell, told.fact.is), (told.held, told.after))
             })
             .collect();
+        // How many retractions of each fact the forms before made.
+        let mut made: HashMap<(Cell, Value), usize> = HashMap::new();
         let mut written = Written::default();
         let layer = |fact: &Attribution| fact.layer.clone().unwrap_or_else(memory_layer);
         for form in &mut self.forms {
@@ -242,10 +244,13 @@ impl DocumentReport {
                         let (stored, absent): (Vec<_>, Vec<_>) =
                             facts.with.into_iter().partition(|fact| {
                                 let layer = layer(fact);
-                                let left = written.retract(&layer, &this, fact);
-                                let cell = (layer, fact.the.clone(), this.clone());
-                                left.or_else(|| found.get(&(cell, fact.is.clone())).copied())
-                                    .unwrap_or(true)
+                                let cell = (layer.clone(), fact.the.clone(), this.clone());
+                                let at = (cell, fact.is.clone());
+                                let answer = found.get(&at).copied();
+                                let made = made.entry(at).or_default();
+                                let told = answer.map(|(held, after)| held && after == *made);
+                                *made += 1;
+                                written.retract(&layer, &this, fact, told)
                             });
                         let facts = |with| ConceptStatement {
                             this: this.clone(),
@@ -278,9 +283,10 @@ struct Written(HashMap<Cell, Left>);
 struct Left {
     /// Whether each value a form wrote is there.
     values: HashMap<Value, bool>,
-    /// The last value a form asserted of each stratum, which a read of one
-    /// value returns and the next assertion of one takes the place of.
-    last: HashMap<ValueDataType, Value>,
+    /// The values the forms asserted that are there, in the order they were:
+    /// the last of a stratum is the one a read of one value returns, and the
+    /// next assertion of one takes the place of.
+    asserted: Vec<Value>,
 }
 
 impl Left {
@@ -288,12 +294,25 @@ impl Left {
     /// form says. Of one value that is the last alone.
     fn holds(&self, fact: &Attribution) -> Option<bool> {
         let written = |value: &Value| self.values.get(value).copied();
-        match self.last.get(&fact.is.stratum()) {
+        match self.last(&fact.is) {
             Some(last) if fact.cardinality == Cardinality::One => {
-                Some(last.reads_through(&fact.is, fact.lens) && written(last) == Some(true))
+                Some(last.reads_through(&fact.is, fact.lens))
             }
             _ => written(&fact.is),
         }
+    }
+
+    /// The last value a form asserted that is there, of the stratum of `is`.
+    fn last(&self, is: &Value) -> Option<&Value> {
+        let stratum = is.stratum();
+        let mut asserted = self.asserted.iter().rev();
+        asserted.find(|value| value.stratum() == stratum)
+    }
+
+    /// `value` taken out.
+    fn take(&mut self, value: Value) {
+        self.asserted.retain(|asserted| *asserted != value);
+        self.values.insert(value, false);
     }
 }
 
@@ -302,39 +321,46 @@ impl Written {
     fn assert(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) {
         let cell = (layer.clone(), fact.the.clone(), this.clone());
         let left = self.0.entry(cell).or_default();
-        let last = left.last.insert(fact.is.stratum(), fact.is.clone());
         if fact.cardinality == Cardinality::One
-            && let Some(last) = last
+            && let Some(last) = left.last(&fact.is).cloned()
         {
-            left.values.insert(last, false);
+            left.take(last);
         }
+        left.asserted.retain(|asserted| *asserted != fact.is);
+        left.asserted.push(fact.is.clone());
         left.values.insert(fact.is.clone(), true);
     }
 
-    /// `fact` of `this` retracted from `layer`: whether it was there, `None`
-    /// where only the commit knows.
-    fn retract(&mut self, layer: &Entity, this: &Entity, fact: &Attribution) -> Option<bool> {
+    /// `fact` of `this` retracted from `layer`: whether it was there. `told`
+    /// is what the commit says of it, where no form does.
+    fn retract(
+        &mut self,
+        layer: &Entity,
+        this: &Entity,
+        fact: &Attribution,
+        told: Option<bool>,
+    ) -> bool {
         let cell = (layer.clone(), fact.the.clone(), this.clone());
-        let left = self.0.entry(cell).or_default();
-        let held = left.holds(fact);
-        if held != Some(false) {
-            let last = left.last.get(&fact.is.stratum());
-            let last = last.filter(|_| fact.cardinality == Cardinality::One);
-            let taken = last.unwrap_or(&fact.is).clone();
-            left.values.insert(taken, false);
-        }
         let session = |layer: &Entity| layer.as_str().starts_with(SESSION);
         // One from a session layer hides the fact in the layers beneath.
         let beneath = || {
-            let there = self.0.iter().any(|((at, the, of), left)| {
+            self.0.iter().any(|((at, the, of), left)| {
                 !session(at) && *the == fact.the && of == this && left.holds(fact) == Some(true)
-            });
-            there.then_some(true)
+            })
         };
-        match held {
-            None if session(layer) => beneath(),
-            held => held,
+        let held = match self.0.get(&cell).and_then(|left| left.holds(fact)) {
+            None if session(layer) && beneath() => true,
+            held => held.or(told).unwrap_or(true),
+        };
+        // One that took nothing leaves the fact as it was: another may.
+        if held {
+            let left = self.0.entry(cell).or_default();
+            let last = left.last(&fact.is);
+            let last = last.filter(|_| fact.cardinality == Cardinality::One);
+            let taken = last.unwrap_or(&fact.is).clone();
+            left.take(taken);
         }
+        held
     }
 }
 

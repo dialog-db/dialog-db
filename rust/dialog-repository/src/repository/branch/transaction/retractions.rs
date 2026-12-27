@@ -7,6 +7,7 @@
 //! [tell](super::Transaction::tell) hands that back. Nothing is read for
 //! it, and a transaction not asked does nothing more than it did.
 
+use super::succession::Named;
 use dialog_corpus::{Change, Entity, Fact, Relation, Value};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +34,10 @@ pub struct Retraction {
     /// goes on reading. A fact only a rule derives is not stored.
     /// Of a relation of one value, only the last is taken out.
     pub held: bool,
+    /// How many retractions of the fact the transaction made before the one
+    /// that took it out: of a relation of one value, each did nothing, as
+    /// the fact was not the last. 0 where none took it.
+    pub after: usize,
 }
 
 /// Where a commit puts what it found of the facts its transaction
@@ -71,6 +76,7 @@ pub(super) struct Asked {
     written: HashSet<At>,
     retracted: Vec<(Entity, Fact)>,
     found: HashMap<At, bool>,
+    after: HashMap<At, usize>,
 }
 
 impl Asked {
@@ -80,6 +86,7 @@ impl Asked {
             written: HashSet::new(),
             retracted: Vec::new(),
             found: HashMap::new(),
+            after: HashMap::new(),
         }
     }
 
@@ -108,6 +115,28 @@ impl Asked {
             .or_insert(held);
     }
 
+    /// What the retractions of a fact do, as the commit named them.
+    pub(super) fn named(&mut self, named: Named) {
+        let Named {
+            layer,
+            fact,
+            after,
+            held,
+        } = named;
+        if after > 0 {
+            let at = (
+                layer.clone(),
+                fact.the.clone(),
+                fact.of.clone(),
+                fact.is.clone(),
+            );
+            self.after.entry(at).or_insert(after);
+        }
+        if let Some(held) = held {
+            self.found(&layer, fact, held);
+        }
+    }
+
     /// Put the answers where the transaction asked for them. A fact no
     /// answer came for was not there: the commit drops a retraction it has
     /// nothing to do for.
@@ -123,10 +152,12 @@ impl Asked {
             .map(|(layer, fact)| {
                 let at = (layer, fact.the.clone(), fact.of.clone(), fact.is.clone());
                 let held = self.found.get(&at).copied().unwrap_or(false);
+                let after = self.after.get(&at).copied().unwrap_or(0);
                 Retraction {
                     layer: at.0,
                     fact,
                     held,
+                    after,
                 }
             })
             .collect();

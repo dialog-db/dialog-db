@@ -425,9 +425,18 @@ async fn claims_in(
     Ok(claims)
 }
 
-/// A retraction as it was made, by the layer it is made in, with whether it
-/// takes a fact out.
-pub(crate) type Named = (Entity, Fact, bool);
+/// What the retractions of one fact, as they were made, do.
+pub(crate) struct Named {
+    /// The layer they are made in.
+    pub(crate) layer: Entity,
+    pub(crate) fact: Fact,
+    /// How many of them come before the one that takes it out, and do
+    /// nothing.
+    pub(crate) after: usize,
+    /// Whether one takes it out, `None` for one of the fact itself, which is
+    /// found as any retraction is.
+    pub(crate) held: Option<bool>,
+}
 
 /// Put in place of each retraction in `written`, the writes bound for the
 /// primary, and in `shares`, those into layers, the retractions of the facts
@@ -435,8 +444,8 @@ pub(crate) type Named = (Entity, Fact, bool);
 /// transaction do so before anything else reads the writes.
 ///
 /// The cells are read together, over the lines of `composite`, and nothing
-/// is read where no write is such a retraction. Returns, as written, each that
-/// takes another fact than the one it names, or none.
+/// is read where no write is such a retraction. Returns what the retractions
+/// of each fact in the cells it read do.
 pub(crate) async fn name_retracted(
     composite: &Composite,
     overlay: &Ephemeral,
@@ -474,36 +483,60 @@ pub(crate) async fn name_retracted(
     });
     let held = try_join_all(reads).await?;
     let mut named = Vec::with_capacity(cells.len());
-    let mut note =
-        |layer: &Entity, the: &CorpusRelation, of: &Entity, change: &Change, held: &[Value]| {
-            if let Change::RetractThrough(value, ..) = change {
-                let gone = change.clone().named(&mut held.to_vec());
-                // One of the value itself is found as any retraction is.
-                if gone == [Change::Retract(value.clone())] {
-                    return;
-                }
-                let takes = gone.iter().any(|gone| held.contains(gone.value()));
-                let fact = Fact {
-                    the: the.clone(),
-                    of: of.clone(),
-                    is: value.clone(),
-                };
-                named.push((layer.clone(), fact, takes));
+    let mut note = |layer: &Entity,
+                    the: &CorpusRelation,
+                    of: &Entity,
+                    changes: &[Change],
+                    mut held: Vec<Value>| {
+        let mut facts: Vec<Named> = Vec::new();
+        // How many retractions of each fact came so far, and whether one
+        // took it.
+        let mut made: Vec<(usize, bool)> = Vec::new();
+        for change in changes {
+            let before = held.clone();
+            let gone = change.clone().named(&mut held);
+            if !matches!(change, Change::Retract(_) | Change::RetractThrough(..)) {
+                continue;
             }
-        };
+            let value = change.value();
+            let at = match facts.iter().position(|named| named.fact.is == *value) {
+                Some(at) => at,
+                None => {
+                    facts.push(Named {
+                        layer: layer.clone(),
+                        fact: Fact {
+                            the: the.clone(),
+                            of: of.clone(),
+                            is: value.clone(),
+                        },
+                        after: 0,
+                        held: None,
+                    });
+                    made.push((0, false));
+                    facts.len() - 1
+                }
+            };
+            let (count, taken) = &mut made[at];
+            let takes = gone.iter().any(|gone| before.contains(gone.value()));
+            if !*taken && (takes || *count == 0) {
+                *taken = takes;
+                facts[at].after = *count;
+                let itself = gone == [Change::Retract(value.clone())];
+                facts[at].held = (!itself).then_some(takes);
+            }
+            *count += 1;
+        }
+        named.extend(facts);
+    };
     let mut in_primary = HashMap::new();
     for (at, ((layer, the, of), held)) in cells.into_iter().zip(held).enumerate() {
         if at < own {
-            for change in written.cell(&the, &of) {
-                note(&layer, &the, &of, change, &held);
-            }
+            note(&layer, &the, &of, written.cell(&the, &of), held.clone());
             in_primary.insert((the, of), held);
             continue;
         }
         for (_, share) in shares.iter_mut().filter(|(into, _)| *into == layer) {
-            for change in share.cell(None, &the, &of) {
-                note(&layer, &the, &of, change, &held);
-            }
+            note(&layer, &the, &of, share.cell(None, &the, &of), held.clone());
             share.name_retracted(&the, &of, held.clone());
         }
     }

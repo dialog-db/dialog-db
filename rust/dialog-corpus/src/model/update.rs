@@ -124,10 +124,10 @@ impl Change {
     /// change is itself.
     ///
     /// `held` is the values the cell holds, in the order an election puts
-    /// them in, the one a read returns last ([`Cardinality::ordered`]). An
-    /// assertion leaves in it what the write leaves in the cell, for a
-    /// retraction after it. A retraction leaves it be: two of one value, by
-    /// two rules of a round for example, take the one claim both read.
+    /// them in, the one a read returns last ([`Cardinality::ordered`]). It is
+    /// left as the change leaves the cell, for the one after it: of two
+    /// retractions in a row the second takes the value the first left last.
+    /// Two rules of a round read one cell, so each is named by itself.
     ///
     /// Only the values of the change's own stratum count, as of a write
     /// ([`Value::stratum`]).
@@ -161,6 +161,7 @@ impl Change {
                 if taken.is_empty() && !held.contains(is) {
                     return vec![Change::Retract(is.clone())];
                 }
+                held.retain(|value| taken.iter().all(|gone| gone.value() != value));
                 return taken;
             }
             Change::Assert(is, _) | Change::AssertThrough(is, _) => {
@@ -177,7 +178,7 @@ impl Change {
                 held.retain(|other| other != is);
                 held.push(is.clone());
             }
-            Change::Retract(_) => {}
+            Change::Retract(is) => held.retain(|other| other != is),
         }
         vec![self]
     }
