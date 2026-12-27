@@ -3167,8 +3167,9 @@ What this changes for you:
 - A document's own claim of a name comes first, whatever the database holds.
 - Two claims of a name that a use cannot tell apart are refused,
   `Error::Contested`, with the claims to choose from: two of one type under
-  different relations, or one relation claimed one value a subject and many.
-  Write the one you mean in the document. Claims of different types stand
+  different relations. Write the one you mean in the document. A claim says no
+  count, so what is stored says none: it is found by `:todo/tag` and by
+  `:todo/tag*`, and is the same claim with whichever it was written. Claims of different types stand
   beside each other, told apart by a use that fits one of them, `(text ?x)`
   of a claim of `text` and one of `natural`. A use that fits two is refused
   too, though it writes the type of one: `(text ?x)` where one is of `text`

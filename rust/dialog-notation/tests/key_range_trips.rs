@@ -126,9 +126,10 @@ fn layer(at: usize) -> Result<Entity> {
     })
 }
 
-/// The rule of the window `at`, its premises as listed or from the last.
-/// Each layer holds a part of a window, so each read is of every layer.
-fn rule(at: usize, reversed: bool) -> String {
+/// The claim of the window `at` and its rule, its premises as listed or from
+/// the last. Each layer holds a part of a window, so each read is of every
+/// layer.
+fn rule(at: usize, reversed: bool) -> [String; 2] {
     let (name, premises) = WINDOWS[at];
     let reads = [" :l/", " :p/", " :q/", " :m/"];
     let mut premises: Vec<String> = premises
@@ -145,17 +146,22 @@ fn rule(at: usize, reversed: bool) -> String {
     // In the domain a concept no claim declared had, which the trees the
     // limits are of were built with. A claim in another domain puts what is
     // stored of it in another leaf, one block more to read.
-    format!(
-        "(claim :q/{name}{turned}* :the concept.q/{name}{turned} :as {{:k text :x text}})
-         (assert (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
-        premises.join(" ")
-    )
+    [
+        format!(
+            "(claim :q/{name}{turned} :the concept.q/{name}{turned} :as {{:k text :x text}})\n"
+        ),
+        format!(
+            "(assert (?m :q/{name}{turned}* {{:k ?k :x ?x}}) {})\n",
+            premises.join(" ")
+        ),
+    ]
 }
 
-fn rules() -> String {
-    (0..WINDOWS.len())
-        .flat_map(|at| [rule(at, false), rule(at, true)])
-        .collect()
+/// The claims of every window, and the rules.
+fn rules() -> [String; 2] {
+    let all = (0..WINDOWS.len()).flat_map(|at| [rule(at, false), rule(at, true)]);
+    let (claims, rules): (Vec<_>, Vec<_>) = all.map(<(String, String)>::from).unzip();
+    [claims.concat(), rules.concat()]
 }
 
 /// The entries of the logs that the layer `at` of `layers` holds: every
@@ -235,9 +241,9 @@ async fn site(layers: usize, pages: usize, content: &str) -> Result<Site> {
     // limits of `most` are those of the trees this content splits into, and
     // other content splits elsewhere and takes a trip more or less.
     let mut author = Analyzer::new()?;
-    let told = dialog_notation::compiler::check(&author, CLAIMS);
+    let [claims, mut document] = rules();
+    let told = dialog_notation::compiler::check(&author, &(CLAIMS.to_string() + &claims));
     author.applied(&told);
-    let mut document = rules();
     for log in 0..LOGS {
         document.push_str(&format!(
             "(assert (log:{log} :l/name \"log {log}\"))
@@ -357,7 +363,7 @@ async fn cost(
     let mut analyzer = Analyzer::new()?;
     // The document writes no rule about syntax, and a look for one would read
     // blocks the select is to be counted for.
-    let document = CLAIMS.to_string() + &rules();
+    let document = CLAIMS.to_string() + &rules().concat();
     let told = check(&analyzer, StoredRules::None, &document, &session).await?;
     analyzer.applied(&told);
     let (name, _) = WINDOWS[at];

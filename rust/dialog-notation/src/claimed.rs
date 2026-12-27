@@ -2,12 +2,11 @@
 //! be read against the database that holds it.
 //!
 //! What is stored is one map of plain data, no form of the notation, of
-//! three entries, each key a text:
+//! two entries, each key a text:
 //!
 //! | key | value |
 //! |---|---|
 //! | `"the"` | the relation in full, a symbol: `app.todo/title`. A keyed collection is kept in a domain and has no name of its own: the symbol is the domain after a slash, `/app.todo.list` |
-//! | `"many"` | a boolean: whether a subject holds many values |
 //! | `"type"` | the type of a value, as data |
 //!
 //! | a type | as data |
@@ -23,8 +22,8 @@
 //! type, spelled out.
 //!
 //! It is stored under its short name: one fact, `dialog.claim/value`, whose
-//! entity is the name, `todo/title:`, with neither the star, which the map
-//! says, nor the `!` of the channel, and whose value is the map. So one read
+//! entity is the name, `todo/title:`, with neither the star nor the `!` of the
+//! channel, which a use of it says, and whose value is the map. So one read
 //! by the name gives every claim of it, and nothing says which claim a name
 //! means but the claim. A claim may have several names, a fact of each, and
 //! one name may be several claims'.
@@ -50,7 +49,7 @@ use dialog_corpus::tree::CLAIM_VALUE;
 use dialog_corpus::{Cardinality as Kept, Composite, Entity, Relation, Value};
 use dialog_query::{Statement, Update};
 
-use crate::phase::claim::{Cardinality, Type, bare};
+use crate::phase::claim::{Type, bare};
 use crate::phase::{Claim, keyword};
 use crate::{Error, Syntax};
 
@@ -134,7 +133,7 @@ pub struct StoredClaim {
     pub this: Entity,
     /// Its short name, `todo/title`, with no star.
     pub name: String,
-    /// The relation, whether it holds many, and the type of a value.
+    /// The relation, and the type of a value.
     pub value: Value,
 }
 
@@ -151,14 +150,7 @@ impl Statement for StoredClaim {
 impl StoredClaim {
     /// `claim` as it is stored.
     pub fn of(claim: &Claim) -> Result<StoredClaim, Error> {
-        let value = map([
-            ("the", symbol(&claim.the)?),
-            (
-                "many",
-                Value::Boolean(claim.cardinality == Cardinality::Many),
-            ),
-            ("type", data(&claim.value)?),
-        ])?;
+        let value = map([("the", symbol(&claim.the)?), ("type", data(&claim.value)?)])?;
         Ok(StoredClaim {
             this: entity(&value)?,
             name: bare(&claim.name).to_string(),
@@ -185,7 +177,7 @@ impl StoredClaim {
 /// A claim a document took from a database for a name it does not claim.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Taken {
-    /// The name, as a claim of it is written: `todo/tag*`.
+    /// The name, as a claim of it is written: `todo/tag`, with no star.
     pub name: String,
     /// The claim's entity.
     pub this: Entity,

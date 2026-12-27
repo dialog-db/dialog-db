@@ -777,10 +777,11 @@ impl Claim {
     }
 
     /// The claim as a document writes it, on one line: `(claim :todo/title
-    /// :the app.todo/title :as text)`.
+    /// :the app.todo/title :as text)`, its name with no star, whichever of
+    /// its names this is of.
     pub(crate) fn line(&self) -> String {
         let items = vec![
-            super::keyword(&self.name),
+            super::keyword(bare(&self.name)),
             super::keyword("the"),
             Syntax::Reference(self.the.clone()),
             super::keyword("as"),
@@ -1923,7 +1924,7 @@ pub struct Relations {
     contested: BTreeMap<String, Vec<String>>,
 }
 
-/// `name` with neither the star of a claim of many values nor the `!` of
+/// `name` with neither the star of a use of every value nor the `!` of
 /// the channel: what every use of a claim's short name has in common.
 pub(crate) fn bare(name: &str) -> &str {
     name.trim_end_matches(['*', '!'])
@@ -2568,9 +2569,9 @@ impl Relations {
     /// different types are two attributes, told apart by a use as ever
     /// ([`fitting`](Self::fitting)). Two no use can tell apart leave the
     /// name open, and none is taken ([`crate::Error::Contested`]): of one
-    /// type and different relations, or of one relation, one value a
-    /// subject and many. Which claims those are does not turn on the order
-    /// they are given in, nor on which this analyzer held.
+    /// type and different relations. Which claims those are does not turn on
+    /// the order they are given in, nor on which this analyzer held. A claim
+    /// is of both its names, `:todo/tag` and `:todo/tag*` ([`Claim::names`]).
     #[cfg(feature = "repository")]
     pub(crate) fn supply(&mut self, name: &str, claims: Vec<Claim>) -> Vec<Claim> {
         let keys = [name.to_string(), format!("{name}*")];
@@ -2598,25 +2599,21 @@ impl Relations {
                 )
         };
         let open = all.values().enumerate().any(|(at, one)| {
-            all.values().skip(at + 1).any(|other| {
-                match (one.the == other.the, one.cardinality == other.cardinality) {
-                    (true, false) => true,
-                    (false, true) => alike(&one.value, &other.value),
-                    _ => false,
-                }
-            })
+            all.values()
+                .skip(at + 1)
+                .any(|other| one.the != other.the && alike(&one.value, &other.value))
         });
         if open {
             self.contested
                 .insert(name.to_string(), all.values().map(Claim::line).collect());
             return Vec::new();
         }
-        for claim in &fresh {
+        for claim in fresh.iter().flat_map(Claim::names) {
             let claims = self.claims.entry(claim.name.clone()).or_default();
             claims.push(claim.clone());
             self.rechannel_name(&claim.name);
+            self.supplied.push(claim);
         }
-        self.supplied.extend(fresh.iter().cloned());
         fresh
     }
 

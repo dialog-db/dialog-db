@@ -32,19 +32,11 @@ pub(crate) fn read(name: &str, this: &Entity, value: &Value) -> Result<Claim, As
 /// The form of the claim `value` is, by the short name `name`: `None`
 /// where it is none.
 fn form(name: &str, value: &Value) -> Option<Syntax> {
-    let (Value::Symbol(the), Value::Boolean(many), kind) = (
-        member(value, "the")?,
-        member(value, "many")?,
-        member(value, "type")?,
-    ) else {
+    let (Value::Symbol(the), kind) = (member(value, "the")?, member(value, "type")?) else {
         return None;
     };
-    let name = match many {
-        true => format!("{name}*"),
-        false => name.to_string(),
-    };
     let head = Syntax::Application(
-        Box::new(keyword(&name)),
+        Box::new(keyword(name)),
         crate::syntax::Parameters {
             items: vec![kind_of(&kind)?.form()],
             terms: Default::default(),

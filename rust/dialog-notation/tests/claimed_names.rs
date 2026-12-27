@@ -327,7 +327,9 @@ on_both!(
 );
 
 /// Two types under one name are two attributes, told apart by a use as in
-/// one document; one relation claimed one and many is not.
+/// one document. A claim says no count, so one is of `:badge/tag` and of
+/// `:badge/tag*`, with whichever it was written, and a peer's written with the
+/// other is the same claim.
 async fn types_and_cardinalities<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
     desk.submit("(claim :n/size :the xyz.n/label :as text) (assert (n:1 :n/size \"big\"))")
         .await?;
@@ -348,21 +350,34 @@ async fn types_and_cardinalities<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
 
     desk.submit("(claim :badge/tag* :the xyz.badge/tag :as keyword)")
         .await?;
-    no_refusal(&desk.check("(select (?b :badge/tag* ?t))").await?);
-    assert!(matches!(
-        desk.refused("(select (?b :badge/tag ?t))").await?,
-        Error::Misnamed(..)
-    ));
+    desk.submit("(assert (b:1 :badge/tag* :old))").await?;
+    desk.submit("(assert (b:1 :badge/tag* :new))").await?;
     let one = stored("(claim :badge/tag :the xyz.badge/tag :as keyword)")?;
     desk.arrive(|changes| one.assert(changes)).await?;
-    for name in ["badge/tag", "badge/tag*"] {
-        let refused = desk.refused(&format!("(select (?b :{name} ?t))")).await?;
-        assert!(
-            matches!(&refused, Error::Contested(said, claims)
-                if *said == format!(":{name}") && claims.len() == 2),
-            "{refused:?}"
+    for (name, held) in [("badge/tag", 1), ("badge/tag*", 2)] {
+        let read = format!("(select (?b :{name} ?t))");
+        let checked = desk.check(&read).await?;
+        no_refusal(&checked);
+        let taken: Vec<_> = checked.taken().iter().map(|taken| &taken.claim).collect();
+        assert_eq!(
+            taken,
+            ["(claim :badge/tag :the xyz.badge/tag :as keyword)"],
+            "{name}"
         );
+        assert_eq!(desk.submit(&read).await?.len(), held, "{name}");
     }
+    // Both in one document are one claim, and an `assert` through the plain
+    // name takes the place of the last value.
+    desk.submit("(assert (b:1 :badge/tag :newest))").await?;
+    let both = "(select (?b :badge/tag ?last) (?b :badge/tag* ?tag))";
+    assert_eq!(desk.check(both).await?.taken().len(), 1);
+    assert_eq!(desk.submit(both).await?, ["(b:1 :badge/tag :newest)"]);
+    let mut every = desk.submit("(select (?b :badge/tag* ?tag))").await?;
+    every.sort();
+    assert_eq!(
+        every,
+        ["(b:1 :badge/tag* :newest)", "(b:1 :badge/tag* :old)"]
+    );
     Ok(())
 }
 
@@ -837,7 +852,6 @@ async fn sets_aside<E: Writer>(desk: Desk<'_, E>) -> Result<()> {
         let record = map(vec![(text("a b) c"), text("text"))])?;
         map(vec![
             (text("the"), Value::Symbol("app.todo/title".parse()?)),
-            (text("many"), Value::Boolean(false)),
             (text("type"), map(vec![(text("record"), record)])?),
         ])?
     };
@@ -1178,7 +1192,8 @@ async fn it_resolves_a_name_said_of_a_rule_about_syntax() -> Result<()> {
         matches!(&refused, Error::Undeclared(name) if name == ":my/tag"),
         "{refused:?}"
     );
-    desk.submit("(claim :my/tag :the my/tag :as text)").await?;
+    desk.submit("(claim :my/tag :the app.my/tag :as text)")
+        .await?;
     desk.submit(tagged).await?;
     let tags = desk.submit("(select (?f :my/tag ?tag))").await?;
     assert_eq!(tags.len(), 1, "{tags:?}");
@@ -1196,7 +1211,7 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
     for other in [
         "(claim :chat/say :the xyz.chat/say :as {:at natural :text text})",
         "(claim :talk/say :the xyz.chat/say :as {:text text :at natural})",
-        "(claim :chat/say :the xyz.chat/say :as {:text text :at natural})",
+        "(claim :chat/say* :the xyz.chat/say :as {:text text :at natural})",
     ] {
         assert!(same(record, other)?, "{other}");
     }
@@ -1207,7 +1222,6 @@ async fn it_stores_a_claim_as_what_it_says() -> Result<()> {
     for other in [
         "(claim :chat/say :the xyz.chat/say :as {:text natural :at natural})",
         "(claim :chat/say :the xyz.chat/say :as {:text text :at (option natural)})",
-        "(claim :chat/say* :the xyz.chat/say :as {:text text :at natural})",
         "(claim :chat/say :the abc.chat/say :as {:text text :at natural})",
     ] {
         assert!(!same(record, other)?, "{other}");
@@ -1267,39 +1281,39 @@ fn it_names_a_claim_by_these_entities() -> Result<()> {
 const ENTITIES: [(&str, &str); 9] = [
     (
         "(claim :t/k :the xyz.t/k :as text)",
-        "claim:7ghFS5eiHoeQGohW2cmctpVzBuGpdGnvhQrt5LpsYdX",
+        "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
         "(claim :t/k* :the xyz.t/k :as text)",
-        "claim:CNDPQudWF2aYBoHfRryS1i6aTU3yKpMYPdo5AYnh3chZ",
+        "claim:DQZdMb9LdHs2XhVVaUSmDpic5v1p3Ego3fmzdWwpRCdG",
     ),
     (
         "(claim :t/k :the xyz.t/k :as any)",
-        "claim:FYHxMKNTvSTsmvbAMFUNFcQu2Acacnci9BQTd1BHNT4G",
+        "claim:3WyH6U84zgtQn6BCEmbekAQMPL8fkoRNmDvL2zbK5ED7",
     ),
     (
         "(claim :t/k :the xyz.t/k :as keyword)",
-        "claim:3iuYdxLyNtaPg8PikX8aFHpftxbet5XJw7qr2JgqyrPA",
+        "claim:Bw9YcCeK7Mj7afXBnjKvQ8gMCBNisoKDnNVtjDQFT4tB",
     ),
     (
         "(claim :t/k :the xyz.t/k :as integer)",
-        "claim:54PSrxzg4e1k8FrgpszsvNBFz6pFfTqp8vWRF8XKAaDu",
+        "claim:HuwRSbh53P57bBnhiPZfqGjDxnppLkr6d2L4G7eMAGKe",
     ),
     (
         "(claim :t/k :the xyz.t/k :as [:todo :done])",
-        "claim:5t5GqJgs2UEbV1bJ2mP6bLBLLKkSJBrzuC5qv9QUC2C3",
+        "claim:Cnr5N3GaHd3HrPD8dXeH3qdW3ukt5ratwtKtmzjcTpKi",
     ),
     (
         "(claim :t/k :the xyz.t/k :as {:b (option integer) :c [:x :y] :text text})",
-        "claim:CL33WqgorSZKrt2uqhM9Krc6uiCkFoRTqeWnjXkCajLw",
+        "claim:EeWk3dRSqJLDf1Wzunyb738xeKcGMVgwHPn9K3fTQKAv",
     ),
     (
         "(claim :t/k :the xyz.t.k :as {text entity})",
-        "claim:9HH9sB4g98ajpBAgxNdaHj3gJPASGSW3FJa3rmBpq5Wr",
+        "claim:EUXVzmb48WFbTRgF3q66RtE1n5NtCXWSyNcsYoGApoEr",
     ),
     (
         "(claim :t/k* :the xyz.t.k :as {position [:a :b]})",
-        "claim:BCU6GNnKR5iVeVXyJVSY3fekVytAWtptpVUctgFdoNbS",
+        "claim:2s92ajzQbP5guzXX4KE3sfiJUeiVCeA3zMsMnyAGJqji",
     ),
 ];
 

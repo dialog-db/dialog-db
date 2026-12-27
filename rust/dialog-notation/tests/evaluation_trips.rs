@@ -249,7 +249,14 @@ async fn device(before: Before, text: &str, layers: usize, ahead: bool) -> Resul
     held.push_str("(assert (id:0 :k0/v \"first\"))");
     held.extend(RULES.map(|at| format!("(assert (?t :k{at}/card* {{:v ?x}}) (?t :k{at}/v ?x))\n")));
     held.push_str(SAY);
+    // The author knows the claims of the concepts and does not store them, so
+    // what is held stays what the numbers below were counted over.
     let mut author = Analyzer::new()?;
+    let cards: String = RULES
+        .map(|at| format!("(claim :k{at}/card :the concept.k{at}/card :as {{:v text}})\n"))
+        .collect();
+    let told = dialog_notation::compiler::check(&author, &cards);
+    author.applied(&told);
     let checked = check(&author, &upstream, &held, &operator).await?;
     apply(&mut author, &upstream, &checked, &operator).await?;
     if matches!(before, Before::Evaluated | Before::Again) {
