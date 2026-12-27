@@ -51,7 +51,7 @@ ipld-core = { workspace = true }
 serde_ipld_dagcbor = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
+tokio = { workspace = true, features = ["sync", "macros", "io-util", "time"] }
 url = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
