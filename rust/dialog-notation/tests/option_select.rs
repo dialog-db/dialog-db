@@ -23,7 +23,7 @@ const CLAIMS: &str = r#"
 (claim :a/n :the xyz.a/n :as natural)
 (claim :a/b :the xyz.a/b :as boolean)
 (claim :a/s :the xyz.a/s :as text)
-(claim :a/m* :the xyz.a/m :as text)
+(claim :a/m :the xyz.a/m :as text)
 (claim :b/t :the xyz.b/t :as text)
 (claim :c/t :the xyz.c/n :as text)
 (claim :c/n :the xyz.c/t :as natural)
