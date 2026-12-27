@@ -245,9 +245,21 @@ async fn arrives<S: PeerSpace>(site: &Site<S>, second: Second, synced: bool) -> 
                 assert!(said.is_empty(), "{label}: taken back before it was seen");
             }
             if at == 1 {
-                let rows = if second == Second::Apart { 2 } else { 0 };
+                // Two rules written apart are two claims of where the layer
+                // stands. A sync merges them; a pull leaves it at the newest.
+                let rows = match (second, synced) {
+                    (Second::Apart, true) => 2,
+                    (Second::Apart, false) => 1,
+                    (Second::TakesBack, _) => 0,
+                };
                 assert_eq!(said.len(), rows, "{label}: once both arrived");
             }
+        }
+        if second == Second::Apart && !synced {
+            // So does a write into the layer, which writes no rule itself.
+            c.write(env, fact("doc/else", "doc:5", other())?).await?;
+            live.poll(env).await?;
+            assert_eq!(live.results().len(), 2, "the write merged the rules");
         }
 
         // A write of facts into the layer leaves the note, and evaluates
