@@ -13,6 +13,7 @@ use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::Seed;
 use dialog_peer::{Peer, Session};
 use dialog_query::InductiveRule;
+use dialog_query::query::Output as _;
 use dialog_query::rule::canonical::Label;
 use dialog_remote_fs::FsAddress;
 use dialog_repository::{
@@ -105,6 +106,26 @@ fn effect() -> Result<InductiveRule> {
     Ok(rule.labeled(Label {
         trigger: Some("cmd/done".into()),
     })?)
+}
+
+/// The files under `site` that hold `content`.
+fn files_with(site: PathBuf, content: &str) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut within = vec![site];
+    while let Some(directory) = within.pop() {
+        for entry in read_dir(directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                within.push(path);
+            } else if std::fs::read(&path)?
+                .windows(content.len())
+                .any(|at| at == content.as_bytes())
+            {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
 }
 
 async fn partly(way: &str, ahead: bool) -> Result<()> {
@@ -215,7 +236,7 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
     };
     println!("ZZ {way} {ahead} first {:?}", seen(&branch).await?);
     let document = match way {
-        "value" => "doc:900",
+        "value" | "value-offline" => "doc:900",
         _ => "doc:1300",
     };
     let root = site.path().join("site");
@@ -254,14 +275,30 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
                     .is_ok_and(|bytes| bytes.windows(200).any(|at| at == padded.as_bytes()))
             })
             .collect(),
+        "absent" => files,
         _ => vec![root.clone()],
     };
+    if way == "value-offline" {
+        // The leaf that names the value is held, and the value is not.
+        let value: Vec<PathBuf> = files_with(site.path().to_path_buf(), &z)?;
+        for path in &value {
+            rename(path, path.with_extension("away"))?;
+        }
+        let saved = write(&branch, &session, text(None, "cmd/done", document, "a")?).await;
+        println!(
+            "ZZ {way} {ahead} the leaf is read: refused {}",
+            saved.is_err()
+        );
+        for path in &value {
+            rename(path.with_extension("away"), path)?;
+        }
+    }
     println!("ZZ {way} away {}", away.len());
     assert!(!away.is_empty());
     let aside = |path: &PathBuf| path.with_extension("away");
     for path in &away {
         rename(path, aside(path))?;
-        if way == "offline" {
+        if way.ends_with("offline") {
             // Every read of the site is an error and not an absent block.
             std::fs::write(path, "")?;
         }
@@ -291,7 +328,7 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
         );
     }
     for path in &away {
-        if way == "offline" {
+        if way.ends_with("offline") {
             std::fs::remove_file(path)?;
         }
         rename(aside(path), path)?;
@@ -307,7 +344,7 @@ async fn partly(way: &str, ahead: bool) -> Result<()> {
 #[tokio::test]
 async fn zz_partly() -> Result<()> {
     for ahead in [true, false] {
-        for way in ["leaf", "value", "offline"] {
+        for way in ["leaf", "value", "offline", "absent", "value-offline"] {
             partly(way, ahead).await?;
         }
     }
