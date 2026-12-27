@@ -492,6 +492,7 @@ async fn sweep(name: &str, path: Path) -> Result<()> {
             performed = performed.max(match under {
                 Under::NodeRead => env.reads(),
                 Under::BlobLoad => env.loads(),
+                Under::CellWrite => env.writes(),
             });
             env.disarm();
             assert_eq!(

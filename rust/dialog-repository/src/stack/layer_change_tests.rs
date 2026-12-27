@@ -430,7 +430,7 @@ async fn q2_a_pointer_rewritten_by_a_dispatch_through_the_stack() -> Result<()> 
     );
     assert_eq!(branch.revision(), head, "nothing written");
 
-    stack.pointing(repointed).perform(&operator).await?;
+    stack.pointing(repointed, head).perform(&operator).await?;
     assert_eq!(
         fresh_claims(&stack, &operator, titles(None)).await?,
         vec![row(&doc, "one")],
