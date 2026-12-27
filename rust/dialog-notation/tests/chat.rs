@@ -860,11 +860,11 @@ async fn it_reads_a_concept_whose_member_a_comparison_bounds() -> Result<()> {
     notebook
         .submit(&format!(
             "{}
-             (claim :chat/entry* :the xyz.chat/entry :as {{:key text :text text}})
+             (claim :chat/entry :the xyz.chat/entry :as {{:key text :text text}})
              (assert (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
-             (claim :chat/after* :the xyz.chat/after :as {{:key any :text any}})
+             (claim :chat/after :the xyz.chat/after :as {{:key any :text any}})
              (assert (?c :chat/after* {{:key ?k :text ?x}})
                (?c :chat/entry* {{:key ?k :text ?x}})
                (?k > \"a\"))",
@@ -899,7 +899,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
              {}
              (:chat/open! {{:page page:1 :channel channel:general}})
              (:chat/scroll! {{:page page:1 :from \"b\" :to \"c\"}})
-             (claim :chat/entry* :the xyz.chat/entry :as {{:key text :text text}})
+             (claim :chat/entry :the xyz.chat/entry :as {{:key text :text text}})
              (assert (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))
@@ -954,7 +954,7 @@ async fn it_checks_each_comparison_of_what_a_concept_it_reads_binds() -> Result<
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim :chat/bounded-{at}* :the xyz.chat/bounded-{at} :as {{:key any}})
+                "(claim :chat/bounded-{at} :the xyz.chat/bounded-{at} :as {{:key any}})
                  (assert ({subject} :chat/bounded-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;
@@ -1003,7 +1003,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
              {}
              {}
              (:chat/open! {{:page page:1 :channel channel:general}})
-             (claim :chat/entry* :the xyz.chat/entry :as {{:key text :text text}})
+             (claim :chat/entry :the xyz.chat/entry :as {{:key text :text text}})
              (assert (?c :chat/entry* {{:key ?k :text ?x}})
                (?c :channel/log {{?k ?m}})
                (?m :message/text ?x))",
@@ -1042,7 +1042,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     {
         let (_, said) = notebook
             .submit(&format!(
-                "(claim :chat/unequal-{at}* :the xyz.chat/unequal-{at} :as {{:key any}})
+                "(claim :chat/unequal-{at} :the xyz.chat/unequal-{at} :as {{:key any}})
                  (assert (?c :chat/unequal-{at}* {{:key ?k}}) {premises})"
             ))
             .await?;

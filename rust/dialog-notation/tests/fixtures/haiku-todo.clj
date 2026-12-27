@@ -27,7 +27,7 @@
 (claim :todo/due :the app.todo/due :as text)
 
 ; Labels. A todo can have several.
-(claim :todo/tag* :the app.todo/tag :as text)
+(claim :todo/tag :the app.todo/tag :as text)
 
 ; A list's todos, each at a position. One todo per position: putting
 ; another at the same position replaces it.
@@ -54,7 +54,7 @@
 (assert (?todo :todo/open {:title ?title})
   (?todo :todo/title ?title :todo/status :todo))
 
-(claim :list/entry* :the app.list/entry
+(claim :list/entry :the app.list/entry
   :as {:position text :title text :todo entity})
 ; The todos of a list, with where each sits.
 (assert (?list :list/entry* {:position ?position :todo ?todo :title ?title})
