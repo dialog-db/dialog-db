@@ -41,8 +41,8 @@ use crate::{CommitError, Ephemeral, Staged, memory_layer};
 use dialog_capability::Provider;
 use dialog_corpus::history::Edition;
 use dialog_corpus::{
-    Change, Changes, DialogCorpusError, Entity, Fact, FactView, Relation as CorpusRelation, Select,
-    Selector, Settled, Value, ValueDataType,
+    Change, Changes, DialogCorpusError, Entity, Fact, FactView, HeldValues,
+    Relation as CorpusRelation, Select, Selector, Settled, Value, ValueDataType,
 };
 use dialog_query::Application as _;
 use dialog_query::attribute::{AttributeDescriptor, Relation, The};
@@ -430,12 +430,9 @@ pub(crate) struct Named {
     /// The layer they are made in.
     pub(crate) layer: Entity,
     pub(crate) fact: Fact,
-    /// How many of them come before the one that takes it out, and do
-    /// nothing.
-    pub(crate) after: usize,
-    /// Whether one takes it out, `None` for one of the fact itself, which is
+    /// Whether each, in order, takes something out, `None` for one that is
     /// found as any retraction is.
-    pub(crate) held: Option<bool>,
+    pub(crate) each: Vec<Option<bool>>,
 }
 
 /// Put in place of each retraction in `written`, the writes bound for the
@@ -487,44 +484,41 @@ pub(crate) async fn name_retracted(
                     the: &CorpusRelation,
                     of: &Entity,
                     changes: &[Change],
-                    mut held: Vec<Value>| {
+                    held: Vec<Value>| {
         let mut facts: Vec<Named> = Vec::new();
-        // How many retractions of each fact came so far, and whether one
-        // took it.
-        let mut made: Vec<(usize, bool)> = Vec::new();
+        // Every value that was in the cell so far.
+        let mut seen = held.clone();
+        let mut held = HeldValues::from(held);
         for change in changes {
             let before = held.clone();
             let gone = change.clone().named(&mut held);
-            if !matches!(change, Change::Retract(_) | Change::RetractThrough(..)) {
+            let value = change.value();
+            if change.asserted().is_some() {
+                seen.push(value.clone());
                 continue;
             }
-            let value = change.value();
-            let at = match facts.iter().position(|named| named.fact.is == *value) {
-                Some(at) => at,
-                None => {
-                    facts.push(Named {
-                        layer: layer.clone(),
-                        fact: Fact {
-                            the: the.clone(),
-                            of: of.clone(),
-                            is: value.clone(),
-                        },
-                        after: 0,
-                        held: None,
-                    });
-                    made.push((0, false));
-                    facts.len() - 1
-                }
+            let itself = gone == [Change::Retract(value.clone())];
+            let took = if !itself {
+                Some(gone.iter().any(|gone| before.contains(gone.value())))
+            } else if before.contains(value) {
+                // A session layer that holds none was read beneath, where
+                // another one's facts are not its to take.
+                (*layer == primary).then_some(true)
+            } else {
+                seen.contains(value).then_some(false)
             };
-            let (count, taken) = &mut made[at];
-            let takes = gone.iter().any(|gone| before.contains(gone.value()));
-            if !*taken && (takes || *count == 0) {
-                *taken = takes;
-                facts[at].after = *count;
-                let itself = gone == [Change::Retract(value.clone())];
-                facts[at].held = (!itself).then_some(takes);
+            match facts.iter_mut().find(|named| named.fact.is == *value) {
+                Some(named) => named.each.push(took),
+                None => facts.push(Named {
+                    layer: layer.clone(),
+                    fact: Fact {
+                        the: the.clone(),
+                        of: of.clone(),
+                        is: value.clone(),
+                    },
+                    each: vec![took],
+                }),
             }
-            *count += 1;
         }
         named.extend(facts);
     };
@@ -852,7 +846,7 @@ impl Cell {
             Change::RetractThrough(..) => {
                 let live = self.live.iter();
                 let standing = live.map(|claim| (claim.value.clone(), claim.standing.clone()));
-                let mut held = Cardinality::ordered(standing.collect());
+                let mut held = HeldValues::from(Cardinality::ordered(standing.collect()));
                 let named = change.clone().named(&mut held);
                 self.live
                     .retain(|claim| !named.iter().any(|gone| gone.value() == &claim.value));

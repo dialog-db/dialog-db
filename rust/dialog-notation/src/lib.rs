@@ -1234,8 +1234,8 @@ pub enum Error {
     #[error("{} exceeds {}, through {}", .0.form, .0.past, .0.through.join(", then "))]
     Endless(Box<Endless>),
     /// A claim whose `:cardinality`, the one given, says the opposite
-    /// of its name: a name ending in `*` holds many values a subject,
-    /// any other one. The claim as written, and what to write instead.
+    /// of its name, where a claim says no count and each use does. The
+    /// claim as written, and what to write instead.
     #[error("{0} says `:cardinality {1}`: {2}")]
     Cardinality(String, String, String),
     /// A write whose value, or a collection's key, is a variable its

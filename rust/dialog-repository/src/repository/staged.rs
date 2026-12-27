@@ -34,8 +34,8 @@ use std::sync::{Arc, OnceLock};
 use dialog_common::Blake3Hash;
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    AssetChange, Cardinality, Change, Changes, Entity, Fact, Instruction, Relation, Selector,
-    SortKey, Statement, Update, Value, sort_key,
+    AssetChange, Cardinality, Change, Changes, Entity, Fact, HeldValues, Instruction, Relation,
+    Selector, SortKey, Statement, Update, Value, sort_key,
 };
 use dialog_search_tree::Manifest;
 
@@ -350,7 +350,7 @@ impl Staged {
     /// of the facts it takes, of `held`, the values each such cell holds, and
     /// of what the transaction asserts there before it. The store reads and
     /// commits as if they had been made.
-    pub(crate) fn name_retracted(&mut self, mut held: HashMap<(Relation, Entity), Vec<Value>>) {
+    pub(crate) fn name_retracted(&mut self, held: HashMap<(Relation, Entity), Vec<Value>>) {
         if held.is_empty() {
             return;
         }
@@ -360,6 +360,10 @@ impl Staged {
             rare: self.0.rare.clone(),
             ..State::default()
         };
+        let mut held: HashMap<_, HeldValues> = held
+            .into_iter()
+            .map(|(cell, held)| (cell, HeldValues::from(held)))
+            .collect();
         for (the, of, change) in &self.0.log {
             let cell = (the.clone(), of.clone());
             let recorded = self.0.by_cell.get(&cell).is_some_and(|(_, engine)| *engine);

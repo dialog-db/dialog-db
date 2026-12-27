@@ -88,8 +88,8 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select,
-    Selector, Statement, Undo, Value, ValueDataType,
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, HeldValues, Instruction,
+    Relation, Select, Selector, Statement, Undo, Value, ValueDataType,
 };
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
@@ -3411,8 +3411,8 @@ async fn name_retracted(
     };
     let name = async |(_, of, the, _, _, _, layer): &WrittenCell, change: Change| {
         let from = layer.clone().unwrap_or_else(memory_layer);
-        let mut held = super::succession::held_in(view, &from, the, of).await?;
-        Ok::<_, CommitError>(change.named(&mut held))
+        let held = super::succession::held_in(view, &from, the, of).await?;
+        Ok::<_, CommitError>(change.named(&mut HeldValues::from(held)))
     };
     // Read together: no cell waits for another. A round that retracts
     // nothing, as most do, is left as it is.

@@ -326,6 +326,35 @@ async fn it_retracts_twice_in_one_document_as_in_two() -> Result<()> {
     Ok(())
 }
 
+/// Two values one document adds have no order, so the last is the one a read
+/// elects: a retraction in the same document takes that one, whichever was
+/// written last.
+#[dialog_common::test]
+async fn it_retracts_the_value_a_read_shows_of_two_added_in_its_document() -> Result<()> {
+    for (one, two) in [("b", "a"), ("a", "b")] {
+        let added = format!(
+            r#"{CLAIM} (assert (item:1 :grocery/tag* "{one}")) (assert (item:1 :grocery/tag* "{two}"))"#
+        );
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(&added).await?;
+        let shown = values(&mut notebook, SHOWN).await?;
+        let [last] = shown.as_slice() else {
+            anyhow::bail!("one value is shown: {shown:?}");
+        };
+        let left = if last == "a" { "b" } else { "a" };
+        for retraction in [
+            "(retract (item:1 :grocery/tag _))".to_string(),
+            format!(r#"(retract (item:1 :grocery/tag "{last}"))"#),
+        ] {
+            let mut notebook = Notebook::open().await?;
+            notebook.submit(&format!("{added} {retraction}")).await?;
+            let held = values(&mut notebook, ALL).await?;
+            assert_eq!(held, [left], "{one} {two} {retraction}");
+        }
+    }
+    Ok(())
+}
+
 /// A retraction of a blank takes the last value through the plain name and
 /// every value through the starred one, in a document and in an effect.
 #[dialog_common::test]

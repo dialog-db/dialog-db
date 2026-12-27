@@ -34,10 +34,12 @@ pub struct Retraction {
     /// goes on reading. A fact only a rule derives is not stored.
     /// Of a relation of one value, only the last is taken out.
     pub held: bool,
-    /// How many retractions of the fact the transaction made before the one
-    /// that took it out: of a relation of one value, each did nothing, as
-    /// the fact was not the last. 0 where none took it.
-    pub after: usize,
+    /// What each retraction the transaction made of the fact did, in order,
+    /// where the commit read the cell to say: whether it took something out.
+    /// Of a relation of one value one that names another than the last does
+    /// nothing, and one after it may take the fact. `None`, and none past the
+    /// end, where it is `held` that says.
+    pub each: Vec<Option<bool>>,
 }
 
 /// Where a commit puts what it found of the facts its transaction
@@ -45,9 +47,10 @@ pub struct Retraction {
 /// [`Transaction::tell`](super::Transaction::tell); a clone is the same
 /// place.
 ///
-/// It lists each fact once, by layer, entity and attribute, and only the
-/// facts whose first write in the transaction is their retraction: of a
-/// fact the transaction asserted itself, its author knows. What a rule
+/// It lists each fact once, by layer, entity and attribute: the ones whose
+/// first write in the transaction is their retraction, and of a relation a
+/// retraction of one value was made of, those it asserted before too. Of
+/// any other fact the transaction asserted itself, its author knows. What a rule
 /// retracts as the commit runs is not listed.
 #[derive(Clone, Debug, Default)]
 pub struct Retractions(Arc<Mutex<Vec<Retraction>>>);
@@ -76,7 +79,7 @@ pub(super) struct Asked {
     written: HashSet<At>,
     retracted: Vec<(Entity, Fact)>,
     found: HashMap<At, bool>,
-    after: HashMap<At, usize>,
+    each: HashMap<At, Vec<Option<bool>>>,
 }
 
 impl Asked {
@@ -86,7 +89,7 @@ impl Asked {
             written: HashSet::new(),
             retracted: Vec::new(),
             found: HashMap::new(),
-            after: HashMap::new(),
+            each: HashMap::new(),
         }
     }
 
@@ -115,26 +118,17 @@ impl Asked {
             .or_insert(held);
     }
 
-    /// What the retractions of a fact do, as the commit named them.
+    /// What the retractions of a fact do, as the commit named them. One the
+    /// transaction asserted before is asked about too: which of its values is
+    /// the last its author does not know.
     pub(super) fn named(&mut self, named: Named) {
-        let Named {
-            layer,
-            fact,
-            after,
-            held,
-        } = named;
-        if after > 0 {
-            let at = (
-                layer.clone(),
-                fact.the.clone(),
-                fact.of.clone(),
-                fact.is.clone(),
-            );
-            self.after.entry(at).or_insert(after);
+        let Named { layer, fact, each } = named;
+        let at = (layer, fact.the.clone(), fact.of.clone(), fact.is.clone());
+        let listed = |(layer, listed): &(Entity, Fact)| *layer == at.0 && *listed == fact;
+        if !self.retracted.iter().any(listed) {
+            self.retracted.push((at.0.clone(), fact));
         }
-        if let Some(held) = held {
-            self.found(&layer, fact, held);
-        }
+        self.each.insert(at, each);
     }
 
     /// Put the answers where the transaction asked for them. A fact no
@@ -151,13 +145,17 @@ impl Asked {
             .into_iter()
             .map(|(layer, fact)| {
                 let at = (layer, fact.the.clone(), fact.of.clone(), fact.is.clone());
-                let held = self.found.get(&at).copied().unwrap_or(false);
-                let after = self.after.get(&at).copied().unwrap_or(0);
+                let each = self.each.remove(&at).unwrap_or_default();
+                // What the commit found says nothing where every retraction
+                // is told apart: it may be an assertion that took the fact.
+                let asked = each.is_empty() || each.contains(&None);
+                let held = each.contains(&Some(true))
+                    || asked && self.found.get(&at).copied().unwrap_or(false);
                 Retraction {
                     layer: at.0,
                     fact,
                     held,
-                    after,
+                    each,
                 }
             })
             .collect();

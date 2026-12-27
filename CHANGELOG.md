@@ -36,6 +36,14 @@ What this changes for you:
   takes the last value where that is the one named, and one of cardinality many
   takes the value it names. `Update::dissociate` takes the fact it names, as
   before.
+- Of several retractions in one document or transaction each is of what the ones
+  before it left. Values added in one transaction have no order among them: the
+  last is the one a read shows.
+- A `Retraction` a commit tells has a new field, `each`: whether each retraction
+  the transaction made of the fact took something out. A fact the transaction
+  asserted itself is listed too, where one retraction is of the last value.
+- `Change::named` takes a `HeldValues`, the values of a cell as the writes of a commit
+  go over it.
 - A commit reads the cell of a cardinality one retraction before it writes, as
   it does for an assertion. That costs no round trip: the blocks it reads are
   the ones the retraction writes over.

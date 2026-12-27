@@ -123,64 +123,107 @@ impl Change {
     /// layer that holds none and does nothing anywhere else. Every other
     /// change is itself.
     ///
-    /// `held` is the values the cell holds, in the order an election puts
-    /// them in, the one a read returns last ([`Cardinality::ordered`]). It is
-    /// left as the change leaves the cell, for the one after it: of two
-    /// retractions in a row the second takes the value the first left last.
-    /// Two rules of a round read one cell, so each is named by itself.
+    /// `held` is left as the change leaves the cell, for the one after it: of
+    /// two retractions in a row the second takes the value the first left
+    /// last. Two rules of a round read one cell, so each is named by itself.
     ///
     /// Only the values of the change's own stratum count, as of a write
     /// ([`Value::stratum`]).
-    pub fn named(self, held: &mut Vec<Value>) -> Vec<Change> {
-        let last = |held: &[Value], is: &Value, lens: Option<ValueDataType>| {
-            let stratum = is.stratum();
-            let sees = |value: &Value| {
-                value.stratum() == stratum
-                    && lens.is_none_or(|lens| value.clone().viewed_as(lens).is_some())
-            };
-            held.iter().rposition(sees)
-        };
+    pub fn named(self, held: &mut HeldValues) -> Vec<Change> {
         match &self {
             Change::RetractThrough(is, cardinality, lens) => {
                 let reads = |value: &&Value| value.reads_through(is, *lens);
-                let taken: Vec<Change> = match cardinality {
-                    Cardinality::One => last(held, is, *lens)
-                        .map(|at| &held[at])
+                let taken: Vec<Value> = match cardinality {
+                    Cardinality::One => held
+                        .last(is, *lens)
                         .filter(reads)
+                        .cloned()
                         .into_iter()
-                        .cloned()
-                        .map(Change::Retract)
                         .collect(),
-                    Cardinality::Many => held
-                        .iter()
-                        .filter(reads)
-                        .cloned()
-                        .map(Change::Retract)
-                        .collect(),
+                    Cardinality::Many => held.values().filter(reads).cloned().collect(),
                 };
                 if taken.is_empty() && !held.contains(is) {
                     return vec![Change::Retract(is.clone())];
                 }
-                held.retain(|value| taken.iter().all(|gone| gone.value() != value));
-                return taken;
+                taken.iter().for_each(|value| held.remove(value));
+                return taken.into_iter().map(Change::Retract).collect();
             }
             Change::Assert(is, _) | Change::AssertThrough(is, _) => {
                 if self.elects() {
                     let lens = self.lens();
-                    let read = last(held, is, lens).map(|at| &held[at]);
+                    let read = held.last(is, lens);
                     if read.is_some_and(|value| value.reads_through(is, lens)) {
                         return vec![self];
                     }
-                    if let Some(newest) = last(held, is, None) {
-                        held.remove(newest);
+                    if let Some(newest) = held.last(is, None).cloned() {
+                        held.remove(&newest);
                     }
                 }
-                held.retain(|other| other != is);
-                held.push(is.clone());
+                held.write(is.clone());
             }
-            Change::Retract(is) => held.retain(|other| other != is),
+            Change::Retract(is) => held.remove(is),
         }
         vec![self]
+    }
+}
+
+/// The values a cell holds as the writes of one commit go over it, in the
+/// order an election puts them in, the one a read returns last
+/// ([`Cardinality::ordered`]).
+///
+/// The writes of one commit stand equal, so which of them is last falls to
+/// the value ([`Value::tiebreak`]), as it does in every read, and not to the
+/// order they were made in.
+#[derive(Debug, Clone, Default)]
+pub struct HeldValues {
+    /// The ones held before, in order.
+    before: Vec<Value>,
+    /// The ones the commit wrote, which stand past those.
+    written: Vec<Value>,
+}
+
+impl From<Vec<Value>> for HeldValues {
+    fn from(before: Vec<Value>) -> Self {
+        Self {
+            before,
+            written: Vec::new(),
+        }
+    }
+}
+
+impl HeldValues {
+    /// The values, the last one last.
+    pub fn values(&self) -> impl DoubleEndedIterator<Item = &Value> {
+        self.before.iter().chain(&self.written)
+    }
+
+    /// Whether the cell holds `value`.
+    pub fn contains(&self, value: &Value) -> bool {
+        self.values().any(|held| held == value)
+    }
+
+    /// The value a read of the stratum of `is` returns, of the ones `lens`
+    /// sees.
+    fn last(&self, is: &Value, lens: Option<ValueDataType>) -> Option<&Value> {
+        let stratum = is.stratum();
+        self.values().rfind(|value| {
+            value.stratum() == stratum
+                && lens.is_none_or(|lens| (*value).clone().viewed_as(lens).is_some())
+        })
+    }
+
+    fn remove(&mut self, value: &Value) {
+        self.before.retain(|held| held != value);
+        self.written.retain(|held| held != value);
+    }
+
+    fn write(&mut self, value: Value) {
+        self.remove(&value);
+        let at = self
+            .written
+            .iter()
+            .position(|held| value_beats(held, &value));
+        self.written.insert(at.unwrap_or(self.written.len()), value);
     }
 }
 
@@ -1505,7 +1548,7 @@ impl Changes {
     /// the retractions of the facts it takes, of `held`, the values the cell
     /// holds, the one a read returns last, and of what the batch asserts
     /// there before it ([`Change::named`]).
-    pub fn name_retracted(&mut self, the: &Relation, of: &Entity, mut held: Vec<Value>) {
+    pub fn name_retracted(&mut self, the: &Relation, of: &Entity, held: Vec<Value>) {
         let Some(cell) = self
             .facts
             .get_mut(of)
@@ -1513,6 +1556,7 @@ impl Changes {
         else {
             return;
         };
+        let mut held = HeldValues::from(held);
         *cell = take(cell)
             .into_iter()
             .flat_map(|change| change.named(&mut held))

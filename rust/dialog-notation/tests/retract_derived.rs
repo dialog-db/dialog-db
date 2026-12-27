@@ -150,17 +150,44 @@ async fn says_which_took_the_value<E: Writer>(branch: &Branch, env: &E) -> Resul
         let said = did(&mut analyzer, branch, env, &text).await?;
         assert_eq!(said, expected, "{text}");
     }
-    // What the document itself asserted is known without the commit.
-    let asserted = r#"(assert (todo:8 :todo/tag* "a")) (assert (todo:8 :todo/tag* "b"))"#;
-    for (retracted, expected) in [("a b a", "++0--"), ("b a b", "++--0")] {
-        let retracts: Vec<String> = retracted
-            .split(' ')
-            .map(|tag| format!(r#"(retract (todo:8 :todo/tag "{tag}"))"#))
-            .collect();
-        let text = format!("{asserted} {}", retracts.join(" "));
-        let said = did(&mut analyzer, branch, env, &text).await?;
-        assert_eq!(said, expected, "{text}");
+    // Two the document adds itself stand equal: the last is the one a read
+    // elects, by its value, whichever is written last.
+    let order = |tag: &str| Value::String(tag.into()).tiebreak();
+    let (first, last) = match order("a") < order("b") {
+        true => ("a", "b"),
+        false => ("b", "a"),
+    };
+    for (one, two) in [("a", "b"), ("b", "a")] {
+        for (retracted, expected) in [
+            ([first, last, first], "++0--"),
+            ([last, first, last], "++--0"),
+        ] {
+            let mut text = format!(
+                r#"(assert (todo:8 :todo/tag* "{one}")) (assert (todo:8 :todo/tag* "{two}"))"#
+            );
+            for tag in retracted {
+                text.push_str(&format!(r#" (retract (todo:8 :todo/tag "{tag}"))"#));
+            }
+            let said = did(&mut analyzer, branch, env, &text).await?;
+            assert_eq!(said, expected, "{text}");
+        }
     }
+    // One the document replaced is gone, and no retraction took it.
+    let kept = r#"(assert (todo:7 :todo/tag "a"))"#;
+    did(&mut analyzer, branch, env, kept).await?;
+    let text = r#"(assert (todo:7 :todo/tag "b")) (retract (todo:7 :todo/tag "b"))
+        (retract (todo:7 :todo/tag "a"))"#;
+    assert_eq!(did(&mut analyzer, branch, env, text).await?, "+-0");
+    // Two stored numbers read as 4, and each retraction of 4 takes one.
+    let claims = "(claim :todo/score :the xyz.todo/score :as integer)
+        (claim :todo/stored :the xyz.todo/score :as any)
+        (assert (todo:9 :todo/stored* 4.3))";
+    did(&mut analyzer, branch, env, claims).await?;
+    let another = "(assert (todo:9 :todo/stored* 4.7))";
+    did(&mut analyzer, branch, env, another).await?;
+    let four = "(retract (todo:9 :todo/score 4))";
+    let text = format!("{four} {four} {four}");
+    assert_eq!(did(&mut analyzer, branch, env, &text).await?, "--0");
     Ok(())
 }
 
