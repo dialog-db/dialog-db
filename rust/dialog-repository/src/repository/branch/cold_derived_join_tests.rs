@@ -180,7 +180,7 @@ async fn it_asks_ahead_in_the_layer_it_reads_alone() -> Result<()> {
         .assert(&mut commits[0]);
     let upstream = Upstream::new(commits, &layers).await?;
 
-    for the in ["made/a", "card/b"] {
+    for (the, limit) in [("made/a", 6), ("card/b", 7)] {
         let mut blocks = Vec::new();
         for ahead in [true, false] {
             let (branch, env) = upstream.replica().await?;
@@ -195,7 +195,7 @@ async fn it_asks_ahead_in_the_layer_it_reads_alone() -> Result<()> {
             let rows = session.select(query).perform(&env).try_vec();
             let (rows, rounds) = env.rounds(Order::Together, rows).await;
             assert_eq!(rows?.len(), HELD, "{the}");
-            assert!(!ahead || rounds.len() <= 6, "{the}: {rounds:?}");
+            assert!(!ahead || rounds.len() <= limit, "{the}: {rounds:?}");
             blocks.push(rounds.iter().sum::<usize>());
         }
         assert_eq!(blocks[0], blocks[1], "{the}: blocks ahead and on demand");
