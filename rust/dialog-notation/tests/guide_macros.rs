@@ -46,7 +46,7 @@ const TOGGLE: &str = r#"
 "#;
 
 const TOGGLED: &str = r#"
-(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)
+(app/toggle :grocery/toggle! :grocery/done)
 (app/toggle :grocery/toggle-weekly! :grocery/weekly)
 "#;
 

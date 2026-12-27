@@ -25,7 +25,7 @@ It also takes an effect. Bob copies the one he has and changes the names:
   (assert (?item :grocery/weekly ?flipped)))
 ```
 
-It works, but Bob now has one idea written down twice: *when this command arrives, flip that flag*. Only the command and the flag differ. A third flag would make a third copy, and if the idea turns out to have a mistake in it, he will have to find and mend every one.
+It compiles, and Bob now has one idea written down twice: *when this command arrives, flip that flag*. Only the command and the flag differ. A third flag would make a third copy, and if the idea turns out to have a mistake in it, he will have to find and mend every one.
 
 He would rather write only what differs:
 
@@ -106,7 +106,7 @@ From here on it is the road Bob's first effect took. `effect` expands in its tur
 The result is the copy he wrote by hand, and that can be taken literally. A definition is [named by what it means](./definitions.md#names-types-and-order), and these two mean the same, so they are one rule with one name. Bob can delete both effects from his text and write two lines in their place:
 
 ```clj
-(app/toggle :grocery/toggle! :grocery/done @name :demo.grocery/flip)
+(app/toggle :grocery/toggle! :grocery/done)
 (app/toggle :grocery/toggle-weekly! :grocery/weekly)
 ```
 
