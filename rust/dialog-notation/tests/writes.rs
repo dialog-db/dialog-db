@@ -41,7 +41,7 @@ const CLAIMS: &str = r#"
 /// Claims of concepts that hold many values, of `any`: their names have a
 /// `*`, so none is written in full.
 const MANY: &str = "(claim (:k/w* any) :xyz.k/w) (claim (:k/r* {:a any}) :xyz.k/r)
-    (claim (:k/z* any) :xyz.k/z) (claim (:k/apart* any) :xyz.k/apart)";
+    (claim (:k/z* any) :xyz.k/z)";
 
 const TITLES: &str = "(select (?t :a/title ?x))";
 const INTEGERS: &str = "(select (?t :out/integer* ?v))";
@@ -1952,21 +1952,20 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
 /// definition left still fits, nor again at a later retraction.
 #[dialog_common::test]
 async fn it_warns_at_the_retraction_that_leaves_a_kept_rule_nothing() -> Result<()> {
-    let text = "(concept (?x :k/w* ?v) (?x :c/t ?v))";
-    let natural = "(concept (?x :k/w* ?v) (?x :c/n ?v))";
-    let float = "(concept (?x :k/w* ?v) (?x :c/f ?v))";
-    let record = "(concept (?x :k/r* {:a ?v}) (?x :k/w* ?v))";
+    let text = "(concept (?x :app.k/w ?v) (?x :c/t ?v))";
+    let natural = "(concept (?x :app.k/w ?v) (?x :c/n ?v))";
+    let float = "(concept (?x :app.k/w ?v) (?x :c/f ?v))";
+    let record = "(concept (?x :app.k/r {:a ?v}) (?x :app.k/w ?v))";
     for write in [
-        "(deduce (?t :out/text* ?v) (?t :k/w* ?v))",
-        "(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))",
-        "(effect (?t :c/t _) @name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
+        "(deduce (?t :out/text* ?v) (?t :app.k/w ?v))",
+        "(deduce (?t :out/text* ?v) (?t :app.k/r {:a ?v}))",
+        "(effect (?t :c/t _) @name :app.c/x (?t :app.k/w ?v) (assert (?t :out/text* ?v)))",
     ] {
         let mut analyzer = claimed()?;
-        analyzer.applied(&check(&analyzer, MANY));
         let gone = retraction(&mut analyzer, text);
         let other = retraction(&mut analyzer, float);
         assert!(taken(&mut analyzer, natural));
-        let apart = retraction(&mut analyzer, "(concept (?x :k/apart* ?v) (?x :c/n ?v))");
+        let apart = retraction(&mut analyzer, "(concept (?x :app.k/apart ?v) (?x :c/n ?v))");
         assert!(taken(&mut analyzer, record));
         let mut after = analyzer.clone();
         assert!(taken(&mut after, &other));
@@ -2015,7 +2014,7 @@ fn unmet(checked: &Checked) -> Vec<String> {
 /// type of number and into text.
 #[dialog_common::test]
 async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Result<()> {
-    let read = |claim: &str| format!("(concept (?x :k/w* ?v) (?x {claim} ?v))");
+    let read = |claim: &str| format!("(concept (?x :app.k/w ?v) (?x {claim} ?v))");
     let types = [
         (":c/n", ":out/natural*"),
         (":c/i", ":out/integer*"),
@@ -2029,17 +2028,16 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
         for (left, _) in types.iter().filter(|(left, _)| *left != gone) {
             for (_, target) in types {
                 for write in [
-                    format!("(deduce (?t {target} ?v) (?t :k/w* ?v))"),
+                    format!("(deduce (?t {target} ?v) (?t :app.k/w ?v))"),
                     // A type its author gives the read is no type the check
                     // gave it: the write is judged by it, before and after.
-                    format!("(deduce (?t {target} ?v) (?t :k/w* (integer ?v)))"),
-                    format!("(effect (?t :k/w* ?v) @name :app.c/x (assert (?t {target} ?v)))"),
+                    format!("(deduce (?t {target} ?v) (?t :app.k/w (integer ?v)))"),
+                    format!("(effect (?t :app.k/w ?v) @name :app.c/x (assert (?t {target} ?v)))"),
                     format!(
-                        "(effect (?t :c/t _) @name :app.c/x (?t :k/w* ?v) (assert (?t {target} ?v)))"
+                        "(effect (?t :c/t _) @name :app.c/x (?t :app.k/w ?v) (assert (?t {target} ?v)))"
                     ),
                 ] {
                     let mut analyzer = claimed()?;
-                    analyzer.applied(&check(&analyzer, MANY));
                     assert!(taken(&mut analyzer, numbers));
                     let retract = retraction(&mut analyzer, &read(gone));
                     assert!(taken(&mut analyzer, &read(left)));
@@ -2078,10 +2076,9 @@ async fn it_warns_at_a_retraction_as_after_it_whatever_type_is_written() -> Resu
 /// of once, where it is written, in either order.
 #[dialog_common::test]
 async fn it_names_the_retraction_that_took_the_fitting_definition() -> Result<()> {
-    let read = |claim: &str| format!("(concept (?x :k/w* ?v) (?x {claim} ?v))");
-    let write = "(deduce (?t :out/text* ?v) (?t :k/w* ?v))";
+    let read = |claim: &str| format!("(concept (?x :app.k/w ?v) (?x {claim} ?v))");
+    let write = "(deduce (?t :out/text* ?v) (?t :app.k/w ?v))";
     let mut analyzer = claimed()?;
-    analyzer.applied(&check(&analyzer, MANY));
     let text = retraction(&mut analyzer, &read(":c/t"));
     let float = retraction(&mut analyzer, &read(":c/f"));
     assert!(taken(&mut analyzer, &read(":c/n")));

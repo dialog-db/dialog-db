@@ -1,6 +1,6 @@
 //! A concept infers its claim (`design/layer-resolution/journal.md`,
-//! 2026-12-09): a concept of a short name that no claim declares
-//! derives into the claim it infers for itself, its record typed by the
+//! 2026-12-09): a concept named in full, and a view, derives into the
+//! claim it infers for itself, its record typed by the
 //! claims its premises fit, an enum kept an enum, in whatever order the
 //! concepts are written.
 

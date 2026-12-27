@@ -221,7 +221,8 @@ fn it_plans_an_election_alike_whatever_it_is_called() -> Result<()> {
             for (subject, value) in [("x", "v"), ("a", "z"), ("z", "a")] {
                 let concept = format!(
                     "(claim (:k/m* integer) :mx.k/m) \
-                     (concept (?{subject} :mx.k/{name} {{:v ({fold} ?{value})}}) \
+                     (claim (:k/{name} {{:v integer}}) :mx.k/{name}) \
+                     (concept (?{subject} :k/{name} {{:v ({fold} ?{value})}}) \
                      (?{subject} :k/m* ?{value}{from}))"
                 );
                 let checked = check(&Analyzer::new()?, &concept);

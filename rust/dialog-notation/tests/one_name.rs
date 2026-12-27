@@ -234,6 +234,50 @@ async fn it_reads_alike_on_two_replicas() -> Result<()> {
     Ok(())
 }
 
+/// The claim is asked for however the rule is written: with `assert`, with
+/// something said of it, and by a macro, alone or beside a view.
+#[dialog_common::test]
+async fn it_refuses_a_rule_no_claim_declares_however_it_is_written() -> Result<()> {
+    const NAME: &str = "(claim (:grocery/name text) :demo.grocery/name)";
+    const RULE: &str = "(?i :grocery/item {:name ?n}) (?i :grocery/name ?n)";
+    // The relations are what the form gives, whose claims are its document's.
+    const MADE: &str = "(assert (?i ?item {:name ?n}) (?i :grocery/name ?n))";
+    const VIEW: &str = "(view/html (?i ?page [:p ?n]) (?i :grocery/name ?n))";
+    let made = |forms: &[&str]| {
+        let conclude = |form: &&str| format!("(?f :syntax-expansion* `{form})");
+        let conclusions: Vec<_> = forms.iter().map(conclude).collect();
+        format!(
+            "(deduce {{:when #{{(?f :syntax-form `(app/items ?i ?n ?item ?page))}} :assert #{{{}}}}}) \
+             (app/items ?i ?n :grocery/item :grocery/page)",
+            conclusions.join(" ")
+        )
+    };
+    for text in [
+        format!("(assert {RULE})"),
+        format!("(assert {RULE} @name :app/items)"),
+        made(&[MADE]),
+        made(&[VIEW, MADE]),
+        made(&[MADE, VIEW]),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(NAME).await?;
+        let refused = notebook.submit(&text).await.expect_err("refused");
+        let said = refused.downcast::<Error>()?;
+        assert!(
+            matches!(&said, Error::ClaimlessConcept(_, name, _) if name == "grocery/item"),
+            "{text}: {said:?}"
+        );
+        let mut notebook = Notebook::open().await?;
+        let claim = "(claim :grocery/item :the demo.grocery/item :as {:name text})";
+        notebook.submit(&format!("{NAME} {claim} {text}")).await?;
+        // What a rule beside a view concludes is written as any relation is.
+        notebook
+            .submit(r#"(assert (item:eggs :grocery/item {:name "Eggs"}))"#)
+            .await?;
+    }
+    Ok(())
+}
+
 /// A concept whose name no claim declares is refused, `Error::ClaimlessConcept`,
 /// with the claim to write, and nothing of its document is kept. With that
 /// claim beside it, before it or after, it is accepted and answers.

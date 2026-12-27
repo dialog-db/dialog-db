@@ -241,10 +241,10 @@ async fn it_says_what_to_write_for_a_premise_on_a_count() -> Result<()> {
 #[dialog_common::test]
 fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
     const HELD: &str = "(claim (:k/on boolean) :app.k/on) (claim (:k/m* natural) :app.k/m)
-        (claim (:k/board entity) :app.k/board) (claim (:k/size any) :app.k/size)";
-    let refusal = |head: &str, premises: &str| -> Result<String> {
+        (claim (:k/board entity) :app.k/board)";
+    let refusal = |claim: &str, head: &str, premises: &str| -> Result<String> {
         let text = format!(
-            "{HELD} (concept (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
+            "{HELD} (claim (:k/size {claim}) :app.k/size) (concept (?x :k/size {head}) {premises}) (select (?x :k/on true) (?x :k/size ?n))"
         );
         let checked = check(&Analyzer::new()?, &text);
         match checked.refusals().find_map(|said| said.refusal.clone()) {
@@ -253,6 +253,7 @@ fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
         }
     };
     let both = refusal(
+        "{:n any :d any}",
         "{:n (count ?v) :d (distinct ?w)}",
         "(?x :k/on _) (?x :k/m* ?v) (?x :k/m* ?w)",
     )?;
@@ -263,6 +264,7 @@ fn it_names_each_word_a_shape_gathers_by() -> Result<()> {
         );
     }
     let row = refusal(
+        "{:rows any}",
         "{:rows [... #{{:t ?t :n (count ?v)}}]}",
         "(?x :k/on _) (?t :k/board ?x) (?t :k/m* ?v)",
     )?;
