@@ -18,6 +18,7 @@
 //! ```clj
 //! (claim (:todo/title text) :xyz.todo/title)
 //! (claim (:todo/done boolean) :xyz.todo/done)
+//! (claim (:todo/item {:done boolean :title text}) :xyz.todo/item)
 //! (concept (?t :todo/item {:title ?x :done ?d})
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
@@ -49,6 +50,7 @@
 //!     &branch,
 //!     r#"(claim (:todo/title text) :xyz.todo/title)
 //!        (claim (:todo/done boolean) :xyz.todo/done)
+//!        (claim (:todo/item {:done boolean :title text}) :xyz.todo/item)
 //!        (concept (?t :todo/item {:title ?x :done ?d})
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
