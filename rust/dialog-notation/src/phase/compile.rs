@@ -296,13 +296,30 @@ fn shaped(
     if fact.selector != Selector::One && repeated(&value).is_none() {
         return Ok(None);
     }
+    // A form after a backtick is built and taken apart by the engine: a
+    // variable stands in its place, and a premise says it is the form.
+    let mut forms = Vec::new();
+    let value = crate::view::shape::apart(&value, &mut forms)?;
     let mut keys = Keys::default();
     let mut premises = Vec::new();
     for premise in &definition.when {
         premises.push(match premise {
-            Premise::Fact(fact) => engine_read(&keys.apart(fact))?,
+            Premise::Fact(fact) => {
+                let mut fact = keys.apart(fact);
+                if matches!(&fact.the, The::Attribute(read) if shapes.contains_key(read)) {
+                    fact.is = crate::view::shape::apart(&fact.is, &mut forms)?;
+                }
+                engine_read(&fact)?
+            }
             other => engine_premise(other)?,
         });
+    }
+    for (name, form) in forms {
+        premises.push(engine_premise(&Premise::Constraint {
+            left: Syntax::Variable(name),
+            name: "=".into(),
+            right: form,
+        })?);
     }
     for premise in &definition.unless {
         let read = match premise {
@@ -375,6 +392,7 @@ pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>
 fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(variable) if variable == name => by.clone(),
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => tree.clone(),
         Syntax::Application(operator, operand) => Syntax::Application(
             Box::new(substitute(operator, name, by)),
             Parameters {
@@ -690,7 +708,7 @@ pub(crate) fn position(key: &Syntax) -> Option<String> {
 }
 
 /// The fact `fact`, a read or a write, as the engine
-/// reads one: `(demo.grocery ?item done: (:one (:boolean ?done)))`. An
+/// reads one: `(demo.grocery {:of ?item :done (:one (:boolean ?done))})`. An
 /// entry at any key, `{_ ?x}`, is read at a variable named for its domain,
 /// so that a row can say which.
 pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
@@ -901,7 +919,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
 }
 
 /// A formula, a constraint or a type as the engine reads one:
-/// `(?d boolean-not ?f)` is `(:boolean-not ?d is: ?f)`.
+/// `(?d boolean-not ?f)` is `(:boolean-not {:of ?d :is ?f})`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
     let tree = premise.form();
     let label = |word: &str| syntax::entity(&format!("{word}:")).map(Syntax::Constant);

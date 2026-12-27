@@ -12,6 +12,8 @@
 
 use anyhow::{Context as _, Error, Result, ensure};
 use dialog_common::helpers::entropy;
+use dialog_corpus::tree::META_NAME;
+use dialog_corpus::{Cardinality, Changes, Update as _, Value};
 use dialog_notation::syntax_rules::{check, stored};
 use dialog_notation::{Analyzer, Syntax, read};
 use dialog_peer::{Peer, Session};
@@ -49,17 +51,32 @@ enum Page {
 }
 
 /// Loads of one space: the ordinary rules it stores and the rules about
-/// syntax, and each load's document, page, trips in 0.5 and trips allowed.
-type Loads = (usize, usize, [(&'static str, Page, u64, u64); 4]);
+/// syntax, whether each of the last has a name, `@name`, stored beside it, and
+/// each load's document, page, trips in 0.5 and trips allowed.
+type Loads = (usize, usize, bool, [(&'static str, Page, u64, u64); 4]);
 
 /// The first space is about the size of a real one. The second is ten times
 /// it, and there the chain read before a derived concept is known to take one
 /// trip more than 0.5. A copy of each rule about syntax in the index would
 /// save it (`design/macros/stored-syntax-rules.md`).
-const LOADS: [Loads; 2] = [
+///
+/// The names of rules about syntax add no trip: nothing a load does reads one.
+const LOADS: [Loads; 3] = [
     (
         135,
         30,
+        false,
+        [
+            (ONE, Page::Cards, 10, 10),
+            (ONE, Page::Open, 11, 11),
+            (CHAIN, Page::Cards, 10, 10),
+            (CHAIN, Page::Open, 11, 11),
+        ],
+    ),
+    (
+        135,
+        30,
+        true,
         [
             (ONE, Page::Cards, 10, 10),
             (ONE, Page::Open, 11, 11),
@@ -70,6 +87,7 @@ const LOADS: [Loads; 2] = [
     (
         1500,
         300,
+        false,
         [
             (ONE, Page::Cards, 10, 10),
             (ONE, Page::Open, 11, 11),
@@ -175,7 +193,7 @@ async fn load(
 async fn it_loads_a_page_first_in_the_trips_of_0_5() -> Result<()> {
     let _counting = crate::COUNTING.lock().await;
     let mut beyond = Vec::new();
-    for (rules, macros, loads) in LOADS {
+    for (rules, macros, named, loads) in LOADS {
         let network = NetworkShape::parse(NETWORK).map_err(Error::msg)?;
         let scenario = Scenario {
             kind: Kind::Join,
@@ -197,9 +215,20 @@ async fn it_loads_a_page_first_in_the_trips_of_0_5() -> Result<()> {
             .perform(&site.operator)
             .await?;
         let mut transaction = site.branch.transaction();
-        for text in about_syntax(macros) {
-            let tree = Syntax::try_from(&read(&text)?[0])?;
-            transaction = transaction.assert(stored(&tree, &[])?);
+        for (at, text) in about_syntax(macros).iter().enumerate() {
+            let tree = Syntax::try_from(&read(text)?[0])?;
+            let rule = stored(&tree, &[])?;
+            if named {
+                let mut name = Changes::new();
+                name.record(
+                    META_NAME.parse()?,
+                    rule.entity().clone(),
+                    Value::Entity(format!("app/rule-{at}:").parse()?),
+                    Cardinality::Many,
+                );
+                transaction = transaction.assert(name);
+            }
+            transaction = transaction.assert(rule);
         }
         (transaction.commit().publish())
             .perform(&site.operator)
@@ -226,7 +255,7 @@ async fn it_loads_a_page_first_in_the_trips_of_0_5() -> Result<()> {
         for (phase, (document, page, before, allowed)) in phases.iter().zip(loads) {
             let trips = phase.round_trips.context("the phase counts its chain")?;
             let said = format!(
-                "{document} and then {page:?}, beside {rules} rules and {macros} about syntax: \
+                "{document} and then {page:?}, beside {rules} rules and {macros} about syntax, named {named}: \
                  {trips} trips, {before} in 0.5, {allowed} allowed"
             );
             println!("{said}");

@@ -93,6 +93,7 @@ async fn it_ranks_every_value_stored_under_the_relation() -> Result<()> {
                         "{CLAIMS}
                          (deduce (?x :k/r* ?v) (?x :c/n* ?v)) {recursive}
                          (deduce (?x :out/any* ?v) (?x :k/r* ({pick} ?v)))
+                         (claim (:out/head {{:at any}}) :app.out/head)
                          (concept (?x :out/head {{:at ({pick} ?v)}}) (?x :k/r* ?v))
                          (assert (p:1 :c/n* 5)) (assert (p:2 :c/up p:1))"
                     ))

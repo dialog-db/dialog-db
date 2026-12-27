@@ -130,6 +130,7 @@ async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<(
 /// The kind of a small thing, `:small`, as a concept reading the claim
 /// of a thing's size.
 const KIND: &str = r#"
+    (claim (:thing/kind {:is entity}) :xyz.thing/kind)
     (concept (?x :thing/kind {:is :small})
       (?x :thing/size ?n)
       (?n < 10))
@@ -137,6 +138,7 @@ const KIND: &str = r#"
 
 /// The concept of (c): a label for each thing, for the terminal.
 const TUI: &str = r#"
+    (claim (:thing/label* {:display entity :label any}) :xyz.thing/label)
     (concept (?x :thing/label* {:display :tui :label ?l})
       (?x :thing/kind {:is ?l}))
 "#;
@@ -250,6 +252,7 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
         (claim (:window/width integer) :xyz.window/width)
         (assert (window:1 :window/width 1))
         (assert (window:2 :window/width 2))
+        (claim (:window/page integer) :xyz.window/page)
         (concept (?w :window/page ?p)
           (?w :window/width ?p))
         "#,
@@ -269,6 +272,7 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
 /// The card of (f) and of (d) through a read: a concept passing its own
 /// `:display ?d` down to the label it reads.
 const CARD: &str = r#"
+    (claim (:thing/card* {:card any :display any}) :xyz.thing/card)
     (concept (?x :thing/card* {:display ?d :card {:label ?l}})
       (?x :thing/label* {:display ?d :label ?l}))
 "#;
@@ -396,6 +400,7 @@ async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
 async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
     let mut notebook = holding(&format!(
         "{KIND}
+        (claim (:thing/label* {{:display entity :label entity}}) :xyz.thing/label)
         (concept (?x :thing/label* {{:display ?d :label ?l}})
           (?x :thing/kind {{:is ?l}})
           (?d = :tui))"

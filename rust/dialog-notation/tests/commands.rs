@@ -471,6 +471,7 @@ const PING: &str = r#"
 (view/html (?x :demo/button ?view)
   (?x :demo/go ?n)
   (?view = [:button {:onclick (:demo/ping! {:n ?n})}]))
+(claim (:demo/expected any) :demo.demo/expected)
 (concept (?x :demo/expected ?e)
   (?x :demo/go ?n)
   ({:relation :demo.test/ping :payload {:n ?n}} entity-from ?e))"#;
@@ -1065,9 +1066,10 @@ async fn it_sends_a_payload_bound_whole() -> Result<()> {
     // payloads, so the concepts of their invocations are starred.
     notebook
         .submit(
-            "(concept (?r :grocery/whole* ?e)
+            "(claim (:grocery/whole* any) :demo.grocery/whole) (concept (?r :grocery/whole* ?e)
                (?r :grocery/request* ?p)
                ({:relation :demo.grocery/toggle :payload ?p} entity-from ?e))
+             (claim (:grocery/written* any) :demo.grocery/written)
              (concept (?r :grocery/written* ?e)
                (?r :grocery/request* _)
                ({:relation :demo.grocery/toggle :payload {:item item:1}} entity-from ?e))",
@@ -1098,9 +1100,11 @@ const SCHEDULE: &str = r#"
   (assert (:todo/schedule! {:todo ?todo :due (option ?due)})))
 (induce {:when   #{(?task :todo/schedule! {:todo ?todo})}
          :assert #{(?todo :todo/scheduled* ?task)}})
+(claim (:todo/dated-schedule any) :app.todo/dated-schedule)
 (concept (?todo :todo/dated-schedule ?task)
   (?todo :todo/title _)
   ({:relation :app.todo/schedule :payload {:todo ?todo :due "monday"}} entity-from ?task))
+(claim (:todo/undated-schedule any) :app.todo/undated-schedule)
 (concept (?todo :todo/undated-schedule ?task)
   (?todo :todo/title _)
   ({:relation :app.todo/schedule :payload {:todo ?todo}} entity-from ?task))"#;
@@ -1319,6 +1323,7 @@ async fn it_writes_and_reads_any_claim_with_no_subject() -> Result<()> {
     let claims = r#"(claim (:note/text text) :demo.note/text)
                     (claim (:note/card {:title text}) :demo.note/card)
                     (claim (:note/seen* text) :demo.note/seen)
+                    (claim (:note/derived any) :demo.note/derived)
                     (concept (?e :note/derived ?d)
                       (?e :note/text ?t)
                       ({:relation :demo.note/text :payload ?t} entity-from ?d))"#;
