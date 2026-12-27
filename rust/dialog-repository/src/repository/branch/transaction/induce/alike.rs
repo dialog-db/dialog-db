@@ -234,6 +234,10 @@ pub(super) async fn sharing<'c, Env: RuleEnv>(
     all: bool,
     env: &Env,
 ) -> BTreeSet<&'c Entity> {
+    // A rule is written as machinery alone.
+    if !changes.has_recorded() {
+        return BTreeSet::new();
+    }
     let (on, reads) = (on_attr(), reads_attr());
     let filed = changes.iter().filter_map(|(rule, the, change)| {
         let effect = *the == on;

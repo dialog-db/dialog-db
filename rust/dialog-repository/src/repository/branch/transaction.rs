@@ -51,7 +51,7 @@ use crate::{
 use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::tree::CorpusNode;
-use dialog_corpus::{Changes, Entity, Statement};
+use dialog_corpus::{Change, Changes, Entity, Statement, Value};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify};
@@ -688,19 +688,40 @@ pub(crate) fn machinery(changes: &Changes) -> Machinery {
     found
 }
 
+/// What `changes`, a settled change batch, files rules under, which the
+/// trigger footprint gains by it. `None` where it withdraws a rule: another
+/// may be filed there still.
+pub(crate) fn filed(changes: &Changes) -> Option<TriggerFootprint> {
+    let (on, reads) = (on_attr(), reads_attr());
+    let mut filed = TriggerFootprint::default();
+    for (_, the, change) in changes.iter() {
+        let keys = match the {
+            the if *the == on => &mut filed.on,
+            the if *the == reads => &mut filed.reads,
+            _ => continue,
+        };
+        match change {
+            Change::Assert(Value::Entity(key), _) => keys.insert(key.clone()),
+            _ => return None,
+        };
+    }
+    Some(filed)
+}
+
 /// Carry the trigger footprint cached at `previous` forward to
-/// `revision`.
+/// `revision`, with what the commit files rules under added.
 ///
 /// The footprint is a pure function of the committed `dialog.rule/on`
-/// and `dialog.rule/reads` facts, so a commit touching neither (checked
-/// after induction, which may fold rule installs into the batch) keys
-/// the same footprint under the head it minted. Without this every
+/// and `dialog.rule/reads` facts, so a commit that withdraws none of them
+/// (checked after induction, which may fold rule installs into the batch)
+/// tells the one at the head it minted. Without this every
 /// commit advances the head past the cache's key and the steady-state
-/// no-rules commit re-pays both footprint range scans.
+/// commit re-pays both footprint range scans.
 pub(crate) fn carry_footprint(
     cache: &SharedRuleCache,
     previous: Option<&Revision>,
     revision: &Revision,
+    filed: TriggerFootprint,
 ) {
     let footprint = match previous {
         // A genesis commit sees an empty line: no committed rules
@@ -708,7 +729,9 @@ pub(crate) fn carry_footprint(
         None => Some(TriggerFootprint::default()),
         Some(previous) => cache.footprint(previous),
     };
-    if let Some(footprint) = footprint {
+    if let Some(mut footprint) = footprint {
+        footprint.on.extend(filed.on);
+        footprint.reads.extend(filed.reads);
         cache.record_footprint(revision.clone(), footprint);
     }
 }

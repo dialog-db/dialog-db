@@ -24,7 +24,8 @@ use super::retractions::{Asked, Retractions};
 use super::succession;
 use super::withdraw;
 use super::{
-    Line, Machinery, Transaction, TransactionCommit, carry_footprint, carry_revocations, machinery,
+    Line, Machinery, Transaction, TransactionCommit, carry_footprint, carry_revocations, filed,
+    machinery,
 };
 use crate::Channel;
 use crate::Ephemeral;
@@ -53,7 +54,7 @@ use crate::rules::error::{
 };
 use crate::rules::graph::{RuleEdit, RuleGraph, may_be_refused};
 use crate::rules::syntax::refuse_joint;
-use crate::rules::{EarlierRows, on_attr, source_attr};
+use crate::rules::{EarlierRows, TriggerFootprint, on_attr, source_attr};
 use crate::stack::durable::{
     Durables, Finds, Left, Local, Pointed, Stood, Unread, cell, corrupt, elected, judge,
     merge_claims, point, read_failure,
@@ -2472,6 +2473,10 @@ where
     } else {
         None
     };
+    let filed = match touches {
+        true => filed(&changes),
+        false => Some(TriggerFootprint::default()),
+    };
     let earlier = match touches_rule_facts {
         true => EarlierRows::among(changes.iter().map(|(_, the, change)| {
             let entered = !matches!(change, Change::Retract(_) | Change::RetractThrough(..));
@@ -2529,8 +2534,8 @@ where
                 durables.push(Stood::read(&stack.state, durable.layer.clone(), claims));
             }
         }
-        if !touches {
-            carry_footprint(&rule_cache, previous.as_ref(), &minted.revision);
+        if let Some(filed) = filed {
+            carry_footprint(&rule_cache, previous.as_ref(), &minted.revision, filed);
         }
         let then = previous.as_ref().map(|revision| &revision.tree);
         rule_cache.carry_earlier(then, &minted.revision.tree, earlier);
