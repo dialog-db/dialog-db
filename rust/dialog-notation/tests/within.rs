@@ -228,6 +228,8 @@ async fn it_counts_a_member_of_the_read_that_binds_the_row() -> Result<()> {
     let defined = r#"
         (claim :c/x :the app.c/x :as text)
         (claim :c/y* :the app.c/y :as text)
+        (claim :c/req* :the app.c/req :as {:x text :y text})
+        (claim :c/r :the app.c/r :as {:x text :all natural})
         (assert (?t :c/req* {:x ?x :y ?y}) (?t :c/x ?x) (?t :c/y* ?y))
         (assert (?t :c/r {:x ?x :all (count ?y)}) (?t :c/x ?x) (?t :c/req* {:x ?x :y ?y}))
         (assert (t:1 :c/x "a"))
