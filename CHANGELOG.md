@@ -3614,6 +3614,8 @@ What this changes for you:
   `integer:` and `float:` are as before.
 - A number a formula makes before its reader is known finds a stored `0.5`
   that a `natural:8` reads as `0`.
+- A rule that reads a `float:` field of a concept into a `natural:8` field
+  concludes `3` of a `3.5`. It concluded nothing of a number with a fraction.
 
 Why: the same premises answered differently by the order they were written in,
 or by which of them a sized type was written on.

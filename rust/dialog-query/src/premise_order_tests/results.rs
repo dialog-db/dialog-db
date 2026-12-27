@@ -2,6 +2,8 @@
 //! ones it is computed of (#1785, #1845).
 
 use super::*;
+use crate::Environment;
+use crate::planner::Plan;
 
 /// The number a read of `kind` gives of a stored `number`.
 pub(super) fn seen(kind: &str, number: f64) -> Option<f64> {
@@ -375,6 +377,161 @@ fn it_looks_up_a_number_its_own_type_reads() -> anyhow::Result<()> {
             let rule = rule_into("x", "natural8", &when)?;
             let concluded = rule.analysis().types.concluded_as("x");
             assert_eq!(concluded.is_some(), apart, "{when:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A read of the concept of `m/{the}` alone, through the type `kind`.
+fn read_concept(the: &str, into: &str, kind: &str, cardinality: &str) -> Json {
+    json!({
+        "assert": { "with": { "v": {
+            "the": format!("m/{the}"), "as": kind, "cardinality": cardinality,
+        } } },
+        "where": { "this": var("this"), "v": var(into) },
+    })
+}
+
+/// A sized field is concluded from every stored number that reads as one it
+/// holds, up to either end of its type: a fraction reads as the whole number
+/// below it, so `255.9` is a `natural:8` and `-0.5` is none. A concept read of
+/// the body is within the range of the type, which leaves none of them out,
+/// beside a comparison that is read by as well.
+#[dialog_common::test]
+async fn it_concludes_every_number_a_sized_type_reads() -> anyhow::Result<()> {
+    let values = [
+        Value::UnsignedInt(0),
+        Value::Float(0.0),
+        Value::Float(-0.0),
+        Value::Float(-0.5),
+        Value::Float(-1e-300),
+        Value::SignedInt(-1),
+        Value::Float(0.5),
+        Value::UnsignedInt(3),
+        Value::Float(3.0),
+        Value::Float(3.5),
+        Value::Float(127.9),
+        Value::UnsignedInt(128),
+        Value::Float(128.0),
+        Value::UnsignedInt(255),
+        Value::Float(255.9),
+        Value::UnsignedInt(256),
+        Value::Float(256.0),
+        Value::Float(-127.5),
+        Value::SignedInt(-128),
+        Value::Float(-128.0),
+        Value::Float(-128.1),
+        Value::SignedInt(-129),
+        Value::UnsignedInt(u128::MAX),
+        Value::Float(1e30),
+        Value::Float(-1e30),
+    ];
+    let number = |value: &Value| match value {
+        Value::UnsignedInt(natural) => *natural as f64,
+        Value::SignedInt(integer) => *integer as f64,
+        Value::Float(float) => *float,
+        other => panic!("{other:?} is no number"),
+    };
+    let held: Vec<Vec<(&'static str, Value)>> = values
+        .iter()
+        .map(|value| vec![("a", value.clone()), ("b", value.clone())])
+        .collect();
+    let (statements, _) = things(&held)?;
+    // Every number read as 3 or less, 3.5 read as a whole number among them.
+    let at_most = || json!({ "assert": "<=", "where": { "of": var("r"), "with": 3 } });
+    let mut wrong = Vec::new();
+    over!(statements, answer, {
+        for head in ["natural8", "integer8"] {
+            for (kind, declared) in [
+                ("uint", "natural:"),
+                ("int", "integer:"),
+                ("float", "float:"),
+            ] {
+                let concept =
+                    |the: &str, cardinality| read_concept(the, "r", declared, cardinality);
+                for when in [
+                    vec![read_as("a", "r", kind)],
+                    vec![read_as("a", "r", kind), read_as("b", "r", kind)],
+                    vec![read_as("a", "r", kind), read_as("b", "r", "any")],
+                    vec![concept("a", "one")],
+                    vec![concept("a", "many")],
+                    vec![concept("a", "one"), concept("b", "one")],
+                    vec![concept("a", "many"), concept("b", "many")],
+                    vec![concept("a", "one"), read_as("b", "r", kind)],
+                    vec![concept("a", "many"), concept("b", "many"), at_most()],
+                ] {
+                    // What `any` reads is the stored number itself.
+                    let any = when.len() == 2 && when[1] == read_as("b", "r", "any");
+                    let low = when.contains(&at_most());
+                    let expected: Rows = values
+                        .iter()
+                        .map(number)
+                        .enumerate()
+                        .filter_map(|(at, stored)| {
+                            let read = seen(kind, stored)
+                                .filter(|read| !any || *read == stored)
+                                .filter(|read| !low || *read <= 3.0)?;
+                            Some(row(at, &Held::Number(seen(head, read)?)))
+                        })
+                        .collect();
+                    let found = answer(rule_into("r", head, &when)?).await?;
+                    if found != expected {
+                        wrong.push(format!(
+                            "{head} of {when:?}: missing {:?}, extra {:?}",
+                            expected.difference(&found).collect::<Vec<_>>(),
+                            found.difference(&expected).collect::<Vec<_>>(),
+                        ));
+                    }
+                }
+            }
+        }
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A body that no number of the head's type satisfies is accepted, and
+/// concludes nothing.
+#[dialog_common::test]
+async fn it_accepts_a_comparison_past_a_sized_heads_range() -> anyhow::Result<()> {
+    let (statements, _) = things(&[vec![
+        ("a", Value::UnsignedInt(400)),
+        ("b", Value::UnsignedInt(400)),
+    ]])?;
+    over!(statements, answer, {
+        for when in orders(&[
+            read_as("a", "r", "uint"),
+            read_as("b", "r", "uint"),
+            json!({ "assert": ">", "where": { "of": var("r"), "with": 300 } }),
+        ]) {
+            let rule = rule_into("r", "natural8", &when)
+                .map_err(|error| anyhow::anyhow!("{when:?}: {error}"))?;
+            assert_eq!(answer(rule).await?, Rows::new(), "{when:?}");
+        }
+    });
+    Ok(())
+}
+
+/// A concept read of what a sized field concludes is planned within the range
+/// of the field's type, though the body reads the number as it is. A join of
+/// such reads takes a round trip less over a replica that holds nothing than
+/// one whose reads have no range.
+#[dialog_common::test]
+fn it_reads_a_concept_within_the_range_of_a_sized_head() -> anyhow::Result<()> {
+    for declared in ["natural:", "integer:", "float:"] {
+        for (head, ranged) in [("natural8", true), ("integer8", true), ("any", false)] {
+            let reads = ["a", "b"].map(|the| read_concept(the, "r", declared, "one"));
+            let plan = rule_into("r", head, &reads)?.plan(&Environment::new());
+            let ranges: Vec<bool> = plan
+                .steps
+                .iter()
+                .filter_map(|step| match step {
+                    Plan::Concept(_, query) => query.terms.get("v")?.kind(),
+                    _ => None,
+                })
+                .map(|kind| kind.without_interval() != kind)
+                .collect();
+            assert_eq!(ranges, [ranged; 2], "{declared} into {head}: {plan:?}");
         }
     }
     Ok(())
