@@ -459,7 +459,7 @@ async fn it_refuses_a_fold_in_an_effects_premise() -> Result<()> {
 /// A view read in a layer a variable names, by a select or by a call
 /// from another view, is refused at the check, `Error::InNoLayer`, naming
 /// the remedy, the layer on the view's premises, and nothing of the
-/// document is written: what a view concludes is in no layer.
+/// document is written: what a view concludes is in the primary.
 #[dialog_common::test]
 async fn it_refuses_a_view_read_in_a_layer_a_variable_names() -> Result<()> {
     for read in [
