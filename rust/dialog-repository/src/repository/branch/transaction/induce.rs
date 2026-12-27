@@ -103,7 +103,7 @@ use dialog_query::{
     Any, Binding, ConceptQuery, Environment, EvaluationError, InductiveRule, Match, Planner,
     Premise, Proposition, Term, Type,
 };
-use futures_util::future::{join, try_join, try_join_all, try_join3};
+use futures_util::future::{self, Either, join, try_join, try_join_all, try_join3};
 use futures_util::{StreamExt as _, TryStreamExt};
 
 use super::{DurableLayer, StackContext};
@@ -133,6 +133,7 @@ use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
+use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::LazyLock;
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
@@ -1305,22 +1306,41 @@ where
                     }
                     (true, None) => fire(&rule, transient_head, &view, &mut emits).await,
                     (true, Some(trigger)) => {
-                        let before = trigger.derived(&expanded).then(|| match &previous {
-                            Some((view, landing)) => before(view, *landing),
-                            None => {
-                                arrivals_undone(&view, composite, stimulus.placed(arrived), dated)
+                        let (view, previous) = (&view, &previous);
+                        let undone = trigger.derived(&expanded);
+                        // Boxed, with the state before it, so a commit that
+                        // fires none does not carry them.
+                        Box::pin(async {
+                            let before = undone.then(|| match previous {
+                                Some((view, landing)) => before(view, *landing),
+                                None => {
+                                    let arrived = stimulus.placed(arrived);
+                                    arrivals_undone(view, composite, arrived, dated)
+                                }
+                            });
+                            let fired = pin!(fire_triggered(
+                                &rule,
+                                trigger,
+                                transient_head,
+                                stimulus,
+                                view,
+                                before.as_ref(),
+                                &mut emits,
+                            ));
+                            // The commit reads the cells it writes itself once
+                            // its rules have run. They are read beside the
+                            // first firing that reads the tree, which waits
+                            // for none.
+                            let own = pin!(async {
+                                if round == 1 {
+                                    lag::landing(&dispatch.view, changes, env).await;
+                                }
+                            });
+                            match future::select(own, fired).await {
+                                Either::Left(((), fired)) => fired.await,
+                                Either::Right((fired, _)) => fired,
                             }
-                        });
-                        // Boxed, so a commit that fires none does not carry it.
-                        Box::pin(fire_triggered(
-                            &rule,
-                            trigger,
-                            transient_head,
-                            stimulus,
-                            &view,
-                            before.as_ref(),
-                            &mut emits,
-                        ))
+                        })
                         .await
                     }
                     (false, None) => {
@@ -2916,7 +2936,7 @@ async fn foresee<Env: RuleEnv>(
             .then(|| arrivals_undone(&view, composite, stimulus.placed(&arrived), &[]));
         let before = before.as_ref();
         let aside = &mut Vec::new();
-        let matches = triggered_matches(rule, trigger, &stimulus, &view, before, aside);
+        let matches = triggered_matches(rule, trigger, false, &stimulus, &view, before, aside);
         // Each match apart too: what one writes is read beside another's.
         let emitted = Box::pin(matches).await?.into_iter().map(async |matched| {
             let mut scratch = Scratch::default();
