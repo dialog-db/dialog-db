@@ -30,6 +30,7 @@ use crate::{
     Branch, CommitError, Download, Entry, Migrated, Migration, PushError, ReplicateError,
     Replicated, Repository, RepositoryExt as _, RuleError,
 };
+use std::slice::from_ref;
 
 #[path = "transaction/fixtures/replica.rs"]
 mod replica;
@@ -330,7 +331,11 @@ async fn it_carries_a_persons_reference_to_a_concept() -> Result<()> {
         let [Value::Entity(was)] = &before[..] else {
             panic!("one concept: {before:?}");
         };
-        assert_ne!(before, [now.clone()], "0.5.0 named it another way");
+        assert_ne!(
+            before.as_slice(),
+            from_ref(&now),
+            "0.5.0 named it another way"
+        );
 
         if by_the_application {
             // It takes the rule away, so only the application can say what
@@ -833,7 +838,7 @@ async fn it_reports_the_rules_of_a_layer() -> Result<()> {
     let rules = notes.rules.clone().expect("the layer reads");
     let mut concludes: Vec<String> = rules
         .iter()
-        .flat_map(|rule| rule.concludes.iter().map(ToString::to_string))
+        .flat_map(|rule| rule.concludes().iter().map(ToString::to_string))
         .collect();
     concludes.sort();
     assert_eq!(concludes, ["app.out/label", "app.user/alias"]);

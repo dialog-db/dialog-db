@@ -1411,7 +1411,7 @@ pub(super) async fn withdraw_stored<S: PeerSpace>(
             migration.rules
         );
     };
-    assert_eq!(stored.entity, *entity);
+    assert_eq!(stored.entity(), entity);
     let transaction = migration.batch.transaction().retract(stored.clone());
     let batch = transaction.commit().perform(session).await?;
     batch.migrate().perform(session).await?;

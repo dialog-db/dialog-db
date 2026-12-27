@@ -107,7 +107,7 @@ async fn retracted_beside_an_installed_reader_scenario<S: PeerSpace>(
         "{case}: the retracted rule derives nothing"
     );
 
-    branch.migrate().perform(session).await?.rules;
+    branch.migrate().perform(session).await?;
     let branch = repo.branch("main").load().perform(session).await?;
     assert_eq!(
         rule_facts(&branch, session, &entity).await?,

@@ -578,7 +578,7 @@ async fn run<S: PeerSpace>(
     }
 
     let branch = repo.branch("main").load().perform(session).await?;
-    branch.migrate().perform(session).await?.rules;
+    branch.migrate().perform(session).await?;
     let [alike_left, channel_left, archive_left] = expected.left;
     let bodies = |left: bool, body: &Body| {
         if left {

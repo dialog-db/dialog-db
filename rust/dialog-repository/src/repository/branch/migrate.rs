@@ -187,14 +187,27 @@ pub struct Migration {
 /// nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredRule {
-    /// The entity it is stored under.
-    pub entity: Entity,
-    /// What it was named, `dialog.rule/name` and `dialog.meta/name`.
-    pub names: Vec<Value>,
-    /// The relations it concludes, or none where its body does not read.
-    pub concludes: Vec<The>,
-    /// What it is stored as.
+    entity: Entity,
+    names: Vec<Value>,
+    concludes: Vec<The>,
     facts: Vec<Fact>,
+}
+
+impl StoredRule {
+    /// The entity it is stored under.
+    pub fn entity(&self) -> &Entity {
+        &self.entity
+    }
+
+    /// What it was named, `dialog.rule/name` and `dialog.meta/name`.
+    pub fn names(&self) -> &[Value] {
+        &self.names
+    }
+
+    /// The relations it concludes, or none where its body does not read.
+    pub fn concludes(&self) -> &[The] {
+        &self.concludes
+    }
 }
 
 impl Statement for StoredRule {
@@ -815,7 +828,7 @@ async fn arrived<Env: MigrateEnv>(
         let wrote = touched.contains(&cell);
         if wrote {
             let held = match row {
-                Instruction::Assert(_, held) => held.clone(),
+                Instruction::Assert(_, held) => *held,
                 _ => Cardinality::One,
             };
             again.insert(cell, held);

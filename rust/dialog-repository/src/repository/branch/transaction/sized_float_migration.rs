@@ -202,7 +202,7 @@ async fn it_reads_the_rules_of_a_sized_float_as_rules_of_a_float() -> Result<()>
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
         // The branch is upgraded already when a peer's rule arrives.
-        branch.migrate().perform(&operator).await?.rules;
+        branch.migrate().perform(&operator).await?;
         land(&branch, &operator, &case["installed"], Cardinality::Many).await?;
         land(&branch, &operator, &case["facts"], Cardinality::One).await?;
         let asked = case["ask"].as_array().expect("queries");

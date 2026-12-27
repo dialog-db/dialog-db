@@ -23,7 +23,7 @@ pub struct Replica {
     pub peer: Peer<NativeSpace>,
     pub session: Peer<NativeSpace, Session>,
     /// Its directory, gone with it.
-    _root: TempDir,
+    pub _root: TempDir,
 }
 
 impl Replica {
