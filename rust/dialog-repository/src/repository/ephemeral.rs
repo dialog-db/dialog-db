@@ -374,18 +374,16 @@ impl Facts {
     /// before; one that was keeps the number it has.
     fn insert_at(&mut self, fact: Fact, written: Moment) -> bool {
         let [entity, attribute, value] = index_keys(&fact, &self.manifest);
-        if self.map.contains_key(&entity) {
+        let the = fact.the.clone();
+        let row = Row { fact, written };
+        if !self.map.insert_absent(entity, row.clone()) {
             return false;
         }
         *Arc::make_mut(self.attributes.get_or_insert_default())
-            .entry(fact.the.clone())
+            .entry(the)
             .or_default() += 1;
-        let row = Row { fact, written };
-        self.map.insert_new([
-            (entity, row.clone()),
-            (attribute, row.clone()),
-            (value, row),
-        ]);
+        self.map
+            .insert_new([(attribute, row.clone()), (value, row)]);
         true
     }
 
