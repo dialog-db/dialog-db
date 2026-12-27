@@ -155,7 +155,7 @@ Why: every other kind of value is drawn as it is written.
 
 ### An `induce` asks whether a node of the tree is held, and fetches it
 
-For [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
+[#2174](https://github.com/dialog-db/dialog-db/pull/2174), for [#2106](https://github.com/dialog-db/dialog-db/issues/2106).
 
 ```clojure
 (claim :node/fetch :the dialog.node.fetch/node :as entity)
