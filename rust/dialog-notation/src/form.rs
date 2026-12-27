@@ -905,10 +905,10 @@ fn form(
             // The struct a call is applied to alone, `(todo {:of ?t :state
             // :done})`, is held by field, for the forms of the notation
             // to read: each value keeps where it was written, and so
-            // does each field name. It stays the one part it is. A type word written bare as a key,
-            // `{text entity}`, is a keyed collection's key type and no
-            // field name: `(:list/item {text entity})`, the head of a
-            // claim, stays the collection it says.
+            // does each field name. It stays the one part it is. A type word
+            // written bare as a key, `{text entity}`, is a keyed collection's
+            // key type and no field name: `(:list/item {text entity})`, the
+            // head of a claim, stays the collection it says.
             if let [Part::Bare(Form::Map(entries))] = parts.as_slice()
                 && !entries.is_empty()
                 && entries.iter().all(|(key, _)| {

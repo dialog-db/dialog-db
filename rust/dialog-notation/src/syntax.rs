@@ -1529,6 +1529,7 @@ impl Syntax {
     /// The tree with the struct a call in it is applied to alone as the one
     /// part it is, in place of its fields ([`Parameters::terms`]): the tree
     /// a pattern is matched with, and a template fills.
+    #[cfg(any(test, feature = "repository"))]
     pub(crate) fn structured(&self) -> Syntax {
         match self {
             Syntax::Application(operator, operand) => Syntax::Application(
@@ -1560,6 +1561,7 @@ impl Syntax {
 
     /// The tree as the reader holds it, the struct a call is applied to
     /// alone by its fields: [`structured`](Self::structured) undone.
+    #[cfg(any(test, feature = "repository"))]
     pub(crate) fn folded(self) -> Syntax {
         match self {
             Syntax::Application(operator, operand) => crate::pattern::called(Syntax::Application(

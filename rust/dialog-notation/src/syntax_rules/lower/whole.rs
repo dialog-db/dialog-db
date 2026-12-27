@@ -832,10 +832,10 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
             let (subject, _) = form_premise(&rule.when[*at].form).expect("a form premise");
             absent.push((subject.clone(), key.clone()));
             // The key is taken out of the pattern.
-            if let Some(operand) = under(&mut core, *at) {
-                if let [Syntax::Map(entries)] = operand.items.as_mut_slice() {
-                    entries.retain(|(name, _)| field_name(name) != Some(key));
-                }
+            if let Some(operand) = under(&mut core, *at)
+                && let [Syntax::Map(entries)] = operand.items.as_mut_slice()
+            {
+                entries.retain(|(name, _)| field_name(name) != Some(key));
             }
         }
         for (bit, (at, _, named)) in optional.iter().enumerate() {
