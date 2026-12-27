@@ -61,6 +61,10 @@ What this changes for you:
 - A rule fires once for what 0.5.0 had pulled and not yet run its rules over,
   and for nothing older. That holds of a rule you install in the migration as
   well: one that is to fire over what is stored is installed in a commit after.
+- Bring your library's rules as effects where people edit what the rules write.
+  An `induce` with no `:on` writes every match again whenever a relation it
+  reads changes, in the migration and in any later commit
+  ([#2128](https://github.com/dialog-db/dialog-db/issues/2128)).
 - A fact that names a concept a converted rule concludes names it as this
   release does afterwards. Where you replace the rule, say so with
   `TransactionBatch::rename(old, new)`.
