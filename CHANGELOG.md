@@ -2243,6 +2243,34 @@ What this changes for you:
 
 Why: building the store and naming its rule facts cost more than answering a
 query over a few facts, and neither depends on the facts read.
+### A rule that writes an entry at a key that is no text is refused, whatever the entry's value
+
+[#2155](https://github.com/dialog-db/dialog-db/pull/2155), fixes [#2112](https://github.com/dialog-db/dialog-db/issues/2112).
+
+An entry of a keyed collection is stored under a name, and a name is text. A
+rule that gives another key was refused where the entry's value is a variable
+its premises bind, and accepted where the value is a constant. Every read of
+the collection then failed, with the facts stored in it before.
+
+What this changes for you:
+
+- `(assert (?p :o/i {?b 2}) (?p :k/kw ?b))`, of a keyword `?b`, is refused at
+  the check in the words `{?b ?r}` was, also where `?r` is tied to a constant.
+  In the Rust API it is `TypeError::HeadField`.
+- Such a rule that is stored already, or that a peer wrote, is set aside:
+  `dialog.rule/invalid` says why, and the collection's other rules and facts
+  answer.
+- A constant at a key that is text, or that has no declared type, is concluded
+  as before.
+
+Why: a check that accepts a rule promises that it runs, and one a peer wrote
+stops no read.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten. A stored rule of this shape concludes nothing
+  after the upgrade, as before it.
+
 ### Breaking: `...` and the form after it are one node wherever they are read
 
 The reader gives `...` and the form it applies to as one node, the
