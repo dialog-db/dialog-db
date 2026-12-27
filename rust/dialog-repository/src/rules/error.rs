@@ -35,7 +35,7 @@ use dialog_query::{ConceptDescriptor, DeductiveRule, InductiveRule, Term};
 
 use crate::placement::{declaration, is_discovery, refuse_layered_declarations};
 use crate::placement::{is_channel, is_layer, is_session};
-use crate::repository::branch::upgrade::left_behind;
+use crate::repository::branch::upgrade::Left;
 use crate::rules::layer_names::{Head, Naming, each_layer_named};
 use crate::rules::{derives_attr, operator_attr, reads_attr, source, source_attr};
 use crate::{CommitError, Ephemeral, RuleCache, Staged};
@@ -50,12 +50,11 @@ pub enum RuleError {
     /// rule whose identity is not the entity it is stored under (a rule
     /// of format 4 or 5, whose identity moved when this release began
     /// hashing a rule's writes). `Branch::upgrade_rules` rewrites it,
-    /// but one it leaves as it is, which its author has to write again.
+    /// but one it leaves as it is, which its author has to write again:
+    /// `dialog.rule/error` says which, and why.
     Older {
         /// The format the body names.
         format: u64,
-        /// Why the upgrade leaves it, where it does.
-        left: Option<String>,
     },
     /// The body is in a format newer than this release reads: a newer
     /// release reads it.
@@ -582,21 +581,55 @@ impl From<&Quarantine> for RuleError {
     }
 }
 
+/// What is said of a body beside the rule of its entity, no rule for `reason`.
+fn beside(reason: impl Display) -> String {
+    format!(
+        "another body stored under the rule's entity is set aside, and the rule answers by its \
+         own ({reason})"
+    )
+}
+
+impl RuleError {
+    /// The format of the body this is of, where it is one of an earlier
+    /// release.
+    pub(crate) fn older(&self) -> Option<u64> {
+        match self {
+            RuleError::Older { format } => Some(*format),
+            RuleError::Beside { reason } => reason.older(),
+            _ => None,
+        }
+    }
+
+    /// This, of a body of an earlier release, as `dialog.rule/error` says it:
+    /// with what `Branch::upgrade_rules` does with the body, which it leaves
+    /// for `left`. Any other reads as it is displayed.
+    pub(crate) fn advised(&self, left: Option<&Left>) -> String {
+        match (self, left) {
+            (RuleError::Older { format }, None) => format!(
+                "{}: the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}",
+                self.code()
+            ),
+            (RuleError::Older { format }, Some(why)) => format!(
+                "{}: the body is in format {format}, and `upgrade_rules` leaves it as it is \
+                 ({why}): retract the rule and write it again",
+                self.code()
+            ),
+            (RuleError::Beside { reason }, _) => {
+                format!("{}: {}", self.code(), beside(reason.advised(left)))
+            }
+            _ => self.to_string(),
+        }
+    }
+}
+
 impl Display for RuleError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         write!(f, "{}: ", self.code())?;
         match self {
-            RuleError::Older { format, left: None } => write!(
+            RuleError::Older { format } => write!(
                 f,
-                "the body is in format {format}, which `upgrade_rules` rewrites to {FORMAT}"
-            ),
-            RuleError::Older {
-                format,
-                left: Some(why),
-            } => write!(
-                f,
-                "the body is in format {format}, and `upgrade_rules` leaves it as it is \
-                 ({why}): retract the rule and write it again"
+                "the body is in format {format}, of an earlier release, and `dialog.rule/error` \
+                 says what `upgrade_rules` does with it"
             ),
             RuleError::Newer { format } => write!(
                 f,
@@ -605,11 +638,7 @@ impl Display for RuleError {
             RuleError::Forged => {
                 f.write_str("the body does not hash to the identity it is stored under")
             }
-            RuleError::Beside { reason } => write!(
-                f,
-                "another body stored under the rule's entity is set aside, and the rule \
-                 answers by its own ({reason})"
-            ),
+            RuleError::Beside { reason } => write!(f, "{}", beside(reason)),
             RuleError::Undecodable { reason } | RuleError::IllTyped { reason } => {
                 f.write_str(reason)
             }
@@ -786,16 +815,6 @@ pub(crate) enum Hydrated {
 pub(crate) fn judge(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError> {
     #[cfg(test)]
     judged::note();
-    read_as(entity, bytes)
-}
-
-/// [`judge`], for the upgrade and for what it would make of a body in an
-/// earlier format.
-pub(crate) fn read_as(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleError> {
-    let older = |format| RuleError::Older {
-        format,
-        left: left_behind(entity, bytes).map(|left| left.to_string()),
-    };
     // The stamp is read once and handed to both readers: reading it
     // skips the whole rule.
     let stamp = Stamp::of(bytes);
@@ -838,7 +857,7 @@ pub(crate) fn read_as(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleErr
         other => other,
     };
     if let Some(format) = format.filter(|format| *format < TERMS_FORMAT) {
-        return Err(older(format));
+        return Err(RuleError::Older { format });
     }
     match (deductive, inductive) {
         // A body in an earlier format that decodes but is not stored
@@ -848,7 +867,7 @@ pub(crate) fn read_as(entity: &Entity, bytes: &[u8]) -> Result<Hydrated, RuleErr
         // identity. Only a body in the current format, whose identity is
         // the one this release gives it, is forged.
         (Ok(_), _) | (_, Ok(_)) => match format.filter(|format| *format < FORMAT) {
-            Some(format) => Err(older(format)),
+            Some(format) => Err(RuleError::Older { format }),
             None => Err(RuleError::Forged),
         },
         (Err(BodyError::IllTyped(reason)), _) | (_, Err(BodyError::IllTyped(reason))) => {
@@ -1100,7 +1119,7 @@ pub(crate) fn refuse_invalid_rules(
         match refuse_body(rule.clone(), &body, cache, written)? {
             Hydrated::Deductive(judged) => deductive.push(judged),
             // Only an inductive rule's head writes.
-            Hydrated::Inductive(_) => refuse_heads(rule, &body, cache)?,
+            Hydrated::Inductive(judged) => refuse_heads(&rule, &judged)?,
         }
     }
     refuse_maps(written)?;
@@ -1177,9 +1196,12 @@ fn refuse_maps(written: &Staged) -> Result<(), CommitError> {
 /// whatever it binds: one declaring a layer into a constant layer
 /// ([`refuse_layered_declaring`]), or one writing a reserved attribute
 /// where every firing would be refused ([`refuse_reserved_heads`]).
-fn refuse_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
-    refuse_layered_declaring(rule.clone(), body, cache)?;
-    refuse_reserved_heads(rule, body, cache)
+///
+/// The upgrade asks the same of a rule before it writes it, so that one a
+/// commit refuses does not fail the upgrade of every other.
+pub(crate) fn refuse_heads(rule: &Entity, inductive: &InductiveRule) -> Result<(), CommitError> {
+    refuse_layered_declaring(rule, inductive)?;
+    refuse_reserved_heads(rule, inductive)
 }
 
 /// Refuse a rule written by this commit whose head writes, asserting or
@@ -1198,13 +1220,7 @@ fn refuse_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), Com
 /// here.
 ///
 /// [`DialogCorpusError::ReservedRelation`]: dialog_corpus::DialogCorpusError::ReservedRelation
-fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Result<(), CommitError> {
-    let Value::Bytes(bytes) = body else {
-        return Ok(());
-    };
-    let Ok(Hydrated::Inductive(inductive)) = cache.judged(&rule, bytes) else {
-        return Ok(());
-    };
+fn refuse_reserved_heads(rule: &Entity, inductive: &InductiveRule) -> Result<(), CommitError> {
     for (_, write) in inductive.writes().iter() {
         let Some(attribute) = write.the().attribute() else {
             continue;
@@ -1248,17 +1264,7 @@ fn refuse_reserved_heads(rule: Entity, body: &Value, cache: &RuleCache) -> Resul
 /// reported ([`set_aside_cell`]); a head naming no layer, or the
 /// primary, lands in the primary. Only a rule this replica writes is
 /// refused here: one that arrives already written is not refused.
-fn refuse_layered_declaring(
-    rule: Entity,
-    body: &Value,
-    cache: &RuleCache,
-) -> Result<(), CommitError> {
-    let Value::Bytes(bytes) = body else {
-        return Ok(());
-    };
-    let Ok(Hydrated::Inductive(inductive)) = cache.judged(&rule, bytes) else {
-        return Ok(());
-    };
+fn refuse_layered_declaring(rule: &Entity, inductive: &InductiveRule) -> Result<(), CommitError> {
     let declares = crate::layer_type_attr();
     let primary = crate::memory_layer();
     for write in &inductive.writes().assert {
@@ -1710,7 +1716,7 @@ mod tests {
             .expect("a body");
             let judged = judge(&earlier, &bytes);
             assert!(
-                matches!(judged, Err(RuleError::Older { format: named, .. }) if named == format),
+                matches!(judged, Err(RuleError::Older { format: named }) if named == format),
                 "format {format}: {judged:?}"
             );
             assert!(matches!(

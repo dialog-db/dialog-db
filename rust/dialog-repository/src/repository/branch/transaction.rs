@@ -9,6 +9,8 @@ mod later_session_tests;
 #[cfg(test)]
 mod layer_head_migration;
 #[cfg(test)]
+mod left_rule_migration;
+#[cfg(test)]
 mod migration;
 #[cfg(test)]
 mod oracle;

@@ -1934,7 +1934,7 @@ fn facts(share: &Changes) -> impl Iterator<Item = (&CorpusRelation, &Change)> {
 /// checked (see [`mint_link`]).
 ///
 /// [`MAX_DECIMAL_PLACES`]: dialog_corpus::MAX_DECIMAL_PLACES
-pub(super) fn refuse_unwritable<'a>(
+pub(crate) fn refuse_unwritable<'a>(
     changes: impl Iterator<Item = &'a Change>,
 ) -> Result<(), CommitError> {
     for change in changes {

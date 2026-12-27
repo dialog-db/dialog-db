@@ -179,7 +179,10 @@
 //!
 //! [`DeductiveRule::stored_as`]: dialog_query::rule::DeductiveRule::stored_as
 
-use crate::rules::error::{Hydrated, RuleError, read_as, stored as stored_body, unknown_layer};
+use crate::repository::branch::transaction::refuse_unwritable;
+use crate::rules::error::{
+    Hydrated, RuleError, judge, refuse_heads, stored as stored_body, unknown_layer,
+};
 use crate::rules::layer_names::{
     Head, Naming, each_layer_name, each_layer_named, each_ordering, holds, named_mut,
 };
@@ -191,7 +194,10 @@ use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::Instruction;
 use dialog_corpus::tree::CorpusNode;
 use dialog_corpus::tree::{META, META_NAME, is_rule_storage};
-use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Selector, Statement as _, Value};
+use dialog_corpus::{
+    Cardinality, Change, Changes, Entity, Relation as CorpusRelation, Selector, Statement as _,
+    Value,
+};
 use dialog_effects::archive::Load as ArchiveLoad;
 use dialog_effects::archive::{Get, Import, Put};
 use dialog_effects::authority::{Attest, Identify};
@@ -507,6 +513,9 @@ pub(crate) enum Left {
     /// It names a layer under no layer scheme
     /// ([`RulesUpgraded::unknown_layers`]).
     UnknownLayer(Entity),
+    /// Its head writes what no commit lets a rule write, as said here
+    /// ([`RulesUpgraded::undecodable`]).
+    Refused(String),
     /// It holds no rule this release reads, or one a commit refuses
     /// ([`RulesUpgraded::undecodable`]).
     Undecodable,
@@ -520,6 +529,7 @@ impl Display for Left {
                 f.write_str(&unmapped.join("; "))
             }
             Left::UnknownLayer(layer) => write!(f, "it names {layer}, which is no layer"),
+            Left::Refused(why) => f.write_str(why),
             Left::Undecodable => f.write_str("it holds no rule this release can store"),
         }
     }
@@ -557,6 +567,18 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
     if rule.identity() != *entity && says_list(bytes) {
         return Err(Left::Undecodable);
     }
+    let written = rule.encode();
+    // Nor is one whose head writes what no rule may, a relation under
+    // `dialog.` say, which a commit refuses as it refuses the rest. One
+    // that stands as this release writes it is not written again, and
+    // what it derives is set aside as it fires.
+    let stands = rule.identity() == *entity && written == bytes;
+    if !stands
+        && let Decoded::Inductive(inductive) = &rule
+        && let Err(refused) = refuse_heads(&rule.identity(), inductive)
+    {
+        return Err(Left::Refused(refused.to_string()));
+    }
     // A rule whose body, as this release writes it, a commit
     // would refuse is not installed: one body must not fail the
     // upgrade of every other rule on the branch.
@@ -574,7 +596,7 @@ fn carry(entity: &Entity, read: Decoded, bytes: &[u8]) -> Result<Carried, Left> 
     // it ([`stored`](crate::rules::error::stored)), so a body the commit installing it would
     // refuse is set aside here, never left to fail every other
     // rule's upgrade.
-    let placed = match stored_body(read_as(&rule.identity(), &rule.encode())) {
+    let placed = match stored_body(judge(&rule.identity(), &written)) {
         Ok(_) => false,
         Err(
             RuleError::ChannelConclusion { .. }
@@ -764,7 +786,10 @@ impl UpgradeRules<'_> {
         // as machinery for the branch to set aside.
         let mut placed: Vec<Entity> = Vec::new();
         for view in sources {
-            let stored = view.to_owned()?;
+            // What does not read as a fact, a peer's, stops no rule.
+            let Ok(stored) = view.to_owned() else {
+                continue;
+            };
             let Value::Bytes(bytes) = &stored.is else {
                 continue;
             };
@@ -805,7 +830,7 @@ impl UpgradeRules<'_> {
                                 known.push((stored.of.clone(), layer));
                             }
                         }
-                        Left::Unmapped(_) | Left::Undecodable => {
+                        Left::Unmapped(_) | Left::Refused(_) | Left::Undecodable => {
                             if !upgraded.undecodable.contains(&stored.of) {
                                 upgraded.undecodable.push(stored.of.clone());
                             }
@@ -923,7 +948,9 @@ impl UpgradeRules<'_> {
                     .try_collect::<Vec<_>>()
                     .await?;
                 for fact in facts {
-                    let fact = fact.to_owned()?;
+                    let Ok(fact) = fact.to_owned() else {
+                        continue;
+                    };
                     // A name an effect was stored with while it was part
                     // of its body is said of the rule as any name is.
                     // It was a symbol there, and is the entity a keyword is.
@@ -936,6 +963,12 @@ impl UpgradeRules<'_> {
                         }
                     }
                     if fact.the.as_str().starts_with(META) {
+                        // A value no commit writes, which a peer's may be,
+                        // stays where it is: it stops no rule.
+                        let again = Change::Assert(fact.is.clone(), Cardinality::Many);
+                        if refuse_unwritable([&again].into_iter()).is_err() {
+                            continue;
+                        }
                         said.push((stored.of.clone(), fact.the.clone(), fact.is.clone()));
                         transaction = transaction.retract(statement(fact.the, fact.of, fact.is));
                         continue;
