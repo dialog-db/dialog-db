@@ -3,10 +3,11 @@ use crate::attribute::AttributeStatement;
 use crate::corpus::CorpusRelation;
 use crate::definition::tests::{collect, replaced, value};
 use crate::definition::{BuildError, Claimed, Names, TypeWord, Unsayable};
+use crate::premise::Premise as EnginePremise;
 use crate::query::{Application as _, Output as _};
 use crate::session::RuleRegistry;
 use crate::source::test::TestEnv;
-use crate::{ConceptQuery, Match};
+use crate::{ConceptQuery, Match, Negation};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use serde_json::{Value as Json, json};
 
@@ -859,6 +860,14 @@ async fn it_asks_that_no_such_value_or_entry_is_there() -> anyhow::Result<()> {
             &facts[..],
         ),
         (
+            "(_ dialog/claim-max {:the {:domain :a :name \"n\"} :of ?0 :is 7})",
+            &facts[..2],
+        ),
+        (
+            "(_ dialog/claim-one {:the {:domain :a :name \"n\"} :of ?0 :is 7 :deduced true})",
+            &facts[..],
+        ),
+        (
             "(_ dialog/claim-max {:the :a/n :of ?0 :is {:k 1}})",
             &facts[1..],
         ),
@@ -883,12 +892,44 @@ async fn it_asks_that_no_such_value_or_entry_is_there() -> anyhow::Result<()> {
             "{unless}: {error}"
         );
     }
-    let greatest = found("(_ dialog/claim-max {:the {:domain :a :name \"n\"} :of ?0 :is 7})");
+    // By a key that a premise binds, the greatest is of several entries.
+    let greatest = concluding(
+        "(_ dialog/claim-one {:the :a/n :of ?0 :is ?1}) \
+         (_ dialog/claim-one {:the :a/m :of ?0 :is (text ?2)}) \
+         (unless (_ dialog/claim-max {:the {:domain :a :name ?2} :of ?0 :is 7}))",
+        "?1",
+    );
     assert!(matches!(
         refused(&greatest),
         LowerError::Rule(TypeError::SelectiveAggregate { .. })
     ));
     Ok(())
+}
+
+/// A rule may deny an entry of the collection it concludes into, and lowers to
+/// what an author's rule of it is, so the program analysis judges the two
+/// alike: one at another key denies nothing it concludes.
+#[dialog_common::test]
+fn it_lowers_a_rule_that_denies_an_entry_beside_its_own() {
+    for denied in ["\"d\"", "_", "\"q\""] {
+        let rule = deduced(&format!(
+            "(deduce {{:when #{{(:memory dialog/claim-many {{:the :a/n :of ?0 :is (natural ?1)}}) \
+                (unless (:memory dialog/claim-many \
+                    {{:the {{:domain :a.e :name {denied}}} :of ?0 :is 3}}))}} \
+              :assert #{{(_ dialog/claim-many \
+                    {{:the {{:domain :a.e :name \"d\"}} :of ?0 :is ?1}})}}}})"
+        ));
+        let again = Definition::try_from(&rule).expect("a definition");
+        assert!(matches!(again, Definition::Deduce(_)), "{denied}");
+        assert!(
+            rule.analysis().premises.iter().any(|premise| matches!(
+                premise,
+                EnginePremise::Unless(Negation(Proposition::Attribute(_)))
+            )),
+            "{denied}: {:?}",
+            rule.analysis().premises
+        );
+    }
 }
 
 /// What reads the tree's own nodes is lowered to the resolver of that name.

@@ -12,8 +12,8 @@
 //!   and not as the value it is stored as.
 //! - `(text ?0)` where only a term can stand is that term and a premise of its
 //!   type.
-//! - An `unless` that reads by key or takes a value apart asks of a concept of
-//!   that one relation, as it is of one premise.
+//! - An `unless` that reads by a key a premise binds, or takes a value apart,
+//!   asks of a concept of that one relation, as it is of one premise.
 //!
 //! A definition is lowered where it is checked. One that lowers is a rule that
 //! plans, and one that does not is refused here, with the reason.
@@ -126,7 +126,7 @@ pub enum Place {
     Coalesced,
     /// A cell of what reads the tree's own nodes.
     Cell,
-    /// A read by key, or of a pattern, in an `unless`.
+    /// A read by a key a premise binds, or of a pattern, in an `unless`.
     Unless,
     /// `(option …)`.
     Optional,
@@ -161,7 +161,7 @@ impl fmt::Display for Place {
             Place::Cell => "what reads a node takes and gives terms",
             Place::Unless => {
                 "an `unless` that reads by key or takes a value apart asks for a value that is \
-                 there, and not of `:deduced`"
+                 there, and `:deduced` only of a value by a written key"
             }
             Place::Optional => {
                 "a value that may be absent is a variable: the value of a fact, or a member of a \
@@ -921,9 +921,15 @@ impl Body {
             }
             Some(other) => return misplaced(Place::Deduced, other),
         };
-        // A read by key or of a pattern is more than one premise to the engine,
-        // and an `unless` is of one: a concept of that one relation.
-        if self.negated && (key.is_some() || !matches!(is, Shape::Term(_))) {
+        if self.negated && key.is_some() && optional {
+            return misplaced(Place::Unless, &fact.is);
+        }
+        // The engine runs a read of a term as one premise, also by a key that
+        // is a text or any. By a key that a premise binds, or of a pattern, it
+        // is more than one, and an `unless` is of one: a concept of that one
+        // relation.
+        let by_variable = key.as_ref().is_some_and(|key| key.name().is_some());
+        if self.negated && (by_variable || !matches!(is, Shape::Term(_))) {
             if fact.deduced.is_some() || optional {
                 return misplaced(Place::Unless, &fact.is);
             }
