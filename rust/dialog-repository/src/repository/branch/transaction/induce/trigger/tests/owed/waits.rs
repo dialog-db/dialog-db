@@ -819,17 +819,71 @@ async fn zz_moved_volatile() -> Result<()> {
         .unwrap_or(4);
     zz_moved(operator, peer, deep).await
 }
+/// The layer the effect of the orders concludes in, `INTO`, or the primary.
+fn zz_into() -> Option<&'static str> {
+    match std::env::var("INTO").as_deref() {
+        Ok("other") => Some(OTHER),
+        Ok("log") => Some(LOG),
+        _ => None,
+    }
+}
+
+fn zz_effect() -> Result<InductiveRule> {
+    effect(None, zz_into())
+}
+
+/// As [`fired`], of the layer the effect concludes in.
+async fn zz_fired<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+) -> Result<Vec<String>> {
+    let Some(into) = zz_into() else {
+        return fired(branch, operator).await;
+    };
+    branch.refresh(operator).await?;
+    let stack = branch.stack().perform(operator).await?;
+    let rows = seen(&stack, operator, None).await?;
+    assert_eq!(
+        rows,
+        seen(&stack, operator, Some(into)).await?,
+        "it lands there"
+    );
+    let mut taken = Changes::new();
+    for row in &rows {
+        let of = row.split(' ').next().unwrap_or_default().parse()?;
+        let is = Value::String("a".into());
+        taken.dissociate_in(into.parse()?, "log/seen".parse()?, of, is);
+    }
+    if !rows.is_empty() {
+        stack.assert(taken).perform(operator).await?;
+        branch.refresh(operator).await?;
+    }
+    Ok(rows)
+}
+
+async fn zz_after<S: PeerSpace>(
+    branch: &Branch,
+    operator: &Peer<S, Session>,
+) -> Result<[Vec<String>; 2]> {
+    let mut fires = [Vec::new(), Vec::new()];
+    for (at, of) in ["doc:61", "doc:62"].into_iter().enumerate() {
+        stacked!(branch, operator, note(of)?);
+        fires[at] = zz_fired(branch, operator).await?;
+    }
+    Ok(fires)
+}
+
 fn zz_change(op: &str) -> Result<Changes> {
     let mut changes = Changes::new();
     match op.trim_start_matches('P') {
         "S1" => done(&["doc:1"])?.assert(&mut changes),
         "S2" => done(&["doc:2"])?.assert(&mut changes),
         "G1" => gone("doc:1")?.assert(&mut changes),
-        "E-" => effect(None, None)?.retract(&mut changes),
-        "E+" => effect(None, None)?.assert(&mut changes),
+        "E-" => zz_effect()?.retract(&mut changes),
+        "E+" => zz_effect()?.assert(&mut changes),
         "B" => {
             done(&["doc:1"])?.assert(&mut changes);
-            effect(None, None)?.assert(&mut changes);
+            zz_effect()?.assert(&mut changes);
         }
         "N" => note("doc:9")?.assert(&mut changes),
         _ => unreachable!(),
@@ -911,11 +965,7 @@ async fn zz_sequences<S: PeerSpace + 'static>(
         for held in [true, false] {
             total += 1;
             let name = format!("z{at}-{held}");
-            let effects = if held {
-                vec![effect(None, None)?]
-            } else {
-                vec![]
-            };
+            let effects = if held { vec![zz_effect()?] } else { vec![] };
             let branch = holding(&repo, &operator, &name, effects, &minted).await?;
             let blocks = match present {
                 true => vec![],
@@ -974,7 +1024,7 @@ async fn zz_sequences<S: PeerSpace + 'static>(
                     continue;
                 }
                 if present {
-                    fires.extend(fired(&branch, &operator).await?);
+                    fires.extend(zz_fired(&branch, &operator).await?);
                     branch.refresh(&operator).await?;
                 }
                 match bare.trim_start_matches('P') {
@@ -989,8 +1039,8 @@ async fn zz_sequences<S: PeerSpace + 'static>(
             }
             HeldCaches::of(&operator).clear();
             let branch = repo.branch(&name).open().perform(&operator).await?;
-            let early = fired(&branch, &operator).await?;
-            let [one, two] = after(&branch, &operator).await?;
+            let early = zz_fired(&branch, &operator).await?;
+            let [one, two] = zz_after(&branch, &operator).await?;
             let left = waiting(&repo, &operator, &name, &[]).await?.len();
             let mut rows = [early.clone(), one.clone(), two.clone()].concat();
             fires.extend(rows.iter().cloned());
