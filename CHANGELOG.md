@@ -2080,6 +2080,27 @@ read.
   takes no record of a relation, so a form that writes one is refused:
   submit the rule again and retract the old one.
 
+### Breaking: a rule the upgrade leaves behind says that it has to be written again
+
+[#2150](https://github.com/dialog-db/dialog-db/pull/2150), for [#2057](https://github.com/dialog-db/dialog-db/issues/2057).
+
+`Branch::upgrade_rules` cannot carry every rule of an earlier release. One it
+leaves was reported under `dialog.rule/error` as a body that `upgrade_rules`
+rewrites, before the upgrade and after it.
+
+What this changes for you:
+
+- The error says why the upgrade leaves the rule, and to retract it and write it
+  again. A rule the upgrade carries is reported as before.
+- `RuleError::Older` has a new field, `left`: why the upgrade leaves the rule, or
+  `None` where it moves it. Code that matches it by `format` alone adds `..`.
+
+Why: advice to run what was just run leaves the rule out of force for good.
+
+#### Compatibility and migration
+
+- Nothing stored changes, and the upgrade does what it did.
+
 ### A list pattern says what each item of a list is
 
 A list pattern (`dialog-query`, `ListPattern`) may give a pattern for each
