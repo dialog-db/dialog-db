@@ -134,6 +134,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod asked_cycle_tests;
+#[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
 mod cause_match_tests;

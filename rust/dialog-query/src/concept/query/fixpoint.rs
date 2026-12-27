@@ -3073,6 +3073,8 @@ pub(crate) async fn evaluate_table_within<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    #[cfg(test)]
+    crate::recall::evaluations::note_settled();
     let root_entity = ProgramAnalysis::node(root);
     let members = discover(root, analysis, env).await?;
 
