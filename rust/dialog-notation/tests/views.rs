@@ -448,7 +448,7 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
 #[dialog_common::test]
 fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<()> {
     let renamed = GROCERY.replace(":grocery/toggle", ":grocery/check");
-    assert!(renamed.contains("(claim (:grocery/check {:item entity})"));
+    assert!(renamed.contains("(claim :grocery/check :the "));
     assert!(renamed.contains(":onchange (:grocery/check! {:item ?item})"));
     let resolve = |text: &str, form: &Syntax| -> Result<phase::Resolved> {
         let core = phase::expand(form)
@@ -480,9 +480,9 @@ fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<
 
 /// Claims a view of the grocery list may conclude into, and a note an
 /// item may have.
-const MORE: &str = r#"(claim (:grocery/note text) {:the :demo.grocery/note :cardinality :one})
-(claim (:grocery/card {:html any}) {:the :demo.grocery/card})
-(claim (:grocery/listing {:html any}) {:the :demo.grocery/listing})"#;
+const MORE: &str = r#"(claim :grocery/note :the demo.grocery/note :as text)
+(claim :grocery/card :the demo.grocery/card :as {:html any})
+(claim :grocery/listing :the demo.grocery/listing :as {:html any})"#;
 
 /// `text`'s one form expanded, then resolved through the grocery list's
 /// claims and `MORE`'s.
@@ -663,10 +663,10 @@ async fn it_sends_a_handler_field_an_optional_read_leaves_empty_only_where_its_c
     let view = r#"(view/html (?item :grocery/card ?view)
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let optional = "(claim (:grocery/annotate {:item entity :note (option text)}) \
-                    :demo.grocery/annotate)";
-    let required = "(claim (:grocery/annotate {:item entity :note text}) \
-                    :demo.grocery/annotate)";
+    let optional = "(claim :grocery/annotate :the demo.grocery/annotate
+                      :as {:item entity :note (option text)})";
+    let required = "(claim :grocery/annotate :the demo.grocery/annotate
+                      :as {:item entity :note text})";
 
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
     assert!(
@@ -742,8 +742,8 @@ async fn it_sends_a_required_field_a_required_read_binds_though_another_reads_it
                    (?item :grocery/name ?name :grocery/note (option ?note))
                    (?item :grocery/note ?note)
                    (?view = [:li {:onclick (:grocery/annotate! {:item ?item :note ?note})} ?name]))"#;
-    let required = "(claim (:grocery/annotate {:item entity :note text}) \
-                    :demo.grocery/annotate)";
+    let required = "(claim :grocery/annotate :the demo.grocery/annotate
+                      :as {:item entity :note text})";
     let refused = refusals(&format!("{MORE}\n{required}\n{view}"))?;
     assert!(refused.is_empty(), "{refused:?}");
 
@@ -811,7 +811,7 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
            (?view = [:li ?name]))";
     assert!(refusals(line)?.is_empty());
     let refused = refusals(&format!(
-        "(claim (:grocery/line {{:text text}}) {{:the :demo.grocery/line}})
+        "(claim :grocery/line :the demo.grocery/line :as {{:text text}})
          {line}"
     ))?;
     assert!(
@@ -819,5 +819,54 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
             if message.contains(":grocery/line") && message.contains("no claim")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// What a page draws of each kind of value, as an element's child, as an
+/// attribute's value and as one part of a list of them: text as it is, a
+/// case of a listing by its name, and a record or a collection as an answer
+/// writes it. Never the program's own debug text, which a record was drawn
+/// as before (#1428). A truth as an attribute's value is the attribute
+/// there with nothing in it, or not there.
+#[dialog_common::test]
+async fn it_draws_each_kind_of_value_as_it_is_written() -> Result<()> {
+    let page = r#"
+        (claim :st/v :the xyz.st/v :as any)
+        (claim :st/card :the xyz.st/card :as {:html any})
+        (view/html (?t :st/card ?view)
+          (?t :st/v ?v)
+          (?view = [:p {:title ?v :class ["is " ?v]} ?v]))"#;
+    let titled = |said: &str| format!(r#"<p title="{said}" class="is {said}">{said}</p>"#);
+    for (value, drawn) in [
+        (r#""a <b>""#, titled("a &lt;b&gt;")),
+        ("3", titled("3")),
+        ("-3", titled("-3")),
+        ("2.5", titled("2.5")),
+        ("true", r#"<p title="" class="is true">true</p>"#.into()),
+        ("false", r#"<p class="is false">false</p>"#.into()),
+        (":done", titled("done")),
+        (":app/done", titled("app/done")),
+        ("item:1", titled("item:1")),
+        (r#"{:a "good"}"#, titled("{:a &quot;good&quot;}")),
+        ("{:a 1 :b {:c [1 2]}}", titled("{:a 1 :b {:c [1 2]}}")),
+        ("[1 2]", titled("[1 2]")),
+        ("'(1 2)", titled("&#39;(1 2)")),
+        ("#{2 1}", titled("#{1 2}")),
+        ("{}", titled("{}")),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(page).await?;
+        notebook
+            .submit(&format!("(assert (s:1 :st/v {value}))"))
+            .await?;
+        let mut shown = notebook
+            .page(
+                "(select (s:1 :st/card {:html ?h}))",
+                dialog_html::StringHost::default(),
+            )
+            .await?;
+        notebook.frame(&mut shown).await?;
+        assert_eq!(shown.html.host().html(), drawn, "{value}");
+    }
     Ok(())
 }

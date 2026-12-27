@@ -17,8 +17,8 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim (:t/form any) :xyz.t/form) (claim (:t/who any) :xyz.t/who) \
-     (claim (:t/word any) :xyz.t/word) (claim (:t/rest any) :xyz.t/rest)";
+const CLAIMS: &str = "(claim :t/form :the xyz.t/form :as any) (claim :t/who :the xyz.t/who :as any) \
+     (claim :t/word :the xyz.t/word :as any) (claim :t/rest :the xyz.t/rest :as any)";
 
 async fn open(documents: &[&str]) -> Result<Notebook> {
     let mut notebook = Notebook::open().await?;
@@ -180,9 +180,9 @@ async fn it_takes_a_form_apart() -> Result<()> {
     let mut notebook = open(&[
         r#"(assert (x:1 :t/form `(app/greet person:ada "Hello" [1 2])))"#,
         "(assert (x:2 :t/form `(app/leave person:bob)))",
-        "(concept (?x :t/who ?who) (?x :t/form `(app/greet ?who ... _)))",
-        "(concept (?x :t/word ?word) (?x :t/form `(?word ... _)))",
-        "(concept (?x :t/rest ?rest) (?x :t/form `(_ ... ?rest)))",
+        "(assert (?x :t/who ?who) (?x :t/form `(app/greet ?who ... _)))",
+        "(assert (?x :t/word ?word) (?x :t/form `(?word ... _)))",
+        "(assert (?x :t/rest ?rest) (?x :t/form `(_ ... ?rest)))",
     ])
     .await?;
     for (select, found) in [
@@ -215,15 +215,15 @@ async fn it_fills_in_the_variables_of_a_form() -> Result<()> {
     let greeting = r#"(person:ada :t/form '(app/greet person:ada [1 "Ada"] {:name "Ada"}))"#;
     let form = "`(app/greet ?p [1 ?name] {:name ?name})";
     for document in [
-        format!("(concept (?p :t/form {form}) (?p :t/name ?name))"),
+        format!("(assert (?p :t/form {form}) (?p :t/name ?name))"),
         format!("(deduce {{:when #{{(?p :t/name ?name)}} :assert #{{(?p :t/form {form})}}}})"),
         format!("(effect (?p :t/name ?name) (assert (?p :t/form {form})))"),
         format!("(induce {{:when #{{(?p :t/name ?name)}} :assert #{{(?p :t/form {form})}}}})"),
-        format!("(concept (?p :t/form ?form) (?p :t/name ?name) (?form = {form}))"),
-        format!("(concept (?p :t/form ?form) (?p :t/name ?name) ({form} = ?form))"),
+        format!("(assert (?p :t/form ?form) (?p :t/name ?name) (?form = {form}))"),
+        format!("(assert (?p :t/form ?form) (?p :t/name ?name) ({form} = ?form))"),
     ] {
         let mut notebook = open(&[
-            "(claim (:t/name text) :xyz.t/name)",
+            "(claim :t/name :the xyz.t/name :as text)",
             &document,
             r#"(assert (person:ada :t/name "Ada"))"#,
         ])
@@ -241,9 +241,9 @@ async fn it_fills_in_the_variables_of_a_form() -> Result<()> {
 #[dialog_common::test]
 async fn it_fills_in_nothing_after_a_quote() -> Result<()> {
     let mut notebook = open(&[
-        "(claim (:t/name text) :xyz.t/name)",
-        "(concept (?p :t/form '(app/greet ?p ?name _)) (?p :t/name ?name))",
-        "(concept (?p :t/rest `(app/then ?name '(app/greet ?p ?name))) (?p :t/name ?name))",
+        "(claim :t/name :the xyz.t/name :as text)",
+        "(assert (?p :t/form '(app/greet ?p ?name _)) (?p :t/name ?name))",
+        "(assert (?p :t/rest `(app/then ?name '(app/greet ?p ?name))) (?p :t/name ?name))",
         r#"(assert (person:ada :t/name "Ada"))"#,
     ])
     .await?;
@@ -263,7 +263,7 @@ async fn it_fills_in_nothing_after_a_quote() -> Result<()> {
     // A name only a quote says is bound by nothing.
     let error = refusal(
         &mut notebook,
-        "(concept (?p :t/who ?who) (?p :t/form '(app/greet ?who)))",
+        "(assert (?p :t/who ?who) (?p :t/form '(app/greet ?who)))",
     )
     .await?;
     assert!(matches!(&error, Error::Shape(_)), "{error:?}");
@@ -331,8 +331,8 @@ async fn it_refuses_a_form_that_is_no_value() -> Result<()> {
     for document in [
         "(assert (x:1 :t/form `(f ?who)))",
         "(assert (x:1 :t/form `(f _)))",
-        "(concept (?x :t/form `(f ?who)) (?x :t/word _))",
-        "(concept (?x :t/form `(f _)) (?x :t/word _))",
+        "(assert (?x :t/form `(f ?who)) (?x :t/word _))",
+        "(assert (?x :t/form `(f _)) (?x :t/word _))",
     ] {
         let bracketed = document
             .replace("`(f ?who)", "[1 ?who]")
@@ -398,10 +398,10 @@ async fn it_reads_a_list_no_form_is() -> Result<()> {
 #[dialog_common::test]
 async fn it_takes_the_example_of_the_guide() -> Result<()> {
     let mut notebook = open(&[
-        "(claim (:shop/request any) :demo.shop/request)",
+        "(claim :shop/request :the demo.shop/request :as any)",
         "(assert (note:1 :shop/request `(shop/buy item:2 2)))",
-        "(claim (:shop/wanted entity) :demo.shop/wanted)",
-        "(concept (?note :shop/wanted ?item) (?note :shop/request `(shop/buy ?item ... _)))",
+        "(claim :shop/wanted :the demo.shop/wanted :as entity)",
+        "(assert (?note :shop/wanted ?item) (?note :shop/request `(shop/buy ?item ... _)))",
     ])
     .await?;
     let rows = answers(&mut notebook, "(select (?n :shop/wanted _))").await?;
@@ -416,14 +416,15 @@ async fn it_takes_the_example_of_the_guide() -> Result<()> {
 /// number, and of the type a claim asks of a part.
 #[dialog_common::test]
 async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
-    const CLAIMED: &str = "(claim (:t/tag* text) :xyz.t/tag) (claim (:t/size natural) :xyz.t/size)";
+    const CLAIMED: &str =
+        "(claim :t/tag* :the xyz.t/tag :as text) (claim :t/size :the xyz.t/size :as natural)";
     let mut notebook = open(&[CLAIMED]).await?;
     for document in [
-        "(concept (?x :t/form `(f ?tag)) (?x :t/tag* ?tag))",
-        "(concept (?x :t/form ?form) (?x :t/tag* ?tag) (?form = `(f ?tag)))",
-        "(concept (?x :t/form ?form) (?x :t/who ?who) (?form = `(f ?form)))",
-        "(concept (?x :t/size ?n) (?x :t/who ?who) (?form = `(f ?who)) ({:augend ?form :addend 1} math-sum ?n))",
-        "(concept (?x :t/word ?form) (?x :t/who ?who) (?form = `(f ?who)) (?form = 5))",
+        "(assert (?x :t/form `(f ?tag)) (?x :t/tag* ?tag))",
+        "(assert (?x :t/form ?form) (?x :t/tag* ?tag) (?form = `(f ?tag)))",
+        "(assert (?x :t/form ?form) (?x :t/who ?who) (?form = `(f ?form)))",
+        "(assert (?x :t/size ?n) (?x :t/who ?who) (?form = `(f ?who)) ({:augend ?form :addend 1} math-sum ?n))",
+        "(assert (?x :t/word ?form) (?x :t/who ?who) (?form = `(f ?who)) (?form = 5))",
     ] {
         let error = refusal(&mut notebook, document).await?;
         assert!(
@@ -433,8 +434,8 @@ async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
     }
     let mut notebook = open(&[
         CLAIMED,
-        "(claim (:t/named text) :xyz.t/named)",
-        "(concept (?x :t/named ?name) (?x :t/form `(f [_ ?name] {:a _})))",
+        "(claim :t/named :the xyz.t/named :as text)",
+        "(assert (?x :t/named ?name) (?x :t/form `(f [_ ?name] {:a _})))",
         r#"(assert (x:1 :t/form `(f [1 "one"] {:a 1})))"#,
         "(assert (x:2 :t/form `(f [2 2] {:a 1})))",
     ])
@@ -450,10 +451,10 @@ async fn it_checks_a_form_as_it_checks_a_tuple() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_a_quote_beside_a_fold_and_in_what_a_macro_makes() -> Result<()> {
     let mut notebook = open(&[
-        "(claim (:t/tag* text) :xyz.t/tag)",
-        "(concept (?x :t/rest {:n (count ?tag) :as '(f ?tag)}) (?x :t/word _) (?x :t/tag* ?tag))",
+        "(claim :t/tag* :the xyz.t/tag :as text)",
+        "(assert (?x :t/rest {:n (count ?tag) :as '(f ?tag)}) (?x :t/word _) (?x :t/tag* ?tag))",
         r#"(assert (x:1 :t/word 1)) (assert (x:1 :t/tag* "a")) (assert (x:1 :t/tag* "b"))"#,
-        "(concept (?form :syntax-expansion* `(assert (?note :t/form '(todo ?x))))
+        "(assert (?form :syntax-expansion* `(assert (?note :t/form '(todo ?x))))
            (?form :syntax-form `(app/keep ?note ?x)))",
         "(app/keep note:1 3)",
     ])
@@ -480,7 +481,7 @@ async fn it_says_one_value_beside_a_variable_and_beside_a_constant() -> Result<(
         let mut notebook = open(&[
             "(assert (x:1 :t/who 7))",
             &format!("(assert (x:2 :t/form `(f {{:a {held} :b 7}})))"),
-            &format!("(concept (?x :t/word `(f {{:a {held} :b ?who}})) (?x :t/who ?who))"),
+            &format!("(assert (?x :t/word `(f {{:a {held} :b ?who}})) (?x :t/who ?who))"),
         ])
         .await?;
         let said = format!("'(f {{:a {held} :b 7}})");
@@ -500,9 +501,9 @@ async fn it_says_one_value_beside_a_variable_and_beside_a_constant() -> Result<(
 #[dialog_common::test]
 async fn it_takes_a_quoted_struct_through_a_macro() -> Result<()> {
     let mut notebook = open(&[
-        "(concept (?form :syntax-expansion* `(assert (?note :t/form ?x)))
+        "(assert (?form :syntax-expansion* `(assert (?note :t/form ?x)))
            (?form :syntax-form `(app/raw ?note ?x)))",
-        "(concept (?form :syntax-expansion* `(assert (?note :t/form '{:a ?x})))
+        "(assert (?form :syntax-expansion* `(assert (?note :t/form '{:a ?x})))
            (?form :syntax-form `(app/made ?note ?x)))",
         "(app/raw n:1 '{:a 1})",
         "(app/raw n:2 `{:a 1})",
@@ -534,10 +535,10 @@ async fn it_reads_a_form_beside_a_fold() -> Result<()> {
         ("'?q", "(f ?q)"),
     ] {
         let mut notebook = open(&[
-            "(claim (:t/tag* text) :xyz.t/tag)",
+            "(claim :t/tag* :the xyz.t/tag :as text)",
             r#"(assert (x:1 :t/tag* "a")) (assert (x:1 :t/tag* "b"))"#,
             &format!("(assert (x:1 :t/word {bound}))"),
-            "(concept (?x :t/form {:n (count ?tag) :f `(f ?w)}) (?x :t/tag* ?tag) (?x :t/word ?w))",
+            "(assert (?x :t/form {:n (count ?tag) :f `(f ?w)}) (?x :t/tag* ?tag) (?x :t/word ?w))",
         ])
         .await?;
         let row = format!("(x:1 :t/form {{:n 2 :f '{said}}})");
@@ -575,9 +576,9 @@ async fn it_reads_a_form_beside_a_fold() -> Result<()> {
 async fn it_expands_a_struct_with_a_key_of_several_parts() -> Result<()> {
     let mut notebook = open(&[
         "(assert (z:1 :t/who 7))",
-        "(concept (?form :syntax-expansion* `(assert (z:1 :t/word ?v)))
+        "(assert (?form :syntax-expansion* `(assert (z:1 :t/word ?v)))
            (?form :syntax-form `(app/one {?k ?v})))",
-        "(concept (?form :syntax-expansion* `(concept (?e :t/rest ?v) (?e :t/who _)))
+        "(assert (?form :syntax-expansion* `(assert (?e :t/rest ?v) (?e :t/who _)))
            (?form :syntax-form `(app/two {?k ?v})))",
         "(app/one {(f 1) 5})",
         "(app/two {(f 1) 5})",
@@ -594,9 +595,9 @@ async fn it_expands_a_struct_with_a_key_of_several_parts() -> Result<()> {
 #[dialog_common::test]
 async fn it_shows_a_form_in_a_page() -> Result<()> {
     let mut notebook = open(&[
-        "(claim (:t/page {:html any}) :xyz.t/page)",
+        "(claim :t/page :the xyz.t/page :as {:html any})",
         "(assert (z:1 :t/form '(g ?q 1)))",
-        "(concept (?x :t/page {:html [:p ?f]}) (?x :t/form ?f))",
+        "(assert (?x :t/page {:html [:p ?f]}) (?x :t/form ?f))",
     ])
     .await?;
     let mut page = notebook
@@ -635,7 +636,7 @@ async fn it_keeps_the_map_an_earlier_build_wrote() -> Result<()> {
     let (mut here, mut peer) = Notebook::open_two().await?;
     here.submit(CLAIMS).await?;
     peer.submit(CLAIMS).await?;
-    here.submit("(concept (?x :t/word ?who) (?x :t/form `(greet ?who)))")
+    here.submit("(assert (?x :t/word ?who) (?x :t/form `(greet ?who)))")
         .await?;
     peer.submit("(assert (x:1 :t/form `(greet 1)))").await?;
     put(&mut peer, "x:2", kept_before()?).await?;

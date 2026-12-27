@@ -66,7 +66,7 @@ where
         return Ok(Some(context));
     }
     let context = match head.inline_context() {
-        Some(context) => Arc::new(context.clone()),
+        Some(context) => Arc::new(context.clone().believed_of(head.edition)),
         None if !head.region => return Ok(None),
         None => {
             let tree = Index::at(subject.clone(), NodeHash::from(*head.tree.hash()));
@@ -92,6 +92,8 @@ where
 /// same fields), so the tree tells them apart.
 ///
 /// Compared from the heads in hand, the edition first: no read, no hash.
+/// Two such replicas at unequal editions are told apart by what their heads
+/// hold (see [`twin`](super::twin)).
 pub(crate) fn rival(head: &Revision, theirs: &Revision) -> bool {
     head.edition == theirs.edition
         && head.tree != theirs.tree
@@ -104,7 +106,9 @@ pub(crate) fn rival(head: &Revision, theirs: &Revision) -> bool {
 /// context, whose answer only the ancestry walk gives.
 ///
 /// A version does not tell two revisions minted under it apart, so a
-/// caller holding the other head checks it is not a [`rival`] first.
+/// caller holding the other head checks it is not a [`rival`] first, and
+/// one that keeps or adopts a head by the answer that the two are not of two
+/// writers under one key (see [`twin`](super::twin)).
 ///
 /// A head's context holds its own version and is closed under ancestry,
 /// so this is also whether the head has seen everything `version`'s head
@@ -141,7 +145,9 @@ where
         return Ok(Some(context.observes(version)));
     }
     if let Some(context) = head.inline_context() {
-        return Ok(Some(context.observes(version)));
+        return Ok(Some(
+            version.edition <= head.edition && context.observes(version),
+        ));
     }
     if !head.region {
         return Ok(None);
@@ -159,7 +165,7 @@ where
     Ok(Some(
         region_entry(&tree, &version.origin, store)
             .await?
-            .is_some_and(|watermark| watermark.edition >= version.edition),
+            .is_some_and(|seen| seen.believed_of(head.edition).edition >= version.edition),
     ))
 }
 
@@ -298,6 +304,7 @@ where
         }
         let tree = Index::at(subject.clone(), NodeHash::from(*parent.tree.hash()));
         let held = region_entry(&tree, &version.origin, store).await?;
+        let held = held.map(|held| held.believed_of(parent.edition));
         let carried = dropped.since(held.as_ref().map(|held| held.edition), &version);
         let ours = Watermark {
             edition: version.edition,

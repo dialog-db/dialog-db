@@ -102,7 +102,7 @@ impl Macro for Lines {
         )];
         items.extend(operand.items[1..].iter().cloned());
         Ok(Syntax::Application(
-            Box::new(Syntax::Reference("concept".into())),
+            Box::new(Syntax::Reference("assert".into())),
             Parameters {
                 items,
                 terms: operand.terms.clone(),
@@ -119,9 +119,9 @@ fn analyzer() -> Result<Analyzer> {
 }
 
 const DOCUMENT: &str = r#"
-(claim (:app/title text) :demo.app/title)
-(claim (:app/line {:lines text}) :demo.app/line)
-(claim (:app/page {:html any}) :demo.app/page)
+(claim :app/title :the demo.app/title :as text)
+(claim :app/line :the demo.app/line :as {:lines text})
+(claim :app/page :the demo.app/page :as {:html any})
 (assert (app:main :app/title "Home"))
 (view/lines (?p :app/line {:lines [:line ?t]}) (?p :app/title ?t))
 (view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t))"#;
@@ -161,9 +161,9 @@ async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Resu
             .find_map(|diagnostic| diagnostic.refusal.clone());
         Ok((refusal, checked.steps().len()))
     };
-    let claims = r#"(claim (:app/title text) :demo.app/title)
-        (claim (:app/line {:lines text}) :demo.app/line)
-        (claim (:app/lines* {:lines text}) :demo.app/lines)"#;
+    let claims = r#"(claim :app/title :the demo.app/title :as text)
+        (claim :app/line :the demo.app/line :as {:lines text})
+        (claim :app/lines* :the demo.app/lines :as {:lines text})"#;
     let (refusal, steps) = refused(&format!(
         r#"{claims} (view/lines (?p :app/line {{:lines [:line {{:class "big"}} ?t]}}) (?p :app/title ?t))"#
     ))?;
@@ -182,8 +182,8 @@ async fn a_second_display_macro_refuses_what_its_display_does_not_hold() -> Resu
     assert_eq!(steps, 0);
     // The attribute the lines refuse is one a page holds.
     let (refusal, _) = refused(
-        r#"(claim (:app/title text) :demo.app/title)
-           (claim (:app/page {:html any}) :demo.app/page)
+        r#"(claim :app/title :the demo.app/title :as text)
+           (claim :app/page :the demo.app/page :as {:html any})
            (view/html (?p :app/page [:h1 {:class "big"} ?t]) (?p :app/title ?t))"#,
     )?;
     assert!(refusal.is_none(), "{refusal:?}");
@@ -256,10 +256,10 @@ async fn a_concept_holds_markup_in_its_head_as_a_view_does() -> Result<()> {
     let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
     notebook
         .submit(
-            r#"(claim (:app/title text) :demo.app/title)
-               (claim (:app/page {:html any}) :demo.app/page)
+            r#"(claim :app/title :the demo.app/title :as text)
+               (claim :app/page :the demo.app/page :as {:html any})
                (assert (app:main :app/title "Home"))
-               (concept (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))"#,
+               (assert (?p :app/page {:html [:h1 ?t]}) (?p :app/title ?t))"#,
         )
         .await?;
     let (page, _) = notebook
@@ -278,10 +278,10 @@ async fn a_concept_holds_markup_in_its_head_as_a_view_does() -> Result<()> {
 fn a_handler_in_a_concept_no_display_checked_is_refused() -> Result<()> {
     let checked = check(
         &analyzer()?,
-        r#"(claim (:app/open {:page entity}) :demo.app/open)
-           (claim (:app/title text) :demo.app/title)
-           (claim (:app/page {:html any}) :demo.app/page)
-           (concept (?p :app/page {:html [:h1 {:onclick (:app/open! {:page ?p})} ?t]})
+        r#"(claim :app/open :the demo.app/open :as {:page entity})
+           (claim :app/title :the demo.app/title :as text)
+           (claim :app/page :the demo.app/page :as {:html any})
+           (assert (?p :app/page {:html [:h1 {:onclick (:app/open! {:page ?p})} ?t]})
              (?p :app/title ?t))"#,
     );
     let refusal = checked
@@ -306,8 +306,8 @@ fn a_plain_view_fails_as_any_undefined_form_does() -> Result<()> {
         let checked = check(
             &analyzer()?,
             &format!(
-                "(claim (:app/title text) :demo.app/title)
-                 (claim (:app/page {{:html any}}) :demo.app/page)
+                "(claim :app/title :the demo.app/title :as text)
+                 (claim :app/page :the demo.app/page :as {{:html any}})
                  ({word} (?p :app/page {{:html [:h1 ?t]}}) (?p :app/title ?t))"
             ),
         );
@@ -337,10 +337,10 @@ fn a_plain_view_fails_as_any_undefined_form_does() -> Result<()> {
 
 /// The claims of a page whose button opens it, and of a second page.
 const PAGES: &str = r#"
-(claim (:app/title text) :demo.app/title)
-(claim (:app/page {:html any}) :demo.app/page)
-(claim (:app/aside {:html any}) :demo.app/aside)
-(claim (:app/open {:page entity}) :demo.app/open)"#;
+(claim :app/title :the demo.app/title :as text)
+(claim :app/page :the demo.app/page :as {:html any})
+(claim :app/aside :the demo.app/aside :as {:html any})
+(claim :app/open :the demo.app/open :as {:page entity})"#;
 
 /// A document's rule about syntax that writes a view of the markup it
 /// is given: `(app/page ?p ?t MARKUP)`.
@@ -353,13 +353,13 @@ const PAGE_RULE: &str = r#"(deduce {:when   #{(?f :syntax-form `(app/page ?p ?t 
 /// end.
 #[dialog_common::test]
 async fn it_says_of_a_view_a_rule_wrote_what_is_said_of_the_form() -> Result<()> {
-    let claims = "(claim (:app/title text) :demo.app/title)
-        (claim (:app/line {:lines text}) :demo.app/line)
-        (claim (:app/copy* text) :demo.app/copy)";
+    let claims = "(claim :app/title :the demo.app/title :as text)
+        (claim :app/line :the demo.app/line :as {:lines text})
+        (claim :app/copy* :the demo.app/copy :as text)";
     let view = "(view/lines (?p :app/line {:lines [:line ?t]}) (?p :app/title ?t))";
     for (beside, named) in [
         ("(assert (app:main :app/title \"Home\"))", 1),
-        ("(concept (?q :app/copy* ?s) (?q :app/title ?s))", 2),
+        ("(assert (?q :app/copy* ?s) (?q :app/title ?s))", 2),
     ] {
         let text = format!(
             "{claims} (deduce {{:when #{{(?f :syntax-form `(app/lined ?x))}}
@@ -389,11 +389,11 @@ async fn it_says_of_a_view_a_rule_wrote_what_is_said_of_the_form() -> Result<()>
 /// without end.
 #[dialog_common::test]
 async fn it_ends_the_check_where_a_rule_writes_a_view_of_a_hosts_own() -> Result<()> {
-    let claims = "(claim (:app/title text) :demo.app/title)
-        (claim (:app/line {:lines text}) :demo.app/line)";
+    let claims = "(claim :app/title :the demo.app/title :as text)
+        (claim :app/line :the demo.app/line :as {:lines text})";
     let view = "(view/lines (?p :app/line {:lines [:line ?t]}) (?p :app/title ?t))";
     let rule =
-        format!("(deduce (?f :syntax-expansion* `{view}) (?f :syntax-form `(app/lined ?x)))");
+        format!("(assert (?f :syntax-expansion* `{view}) (?f :syntax-form `(app/lined ?x)))");
     let by_hand = check(&analyzer()?, &format!("{claims} {view}"));
     let expected: Vec<_> = by_hand.steps().iter().filter_map(deduced).collect();
     assert!(!expected.is_empty(), "{:?}", by_hand.diagnostics());
@@ -512,7 +512,7 @@ async fn it_keeps_a_display_macros_refusal_wherever_the_macro_is_reached() -> Re
 }
 
 /// A rule about syntax that writes a view beside a concept, `:assert
-/// #{(?f :syntax-expansion* `(view/html …)) (?f :syntax-expansion* `(concept …))}`, has every form checked: the view by its
+/// #{(?f :syntax-expansion* `(view/html …)) (?f :syntax-expansion* `(assert …))}`, has every form checked: the view by its
 /// macro, and a handler in the concept, which no display checked, is
 /// refused as `Error::Handler`, and nothing of the document is kept.
 #[dialog_common::test]
@@ -520,7 +520,7 @@ async fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     let refusals = refusals_of(
         r#"(deduce {:when   #{(?f :syntax-form `(app/pages ?p ?t ?m))}
                      :assert #{(?f :syntax-expansion* `(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
-                               (?f :syntax-expansion* `(concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)
+                               (?f :syntax-expansion* `(assert (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)
            (app/pages ?p ?t [:h1 {:onclick (:app/open! {:page ?p})} ?t])"#,
     ).await?;
     assert!(
@@ -532,7 +532,7 @@ async fn it_refuses_a_handler_a_rule_writes_beside_a_view() -> Result<()> {
     let refusals = refusals_of(
         r#"(deduce {:when   #{(?f :syntax-form `(app/pages ?p ?t ?m))}
                      :assert #{(?f :syntax-expansion* `(view/html (?p :app/page [:h1 ?t]) (?p :app/title ?t)))
-                               (?f :syntax-expansion* `(concept (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)
+                               (?f :syntax-expansion* `(assert (?p :app/aside {:html ?m}) (?p :app/title ?t)))}} @name :pages)
            (app/pages ?p ?t [:h2 ?t])"#,
     ).await?;
     assert!(refusals.is_empty(), "{refusals:?}");
@@ -593,8 +593,8 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
     let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
     let (_, said) = notebook
         .submit(
-            r#"(claim (:app/title text) :demo.app/title)
-               (claim (:app/page {:html any}) :demo.app/page)
+            r#"(claim :app/title :the demo.app/title :as text)
+               (claim :app/page :the demo.app/page :as {:html any})
                (deduce {:when   #{(?f :syntax-form `(app/go-page ?p ?t ?m))}
                         :assert #{(?f :syntax-expansion* `(claim (:app/go {:page entity}) :demo.app/go))
                                   (?f :syntax-expansion* `(view/html (?p :app/page ?m) (?p :app/title ?t)))}} @name :go-page)
@@ -641,7 +641,7 @@ async fn a_view_posts_a_command_the_same_expansion_declares() -> Result<()> {
 #[dialog_common::test]
 async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> Result<()> {
     for definition in [
-        "(concept (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
+        "(assert (?p :app/page {:html ?h}) (?p :app/title ?t) (?h = [:h1 ?t]))",
         "(view/html (?p :app/page ?h) (?p :app/title ?t) (?h = [:h1 ?t]))",
     ] {
         let mut notebook = Notebook::open_analyzed(analyzer()?).await?;
@@ -679,7 +679,7 @@ async fn a_concept_binding_its_markup_by_a_premise_draws_as_the_view_does() -> R
 #[dialog_common::test]
 async fn it_refuses_markup_bound_twice_in_a_concept_and_a_view() -> Result<()> {
     for head in [
-        "concept (?p :app/page {:html ?h})",
+        "assert (?p :app/page {:html ?h})",
         "view/html (?p :app/page ?h)",
     ] {
         let refusals = refusals_of(&format!(
@@ -976,12 +976,12 @@ async fn it_types_a_sent_variable_by_what_binds_it_other_than_a_fact() -> Result
 /// command of each field type, and two relations an election and a fold
 /// read.
 const SENDS: &str = r#"
-(claim (:board/score* text) :demo.board/score)
-(claim (:board/num* natural) :demo.board/num)
-(claim (:app/say {:t text}) :demo.app/say)
-(claim (:app/n {:n natural}) :demo.app/n)
-(claim (:app/i {:n integer}) :demo.app/i)
-(claim (:app/a {:v any}) :demo.app/a)"#;
+(claim :board/score* :the demo.board/score :as text)
+(claim :board/num* :the demo.board/num :as natural)
+(claim :app/say :the demo.app/say :as {:t text})
+(claim :app/n :the demo.app/n :as {:n natural})
+(claim :app/i :the demo.app/i :as {:n integer})
+(claim :app/a :the demo.app/a :as {:v any})"#;
 
 /// The view whose button sends `send`, its premises `binds` beside the
 /// title it draws.
@@ -1207,10 +1207,10 @@ async fn it_types_what_a_primitive_deduce_sends_against_the_commands_field() -> 
 async fn it_suggests_a_claim_of_one_value_for_a_views_relation() -> Result<()> {
     for definition in [
         "(view/html (?p :app/strip [:p ?t]) (?p :app/title ?t))",
-        "(concept (?p :app/strip {:other ?t}) (?p :app/title ?t))",
+        "(assert (?p :app/strip {:other ?t}) (?p :app/title ?t))",
     ] {
         let refusals = refusals_of(&format!(
-            "(claim (:app/strip {{:side text}}) :demo.app/strip)\n{definition}"
+            "(claim :app/strip :the demo.app/strip :as {{:side text}})\n{definition}"
         ))
         .await?;
         assert!(
@@ -1230,7 +1230,7 @@ async fn it_suggests_a_claim_of_one_value_for_a_views_relation() -> Result<()> {
 #[dialog_common::test]
 async fn a_rule_about_syntax_writing_a_handler_is_refused_where_it_is_used() -> Result<()> {
     let rule = r#"(deduce {:when   #{(?f :syntax-form `(app/panel ?p))}
-                         :assert #{(?f :syntax-expansion* `(concept (?p :app/aside {:html [:h1 {:onclick (:app/open! {:page ?p})} "x"]})
+                         :assert #{(?f :syntax-expansion* `(assert (?p :app/aside {:html [:h1 {:onclick (:app/open! {:page ?p})} "x"]})
                                                (?p :app/title _)))}} @name :panel)"#;
     let alone = refusals_of(rule).await?;
     assert!(alone.is_empty(), "{alone:?}");

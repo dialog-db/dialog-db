@@ -71,6 +71,8 @@ use crate::planner::fit::{self, Check, Given};
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+#[cfg(test)]
+use crate::recall::evaluations;
 use crate::rule::deductive::DeductiveRule;
 use crate::rule::types::TypeEnv;
 use crate::selection::{Binding, Match, Standing};
@@ -2601,9 +2603,28 @@ pub(crate) fn project_complete(
         .then_some(row)
 }
 
+/// `row`, of a body typed as `types`, with each number its rule reads through
+/// a sized type of its head read so ([`TypeEnv::concluded`]). `None` for one
+/// the head holds nothing of.
+fn conclude(types: &TypeEnv, mut row: Match) -> Option<Match> {
+    for (name, kind) in types.concluded() {
+        if let Some(value) = row.value_of(name) {
+            let read = kind.view(value.clone())?;
+            row.rebind(name, read);
+        }
+    }
+    Some(row)
+}
+
 /// [`project_complete`] with the standing the projected row holds and
 /// the values of its cell it displaces, for a row `split` derived.
 fn answer_complete(member: &Member, split: &SplitRule, matched: &Match) -> Option<Answer> {
+    let types = &split.rule.analysis().types;
+    let concluded = match types.concludes() {
+        true => Some(conclude(types, matched.clone())?),
+        false => None,
+    };
+    let matched = concluded.as_ref().unwrap_or(matched);
     let row = project_complete(&member.descriptor, &member.operands, matched)?;
     Some(Answer {
         fields: fields_of(&member.descriptor, &row, matched),
@@ -3073,6 +3094,8 @@ pub(crate) async fn evaluate_table_within<'a, Env>(
 where
     Env: crate::Scope<'a>,
 {
+    #[cfg(test)]
+    evaluations::note_settled();
     let root_entity = ProgramAnalysis::node(root);
     let members = discover(root, analysis, env).await?;
 
@@ -4080,6 +4103,11 @@ where
         for (at, split) in member.rules.iter().enumerate() {
             // The premises a deletion can match, by position.
             let mut matchable: BTreeSet<usize> = BTreeSet::new();
+            // What the body holds of a number the head reads through its
+            // type is not what the row holds.
+            let types = &split.rule.analysis().types;
+            let mut operands = operands.clone();
+            operands.retain(|operand| types.concluded_as(operand).is_none());
             let mut patterns: Vec<Vec<(String, Value)>> = Vec::new();
             for (position, premise) in split.base.iter().enumerate() {
                 match classify_base(premise, deletions) {
@@ -4286,8 +4314,11 @@ where
         let mut consistent = true;
         for (operand, value) in row.iter() {
             // A number this read as it is stored is found by its cell: the
-            // row it gives is compared whole.
-            if split.stored && value.data_type().is_number() {
+            // row it gives is compared whole. So is one the head reads
+            // through its type, which the body holds as another number.
+            if value.data_type().is_number()
+                && (split.stored || split.rule.analysis().types.concluded_as(operand).is_some())
+            {
                 continue;
             }
             if seed

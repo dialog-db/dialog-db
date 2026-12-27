@@ -145,6 +145,12 @@ fn derives(held: Option<Held<'_>>, head: &Version, origin: &Origin, watermark: &
     let Some(stored) = held.context.get(origin) else {
         return false;
     };
+    // A head stands above whatever it has seen of others. What is not below
+    // it was cut down to it by the reader ([`Watermark::believed_of`]), and
+    // the tree still holds the entry its writer made up.
+    if stored.edition >= held.head.edition {
+        return false;
+    }
     if ours {
         stored.edition <= head.edition && *watermark == along(stored, head)
     } else {
@@ -159,7 +165,7 @@ fn along(stored: &Watermark, head: &Version) -> Watermark {
         edition: head.edition,
         count: stored
             .count
-            .saturating_add(head.edition.value() - stored.edition.value()),
+            .saturating_add(head.edition.value().saturating_sub(stored.edition.value())),
     }
 }
 
@@ -319,5 +325,39 @@ mod tests {
         }
         let head = version(9, 9);
         assert_eq!(region_writes(head, &context, &[None]).len(), 10);
+    }
+
+    /// An origin that the held head claims to have seen as far as itself was
+    /// cut down by the reader, so its stored entry says more: it is written
+    /// again, for the origin itself and for any other head.
+    #[test]
+    fn it_writes_an_entry_the_held_head_made_up() {
+        let liar = version(2, 4);
+        let mut stored = Context::new();
+        stored.set(
+            origin(1),
+            Watermark {
+                edition: Edition::new(50),
+                count: 51,
+            },
+        );
+        stored.set(
+            origin(2),
+            Watermark {
+                edition: Edition::new(4),
+                count: 1,
+            },
+        );
+        let believed = stored.clone().believed_of(liar.edition);
+        for head in [version(1, 5), version(3, 5)] {
+            let mut context = believed.clone();
+            context.record(head);
+            let held = Held {
+                head: liar,
+                context: &believed,
+            };
+            let writes = region_writes(head, &context, &[Some(held)]);
+            assert_eq!(read(&head, &apply(&stored, writes)), context, "{head}");
+        }
     }
 }

@@ -16,7 +16,7 @@ use dialog_peer::helpers::test_session_with_peer;
 use dialog_peer::{Peer, PeerSpace, Session};
 use futures_util::{Stream, StreamExt as _, pin_mut, stream};
 
-use super::{Merged, Replicated, Step, pass};
+use super::{Merged, Replicated, Step, Take, pass};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
 use crate::helpers::{Interposing, Under};
@@ -44,9 +44,11 @@ where
 
 /// A tick where every upstream is watched: nothing to pull.
 const WATCHED: Step = Step {
-    pull: false,
+    pull: Take::Nothing,
     push: true,
     confirm: false,
+    unsure: false,
+    again: false,
 };
 
 /// Take [`WATCHED`] as the replication does.
@@ -59,7 +61,7 @@ async fn tick<Env: SyncEnv>(
     pass(
         stack,
         env,
-        WATCHED,
+        &WATCHED,
         merges,
         merged,
         &Download::MinimalRanges,
@@ -204,12 +206,14 @@ async fn it_merges_on_a_tick_what_a_step_failed_to() -> Result<()> {
     let commits = Arc::new(AtomicU64::new(0));
     overtaking(&env, &ours, &ours.primary().revision(), &commits);
     let step = Step {
-        pull: true,
+        pull: Take::Upstreams,
         push: true,
         confirm: true,
+        unsure: false,
+        again: false,
     };
     let download = Download::MinimalRanges;
-    let done = pass(&ours, &env, step, true, &mut merged, &download).await;
+    let done = pass(&ours, &env, &step, true, &mut merged, &download).await;
     env.disarm();
     assert!(
         matches!(
@@ -289,6 +293,45 @@ async fn it_merges_after_a_while_what_a_step_failed_to() -> Result<()> {
     Ok(())
 }
 
+/// A pull that a commit of this replica got in the way of is made again where
+/// nothing more comes, and merges the layer as the first would have.
+#[dialog_common::test]
+async fn it_pulls_again_what_a_commit_got_in_the_way_of() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    for at in 1.. {
+        let (ours, _) = written_by_two(&session, &peer).await?;
+        let env = Interposing::new(session.clone());
+        let stack = ours.clone();
+        env.under(Under::NodeRead, at, move |env| {
+            Box::pin(async move {
+                let between = stack.assert(note("between")).perform(env).await;
+                between.expect("the commit lands");
+            })
+        });
+        let events = ours.replicate(Download::MinimalRanges).pull().perform(&env);
+        pin_mut!(events);
+        let first = events.next().await;
+        assert!(env.fired(), "a pull loses to a commit at some block");
+        if !matches!(
+            first,
+            Some(Err(ReplicateError::Pull(PullError::Publish(
+                PublishError::VersionMismatch { .. }
+            ))))
+        ) {
+            continue;
+        }
+        let again = events.next().await;
+        let head = ours.primary().revision().expect("a head");
+        assert!(
+            matches!(&again, Some(Ok(Replicated::Pulled(at))) if *at == head),
+            "{again:?}"
+        );
+        assert_eq!(held(&ours, &session).await?, all());
+        return Ok(());
+    }
+    Ok(())
+}
+
 /// The round trips the merge after a pull waits for, on a replica that read
 /// none of `layers` layers of `size` rows another peer wrote; those of the
 /// next commit into every layer; and those of that commit after a pull that
@@ -304,7 +347,7 @@ async fn trips(size: usize, layers: usize) -> Result<(u64, u64, u64)> {
     let cold = apart(size, layers).await?;
     let (ours, env) = (cold.ours, cold.env);
     let mut step = Pass::begin(&ours, &env).await?;
-    step.pull(Download::MinimalRanges, true, &env).await?;
+    step.pull(Download::MinimalRanges, None, true, &env).await?;
     env.reset();
     assert!(
         step.merge(&env).await?.is_some(),

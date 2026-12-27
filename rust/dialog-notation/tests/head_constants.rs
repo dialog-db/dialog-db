@@ -30,7 +30,7 @@ async fn report(notebook: &mut Notebook, text: &str) -> Result<Vec<String>> {
 
 /// Two things, one of size 3 and one of size 30.
 const SIZES: &str = r#"
-    (claim (:thing/size integer) :xyz.thing/size)
+    (claim :thing/size :the xyz.thing/size :as integer)
     (assert (thing:a :thing/size 3))
     (assert (thing:b :thing/size 30))
 "#;
@@ -46,8 +46,8 @@ async fn holding(document: &str) -> Result<Notebook> {
 /// The rule of (a): a small thing is `:small`, its kind a claim the
 /// rule concludes into.
 const SMALL: &str = r#"
-    (claim (:thing/kind entity) :xyz.thing/kind)
-    (deduce (?x :thing/kind :small)
+    (claim :thing/kind :the xyz.thing/kind :as entity)
+    (assert (?x :thing/kind :small)
       (?x :thing/size ?n)
       (?n < 10))
 "#;
@@ -80,8 +80,8 @@ async fn it_concludes_the_constant_in_a_rules_head() -> Result<()> {
 async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
     let mut notebook = holding(
         r#"
-        (claim (:kind/of {:class entity}) :xyz.kind/sort)
-        (deduce (?x :kind/of {:class :small})
+        (claim :kind/of :the xyz.kind/sort :as {:class entity})
+        (assert (?x :kind/of {:class :small})
           (?x :thing/size ?n)
           (?n < 10))
         "#,
@@ -108,7 +108,7 @@ async fn it_concludes_the_constant_in_a_concepts_head() -> Result<()> {
 async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<()> {
     let mut notebook = holding(&format!(
         "{SMALL}
-        (deduce (?x :thing/kind :large)
+        (assert (?x :thing/kind :large)
           (?x :thing/size ?n)
           (?n >= 10))"
     ))
@@ -130,16 +130,16 @@ async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<(
 /// The kind of a small thing, `:small`, as a concept reading the claim
 /// of a thing's size.
 const KIND: &str = r#"
-    (claim (:thing/kind {:is entity}) :xyz.thing/kind)
-    (concept (?x :thing/kind {:is :small})
+    (claim :thing/kind :the xyz.thing/kind :as {:is entity})
+    (assert (?x :thing/kind {:is :small})
       (?x :thing/size ?n)
       (?n < 10))
 "#;
 
 /// The concept of (c): a label for each thing, for the terminal.
 const TUI: &str = r#"
-    (claim (:thing/label* {:display entity :label any}) :xyz.thing/label)
-    (concept (?x :thing/label* {:display :tui :label ?l})
+    (claim :thing/label* :the xyz.thing/label :as {:display entity :label any})
+    (assert (?x :thing/label* {:display :tui :label ?l})
       (?x :thing/kind {:is ?l}))
 "#;
 
@@ -185,7 +185,7 @@ async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> 
 /// thing is sized, a keyword as the terminal's label is, so the two
 /// definitions give one record.
 const GUI: &str = r#"
-    (concept (?x :thing/label* {:display :gui :label ?l})
+    (assert (?x :thing/label* {:display :gui :label ?l})
       (?x :thing/size _)
       (?l = :sized))
 "#;
@@ -249,11 +249,11 @@ async fn it_keeps_two_definitions_of_a_concept_across_documents() -> Result<()> 
 async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
     let mut notebook = holding(
         r#"
-        (claim (:window/width integer) :xyz.window/width)
+        (claim :window/width :the xyz.window/width :as integer)
         (assert (window:1 :window/width 1))
         (assert (window:2 :window/width 2))
-        (claim (:window/page integer) :xyz.window/page)
-        (concept (?w :window/page ?p)
+        (claim :window/page :the xyz.window/page :as integer)
+        (assert (?w :window/page ?p)
           (?w :window/width ?p))
         "#,
     )
@@ -272,8 +272,8 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
 /// The card of (f) and of (d) through a read: a concept passing its own
 /// `:display ?d` down to the label it reads.
 const CARD: &str = r#"
-    (claim (:thing/card* {:card any :display any}) :xyz.thing/card)
-    (concept (?x :thing/card* {:display ?d :card {:label ?l}})
+    (claim :thing/card* :the xyz.thing/card :as {:card any :display any})
+    (assert (?x :thing/card* {:display ?d :card {:label ?l}})
       (?x :thing/label* {:display ?d :label ?l}))
 "#;
 
@@ -350,10 +350,10 @@ fn it_stores_a_rule_with_a_head_constant_as_it_is() -> Result<()> {
 async fn it_selects_a_views_rows_by_an_asks_constant_on_a_label() -> Result<()> {
     let mut notebook = holding(
         r#"
-        (claim (:window/width integer) :xyz.window/width)
+        (claim :window/width :the xyz.window/width :as integer)
         (assert (window:1 :window/width 1))
         (assert (window:2 :window/width 2))
-        (claim (:window/shown {:html any}) :xyz.window/shown)
+        (claim :window/shown :the xyz.window/shown :as {:html any})
         (view/html (?w :window/shown ?v)
           (?w :window/width ?n)
           (?v = [:p ?n]))
@@ -400,8 +400,8 @@ async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
 async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
     let mut notebook = holding(&format!(
         "{KIND}
-        (claim (:thing/label* {{:display entity :label entity}}) :xyz.thing/label)
-        (concept (?x :thing/label* {{:display ?d :label ?l}})
+        (claim :thing/label* :the xyz.thing/label :as {{:display entity :label entity}})
+        (assert (?x :thing/label* {{:display ?d :label ?l}})
           (?x :thing/kind {{:is ?l}})
           (?d = :tui))"
     ))
@@ -436,19 +436,19 @@ async fn it_lays_out_only_the_asked_lists_rows_through_a_view_it_spreads() -> Re
     let mut notebook = Notebook::open_with(session::renderers()).await?;
     notebook
         .submit(
-            r#"(claim (:todo/title text) :xyz.todo/title)
-            (claim (:todo/list entity) :xyz.todo/list)
-            (claim (:list/name text) :xyz.list/name)
+            r#"(claim :todo/title :the xyz.todo/title :as text)
+            (claim :todo/list :the xyz.todo/list :as entity)
+            (claim :list/name :the xyz.list/name :as text)
             (assert (list:1 :list/name "Groceries"))
             (assert (list:2 :list/name "Chores"))
             (assert (todo:1 :todo/title "Milk" :todo/list list:1))
             (assert (todo:2 :todo/title "Bread" :todo/list list:1))
             (assert (todo:3 :todo/title "Sweep" :todo/list list:2))
-            (claim (:todo/row {:html any}) :xyz.todo/row)
+            (claim :todo/row :the xyz.todo/row :as {:html any})
             (view/html (?t :todo/row ?r)
               (?t :todo/title ?title)
               (?r = [:li ?title]))
-            (claim (:todo/page {:html any}) :xyz.todo/page)
+            (claim :todo/page :the xyz.todo/page :as {:html any})
             (view/html (?l :todo/page ?page)
               (?l :list/name _)
               (?t :todo/list ?l)

@@ -18,7 +18,7 @@ use crate::stack::invoke::MAX_RERUNS;
 
 use crate::{
     CommitError, Download, PublishError, PullEnv, PullError, PushError, RemoteSite,
-    ResolveUpstreamsError, Revision, Stack, StackEnv,
+    ResolveUpstreamsError, Revision, Stack, StackEnv, Upstream,
 };
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
@@ -145,7 +145,7 @@ impl SyncStack<'_> {
     /// at; and record in the stack's own layer what the push moved.
     pub async fn perform<Env: SyncEnv>(self, env: &Env) -> Result<(), SyncError> {
         let mut pass = Pass::begin(self.stack, env).await?;
-        pass.pull(self.download, true, env).await?;
+        pass.pull(self.download, None, true, env).await?;
         pass.merge(env).await?;
         push(self.stack, pass.served().as_ref(), true, env).await?;
         record(self.stack, env).await?;
@@ -196,13 +196,15 @@ impl<'a> Pass<'a> {
         })
     }
 
-    /// Pull the primary with the trees it points the layers at. Unless
+    /// Pull the primary with the trees it points the layers at, `from` one
+    /// upstream or from each. Unless
     /// `confirm`, no remote is asked where it stands
     /// ([`Pull::assuming_upstream`](crate::Pull::assuming_upstream)).
     /// Answers the head the pull left, where it moved it.
     pub(crate) async fn pull<Env: SyncEnv>(
         &mut self,
         download: Download,
+        from: Option<Upstream>,
         confirm: bool,
         env: &Env,
     ) -> Result<Option<Revision>, PullError> {
@@ -215,6 +217,9 @@ impl<'a> Pass<'a> {
         // that pulls nothing notes nothing, and its push asks.
         self.served = Some(primary.routes().note());
         let mut pull = primary.pull(download).pointing(self.layers.clone());
+        if let Some(upstream) = from {
+            pull = pull.taking_from(upstream);
+        }
         if !confirm {
             pull = pull.assuming_upstream();
         }

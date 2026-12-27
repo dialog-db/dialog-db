@@ -232,7 +232,13 @@ impl<'a, Value: rkyv::Archive> IndexView<'a, Value> {
     pub fn links(&self) -> Result<Vec<Link>, DialogSearchTreeError> {
         match self {
             IndexView::Archived(index) => index.links(),
-            IndexView::Rows(_) => (0..self.len()).map(|at| self.link_at(at)).collect(),
+            IndexView::Rows(_) => {
+                let mut links = Vec::with_capacity(self.len());
+                for at in 0..self.len() {
+                    links.push(self.link_at(at)?);
+                }
+                Ok(links)
+            }
         }
     }
 
