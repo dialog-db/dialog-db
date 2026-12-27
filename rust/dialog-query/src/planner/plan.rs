@@ -928,10 +928,25 @@ pub(crate) fn unless_tied(premise: Premise, tied: &[(String, Value)]) -> Premise
             let is = written(query.is());
             Proposition::Attribute(Box::new(query.with_value(is)))
         }
-        Proposition::Concept(query) => Proposition::Concept(ConceptQuery {
-            terms: query.terms.map_terms(&written),
-            predicate: query.predicate,
-        }),
+        Proposition::Concept(query) => {
+            // The concept types its fields, and a term of its own may hold
+            // no type.
+            let fields = query.predicate.schema();
+            let mut terms = query.terms.map_terms(&written);
+            for (field, term) in query.terms.iter() {
+                let floats = fields
+                    .get(field)
+                    .and_then(|field| field.content_type.as_ref())
+                    .is_some_and(Kind::reads_floats);
+                if floats && let Some(number) = number(term) {
+                    terms.insert(field.clone(), as_read(number, floats));
+                }
+            }
+            Proposition::Concept(ConceptQuery {
+                terms,
+                predicate: query.predicate,
+            })
+        }
         Proposition::Formula(formula) => {
             let cells = formula.cells();
             let mut terms = Parameters::new();
