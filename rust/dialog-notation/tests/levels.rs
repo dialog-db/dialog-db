@@ -5,12 +5,13 @@
 
 use anyhow::Result;
 use dialog_html::{HtmlMount, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Mount, TextLog};
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::{ShapeError, Subscription};
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -311,15 +312,17 @@ async fn it_lays_no_rule_on_the_overlay_to_keep_a_view() -> Result<()> {
 }
 
 /// A fact written to the branch's overlay, the session's, is seen in the
-/// next frame, as a commit is, by a view read across every layer, `:in _`
-/// (read naming no layer, a view reads the primary since decision A' of
-/// 2026-12-20, where the overlay's fact is not).
+/// next frame, as a commit is, by a view whose premise reads every layer,
+/// `:in _`.
 #[dialog_common::test]
 async fn it_shows_an_overlay_write_in_the_next_frame() -> Result<()> {
     let notebook = authored().await?;
     let mut watched = watched(
         &notebook,
-        &format!("{AUTHORED}\n(select (?t :todo/byline {{:html ?line}} :in _))"),
+        &format!(
+            "{}\n(select (?t :todo/byline {{:html ?line}}))",
+            AUTHORED.replace("author* ?name)", "author* ?name :in _)")
+        ),
     )?;
     let mut receiver = Receiver::new(&watched)?;
     receiver.step(&mut watched, &notebook).await?;
@@ -392,14 +395,14 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
 /// holding every block put at it: what a concurrent placement needs, as
 /// the maintainer decided (2026-12-02): "Concurrent placement should
 /// place both blocks". A block is inserted between two positions at
-/// one `dialog/position` makes.
+/// one `position` makes.
 const ORDER: &str = r#"
     (claim (:notebook/name text) :xyz.example.notebook/name)
     (claim (:notebook/blocks* {position entity}) :xyz.example.notebook)
     (claim (:notebook/insert {:notebook entity :block entity :after text :before text})
       :xyz.example.notebook/insert)
     (induce {:when   #{(_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
-                       ({:member ?b :after ?lo :before ?hi} dialog/position ?at)}
+                       ({:member ?b :after ?lo :before ?hi} position ?at)}
              :assert #{(?n :notebook/blocks* {?at ?b})}})
     (claim (:notebook/order {:html any}) :xyz.example.notebook/order)
     (view/html (?n :notebook/order ?h)
@@ -590,7 +593,7 @@ fn it_refuses_a_position_read_as_one_block() -> Result<()> {
 }
 
 /// Two replicas each insert a block between the same two neighbours,
-/// `block:p` at `N1` and `block:q` at `N2`, with `dialog/position`, and
+/// `block:p` at `N1` and `block:q` at `N2`, with `position`, and
 /// take each other's as `sync` says.
 async fn inserted(
     sync: Merging,

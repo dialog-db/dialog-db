@@ -10,19 +10,20 @@
 //!   Of the other sides of an `=` the one with the lesser reference is first,
 //!   with each variable in it `?`.
 //! - A premise is said once, and a variable that is named once, in a premise,
-//!   is `_`. A layer stays a variable where the premise must hold and picks
-//!   one of the values (all but `claim/many`): it picks one in each layer, and
-//!   with `_` one of all of them.
+//!   is `_`. A layer stays a variable: a read in it finds the facts stored in
+//!   each layer, and with `_` what rules conclude too, in no layer. A variable
+//!   in a set keeps its name too: it is what tells its member from another, and
+//!   two members that are `_` are one.
 //! - `:deduced _` is left out.
-//!
 //! - A number tied to a variable by `=` stands in the place of the variable,
 //!   with the type the variable has in that place, and the `=` is left out:
 //!   `{:is (integer ?0)}` beside `(?0 = 4)` is `{:is (integer 4)}`. So is an
 //!   `=` of a number with itself. The variable stays where it stands anywhere
 //!   that is no place of a number: as an entity, a layer, a key or a rest,
-//!   under `option`, in a fold, in a type alone, with a type of no number, or
-//!   under `claim/max` or `claim/min`, which pick first and compare after. It
-//!   stays too where it is tied to two numbers, where its type is said in the
+//!   under `option`, in a set, in what each part after `...` is, in a fold, in
+//!   a type or a kind of node alone, with a type of no number, or under
+//!   `dialog/claim-max` or `dialog/claim-min`, which pick first and compare after. It stays
+//!   too where it is tied to two numbers, where its type is said in the
 //!   `=`, and where no premise would be left that must hold.
 //!
 //! Another constant that `=` ties, and two variables it ties, are not put in
@@ -38,7 +39,8 @@
 //!    `S = R((key member))`, where `key` is the text of the key it is under
 //!    and each variable in it is `?`.
 //! 2. A variable stands in a premise at a path, the tuple of the steps to it:
-//!    the index of an item, or the key of an entry. Its place is
+//!    the index of an item, or the key of an entry. Where the key is a
+//!    variable, the step to the key is `?=` and to its value `?`. Its place is
 //!    `P = h(S, R(path))`.
 //! 3. Its first colour is `h(P…)` over its places, sorted.
 //! 4. In a round each place gives `h(P, c(y)…)`, over the variables `y` of
@@ -70,6 +72,16 @@
 //! lesser of the two orders is taken. Once the variables have their numbers,
 //! the side with the lesser reference is first.
 //!
+//! A set in a premise has no order, so its members are told apart as variables
+//! are. Where a member of a set holds a variable, the premise (each side of an
+//! `=` as above) and the member are variables too in all of this, and are left
+//! out of the numbers in 8. The premise holds itself at the place `h(S, R("#"))`
+//! and not what is in the member. The member is a premise of its own, of the
+//! shape `S' = h(S, R(path), R(member))`, the path the one to the set and each
+//! variable in the member `?`: it holds what the set stands in at `R(0)`, itself
+//! at `R(1)`, and each variable at the path to it from the member. A member of a
+//! set in it is one such again, with the member in the premise's place.
+//!
 //! Colours and references are ordered as bytes. Two orders that say the same
 //! give one value, so of the variables that can be exchanged [`Graph`] tries
 //! one.
@@ -100,10 +112,10 @@ use super::number::{Atom, BOUND, Graph, Numbered};
 use super::settle::settled;
 use super::word::{self, symbol, word};
 use super::{CanonicalError, Definition, WriteError};
-use crate::corpus::{CompositeKind, Draft, Value};
-use merkle_reference::Type;
+use crate::corpus::{Composite, CompositeKind, Draft, Value};
+use merkle_reference::{Reference, Type};
 use std::collections::{BTreeMap, BTreeSet};
-use std::mem::{replace, swap};
+use std::mem::{replace, swap, take};
 
 pub(super) type Colour = [u8; 32];
 
@@ -199,15 +211,46 @@ enum Mode {
 enum Step<'a> {
     Item(usize),
     Key(&'a Value),
+    /// To a key that is a variable.
+    Name,
+    /// To what is under such a key.
+    Named,
+    /// To the member of a set that is at a place in it, and has a reference
+    /// with each variable as `?`. Its place among the others rests on the
+    /// names in it, so what it is beside them comes with it, and the reader
+    /// of the path takes the place for no more than one member apart from
+    /// another.
+    Member(usize, Colour),
 }
 
-/// The reference of the tuple of the steps of `path`.
-fn reference_of(path: &[Step]) -> Colour {
-    let steps = path.iter().map(|step| match step {
-        Step::Item(at) => Value::UnsignedInt(*at as u128).reference(),
-        Step::Key(key) => key.reference(),
-    });
-    *Type::LIST.list(steps.collect::<Vec<_>>()).as_bytes()
+impl Step<'_> {
+    fn walked(self) -> Result<Walked, WriteError> {
+        Ok(Walked::Step(match self {
+            Step::Item(at) => Value::UnsignedInt(at as u128).reference(),
+            Step::Key(key) => key.reference(),
+            Step::Name => numbered_word("=")?.reference(),
+            Step::Named => numbered_word("")?.reference(),
+            Step::Member(at, shape) => {
+                let shape = Value::Bytes(shape.to_vec());
+                let held = reference(&shape);
+                let step = Composite::tuple([Value::UnsignedInt(at as u128), shape])?;
+                return Ok(Walked::Member(reference(&Value::Composite(step)), held));
+            }
+        }))
+    }
+}
+
+/// The reference of a step of a path, and for the step to a member of a set
+/// also the one of what the member is beside its variables.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Walked {
+    Step(Reference),
+    Member(Colour, Colour),
+}
+
+/// The reference of the tuple of `steps`.
+fn path_of(steps: Vec<Reference>) -> Colour {
+    *Type::LIST.list(steps).as_bytes()
 }
 
 /// The name of the variable `value` is.
@@ -245,12 +288,33 @@ fn variables<'a>(
         }
         Draft::Map(entries) => {
             for (key, held) in entries {
-                path.push(Step::Key(key));
+                let step = match variable(key) {
+                    Some(_) => {
+                        path.push(Step::Name);
+                        each(key, path)?;
+                        path.pop();
+                        Step::Named
+                    }
+                    None => Step::Key(key),
+                };
+                path.push(step);
                 variables(held, mode, path, each)?;
                 path.pop();
             }
         }
-        Draft::Tuple(items) | Draft::List(items) | Draft::Set(items) => {
+        Draft::Set(items) => {
+            for (at, item) in items.iter_mut().enumerate() {
+                // Nearly every member is a constant, which holds nothing to do
+                // and needs no reference.
+                if !holds_variable(item) {
+                    continue;
+                }
+                path.push(Step::Member(at, blanked_in(item, Mode::Quoted)?));
+                variables(item, mode, path, each)?;
+                path.pop();
+            }
+        }
+        Draft::Tuple(items) | Draft::List(items) => {
             for (at, item) in items.iter_mut().enumerate() {
                 path.push(Step::Item(at));
                 variables(item, mode, path, each)?;
@@ -281,10 +345,37 @@ fn members(value: &mut Draft) -> impl Iterator<Item = (&Value, &mut Draft)> {
     })
 }
 
+/// Whether a symbol that reads as a variable stands anywhere in `value`.
+fn holds_variable(value: &Draft) -> bool {
+    let is_variable = |value: &Value| variable(value).is_some();
+    match value {
+        Draft::Value(Value::Composite(_)) => holds_variable(&opened_in(value)),
+        Draft::Value(held) => is_variable(held),
+        Draft::Map(entries) => entries
+            .iter()
+            .any(|(key, held)| is_variable(key) || holds_variable(held)),
+        Draft::Tuple(items) | Draft::List(items) | Draft::Set(items) => {
+            items.iter().any(holds_variable)
+        }
+    }
+}
+
+/// `value`, with the one it is where it is made opened.
+fn opened_in(value: &Draft) -> Draft {
+    match value {
+        Draft::Value(held) => opened(held),
+        parts => parts.clone(),
+    }
+}
+
 /// The reference of `value` with each variable in it as `?`.
 pub(super) fn blanked(value: &Draft) -> Result<Colour, WriteError> {
+    blanked_in(value, Mode::Plain)
+}
+
+fn blanked_in(value: &Draft, mode: Mode) -> Result<Colour, WriteError> {
     let (mut value, blank) = (value.clone(), numbered_word("")?);
-    variables(&mut value, Mode::Plain, &mut Vec::new(), &mut |held, _| {
+    variables(&mut value, mode, &mut Vec::new(), &mut |held, _| {
         *held = blank.clone();
         Ok(())
     })?;
@@ -310,7 +401,9 @@ fn twins(member: &Draft) -> Result<Option<usize>, WriteError> {
         held => (0, held),
     };
     Ok(match held {
-        [left, is, right] if said(is) == Some("=") && blanked(left)? == blanked(right)? => {
+        [left, Draft::Value(is), right]
+            if word::is_equality(is) && blanked(left)? == blanked(right)? =>
+        {
             Some(depth)
         }
         _ => None,
@@ -339,23 +432,91 @@ struct Rule {
     /// The variable at each place of the rule, in the order [`members`] and
     /// [`variables`] meet them in.
     places: Vec<usize>,
+    /// How many variables there are. What comes after them in the graph is
+    /// none ([`Node::Holder`]).
+    variables: usize,
     graph: Graph,
     /// Which of the members [`twins`] holds of.
     twins: Vec<bool>,
 }
 
+/// A place in an atom: its side, the reference of the path to it, and what
+/// stands there.
+type Slot = (usize, Colour, Node);
+
+/// What stands in the places of a rule: a variable, by its name, or, where a
+/// set holds variables, a premise (or a side of one) or a member, by the
+/// premise's number and the steps to it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Node {
+    Variable(String),
+    Holder(usize, usize, Vec<Colour>),
+}
+
+/// The variables of a premise, each with its side and the steps to it.
+type Places = Vec<(usize, Vec<Walked>, String)>;
+
+/// The atoms of the premise that is the `number`th: itself, of the shape
+/// `shape`, and one for each member of a set in it that leads to a variable.
+fn atoms_of(number: usize, shape: Colour, places: Places) -> Vec<(Colour, Vec<Slot>)> {
+    let mut whole: Vec<Slot> = Vec::with_capacity(places.len());
+    let mut members: BTreeMap<Node, (Colour, Vec<Slot>)> = BTreeMap::new();
+    for (side, steps, name) in places {
+        let mut holder: Option<Node> = None;
+        let mut met: Vec<Colour> = Vec::new();
+        let mut walked: Vec<Reference> = Vec::with_capacity(steps.len());
+        for step in steps {
+            let (step, held) = match step {
+                Walked::Step(step) => {
+                    walked.push(step);
+                    continue;
+                }
+                Walked::Member(step, held) => (step, held),
+            };
+            // The premise, or its side, holds the members of its sets.
+            let over = holder.unwrap_or_else(|| {
+                let premise = Node::Holder(number, side, Vec::new());
+                let slot = (side, reference(&Value::String("#".into())), premise.clone());
+                if !whole.contains(&slot) {
+                    whole.push(slot);
+                }
+                premise
+            });
+            let to = path_of(take(&mut walked));
+            met.extend([to, step]);
+            let member = Node::Holder(number, side, met.clone());
+            members.entry(member.clone()).or_insert_with(|| {
+                let shape = joined([&shape, &to, &held]);
+                let over = (0, reference(&Value::UnsignedInt(0)), over);
+                let itself = (0, reference(&Value::UnsignedInt(1)), member.clone());
+                (shape, vec![over, itself])
+            });
+            holder = Some(member);
+        }
+        let to = path_of(walked);
+        let variable = Node::Variable(name);
+        match holder.and_then(|holder| members.get_mut(&holder)) {
+            Some((_, slots)) => slots.push((0, to, variable)),
+            None => whole.push((side, to, variable)),
+        }
+    }
+    [(shape, whole)]
+        .into_iter()
+        .chain(members.into_values())
+        .collect()
+}
+
 impl Rule {
     /// The rule `value` is, which is left with each variable as `?`.
     fn new(value: &mut Draft) -> Result<Self, WriteError> {
-        type Slot = (usize, Colour, String);
         let blank = numbered_word("")?;
-        let mut found: Vec<(Colour, Vec<Slot>)> = Vec::new();
+        let mut premises: Vec<(Colour, Places)> = Vec::new();
         let mut twinned = Vec::new();
         let mut names = Vec::new();
         for (key, member) in members(value) {
             let twins = twins(member)?;
             twinned.push(twins.is_some());
-            let mut slots: Vec<Slot> = Vec::new();
+            let mut places: Places = Vec::new();
             variables(member, Mode::Plain, &mut Vec::new(), &mut |held, path| {
                 let name = variable(held).unwrap_or_default().to_string();
                 *held = blank.clone();
@@ -366,32 +527,45 @@ impl Rule {
                     *step = Step::Item(0);
                     side = 1;
                 }
+                let path = path.into_iter().map(Step::walked);
                 names.push(name.clone());
-                slots.push((side, reference_of(&path), name));
+                places.push((side, path.collect::<Result<_, _>>()?, name));
                 Ok(())
             })?;
-            if !slots.is_empty() {
+            if !places.is_empty() {
                 let held = replace(member, Draft::Tuple(Vec::new()));
                 let said = Draft::List(vec![Draft::Value(key.clone()), held]);
                 let shape = said.value()?;
                 if let Draft::List(mut said) = said {
                     said.pop().into_iter().for_each(|held| *member = held);
                 }
-                slots.sort();
-                found.push((reference(&shape), slots));
+                places.sort();
+                premises.push((reference(&shape), places));
             }
         }
         // A set holds a member once, and a draft of one may say it twice.
         let mut held = BTreeSet::new();
-        found.retain(|member| held.insert(member.clone()));
-        let variables: BTreeSet<&str> = names.iter().map(String::as_str).collect();
-        let variables: BTreeMap<&str, usize> = variables.into_iter().zip(0..).collect();
+        premises.retain(|premise| held.insert(premise.clone()));
+        let mut found: Vec<(Colour, Vec<Slot>)> = Vec::new();
+        for (number, (shape, places)) in premises.into_iter().enumerate() {
+            found.extend(atoms_of(number, shape, places));
+        }
+        found.iter_mut().for_each(|(_, slots)| slots.sort());
+        // The variables sort before the others.
+        let nodes = found.iter().flat_map(|(_, slots)| slots);
+        let nodes: BTreeSet<&Node> = nodes.map(|(_, _, node)| node).collect();
+        let nodes: BTreeMap<&Node, usize> = nodes.into_iter().zip(0..).collect();
+        let named = nodes.iter().filter_map(|(node, at)| match node {
+            Node::Variable(name) => Some((name.as_str(), *at)),
+            Node::Holder(..) => None,
+        });
+        let variables: BTreeMap<&str, usize> = named.collect();
         let mut atoms = Vec::new();
         for (shape, slots) in &found {
             let mut sides: Vec<Vec<(usize, Colour)>> = Vec::new();
-            for (side, path, name) in slots {
+            for (side, path, node) in slots {
                 sides.resize(sides.len().max(side + 1), Vec::new());
-                sides[*side].push((variables[name.as_str()], joined([shape, path])));
+                sides[*side].push((nodes[node], joined([shape, path])));
             }
             atoms.push(Atom {
                 shape: *shape,
@@ -399,16 +573,18 @@ impl Rule {
             });
         }
         Ok(Rule {
-            graph: Graph::new(variables.len(), atoms),
+            graph: Graph::new(nodes.len(), atoms),
             places: names.iter().map(|name| variables[name.as_str()]).collect(),
+            variables: variables.len(),
             twins: twinned,
         })
     }
 
     /// Numbers the variables of `value`, which [`Self::new`] left, in `order`.
     fn write(&self, value: &mut Draft, order: &[usize]) -> Result<(), WriteError> {
-        let mut words = vec![None; order.len()];
-        for (number, at) in order.iter().enumerate() {
+        let mut words = vec![None; self.variables];
+        let named = order.iter().filter(|at| **at < self.variables);
+        for (number, at) in named.enumerate() {
             words[*at] = Some(numbered_word(&number.to_string())?);
         }
         let mut places = self.places.iter();

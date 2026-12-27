@@ -13,11 +13,9 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
-#[cfg(target_arch = "wasm32")]
 use std::time::Duration;
 
 use dialog_capability::{Capability, Command, Policy as _, Provider, Resume, Subject};
-#[cfg(target_arch = "wasm32")]
 use dialog_common::time::sleep;
 use dialog_common::{Blake3Hash, Buffer, ConditionalSend, ConditionalSync};
 use dialog_effects::archive::prelude::ArchiveScope;
@@ -329,6 +327,9 @@ pub struct Counting<P> {
     /// Whether hints of what to fetch ahead are taken by nobody
     /// ([`Counting::on_demand`]).
     on_demand: bool,
+    /// How many block reads were asked for, where some are answered late
+    /// ([`Counting::late`]).
+    late: Option<Arc<AtomicU64>>,
     loads: Loads<P>,
 }
 
@@ -710,6 +711,7 @@ impl<P: CountedLoads> Counting<P> {
             fetched: Arc::new(Mutex::new(Vec::new())),
             rounds: Arc::new(Mutex::new(Rounds::default())),
             on_demand: false,
+            late: None,
             loads: Loads {
                 block: load_block::<P>,
                 blob: load_blob::<P>,
@@ -789,6 +791,13 @@ impl<P> Counting<P> {
     /// read, the same on every run.
     pub fn on_demand(mut self) -> Self {
         self.on_demand = true;
+        self
+    }
+
+    /// Answer every other block read, local or remote, a little late, as a
+    /// busy store does.
+    pub fn late(mut self) -> Self {
+        self.late = Some(Arc::default());
         self
     }
 
@@ -967,6 +976,11 @@ impl<P> Counting<P> {
         // and genuinely concurrent work would measure as serial.
         yield_once().await;
         let running = self.gate.begin(fetched).await;
+        if let Some(asked) = &self.late
+            && asked.fetch_add(1, Ordering::Relaxed) % 2 == 0
+        {
+            sleep(Duration::from_millis(1)).await;
+        }
         let requested = &input as &dyn Any;
         let read = requested
             .downcast_ref::<Capability<Get>>()
@@ -1479,6 +1493,37 @@ where
     .await
 }
 
+/// How many levels the tree `branch` stands at has, from its root to its
+/// leaves, every one of which lies equally deep: what a bound on the round
+/// trips of a lookup is stated by. `env` holds a whole path of the tree, as
+/// one that wrote it does, or one that looked something up in it.
+pub async fn levels<Env>(branch: &crate::Branch, env: &Env) -> Result<usize, DialogSearchTreeError>
+where
+    Env: Provider<nodes::Read<CorpusNode>> + ConditionalSync,
+{
+    let revision = branch.revision().expect("the branch has a revision");
+    let mut open = vec![Blake3Hash::from(*revision.tree.hash())];
+    let mut levels = 0;
+    loop {
+        let mut held = None;
+        for at in open {
+            let read = nodes::Read::<CorpusNode>::new(branch.subject(), at);
+            held = read.perform(env).await?;
+            if held.is_some() {
+                break;
+            }
+        }
+        let node = held.expect("a whole path of the tree is held");
+        levels += 1;
+        open = match node.body() {
+            NodeBody::Index(index) if !index.is_empty() => {
+                index.links()?.into_iter().map(|link| link.node).collect()
+            }
+            _ => return Ok(levels),
+        };
+    }
+}
+
 /// Hide the rules deriving `relation` (`domain/name`) from `branch`'s
 /// program analysis, as the analysis would not see a cycle a peer's rules
 /// close through an edge it does not model. Evaluation still follows
@@ -1490,6 +1535,18 @@ pub fn hide_from_analysis(branch: &crate::Branch, relation: &str) {
         .parse()
         .expect("a relation names an `on:` entity");
     branch.rule_cache().hide(node);
+}
+
+/// Fail every evaluation of the recursion deriving `relation`
+/// (`domain/name`) on `branch` with an
+/// [`EvaluationError`](dialog_query::EvaluationError), as a fault met while a
+/// rule is evaluated would: no rule a peer can write is known to raise one.
+/// Only `branch` is affected, for as long as it is held.
+pub fn fail_recursion(branch: &crate::Branch, relation: &str) {
+    let node: dialog_corpus::Entity = format!("on:{relation}")
+        .parse()
+        .expect("a relation names an `on:` entity");
+    branch.rule_cache().fail(node);
 }
 
 #[cfg(test)]

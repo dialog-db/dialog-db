@@ -495,7 +495,14 @@ mod tests {
             .interval
             .clone()
             .expect("interval recorded");
-        assert_eq!(interval.value_type, ValueType::String);
+        assert_eq!(
+            [&interval.lower, &interval.upper]
+                .into_iter()
+                .flatten()
+                .map(|bound| bound.value_type)
+                .collect::<Vec<_>>(),
+            [ValueType::String]
+        );
         let lower = interval.lower.expect("lower bound");
         assert!(lower.inclusive);
         assert_eq!(
@@ -588,7 +595,14 @@ mod tests {
             .interval
             .clone()
             .expect("interval recorded");
-        assert_eq!(interval.value_type, ValueType::UnsignedInt);
+        assert_eq!(
+            [&interval.lower, &interval.upper]
+                .into_iter()
+                .flatten()
+                .map(|bound| bound.value_type)
+                .collect::<Vec<_>>(),
+            [ValueType::UnsignedInt]
+        );
         let lower = interval.lower.expect("lower bound");
         assert!(lower.inclusive, ">= is inclusive");
         assert!(interval.upper.is_none());
@@ -627,7 +641,14 @@ mod tests {
             .interval
             .clone()
             .expect("interval recorded");
-        assert_eq!(interval.value_type, ValueType::Float);
+        assert_eq!(
+            [&interval.lower, &interval.upper]
+                .into_iter()
+                .flatten()
+                .map(|bound| bound.value_type)
+                .collect::<Vec<_>>(),
+            [ValueType::Float]
+        );
         assert!(interval.lower.is_none());
         assert!(interval.upper.expect("upper bound").inclusive);
         Ok(())

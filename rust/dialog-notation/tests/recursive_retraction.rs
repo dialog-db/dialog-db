@@ -47,7 +47,7 @@ impl Replica {
     }
 
     async fn write(&mut self, text: &str) -> Result<()> {
-        let checked = check(&self.analyzer, text);
+        let checked = check(&self.analyzer, &self.branch, text, &self.operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{text}: {}", refused.message);
         }
@@ -70,7 +70,7 @@ impl Replica {
 
     /// The rows `select` answers asked anew, sorted.
     async fn rows(&self, select: &str) -> Result<Vec<String>> {
-        let checked = check(&self.analyzer, select);
+        let checked = check(&self.analyzer, &self.branch, select, &self.operator).await?;
         let mut rows = Vec::new();
         for form in dialog_notation::answer(&self.stack, &checked, &self.operator)
             .await
@@ -83,8 +83,8 @@ impl Replica {
     }
 
     /// `select`, kept current.
-    fn keep(&self, select: &str) -> Result<Standing> {
-        let checked = check(&self.analyzer, select);
+    async fn keep(&self, select: &str) -> Result<Standing> {
+        let checked = check(&self.analyzer, &self.branch, select, &self.operator).await?;
         if let Some(refused) = checked.refusals().next() {
             bail!("{select}: {}", refused.message);
         }
@@ -137,7 +137,7 @@ async fn a_retracted_number_leaves_a_standing_recursion() -> Result<()> {
 (deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))"
         ))
         .await?;
-        let mut kept = replica.keep(READ)?;
+        let mut kept = replica.keep(READ).await?;
         let mut held = Vec::new();
         replica.poll(&mut kept, &mut held).await?;
         let fact = format!("(n:3 :n/w* {value} :in :memory)");
@@ -199,7 +199,7 @@ async fn a_standing_recursion_of_numbers_holds_what_is_read_anew() -> Result<()>
             rules.join("\n")
         );
         let mut replica = Replica::open(&text).await?;
-        let mut kept = replica.keep(READ)?;
+        let mut kept = replica.keep(READ).await?;
         let mut held = Vec::new();
         replica.poll(&mut kept, &mut held).await?;
         let mut facts: Vec<String> = Vec::new();

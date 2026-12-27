@@ -672,18 +672,20 @@ impl Statement for ConceptStatement {
         // the cell already reads as the written value.
         for attribution in self.with {
             match attribution.layer {
-                Some(layer) => update.associate_in(
+                Some(layer) => update.associate_through_in(
                     layer,
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
                     attribution.cardinality,
+                    attribution.lens,
                 ),
-                None => update.associate(
+                None => update.associate_through(
                     attribution.the,
                     self.this.clone(),
                     attribution.is,
                     attribution.cardinality,
+                    attribution.lens,
                 ),
             }
         }
@@ -691,10 +693,21 @@ impl Statement for ConceptStatement {
     fn retract(self, update: &mut impl Update) {
         for attribution in self.with {
             match attribution.layer {
-                Some(layer) => {
-                    update.dissociate_in(layer, attribution.the, self.this.clone(), attribution.is)
-                }
-                None => update.dissociate(attribution.the, self.this.clone(), attribution.is),
+                Some(layer) => update.dissociate_through_in(
+                    layer,
+                    attribution.the,
+                    self.this.clone(),
+                    attribution.is,
+                    attribution.cardinality,
+                    attribution.lens,
+                ),
+                None => update.dissociate_through(
+                    attribution.the,
+                    self.this.clone(),
+                    attribution.is,
+                    attribution.cardinality,
+                    attribution.lens,
+                ),
             }
         }
     }
