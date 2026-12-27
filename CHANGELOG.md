@@ -14,6 +14,24 @@ says how to cut a release.
 
 ## Unreleased
 
+### A rule is retracted whatever a peer said of it
+
+[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM)
+
+`(retract rule:…)` takes every fact a rule is stored as. Where a peer had stored
+one under a `dialog.rule/` name that this release does not write, as a later
+release may, the whole commit was refused and the rule could not be retracted. A
+report of a rule that a peer stored, `dialog.rule/set-aside`, did the same.
+
+What this changes for you:
+
+- The rule is retracted, by its entity or by the command it reads, with the
+  `dialog.rule/set-aside` a peer stored of it.
+- A fact under a name this release does not know stays on the rule's entity. It
+  puts no rule in force.
+
+Why: data that a replica did not write may not stop it from working.
+
 ### A constant that several claims of one name hold is refused with advice that works
 
 [#2081](https://github.com/dialog-db/dialog-db/pull/2081), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).

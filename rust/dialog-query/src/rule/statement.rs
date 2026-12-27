@@ -28,7 +28,7 @@ use crate::corpus::{Entity, Value};
 use crate::proposition::shaped::Reads;
 use crate::rule::{DeductiveRule, InductiveRule, Rule};
 use crate::{Proposition, Statement, Update, the};
-use dialog_corpus::tree::{META, is_rule_storage, is_source_storage};
+use dialog_corpus::tree::{META, is_engine_written, is_rule_storage};
 use dialog_corpus::{NameShape, Relation as CorpusRelation, Symbol};
 
 /// The `dialog.rule/source` body attribute, validated at compile time.
@@ -412,8 +412,10 @@ fn trigger(rule: &InductiveRule) -> Option<Value> {
 /// carries a map, so a map asserted one fact at a time is no rule's. What
 /// is said of a definition ([`dialog_corpus::tree::META`]) is written and
 /// withdrawn as the engine's own, so that an upgrade moves it with its
-/// rule. A fact under any other attribute is written as an application's, so a
-/// commit refuses it where its attribute is reserved.
+/// rule. The engine's report of a rule (`dialog.rule/set-aside`), where a
+/// peer stored one, is withdrawn as the engine's own and asserted as an
+/// application's. A fact under any other attribute is written as an
+/// application's, so a commit refuses it where its attribute is reserved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleFact {
     /// The attribute.
@@ -434,10 +436,7 @@ impl Statement for RuleFact {
     }
 
     fn retract(self, update: &mut impl Update) {
-        if is_rule_storage(self.the.as_str())
-            || is_source_storage(self.the.as_str())
-            || self.the.as_str().starts_with(META)
-        {
+        if is_engine_written(self.the.as_str()) {
             update.unrecord(self.the, self.of, self.is);
         } else {
             update.dissociate(self.the, self.of, self.is);
