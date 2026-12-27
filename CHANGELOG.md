@@ -3606,6 +3606,9 @@ What this changes for you:
   head it gives what `count-distinct` gives. So a stored 2.5 and 2 that an
   `integer` claim both reads as `2` count 1, as a select answers one row.
 - Two folds in one head are over the combinations of both variables.
+- A `sum` or an `avg` of a rule adds a value once unless its head names what
+  tells two apart: a total of salaries grouped by the department alone adds two
+  equal salaries once.
 - In Rust, a `query::Fold` is over what its two queries select. A sum of salaries
   whose query selects the person adds two people paid the same; one that selects
   the salary alone adds it once. `Fold::new` now asks that both queries are an
