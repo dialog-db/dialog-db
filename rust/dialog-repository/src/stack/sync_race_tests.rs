@@ -71,11 +71,14 @@ fn all() -> [&'static str; 3] {
 }
 
 /// A stack whose replica and a peer each wrote a note into the layer, the
-/// peer's at the upstream and not pulled yet.
-async fn written_by_two<S: PeerSpace>(env: &Peer<S, Session>, peer: &Peer<S>) -> Result<Stack> {
+/// peer's at the upstream and not pulled yet; and the peer's stack.
+async fn written_by_two<S: PeerSpace>(
+    env: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<(Stack, Stack)> {
     let repo = test_repo(env, peer).await;
     let upstream = repo.branch("upstream").open().perform(env).await?;
-    let mut ours = None;
+    let mut stacks = Vec::new();
     for name in ["theirs", "ours"] {
         let branch = repo.branch(name).open().perform(env).await?;
         branch.set_upstream(&upstream).perform(env).await?;
@@ -92,9 +95,10 @@ async fn written_by_two<S: PeerSpace>(env: &Peer<S, Session>, peer: &Peer<S>) ->
         if name == "theirs" {
             branch.push().perform(env).await?;
         }
-        ours = Some(stack);
+        stacks.push(stack);
     }
-    Ok(ours.expect("two stacks"))
+    let ours = stacks.pop().expect("two stacks");
+    Ok((ours, stacks.pop().expect("two stacks")))
 }
 
 /// The pointer a merge names lands on the head whose claims were merged, or
@@ -103,7 +107,7 @@ async fn written_by_two<S: PeerSpace>(env: &Peer<S, Session>, peer: &Peer<S>) ->
 async fn it_refuses_a_merge_of_an_earlier_head() -> Result<()> {
     let (operator, peer) = test_session_with_peer().await;
     let env = &operator;
-    let ours = written_by_two(env, &peer).await?;
+    let (ours, _) = written_by_two(env, &peer).await?;
     ours.primary()
         .pull(Download::MinimalRanges)
         .perform(env)
@@ -142,7 +146,7 @@ where
 {
     let mut lost = Vec::new();
     for at in 1.. {
-        let ours = written_by_two(env, peer).await?;
+        let (ours, theirs) = written_by_two(env, peer).await?;
         let interposing = Interposing::new(env.clone());
         let stack = ours.clone();
         interposing.under(Under::NodeRead, at, move |env| {
@@ -171,12 +175,22 @@ where
             assert!(at > 1, "a sync reads a block");
             break;
         }
-        let holds = held(&ours, env).await?;
-        if holds != all() {
-            lost.push((at, holds));
+        let here = held(&ours, env).await?;
+        // Read by a stack opened anew too, which reads where the primary
+        // points the layer, and by the peer once it syncs.
+        let anew = ours.primary().stack().perform(env).await?;
+        let anew = held(&anew, env).await?;
+        ours.sync(Download::MinimalRanges).perform(env).await?;
+        theirs.sync(Download::MinimalRanges).perform(env).await?;
+        let theirs = theirs.primary().stack().perform(env).await?;
+        let there = held(&theirs, env).await?;
+        if here != all() || anew != all() || there != all() {
+            lost.push(format!(
+                "block {at}: here {here:?}, opened anew {anew:?}, at the peer {there:?}"
+            ));
         }
     }
-    assert!(lost.is_empty(), "{lost:?}");
+    assert!(lost.is_empty(), "{lost:#?}");
     Ok(())
 }
 
@@ -241,7 +255,7 @@ async fn it_gives_up_when_always_overtaken<S: PeerSpace>(
 where
     Peer<S, Session>: Clone,
 {
-    let ours = written_by_two(env, peer).await?;
+    let (ours, _) = written_by_two(env, peer).await?;
     let head = ours.primary().revision();
     let interposing = Interposing::new(env.clone());
     let commits = Arc::new(AtomicU64::new(0));
