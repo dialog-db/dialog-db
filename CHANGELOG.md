@@ -14,6 +14,18 @@ says how to cut a release.
 
 ## Unreleased
 
+### A view draws bytes as an answer writes them
+
+[#PR](https://github.com/dialog-db/dialog-db/pull/PR), for [#1428](https://github.com/dialog-db/dialog-db/issues/1428).
+
+What this changes for you:
+
+- A view that shows a value of bytes draws `[1 2]`, which is what a select
+  answers. It drew `Bytes([1, 2])`, and `Record([1, 2])` for a stored record,
+  the program's own debug text.
+
+Why: every other kind of value is drawn as it is written.
+
 ### The short `deduce` is refused, and `concept` is warned of
 
 [#2045](https://github.com/dialog-db/dialog-db/pull/2045), for

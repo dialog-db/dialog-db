@@ -17,7 +17,7 @@ use dialog_notation::live::Live;
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::{Edit, Mount};
 use dialog_notation::view::shape::{ShapeError, Subscription, ValueHost};
-use dialog_notation::{Analyzer, Error, Step, stage};
+use dialog_notation::{Analyzer, Error, LeftOut, Step, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::{ConceptConclusion, ConceptQuery};
@@ -1411,6 +1411,46 @@ impl Kept {
         }
         Ok(&self.held)
     }
+}
+
+/// A rule set aside because it closes a cycle through an election is named as
+/// left out by a live query, and is no longer named once it is retracted, as
+/// a query asked anew says at each step (#1342).
+#[dialog_common::test]
+async fn a_live_query_stops_naming_a_rule_left_out_once_it_is_retracted() -> Result<()> {
+    let mut replica = Replica::open(
+        "(claim :c/next :the xyz.c/next :as entity) (claim :c/mark :the xyz.c/mark :as text)
+         (claim :c/many* :the xyz.c/many :as natural)
+         (claim :app/top :the xyz.app/top :as {:mark text :best natural})
+         (assert (c:1 :c/next c:2)) (assert (c:2 :c/next c:3))
+         (assert (c:3 :c/mark \"m\")) (assert (c:3 :c/many* 3))",
+    )
+    .await?;
+    replica
+        .write("(assert (?x :app/top {:mark ?m :best (max ?v)}) (?x :c/mark ?m) (?x :c/many* ?v))")
+        .await?;
+    replica
+        .write("(assert (?x :c/mark ?m) (?x :c/next ?y) (?y :app/top {:mark ?m :best ?b}))")
+        .await?;
+    let mut kept = Kept::open(&replica, "(select (?x :c/mark ?m))").await?;
+    let (rows, warned) = replica.warned(&kept.select).await?;
+    assert_eq!(rows, ["(c:3 :c/mark \"m\")"]);
+    assert_eq!(kept.held, rows);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    let rule = match kept.standing.left_out().as_slice() {
+        [LeftOut::Rule { rule, .. }] => rule.clone(),
+        other => bail!("the rule is left out: {other:?}"),
+    };
+
+    replica.write(&format!("(retract {rule})")).await?;
+    kept.poll(&replica).await?;
+    let (rows, warned) = replica.warned(&kept.select).await?;
+    assert_eq!(rows, ["(c:3 :c/mark \"m\")"]);
+    assert_eq!(kept.held, rows);
+    assert_eq!(warned, Vec::<String>::new());
+    let left = kept.standing.left_out();
+    assert!(left.is_empty(), "{left:?}");
+    Ok(())
 }
 
 /// A value two members bind stands as the newer of the two facts, whichever

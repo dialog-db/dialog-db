@@ -12,10 +12,12 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
+use dialog_corpus::Value;
 use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Relations};
 use dialog_notation::view::shape::ShapeError;
 use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
+use dialog_query::{AttributeStatement, Cardinality};
 
 #[path = "support/session.rs"]
 mod session;
@@ -819,5 +821,55 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
             if message.contains(":grocery/line") && message.contains("no claim")),
         "{refused:?}"
     );
+    Ok(())
+}
+
+/// A page draws bytes as a select answers them, `[1 2]`, as an element's
+/// child, as an attribute's value and as one part of a list of them. It
+/// drew the program's own debug text, `Bytes([1, 2])` (#1428). Bytes have no
+/// written form, so they are stored as a program stores them.
+#[dialog_common::test]
+async fn it_draws_bytes_as_an_answer_writes_them() -> Result<()> {
+    for value in [Value::Bytes(vec![1, 2]), Value::Record(vec![1, 2])] {
+        let mut notebook = Notebook::open().await?;
+        notebook
+            .submit(
+                r#"(claim :st/v :the xyz.st/v :as any)
+                   (claim :st/card :the xyz.st/card :as {:html any})
+                   (view/html (?t :st/card ?view)
+                     (?t :st/v ?v)
+                     (?view = [:p {:title ?v :class ["is " ?v]} ?v]))"#,
+            )
+            .await?;
+        let fact = AttributeStatement {
+            the: "xyz.st/v".parse::<dialog_corpus::Relation>()?.into(),
+            of: "s:1".parse()?,
+            is: value.clone(),
+            cardinality: Some(Cardinality::One),
+        };
+        notebook
+            .branch
+            .transaction()
+            .assert(fact)
+            .commit()
+            .publish()
+            .perform(&notebook.operator)
+            .await?;
+        notebook.branch.refresh(&notebook.operator).await?;
+        let answered = notebook.submit("(select (s:1 :st/v ?v))").await?.0;
+        assert_eq!(answered, ["(s:1 :st/v [1 2])"], "{value:?}");
+        let mut shown = notebook
+            .page(
+                "(select (s:1 :st/card {:html ?h}))",
+                dialog_html::StringHost::default(),
+            )
+            .await?;
+        notebook.frame(&mut shown).await?;
+        assert_eq!(
+            shown.html.host().html(),
+            r#"<p title="[1 2]" class="is [1 2]">[1 2]</p>"#,
+            "{value:?}"
+        );
+    }
     Ok(())
 }
