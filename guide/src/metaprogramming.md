@@ -43,23 +43,23 @@ A name the form passes means what the text that wrote the form says.
 Reading turns text into forms, and a form is a value like any other. To a rule, each one is a fact:
 
 ```clj
-(form:F :syntax-form (app/greet person:ada "Hello"))
+(form:F :syntax-form `(app/greet person:ada "Hello"))
 ```
 
-The entity `form:F` is the hash of the form, so the same form written in two places is one entity. Nobody writes these facts. The compiler gives them for the forms it is compiling, and they hold for that compile alone, the way a deduced fact holds while its premises do. So they are in no layer, a rule reads them with no `:in`, and nothing that watches a layer ever sees one. The text itself is never stored.
+The backtick quotes the form after it: the value of this fact is the form as written, not what it would mean if it ran. The entity `form:F` is the hash of the form, so the same form written in two places is one entity. Nobody writes these facts. The compiler gives them for the forms it is compiling, and they hold for that compile alone, the way a deduced fact holds while its premises do. So they are in no layer, a rule reads them with no `:in`, and nothing that watches a layer ever sees one. The text itself is never stored.
 
 That is all a rule about syntax needs. It reads `:syntax-form` like a rule reads any relation, and the query engine runs it. Dialog has no separate machinery for macros.
 
 ## Patterns
 
-A backtick says that what follows is syntax. Inside it:
+In a rule, a quoted form can have blanks in it, and is then a pattern. Inside the backtick:
 
 - A constant matches itself. `app/greet` matches only `app/greet`.
 - A variable, `?who`, matches any one part and binds it.
 - `... ?rest` takes everything left in a run, and `... _` takes it without a name.
 - A pattern is closed: it matches only when it accounts for every part of the form.
 
-So `` `(app/greet ?who ?text) `` does not match `(app/greet person:ada "Hello" :loud)`, because nothing accounts for `:loud`. A rule that should apply to every use of a word says so with `` `(app/greet ... _) ``, which also fits a use whose parts are named, as in `(app/greet who: person:ada)`.
+So `` `(app/greet ?who ?text) `` does not match `(app/greet person:ada "Hello" :loud)`, because nothing accounts for `:loud`. A rule that should apply to every use of a word says so with `` `(app/greet ... _) ``, which fits whatever the parts are, a struct among them, as in `(app/greet {:who person:ada})`.
 
 A list pattern takes its parts in the order written, and can name what comes last:
 
