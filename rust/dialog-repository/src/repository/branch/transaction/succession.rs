@@ -74,7 +74,7 @@ pub(crate) async fn settle(
     composite: Composite,
     overlay: Ephemeral,
     staged: &Staged,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<Changes, CommitError> {
     if !staged.has_successions() {
         return Ok(staged.export());
@@ -180,7 +180,7 @@ impl ReadSettlement {
         composite: &Composite,
         overlay: &Ephemeral,
         layer: &Staged,
-        env: &Erased,
+        env: &Erased<'_>,
     ) -> Result<(), CommitError> {
         let log = layer.log();
         if self.upto >= log.len() {
@@ -455,7 +455,7 @@ pub(crate) async fn name_retracted(
     overlay: &Ephemeral,
     written: &mut Staged,
     shares: &mut [(Entity, Changes)],
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<Vec<Named>, CommitError> {
     let primary = memory_layer();
     let mut cells: Vec<(Entity, CorpusRelation, Entity)> = written

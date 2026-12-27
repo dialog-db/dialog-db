@@ -2604,7 +2604,7 @@ async fn refuse_recursion(
     metadata: Ephemeral,
     changes: &Staged,
     rules: Vec<DeductiveRule>,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<RuleGraph, CommitError> {
     let layers = || {
         let shares = changes
@@ -2687,7 +2687,7 @@ async fn without_deduced_retractions(
     metadata: Ephemeral,
     shares: Vec<(Entity, Changes)>,
     mut asked: Option<(&mut Asked, &[Entity])>,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<Vec<(Entity, Changes)>, CommitError> {
     let view = QueryEnv::over(composite.clone(), metadata.clone(), env);
     let mut kept = Vec::with_capacity(shares.len());
@@ -2737,7 +2737,7 @@ async fn stored_in(
     layer: &Entity,
     metadata: &Ephemeral,
     (the, of, is): (&CorpusRelation, &Entity, &Value),
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<bool, CommitError> {
     let mut lines = composite.sources.iter().zip(&composite.names);
     let Some((source, _)) = lines.find(|(_, name)| name.as_ref() == Some(layer)) else {

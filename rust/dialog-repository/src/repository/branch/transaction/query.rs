@@ -248,7 +248,7 @@ async fn named(
     layers: Vec<Staged>,
     composite: &mut Composite,
     overlay: &Ephemeral,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<Vec<Staged>, DialogCorpusError> {
     let through = |layer: &Staged| !layer.cells_retracted_through().is_empty();
     if !layers.iter().any(through) {

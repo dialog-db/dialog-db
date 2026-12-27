@@ -1294,6 +1294,7 @@ pub struct Failing<P> {
     inner: P,
     nodes: Arc<Mutex<HashMap<Blake3Hash, Fault>>>,
     failed: Arc<AtomicU64>,
+    fetched: Arc<AtomicU64>,
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
     refusing: Arc<Mutex<Option<(Refusal, u64)>>>,
 }
@@ -1313,6 +1314,7 @@ impl<P: Clone> Clone for Failing<P> {
             inner: self.inner.clone(),
             nodes: Arc::clone(&self.nodes),
             failed: Arc::clone(&self.failed),
+            fetched: Arc::clone(&self.fetched),
             asked: Arc::clone(&self.asked),
             refusing: Arc::clone(&self.refusing),
         }
@@ -1327,6 +1329,7 @@ impl<P> Failing<P> {
             inner,
             nodes: Arc::new(Mutex::new(HashMap::new())),
             failed: Arc::new(AtomicU64::new(0)),
+            fetched: Arc::new(AtomicU64::new(0)),
             asked: Arc::new(Mutex::new(HashSet::new())),
             refusing: Arc::new(Mutex::new(None)),
         }
@@ -1384,6 +1387,12 @@ impl<P> Failing<P> {
     pub fn failed(&self) -> u64 {
         self.failed.load(Ordering::SeqCst)
     }
+
+    /// The requests so far for a block set to fail that asked a remote for it
+    /// too, and not the local archive alone.
+    pub fn fetched(&self) -> u64 {
+        self.fetched.load(Ordering::SeqCst)
+    }
 }
 
 impl<P: dialog_common::Holds> dialog_common::Holds for Failing<P> {
@@ -1434,6 +1443,7 @@ where
             let answer: Box<dyn Any> = Box::new(answer);
             if let Ok(output) = answer.downcast::<C::Output>() {
                 self.failed.fetch_add(1, Ordering::SeqCst);
+                self.fetched.fetch_add(u64::from(!local), Ordering::SeqCst);
                 return Resume::now(*output);
             }
         }
@@ -1456,6 +1466,7 @@ where
             let answer: Box<dyn Any> = Box::new(answer);
             if let Ok(output) = answer.downcast::<C::Output>() {
                 self.failed.fetch_add(1, Ordering::SeqCst);
+                self.fetched.fetch_add(u64::from(!local), Ordering::SeqCst);
                 return Resume::now(*output);
             }
         }

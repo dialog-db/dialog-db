@@ -4930,7 +4930,8 @@ What this changes for you:
 
 - Such a save lands. The effect does not fire with it. It fires at the first
   commit through a stack at which every durable layer reads, once, over what
-  came since it last ran.
+  came since it last ran. Where a layer opens and only a block or a large value
+  of it is away, see below.
 - What its rows no longer hold by then does not fire: a fact asserted and
   retracted while the layer was away wakes nothing, nor does one whose effect
   was retracted meanwhile, and one written twice wakes it once. Where the layer
@@ -4958,13 +4959,15 @@ What this changes for you:
   is here and only such a value is not, the save lands as well, and the effect
   that asked for the value waits. It waits as a whole: a document it could read
   that wakes it meanwhile fires with it later, once. The layer goes on being
-  read and written, and other effects over it fire. A stack that met the
-  missing value asks for it again after its next sync, and one opened anew at
-  its first commit.
+  read and written, and other effects over it fire.
+- No save asks a remote again for what a waiting effect lacks, a large value or a
+  block of the layer's tree. `Stack::sync` asks for it beside its pull, with no
+  round trip more, and what does not come fails no sync. So the effect fires with
+  the first save after a sync, or after any read, that fetched it. Pulling the
+  branch by itself does not ask for it. Where the fact that needed it is
+  retracted first, the effect fires for the other documents with that save.
 - New: `Stack::waiting` lists the effects that wait, each with the layer that
-  holds it and the layers it waits for, also in a stack opened again. One that
-  waits for a large value is listed there without the layer until the first
-  commit of that stack has asked for the value.
+  holds it and the layers it waits for, also in a stack opened again.
 - A read of a large value that no store holds says which:
   `spilled value missing from store: blake3#…`.
 - `UnreadLayer` now comes out by its own variant where a commit's rules met the

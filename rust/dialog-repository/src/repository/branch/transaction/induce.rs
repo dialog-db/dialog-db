@@ -114,7 +114,7 @@ use crate::placement::{
 };
 use crate::repository::archive::TreeEnv;
 use crate::repository::branch::attributes::Declarations;
-use crate::repository::branch::induction::{Asleep, Outstanding, Stand};
+use crate::repository::branch::induction::{Asleep, Lack, Missing, Outstanding, Stand};
 use crate::repository::branch::session::{Composite, QueryEnv, shared_metadata};
 use crate::repository::source::View;
 use crate::rules::error::{Derived, Held, set_aside_cell};
@@ -621,18 +621,22 @@ where
             match $answer {
                 Ok(answer) => answer,
                 Err(error) => {
-                    let Some(waits) = $postponable() else {
+                    let Some(mut waits) = $postponable() else {
                         return Err(error);
                     };
                     // The first read to meet a block that a layer's tree
                     // lacks does not name the layer: the tree read wherever
                     // the stack reads it itself.
-                    if !is_unread(&error)
-                        && !unread_through(&given, changes, &$rule, &error, crate::erased(env))
-                            .await
-                    {
+                    let lacks = lacking(&given, changes, &error, true, crate::erased(env)).await;
+                    if lacks.is_none() && !is_unread(&error) {
                         return Err(error);
                     }
+                    waits.lacks = lacks.map(|missing| {
+                        Box::new(Lack {
+                            blocks: vec![missing],
+                            reads: take(&mut waits.reads),
+                        })
+                    });
                     tracing::warn!(
                         rule = %$rule,
                         %error,
@@ -1189,6 +1193,8 @@ where
                             true => pass.moved.clone(),
                             false => BTreeSet::new(),
                         },
+                        reads: premise_reach(&rule).indexed(),
+                        lacks: None,
                     })
                 };
                 // One that writes into a layer that does not read waits for it,
@@ -1463,9 +1469,11 @@ where
             holders,
             stand,
             moved,
+            lacks,
+            ..
         } = postponed;
         for layer in holders {
-            owing.postpone(layer, rule, stand, moved);
+            owing.postpone(layer, rule, stand, moved, lacks);
         }
     }
     Ok((induced, ticks, round, aside, asserted, owing))
@@ -1480,6 +1488,10 @@ struct Postponed {
     /// Where it was moved since then, the rules whose own rows install and
     /// withdraw nothing ([`Pass::moved`]).
     moved: BTreeSet<Entity>,
+    /// What it reads ([`Lack::reads`]).
+    reads: BTreeSet<Entity>,
+    /// What it asked for and no store answered, where that is known.
+    lacks: Option<Box<Lack>>,
 }
 
 /// The rows a round reacts to that a later commit does not find again: those
@@ -1560,53 +1572,77 @@ fn writes_unread(rule: &InductiveRule, durables: &[DurableLayer]) -> bool {
     })
 }
 
-/// Whether `error` is of a read that met a block the tree of a durable layer
-/// lacks, one that `changes` does not write into. The tree is then held as one
-/// that does not read through.
+/// What the read that failed with `error` asked for and no store answered: a
+/// block the tree of a durable layer lacks, one that `changes` does not write
+/// into. The tree is then held as one that does not read through, where the
+/// block was asked of a remote too (`fetched`).
 ///
-/// Or whether it met a value too large for its row that such a layer holds a
-/// key of. The tree reads then, so `effect` alone is held to wait for it.
-async fn unread_through(
+/// Or a value too large for its row that such a layer holds a key of. The tree
+/// reads then, and the rule that asked alone waits.
+///
+/// Where the layer was held as one that does not read before, what it was found
+/// to lack.
+async fn lacking(
     given: &Reads<'_>,
     changes: &Changes,
-    effect: &Entity,
     error: &CommitError,
+    fetched: bool,
     store: &dyn TreeEnv,
-) -> bool {
-    let Some(state) = given.state.filter(|_| !corrupt(error)) else {
-        return false;
-    };
+) -> Option<Missing> {
+    let state = given.state.filter(|_| !corrupt(error))?;
+    let unread = is_unread(error);
     let text = error.to_string();
+    let lack = |layer: &Entity, block, value| {
+        Some(Missing {
+            layer: layer.clone(),
+            block,
+            value,
+        })
+    };
     for durable in given.durables {
-        let Some(revision) = &durable.revision else {
+        let blocked = durable.blocked.as_ref().map(|(claim, _)| &claim.tree);
+        let stands = durable.revision.as_ref().map(|revision| &revision.tree);
+        let Some(tree) = blocked.or(stands) else {
             continue;
         };
+        let known = state.faulted(tree).map(|why| why.reason);
+        let text = match (unread, &known) {
+            (true, Some(known)) => known,
+            (true, None) => continue,
+            (false, _) => &text,
+        };
         // Boxed, so a commit whose reads succeed does not carry the walk.
-        if !Box::pin(state.names(&revision.tree, &text, store)).await {
+        let Some(block) = Box::pin(state.missing_block(tree, text, store)).await else {
             continue;
+        };
+        if unread {
+            return lack(&durable.layer, block, false);
         }
         if changes.iter_in().any(|(layer, ..)| *layer == durable.layer) {
-            return false;
+            return None;
         }
-        if !state.is_faulted(&revision.tree) {
+        if fetched && known.is_none() {
             let why = Unread {
                 reason: read_failure(error),
                 later: true,
             };
-            state.fault(&revision.tree, why);
+            state.fault(tree, why);
         }
-        return true;
+        return lack(&durable.layer, block, false);
+    }
+    if unread {
+        return None;
     }
     for durable in given.durables {
         let Some(revision) = &durable.revision else {
             continue;
         };
-        if Box::pin(state.holds_value(&revision.tree, &text, store)).await {
-            state.lack(effect.clone(), durable.layer.clone());
-            return true;
+        let value = Box::pin(state.missing_value(&revision.tree, &text, store)).await;
+        if let Some(value) = value {
+            return lack(&durable.layer, value, true);
         }
     }
-    false
+    None
 }
 
 /// Whether `error` says that a durable layer does not read.
@@ -1694,7 +1730,6 @@ pub(crate) trait RuleEnv:
     + Provider<Fork<RemoteSite, Resolve>>
     + Holds
     + ConditionalSync
-    + 'static
 {
 }
 
@@ -1713,7 +1748,6 @@ impl<Env> RuleEnv for Env where
         + Provider<Fork<RemoteSite, Resolve>>
         + Holds
         + ConditionalSync
-        + 'static
 {
 }
 
@@ -2642,8 +2676,7 @@ impl<'a> Dispatch<'a> {
             + Provider<dialog_corpus::Speculation>
             + Provider<Fork<RemoteSite, Resolve>>
             + dialog_common::Holds
-            + ConditionalSync
-            + 'static,
+            + ConditionalSync,
     {
         if self.view.revision().is_none() {
             return Ok(Vec::new());
@@ -2708,8 +2741,7 @@ where
         + Provider<dialog_corpus::Speculation>
         + Provider<Fork<RemoteSite, Resolve>>
         + dialog_common::Holds
-        + ConditionalSync
-        + 'static,
+        + ConditionalSync,
 {
     let stream = crate::Select::from_view(view.clone(), selector)
         .perform(env)
@@ -3104,6 +3136,15 @@ struct PremiseReach {
     unless: BTreeSet<Reach>,
     /// What positive premises reading an attribute directly read.
     direct: BTreeSet<Reach>,
+}
+
+impl PremiseReach {
+    /// All of it, as the rule indexes name it.
+    fn indexed(&self) -> BTreeSet<Entity> {
+        let reads = self.positive.iter().chain(&self.unless);
+        let reads = reads.chain(&self.direct);
+        reads.filter_map(Reach::on_entity).collect()
+    }
 }
 
 /// Delta-restricted firing: bind stimulus rows into every positive

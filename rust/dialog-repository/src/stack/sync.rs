@@ -1,22 +1,47 @@
 //! Syncing a stack: the primary pulled and pushed, and the trees it
 //! points its durable layers at carried with it.
 
+use std::collections::HashMap;
+
 use dialog_capability::{Fork, Provider};
 use dialog_corpus::Changes;
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::blob::{Import as BlobImport, Read as BlobRead};
 use dialog_effects::memory::Publish;
+use futures_util::future::{join, join_all};
 use thiserror::Error;
 
+use crate::hydrate::fetch_everywhere;
 use crate::repository::branch::resolve::resolve;
 use crate::repository::branch::transaction::probe_lines;
-use crate::stack::durable::merge;
+use crate::stack::durable::{Durables, merge};
 use crate::stack::invoke::MAX_RERUNS;
 
 use crate::{
-    CommitError, Download, PublishError, PullEnv, PullError, PushError, RemoteSite,
+    Branch, CommitError, Download, PublishError, PullEnv, PullError, PushError, RemoteSite,
     ResolveUpstreamsError, Stack, StackEnv,
 };
+
+/// Ask the remotes for what the effects of `primary` wait for, all of it at
+/// once, so that it is held here. What does not come is left: the effects go on
+/// waiting for it.
+async fn ask_lacking<Env: SyncEnv>(primary: &Branch, durables: &Durables, env: &Env) {
+    let head = primary.revision();
+    let owed = primary.owed();
+    let owed = owed.beside(primary.induction_cell(), head.as_ref(), env);
+    let Ok(Some((_, owes))) = owed.await else {
+        return;
+    };
+    let marks = owes.behind.iter().flat_map(|behind| &behind.marks);
+    let lacks = marks.filter_map(|mark| mark.lacks.as_deref());
+    let blocks = lacks.flat_map(|lack| &lack.blocks);
+    // Once each, however many effects wait for it.
+    let blocks: HashMap<_, _> = blocks.map(|it| (&it.block, it.value)).collect();
+    let archive = durables.archive();
+    let blocks = blocks.into_iter();
+    let blocks = blocks.map(|(block, value)| fetch_everywhere(env, &archive, block, value));
+    join_all(blocks).await;
+}
 
 /// What [`Stack::sync`] needs of its environment: what a stack's
 /// dispatch needs, and what a pull and a push need.
@@ -158,13 +183,17 @@ impl SyncStack<'_> {
         // that pulls nothing notes nothing, and its push asks.
         let served = (!primary.pulls().is_empty()).then(|| primary.routes().note());
         if served.is_some() {
-            let pulled = Box::pin(
+            let pull = Box::pin(
                 primary
                     .pull(self.download.clone())
                     .pointing(layers.clone())
                     .perform(env),
-            )
-            .await;
+            );
+            // What effects wait for is asked for beside it, all at once: one
+            // round trip, as the pull takes at least. What does not come fails
+            // nothing, and the next sync asks for it again.
+            let asked = Box::pin(ask_lacking(primary, &durables, env));
+            let (pulled, ()) = join(pull, asked).await;
             if let Err(error) = pulled {
                 // A pull that landed some upstreams and failed others
                 // moved the primary: the stack reads the layers where the
