@@ -954,10 +954,9 @@ impl Fixed {
 /// that head points it. Every evaluation of the poll reads this, so none
 /// sees a commit that lands between two of them (#678).
 ///
-/// The head and the memory layers are taken one after the other, so a
-/// dispatch into both on another thread can be met half done as the poll
-/// begins: every evaluation then reads that one mix, and the next poll puts
-/// it right.
+/// The head and the memory layers are taken together
+/// ([`Shown`](super::shown::Shown)), so a dispatch into both on
+/// another thread is in all of them or in none (#1910).
 struct Reading<'a> {
     /// The branch at the poll's head.
     primary: Source,
@@ -1282,21 +1281,29 @@ where
         // the primary's session store stand: a resolution that changed
         // re-evaluates, whatever else moved. When the head moved while it
         // was read, and the stack holds what the new one declares, the
-        // poll begins again at that head.
-        let (current, generation) = loop {
-            let current = self.branch.revision();
+        // poll begins again at the head there is now. A commit that lands
+        // meanwhile and declares nothing is the next poll's to find, and so
+        // is what is written into a memory line: a poll that waited for the
+        // head to rest would last as long as its writer.
+        let (current, generation, session, memories) = loop {
+            // The head and the lines as they stand together: a write into
+            // the branch and a layer is in both or in neither. Taken in
+            // place, as every poll does it, whatever changed.
+            let (current, session, memories): (_, _, Vec<(Entity, Fixed)>);
+            {
+                let _whole = self.branch.shown().whole();
+                current = self.branch.revision();
+                session = Fixed::of(self.branch.overlay());
+                memories = self
+                    .memories()
+                    .iter()
+                    .map(|(layer, memory)| (layer.clone(), Fixed::of(memory)))
+                    .collect();
+            }
             if let Some(generation) = self.resolve(env, current.as_ref()).await? {
-                break (current, generation);
+                break (current, generation, session, memories);
             }
         };
-        // What is written into a memory line while the poll reads is the
-        // next poll's to find, as a commit is.
-        let session = Fixed::of(self.branch.overlay());
-        let memories: Vec<(Entity, Fixed)> = self
-            .memories()
-            .iter()
-            .map(|(layer, memory)| (layer.clone(), Fixed::of(memory)))
-            .collect();
         let sequence = session.sequence();
         let sequences: Vec<u64> = memories
             .iter()
@@ -1634,6 +1641,10 @@ where
         env: &Env,
         head: Option<&Revision>,
     ) -> Result<bool, EvaluationError> {
+        // Asked at every poll, and there is mostly nothing to copy.
+        if self.report.is_empty() {
+            return Ok(false);
+        }
         let mut said = self.report.entries();
         said.retain(|entry| matches!(entry, Entry::LayerUnread { .. }));
         if said.is_empty() {

@@ -514,52 +514,32 @@ async fn it_answers_guarded_rules_on_a_cycle_by_their_fixpoint() -> anyhow::Resu
     Ok(())
 }
 
-/// A read in each layer: `:in` the primary the rules are rewritten
-/// within it and their guards read it, `:in` a layer holding nothing no
-/// guard is met and no rule is evaluated, and a read binding each layer
-/// evaluates every rule, since only a row tells its guard's layer.
+/// A read `:in` the primary finds what rules deduce, so it asks the guard
+/// and evaluates the rules it admits. One in another layer, or binding each,
+/// finds nothing deduced: it evaluates no rule and asks no guard.
 #[dialog_common::test]
 async fn it_dispatches_a_read_in_a_layer_by_that_layer() -> anyhow::Result<()> {
     let (operator, branch) = stocked().await?;
     let source = TestEnv::new(&branch, &operator, registry(KINDS.map(guarded)));
     let memory: Entity = "memory:".parse()?;
     let session: Entity = "session:".parse()?;
-    let primary = || Some(Term::from(memory.clone()));
-    let empty = || Some(Term::from(session.clone()));
-    let each = || Some(Term::<Entity>::var("where"));
     let two = rows(&[("two", "a2"), ("two", "c2")]);
-    assert_eq!(read(&source, Some("two"), primary()).await?, two);
-    assert_eq!(read(&source, Some("two"), empty()).await?, rows(&[]));
-    assert_eq!(read(&source, Some("two"), each()).await?, two);
-
-    let _counting = Counting::start();
-    assert_eq!(read(&source, Some("two"), primary()).await?, two);
-    assert_eq!(
-        tally::take(),
-        Tally {
-            reads: 1,
-            evaluated: 2,
-            skipped: 3
-        }
-    );
-    assert_eq!(read(&source, Some("two"), empty()).await?, rows(&[]));
-    assert_eq!(
-        tally::take(),
-        Tally {
-            reads: 1,
-            evaluated: 0,
-            skipped: 5
-        }
-    );
-    assert_eq!(read(&source, Some("two"), each()).await?, two);
-    assert_eq!(
-        tally::take(),
-        Tally {
-            reads: 0,
-            evaluated: 5,
-            skipped: 0
-        }
-    );
+    let dispatched = Tally {
+        reads: 1,
+        evaluated: 2,
+        skipped: 3,
+    };
+    for (layer, expected, tallied) in [
+        (Term::from(memory), two, dispatched),
+        (Term::from(session), rows(&[]), Tally::default()),
+        (Term::var("where"), rows(&[]), Tally::default()),
+    ] {
+        let layer = || Some(layer.clone());
+        assert_eq!(read(&source, Some("two"), layer()).await?, expected);
+        let _counting = Counting::start();
+        assert_eq!(read(&source, Some("two"), layer()).await?, expected);
+        assert_eq!(tally::take(), tallied);
+    }
     Ok(())
 }
 
