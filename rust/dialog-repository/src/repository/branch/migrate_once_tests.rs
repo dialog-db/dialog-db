@@ -24,7 +24,7 @@ use dialog_query::{
 use dialog_storage::provider::storage::{CredentialStore, NativeSpace, Storage};
 use dialog_varsig::Principal as _;
 use futures_util::channel::mpsc::unbounded;
-use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _};
+use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _, stream};
 use ruzstd::decoding::StreamingDecoder;
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -548,6 +548,42 @@ async fn it_migrates_again_what_an_older_device_pushes() -> Result<()> {
             .await?;
         let again = store.migrate(&main).await?;
         assert!(again.is_empty(), "{again:?}");
+    }
+    Ok(())
+}
+
+/// Dialog's own records are written before the migration too, as a delegation
+/// is where it is retained. The head is then one of this release, over rules
+/// that wait, and the branch still says so: where the rules ran on the earlier
+/// release and where they never did.
+#[dialog_common::test]
+async fn it_waits_for_the_migration_under_a_commit_of_its_own_records() -> Result<()> {
+    let store = Store::open(DEVICES).await?;
+    for name in ["main", "new"] {
+        let branch = store.branch(name).await?;
+        if name == "new" {
+            store.pull(&branch, &store.branch("other").await?).await?;
+        }
+        let record = Fact {
+            the: "dialog.test/record".parse()?,
+            of: "id:record".parse()?,
+            is: Value::String("kept".into()),
+        };
+        let record = [Instruction::Assert(record, Cardinality::One)];
+        let commit = branch.commit(stream::iter(record)).machinery();
+        commit.perform(&store.session).await?;
+        let again = store.branch(name).await?;
+        for branch in [&branch, &again] {
+            assert!(branch.needs_migration(&store.session).await?, "{name}");
+            let refused = store.writes(branch, "a/b", "id:one", "c").await;
+            assert!(
+                matches!(refused, Err(CommitError::NeedsMigration(_))),
+                "{name}: {refused:?}"
+            );
+        }
+        let migrated = store.migrate(&again).await?;
+        assert_eq!(migrated.rules.reinstalled.len(), 5, "{name}: {migrated:?}");
+        assert!(!again.needs_migration(&store.session).await?, "{name}");
     }
     Ok(())
 }

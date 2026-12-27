@@ -790,8 +790,8 @@ impl OwedCell {
         }
     }
 
-    /// Say, before a pull moves the head, that it brings what an earlier
-    /// release wrote. The mark was read just before, by [`settle`].
+    /// Say, before a pull or a commit that runs no rules moves the head, that
+    /// what an earlier release wrote is under it. The mark was read just before, by [`settle`].
     ///
     /// [`settle`]: Self::settle
     pub(crate) async fn await_migration<Env>(
@@ -829,7 +829,7 @@ impl OwedCell {
         }
     }
 
-    /// Whether a pull brought what an earlier release wrote since `mark`, as
+    /// Whether what an earlier release wrote came since `mark`, as
     /// [`beside`](Self::beside) last answered it.
     pub(crate) fn awaits_migration(&self, mark: Option<&Revision>) -> bool {
         let at = mark.map(|mark| mark.edition);

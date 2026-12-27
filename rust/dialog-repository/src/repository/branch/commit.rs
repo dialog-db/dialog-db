@@ -482,6 +482,12 @@ where
         };
 
         branch.save_dropped::<_, CommitError>(env).await?;
+        // This head no longer says that an earlier release wrote what it
+        // builds on, whose rules have yet to be migrated.
+        let older = built_on.as_ref().is_some_and(stored_before);
+        if older {
+            owed.await_migration(branch.induction_cell(), env).await?;
+        }
         if let Err(lost) = head.publish(revision.clone(), env).await {
             return match (lost, merging) {
                 (lost @ PublishError::VersionMismatch { .. }, Some(base)) => {
@@ -490,7 +496,9 @@ where
                 (lost, _) => Err(lost.into()),
             };
         }
-        owed.pass(&revision);
+        if !older {
+            owed.pass(&revision);
+        }
 
         // Seed the memos with what was just published: the next commit's
         // skip-table walk starts at this very record, and later pulls

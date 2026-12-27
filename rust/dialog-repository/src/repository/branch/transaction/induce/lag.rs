@@ -340,10 +340,11 @@ pub(crate) async fn arrivals<'a, Env: RuleEnv>(
 }
 
 /// Whether the rules an earlier release stored have yet to be migrated on a
-/// branch whose rules last ran at `mark`: that release ran them, or wrote the
-/// `head` where they never ran, or a pull brought a head it wrote since.
+/// branch whose rules last ran at `mark`: that release ran them or wrote the
+/// `head`, or what it wrote came since, by a pull or under a commit that ran
+/// no rules.
 pub(crate) fn awaits_migration(owed: &OwedCell, mark: Option<&Revision>, head: &Revision) -> bool {
-    stored_before(mark.unwrap_or(head)) || owed.awaits_migration(mark)
+    stored_before(head) || mark.is_some_and(stored_before) || owed.awaits_migration(mark)
 }
 
 /// Whether `at` was minted by a release before this one: at format level 0.
