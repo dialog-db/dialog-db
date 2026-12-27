@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Who a person is across their devices is called a persona
 
-For [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
+[#2078](https://github.com/dialog-db/dialog-db/pull/2078), for [#2035](https://github.com/dialog-db/dialog-db/issues/2035).
 
 The code called it an account, which reads as something a server keeps. It
 is a key: a top-level vault, which a peer on each device acts for.
