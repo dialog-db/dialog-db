@@ -2669,6 +2669,22 @@ rested on what this session had seen gave one document two verdicts.
 Restoring the clauses from the branch instead would let a rule a peer
 wrote refuse a local read that has an answer.
 
+### A list can write again what its page writes
+
+Fixes [#1954](https://github.com/dialog-db/dialog-db/issues/1954). A view
+whose page and list both write `?t`, `[:main [:b ?t] [:ul ... #{[:li ?t ?n]}]]`,
+was accepted and drew nothing at all as soon as the list had a row.
+
+What this changes for you:
+
+- **Results differ: such a page is there, with its rows**, fresh and live, at
+  any depth, and a change of `?t` changes every place that writes it.
+- `view::lower::reduce` names what a level gathers by its depth
+  (`view::lower::gathered`), where it had the variable's own name.
+
+Why: a level is joined with the one inside it on the names they share, and a
+value was compared with the list of the values gathered under the same name.
+
 ### Breaking: the rows of a view are what they show, whatever leads to them
 
 [#1450](https://github.com/dialog-db/dialog-db/pull/1450), fixes

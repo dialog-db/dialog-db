@@ -33,7 +33,7 @@ use dialog_repository::{
 };
 use futures_util::stream::{self, StreamExt as _};
 
-use super::lower::{Level, LowerError, Lowered, Nested, column, nest};
+use super::lower::{Level, LowerError, Lowered, Nested, column, gathered, nest};
 use super::mount::{
     Broadcast, Chain, Frame, Holes, LevelBatch, LevelChange, LevelRow, LevelSnapshot, RowKey,
 };
@@ -462,7 +462,7 @@ impl Kept {
             return Ok(holes);
         }
         for hole in &self.levels[depth].holes {
-            match folded.get(&column(&hole.field)) {
+            match folded.get(&gathered(depth - self.above(), &hole.field)) {
                 Some(value) => {
                     let order = self
                         .order

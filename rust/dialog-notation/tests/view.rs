@@ -3534,6 +3534,85 @@ async fn it_compares_a_row_with_what_the_page_determines() -> Result<()> {
     Ok(())
 }
 
+/// A list writes again what the page writes: each row shows it, as with the
+/// page not writing it.
+#[dialog_common::test]
+async fn it_writes_in_a_row_what_the_page_writes_too() -> Result<()> {
+    let facts = r#"(assert (page:1 :s/title "Home")) (assert (page:1 :s/by a:1))
+        (assert (a:1 :s/name "ann")) (assert (a:1 :s/tag* "x")) (assert (a:1 :s/tag* "y"))"#;
+    let read = [
+        "(?p :s/title ?t)",
+        "(?p :s/by ?a)",
+        "(?a :s/tag* ?g)",
+        "(?a :s/name ?n)",
+    ];
+    for (page, own) in [
+        ("", ""),
+        ("[:b ?t]", "<b>Home</b>"),
+        ("[:b ?a]", "<b>a:1</b>"),
+    ] {
+        for (row, shows) in [
+            ("[:i ?t] ?g", ["<i>Home</i>x", "<i>Home</i>y"]),
+            ("[:i ?a] ?g", ["<i>a:1</i>x", "<i>a:1</i>y"]),
+        ] {
+            let view = format!("(?view = [:main {page} [:div ... #{{[:p {row}]}}]])");
+            let rows: String = shows.iter().map(|row| format!("<p>{row}</p>")).collect();
+            let drawn = format!("<main>{own}<div>{rows}</div></main>");
+            finds_in(facts, &[&read[..], &[&view]].concat(), &drawn).await?;
+        }
+    }
+    Ok(())
+}
+
+/// What the page, a list and a list inside its rows all write changes in all
+/// three places while the page is live, from no data on.
+#[dialog_common::test]
+async fn it_changes_what_three_levels_write_in_all_of_them() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    write(&mut notebook, model::DOC).await?;
+    let body = [
+        "(?p :s/title ?t)",
+        "(?p :s/has* ?r)",
+        "(?r :s/name ?n)",
+        "(?r :s/tag* ?g)",
+        "(?view = [:main [:b ?t] [:ul ... #{[:li ?t ?n [:ol ... #{[:li ?t ?n ?g]}]]}]])",
+    ];
+    let mut page =
+        model::page(&notebook, &body.map(String::from)).map_err(|why| anyhow::anyhow!("{why}"))?;
+    for (change, drawn) in [
+        ("(assert (e:1 :s/name \"den\"))", ""),
+        (
+            "(assert (page:1 :s/title \"Home\"))",
+            "<main><b>Home</b><ul></ul></main>",
+        ),
+        (
+            "(assert (page:1 :s/has* e:1))",
+            "<main><b>Home</b><ul><li>Homeden<ol></ol></li></ul></main>",
+        ),
+        (
+            "(assert (e:1 :s/tag* \"x\"))",
+            "<main><b>Home</b><ul><li>Homeden<ol><li>Homedenx</li></ol></li></ul></main>",
+        ),
+        (
+            "(assert (page:1 :s/title \"Away\"))",
+            "<main><b>Away</b><ul><li>Awayden<ol><li>Awaydenx</li></ol></li></ul></main>",
+        ),
+        (
+            "(assert (e:1 :s/name \"loft\"))",
+            "<main><b>Away</b><ul><li>Awayloft<ol><li>Awayloftx</li></ol></li></ul></main>",
+        ),
+        (
+            "(retract (e:1 :s/tag* \"x\"))",
+            "<main><b>Away</b><ul><li>Awayloft<ol></ol></li></ul></main>",
+        ),
+    ] {
+        write(&mut notebook, change).await?;
+        page.step(&notebook).await?;
+        assert_eq!(model::canon(&page.html()), model::canon(drawn), "{change}");
+    }
+    Ok(())
+}
+
 /// Two lists of a room that the rule names have nothing to do with each
 /// other, though both begin at it: one is empty and the other is not. What
 /// is asked of the room alone is asked by the page.
