@@ -743,7 +743,7 @@ where
             .record_base::<_, PushError>(
                 target,
                 revision.tree.clone(),
-                revision.version(),
+                (revision.version(), None),
                 revision.version(),
                 None,
                 env,

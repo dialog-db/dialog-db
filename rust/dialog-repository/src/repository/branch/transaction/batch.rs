@@ -2155,7 +2155,7 @@ where
     ))
     .await?;
     // The publish takes these out of the overlay.
-    let withdrawn = overlay_retractions(&written, view.to_source().overlay());
+    let withdrawn = overlay_retractions(&written, view.overlay());
     if let Some(asked) = &mut asked {
         for named in through {
             asked.named(named);
