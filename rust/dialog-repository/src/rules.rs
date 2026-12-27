@@ -758,7 +758,7 @@ struct RuleCacheInner {
     /// primary and its durable layers share this cache and each line has
     /// a head of its own, so one slot would be taken by each line in
     /// turn and every dispatch would scan them all again.
-    footprints: VecDeque<(Revision, TriggerFootprint)>,
+    footprints: VecDeque<(Revision, Arc<TriggerFootprint>)>,
     /// A superset of the identifiers the committed
     /// `dialog.attribute/revoked` facts name, each set as of a head, the
     /// latest last: at most [`FOOTPRINTS`]. Scanned from a head's tree
@@ -1944,7 +1944,7 @@ impl RuleCache {
 
     /// The committed trigger footprint if scanned at `head`; `None` if
     /// absent or stale.
-    pub(crate) fn footprint(&self, head: &Revision) -> Option<TriggerFootprint> {
+    pub(crate) fn footprint(&self, head: &Revision) -> Option<Arc<TriggerFootprint>> {
         // The latest first, and by tree before the whole revision: a miss
         // (every commit's new head) is then a hash compare per slot.
         self.inner
@@ -1957,7 +1957,7 @@ impl RuleCache {
     }
 
     /// Record the committed trigger footprint at `head`.
-    pub(crate) fn record_footprint(&self, head: Revision, footprint: TriggerFootprint) {
+    pub(crate) fn record_footprint(&self, head: Revision, footprint: Arc<TriggerFootprint>) {
         let mut inner = self.inner.write();
         inner
             .footprints
