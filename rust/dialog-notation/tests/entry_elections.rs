@@ -9,6 +9,8 @@
 //! of the key by a relation of its name. What a rule concludes for an entry
 //! is no fact of that relation, so only where no rule concludes one.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context as _, Result, ensure};
 use dialog_corpus::{Cardinality, Changes, Statement as _, Update as _, Value};
 use dialog_notation::syntax_rules::StoredRules;
@@ -139,6 +141,7 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
     let (operator, peer) = test_session_with_peer().await;
     let mut differ = Vec::new();
     let mut read = 0;
+    let mut joined = 0;
     let mut concluded = 0;
     for seed in 0..24 {
         let mut dice = Dice(seed * 7_919 + 1);
@@ -195,6 +198,39 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
             let one = rows(&stacks[1], &author, &one, &operator).await?;
             concluded += one.iter().filter(|row| row.contains("x:said")).count();
         }
+        // Two entries joined are read side by side, each in the order of its
+        // entities: one out of order would lose rows.
+        for claim in ["f", "n", "w"] {
+            for within in ["", " :in _"] {
+                let keys = match claim {
+                    "w" => ["\"k1\"", "\"k2\""],
+                    _ => [":k1", ":k2"],
+                };
+                let mut held: Vec<BTreeMap<String, usize>> = Vec::new();
+                for key in keys {
+                    let one = format!("(select (?x :m/{claim} {{{key} ?v}}{within}))");
+                    let mut each = BTreeMap::new();
+                    for row in rows(&stacks[1], &author, &one, &operator).await? {
+                        let of = row.split(' ').next().unwrap_or_default().to_string();
+                        *each.entry(of).or_default() += 1;
+                    }
+                    held.push(each);
+                }
+                let both = held[0]
+                    .iter()
+                    .map(|(of, n)| n * held[1].get(of).unwrap_or(&0));
+                let both: usize = both.sum();
+                let [one, other] = keys;
+                let join = format!(
+                    "(select (?x :m/{claim} {{{one} ?v}}{within}) (?x :m/{claim} {{{other} ?w}}{within}))"
+                );
+                let found = rows(&stacks[1], &author, &join, &operator).await?.len();
+                joined += found;
+                if found != both {
+                    differ.push(format!("seed {seed} {join}: {found} rows, expected {both}"));
+                }
+            }
+        }
         for within in ["", " :in _", " :in memory:kept", " :in session:", " :in ?l"] {
             for claim in ["f", "n", "t", "w"] {
                 let whole = format!("(select (?x :m/{claim} {{?k ?v}}{within}))");
@@ -243,5 +279,6 @@ async fn it_elects_for_one_key_what_the_whole_collection_elects() -> Result<()> 
         "the rules conclude entries the reads see"
     );
     assert!(read > 1_000, "{read} rows are read");
+    assert!(joined > 200, "{joined} rows are joined");
     Ok(())
 }

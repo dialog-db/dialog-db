@@ -1170,14 +1170,19 @@ impl MergeInput {
 
     /// Whether `row` pins what an attribute concept read reads: its value,
     /// or a collection's key, is a constant or a variable the row binds.
+    ///
+    /// A key written out pins nothing where the read is ranged by it
+    /// ([`ConceptQuery::reads_one_entry`]): it reads what a read of the
+    /// relation of that entry's name does, and merges as that one does.
     fn relation_pinned(query: &ConceptQuery, row: &Match) -> bool {
         let Some((name, _)) = query.predicate.attribute_field() else {
             return false;
         };
-        [name.to_string(), The::key_operand(name)]
-            .iter()
-            .filter_map(|operand| query.terms.get(operand))
-            .any(|term| row.contains(term))
+        let pins = |operand: &str| {
+            let term = query.terms.get(operand);
+            term.is_some_and(|term| row.contains(term))
+        };
+        pins(name) || (pins(&The::key_operand(name)) && !query.reads_one_entry())
     }
 
     /// What this input reads given a row's bindings, for a stored scan;

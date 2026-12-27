@@ -35,6 +35,7 @@ const ENTRIES: usize = 20_000;
 const CLAIMS: &str = "
 (claim :m/e* :the xyz.m.e :as {keyword natural})
 (claim :m/k7* :the xyz.m.e/k7 :as natural)
+(claim :m/k8* :the xyz.m.e/k8 :as natural)
 (claim :m/none* :the xyz.m.e/none :as natural)
 (claim :m/b* :the xyz.m/b :as natural)
 (claim :c/by-key* :the xyz.c/by-key :as {:b natural :v natural})
@@ -45,7 +46,7 @@ const CLAIMS: &str = "
 
 /// The same read by the entry's key and by the relation of its name, of the
 /// entity `X` and of every layer, with how many rows it answers.
-const READS: [(&str, &str, usize); 8] = [
+const READS: [(&str, &str, usize); 9] = [
     ("(X :m/e* {:k7 ?v} IN)", "(X :m/k7* ?v IN)", 1),
     ("(X :m/e* {:k7 7} IN)", "(X :m/k7* 7 IN)", 1),
     ("(X :m/e* {:none ?v} IN)", "(X :m/none* ?v IN)", 0),
@@ -68,6 +69,11 @@ const READS: [(&str, &str, usize); 8] = [
     (
         "(?x :m/b* 1 IN) (?x :m/e* {:k7 ?v} IN)",
         "(?x :m/b* 1 IN) (?x :m/k7* ?v IN)",
+        2,
+    ),
+    (
+        "(?x :m/e* {:k7 ?v} IN) (?x :m/e* {:k8 ?w} IN)",
+        "(?x :m/k7* ?v IN) (?x :m/k8* ?w IN)",
         2,
     ),
 ];
@@ -112,7 +118,7 @@ fn facts(changes: &mut Changes, at: usize, layers: usize, site: Held) -> Result<
         )
     }));
     // What a rule of two premises joins lies in one layer.
-    let joined = |the: &str| ["xyz.m/b", "xyz.m.e/k7"].contains(&the);
+    let joined = |the: &str| ["xyz.m/b", "xyz.m.e/k7", "xyz.m.e/k8"].contains(&the);
     for (place, (the, of, is)) in held.into_iter().enumerate() {
         let holds = if joined(&the) { 0 } else { place % layers };
         if holds != at {

@@ -1493,6 +1493,12 @@ impl ConceptQuery {
         fields.filter_map(bound).collect()
     }
 
+    /// Whether this reads one entry of a collection, by a key written out,
+    /// and scans that entry alone.
+    pub(crate) fn reads_one_entry(&self) -> bool {
+        !self.entry_bounds().is_empty()
+    }
+
     /// The rows of this read for each of `rows`, each read by a plan of its
     /// own that ranges its collections' scans by the bounds that row binds
     /// ([`relative_bounds`](Self::relative_bounds), with the constant ones of
