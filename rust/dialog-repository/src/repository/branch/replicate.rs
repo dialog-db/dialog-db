@@ -805,6 +805,14 @@ mod tests {
         pin_mut!(events);
         next(&mut events).await?;
 
+        // Where the upstream stood as the watch began is read here: it would
+        // be pulled after the refused head otherwise, and hide that nothing
+        // else pulls it.
+        for _ in 0..50 {
+            assert!(poll_once(&mut events.next()).await.is_none(), "it rests");
+            time::sleep(Duration::from_millis(10)).await;
+        }
+
         // The pull waits for the lock behind the commit, which so lands
         // between the pull's reading of the head and its moving it. A pull
         // that had not read it yet lands, and the race is set up again.
