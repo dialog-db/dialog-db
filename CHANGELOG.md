@@ -2501,6 +2501,12 @@ What this changes for you:
   have an answer that the analysis does not see: a rule that wraps the one
   value of a relation beside one that takes it out again, or rules of one
   keyed collection that meet under different keys.
+  Two programs of [#1882](https://github.com/dialog-db/dialog-db/pull/1882)
+  are of the last kind. Beside
+  `(deduce (?p :r/best {"y" ?v}) (?p :r/best {"x" ?v}) (unless (?p :r/c ?v)))`,
+  `(deduce (?p :r/best {?k ?v}) (?p :p/key ?k) (?p :r/c ?v))` is refused, and
+  so is a rule that derives an entry of `:r/best` from `:r/b` where `:r/b` is
+  derived from `:r/c`. A branch that holds one already keeps it, set aside.
 - A loop the branch holds already, from a peer or from an older release,
   refuses no commit: neither one of unrelated facts and rules, nor one that
   saves a rule of it again, nor the one that takes it out. A rule of it is set
