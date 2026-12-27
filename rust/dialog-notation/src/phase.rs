@@ -359,6 +359,27 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
     }
 }
 
+/// `head`, a fact, with the value a fold of it picks one of in place of the
+/// fold, `(max {:at ?at :item ?i} :by ?at)`: what the fact holds, whichever
+/// of them the fold picks.
+pub(crate) fn concluded(head: &Syntax) -> Syntax {
+    if let Some(of) = crate::primitive::picked(head) {
+        return of.clone();
+    }
+    match head {
+        Syntax::Application(operator, operand) if head.applies().is_none() => {
+            let mut operand = operand.clone();
+            operand
+                .items
+                .iter_mut()
+                .chain(operand.terms.values_mut())
+                .for_each(|part| *part = concluded(part));
+            Syntax::Application(operator.clone(), operand)
+        }
+        _ => head.clone(),
+    }
+}
+
 /// The variable a read's value elects by, `?n` of `(max ?n)` or `(min
 /// ?n)`: what a read elects by, one value a subject. Any other value,
 /// `(last ?n)` and an elector of anything but a variable among them,
