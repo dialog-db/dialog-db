@@ -34,9 +34,9 @@ const COUNT: &str = "
 
 /// The same, of the items that have a tag, whatever it is.
 const TAGGED: &str = r#"
-(claim (:grocery/shop entity) :demo.grocery/shop)
-(claim (:grocery/tag* text) :demo.grocery/tag)
-(claim (:grocery/total natural) :demo.grocery/total)
+(claim :grocery/shop :the demo.grocery/shop :as entity)
+(claim :grocery/tag* :the demo.grocery/tag :as text)
+(claim :grocery/total :the demo.grocery/total :as natural)
 (assert (item:a :grocery/shop shop:x)) (assert (item:a :grocery/tag* "m"))
 (assert (item:b :grocery/shop shop:x)) (assert (item:b :grocery/tag* "m"))
 (deduce {:when #{(?i :grocery/shop ?s) (?i :grocery/tag* _)}
