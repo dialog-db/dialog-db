@@ -136,6 +136,7 @@ use std::fmt::Display;
 use std::iter::once;
 use std::mem::take;
 use std::ops::Range;
+use std::pin::pin;
 use std::slice::from_ref;
 use std::sync::LazyLock;
 use trigger::{Stimulus, Trigger, arrivals_undone, before, fire_triggered, triggered_matches};
@@ -1322,34 +1323,42 @@ where
                     }
                     (true, None) => fire(&rule, transient_head, &view, &mut emits).await,
                     (true, Some(trigger)) => {
-                        let before = trigger.derived(&expanded).then(|| match &previous {
-                            Some((view, landing)) => before(view, *landing),
-                            None => {
-                                arrivals_undone(&view, composite, stimulus.placed(arrived), dated)
+                        let (view, previous) = (&view, &previous);
+                        let undone = trigger.derived(&expanded);
+                        // Boxed, with the state before it, so a commit that
+                        // fires none does not carry them.
+                        Box::pin(async {
+                            let before = undone.then(|| match previous {
+                                Some((view, landing)) => before(view, *landing),
+                                None => {
+                                    let arrived = stimulus.placed(arrived);
+                                    arrivals_undone(view, composite, arrived, dated)
+                                }
+                            });
+                            let fired = pin!(fire_triggered(
+                                &rule,
+                                trigger,
+                                transient_head,
+                                stimulus,
+                                view,
+                                before.as_ref(),
+                                &mut emits,
+                            ));
+                            // The commit reads the cells it writes itself once
+                            // its rules have run. They are read beside the
+                            // first firing that reads the tree, which waits
+                            // for none.
+                            let own = pin!(async {
+                                if round == 1 {
+                                    lag::landing(&dispatch.view, changes, env).await;
+                                }
+                            });
+                            match future::select(own, fired).await {
+                                Either::Left(((), fired)) => fired.await,
+                                Either::Right((fired, _)) => fired,
                             }
-                        });
-                        // Boxed, so a commit that fires none does not carry it.
-                        let fired = Box::pin(fire_triggered(
-                            &rule,
-                            trigger,
-                            transient_head,
-                            stimulus,
-                            &view,
-                            before.as_ref(),
-                            &mut emits,
-                        ));
-                        // The commit reads the cells it writes itself once its
-                        // rules have run. They are read beside the first
-                        // firing that reads the tree, which waits for none.
-                        let own = Box::pin(async {
-                            if round == 1 {
-                                lag::landing(&dispatch.view, changes, env).await;
-                            }
-                        });
-                        match future::select(own, fired).await {
-                            Either::Left(((), fired)) => fired.await,
-                            Either::Right((fired, _)) => fired,
-                        }
+                        })
+                        .await
                     }
                     (false, None) => {
                         fire_seeded(&rule, transient_head, &assert_rows, &view, &mut emits).await
@@ -1581,7 +1590,8 @@ async fn unread_through(
         let Some(revision) = &durable.revision else {
             continue;
         };
-        if !state.names(&revision.tree, &text, store).await {
+        // Boxed, so a commit whose reads succeed does not carry the walk.
+        if !Box::pin(state.names(&revision.tree, &text, store)).await {
             continue;
         }
         if changes.iter_in().any(|(layer, ..)| *layer == durable.layer) {
