@@ -797,7 +797,7 @@ async fn it_refuses_a_number_tied_to_a_read_that_cannot_hold_it_in_every_form() 
         "(?p :a/i ?x) (3.5 = ?x)",
         "(?p :a/i ?x) (?x = ?y) (?y = 3.5)",
         "(?p :a/i ?x) (?y = 3.5) (?x = ?y)",
-        "(?p :a/i ?x) (?x = 3.5) ({:of ?x :with 1} math/sum ?r)",
+        "(?p :a/i ?x) (?x = 3.5) ({:of ?x :with 1} math-sum ?r)",
         "(?p :a/n ?x) (?x = 2.5)",
         "(?p :a/n ?x) (?x = -3)",
         "(?p :s/n8 ?x) (?x = 300)",

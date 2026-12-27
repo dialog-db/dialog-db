@@ -2,7 +2,7 @@
 //!
 //! Two rules that conclude different forms of one form are warned of until
 //! a member says that both are meant, `(assert (rule:A
-//! :syntax/approved-with* rule:B))`. It is a fact of the space like any
+//! :syntax-approved-with* rule:B))`. It is a fact of the space like any
 //! other: whoever may write writes it, every replica that syncs has it, and
 //! it covers the two rules wherever they meet and whichever of them it
 //! names first. A rule is named by its entity, so an edited rule is another
@@ -14,7 +14,7 @@
 //! that names no rule approves nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_corpus::{Entity, Relation, Selector, Value};
@@ -22,10 +22,12 @@ use dialog_query::stream::TryStreamExt as _;
 use dialog_repository::Branch;
 use futures_util::future::try_join_all;
 
+use super::checked::relations;
 use super::spelling::Kept;
 use crate::live::Reader;
+use crate::phase::claim::Relations;
 use crate::phase::core::Kind;
-use crate::{Error, Syntax, phase};
+use crate::{Analyzer, Error, Syntax, phase};
 
 /// The approvals the forms of a compile are held to: those a branch
 /// stores, and those written beside the forms. They are read only once two
@@ -37,6 +39,10 @@ pub struct Approvals<'a> {
     /// whether the two are approved, the first named first.
     written: BTreeMap<(Entity, Entity), bool>,
     read: Mutex<BTreeMap<Entity, Vec<Entity>>>,
+    /// The text the forms are of, checked by the analyzer: what a name the
+    /// text writes means.
+    text: Option<(&'a Analyzer, &'a [Syntax])>,
+    document: OnceLock<Relations>,
 }
 
 impl<'a> Approvals<'a> {
@@ -59,6 +65,19 @@ impl<'a> Approvals<'a> {
             }
         }
         self
+    }
+
+    /// These, for forms of the text `trees`, which `analyzer` checks.
+    pub(super) fn for_text(mut self, analyzer: &'a Analyzer, trees: &'a [Syntax]) -> Self {
+        self.text = Some((analyzer, trees));
+        self
+    }
+
+    /// The claims in force where the forms are written, found once a rule asks:
+    /// `None` for forms of no text.
+    pub(super) fn document(&self) -> Option<&Relations> {
+        let (analyzer, trees) = self.text?;
+        Some(self.document.get_or_init(|| relations(analyzer, trees)))
     }
 
     /// The approvals among `rules`, each as the fact names its two. What is
@@ -170,7 +189,7 @@ pub(super) fn unwritten(made: &Syntax, written: &Syntax, names: &BTreeSet<String
 }
 
 /// Each part of `form` that names one of `names` and is said by a word, with
-/// the nearest word around it: `assert` and `(rule:A :syntax/approved-with*
+/// the nearest word around it: `assert` and `(rule:A :syntax-approved-with*
 /// rule:B)`, a member of a set by itself. Gives whether `form` names one
 /// that no word in it says.
 fn saying<'a>(

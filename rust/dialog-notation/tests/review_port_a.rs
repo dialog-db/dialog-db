@@ -206,15 +206,15 @@ async fn it_refuses_every_spelling_of_a_deduction_saying_where_its_conclusion_go
             Some(":memory"),
         ),
         (
-            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(session:x claim/one {:the :xyz.mail/body :of ?d :is ?t})}})",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(session:x claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
             Some("session:x"),
         ),
         (
-            "(deduce {:when #{(?d :doc/title ?t) (?d :doc/layer ?l)} :assert #{(?l claim/one {:the :xyz.mail/body :of ?d :is ?t})}})",
+            "(deduce {:when #{(?d :doc/title ?t) (?d :doc/layer ?l)} :assert #{(?l claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
             Some("?l"),
         ),
         (
-            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(channel:outbox claim/one {:the :xyz.mail/body :of ?d :is ?t})}})",
+            "(deduce {:when #{(?d :doc/title ?t)} :assert #{(channel:outbox claim-one {:the :xyz.mail/body :of ?d :is ?t})}})",
             None,
         ),
         (

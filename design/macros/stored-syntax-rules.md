@@ -88,14 +88,14 @@ names is known when the rule is stored, and it stands in the value.
    member of a set that holds a variable is given a place of its own in the
    graph #1696 numbers, and so is the premise that holds the set. Both are left
    out of the final numbers. No value without such a set changes.
-7. **A name in an expansion is stored as written. [mine]** `:app/greeting` in
-   the template is resolved where the form is used, as it is today for a rule
-   in the same text. A relation the rule itself reads or concludes is resolved
-   when the rule is stored. Not taken: resolving inside the template, which
-   would need the template's meaning before it is compiled. What the other
-   way takes is worked out in `template-names.md`.
+7. **A name in an expansion is stored as written, with what its author's claim
+   says of it beside it.** `:app/greeting` in the template stays in the
+   template, and the rule's `:names` keeps the relation, whether it is of many
+   values and the type. A name the author claims nowhere has no entry and is
+   resolved where the form is used. How, and what was not taken, is in
+   `template-names.md`.
 8. **The relations of syntax a rule reads are indexed, the ones it concludes are
-   not. [mine]** A rule that reads `:syntax/expansion` and names no operator is
+   not. [mine]** A rule that reads `:syntax-expansion` and names no operator is
    found by that read alone, so it is looked up with every form.
 9. **A rule is found by operator, then to a fixpoint: [mine]** for each relation
    a rule concludes, the rules that conclude it and the rules that read it; for
@@ -104,12 +104,16 @@ names is known when the rule is stored, and it stands in the value.
    into an expansion.
 10. **A rule for an operator of Dialog's own is refused at the commit, and a
     peer's is set aside.** One with no namespace is such an operator
-    (specification 001). So is one under `claim/`, `collection/`, `dialog/`,
-    `math/`, `syntax/`, `text/` or `view/` **[mine]**: a review stored a rule for
-    `view/html`, and every view of every document of the space was gone with
-    nothing said. No rule is looked up for such an operator either. Not taken:
-    reserving `view/` alone, since reserving another later would set aside rules
-    that worked.
+    (specification 001), and so is one under `dialog/`, which the first is short
+    for **[his, 2026-12-26]**: "reserving un-namespaced and dialog namespaced
+    names for dialog and make user land use others". This replaces seven
+    namespaces that were reserved (`claim/`, `math/`, `view/` and others).
+    `view/html` is a library's name by the same rule ("a library like any other
+    third party library") and stays refused all the same while it is not a rule
+    **[mine]**: a review stored a rule for it, and every view of every document of
+    the space was gone with nothing said. A word a host registers a display for
+    (`view/tui`) is left to that host, and is open everywhere else **[mine]**. No
+    rule is looked up for any of these.
 11. **What cannot be read is set aside, a newer version too.
     [his, 2026-12-25 20:39Z]** Every other rule keeps working, and the operator's rules that this
     release can read still apply. `SyntaxRules::unread` says which rules an
@@ -252,6 +256,8 @@ Asked by the review thread. The tests are in
   that". So nothing here waits for it. The programs and numbers are in
   `cold-start/`. Held by `it_loads_a_page_first_in_the_trips_of_0_5`
   (`dialog-soak`), where the load that takes one more is a number of its own.
+  Tried since: `cold-start/ahead.md`, which saves these trips and stores nothing
+  differently.
 - **Round trips of checking a document.** Measured with 300 other rules stored.
   A document whose operators are all Dialog's own: none, held or cold
   (`table.clj` with its views). A form of one operator, held: none. The same on
@@ -290,7 +296,7 @@ sets that rule aside and warns, and every other rule goes on.
 | `(keyword ?x)`, `(list ?x)`, `(map ?x)` and the rest | a premise of a word and a variable, the word one of nine kinds of node | small |
 | `(?f :app.do/part* (distinct ?p))` | `distinct` and `count` where a premise reads a relation, as they stood in a conclusion. Counted among the folds when a cycle is looked for | small |
 | `` `(?t :todo/done true :todo/rank 1) `` | a set directly under a quasiquote, which is what a fact of several relations is. `` `#{... ?facts} `` with it | small |
-| `(refusal ?part "why" :app/code)` | nothing: it is stored as the fact it is, `(?f :syntax/error* {:at ?part :reason "why" :code :app/code})`. The driver learned the code | small, none of it here |
+| `(refusal ?part "why" :app/code)` | nothing: it is stored as the fact it is, `(?f :syntax-error* {:at ?part :reason "why" :code :app/code})`. The driver learned the code | small, none of it here |
 
 A form that several rules refuse has a code only where all say the same one.
 
@@ -318,5 +324,5 @@ are refused together, and with no part in it, take part as before.
   ordinary rule's is, which `check` warns of there. What names an ordinary rule is
   `@name`, a fact `dialog.meta/name` about it. A macro does not take `@name` yet,
   so a warning tells a stored one by the relation it concludes and its entity.
-- **A cycle through `:syntax/expansion*`** is not looked for. The driver refuses a
+- **A cycle through `:syntax-expansion*`** is not looked for. The driver refuses a
   rule that reads that relation, so such a rule is set aside alone.

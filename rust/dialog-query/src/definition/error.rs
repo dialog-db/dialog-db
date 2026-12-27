@@ -19,7 +19,7 @@ pub enum Part {
     Write,
     /// The layer of a fact.
     Layer,
-    /// How a write stands beside other values: `claim/one` or `claim/many`.
+    /// How a write stands beside other values: `dialog/claim-one` or `dialog/claim-many`.
     WritePick,
     /// The relation of a fact.
     Relation,
@@ -35,6 +35,8 @@ pub enum Part {
     Rest,
     /// `(count ?0)`.
     Fold,
+    /// What stands under `:names`.
+    Names,
 }
 
 impl fmt::Display for Part {
@@ -50,7 +52,7 @@ impl fmt::Display for Part {
                 "a layer: a name such as `:memory`, `_` or a variable. A conclusion of a \
                  `deduce` has `_`, and a write of an `induce` has not"
             }
-            Part::WritePick => "`claim/one` or `claim/many`, the two a write has",
+            Part::WritePick => "`dialog/claim-one` or `dialog/claim-many`, the two a write has",
             Part::Relation => "a relation, `:domain/name` or `{:domain … :name … :by :position}`",
             Part::Attribute => "the name of a relation, `:domain/name`",
             Part::Term => "a term: `?0`, `_`, `(type ?0)`, `(type _)`, `(integer 4)` or a constant, a type being a word such as \
@@ -60,6 +62,7 @@ impl fmt::Display for Part {
             }
             Part::Key => "a key of a record, a constant that is no composite, or one variable or `_` under a quasiquote",
             Part::Rest => "`...` before the last item, with a variable or `_` after it, or `{?0 ?1}` in a map under a quasiquote",
+            Part::Names => "what the names of a rule mean, `{:app/name #{{:the … :many … :type …}}}`: a map of at least one name, with no `*` and no `!`, to the set of its claims, and left out where there is none",
             Part::Fold => {
                 "a fold of a variable, `(count ?0)`, `(distinct ?0)` or `(list ?0 by ?1)`, and none \
                  in a retraction"
@@ -311,9 +314,11 @@ pub enum Unsayable {
     /// A read of the cause of a claim.
     #[error("it reads the cause of a claim")]
     Cause,
-    /// A read across every layer.
-    #[error("it reads every layer, and names none")]
-    EveryLayer,
+    /// A read of a field in the layer a slot names, with the slot left
+    /// unbound: it reads the facts stored in each layer, which `_` does not
+    /// say, since `_` reads what rules conclude too.
+    #[error("it reads a field in each layer, and binds no variable to the layer")]
+    UnboundLayer,
     /// A layer that is no entity.
     #[error("{0} is no layer")]
     Layer(String),
