@@ -420,10 +420,10 @@ async fn it_refuses_a_fact_of_several_relations_in_a_rule_about_syntax() -> Resu
         "(unless (?f :m/c* 3 :m/a* 5))",
     ] {
         let checked = driven::check(&dialog_notation::Analyzer::new()?, &rule(unless)).await?;
-        let refused: Vec<String> = checked.refusals().map(|said| format!("{said:?}")).collect();
+        let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
         assert!(
-            matches!(refused.as_slice(), [one] if one.contains("Unsupported")
-                && one.contains("holds one relation")),
+            matches!(refused.as_slice(), [Some(Error::Unsupported(why))]
+                if why.contains("an `unless` of a rule about syntax holds one relation")),
             "{unless}: {refused:?}"
         );
     }
