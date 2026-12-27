@@ -10,7 +10,7 @@ use anyhow::Result;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim (:r/best {text integer}) :xyz.r/best)
+const CLAIMS: &str = "(claim (:r/best {text integer}) :app.best)
     (claim (:r/b integer) :xyz.r/b) (claim (:r/c integer) :xyz.r/c)
     (claim (:p/key text) :xyz.p/key)
     (claim (:rule/quarantined* entity) :dialog.rule/quarantined)";
