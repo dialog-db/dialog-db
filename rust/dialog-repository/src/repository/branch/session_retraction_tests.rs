@@ -244,6 +244,37 @@ async fn overlay_before_tree<S: PeerSpace>(
     Ok(())
 }
 
+/// The tree holds `x` and the overlay `w`, and one transaction asserts `c`
+/// under cardinality one and then retracts `x`. `c` is the last, so the
+/// retraction takes nothing: what is held is what the assertion alone leaves.
+async fn replaced_beside_the_overlay<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+) -> Result<()> {
+    let mut held = Vec::new();
+    for retracts in [false, true] {
+        let branch = fixture(operator, peer, Held::Tree).await?;
+        branch.overlay().assert(
+            dialog_query::the!("doc/title")
+                .of(doc())
+                .is("w".to_string()),
+        )?;
+        let the = "doc/title".parse::<Relation>()?;
+        let value = |value: &str| Value::String(value.into());
+        let mut changes = Changes::new();
+        changes.associate(the.clone(), doc(), value("c"), Cardinality::One);
+        if retracts {
+            changes.dissociate_through(the, doc(), value("x"), Cardinality::One, None);
+        }
+        let transaction = branch.transaction().assert(changes);
+        transaction.commit().publish().perform(operator).await?;
+        branch.refresh(operator).await?;
+        held.push(by_layer(&branch, operator).await?);
+    }
+    assert_eq!(held[0], held[1]);
+    Ok(())
+}
+
 /// A rule copying the `doc/title` it reads in `layer`, or in every layer
 /// for `None`, into `doc/copy` in the primary.
 fn copy_rule(layer: Option<&Entity>) -> Result<InductiveRule> {
@@ -383,4 +414,9 @@ on_both!(
     overlay_before_tree,
     it_takes_the_last_of_the_tree_and_the_overlay_from_the_primary,
     it_takes_the_last_of_the_tree_and_the_overlay_from_the_primary_on_the_filesystem
+);
+on_both!(
+    replaced_beside_the_overlay,
+    it_takes_nothing_for_a_value_the_transaction_replaced_beside_the_overlay,
+    it_takes_nothing_for_a_value_the_transaction_replaced_beside_the_overlay_on_the_filesystem
 );

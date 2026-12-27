@@ -78,6 +78,7 @@ pub(super) struct Asked {
     into: Retractions,
     written: HashSet<At>,
     retracted: Vec<(Entity, Fact)>,
+    listed: HashSet<At>,
     found: HashMap<At, bool>,
     each: HashMap<At, Vec<Option<bool>>>,
 }
@@ -88,6 +89,7 @@ impl Asked {
             into,
             written: HashSet::new(),
             retracted: Vec::new(),
+            listed: HashSet::new(),
             found: HashMap::new(),
             each: HashMap::new(),
         }
@@ -98,7 +100,7 @@ impl Asked {
     pub(super) fn wrote(&mut self, layer: &Entity, the: &Relation, of: &Entity, change: &Change) {
         let value = change.value();
         let at = (layer.clone(), the.clone(), of.clone(), value.clone());
-        if self.written.insert(at)
+        if self.written.insert(at.clone())
             && matches!(change, Change::Retract(_) | Change::RetractThrough(..))
         {
             let fact = Fact {
@@ -106,6 +108,7 @@ impl Asked {
                 of: of.clone(),
                 is: value.clone(),
             };
+            self.listed.insert(at);
             self.retracted.push((layer.clone(), fact));
         }
     }
@@ -124,8 +127,7 @@ impl Asked {
     pub(super) fn named(&mut self, named: Named) {
         let Named { layer, fact, each } = named;
         let at = (layer, fact.the.clone(), fact.of.clone(), fact.is.clone());
-        let listed = |(layer, listed): &(Entity, Fact)| *layer == at.0 && *listed == fact;
-        if !self.retracted.iter().any(listed) {
+        if self.listed.insert(at.clone()) {
             self.retracted.push((at.0.clone(), fact));
         }
         self.each.insert(at, each);

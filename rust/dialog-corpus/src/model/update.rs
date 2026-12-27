@@ -142,7 +142,10 @@ impl Change {
                         .collect(),
                     Cardinality::Many => held.values().filter(reads).cloned().collect(),
                 };
-                if taken.is_empty() && !held.contains(is) {
+                // One the commit took out already is not the last, whether it
+                // is still stored beneath what a read elects or not.
+                let elected = *cardinality == Cardinality::One && held.gone.contains(is);
+                if taken.is_empty() && !held.contains(is) && !elected {
                     return vec![Change::Retract(is.clone())];
                 }
                 taken.iter().for_each(|value| held.remove(value));
@@ -180,13 +183,15 @@ pub struct HeldValues {
     before: Vec<Value>,
     /// The ones the commit wrote, which stand past those.
     written: Vec<Value>,
+    /// The ones the commit took out or replaced.
+    gone: Vec<Value>,
 }
 
 impl From<Vec<Value>> for HeldValues {
     fn from(before: Vec<Value>) -> Self {
         Self {
             before,
-            written: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -213,12 +218,16 @@ impl HeldValues {
     }
 
     fn remove(&mut self, value: &Value) {
+        if self.contains(value) {
+            self.gone.push(value.clone());
+        }
         self.before.retain(|held| held != value);
         self.written.retain(|held| held != value);
     }
 
     fn write(&mut self, value: Value) {
         self.remove(&value);
+        self.gone.retain(|gone| *gone != value);
         let at = self
             .written
             .iter()
