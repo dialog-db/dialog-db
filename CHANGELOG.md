@@ -27,7 +27,9 @@ What this changes for you:
 - `(claim :app.do/part* …)` is refused with the claim to write,
   `(claim :do/part :the app.do.form/part :as any)`. Give it any short name and
   use that name, `:do/part*`, where the relation is read and written.
-- What is stored does not change: a rule keeps the attribute, not the name.
+- What a release stored does not change: a rule keeps the attribute, not the
+  name. Claims are stored under their names since #1558, which no release has;
+  one such a check stored under a name in full names nothing now.
 
 Why: the star says how many values a use means, and no longer belongs to a
 claim, so it cannot make a name one a claim may have.
