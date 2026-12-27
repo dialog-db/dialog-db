@@ -462,9 +462,9 @@ pub(crate) async fn standing<S: Read<E>, E: Reader>(
         })
         .collect();
     // A document that says all it means, and claims nothing, asks nothing
-    // here. One whose names or relations were looked up asks what is read by the relations
-    // they came to, which nothing could ask before: together, so that the
-    // lookup is paid for.
+    // here. One whose names or relations were looked up asks what is read by
+    // the relations they came to, which nothing could ask before: together,
+    // so that the lookup is paid for.
     if claims.is_empty() && checked.taken.is_empty() && !checked.looked_up {
         return Standing::default();
     }
