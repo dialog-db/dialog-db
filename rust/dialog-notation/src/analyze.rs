@@ -653,7 +653,7 @@ pub(crate) struct Landing {
     /// The rules it retracts by their entities.
     retracted: Vec<Entity>,
     /// What it declares.
-    declared: crate::phase::claim::Declared,
+    pub(crate) declared: crate::phase::claim::Declared,
     /// The shapes it keeps.
     shapes: Vec<crate::view::shape::Shaped>,
     /// The commands a view of it handles.
@@ -716,6 +716,8 @@ enum Ruled {
     },
     /// It revokes what the step does, of the effects kept by then.
     Revokes(crate::Step),
+    /// It defines a shape again, in place of the one stored as this rule.
+    Supersedes(dialog_corpus::Entity),
     /// It gives a definition a name.
     Calls(crate::Meta),
     /// It retracts a rule by its entity, and what the rule was called.
@@ -1021,6 +1023,10 @@ impl Analyzer {
                 }
                 return;
             }
+            Ruled::Supersedes(rule) => {
+                self.unrule(rule);
+                return;
+            }
             Ruled::Calls(said) => {
                 if let Some(name) = crate::relate::called(&said.is) {
                     let names = self.names.entry(said.of.clone()).or_default();
@@ -1221,6 +1227,14 @@ impl Analyzer {
         }
     }
 
+    /// Forget `rule`, which a shape was stored as and the document defines
+    /// again. In a check's own copy.
+    pub(crate) fn supersede(&mut self, rule: &dialog_corpus::Entity) {
+        let superseded = Ruled::Supersedes(rule.clone());
+        self.rule(&superseded);
+        self.ruled.push(superseded);
+    }
+
     /// Forget what `rule` was called: it was retracted, and every name
     /// said of it with it, whether or not a later form defines it again. In
     /// a check's own copy.
@@ -1352,6 +1366,8 @@ impl Analyzer {
             .into_iter()
             .partition(|(rules, _)| rules.contains(rule));
         self.stored = stored;
+        self.shapes
+            .retain(|_, shaped| shaped.rule().is_none_or(|own| own.this() != *rule));
         // An attribute it derived into is settled once the document's
         // rules are all kept ([`settle_derived`](Self::settle_derived)):
         // a later form may define the concept again.
@@ -1630,14 +1646,6 @@ impl Analyzer {
             .any(|(_, tree)| !read_values(tree, attribute).is_empty())
     }
 
-    /// The first rule kept on a branch that reads or writes `relation`.
-    pub(crate) fn stored_reading(&self, shaped: &crate::view::shape::Shaped) -> bool {
-        let only = std::collections::BTreeMap::from([(shaped.name.clone(), shaped.clone())]);
-        self.stored
-            .iter()
-            .any(|(_, tree)| crate::view::shape::reads(tree, &only).is_some())
-    }
-
     /// Keep no shape of `relation`.
     pub(crate) fn forget_shape(&mut self, relation: &str) {
         self.shapes.remove(relation);
@@ -1859,7 +1867,10 @@ fn sized_floats(tree: &Syntax, way: &mut Path, found: &mut Vec<(Path, String)>) 
 
 /// The value of each premise of `tree`, a rule kept on a branch, that reads
 /// `attribute`.
-fn read_values(tree: &crate::syntax::Syntax, attribute: &str) -> Vec<crate::syntax::Syntax> {
+pub(crate) fn read_values(
+    tree: &crate::syntax::Syntax,
+    attribute: &str,
+) -> Vec<crate::syntax::Syntax> {
     use crate::phase::primitive::{Definition, Premise, The};
     let Ok(definition) = Definition::read(tree) else {
         return Vec::new();
@@ -1889,7 +1900,7 @@ struct Before {
 }
 
 /// The attributes the premises of `tree`, a rule kept on a branch, read.
-fn read_attributes(tree: &crate::syntax::Syntax) -> Vec<String> {
+pub(crate) fn read_attributes(tree: &crate::syntax::Syntax) -> Vec<String> {
     use crate::phase::primitive::{Definition, Premise, The};
     let Ok(definition) = Definition::read(tree) else {
         return Vec::new();

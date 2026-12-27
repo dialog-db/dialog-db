@@ -57,6 +57,7 @@ pub mod policy;
 pub(crate) mod policy;
 pub mod shape;
 pub(crate) mod stored;
+pub(crate) mod synced;
 
 pub(crate) use markup::shape;
 /// A template's checked tree and the reading of one, for a renderer,

@@ -586,6 +586,11 @@ fn checked_without(
             match step {
                 Step::Relate(said) => trial.keep_name(said),
                 Step::Unrule(rule) => trial.unname(rule),
+                Step::Shaped(shaped) => {
+                    if let Some(superseded) = &shaped.replaced {
+                        trial.supersede(&superseded.rule.this());
+                    }
+                }
                 _ => {}
             }
             if !matches!(step, Step::Revoke { .. }) {
@@ -742,14 +747,7 @@ fn hold_folds(steps: &mut [Step], forms: &[usize], analyzer: &mut Analyzer) {
 
 /// The entities of the rules `steps` install on a branch.
 fn installed(steps: &[Step]) -> Vec<dialog_corpus::Entity> {
-    steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Deduce(rule) => Some(rule.this()),
-            Step::Induce(rule) => Some(rule.this()),
-            _ => None,
-        })
-        .collect()
+    steps.iter().filter_map(installs).collect()
 }
 
 /// A warning on each send the document makes of a command no rule kept
@@ -954,6 +952,7 @@ fn concluded(step: &Step) -> String {
     let concluded = match step {
         Step::Deduce(rule) => rule.conclusion(),
         Step::Induce(rule) => rule.conclusion(),
+        Step::Shaped(shaped) => return shaped.name.clone(),
         _ => return String::new(),
     };
     concluded
@@ -964,10 +963,12 @@ fn concluded(step: &Step) -> String {
         .unwrap_or_default()
 }
 
-/// The rule `step` installs, if it installs one.
+/// The rule `step` installs, if it installs one: of a shape, the one its
+/// author wrote.
 fn installs(step: &Step) -> Option<Entity> {
     match step {
         Step::Deduce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         Step::Induce(rule) => Some(rule.this()),
         _ => None,
     }
@@ -1188,7 +1189,6 @@ fn foresee<'t>(
             for step in steps.iter().flatten() {
                 if let Step::Shaped(shaped) = step
                     && defined.insert(shaped.name.clone())
-                    && !analyzer.stored_reading(shaped)
                 {
                     analyzer.keep_shape(shaped);
                 }
@@ -1221,11 +1221,10 @@ struct Foreseen {
 }
 
 /// The steps `tree` compiles to under `analyzer`. A select of a shaped
-/// rule's value is its subscription, and any other read or write of one
-/// is refused: nothing of a shaped rule is stored for it to read. A
-/// shaped rule is kept by `analyzer`, for the selects after it; one of
-/// a relation a rule kept on the branch reads or writes as stored is
-/// refused ([`ShapeError::Stored`](crate::view::shape::ShapeError)).
+/// rule's value is its subscription, and any other read of one reads what
+/// it is stored as, as it would any relation; a write of one is refused,
+/// since the rule is what it holds. A shaped rule is kept by `analyzer`,
+/// for the selects after it.
 /// `prior` holds the shapes kept before the document began, which a
 /// rule of it supersedes where it differs, and `foreseen` what `tree`
 /// compiles to where [`foresee`] found that already.
@@ -1243,13 +1242,10 @@ fn compiled_under(
         None => crate::compile::compiled_with(tree, analyzer.shapes())?,
     };
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
-    if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
-        let instead = analyzer.shapes().get(relation).and_then(|it| it.instead());
+    if !shaped && let Some(relation) = crate::view::shape::written_by(tree, analyzer.shapes()) {
         return Err(Error::Unsupported(format!(
-            "{relation} is kept as a shape, its value structured: a select reads it alone, \
-             whole or by its fields, `(select (?s :rel ?value))`, and a rule whose head is a \
-             record reads it, `(assert (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
-            instead.unwrap_or_default()
+            "{relation} is kept as a shape: the rule that defines it is what it holds, and \
+             nothing else writes it. Write what that rule reads, or define it again"
         )));
     }
     for step in &mut steps {
@@ -1261,12 +1257,6 @@ fn compiled_under(
         // supersedes it, as a document defined again does, and says so;
         // two in one document are refused where they clash. The same
         // rule again is the one kept.
-        if analyzer.stored_reading(shaped) {
-            return Err(crate::view::shape::ShapeError::Stored {
-                relation: shaped.name.clone(),
-            }
-            .into());
-        }
         if let Some(kept) = prior.get(&shaped.name)
             && !kept.same_rule(shaped)
         {
@@ -1274,7 +1264,17 @@ fn compiled_under(
                 "this rule of {} supersedes the one kept as its shape before it",
                 shaped.name
             ));
+            shaped.replaced = kept
+                .rule()
+                .filter(|rule| !shaped.stored.contains(rule))
+                .map(|rule| {
+                    Box::new(crate::view::shape::Superseded {
+                        rule: rule.clone(),
+                        source: kept.source.clone(),
+                    })
+                });
         }
+        shaped.source = crate::view::synced::source(tree, shaped);
         analyzer.keep_shape(shaped);
     }
     Ok(steps)
@@ -1528,9 +1528,8 @@ fn read_forms(
             let rules = steps
                 .iter()
                 .filter_map(|step| match step {
-                    Step::Deduce(rule) if !asking.contains(origin) => Some(rule.this()),
-                    Step::Induce(rule) => Some(rule.this()),
-                    _ => None,
+                    Step::Deduce(_) if asking.contains(origin) => None,
+                    step => installs(step),
                 })
                 .collect();
             (*origin, tree, steps, rules)
@@ -1546,6 +1545,13 @@ fn read_forms(
         })
         .peekable();
     for (at, (origin, tree, steps, rules)) in kept.iter().enumerate() {
+        for step in steps.iter() {
+            if let Step::Shaped(shaped) = step
+                && let Some(superseded) = &shaped.replaced
+            {
+                analyzer.supersede(&superseded.rule.this());
+            }
+        }
         if !rules.is_empty() {
             analyzer.keep_stored(*origin, tree, rules.clone());
         }

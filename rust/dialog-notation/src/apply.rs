@@ -617,9 +617,21 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             // The rules a shape is stored as, kept as any other rule is.
             Step::Shaped(shaped) => {
                 did.push(Did::Shaped);
+                if let Some(superseded) = &shaped.replaced {
+                    let rule = &superseded.rule;
+                    did.push(Did::Uninstalled(rule.this()));
+                    transaction = transaction.retract(rule.clone());
+                    if let Some(source) = &superseded.source {
+                        transaction =
+                            transaction.retract(crate::view::synced::beside(rule, source));
+                    }
+                }
                 for rule in &shaped.stored {
                     did.push(Did::Installed(Installation::Deduction, Some(rule.this())));
                     transaction = transaction.assert(rule.clone());
+                }
+                if let (Some(rule), Some(source)) = (shaped.rule(), &shaped.source) {
+                    transaction = transaction.assert(crate::view::synced::beside(rule, source));
                 }
                 transaction
             }

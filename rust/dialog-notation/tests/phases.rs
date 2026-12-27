@@ -14,6 +14,7 @@ use anyhow::Result;
 use dialog_notation::compiler::check;
 use dialog_notation::phase::{self, Core, Relations};
 use dialog_notation::{Analyzer, Error, Segment, Step, Syntax};
+use dialog_query::DeductiveRule;
 
 #[path = "support/driven.rs"]
 mod driven;
@@ -739,7 +740,15 @@ fn rules(claims: &str, text: &str) -> Result<Vec<String>> {
         .filter_map(|step| match step {
             Step::Induce(rule) => Some(format!("induce {}", rule.this())),
             Step::Deduce(rule) => Some(format!("deduce {}", rule.this())),
-            Step::Shaped(shaped) => Some(format!("shaped {shaped:?}")),
+            Step::Shaped(shaped) => {
+                // The rules it is stored as by their entities: a compiled
+                // rule holds variables numbered as it was compiled.
+                let stored: Vec<_> = shaped.stored.iter().map(DeductiveRule::this).collect();
+                let mut shape = (**shaped).clone();
+                shape.stored.clear();
+                shape.source = None;
+                Some(format!("shaped {shape:?} stored {stored:?}"))
+            }
             _ => None,
         })
         .collect())

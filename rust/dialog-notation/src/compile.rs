@@ -1785,6 +1785,7 @@ pub(crate) fn ruled(rule: Rule, form: &Syntax) -> Result<Vec<Step>, Error> {
     let kept = steps.iter().find_map(|step| match step {
         Step::Deduce(rule) => Some(rule.this()),
         Step::Induce(rule) => Some(rule.this()),
+        Step::Shaped(shaped) => shaped.rule().map(|rule| rule.this()),
         _ => None,
     });
     if let (Some(description), Some(entity)) = (&rule.description, kept) {

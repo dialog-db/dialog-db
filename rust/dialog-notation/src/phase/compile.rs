@@ -18,7 +18,7 @@
 //!   (`dialog_query::formula::entity::record`), and the write is made once, as any
 //!   write of data is: a rule of no fact premise would never be woken.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dialog_corpus::Value;
 use dialog_corpus::tree::APPROVED_WITH;
@@ -265,11 +265,15 @@ fn shaped(
     let value = crate::view::shape::apart(&value, &mut forms)?;
     let mut keys = Keys::default();
     let mut premises = Vec::new();
+    let mut read = BTreeSet::new();
     for premise in &definition.when {
         premises.push(match premise {
             Premise::Fact(fact) => {
                 let mut fact = keys.apart(fact);
-                if matches!(&fact.the, The::Attribute(read) if shapes.contains_key(read)) {
+                if let The::Attribute(shape) = &fact.the
+                    && shapes.contains_key(shape)
+                {
+                    read.insert(shape.clone());
                     fact.is = crate::view::shape::apart(&fact.is, &mut forms)?;
                 }
                 engine_read(&fact)?
@@ -316,6 +320,7 @@ fn shaped(
             crate::view::stored::rules(&whole, fact)?
         }
     };
+    shaped.reads = read;
     Ok(Some(shaped))
 }
 

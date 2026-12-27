@@ -36,12 +36,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dialog_corpus::Value;
 use dialog_query::DeductiveRule;
 use dialog_query::notation::fold;
 
 use crate::Error;
 use crate::compile::{Kind, Step, Written, rule_of};
-use crate::phase::compile::{engine_premise, engine_read};
+use crate::phase::compile::{engine_absent, engine_premise, engine_read};
 use crate::phase::primitive::{Fact, Premise, Selector, The};
 use crate::phase::{self, apply, keyword};
 use crate::primitive::{self, LIST, QUASIQUOTE};
@@ -268,8 +269,23 @@ impl Split<'_> {
                 apply(LIST, vec![row, keyword("by"), at])
             }
         };
-        let of = self.subject(&under, &mut body)?;
         let word = level.gather.map_or(LIST, Gather::word);
+        let the = self.folded(&under, word, folded, body)?;
+        self.named.insert(part, Level { the, under, firsts });
+        Ok(())
+    }
+
+    /// The relation the rule folding `folded` by `word` over `body` derives,
+    /// of the entity `under` gives, the rule kept among the others.
+    fn folded(
+        &mut self,
+        under: &[String],
+        word: &str,
+        folded: Syntax,
+        mut body: Body,
+    ) -> Result<String, Error> {
+        let of = self.subject(under, &mut body)?;
+        self.negations(&mut body)?;
         let head = |domain: &str| Fact {
             layer: Syntax::Blank,
             selector: Selector::One,
@@ -291,7 +307,48 @@ impl Split<'_> {
         if !self.rules.contains(&rule) {
             self.rules.push(rule);
         }
-        self.named.insert(part, Level { the, under, firsts });
+        Ok(the)
+    }
+
+    /// Each premise of `body` that must not hold and is more than one to
+    /// the engine, a read of a value by its parts, read as how many rows
+    /// hold it: a rule counts them, and there must be no count.
+    fn negations(&mut self, body: &mut Body) -> Result<(), Error> {
+        for at in 0..body.premises.len() {
+            let Some(absent) = phase::wrapped(&body.premises[at], "unless") else {
+                continue;
+            };
+            if !several(absent) {
+                continue;
+            }
+            let absent = absent.clone();
+            let bound: BTreeSet<String> = body
+                .premises
+                .iter()
+                .filter(|premise| phase::wrapped(premise, "unless").is_none())
+                .flat_map(shape::names)
+                .collect();
+            let under: Vec<String> = shape::names(&absent)
+                .into_iter()
+                .filter(|name| bound.contains(name))
+                .collect();
+            let mut counted = Body::default();
+            // What the read is asked by and does not bind itself is a
+            // variable it reads all the same: a part of the value.
+            counted.premises.push(absent);
+            let one = counted.equal("one", Syntax::Constant(Value::Boolean(true)))?;
+            let the = self.folded(&under, "count", apply("count", vec![one]), counted)?;
+            let of = self.subject(&under, body)?;
+            let read = engine_absent(&Fact {
+                layer: Syntax::Blank,
+                selector: Selector::One,
+                the: The::Attribute(the),
+                of,
+                is: Syntax::Blank,
+                deduced: None,
+            })?;
+            body.premises[at] = apply("unless", vec![read]);
+        }
         Ok(())
     }
 
@@ -307,7 +364,22 @@ impl Split<'_> {
             Syntax::Variable(_) => value,
             built => body.equal("value", built)?,
         };
-        let rule = body.rule(&Fact { is, ..head.clone() })?;
+        // What is concluded of no entity in particular is of one the
+        // relation gives: a read by `_` finds it, as it does any other.
+        let of = match &head.of {
+            Syntax::Blank => body.formula(
+                "of",
+                "entity-from",
+                vec![("relation".into(), keyword(&self.shaped.name))],
+            )?,
+            written => written.clone(),
+        };
+        self.negations(&mut body)?;
+        let rule = body.rule(&Fact {
+            of,
+            is,
+            ..head.clone()
+        })?;
         self.rules.push(rule);
         Ok(())
     }
@@ -503,6 +575,23 @@ fn bound(premises: &[Syntax]) -> BTreeSet<String> {
         .filter(|premise| shape::read_parts(premise).is_some())
         .flat_map(shape::names)
         .collect()
+}
+
+/// Whether the read `premise` is more than one premise to the engine: it
+/// takes a value apart, or an entry by a key a variable gives.
+fn several(premise: &Syntax) -> bool {
+    fn apart(term: &Syntax) -> bool {
+        match term {
+            Syntax::Map(_) | Syntax::Tuple(_) => true,
+            Syntax::Application(_, operand) => {
+                phase::is_data(term)
+                    || operand.items.iter().any(apart)
+                    || matches!(operand.terms.get("key"), Some(Syntax::Variable(_)))
+            }
+            _ => false,
+        }
+    }
+    shape::read_parts(premise).is_some_and(|(_, _, term)| apart(term))
 }
 
 /// Whether a read among `premises` may find nothing for `name`.

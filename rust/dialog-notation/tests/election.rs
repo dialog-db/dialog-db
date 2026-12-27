@@ -2646,26 +2646,30 @@ async fn a_stored_distinct_fold_round_trips_and_answers_on_a_peer() -> Result<()
     Ok(())
 }
 
-/// A premise comparing a field another concept gathers in its head,
-/// `(?n > 1)` of a concept's `{:n (count ?x)}`, is still refused at the
-/// check, `Error::Unsupported`: a concept gathering in its head is kept
-/// as the shape of its value, which no premise reads (a known gap,
-/// `design/notation-integration.md` §6). The same comparison read as a
-/// fold in the premise, `(?b :board/score* (count ?n)) (?n > 1)`, runs
-/// (`an_aggregator_read_in_a_premise_folds_in_a_select_a_concept_a_deduce_and_a_view`).
+/// A premise compares a field another concept gathers in its head, `(?n >
+/// 1)` of a concept's `{:n (count ?x)}`, as it does any field: the concept
+/// is stored as rules, and the premise reads what they conclude.
 #[dialog_common::test]
-async fn a_premise_reading_a_field_a_concept_gathers_in_its_head_is_refused() -> Result<()> {
-    let compared = refusal(&format!(
+async fn a_premise_reads_a_field_a_concept_gathers_in_its_head() -> Result<()> {
+    let replica = Replica::open(&format!(
         "{SCORES}
+(assert (b:2 :board/name \"Away\"))
+(assert (b:2 :board/score* 7))
 (claim :board/counted :the app.board/counted :as {{:n any}})
 (assert (?b :board/counted {{:n (count ?x)}}) (?b :board/name _) (?b :board/score* ?x))
 (claim :board/busy :the app.board/busy :as {{:n any}})
 (assert (?b :board/busy {{:n ?n}}) (?b :board/counted {{:n ?n}}) (?n > 1))"
-    ))?;
-    assert!(
-        matches!(&compared, Some(Error::Unsupported(message))
-            if message.contains("kept as a shape")),
-        "{compared:?}"
+    ))
+    .await?;
+    assert_eq!(
+        replica.rows("(select (?b :board/busy ?v))").await?,
+        ["(b:1 :board/busy {:n 2})"]
+    );
+    assert_eq!(
+        replica
+            .rows("(select (?b :board/counted {:n ?n}) (?n < 2))")
+            .await?,
+        ["(b:2 :board/counted {:n 1})"]
     );
     Ok(())
 }
@@ -2780,15 +2784,17 @@ async fn a_concept_reads_another_that_gathers_by_its_fields() -> Result<()> {
     page.poll(&replica).await?;
     assert_eq!(page.value(), "{:html [:p \"Back\"]}");
 
-    let refused = refusal(&format!(
-        "{SCORES}\n{READ}\n(assert (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n :all ?a}}) (unless (?a = #{{}})))"
-    ))?;
-    assert!(
-        matches!(
-            &refused,
-            Some(Error::Unsupported(_)) | Some(Error::Shape(ShapeError::Filtered { .. }))
-        ),
-        "{refused:?}"
+    // Read to filter by, a gathered field is what the concept is stored as
+    // holds: b:2 has no score.
+    let filtered = Replica::open(&format!(
+        "{SCORES}\n{READ}
+(assert (b:2 :board/name \"Away\"))
+(assert (?b :board/title {{:name ?n}}) (?b :board/card {{:name ?n :all ?a}}) (unless (?a = #{{}})))"
+    ))
+    .await?;
+    assert_eq!(
+        filtered.rows("(select (?b :board/title ?v))").await?,
+        ["(b:1 :board/title {:name \"Home\"})"]
     );
     Ok(())
 }
