@@ -75,6 +75,8 @@ pub(crate) mod layer;
 pub mod schema;
 
 mod revision_ext;
+
+mod untyped;
 pub use revision_ext::*;
 
 /// Pluggable deductive-rule resolution seam for query sessions.
@@ -92,6 +94,5 @@ pub use dialog_corpus::{Exporter, Importer};
 /// Test helpers for setting up profiles, operators, repositories, and test data.
 #[cfg(any(test, feature = "helpers"))]
 pub mod helpers;
-mod untyped;
 #[cfg(any(test, feature = "helpers"))]
 pub use helpers::*;
