@@ -816,6 +816,19 @@ pub(crate) fn self_held(body: &[Syntax]) -> Result<(), Vec<Error>> {
     held_by_itself(body, &mut classes, &consumed)
 }
 
+/// Refuses premises, `body`, that tie a variable to two constants, or to one
+/// the type written on it does not hold ([`fits`]): the refusals a
+/// definition's closure makes ([`closed`]), made of a form that is not
+/// closed, a view's, which would be kept and never hold (#1849).
+pub(crate) fn contradicted(body: &[Syntax]) -> Result<(), Vec<Error>> {
+    let (mut classes, _) = tie(body, &untied(body))?;
+    if types_asserted(body).is_empty() {
+        return Ok(());
+    }
+    let tied = classes.members(&[]);
+    fits(&tied, &classes, body)
+}
+
 /// What a value is, as far as a constant tied to a typed variable can
 /// be told apart from it: numbers are one kind, as the engine compares
 /// them by their value.
@@ -849,9 +862,10 @@ fn kind_of_value(constant: &Syntax) -> Option<&'static str> {
 
 /// Refuses a constant a class of `tied` is tied to where a type `body`
 /// writes on a variable of the class, `(text ?v)` or `([:done :todo] ?v)`,
-/// does not hold it. One written within `unless` refuses nothing: the
-/// premise finds nothing there, and the definition holds. Each is refused,
-/// by the words of its refusal.
+/// does not hold it. One written within `unless` is not asked here: the
+/// premise finds nothing there, and it is refused as an `unless` that leaves
+/// nothing out (`super::resolve::tied_to_what_no_unless_holds`). Each is
+/// refused, by the words of its refusal.
 fn fits(
     tied: &[(String, Vec<String>)],
     classes: &Classes,
@@ -1256,7 +1270,7 @@ fn apart(members: &[String], values: &[Syntax]) -> String {
     )
 }
 
-/// `definition`, a `(assert head …)`, closed over its body's equalities
+/// `definition`, an `(assert head …)`, closed over its body's equalities
 /// (see [`closed`]); a variable only an optional field binds is never
 /// tied.
 pub(crate) fn closed_definition(definition: &Syntax) -> Result<Syntax, Vec<Error>> {

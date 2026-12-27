@@ -388,7 +388,6 @@ fn word(error: &Error) -> &str {
         Error::Cycle(..) => "cycle",
         Error::Endless(_) => "endless",
         Error::Cardinality(..) => "cardinality",
-        Error::Uncardinal(..) => "uncardinal",
         Error::Mistyped(..) => "mistyped",
         Error::EventType(..) => "event-type",
         Error::Starred(_) => "starred",
