@@ -484,6 +484,137 @@ async fn revisions_scenario<S: PeerSpace>(
     Ok(())
 }
 
+/// A rule that asks a cycle from outside goes only where that cycle is there
+/// without the others that go. Of cycles in a row, each closed by a rule that
+/// asks the one before, the first of those rules goes and takes its cycle
+/// along, so the next stands and closes a cycle, and the one after goes: in
+/// whichever order they were written, on every replica. A commit of a rule that
+/// asks a cycle that is gone so is taken.
+async fn in_a_row_scenario<S: PeerSpace>(
+    operator: &Peer<S, Session>,
+    peer: &Peer<S>,
+    order: Order,
+) -> Result<()> {
+    let repo = test_repo(operator, peer).await;
+    // A rule that closes the cycle of `to` and `from`, and asks `of`.
+    let closing = |to: &str, from: &str, of: &str| {
+        let mut rule = copying(to, from, None);
+        let premises = rule["when"].as_array_mut().expect("premises");
+        premises.push(json!({
+            "assert": { "the": { "symbol:": of }, "cardinality": "many" },
+            "where": {
+                "of": { "?": { "name": "this" } },
+                "is": { "?": { "name": "asked" } },
+                "deduced": true
+            }
+        }));
+        order.rule(rule)
+    };
+    let base = [
+        moving(order, "p/a", "x/n", None)?,
+        moving(order, "p/b", "p/a", None)?,
+        moving(order, "p/a", "p/b", None)?,
+        moving(order, "p/c", "x/n", None)?,
+        moving(order, "p/c", "p/d", None)?,
+        moving(order, "p/e", "x/n", None)?,
+        moving(order, "p/e", "p/f", None)?,
+    ];
+    let base: Vec<_> = base.iter().collect();
+    let deduced = Some(FactDetail::Deduced);
+    let first = closing("p/d", "p/c", "p/a")?;
+    let second = closing("p/f", "p/e", "p/c")?;
+    let beside = moving(order, "z/o", "p/c", deduced)?;
+    let last = moving(order, "z/o", "p/e", deduced)?;
+    // A cycle that closes over a rule of its own that asks: of these the last
+    // written goes, `p/h` or `p/g`, and `z/q`, which asks that cycle from
+    // outside, stays.
+    let inside = moving(order, "p/h", "p/g", deduced)?;
+    let closes = moving(order, "p/g", "p/h", None)?;
+    let stays = moving(order, "z/q", "p/g", deduced)?;
+    let goes = moving(order, "z/o", "p/a", deduced)?;
+    for (at, last) in [&inside, &closes].into_iter().enumerate() {
+        let other = if at == 0 { &closes } else { &inside };
+        for (from, written) in [
+            [&stays, &goes, other, last],
+            [other, &stays, last, &goes],
+            [other, last, &goes, &stays],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let held = seeded(&repo, operator, &format!("both-{at}-{from}")).await?;
+            install(&held, operator, &base).await?;
+            let peers = repo
+                .branch(format!("both-peers-{at}-{from}").as_str())
+                .open();
+            let peers = peers.perform(operator).await?;
+            pull(&peers, &held, operator).await?;
+            for rule in written {
+                plant(&peers, operator, &[rule]).await?;
+                pull(&held, &peers, operator).await?;
+            }
+            let fresh = repo
+                .branch(format!("both-fresh-{at}-{from}").as_str())
+                .open();
+            let fresh = fresh.perform(operator).await?;
+            pull(&fresh, &peers, operator).await?;
+            let mut gone = vec![last.this(), goes.this()];
+            gone.sort();
+            for replica in [&held, &peers, &fresh] {
+                let (mut aside, _) = set_aside(replica, operator).await?;
+                aside.sort();
+                assert_eq!(aside, gone, "{at} {from}");
+            }
+        }
+    }
+
+    let two = [&first, &beside];
+    let three = [&first, &second, &last];
+    let programs: [(&[&DeductiveRule], Vec<&DeductiveRule>); 2] =
+        [(&two, vec![&first]), (&three, vec![&first, &last])];
+    for (at, (rules, goes)) in programs.into_iter().enumerate() {
+        let mut goes: Vec<Entity> = goes.iter().map(|rule| rule.this()).collect();
+        goes.sort();
+        let turns = (0..rules.len()).flat_map(|from| [(from, false), (from, true)]);
+        for (from, back) in turns {
+            let mut written = rules.to_vec();
+            written.rotate_left(from);
+            if back {
+                written.reverse();
+            }
+            let name = format!("{at}-{from}-{back}");
+            let held = seeded(&repo, operator, &format!("held-{name}")).await?;
+            install(&held, operator, &base).await?;
+            let peers = repo.branch(format!("peers-{name}").as_str()).open();
+            let peers = peers.perform(operator).await?;
+            pull(&peers, &held, operator).await?;
+            for rule in written {
+                plant(&peers, operator, &[rule]).await?;
+                pull(&held, &peers, operator).await?;
+            }
+            let fresh = repo.branch(format!("fresh-{name}").as_str()).open();
+            let fresh = fresh.perform(operator).await?;
+            pull(&fresh, &peers, operator).await?;
+            for replica in [&held, &peers, &fresh] {
+                let (mut aside, _) = set_aside(replica, operator).await?;
+                aside.sort();
+                assert_eq!(aside, goes, "{name}");
+                let outside = read(replica, operator, "z/o", None).await?;
+                assert_eq!(outside.is_empty(), at == 1, "{name}: {outside:?}");
+            }
+        }
+    }
+
+    let branch = seeded(&repo, operator, "saved").await?;
+    install(&branch, operator, &base).await?;
+    plant(&branch, operator, &[&first]).await?;
+    install(&branch, operator, &[&beside]).await?;
+    assert!(!read(&branch, operator, "z/o", None).await?.is_empty());
+    let (aside, _) = set_aside(&branch, operator).await?;
+    assert_eq!(aside, vec![first.this()]);
+    Ok(())
+}
+
 macro_rules! cases {
     ($provider:ident, $setup:ident = $root:expr, $session:expr, { $($name:ident => $scenario:ident,)* }) => {
         mod $provider {
@@ -529,4 +660,5 @@ providers!({
     it_sets_a_peers_rule_that_asks_aside => arriving_scenario,
     it_refuses_a_rule_asking_an_entry_of_a_cycle => entries_scenario,
     it_sets_the_same_rule_aside_on_every_replica_where_one_asks => revisions_scenario,
+    it_keeps_a_rule_that_asks_a_cycle_gone_with_another_that_asks => in_a_row_scenario,
 });
