@@ -659,3 +659,576 @@ async fn it_commits_beside_a_rule_that_meets_the_limit() -> Result<()> {
     }
     Ok(())
 }
+
+mod zz {
+    use super::*;
+
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            ((self.0 >> 11) % n as u64) as usize
+        }
+    }
+
+    fn pool() -> Result<Vec<(&'static str, DeductiveRule)>> {
+        let gather: DeduceDescriptor = serde_json::from_value(json!({
+            "deduce": [{
+                "attribute": { "the": "s/all", "cardinality": "one" },
+                "of": var("t"), "is": var("n"),
+                "fold": { "apply": "list", "by": var("n") }
+            }],
+            "when": [read("s/holds", "t", "n")]
+        }))?;
+        Ok(vec![
+            ("wrap", wrapping()?),
+            (
+                "over",
+                deducing("s/over", listing("n"), vec![read("s/listed", "t", "n")])?,
+            ),
+            (
+                "follow",
+                deducing(
+                    "s/listed",
+                    var("n"),
+                    vec![read("s/next", "b", "t"), read("s/listed", "b", "n")],
+                )?,
+            ),
+            ("gather", gather.compile()?),
+            (
+                "join",
+                deducing(
+                    "s/joined",
+                    listing("n"),
+                    vec![read("s/next", "b", "t"), read("s/listed", "b", "n")],
+                )?,
+            ),
+            (
+                "equal",
+                deducing(
+                    "s/equal",
+                    var("m"),
+                    vec![
+                        read("s/holds", "t", "n"),
+                        read("s/next", "t", "u"),
+                        read("s/holds", "u", "m"),
+                        equal(var("m"), listing("n")),
+                    ],
+                )?,
+            ),
+        ])
+    }
+
+    fn sorted(entries: Vec<Entry>, names: &[(String, &'static str)]) -> Vec<String> {
+        let mut said: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                let mut s = format!("{e:?}");
+                for (id, name) in names {
+                    s = s.replace(id, name);
+                }
+                s
+            })
+            .collect();
+        said.sort();
+        said
+    }
+
+    #[tokio::test]
+    async fn zz_random() -> Result<()> {
+        let env = |k: &str, d: u64| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d)
+        };
+        let (
+            mut stale,
+            mut missing,
+            mut rows_differ,
+            mut order,
+            mut order_rows,
+            mut polls,
+            mut some,
+        ) = (0, 0, 0, 0, 0, 0, 0);
+        let mut dup = 0;
+        let (mut maintained, mut recomputed) = (0, 0);
+        for seed in env("ZS", 0)..env("ZE", 40) {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            for _ in 0..4 {
+                rng.below(2);
+            }
+            let (session, peer) = test_session_with_peer().await;
+            let session = &session;
+            let mut rules = pool()?;
+            rules.retain(|_| rng.below(4) != 0);
+            let names: Vec<(String, &'static str)> = rules
+                .iter()
+                .map(|(n, r)| (r.this().to_string(), *n))
+                .collect();
+            let mut branches = Vec::new();
+            for turned in [false, true] {
+                let repo = test_repo(session, &peer).await;
+                let main = repo.branch("main").open().perform(session).await?;
+                let mut order: Vec<_> = rules.iter().collect();
+                if turned {
+                    order.reverse();
+                }
+                for (_, rule) in order {
+                    let mut one = Changes::new();
+                    rule.clone().assert(&mut one);
+                    arrive(&main, session, one).await?;
+                }
+                branches.push(main);
+            }
+            let mut queries: Vec<(String, PremiseQuery)> = Vec::new();
+            for the in ["s/listed", "s/over", "s/all", "s/joined", "s/equal"] {
+                queries.push((the.into(), holding(the)?.this("t")?));
+            }
+            queries.push((
+                "makes".into(),
+                asking(
+                    vec![read("s/holds", "t", "n"), equal(var("m"), listing("n"))],
+                    &["t", "m"],
+                )?
+                .this("t")?,
+            ));
+            queries.push((
+                "pair".into(),
+                asking(
+                    vec![
+                        read("s/listed", "t", "n"),
+                        read("s/next", "t", "u"),
+                        read("s/over", "u", "m"),
+                    ],
+                    &["t", "n", "m"],
+                )?
+                .this("t")?,
+            ));
+            let mut lives = Vec::new();
+            for (_, q) in &queries {
+                let mut live = branches[0].subscribe(q.clone());
+                live.poll(session).await?;
+                lives.push(live);
+            }
+            let mut held: Vec<(&str, String, Value)> = Vec::new();
+            let mut story = Vec::new();
+            for step in 0..14 {
+                let mut changes = Changes::new();
+                if !held.is_empty() && rng.below(5) < 2 {
+                    let (the, of, is) = held.swap_remove(rng.below(held.len()));
+                    story.push(format!("{step}: - {the} {of}"));
+                    changes.dissociate(the.parse()?, of.parse()?, is);
+                } else {
+                    let of = format!("t:{}", rng.below(4));
+                    let (the, is) = if rng.below(3) == 0 {
+                        let to = rng.below(4);
+                        story.push(format!("{step}: + next {of} t:{to}"));
+                        ("s/next", Value::Entity(format!("t:{to}").parse()?))
+                    } else {
+                        let d = [0, 126, 127, 128][rng.below(4)];
+                        story.push(format!("{step}: + holds {of} {d}"));
+                        ("s/holds", nested(d)?)
+                    };
+                    put(&mut changes, the, &of, is.clone())?;
+                    held.push((the, of, is));
+                }
+                for branch in &branches {
+                    arrive(branch, session, changes.clone()).await?;
+                }
+                for ((name, q), live) in queries.iter().zip(&mut lives) {
+                    let was = (live.maintenances(), live.recomputes());
+                    live.poll(session).await?;
+                    maintained += live.maintenances() - was.0;
+                    recomputed += live.recomputes() - was.1;
+                    polls += 1;
+                    let mut fresh = branches[0].subscribe(q.clone());
+                    fresh.poll(session).await?;
+                    let raw = live.report().entries();
+                    let l = sorted(raw.clone(), &names);
+                    let f = sorted(fresh.report().entries(), &names);
+                    let mut u = l.clone();
+                    u.dedup();
+                    if u.len() != l.len() {
+                        dup += 1;
+                    }
+                    some += usize::from(!f.is_empty());
+                    let key = |rows: &[<PremiseQuery as Application>::Conclusion]| {
+                        let mut r: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
+                        r.sort();
+                        r
+                    };
+                    if key(live.results()) != key(fresh.results()) {
+                        rows_differ += 1;
+                        println!("ROWS {seed} {name} {story:?}");
+                    }
+                    if l.iter().any(|e| !f.contains(e)) {
+                        stale += 1;
+                        if stale < 12 {
+                            println!(
+                                "STALE {seed}/{step} {name} rules {:?} live {l:?} fresh {f:?} {story:?}",
+                                names.iter().map(|n| n.1).collect::<Vec<_>>()
+                            );
+                        }
+                    }
+                    if f.iter().any(|e| !l.contains(e)) {
+                        missing += 1;
+                        if missing < 12 {
+                            println!(
+                                "MISSING {seed}/{step} {name} rules {:?} live {l:?} fresh {f:?} {story:?}",
+                                names.iter().map(|n| n.1).collect::<Vec<_>>()
+                            );
+                        }
+                    }
+                    let mut other = branches[1].subscribe(q.clone());
+                    other.poll(session).await?;
+                    if key(other.results()) != key(fresh.results()) {
+                        order_rows += 1;
+                    }
+                    let o = sorted(other.report().entries(), &names);
+                    if o != f {
+                        order += 1;
+                        if order < 6 {
+                            println!("ORDER {seed}/{step} {name} {o:?} {f:?} {story:?}");
+                        }
+                    }
+                }
+            }
+        }
+        println!("PATHS maintained {maintained} recomputed {recomputed}");
+        println!(
+            "TOTAL polls {polls} with something {some}: stale {stale} missing {missing} rows {rows_differ} dup {dup} order {order} order rows {order_rows}"
+        );
+        Ok(())
+    }
+
+    /// The comparison that the author's test says is silent, and each way round.
+    #[tokio::test]
+    async fn zz_compares() -> Result<()> {
+        let (session, peer) = test_session_with_peer().await;
+        let session = &session;
+        let repo = test_repo(session, &peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let mut facts = Changes::new();
+        put(&mut facts, "s/holds", "t:1", nested(MAX_DEPTH)?)?;
+        put(&mut facts, "s/holds", "t:2", text("flat"))?;
+        put(&mut facts, "s/holds", "t:3", nested(1)?)?;
+        arrive(&main, session, facts).await?;
+        let premises = vec![
+            read("s/holds", "t", "n"),
+            read("s/holds", "u", "m"),
+            equal(var("m"), listing("n")),
+        ];
+        for turn in 0..3 {
+            let mut p = premises.clone();
+            p.rotate_left(turn);
+            let (rows, said) = answered(&main, session, &asking(p, &["t", "m"])?).await?;
+            println!("COMPARES {turn} {rows:?} {said:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn zz_commit() -> Result<()> {
+        let (session, peer) = test_session_with_peer().await;
+        let session = &session;
+        let writing = |the: &str, is: Json, when: Json| -> Result<_> {
+            let rule: InduceDescriptor = serde_json::from_value(json!({
+                "induce": { "assert": [{ "attribute": { "the": the, "cardinality": "many" }, "of": var("t"), "is": is }] },
+                "when": [when]
+            }))?;
+            Ok(rule.compile()?)
+        };
+        for unrelated in [0, 1, 2] {
+            for turned in [false, true] {
+                let repo = test_repo(session, &peer).await;
+                let main = repo.branch("main").open().perform(session).await?;
+                let mut all = Vec::new();
+                let mut names: Vec<(String, &'static str)> = Vec::new();
+                let mut c = Changes::new();
+                let r = wrapping()?;
+                names.push((r.this().to_string(), "WRAP"));
+                r.assert(&mut c);
+                all.push(c);
+                let mut c = Changes::new();
+                let r = writing("log/a", var("n"), read("s/listed", "t", "n"))?;
+                names.push((r.this().to_string(), "A"));
+                r.assert(&mut c);
+                all.push(c);
+                let mut c = Changes::new();
+                let r = writing("log/b", listing("n"), read("s/holds", "t", "n"))?;
+                names.push((r.this().to_string(), "B"));
+                r.assert(&mut c);
+                all.push(c);
+                if unrelated > 0 {
+                    let mut c = Changes::new();
+                    let r = writing("log/c", var("n"), read("s/other", "t", "n"))?;
+                    names.push((r.this().to_string(), "C"));
+                    r.assert(&mut c);
+                    all.push(c);
+                }
+                if unrelated > 1 {
+                    for (a, b) in [("log/c", "log/d"), ("log/d", "log/e")] {
+                        let mut c = Changes::new();
+                        writing(b, var("n"), read(a, "t", "n"))?.assert(&mut c);
+                        all.push(c);
+                    }
+                }
+                if turned {
+                    all.reverse();
+                }
+                for c in all {
+                    arrive(&main, session, c).await?;
+                }
+                for go in 0..2 {
+                    let mut staged = Changes::new();
+                    if go == 0 {
+                        put(&mut staged, "s/holds", "t:1", nested(MAX_DEPTH)?)?;
+                        put(&mut staged, "s/holds", "t:2", text("flat"))?;
+                    }
+                    if unrelated > 0 || go == 1 {
+                        put(&mut staged, "s/other", &format!("t:{go}"), text("o"))?;
+                    }
+                    let report = Report::default();
+                    main.transaction()
+                        .assert(staged)
+                        .reporting(&report)
+                        .commit()
+                        .publish()
+                        .perform(session)
+                        .await?;
+                    let selector = Selector::new().the(set_aside_attr());
+                    let mut aside: Vec<String> = main
+                        .overlay()
+                        .scan(&selector)
+                        .into_iter()
+                        .map(|f| {
+                            let mut s = format!("{} {:?}", f.of, f.is);
+                            for (i, n) in &names {
+                                s = s.replace(i, n);
+                            }
+                            s
+                        })
+                        .collect();
+                    aside.sort();
+                    println!(
+                        "COMMIT unrelated {unrelated} turned {turned} commit {go}: report {:?} aside {} {aside:?} a {:?} b {:?} e {:?}",
+                        report
+                            .entries()
+                            .iter()
+                            .map(|e| {
+                                let mut s = format!("{e:?}");
+                                for (i, n) in &names {
+                                    s = s.replace(i, n);
+                                }
+                                s
+                            })
+                            .collect::<Vec<_>>(),
+                        aside.len(),
+                        written(&main, session, "log/a").await?,
+                        written(&main, session, "log/b").await?,
+                        written(&main, session, "log/e").await?
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn zz_plan() -> Result<()> {
+        let (session, peer) = test_session_with_peer().await;
+        let session = &session;
+        let one = |the: &str, of: &str, is: &str| json!({ "assert": { "the": { "symbol:": the }, "cardinality": "one" }, "where": { "of": var(of), "is": var(is) } });
+        for many in [0usize, 200] {
+            let repo = test_repo(session, &peer).await;
+            let main = repo.branch("main").open().perform(session).await?;
+            let mut facts = Changes::new();
+            put(&mut facts, "s/holds", "t:1", nested(MAX_DEPTH)?)?;
+            put(&mut facts, "s/holds", "t:2", text("flat"))?;
+            put(&mut facts, "s/want", "t:1", text("x"))?;
+            put(&mut facts, "s/want", "t:2", nested(1)?)?;
+            for at in 0..many {
+                put(&mut facts, "s/holds", &format!("o:{at}"), text("o"))?;
+            }
+            arrive(&main, session, facts).await?;
+            for (name, premises) in [
+                (
+                    "many many",
+                    vec![read("s/holds", "t", "n"), read("s/want", "t", "m")],
+                ),
+                (
+                    "one want",
+                    vec![read("s/holds", "t", "n"), one("s/want", "t", "m")],
+                ),
+                (
+                    "one holds",
+                    vec![one("s/holds", "t", "n"), read("s/want", "t", "m")],
+                ),
+                (
+                    "both one",
+                    vec![one("s/holds", "t", "n"), one("s/want", "t", "m")],
+                ),
+                (
+                    "want of t:1",
+                    vec![
+                        read("s/holds", "t", "n"),
+                        json!({ "assert": { "the": { "symbol:": "s/want" }, "cardinality": "many" }, "where": { "of": { "/": "t:1" }, "is": var("m") } }),
+                    ],
+                ),
+            ] {
+                let mut premises = premises;
+                premises.push(equal(var("m"), listing("n")));
+                for turn in 0..3 {
+                    let mut p = premises.clone();
+                    p.rotate_left(turn);
+                    match asking(p, &["t", "m"]) {
+                        Ok(q) => {
+                            let (rows, said) = answered(&main, session, &q).await?;
+                            println!("PLAN {many} {name} {turn}: {rows:?} {said:?}");
+                        }
+                        Err(e) => println!("PLAN {name} refused {e}"),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What a change costs a live query that leaves a row out, beside one that does not.
+    #[tokio::test]
+    async fn zz_cost() -> Result<()> {
+        let (session, peer) = test_session_with_peer().await;
+        let session = &session;
+        for depth in [0, MAX_DEPTH] {
+            let repo = test_repo(session, &peer).await;
+            let main = repo.branch("main").open().perform(session).await?;
+            let mut facts = Changes::new();
+            wrapping()?.assert(&mut facts);
+            for at in 0..2000 {
+                put(&mut facts, "s/holds", &format!("o:{at}"), text("o"))?;
+            }
+            put(&mut facts, "s/holds", "t:1", nested(depth)?)?;
+            arrive(&main, session, facts).await?;
+            let mut live = main.subscribe(holding("s/listed")?.this("t")?).counting();
+            live.poll(session).await?;
+            for go in 0..5 {
+                let mut c = Changes::new();
+                put(&mut c, "s/holds", &format!("n:{go}"), text("n"))?;
+                arrive(&main, session, c).await?;
+                let (r, n, t) = (
+                    live.recomputes(),
+                    live.rows_read().unwrap_or(0),
+                    std::time::Instant::now(),
+                );
+                live.poll(session).await?;
+                println!(
+                    "COST depth {depth} change {go}: recomputes +{} rows read +{} {:?} report {}",
+                    live.recomputes() - r,
+                    live.rows_read().unwrap_or(0) - n,
+                    t.elapsed(),
+                    live.report().entries().len()
+                );
+            }
+            // The row small again.
+            let mut c = Changes::new();
+            c.dissociate("s/holds".parse()?, "t:1".parse()?, nested(depth)?);
+            put(&mut c, "s/holds", "t:1", text("small"))?;
+            arrive(&main, session, c).await?;
+            let r = live.recomputes();
+            live.poll(session).await?;
+            println!(
+                "COST depth {depth} small again: recomputes +{} report {:?} rows {}",
+                live.recomputes() - r,
+                live.report().entries().len(),
+                live.results().len()
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn zz_final() -> Result<()> {
+        let (session, peer) = test_session_with_peer().await;
+        let session = &session;
+        let two = || vec![read("s/next", "b", "t"), read("s/holds", "b", "n")];
+        // A row is left out by a change: live, and anew.
+        for (name, depth, linked) in [
+            ("linked", MAX_DEPTH, true),
+            ("linked, fits", 1, true),
+            ("not linked", MAX_DEPTH, false),
+        ] {
+            let repo = test_repo(session, &peer).await;
+            let main = repo.branch("main").open().perform(session).await?;
+            let mut facts = Changes::new();
+            deducing("s/joined", listing("n"), two())?.assert(&mut facts);
+            put(&mut facts, "s/holds", "t:9", text("o"))?;
+            put(&mut facts, "s/next", "t:9", Value::Entity("t:8".parse()?))?;
+            arrive(&main, session, facts).await?;
+            let q = holding("s/joined")?.this("t")?;
+            let mut live = main.subscribe(q.clone());
+            live.poll(session).await?;
+            let mut c = Changes::new();
+            put(&mut c, "s/holds", "t:1", nested(depth)?)?;
+            if linked {
+                put(&mut c, "s/next", "t:1", Value::Entity("t:3".parse()?))?;
+            }
+            arrive(&main, session, c).await?;
+            live.poll(session).await?;
+            let (rows, report) = main
+                .query()
+                .select(q.clone())
+                .perform(session)
+                .try_report()
+                .await?;
+            println!(
+                "FINAL {name}: live rows {} report {:?} (recomputes {} maintenances {}); anew rows {} report {:?}",
+                live.results().len(),
+                live.report().entries(),
+                live.recomputes(),
+                live.maintenances(),
+                rows.len(),
+                report.entries()
+            );
+        }
+        // A commit whose rule meets the limit in no row: nothing to blame.
+        for linked in [false, true] {
+            for cardinality in ["many", "one"] {
+                let repo = test_repo(session, &peer).await;
+                let main = repo.branch("main").open().perform(session).await?;
+                let next = json!({ "assert": { "the": { "symbol:": "s/next" }, "cardinality": cardinality }, "where": { "of": var("b"), "is": var("t") } });
+                let rule: InduceDescriptor = serde_json::from_value(json!({
+                    "induce": { "assert": [{ "attribute": { "the": "log/joined", "cardinality": "many" }, "of": var("t"), "is": listing("n") }] },
+                    "when": [read("s/holds", "b", "n"), next]
+                }))?;
+                let mut c = Changes::new();
+                rule.compile()?.assert(&mut c);
+                arrive(&main, session, c).await?;
+                let mut staged = Changes::new();
+                put(&mut staged, "s/holds", "t:1", nested(MAX_DEPTH)?)?;
+                if linked {
+                    put(&mut staged, "s/next", "t:1", Value::Entity("t:3".parse()?))?;
+                }
+                let report = Report::default();
+                main.transaction()
+                    .assert(staged)
+                    .reporting(&report)
+                    .commit()
+                    .publish()
+                    .perform(session)
+                    .await?;
+                let aside = main
+                    .overlay()
+                    .scan(&Selector::new().the(set_aside_attr()))
+                    .len();
+                println!(
+                    "FINAL commit linked {linked} next {cardinality}: report {:?} set aside {aside}",
+                    report.entries()
+                );
+            }
+        }
+        Ok(())
+    }
+}
