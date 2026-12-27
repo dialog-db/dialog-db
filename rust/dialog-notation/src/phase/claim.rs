@@ -1596,7 +1596,15 @@ fn named_parts(tree: &Syntax) -> Result<Option<(Syntax, Places)>, Refusal> {
             }
             "the" | "in" => {
                 let value = match value {
-                    Syntax::Reference(attribute) if word == "the" => super::keyword(attribute),
+                    Syntax::Reference(attribute) if word == "the" => {
+                        let the = super::keyword(attribute);
+                        // One that is no keyword is told of as any name is.
+                        if the.as_label().is_none() && attribute.contains('/') {
+                            validate_attribute(attribute)
+                                .map_err(|error| (vec![Segment::Item(at + 1)], error))?;
+                        }
+                        the
+                    }
                     value => value.clone(),
                 };
                 said.push((Syntax::Reference(word.into()), value));

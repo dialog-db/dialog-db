@@ -140,6 +140,8 @@ fn it_expands_to_the_core_forms_one_step_at_a_time() -> Result<()> {
                   :description "Something on the list."})"#
         )
     );
+    // (older-claim-spelling: the form a claim is known by, here and below,
+    // is its name applied to its type.)
     // One that writes its relation in full expands to two forms: the
     // claim of it, its members the variables its body binds, and the
     // `deduce`.

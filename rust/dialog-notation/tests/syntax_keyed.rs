@@ -231,7 +231,7 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
     // a key a form may leave out is a call too.
     assert_eq!(
         (tops, top_paired, all, paired, worded, twice),
-        (381, 167, 1338, 678, 167, 0)
+        (381, 168, 1337, 679, 168, 0)
     );
     Ok(())
 }
