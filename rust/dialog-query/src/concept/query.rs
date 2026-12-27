@@ -2024,22 +2024,8 @@ impl ConceptQuery {
         Env: crate::Scope<'a>,
     {
         let selection: Pin<Box<dyn Selection + 'a>> = Box::pin(selection);
-        if rules.recursion().is_some() {
-            let asks = self.terms.get(DEDUCED).is_some() || self.terms.get(CAUSE).is_some();
-            if asks {
-                let relation = self
-                    .predicate
-                    .attribute_field()
-                    .map(|(_, field)| field.the().to_string())
-                    .unwrap_or_default();
-                return Box::pin(stream::once(future::ready(Err(EvaluationError::Store(
-                    format!(
-                        "`{relation}` is derived on a cycle of rules, whose rows keep no \
-                         cause or whether they were deduced: an attribute read asking \
-                         for one is not supported there"
-                    ),
-                )))));
-            }
+        let asks = self.terms.get(DEDUCED).is_some() || self.terms.get(CAUSE).is_some();
+        if rules.recursion().is_some() && !asks {
             return match ranking {
                 Some(ranking) => {
                     let descent = descent.root();
