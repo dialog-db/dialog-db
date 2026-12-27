@@ -1411,8 +1411,12 @@ fn compile_refusals(
 /// `premise`, a read a rule kept as a shape is refused for, `(?t
 /// :app.todo/card ?card)`, with its relation called as `written`, the
 /// author's form, calls it, `:todo/card`, by what `relations` say is kept
-/// under the attribute.
+/// under the attribute. One under `unless` is called as the read it negates.
 fn called(premise: &str, written: &str, relations: &crate::phase::Relations) -> String {
+    let negated = premise.strip_prefix("(unless ");
+    if let Some(negated) = negated.and_then(|negated| negated.strip_suffix(')')) {
+        return format!("(unless {})", called(negated, written, relations));
+    }
     let mut parts = premise.splitn(3, ' ');
     let (Some(subject), Some(attribute), Some(rest)) = (parts.next(), parts.next(), parts.next())
     else {

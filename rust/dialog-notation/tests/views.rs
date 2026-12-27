@@ -975,6 +975,65 @@ async fn it_says_which_whole_record_a_handler_sends() -> Result<()> {
         assert!(!said.contains("[:p"), "{said}");
     }
     notebook.submit(&caller("{:title ?part}")).await?;
+
+    // Where the markup shows the variable too, that is refused first, and the
+    // handler once there is markup to show.
+    let both = |read: &str| caller(read).replace("\"Pick\"", "?part");
+    let Err(refused) = notebook.submit(&both("?part")).await else {
+        anyhow::bail!("a record drawn and sent is accepted");
+    };
+    assert!(
+        matches!(
+            refused.downcast_ref::<Error>(),
+            Some(Error::Shape(ShapeError::WholeInMarkup { premise, variable, member }))
+                if premise == "(?page :page/part ?part)"
+                    && variable == "part"
+                    && member == "{:html ?part}"
+        ),
+        "{refused:?}"
+    );
+    let Err(refused) = notebook.submit(&both("{:html ?part}")).await else {
+        anyhow::bail!("markup drawn and sent is accepted");
+    };
+    assert!(
+        matches!(
+            refused.downcast_ref::<Error>(),
+            Some(Error::Shape(ShapeError::WholeSent { premise, variable, member: None }))
+                if premise == "(?page :page/part {:html ?part})" && variable == "part"
+        ),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A view read under `unless` is refused by the premise as it is written.
+#[dialog_common::test]
+async fn it_quotes_a_view_read_under_unless_as_it_is_written() -> Result<()> {
+    let mut notebook = Notebook::open().await?;
+    let documents = [
+        "(claim :page/title :the xyz.page/title :as text)
+         (claim :page/part :the xyz.page/part :as {:html any :title text})
+         (claim :page/bare :the xyz.page/bare :as {:html any})",
+        "(assert (?page :page/part {:html [:p ?title] :title ?title}) (?page :page/title ?title))",
+    ];
+    for document in documents {
+        notebook.submit(document).await?;
+    }
+    let negated = "(unless (?page :page/part ?part))";
+    let view = format!(
+        "(view/html (?page :page/bare ?bare) (?page :page/title ?title) {negated}
+           (?bare = [:p ?title]))"
+    );
+    let Err(refused) = notebook.submit(&view).await else {
+        anyhow::bail!("a view read under `unless` is accepted");
+    };
+    assert!(
+        matches!(
+            refused.downcast_ref::<Error>(),
+            Some(Error::Shape(ShapeError::Filtered { premise, .. })) if premise == negated
+        ),
+        "{refused:?}"
+    );
     Ok(())
 }
 
