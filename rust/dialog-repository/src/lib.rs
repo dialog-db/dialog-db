@@ -92,5 +92,6 @@ pub use dialog_corpus::{Exporter, Importer};
 /// Test helpers for setting up profiles, operators, repositories, and test data.
 #[cfg(any(test, feature = "helpers"))]
 pub mod helpers;
+mod untyped;
 #[cfg(any(test, feature = "helpers"))]
 pub use helpers::*;
