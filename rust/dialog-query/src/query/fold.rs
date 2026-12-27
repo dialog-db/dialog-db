@@ -94,6 +94,14 @@ impl<G, Q> Fold<G, Q> {
     /// queries bind; an input row joins the group row it agrees with on
     /// them. A group no input row joins is folded over inputs that are
     /// all absent.
+    ///
+    /// A fold read by another query, as the inputs of a fold around it are,
+    /// is joined with that query's rows on every name both bind: the grouping
+    /// fields and the names `reduce` gives its folds alike. All of them must
+    /// agree. A fold named as a variable the other query binds is compared
+    /// with that variable's value, a set of values with one of them, and
+    /// where they differ there is no row and no error: give it a name of its
+    /// own.
     pub fn new(groups: G, inputs: Q, reduce: Reduce) -> Self {
         Self {
             groups,
