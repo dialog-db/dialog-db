@@ -27,7 +27,7 @@ use std::result::Result as StdResult;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::helpers::filesystem_session_with_peer;
-use crate::helpers::{Counting, Failing, Fault, reachable_blocks, test_repo};
+use crate::helpers::{Counting, Failing, Fault, Order, reachable_blocks, test_repo};
 use crate::{
     Branch, CommitError, Download, HeldCaches, LayerDeclaration, LayerType, Stack, session_layer,
 };
@@ -1112,13 +1112,14 @@ async fn ends_a_commit_that_rewrites_held_values<S: PeerSpace>(
                     let mut rounds = 0;
                     if !refused {
                         HeldCaches::of(env).release(&stack.primary().of().clone());
-                        let cold = Counting::new(env.clone());
+                        let cold = Counting::new(env.clone()).as_remote();
                         let write = stack
                             .transaction()
                             .dispatch(command("w"))
                             .commit()
                             .publish();
-                        let (landed, read) = cold.in_waves(write.perform(&cold)).await;
+                        let (landed, read) =
+                            cold.rounds(Order::Together, write.perform(&cold)).await;
                         landed?;
                         rounds = read.len();
                         let line = Line::Stack(stack.clone());
@@ -1330,13 +1331,13 @@ async fn it_waits_for_no_more_reads_where_a_rule_derives_the_write() -> Result<(
         let rounds = async |the: &str| {
             HeldCaches::of(env).release(&repo.did());
             let branch = repo.branch("main").load().perform(env).await?;
-            let cold = Counting::new(env.clone());
+            let cold = Counting::new(env.clone()).as_remote();
             let write = branch
                 .transaction()
                 .assert(one(the, "w")?)
                 .commit()
                 .publish();
-            let (landed, rounds) = cold.in_waves(write.perform(&cold)).await;
+            let (landed, rounds) = cold.rounds(Order::Together, write.perform(&cold)).await;
             landed?;
             anyhow::Ok(rounds)
         };
@@ -1404,13 +1405,13 @@ async fn it_waits_for_no_more_reads_to_write_again() -> Result<()> {
             HeldCaches::of(env).release(&repo.did());
             let branch = repo.branch(name).load().perform(env).await?;
             let held = branch.revision();
-            let cold = Counting::new(env.clone());
+            let cold = Counting::new(env.clone()).as_remote();
             let write = branch
                 .transaction()
                 .assert(one(the, is)?)
                 .commit()
                 .publish();
-            let (landed, rounds) = cold.in_waves(write.perform(&cold)).await;
+            let (landed, rounds) = cold.rounds(Order::Together, write.perform(&cold)).await;
             landed?;
             branch.refresh(env).await?;
             anyhow::Ok((rounds, branch.revision() != held))

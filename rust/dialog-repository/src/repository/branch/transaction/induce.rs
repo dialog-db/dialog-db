@@ -88,8 +88,8 @@ use dialog_capability::{Fork, Provider};
 use dialog_common::{ConditionalSync, Holds};
 use dialog_corpus::selector::Constrained;
 use dialog_corpus::{
-    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, Instruction, Relation, Select,
-    Selector, Statement, Undo, Value, ValueDataType,
+    Cardinality, Change, Changes, DialogCorpusError, Entity, Fact, HeldValues, Instruction,
+    Relation, Select, Selector, Statement, Undo, Value, ValueDataType,
 };
 use dialog_effects::archive::{Get, Put};
 use dialog_effects::authority::Identify;
@@ -3814,8 +3814,8 @@ async fn emit_heads(
                     let write = asserting(fact, cardinality, lens);
                     shared.push((layer, write, Polarity::Assert));
                 }
-                // A retracting write dissociates the exact bound triple,
-                // cardinality-independent.
+                // A retraction names the fact it takes (see
+                // `name_retracted`), whatever its cardinality.
                 (_, Polarity::Retract) => {
                     dialog_corpus::Update::dissociate(&mut retracted, fact.the, fact.of, fact.is);
                 }
@@ -3952,34 +3952,46 @@ async fn emit_heads(
     Ok(())
 }
 
-/// `cells`, with each that retracts a number through a number type as one of
-/// the fact its type reads as the number in the round view, as a commit names
-/// it. One bound for a channel, which `loops` tells, is a row of that
-/// channel and stays as it is.
+/// `cells`, with each retraction as those of the facts it takes in the round
+/// view, as a commit names them ([`Change::RetractThrough`]). One bound for a
+/// channel, which `loops` tells, is a row of that channel and stays as it is.
 async fn name_retracted(
     view: &QueryEnv<'_>,
     cells: Vec<WrittenCell>,
     loops: impl Fn(Option<&Entity>) -> bool,
 ) -> Result<Vec<WrittenCell>, CommitError> {
-    let through = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
-        let lens = lens.filter(|lens| lens.compares(is, *cardinality))?;
-        (*polarity == Polarity::Retract && !loops(layer.as_ref())).then_some(lens)
+    let unnamed = |(polarity, _, _, is, cardinality, lens, layer): &WrittenCell| {
+        if *polarity != Polarity::Retract || loops(layer.as_ref()) {
+            return None;
+        }
+        Some(Change::retraction(is.clone(), *cardinality, *lens)).filter(Change::unnamed)
     };
-    if !cells.iter().any(|cell| through(cell).is_some()) {
+    let name = async |(_, of, the, _, _, _, layer): &WrittenCell, change: Change| {
+        let from = layer.clone().unwrap_or_else(memory_layer);
+        let held = super::succession::held_in(view, &from, the, of).await?;
+        Ok::<_, CommitError>(change.named(&mut HeldValues::from(held)))
+    };
+    // Read together: no cell waits for another. A round that retracts
+    // nothing, as most do, is left as it is.
+    let reads = cells
+        .iter()
+        .filter_map(|cell| Some(name(cell, unnamed(cell)?)));
+    let mut taken = try_join_all(reads).await?.into_iter();
+    if taken.len() == 0 {
         return Ok(cells);
     }
     let mut named = Vec::with_capacity(cells.len());
     for cell in cells {
-        let Some(lens) = through(&cell) else {
+        if unnamed(&cell).is_none() {
             named.push(cell);
             continue;
-        };
-        let (polarity, of, the, is, cardinality, _, layer) = cell;
-        let from = layer.clone().unwrap_or_else(memory_layer);
-        let mut held = super::succession::held_in(view, &from, &the, &of).await?;
-        let change = Change::RetractThrough(is, lens).named(&mut held);
-        let is = change.value().clone();
-        named.push((polarity, of, the, is, cardinality, None, layer));
+        }
+        let (polarity, of, the, _, cardinality, _, layer) = cell;
+        for change in taken.next().into_iter().flatten() {
+            let is = change.value().clone();
+            let (of, the, layer) = (of.clone(), the.clone(), layer.clone());
+            named.push((polarity, of, the, is, cardinality, None, layer));
+        }
     }
     Ok(named)
 }

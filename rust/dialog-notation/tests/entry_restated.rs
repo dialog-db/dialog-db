@@ -12,7 +12,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 use dialog_notation::apply::Writer;
 use dialog_notation::live::Live;
-use dialog_repository::Download;
+use dialog_repository::{Download, PullEnv, ResolveEnv};
 
 #[path = "support/session.rs"]
 mod session;
@@ -134,7 +134,7 @@ const DERIVED: &str = "(claim :j/a :the app.j/a :as natural)
 /// derived and an older stored claim says the same as that (#2067): written
 /// by hand and by an effect, whether the two claims are of two replicas or of
 /// one.
-async fn answers_over_a_value_stored_and_derived<E: Writer>(
+async fn answers_over_a_value_stored_and_derived<E: Writer + PullEnv + ResolveEnv>(
     write: &str,
     mut main: Notebook<E>,
     other: Option<Notebook<E>>,
