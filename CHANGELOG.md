@@ -2421,11 +2421,6 @@ What this changes for you:
   lands while it reads is answered by the next poll.
 - Through a stack each durable layer is read where that head points it, and
   each memory layer as it stood then.
-- A write of the branch and of a memory layer together, made on another thread
-  while a poll begins, can still be met half done: the poll then answers with
-  one of the two, and the next poll puts it right. Where writes and polls run
-  on two threads this is met more often than before
-  ([#1910](https://github.com/dialog-db/dialog-db/issues/1910)).
 - A poll asks the store for what it asked before.
 
 Why: an answer made of two heads is one no reader could have been given.
@@ -2689,6 +2684,30 @@ them were one decision written five times.
   checked again each time it is submitted: rewrite the four spellings
   above in it.
 
+### A live query finds a write in the branch and in every memory layer, or in neither
+
+[#1965](https://github.com/dialog-db/dialog-db/pull/1965), for [#1910](https://github.com/dialog-db/dialog-db/issues/1910).
+
+One write can go into a branch and into memory layers over it. The branch
+showed it first and the layers a moment later. A poll on another thread could
+come between, and answered with the branch's new value beside a layer's old one,
+or the other way round. The next poll put it right.
+
+What this changes for you:
+
+- A poll finds such a write in the branch and in every memory layer it went
+  into, or in none of them, where one writer at a time writes through a stack.
+- The same holds of a commit that writes into the branch and takes a fact out
+  of its session overlay.
+- Two that write at once can still leave it half done, as before: the one that
+  is answered last lands its memory shares last, also where its write came
+  first ([#1971](https://github.com/dialog-db/dialog-db/issues/1971)).
+- What a stack records of where its layers stand, and what a dispatch writes
+  into channels, still follow the write. A query that is not live still reads
+  the branch and the layers one after the other.
+
+Why: an answer made of half a write is one no reader could have been given.
+
 ### A head fold refused for its premises is refused alike in any premise order and naming
 
 [#1194](https://github.com/dialog-db/dialog-db/pull/1194).
@@ -2782,6 +2801,34 @@ Why: one body means one thing wherever it is written.
   this release, one a peer wrote included. An older release answers it as
   before, so the two may derive differently from the same facts until both are
   upgraded.
+
+### A rule writes a number as the written type reads it, whichever commit it came in
+
+[#1967](https://github.com/dialog-db/dialog-db/pull/1967), for
+[#1836](https://github.com/dialog-db/dialog-db/issues/1836).
+
+An inductive rule that reads a number from a field of no type and writes it
+into a field whose type reads it as another number, `7.5` into an `integer:`,
+wrote `7` where the number's row came in the commit with the rest or before
+it, and nothing where it came last. The row that set the rule off was held as
+it was stored, and the rule then looked in the store for a number that every
+read there gives as `7`. It is now read through the type the rule gives it, as
+a row read from the store is.
+
+What this changes for you:
+
+- Such a rule writes the number whichever commit its rows came in: `7` for
+  `7.5` into an `integer:`, and `-8` for `-7.5`, since an integer reads a
+  number with a fraction as its floor. Nothing is written twice.
+- Two fields of no type that meet in such a number do so whichever commit each
+  came in: `7.5` and `7.25` are both the `7` of the `integer:` they are written
+  into.
+- `-0.0` and `0.0` written into a `float:` are sent as one command, holding
+  `0.0`. Where both came in the commit that set the rule off they were two.
+- Nothing stored changes. What an older release did not write stays unwritten
+  until a row sets the rule off again.
+
+Why: the order in which rows are committed must not change what a rule does.
 
 ### Breaking: typing a rule ends for every rule, and bounds of two number types meet by value
 
