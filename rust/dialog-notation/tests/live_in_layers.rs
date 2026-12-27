@@ -15,8 +15,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, bail};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
-use dialog_notation::{Analyzer, Query, Step, check, stage};
+use dialog_notation::{Analyzer, Query, Step, answer, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::ConceptConclusion;
 use dialog_repository::{Branch, LayerDeclaration, LayerType, Stack};
@@ -36,6 +37,8 @@ const WINDOW: &str = "(w:1 :w/lo ?lo) (w:1 :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k)
 
 const SELECT: &str = "(select (?i :o/row* {:k ?k :b ?b}))";
 
+const WINDOWED: &str = "(select (?i :o/row* {:w w:1 :k ?k :b ?b}))";
+
 /// Rules that read the window, and a select of what they conclude.
 fn programs() -> Vec<(String, &'static str)> {
     let row = |body: &str| format!("(concept (?i :o/row* {{:k ?k :b ?b}}) {body})");
@@ -43,22 +46,21 @@ fn programs() -> Vec<(String, &'static str)> {
     let through = row("(?i :o/shown ?b) (?i :i/key ?k)");
     let by_variable = "(concept (?i :o/row* {:w ?w :k ?k :b ?b}) (?w :w/lo ?lo) (?w :w/hi ?hi)
         (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))";
+    let window_in = |layer: &str| {
+        format!(
+            "(concept (?i :o/row* {{:w ?w :k ?k :b ?b}}) (?w :w/lo ?lo :in {layer})
+               (?w :w/hi ?hi) (?i :i/key ?k) (?lo <= ?k) (?k < ?hi) (?i :i/body ?b))"
+        )
+    };
     vec![
         // The window named, and a variable.
         (row(&format!("{WINDOW} (?i :i/body ?b)")), SELECT),
-        (
-            by_variable.into(),
-            "(select (?i :o/row* {:w w:1 :k ?k :b ?b}))",
-        ),
-        // A layer named by the read, and one it binds.
-        (
-            by_variable.into(),
-            "(select (?i :o/row* {:w w:1 :k ?k :b ?b} :in :session))",
-        ),
-        (
-            by_variable.into(),
-            "(select (?i :o/row* {:w w:1 :k ?k :b ?b} :in ?at))",
-        ),
+        (by_variable.into(), WINDOWED),
+        // The window of a layer the members name, of every one, and of one
+        // they bind.
+        (window_in(":session"), WINDOWED),
+        (window_in("_"), WINDOWED),
+        (window_in("?at"), WINDOWED),
         // Two rules, and a relation a rule derives read by another.
         (
             format!("{shown} (deduce (?i :o/shown ?p) (?i :i/hide _) (w:1 :w/pre ?p)) {through}"),
@@ -67,7 +69,7 @@ fn programs() -> Vec<(String, &'static str)> {
         (format!("{shown} {through}"), SELECT),
         (
             format!(
-                "(deduce (w:2 :o/top ?t) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math/sum ?t)) {}",
+                "(deduce (w:2 :o/top ?t) (w:1 :w/lo ?a) ({{:of ?a :with 3}} math-sum ?t)) {}",
                 row("(w:2 :o/top ?t) (?i :i/key ?k) (?t <= ?k) (?i :i/body ?b)")
             ),
             SELECT,
@@ -89,7 +91,7 @@ fn programs() -> Vec<(String, &'static str)> {
             row(
                 r#"(?i :i/key ?k :in :memory) (?i :i/body ?b :in :memory) (unless (w:1 :w/pre "dark"))"#,
             ),
-            "(select (?i :o/row* {:k ?k :b ?b} :in ?at))",
+            SELECT,
         ),
         // The greatest key of the window.
         (
@@ -168,11 +170,16 @@ fn said(query: &Query, rows: &[ConceptConclusion]) -> Result<Vec<String>> {
 }
 
 async fn space() -> Result<Space<impl Writer>> {
+    space_with(&["memory:a", "memory:b"]).await
+}
+
+/// A stack with the durable layers named.
+async fn space_with(layers: &[&str]) -> Result<Space<impl Writer>> {
     let (env, peer) = test_session_with_peer().await;
     let repo = test_repo(&env, &peer).await;
     let branch = repo.branch("main").open().perform(&env).await?;
     let mut declared = branch.transaction();
-    for name in ["memory:a", "memory:b"] {
+    for name in layers {
         declared = declared.assert(LayerDeclaration::new(name.parse()?, LayerType::Branch));
     }
     declared.commit().publish().perform(&env).await?;
@@ -270,10 +277,7 @@ async fn it_keeps_a_live_query_through_writes_in_every_layer() -> Result<()> {
     Ok(())
 }
 
-/// A rule reads another's relation in a layer it finds in a fact. The
-/// other names a layer for every member but the one under `unless`, which is
-/// read in the layer found: what a read of no layer, or of each, would not
-/// ask of it.
+/// A member under `unless` read in a layer the rule finds in a fact.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
     let mut space = space().await?;
@@ -281,9 +285,9 @@ async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
         .submit(
             r#"
             (claim (:w/at entity) :app.window/at)
-            (deduce (?i :o/shown ?b) (?i :i/body ?b :in :memory) (unless (w:1 :w/pre "dark")))
             (concept (?i :o/row* {:k ?k :b ?b})
-                (w:1 :w/at ?at) (?i :i/key ?k) (?i :o/shown ?b :in ?at))
+                (w:1 :w/at ?at) (?i :i/key ?k) (?i :i/body ?b)
+                (unless (w:1 :w/pre "dark" :in ?at)))
             (assert (w:1 :w/at session:a))"#,
         )
         .await?;
@@ -297,6 +301,86 @@ async fn it_keeps_a_live_query_that_finds_the_layer_it_reads() -> Result<()> {
         r#"(retract (w:1 :w/pre "dark" :in session:b))"#,
     ];
     space.agrees(SELECT, &writes.map(String::from)).await
+}
+
+/// A derived row is in no layer, so a read `:in` one the select names and
+/// a read in the same one a fact gives find the same: nothing. What the
+/// rule's `unless` reads is the primary, whichever layer is asked.
+#[dialog_common::test]
+async fn it_finds_no_derived_row_in_a_layer_named_or_bound() -> Result<()> {
+    for (primary, beside, plain) in [("dark", "dim", 0), ("dim", "dark", 1)] {
+        let mut space = space().await?;
+        space
+            .submit(
+                r#"(claim (:w/at entity) :app.window/at)
+                   (deduce (?i :o/shown ?b)
+                       (?i :i/body ?b :in :memory) (unless (w:1 :w/pre "dark")))"#,
+            )
+            .await?;
+        space
+            .submit(&format!(
+                r#"(assert (i:1 :i/body "body")) (assert (w:1 :w/pre "{primary}"))
+                   (assert (w:1 :w/pre "{beside}" :in session:a)) (assert (w:1 :w/at session:a))"#
+            ))
+            .await?;
+        for (read, rows) in [
+            ("(select (i:1 :o/shown ?b))", plain),
+            ("(select (i:1 :o/shown ?b :in session:a))", 0),
+            ("(select (w:1 :w/at ?at) (i:1 :o/shown ?b :in ?at))", 0),
+        ] {
+            let checked = check(&space.analyzer, read);
+            assert_eq!(checked.refusals().next(), None, "{read}");
+            let answers = answer(&space.stack, &checked, &space.env).await;
+            let mut found = 0;
+            for form in answers.forms {
+                found += form.answered?.len();
+            }
+            assert_eq!(found, rows, "{primary} in the primary: {read}");
+        }
+    }
+    Ok(())
+}
+
+/// A layer beside the primary that holds nothing of the cell a write changes
+/// costs the poll after that write nothing. Something always stands beside
+/// it, a notation query's own rules on the session overlay, so what a poll
+/// counts on both sides for it, every poll pays: 68 rows here, and not 51.
+#[dialog_common::test]
+async fn it_reads_no_more_for_a_fact_beside_that_a_write_does_not_touch() -> Result<()> {
+    let rules = r#"(concept (?i :o/row* {:k ?k :b ?b})
+        (w:1 :w/pre ?p) (?i :i/hide "h") (?i :i/key ?k) (?i :i/body ?b))"#;
+    let mut read = Vec::new();
+    for (layers, beside) in [
+        (&[][..], None),
+        (&[], Some(r#"(assert (w:9 :w/lo 1 :in :session))"#)),
+        (
+            &["memory:a"],
+            Some(r#"(assert (w:9 :w/lo 1 :in memory:a))"#),
+        ),
+    ] {
+        let mut space = space_with(layers).await?;
+        space.submit(rules).await?;
+        if let Some(fact) = beside {
+            space.submit(fact).await?;
+        }
+        let checked = check(&space.analyzer, SELECT);
+        let query = (checked.steps().iter())
+            .find_map(|step| match step {
+                Step::Query(query) => Some(&**query),
+                _ => None,
+            })
+            .expect("a select");
+        let mut kept = space.stack.subscription(query.select.clone()).counting();
+        kept.poll(&space.env).await?;
+        assert_eq!(kept.results().len(), 4);
+        let before = kept.rows_read();
+        space.submit(r#"(assert (w:1 :w/pre "dim"))"#).await?;
+        kept.poll(&space.env).await?;
+        assert_eq!(kept.results().len(), 4);
+        read.push((kept.rows_read()).zip(before).map(|(now, then)| now - then));
+    }
+    assert_eq!(read, [Some(51); 3]);
+    Ok(())
 }
 
 const GRAPH: &str = r#"
@@ -351,31 +435,57 @@ async fn it_keeps_a_live_query_where_a_value_moves_to_another_layer() -> Result<
     keeps(&cases).await
 }
 
-/// A body reads, in a layer it finds in a fact, a relation whose rule names
-/// its own layers. Such a rule answers in more layers for a reader that has
-/// bound the layer than for one that has not, so a row read for its entity
-/// alone may differ from the same row of the whole read.
+/// A body reads a relation whose rule names its own layer, beside a value it
+/// reads in each layer.
 #[dialog_common::test]
 async fn it_keeps_a_live_query_over_a_rule_that_names_its_layers() -> Result<()> {
     let pinned = "(deduce (?x :d/a ?v) (?x :g/a ?v :in memory:a))";
-    let body = "(e:0 :g/a ?lo :in ?l) (?x :d/a ?v :in ?l) (?lo <= ?v)";
+    let body = "(e:0 :g/a ?lo :in ?l) (?x :d/a ?v) (?lo <= ?v)";
     let greatest = format!("{pinned} (concept (?x :o/row* {{:v (max ?v)}}) {body})");
     let every = format!("{pinned} (concept (?x :o/row* {{:v ?v}}) {body})");
     let through = "(deduce (?x :d/r* ?y) (?x :g/p ?y :in _))
         (deduce (?x :d/b* ?v) (?x :d/r* ?y) (?y :g/a ?v))";
     let facts = "(assert (e:0 :g/a 2 :in :session)) (assert (e:4 :g/a 3 :in memory:a))";
-    let row = "(select (?x :o/row* ?r :in memory:a))";
+    let row = "(select (?x :o/row* ?r))";
     keeps(&[
         (&greatest, row, facts, &["(assert (e:0 :g/a 4))"]),
         (&every, row, facts, &["(assert (e:0 :g/a 4))"]),
         (
             through,
-            "(select (?x :d/b* ?v :in ?at))",
+            "(select (?x :d/b* ?v))",
             "(assert (e:4 :g/p e:0 :in :session))",
             &["(assert (e:0 :g/a 4))", "(assert (e:0 :g/a 5))"],
         ),
     ])
     .await
+}
+
+/// A value taken from a parent (#1448), where the parent or its value is
+/// written in another layer too.
+#[dialog_common::test]
+async fn it_keeps_a_live_query_over_a_value_taken_from_a_parent() -> Result<()> {
+    let rules = "(deduce (?x :d/a ?v) (?x :g/a ?v))
+        (deduce (?x :d/a ?v) (?x :g/p ?y) (?y :d/a ?v))";
+    let facts = "(assert (e:0 :g/a 4)) (assert (e:1 :g/p e:0)) (assert (e:2 :g/p e:1))";
+    let writes: &[&str] = &[
+        "(assert (e:0 :g/a 5 :in :session))",
+        "(assert (e:1 :g/a 9 :in memory:a))",
+        "(assert (e:0 :g/a 6))",
+        "(assert (e:3 :g/p e:2 :in :session))",
+        "(retract (e:0 :g/a 5 :in :session))",
+        "(retract (e:1 :g/a 9 :in memory:a))",
+        "(retract (e:0 :g/a 6))",
+    ];
+    let mut cases: Vec<Case<'_>> = Vec::new();
+    for select in [
+        "(select (?x :d/a ?v))",
+        "(select (?x :d/a ?v :in :session))",
+        "(select (?x :d/a ?v :in memory:a))",
+        "(select (?x :d/a ?v :in ?at))",
+    ] {
+        cases.push((rules, select, facts, writes));
+    }
+    keeps(&cases).await
 }
 
 /// A rule's new value takes the place of the one another rule says of a

@@ -357,7 +357,8 @@ async fn standing_scenario<S: PeerSpace>(
 
 /// Rules laid over a query that type a cycle twice by themselves: one by its
 /// own text, and three together. The one installed last is left out and
-/// reported, whatever is held, and the rest answer. They fail no query: one
+/// reported, and the rest answer: one laid that the branch holds already
+/// keeps its place, so the last is one it does not hold, where there is one. They fail no query: one
 /// that reaches them only through a rule a peer wrote answered before that
 /// rule arrived, and answers after, a rule laid that needs what it does not
 /// read among them.
@@ -372,13 +373,14 @@ async fn by_itself_scenario<S: PeerSpace>(
     let closing = copy(order, "x/v", None, "x/v", None)?;
     let both = both_in(order)?;
     let three = [&i1, &t, &closing];
-    let last = three.iter().map(|rule| rule.this()).max();
-    let last = last.ok_or_else(|| anyhow::anyhow!("no rule"))?;
-    let kept: Vec<String> = [(&i1, "integer:1"), (&t, "text:one")]
-        .into_iter()
-        .filter(|(rule, _)| rule.this() != last)
-        .map(|(_, value)| row(&alice, value))
-        .collect();
+    // Of rules installed together the identity says which is the later.
+    let last_over = |base: &[&DeductiveRule]| {
+        let held = |rule: &DeductiveRule| base.iter().any(|held| held.this() == rule.this());
+        let laid = three.iter().filter(|rule| !held(rule));
+        let last = laid.map(|rule| rule.this()).max();
+        last.or_else(|| three.iter().map(|rule| rule.this()).max())
+            .ok_or_else(|| anyhow::anyhow!("no rule"))
+    };
     let bases: [(&str, &[&DeductiveRule]); 4] = [
         ("nothing", &[]),
         ("text", &[&t]),
@@ -393,9 +395,15 @@ async fn by_itself_scenario<S: PeerSpace>(
         aside.push(both.this());
         let read = ("x/v", None);
         answers_without(&branch, operator, &[&both], read, &held, &aside, name).await?;
-        let last = [last.clone()];
+        let last = [last_over(base)?];
+        let kept: Vec<String> = [(&i1, "integer:1"), (&t, "text:one")]
+            .into_iter()
+            .filter(|(rule, _)| rule.this() != last[0])
+            .map(|(_, value)| row(&alice, value))
+            .collect();
         answers_without(&branch, operator, &three, read, &kept, &last, name).await?;
     }
+    let last = last_over(&[])?;
     let branch = seeded(&repo, operator, "reached").await?;
     let other = repo.branch("reaching").open().perform(operator).await?;
     let reaching = copy(order, "z/o", None, "x/v", None)?;

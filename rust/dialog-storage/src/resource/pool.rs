@@ -64,6 +64,23 @@ impl<Address: Eq + Hash, R> Pool<Address, R> {
         self.resources.write().insert(address, resource)
     }
 
+    /// Keep `resource` for the given address unless the pool has one there,
+    /// and return the one it has then.
+    ///
+    /// For a resource opened after [`get`](Self::get) found none: another
+    /// caller may have opened and kept one meanwhile, and everyone has to go
+    /// on with the same.
+    pub fn get_or_insert(&self, address: Address, resource: R) -> R
+    where
+        R: Clone,
+    {
+        self.resources
+            .write()
+            .entry(address)
+            .or_insert(resource)
+            .clone()
+    }
+
     /// Remove the resource for the given address, returning it if present.
     pub fn remove(&self, address: &Address) -> Option<R> {
         self.resources.write().remove(address)
@@ -112,6 +129,18 @@ mod tests {
         let old = pool.insert(TestAddress("x".into()), "second".into());
         assert_eq!(old, Some("first".into()));
         assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
+    fn it_keeps_the_first_of_two_resources() {
+        let pool: Pool<TestAddress, String> = Pool::new();
+
+        let kept = pool.get_or_insert(TestAddress("x".into()), "first".into());
+        assert_eq!(kept, "first");
+
+        let kept = pool.get_or_insert(TestAddress("x".into()), "second".into());
+        assert_eq!(kept, "first");
+        assert_eq!(pool.get(&TestAddress("x".into())), Some("first".into()));
     }
 
     #[test]

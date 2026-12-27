@@ -19,8 +19,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow, bail, ensure};
 use dialog_notation::apply::Writer;
+use dialog_notation::compiler::{check, check_forms};
 use dialog_notation::phase::{self, Core, Definition, Kind, Relations, engine};
-use dialog_notation::{Analyzer, Error, Step, apply, check, check_forms, stage};
+use dialog_notation::{Analyzer, Error, Step, apply, stage};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_repository::{Branch, Stack};
@@ -93,19 +94,15 @@ fn rules(definition: &Definition) -> Result<Vec<Step>> {
         .collect())
 }
 
-/// `shown` with the label `rule` is stored under, its name and the
-/// attribute it fires on, as an effect writes them: `:on` and `:name`,
-/// part of what the rule is, which its body holds beside what it reads
-/// and writes.
+/// `shown` with the attribute `rule` fires on, as an effect writes it:
+/// `:on`, part of what the rule is, which its body holds beside what it
+/// reads and writes.
 fn labeled(mut shown: Definition, rule: &InductiveRule) -> Result<Definition> {
-    let label = rule.label();
-    for (key, value) in [("on", &label.trigger), ("name", &label.name)] {
-        if let Some(value) = value {
-            let [keyword] = dialog_notation::parse(&format!(":{value}"))?
-                .try_into()
-                .map_err(|_| anyhow!("one keyword"))?;
-            shown.keys.push((key.into(), keyword));
-        }
+    if let Some(trigger) = &rule.label().trigger {
+        let [keyword] = dialog_notation::parse(&format!(":{trigger}"))?
+            .try_into()
+            .map_err(|_| anyhow!("one keyword"))?;
+        shown.keys.push(("on".into(), keyword));
     }
     Ok(shown)
 }
@@ -173,6 +170,11 @@ fn shown_back(before: &str, text: &str) -> Result<Vec<(Definition, Vec<Step>)>> 
         if matches!(form.applies(), Some("claim" | "command")) {
             continue;
         }
+        // What is said of a form is no part of what it expands to.
+        let form = match form {
+            dialog_notation::Syntax::Said(form, _) => *form,
+            form => form,
+        };
         let Some(core) = phase::expand(&form).map_err(|(_, error)| error)? else {
             continue;
         };
@@ -455,7 +457,7 @@ async fn sends_into_the_primary_through_a_stack<E: Writer>(
         .form()
         .to_string();
     assert!(
-        written.contains("(:channel claim/one {:the :xyz.chat/post"),
+        written.contains("(:channel claim-one {:the :xyz.chat/post"),
         "{written}"
     );
 
@@ -646,7 +648,7 @@ async fn it_refuses_what_the_chat_does_not_say() -> Result<()> {
             |error| matches!(error, Error::Undeclared(name) if name == ":chat/delete!"),
         ),
         (
-            r#"(induce {:assert #{(_ claim/one {:the :xyz.chat.message/text :of message:1 :is "hi"})}})"#,
+            r#"(induce {:assert #{(_ claim-one {:the :xyz.chat.message/text :of message:1 :is "hi"})}})"#,
             |error| matches!(error, Error::Unplaced(_)),
         ),
     ] {
@@ -699,7 +701,7 @@ async fn it_sends_a_command_whose_member_is_named_as_a_type_word() -> Result<()>
 /// Every word a claim types a value by: a member may be named as any of
 /// them, `:text`, and the word written bare as a key, `{text entity}`, is
 /// a keyed collection's key type.
-const TYPE_WORDS: [&str; 22] = [
+const TYPE_WORDS: [&str; 20] = [
     "text",
     "natural",
     "integer",
@@ -718,8 +720,6 @@ const TYPE_WORDS: [&str; 22] = [
     "integer32",
     "integer64",
     "integer128",
-    "float32",
-    "float64",
     "keyword",
     "any",
 ];
@@ -737,8 +737,8 @@ fn named_as(word: &str) -> String {
   {{:the :demo.doc/meta :cardinality :one}})
 (claim (:doc/say {{:{word} text}}) {{:the :demo.doc/say}})
 (effect (_ :doc/say! {{:{word} ?t}})
-  :name :doc/said
-  ({{:{word} ?t}} entity/from ?d)
+  @name :doc/said
+  ({{:{word} ?t}} entity-from ?d)
   (assert (?d :doc/meta {{:{word} ?t :title "said"}})))
 (claim (:doc/card {{:{word} text}}) {{:the :demo.doc/card}})
 (concept (?d :doc/card {{:{word} ?t}})
@@ -1055,7 +1055,7 @@ async fn it_checks_an_inequality_of_what_a_concept_it_reads_binds() -> Result<()
     Ok(())
 }
 
-/// A formula computing from what a concept it reads binds, `math/sum` of
+/// A formula computing from what a concept it reads binds, `math-sum` of
 /// a member of another concept's answer, is accepted and answers: the
 /// concept reading it is a rule like any other, its premises one
 /// conjunction. (A `query` refused it, "computes from ?k, which only a
@@ -1069,7 +1069,7 @@ async fn it_computes_from_what_a_concept_it_reads_binds() -> Result<()> {
              (concept (?s :seat/entry {:n ?n}) (?s :seat/number ?n))
              (concept (?s :seat/next {:n ?more})
                (?s :seat/entry {:n (integer ?n)})
-               ({:of ?n :with 1} math/sum ?more))
+               ({:of ?n :with 1} math-sum ?more))
              (assert (seat:1 :seat/number 1))
              (assert (seat:2 :seat/number 41))",
         )

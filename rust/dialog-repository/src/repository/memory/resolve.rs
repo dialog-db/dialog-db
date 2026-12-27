@@ -31,8 +31,9 @@ where
     where
         Env: Provider<memory::Resolve>,
     {
+        let request = self.cache.request();
         let edition = self.effect.perform(env).await?;
-        self.cache.apply(edition).await
+        self.cache.apply(request, edition).await
     }
 
     /// [`perform`](Self::perform), taking only content `check` accepts:
@@ -45,8 +46,9 @@ where
     where
         Env: Provider<memory::Resolve>,
     {
+        let request = self.cache.request();
         let edition = self.effect.perform(env).await?;
-        self.cache.apply_checked(edition, check).await
+        self.cache.apply_checked(request, edition, check).await
     }
 
     /// Build a remote-site version of this command.
@@ -79,8 +81,9 @@ where
     where
         Env: Provider<Fork<S, memory::Resolve>> + ConditionalSync,
     {
+        let request = self.cache.request();
         let edition = self.fork.perform(env).await?;
-        self.cache.apply(edition).await
+        self.cache.apply(request, edition).await
     }
 }
 

@@ -446,8 +446,8 @@ async fn it_refuses_a_snapshot_or_a_download_of_a_revision_at_a_newer_format() -
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
 async fn it_shows_a_refused_head_to_no_other_handle() -> Result<()> {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
     use std::thread;
 
     let (operator, profile) = test_session_with_peer().await;
@@ -458,19 +458,26 @@ async fn it_shows_a_refused_head_to_no_other_handle() -> Result<()> {
     at_level(&branch, PAST, &operator).await?;
 
     let done = Arc::new(AtomicBool::new(false));
+    let (begun, begins) = mpsc::channel();
     let reader = {
         let (stale, held, done) = (stale.clone(), held.clone(), done.clone());
         thread::spawn(move || {
             let (mut reads, mut others) = (0u64, 0u64);
             while !done.load(Ordering::Relaxed) {
-                reads += 1;
                 if stale.revision().as_ref() != Some(&held) {
                     others += 1;
+                }
+                reads += 1;
+                if reads == 1 {
+                    begun.send(()).expect("the test waits for the first read");
                 }
             }
             (reads, others)
         })
     };
+    // On a busy machine every refresh can be over before the reader runs
+    // at all.
+    begins.recv().expect("the reader reads");
     for _ in 0..2_000 {
         let refreshed = stale.refresh(&operator).await;
         assert!(

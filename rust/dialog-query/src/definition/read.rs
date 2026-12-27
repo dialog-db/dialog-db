@@ -1,0 +1,693 @@
+//! A value to a [`Definition`].
+
+use super::word::{self, word};
+use super::{
+    Constraint, Deduce, Definition, Fact, Fold, Formula, Gathered, Induce, Items, Kind, Layer,
+    Member, Names, Part, Pick, Premise, ReadError, Shape, Term, The, Write, Written,
+};
+use crate::corpus::{Entity, Value};
+use dialog_corpus::Relation;
+use std::collections::BTreeSet;
+
+const DEDUCE: &str = "deduce";
+const INDUCE: &str = "induce";
+const FACT: &str = "a fact";
+const ENTRY: &str = "a relation of a keyed collection";
+
+fn expected<T>(part: Part, found: &Value) -> Result<T, ReadError> {
+    Err(ReadError::expected(part, found))
+}
+
+/// The items of the list `value` is.
+fn list(value: &Value) -> Option<Vec<Value>> {
+    match value {
+        Value::Composite(composite) if composite.is_list() => Some(composite.items().collect()),
+        _ => None,
+    }
+}
+
+/// The struct `value` is, its values under `keys`, in their order. A key it
+/// holds besides them, or one twice, is refused.
+pub(super) fn fields<const N: usize>(
+    form: &'static str,
+    part: Part,
+    value: &Value,
+    keys: [&'static str; N],
+) -> Result<[Option<Value>; N], ReadError> {
+    let Value::Composite(composite) = value else {
+        return expected(part, value);
+    };
+    if !composite.is_map() {
+        return expected(part, value);
+    }
+    let mut held = [const { None }; N];
+    for (key, value) in composite.entries() {
+        let at = match &key {
+            Value::String(name) => keys.iter().position(|key| key == name),
+            _ => None,
+        };
+        let Some(at) = at else {
+            return Err(ReadError::UnknownKey {
+                form,
+                key: super::error::shown(&key),
+            });
+        };
+        if held[at].replace(value).is_some() {
+            return Err(ReadError::Twice {
+                form,
+                key: super::error::shown(&key),
+            });
+        }
+    }
+    Ok(held)
+}
+
+fn present(
+    form: &'static str,
+    key: &'static str,
+    value: Option<Value>,
+) -> Result<Value, ReadError> {
+    value.ok_or(ReadError::Missing { form, key })
+}
+
+impl Definition {
+    /// The definition `value` is, or why it is none. `value` may come from
+    /// anyone. What is read has `value` as its [`Definition::write`]: a value
+    /// that says the same in another way is refused.
+    pub fn read(value: &Value) -> Result<Definition, ReadError> {
+        let parts = list(value);
+        let Some([opens, body]) = parts.as_deref() else {
+            return expected(Part::Definition, value);
+        };
+        match word(opens) {
+            Some(DEDUCE) => {
+                let [when, assert, names] = fields(
+                    "a `deduce`",
+                    Part::Definition,
+                    body,
+                    ["when", "assert", "names"],
+                )?;
+                let when = present("a `deduce`", "when", when)?;
+                let assert = present("a `deduce`", "assert", assert)?;
+                Ok(Definition::Deduce(Deduce {
+                    when: members(&when)?,
+                    assert: writes("a `deduce`", "assert", &assert, false)?,
+                    names: match names {
+                        Some(names) => super::names::read(&names)?,
+                        None => Names::new(),
+                    },
+                }))
+            }
+            Some(INDUCE) => {
+                let form = "an `induce`";
+                let [when, assert, retract, on] = fields(
+                    form,
+                    Part::Definition,
+                    body,
+                    ["when", "assert", "retract", "on"],
+                )?;
+                let when = present(form, "when", when)?;
+                if assert.is_none() && retract.is_none() {
+                    return Err(ReadError::Missing {
+                        form,
+                        key: "assert",
+                    });
+                }
+                let written = |key, held: Option<Value>| match held {
+                    Some(held) => writes(form, key, &held, true),
+                    None => Ok(Vec::new()),
+                };
+                Ok(Definition::Induce(Induce {
+                    when: members(&when)?,
+                    assert: written("assert", assert)?,
+                    retract: written("retract", retract)?,
+                    on: on.as_ref().map(attribute).transpose()?,
+                }))
+            }
+            _ => expected(Part::Definition, value),
+        }
+    }
+}
+
+fn set(value: &Value) -> Result<Vec<Value>, ReadError> {
+    match value {
+        Value::Composite(composite) if composite.is_set() => Ok(composite.items().collect()),
+        _ => expected(Part::Set, value),
+    }
+}
+
+fn members(value: &Value) -> Result<Vec<Member>, ReadError> {
+    set(value)?.iter().map(member).collect()
+}
+
+fn member(value: &Value) -> Result<Member, ReadError> {
+    if let Some([opens, absent]) = list(value).as_deref()
+        && word(opens) == Some(word::UNLESS)
+    {
+        return premise(absent).map(Member::Unless);
+    }
+    premise(value).map(Member::Holds)
+}
+
+fn premise(value: &Value) -> Result<Premise, ReadError> {
+    match list(value).as_deref() {
+        Some([opens, of]) => match (word(opens).and_then(word::NodeWord::new), word(of)) {
+            (Some(kind), Some(of)) if of == word::BLANK || is_variable(of) => {
+                Ok(Premise::Node { kind, of: mark(of) })
+            }
+            (Some(_), _) => expected(Part::Premise, value),
+            (None, _) => match typed(value)? {
+                Some(term @ (Term::Variable { .. } | Term::Blank { .. })) => {
+                    Ok(Premise::Typed(term))
+                }
+                _ => expected(Part::Premise, value),
+            },
+        },
+        Some([layer, pick, body]) if word::pick(pick).is_some() => {
+            let pick = word::pick(pick).unwrap_or(Pick::One);
+            let [the, of, is, deduced] =
+                fields(FACT, Part::Premise, body, ["the", "of", "is", "deduced"])?;
+            if let Some(is) = is.as_ref().map(fold).transpose()?.flatten() {
+                if deduced.is_some() || matches!(is, Fold::List { .. }) {
+                    return expected(Part::Premise, value);
+                }
+                return Ok(Premise::Gathered(Gathered {
+                    layer: self::layer(layer)?,
+                    pick,
+                    the: relation(&present(FACT, "the", the)?)?,
+                    of: term(&present(FACT, "of", of)?)?,
+                    is,
+                }));
+            }
+            Ok(Premise::Fact(Fact {
+                layer: self::layer(layer)?,
+                pick,
+                the: relation(&present(FACT, "the", the)?)?,
+                of: term(&present(FACT, "of", of)?)?,
+                is: shape(&present(FACT, "is", is)?)?,
+                deduced: deduced.as_ref().map(term).transpose()?,
+            }))
+        }
+        Some([left, Value::Symbol(name), right]) => {
+            let name = name.as_str();
+            if let Some(is) = word::comparison(name) {
+                return Ok(Premise::Constraint(Constraint {
+                    left: shape(left)?,
+                    is,
+                    right: shape(right)?,
+                }));
+            }
+            if !word::is_formula(name) {
+                return match word::is_respelled(name) {
+                    true => Err(ReadError::spelling(
+                        value,
+                        "with its name in full, under `dialog/`: `dialog/math-sum`, `dialog/=`, \
+                         `dialog/claim-one`",
+                    )),
+                    false => expected(Part::Premise, value),
+                };
+            }
+            Ok(Premise::Formula(Formula {
+                input: shape(left)?,
+                name: name.to_string(),
+                output: shape(right)?,
+            }))
+        }
+        _ => expected(Part::Premise, value),
+    }
+}
+
+/// The writes under `key`. Those of an `induce` are each in a layer, those of
+/// a `deduce` in none.
+fn writes(
+    form: &'static str,
+    key: &'static str,
+    value: &Value,
+    layered: bool,
+) -> Result<Vec<Write>, ReadError> {
+    let held = set(value)?;
+    if held.is_empty() {
+        return Err(ReadError::Empty { form, key });
+    }
+    held.iter()
+        .map(|value| {
+            let written = write(value, layered)?;
+            match written.is {
+                Written::Fold(_) if key == "retract" => expected(Part::Fold, value),
+                _ => Ok(written),
+            }
+        })
+        .collect()
+}
+
+fn write(value: &Value, layered: bool) -> Result<Write, ReadError> {
+    let parts = list(value);
+    let Some([layer, pick, body]) = parts.as_deref() else {
+        return expected(Part::Write, value);
+    };
+    let pick = match word::pick(pick) {
+        Some(pick @ (Pick::One | Pick::Many)) => pick,
+        _ => return expected(Part::WritePick, pick),
+    };
+    let held = self::layer(layer)?;
+    if (held != Layer::Unsaid) != layered {
+        return expected(Part::Layer, layer);
+    }
+    let [the, of, is] = fields(FACT, Part::Write, body, ["the", "of", "is"])?;
+    Ok(Write {
+        layer: held,
+        pick,
+        the: relation(&present(FACT, "the", the)?)?,
+        of: term(&present(FACT, "of", of)?)?,
+        is: written(&present(FACT, "is", is)?)?,
+    })
+}
+
+fn written(value: &Value) -> Result<Written, ReadError> {
+    Ok(match fold(value)? {
+        Some(fold) => Written::Fold(fold),
+        None => Written::Each(shape(value)?),
+    })
+}
+
+/// The fold `value` is. `None` where it opens with no word of one.
+fn fold(value: &Value) -> Result<Option<Fold>, ReadError> {
+    let parts = list(value).unwrap_or_default();
+    let fold = parts.first().and_then(word);
+    let Some(fold @ (word::COUNT | word::DISTINCT | word::LIST)) = fold else {
+        return Ok(None);
+    };
+    let variable = |value: &Value| match term(value)? {
+        held @ Term::Variable { .. } => Ok(held),
+        _ => expected(Part::Fold, value),
+    };
+    let fold = match (fold, &parts[1..]) {
+        (word::COUNT, [of]) => Fold::Count(variable(of)?),
+        (word::DISTINCT, [of]) => Fold::Distinct(variable(of)?),
+        (word::LIST, [of, by, position]) if word(by) == Some(word::BY) => Fold::List {
+            of: variable(of)?,
+            by: variable(position)?,
+        },
+        _ => return expected(Part::Fold, value),
+    };
+    Ok(Some(fold))
+}
+
+/// The variable or the blank `word` is, of no type.
+fn mark(word: &str) -> Term {
+    match word::variable(word) {
+        Some(name) => Term::Variable {
+            name: name.to_string(),
+            kind: None,
+        },
+        None => Term::Blank { kind: None },
+    }
+}
+
+fn layer(value: &Value) -> Result<Layer, ReadError> {
+    match value {
+        Value::Entity(entity) => Ok(Layer::Named(entity.clone())),
+        _ => match word(value) {
+            Some(word::BLANK) => Ok(Layer::Unsaid),
+            Some(word) if is_variable(word) => Ok(Layer::Variable(word[1..].to_string())),
+            _ => expected(Part::Layer, value),
+        },
+    }
+}
+
+fn is_variable(word: &str) -> bool {
+    word.len() > 1 && word.starts_with('?')
+}
+
+fn attribute(value: &Value) -> Result<Relation, ReadError> {
+    match value {
+        Value::Entity(entity) => word::named(entity).and_then(|name| name.parse().ok()),
+        _ => None,
+    }
+    .map_or_else(|| expected(Part::Attribute, value), Ok)
+}
+
+fn relation(value: &Value) -> Result<The, ReadError> {
+    if let Value::Entity(_) = value {
+        return attribute(value).map(The::Relation);
+    }
+    let [domain, name, by] = fields(ENTRY, Part::Relation, value, ["domain", "name", "by"])?;
+    let domain = present(ENTRY, "domain", domain)?;
+    let named = match &domain {
+        Value::Entity(entity) => word::named(entity).and_then(|name| name.parse().ok()),
+        _ => None,
+    };
+    let by_position = |by: &Value| matches!(by, Value::Entity(entity) if is_position(entity));
+    let position = match &by {
+        None => false,
+        Some(by) if by_position(by) => true,
+        Some(_) => return expected(Part::Relation, value),
+    };
+    match named {
+        Some(domain) => Ok(The::Entry {
+            domain,
+            name: term(&present(ENTRY, "name", name)?)?,
+            position,
+        }),
+        None => expected(Part::Relation, value),
+    }
+}
+
+fn is_position(entity: &Entity) -> bool {
+    word::named(entity) == Some("position")
+}
+
+/// What `value` says of the term after it: a type by its word, or the cases.
+fn kind(value: &Value) -> Result<Option<Kind>, ReadError> {
+    let Value::Composite(composite) = value else {
+        return Ok(word(value).and_then(word::TypeWord::read).map(Kind::Type));
+    };
+    if !composite.is_tuple() {
+        return Ok(None);
+    }
+    let mut cases = BTreeSet::new();
+    let mut ordered = true;
+    for case in composite.items() {
+        let Value::Entity(case) = case else {
+            return Ok(None);
+        };
+        ordered &= cases.last().is_none_or(|last| *last < case);
+        cases.insert(case);
+    }
+    match (cases.is_empty(), ordered) {
+        (true, _) => Ok(None),
+        (_, true) => Ok(Some(Kind::Cases(cases))),
+        (_, false) => Err(ReadError::spelling(value, "its cases in order, each once")),
+    }
+}
+
+/// The term `(type ?0)`, `(type _)` or `(integer 4)` is. `None` where `value` is no list
+/// that opens with a type.
+fn typed(value: &Value) -> Result<Option<Term>, ReadError> {
+    let parts = list(value).unwrap_or_default();
+    let kind = parts.first().map(kind).transpose()?.flatten();
+    let Some(kind) = kind else {
+        return Ok(None);
+    };
+    let held = parts.get(1).filter(|_| parts.len() == 2);
+    if let (Kind::Type(kind), Some(number)) = (&kind, held)
+        && kind.is_number()
+        && word::is_number(number)
+    {
+        return Ok(Some(Term::Number {
+            kind: *kind,
+            value: number.clone(),
+        }));
+    }
+    match held.and_then(word) {
+        Some(word::BLANK) => Ok(Some(Term::Blank { kind: Some(kind) })),
+        Some(word) if is_variable(word) => Ok(Some(Term::Variable {
+            name: word[1..].to_string(),
+            kind: Some(kind),
+        })),
+        _ => expected(Part::Term, value),
+    }
+}
+
+fn term(value: &Value) -> Result<Term, ReadError> {
+    if let Value::Composite(_) = value {
+        if let Some(term) = typed(value)? {
+            return Ok(term);
+        }
+        return match list(value).as_deref() {
+            Some([opens, held]) if word(opens) == Some(word::QUOTE) => {
+                if super::write::bare(held) {
+                    return Err(ReadError::spelling(
+                        value,
+                        "with no quote, which says no more",
+                    ));
+                }
+                Ok(Term::Constant(held.clone()))
+            }
+            _ => expected(Part::Term, value),
+        };
+    }
+    match word(value) {
+        Some(word::BLANK) => Ok(Term::Blank { kind: None }),
+        Some(word) if is_variable(word) => Ok(Term::Variable {
+            name: word[1..].to_string(),
+            kind: None,
+        }),
+        _ if word::is_mark(value) => expected(Part::Term, value),
+        _ => Ok(Term::Constant(value.clone())),
+    }
+}
+
+/// How the parts of a shape are read.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// As they stand: a list is a form of the grammar.
+    Plain,
+    /// Under a quasiquote: a list is a list, whatever it opens with.
+    Quoted,
+}
+
+fn shape(value: &Value) -> Result<Shape, ReadError> {
+    if let Some([opens, held]) = list(value).as_deref() {
+        match word(opens) {
+            Some(word::OPTION) => return shape(held).map(|held| Shape::Optional(Box::new(held))),
+            Some(word::QUASIQUOTE) => {
+                return match (list(held), held) {
+                    (Some(items), _) => sequence(held, items, Mode::Quoted).map(Shape::List),
+                    // A set of forms, as a fact of several relations is.
+                    (None, Value::Composite(set)) if set.is_set() => {
+                        let members = set.items().map(|item| member_of_set(&item));
+                        Ok(Shape::Set(members.collect::<Result<_, _>>()?))
+                    }
+                    _ => Err(ReadError::spelling(
+                        value,
+                        "with no quasiquote, which only a list and a set stand under",
+                    )),
+                };
+            }
+            _ => {}
+        }
+    }
+    parts(value, Mode::Plain)
+}
+
+/// A part under a quasiquote. One with no variable, blank or `...` in it is a
+/// constant.
+fn quoted(value: &Value) -> Result<Shape, ReadError> {
+    let read = match list(value) {
+        Some(items) => Shape::List(sequence(value, items, Mode::Quoted)?),
+        None => parts(value, Mode::Quoted)?,
+    };
+    let constant = |part: &Shape| matches!(part, Shape::Term(Term::Constant(_)));
+    let whole = match &read {
+        Shape::Tuple(Items { first, rest }) | Shape::List(Items { first, rest }) => {
+            rest.is_none() && first.iter().all(constant)
+        }
+        Shape::Record {
+            entries,
+            each,
+            rest,
+        } => each.is_none() && rest.is_none() && entries.iter().all(|(_, held)| constant(held)),
+        _ => false,
+    };
+    Ok(match whole {
+        true => Shape::Term(Term::Constant(value.clone())),
+        false => read,
+    })
+}
+
+fn parts(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
+    let Value::Composite(composite) = value else {
+        return term(value).map(Shape::Term);
+    };
+    if composite.is_tuple() {
+        return sequence(value, composite.items().collect(), mode).map(Shape::Tuple);
+    }
+    if composite.is_map() {
+        return record(value, composite.entries(), mode);
+    }
+    if composite.is_set() {
+        return match (word::holds_mark(value), mode) {
+            (true, Mode::Quoted) => {
+                let members = composite.items().map(|item| member_of_set(&item));
+                Ok(Shape::Set(members.collect::<Result<_, _>>()?))
+            }
+            (true, Mode::Plain) => {
+                for member in composite.items() {
+                    if word(&member) != Some(word::REST) {
+                        part(&member, mode)?;
+                    }
+                }
+                Err(ReadError::unsaid(value, "a pattern of a set"))
+            }
+            (false, Mode::Quoted) => Ok(Shape::Term(Term::Constant(value.clone()))),
+            // Outside a quasiquote a constant set is under a quote.
+            (false, Mode::Plain) => expected(Part::Shape, value),
+        };
+    }
+    match term(value) {
+        Ok(term) => Ok(Shape::Term(term)),
+        Err(ReadError::Expected {
+            expected: Part::Term,
+            ..
+        }) if typed(value) == Ok(None) => expected(Part::Shape, value),
+        Err(error) => Err(error),
+    }
+}
+
+fn part(value: &Value, mode: Mode) -> Result<Shape, ReadError> {
+    match mode {
+        Mode::Plain => shape(value),
+        Mode::Quoted => quoted(value),
+    }
+}
+
+/// A member of a set under a quasiquote: `(... SHAPE)` is a [`Shape::Spread`].
+fn member_of_set(value: &Value) -> Result<Shape, ReadError> {
+    match list(value).as_deref() {
+        Some([opens, held]) if word(opens) == Some(word::REST) => spread(value, held),
+        _ => quoted(value),
+    }
+}
+
+/// `...` before `held`, a part of `value`.
+fn spread(value: &Value, held: &Value) -> Result<Shape, ReadError> {
+    if word(held) == Some(word::REST) {
+        return expected(Part::Rest, value);
+    }
+    quoted(held).map(|held| Shape::Spread(Box::new(held)))
+}
+
+/// The items of a list or a tuple under a quasiquote, where `...` stands before
+/// any part of it.
+fn quoted_sequence(value: &Value, items: &[Value]) -> Result<Items, ReadError> {
+    let mut first = Vec::with_capacity(items.len());
+    let mut left = items.iter();
+    while let Some(item) = left.next() {
+        if word(item) != Some(word::REST) {
+            first.push(quoted(item)?);
+            continue;
+        }
+        let Some(held) = left.next() else {
+            return expected(Part::Rest, value);
+        };
+        // The last, before a variable, takes the rest.
+        if left.len() == 0
+            && let Some(taken) = rest(held, Mode::Quoted)?
+        {
+            return Ok(Items {
+                first,
+                rest: Some(taken),
+            });
+        }
+        first.push(spread(value, held)?);
+    }
+    Ok(Items { first, rest: None })
+}
+
+/// What takes the rest: a variable or a blank. `None` where `value` is
+/// something else.
+fn rest(value: &Value, mode: Mode) -> Result<Option<Term>, ReadError> {
+    let taken = match (value, mode) {
+        (Value::Composite(_), Mode::Plain) => typed(value)?,
+        (Value::Composite(_), Mode::Quoted) => None,
+        _ => Some(term(value)?),
+    };
+    Ok(taken.filter(|taken| !matches!(taken, Term::Constant(_) | Term::Number { .. })))
+}
+
+fn sequence(value: &Value, mut items: Vec<Value>, mode: Mode) -> Result<Items, ReadError> {
+    if matches!(mode, Mode::Quoted) {
+        return quoted_sequence(value, &items);
+    }
+    let at = items.iter().position(|item| word(item) == Some(word::REST));
+    let after = at.map(|at| items.split_off(at)).unwrap_or_default();
+    let first = items
+        .iter()
+        .map(|item| part(item, mode))
+        .collect::<Result<_, _>>()?;
+    let Some((_, after)) = after.split_first() else {
+        return Ok(Items { first, rest: None });
+    };
+    let Some(taken) = after.first() else {
+        return expected(Part::Rest, value);
+    };
+    if after[1..].iter().any(|item| word(item) == Some(word::REST)) {
+        return expected(Part::Rest, value);
+    }
+    let rest = rest(taken, mode)?;
+    if rest.is_none() || after.len() > 1 {
+        // It is said to be a pattern only where each part of it is one of the grammar.
+        for item in after {
+            part(item, mode)?;
+        }
+        return Err(ReadError::unsaid(
+            value,
+            match rest {
+                None => "a pattern after `...`",
+                Some(_) => "items after the rest",
+            },
+        ));
+    }
+    Ok(Items { first, rest })
+}
+
+fn record(
+    value: &Value,
+    held: impl Iterator<Item = (Value, Value)>,
+    mode: Mode,
+) -> Result<Shape, ReadError> {
+    let mut entries = Vec::new();
+    let mut each = None;
+    let mut taken = None;
+    let quoted = matches!(mode, Mode::Quoted);
+    for (key, item) in held {
+        if word(&key) == Some(word::REST) {
+            let rest = match rest(&item, mode)? {
+                Some(rest) => Shape::Term(rest),
+                None if quoted => match part(&item, mode)? {
+                    rest if rest.is_each() => rest,
+                    _ => return expected(Part::Rest, &item),
+                },
+                None => return expected(Part::Rest, &item),
+            };
+            if taken.replace(Box::new(rest)).is_some() {
+                return expected(Part::Rest, value);
+            }
+        } else if word::is_mark(&key) {
+            let Some(any) = word(&key).filter(|_| quoted) else {
+                return expected(Part::Key, &key);
+            };
+            if any != word::BLANK && !is_variable(any) {
+                return expected(Part::Key, &key);
+            }
+            // Two would say nothing of which takes an entry.
+            if each
+                .replace(Box::new((mark(any), part(&item, mode)?)))
+                .is_some()
+            {
+                return Err(ReadError::Twice {
+                    form: "a record",
+                    key: super::error::shown(&key),
+                });
+            }
+        } else if entries.last().is_some_and(|(last, _)| *last == key) {
+            // As data a key may have several values.
+            if matches!(mode, Mode::Quoted) && !word::holds_mark(value) {
+                return Ok(Shape::Term(Term::Constant(value.clone())));
+            }
+            // A map holds a key's values beside each other.
+            return Err(ReadError::Twice {
+                form: "a record",
+                key: super::error::shown(&key),
+            });
+        } else {
+            entries.push((key, part(&item, mode)?));
+        }
+    }
+    Ok(Shape::Record {
+        entries,
+        each,
+        rest: taken,
+    })
+}

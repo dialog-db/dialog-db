@@ -177,6 +177,17 @@ impl<'a, Value: rkyv::Archive> IndexView<'a, Value> {
         }
     }
 
+    /// The length of the full separator of the child at `at`.
+    pub(crate) fn separator_len(&self, at: usize) -> Result<usize, DialogSearchTreeError> {
+        match self {
+            IndexView::Archived(index) => index.separator_len(at),
+            IndexView::Rows(rows) => {
+                self.check(at)?;
+                Ok(rows.separator(at).len())
+            }
+        }
+    }
+
     /// The content hash of the child at `at`.
     pub fn hash_at(&self, at: usize) -> Result<&'a Blake3Hash, DialogSearchTreeError> {
         match self {

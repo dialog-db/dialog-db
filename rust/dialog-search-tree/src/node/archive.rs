@@ -66,6 +66,12 @@ where
         Ok(separator)
     }
 
+    /// The length of the full separator of the child at `at`, without
+    /// putting the separator together.
+    pub(crate) fn separator_len(&self, at: usize) -> Result<usize, DialogSearchTreeError> {
+        Ok(self.prefix.len() + self.suffix(at)?.len())
+    }
+
     /// The content hash of the child at `at`.
     pub fn hash_at(&self, at: usize) -> Result<&Blake3Hash, DialogSearchTreeError> {
         self.hashes

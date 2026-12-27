@@ -12,7 +12,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Step};
 use dialog_query::{DeductiveRule, InductiveRule};
 use dialog_repository::CommitError;
 
@@ -47,51 +48,51 @@ const SHAPES: &[Shape] = &[
     (
         "an effect that asserts",
         &[
-            "(effect (?t :n/go! {:x ?x}) :name :app/set (?t :n/a ?y) (assert (?t :n/out ?x)))",
-            "(effect (?e :n/go! {:x ?v}) :name :app/set (assert (?e :n/out ?v)) (?e :n/a ?w))",
+            "(effect (?t :n/go! {:x ?x}) @name :app/set (?t :n/a ?y) (assert (?t :n/out ?x)))",
+            "(effect (?e :n/go! {:x ?v}) @name :app/set (assert (?e :n/out ?v)) (?e :n/a ?w))",
         ],
-        &["induce rule:AXpS58saGf7zvbR4CLEK9XsPRopkcHAidYTBkTRQKraB"],
+        &["induce rule:5DEXdXVGbdDTxBqPrgMbpj1emCP5tALqcNoJY8MWEb7A"],
     ),
     (
         "an effect that retracts",
         &[
-            "(effect (?t :n/go! {:x ?x}) :name :app/drop (?s :n/a ?x) (retract (?s :n/a ?x)))",
-            "(effect (?p :n/go! {:x ?q}) :name :app/drop (retract (?r :n/a ?q)) (?r :n/a ?q))",
+            "(effect (?t :n/go! {:x ?x}) @name :app/drop (?s :n/a ?x) (retract (?s :n/a ?x)))",
+            "(effect (?p :n/go! {:x ?q}) @name :app/drop (retract (?r :n/a ?q)) (?r :n/a ?q))",
         ],
-        &["induce rule:8a8eSSpYHMZQRKJ2XR6ELHhXjXXrauwM8E5v26MLbAhC"],
+        &["induce rule:3zrSEYHCfn9DasbgDftQdmSveQfRrZRfNcWyp5sVDN2B"],
     ),
     (
         "an effect that does both, and negates",
         &[
-            "(effect (?t :n/go! {:x ?x}) :name :app/swap
+            "(effect (?t :n/go! {:x ?x}) @name :app/swap
                (?s :n/a ?x) (unless (?s :n/b ?x)) (unless (?s :n/c ?x))
                (retract (?s :n/a ?x)) (assert (?s :n/out ?x)) (assert (?s :n/more ?x)))",
-            "(effect (?z :n/go! {:x ?b}) :name :app/swap
+            "(effect (?z :n/go! {:x ?b}) @name :app/swap
                (assert (?a :n/more ?b)) (unless (?a :n/c ?b)) (assert (?a :n/out ?b))
                (retract (?a :n/a ?b)) (unless (?a :n/b ?b)) (?a :n/a ?b))",
         ],
-        &["induce rule:4XA9c4TcCWbYrWwa3GkT9Z2GEq5EesDUygfgPskg6iL3"],
+        &["induce rule:HV4AemU372g6ptRMyY6bUvxApx25y11qB9wneqzJMwTj"],
     ),
     (
         "an effect that sends",
         &[
-            "(effect (?t :n/a ?x) :name :app/send (assert (:n/go! {:x ?x})))",
-            "(effect (?invocation :n/a ?y) :name :app/send (assert (:n/go! {:x ?y})))",
+            "(effect (?t :n/a ?x) @name :app/send (assert (:n/go! {:x ?x})))",
+            "(effect (?invocation :n/a ?y) @name :app/send (assert (:n/go! {:x ?y})))",
         ],
-        &["induce rule:F169MFiFyJRe3htK3zN6gdbhBL1zifQuSq93ShUWopeM"],
+        &["induce rule:bYA3MNa9imXNT2udkmgLcwUByM2XELaGtB8V44Crtaw"],
     ),
     (
         "an effect that sends twice",
         &[
-            "(effect (?t :n/a ?x) :name :app/twice (assert (:n/go! {:x ?x})) (assert (:n/say! ?x)))",
-            "(effect (?u :n/a ?y) :name :app/twice (assert (:n/say! ?y)) (assert (:n/go! {:x ?y})))",
+            "(effect (?t :n/a ?x) @name :app/twice (assert (:n/go! {:x ?x})) (assert (:n/say! ?x)))",
+            "(effect (?u :n/a ?y) @name :app/twice (assert (:n/say! ?y)) (assert (:n/go! {:x ?y})))",
         ],
-        &["induce rule:46hTCrjmaHJm1irjUJtz4NHDRCRU5FTDzLbZNBdA6oGg"],
+        &["induce rule:Eomgc8jFjK7uVHiRj4ACKqgmYd6ZbsYMfACrmFRBWfq8"],
     ),
     (
         "an effect that sends a constant",
-        &["(effect (?t :n/a ?x) :name :app/hello (assert (:n/say! \"hello\")))"],
-        &["induce rule:CiEv8ET6LQxYtYX8z5gSiprGmJJqBFRpqmXxQ6GnwVwz"],
+        &["(effect (?t :n/a ?x) @name :app/hello (assert (:n/say! \"hello\")))"],
+        &["induce rule:CRWxtF8Xs3vFxpgejBvpTgvQh1Gjsx7tRXvhRqkP53EF"],
     ),
     (
         "a short deduce",
@@ -100,7 +101,7 @@ const SHAPES: &[Shape] = &[
             "(deduce (?u :n/out ?a) (?u :n/b ?b) (?u :n/a ?a))",
             "(deduce {:when #{(?t :n/a ?x) (?t :n/b ?y)} :assert #{(?t :n/out ?x)}})",
         ],
-        &["deduce rule:jVb5s4qwJgUj7u3X65maugEzxhbp3nZ2JSTrVNdVVqq"],
+        &["deduce rule:5RD1sXx7cinjpwY5xSwpopaNAnug2rCYJgCeA3KSrmzu"],
     ),
     (
         "a short deduce that negates",
@@ -110,7 +111,7 @@ const SHAPES: &[Shape] = &[
             "(deduce {:when #{(unless (?t :n/b ?x)) (?t :n/a ?x) (unless (?t :n/c ?x))}
                       :assert #{(?t :n/out ?x)}})",
         ],
-        &["deduce rule:8UEC5QnqXtR5zMHRTNTftPxLG8p4qzUXZqWNLiMAwfr3"],
+        &["deduce rule:dEF5FumRdeGR5Doz6DKfLPyb5JmMrbYQhVc9KkJYsFN"],
     ),
     (
         "one unless of two premises",
@@ -118,7 +119,7 @@ const SHAPES: &[Shape] = &[
             "(deduce (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x) (?t :n/c ?x)))",
             "(deduce (?u :n/out ?y) (unless (?u :n/c ?y) (?u :n/b ?y)) (?u :n/a ?y))",
         ],
-        &["deduce rule:8UEC5QnqXtR5zMHRTNTftPxLG8p4qzUXZqWNLiMAwfr3"],
+        &["deduce rule:dEF5FumRdeGR5Doz6DKfLPyb5JmMrbYQhVc9KkJYsFN"],
     ),
     (
         "a deduce* of two facts",
@@ -126,7 +127,7 @@ const SHAPES: &[Shape] = &[
             "(deduce* [(?t :n/out ?x) (?t :n/more ?x)] (?t :n/a ?x) (unless (?t :n/b ?x)))",
             "(deduce* [(?u :n/more ?y) (?u :n/out ?y)] (unless (?u :n/b ?y)) (?u :n/a ?y))",
         ],
-        &["deduce rule:FPyfX6ZLncJypoS1kEbzwE3kBVrFqdywwMfpZi3S9114"],
+        &["deduce rule:6SrDzjcTVP6YcDf8GDvG2pg2ypxSRNzcWCUYmQT7v9vK"],
     ),
     (
         "a deduce of a fact with no subject, its value a record",
@@ -135,7 +136,7 @@ const SHAPES: &[Shape] = &[
             "(deduce (:n/note {:x ?y}) (?invocation :n/a ?y))",
             "(deduce {:when #{(?t :n/a ?x)} :assert #{(:n/note {:x ?x})}})",
         ],
-        &["deduce rule:GhviHEx2z8rWiBLzGo4cDEUY9aekeQQ4S5qZwM3uzR19"],
+        &["deduce rule:6Ym5WEWba54EXRdXNitAakgfEUKG7r5vCzDZ35qNtziK"],
     ),
     (
         "a deduce of a fact with no subject, its value a variable",
@@ -143,12 +144,12 @@ const SHAPES: &[Shape] = &[
             "(deduce (:n/out ?x) (?t :n/a ?x))",
             "(deduce (:n/out ?y) (?invocation :n/a ?y))",
         ],
-        &["deduce rule:GnALhXHZCRUyeYnsXT2o8Q5FG1G48WQ8sPQL6jQgVXJq"],
+        &["deduce rule:ypCixAXZXezdTU2cGjdY5AwyM1HEBoDn7vyeML713S6"],
     ),
     (
         "a deduce of a fact with no subject, its value a constant",
         &["(deduce (:n/out \"some\") (?t :n/a ?x))"],
-        &["deduce rule:A5pUF1ZoVxmJJ53VNDcvFGW1BnAc1Fsf2zy8GQ92zAXv"],
+        &["deduce rule:AThyqmfuseXHn78rGELaYEgYAxpnBR5PcQuWTUsRTPDw"],
     ),
     (
         "a deduce of two facts with no subject",
@@ -156,7 +157,7 @@ const SHAPES: &[Shape] = &[
             "(deduce* [(:n/out ?x) (:n/note {:x ?x})] (?t :n/a ?x))",
             "(deduce* [(:n/note {:x ?y}) (:n/out ?y)] (?t :n/a ?y))",
         ],
-        &["deduce rule:A51zcjakg9wWuYJTYnGnn26jtxatSfB8421SkRxGPeEm"],
+        &["deduce rule:2hPXHPf3DyA2YwMsGrE7X98oicBL7h1SmLG7NyS7L244"],
     ),
     (
         "an induce that negates",
@@ -182,29 +183,29 @@ const SHAPES: &[Shape] = &[
             "(concept (?t :n/pair {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y) (unless (?t :n/c ?x)))",
             "(concept (?u :n/pair {:y ?b :x ?a}) (unless (?u :n/c ?a)) (?u :n/b ?b) (?u :n/a ?a))",
         ],
-        &["deduce rule:FiBmVB8VbAmtBmfNbgSnp2Pu4pR7QtzGpwudaDfBSCxF"],
+        &["deduce rule:9ZPyaTj5S5xJntW12tnVEkmMB171Jsj2zyCJFrCyoB5y"],
     ),
     (
         "a concept of an inferred claim",
         &["(concept (?t :n/fresh {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y))"],
-        &["deduce rule:uQEr9ULNMWBReWL2LgAwSHj2yMFvfAFEP4hKn3VnLkz"],
+        &["deduce rule:B7PVMBG8F2RSgr2E6YsvqCR6yH9XZXRJHfBqFz8649ga"],
     ),
     (
         "a concept named in full",
         &["(concept (?t :xyz.n/full {:x ?x}) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
-        &["deduce rule:Au65cUhZLRL1k11F3uVJvx6Kz5axdkrB6HvapEpKZkLj"],
+        &["deduce rule:FpQG5u12eEMkGXXnTEw6LkZuUARFtVGCW2CLoegSzRnh"],
     ),
     (
         "a concept whose field is bound to a list",
         &["(concept (?t :n/listed {:x ?l}) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
-        &["deduce rule:EMJ9K8ubA7x1XpAsna6DVCofgn7mf9bFep389Qgh2HAn"],
+        &["deduce rule:5MyVi2HuDRPZnNEnuNbyNp4rqEMbrr29Uuce7boU6x4x"],
     ),
     (
         "a concept of the greatest",
         &["(concept (?t :xyz.n/best {:x ?x :rank (max ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &[
-            "deduce rule:5pbrRpTzV3rjYDGHi31WvMTpzMQKV7kKLn3M9RjYj7Ed",
+            "deduce rule:9aMzQ1WtPxJCY25CwLQMJpKCJq7s8WpkqKz9V3doDJSQ",
             "deduce rule:4P8dQhpioa4ccy2w3xMdRp8oYyCSKiJXfhJPddk6CMGn",
         ],
     ),
@@ -213,7 +214,7 @@ const SHAPES: &[Shape] = &[
         &["(concept (?t :xyz.n/best {:x ?x :rank (min ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &[
-            "deduce rule:8bcMtZ12vTCRX4fxjSFk8aVuf2oxiYSDehzEEqnrpTX8",
+            "deduce rule:G39wR1ewCtgzy2xJhx3TvCFXVWtMHgTf6a7GVY74pZqE",
             "deduce rule:8UBUCjmu8qiJ8nhpG6SexewNXktvmUQXcuwYk37XpKdT",
         ],
     ),
@@ -253,27 +254,29 @@ fn it_keeps_the_identity_of_a_rule_of_each_prelude_shape() -> Result<()> {
     Ok(())
 }
 
-/// Rules as the build before this change stored them: what each is
-/// written as, and its body, the bytes under `dialog.rule/source`, in
+/// Rules as the build before this change stored them, the two effects as
+/// they are stored since their names left their bodies (#1481): what each is
+/// written as (a member that names no layer in the body is written `:in _`),
+/// and its body, the bytes under `dialog.rule/source`, in
 /// hexadecimal.
 const STORED: &[(&str, &str)] = &[
     (
-        "(deduce (?t :n/out ?x) (?t :n/a ?x) (unless (?t :n/b ?x)) (unless (?t :n/c ?x)))",
+        "(deduce (?t :n/out ?x) (?t :n/a ?x :in _) (unless (?t :n/b ?x :in _)) (unless (?t :n/c ?x :in _)))",
         "a26472756c65a3647768656e81a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e6566646564756365a1627e30a1637468656978797a2e6e2f6f757466756e6c65737382a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f626b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d6564746869736474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f636b63617264696e616c697479636f6e6566666f726d617406",
     ),
     (
-        "(deduce (:n/note {:x ?x}) (?t :n/a ?x))",
+        "(deduce (:n/note {:x ?x}) (?t :n/a ?x :in _))",
         "a26472756c65a2647768656e82a2657768657265a2626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1636d61708182a165746578743a6178a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6b78797a2e6e2f6e6f74653a666173736572746b656e746974792f66726f6d6664656475636581a3626973a1656d61746368a1636d61708182a165746578743a6178a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a1637468656a78797a2e6e2f6e6f746566666f726d617406",
     ),
     (
-        "(effect (?t :n/go! {:x ?x}) :name :app/swap
+        "(effect (?t :n/go! {:x ?x}) @name :app/swap
            (?s :n/a ?x) (unless (?s :n/b ?x))
            (retract (?s :n/a ?x)) (assert (?s :n/more ?x)) (assert (:n/say! ?x)))",
-        "a26472756c65a5646e616d65686170702f73776170647768656e83a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e326474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6a78797a2e6e2f7361793a666173736572746b656e746974792f66726f6da2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1656d61746368a2632e2e2ea1613fa0636d61708182a165746578743a6178a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6878797a2e6e2f676f6b63617264696e616c697479636f6e6566696e64756365a26661737365727482a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656a78797a2e6e2f6d6f7265a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3269617474726962757465a262696ea167656e746974793a686368616e6e656c3a637468656978797a2e6e2f736179677265747261637481a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656778797a2e6e2f6166756e6c65737381a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f626b63617264696e616c697479636f6e6567747269676765726878797a2e6e2f676f66666f726d617406",
+        "a26472756c65a4647768656e83a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f616b63617264696e616c697479636f6e65a2657768657265a2626973a1613fa2646e616d65627e326474797065a16474797065a166656e74697479a0626f66a1656d61746368a1636d61708282a165746578743a677061796c6f6164a1613fa1646e616d65627e3082a165746578743a6872656c6174696f6ea167656e746974793a6a78797a2e6e2f7361793a666173736572746b656e746974792f66726f6da2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1656d61746368a2632e2e2ea1613fa0636d61708182a165746578743a6178a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6878797a2e6e2f676f6b63617264696e616c697479636f6e6566696e64756365a26661737365727482a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656a78797a2e6e2f6d6f7265a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3269617474726962757465a262696ea167656e746974793a686368616e6e656c3a637468656978797a2e6e2f736179677265747261637481a3626973a1613fa1646e616d65627e30626f66a1613fa1646e616d65627e3169617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656778797a2e6e2f6166756e6c65737381a2657768657265a362696ea167656e746974793a676d656d6f72793a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa2646e616d65627e316474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6778797a2e6e2f626b63617264696e616c697479636f6e6567747269676765726878797a2e6e2f676f66666f726d617406",
     ),
     (
-        "(effect (_ :n/say! ?x) :name :app/heard (assert (heard:it :n/heard ?x)))",
-        "a26472756c65a4646e616d65696170702f6865617264647768656e81a2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6978797a2e6e2f7361796b63617264696e616c697479636f6e6566696e64756365a16661737365727481a3626973a1613fa1646e616d65627e30626f66a167656e746974793a6868656172643a697469617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656b78797a2e6e2f686561726467747269676765726978797a2e6e2f73617966666f726d617406",
+        "(effect (_ :n/say! ?x) @name :app/heard (assert (heard:it :n/heard ?x)))",
+        "a26472756c65a3647768656e81a2657768657265a362696ea167656e746974793a686368616e6e656c3a626973a1613fa2646e616d65627e306474797065a16474797065a16474657874a0626f66a1613fa16474797065a16474797065a166656e74697479a066617373657274a263746865a16773796d626f6c3a6978797a2e6e2f7361796b63617264696e616c697479636f6e6566696e64756365a16661737365727481a3626973a1613fa1646e616d65627e30626f66a167656e746974793a6868656172643a697469617474726962757465a262696ea167656e746974793a676d656d6f72793a637468656b78797a2e6e2f686561726467747269676765726978797a2e6e2f73617966666f726d617406",
     ),
 ];
 

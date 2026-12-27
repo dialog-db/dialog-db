@@ -12,6 +12,7 @@ use crate::premise::Premise;
 pub use crate::proposition::Proposition;
 use crate::reduce::Aggregator;
 pub use crate::rule::Rule;
+use crate::rule::collected::CollectedError;
 pub use crate::rule::deductive::DeductiveRule;
 use crate::selective::Selective;
 use crate::term::Term;
@@ -401,6 +402,12 @@ pub enum TypeError {
         formula: String,
     },
 
+    /// A rule reads what a run of a set pattern took of each member
+    /// anywhere but under a run of a set in what it concludes: see
+    /// [`CollectedError`].
+    #[error(transparent)]
+    Collected(#[from] CollectedError),
+
     /// An inductive rule has a premise that reads an attribute directly
     /// through a relation that is not a constant relation: a variable,
     /// or a constant of another type. A commit wakes an inductive rule
@@ -424,8 +431,12 @@ pub enum TypeError {
     },
 
     /// A concept's field is named `this`, the name its entity has in
-    /// every query and rule: the field and the entity would be one.
-    #[error("A concept field cannot be named \"{field}\": that is the name of the entity")]
+    /// every query and rule, or `<field>/key`, the name the key of its
+    /// collection field `<field>` has: the two would be one.
+    #[error(
+        "A concept field cannot be named \"{field}\": that is the name of the entity, or of a \
+         collection field's key"
+    )]
     ReservedField {
         /// The field.
         field: String,
@@ -568,6 +579,21 @@ pub enum TypeError {
     UnconstrainedRead {
         /// The premise, as the rule is analyzed.
         premise: Box<Premise>,
+    },
+
+    /// A constraint needs a value where its premise holds a blank, which
+    /// binds none: a side of a comparison, `?a > _`, a blank in both sides of
+    /// an equality, `[_ 1] = _`, or the source of a `coalesce`. No other
+    /// premise can give it one, in any order.
+    #[error(
+        "The premise {premise} can never run: it needs a value for `{input}`, \
+         and a blank has none"
+    )]
+    BlankInput {
+        /// The premise, as the rule is analyzed.
+        premise: Box<Premise>,
+        /// The slot of the constraint the blank stands in.
+        input: &'static str,
     },
 
     /// A rule's variables are too symmetric for its canonical spelling
@@ -1105,25 +1131,13 @@ pub enum EvaluationError {
     /// caller (`query().with(rule)`), is no rule the store reads: one
     /// concluding into a channel, say, since a deduced fact is in no
     /// layer. A rule a peer synced is set aside and reported; one the
-    /// caller lays is refused here, where the caller can act.
+    /// caller lays is refused, where the caller can act: at the first
+    /// select or poll, before anything is read and whatever is reached.
     #[error("the rule {rule} laid over this query is refused: {reason}")]
     RefusedRule {
         /// The rule's entity.
         rule: String,
         /// Why it is no rule, as the store says it.
-        reason: String,
-    },
-
-    /// A rule deriving a concept read `:in` a layer could not be
-    /// evaluated within that layer (`DeductiveRule::within_layer`): the
-    /// read fails rather than answer with the rule evaluated across every
-    /// layer, which is another answer.
-    #[error("the rule {rule} cannot be evaluated within the layer read: {reason}")]
-    UnlayeredRule {
-        /// The rule's entity, or its concept's for a rule with no
-        /// identity.
-        rule: String,
-        /// Why its rewriting failed.
         reason: String,
     },
 }

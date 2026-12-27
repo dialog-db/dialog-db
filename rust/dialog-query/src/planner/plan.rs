@@ -1,6 +1,5 @@
 use super::fit::Check;
 use crate::attribute::Cardinality;
-use crate::attribute::layer::by_place;
 use crate::attribute::query::{AttributeQuery, DynamicAttributeQuery};
 use crate::concept::query::nesting::Descent;
 use crate::concept::query::{ConceptNarrowing, ConceptQuery};
@@ -8,6 +7,7 @@ use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Type as ValueType, Value};
 use crate::error::EvaluationError;
 use crate::formula::query::FormulaQuery;
+use crate::matching::reads_several;
 use crate::negation::Negation;
 use crate::optional::OptionalAttributeQuery;
 use crate::pattern::Pattern;
@@ -29,7 +29,7 @@ use core::pin::Pin;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::sync::{Arc, Mutex};
 
@@ -322,23 +322,7 @@ impl Plan {
         proposition.slots().iter().filter_map(Check::of).collect()
     }
 
-    /// Whether this step answers what it keeps once for each place it lies
-    /// in ([`by_place`]).
-    pub(crate) fn by_place(&self) -> bool {
-        match self {
-            Plan::Scan(_, query) => by_place(query.layer()),
-            Plan::OptionalScan(_, query) => by_place(query.query().layer()),
-            Plan::Concept(_, query) => query
-                .predicate
-                .with()
-                .iter()
-                .any(|(_, field)| field.descriptor().layer().is_some_and(by_place)),
-            _ => false,
-        }
-    }
-
     /// Whether this step can answer one binding with several rows: once for
-    /// each place it lies in ([`by_place`](Self::by_place)), or once for
     /// each value, entity or key a blank of its meets. Each such step
     /// multiplies the rows of the others.
     pub(crate) fn repeats(&self) -> bool {
@@ -349,18 +333,17 @@ impl Plan {
                 || query.the().is_blank()
                 || (query.cardinality() == Cardinality::Many && query.is().is_blank())
         };
-        self.by_place()
-            || match self {
-                Plan::Scan(_, query) => blank(query),
-                Plan::OptionalScan(_, query) => blank(query.query()),
-                // A rule can conclude several rows of one entity, whatever
-                // the concept's fields say of themselves.
-                Plan::Concept(_, query) => {
-                    let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
-                    blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
-                }
-                _ => false,
+        match self {
+            Plan::Scan(_, query) => blank(query),
+            Plan::OptionalScan(_, query) => blank(query.query()),
+            // A rule can conclude several rows of one entity, whatever
+            // the concept's fields say of themselves.
+            Plan::Concept(_, query) => {
+                let blank = |name: &str| query.terms.get(name).is_none_or(Term::is_blank);
+                blank("this") || query.predicate.with().iter().any(|(name, _)| blank(name))
             }
+            _ => false,
+        }
     }
 
     /// Whether this step reads facts that may reach a rule: a formula, a
@@ -477,9 +460,9 @@ where
     Env: crate::Scope<'a>,
 {
     // An anti-join. The candidates are buffered, then either the
-    // negated relation is read once with nothing bound and the
-    // candidates are hashed against it on the variables they bind (many
-    // candidates, a relation not much larger), or every candidate is
+    // negated relation is read once, given the candidates' layers alone,
+    // and the candidates are hashed against it on the variables they bind
+    // (many candidates, a relation not much larger), or every candidate is
     // evaluated through the inner plan at once, each on its own behalf,
     // and those no result came back for pass. Evaluating the inner plan
     // once per candidate instead set the pipeline up, rules and all,
@@ -511,7 +494,7 @@ where
         // may hold a number where the premise reads by an entity. Reading
         // by it would fail. It names nothing, so nothing matches it: the
         // candidate passes without being read. (The bulk read above binds
-        // nothing, so it reads by no candidate's value.)
+        // layers alone, so it reads by no other value of a candidate.)
         let checks = inner.slot_checks();
         let callers: Arc<Mutex<Vec<Arc<Match>>>> = Arc::new(Mutex::new(Vec::new()));
         let kept = callers.clone();
@@ -549,11 +532,11 @@ where
 }
 
 /// The candidates that pass `inner`'s negation, by reading the negated
-/// relation once with nothing bound and hashing the candidates against
-/// it on the variables both bind. `None` when the premise cannot be
-/// read unbound (a formula needing its inputs) or when a candidate
-/// leaves one of those variables without a value, in which case the
-/// per-candidate evaluation decides.
+/// relation once, with nothing bound but the layers the candidates read it
+/// in, and hashing the candidates against it on the variables both bind.
+/// `None` when the premise cannot be read so (a formula needing its
+/// inputs) or when a candidate leaves one of those variables without a
+/// value, in which case the per-candidate evaluation decides.
 async fn negate_in_bulk<'a, Env>(
     inner: &Plan,
     candidates: &[Match],
@@ -570,15 +553,16 @@ where
         // a candidate binds those, never the whole.
         .leaves()
         .filter_map(|term| term.name().map(String::from))
-        // A variable any candidate binds is part of the key; a candidate
-        // that leaves it without a value (absent, from an optional
-        // premise before the negation) has no key, and the candidates
-        // then go through the per-candidate evaluation, which reads an
-        // absent value as matching nothing.
+        // A variable any candidate binds is part of the key, also one that
+        // every candidate has absent (from an optional premise before the
+        // negation): left out, it would match anything. A candidate that
+        // leaves one without a value has no key, and the candidates then go
+        // through the per-candidate evaluation, which reads an absent value
+        // as matching nothing.
         .filter(|name| {
             candidates
                 .iter()
-                .any(|candidate| candidate.value_of(name).is_some())
+                .any(|candidate| candidate.get(name).is_some())
         })
         .collect::<BTreeSet<String>>()
         .into_iter()
@@ -591,7 +575,15 @@ where
     {
         return Ok(None);
     }
-    let Ok(mut plan) = Planner::from(vec![premise]).plan(&Environment::new()) else {
+    // The layers the candidates read in are given to the read, one seed for
+    // each choice of them the candidates make.
+    let mut layers = premise.layers();
+    layers.retain(|name| shared.contains(name));
+    let mut bound = Environment::new();
+    for name in &layers {
+        bound.add(name.clone());
+    }
+    let Ok(mut plan) = Planner::from(vec![premise]).plan(&bound) else {
         return Ok(None);
     };
     // Planned alone, a concept read no longer sees the constant that the
@@ -623,15 +615,38 @@ where
         };
         keys.push(found);
     }
+    let mut chosen: HashSet<Vec<&Value>> = HashSet::new();
+    let mut seeds: Vec<Result<Match, EvaluationError>> = Vec::new();
+    for candidate in candidates {
+        // Every candidate has a key, so a value for each of these.
+        let layered: Vec<&Value> = layers
+            .iter()
+            .filter_map(|name| candidate.value_of(name))
+            .collect();
+        if chosen.insert(layered.clone()) {
+            let mut seed = Match::new();
+            for (name, layer) in layers.iter().zip(layered) {
+                seed.bind(&Term::<Any>::var(name.clone()), layer.clone())?;
+            }
+            seeds.push(Ok(seed));
+        }
+    }
     let output: Pin<Box<dyn Selection + 'a>> =
-        plan.evaluate_within(Match::new().seed(), env, descent.clone());
+        plan.evaluate_within(stream::iter(seeds), env, descent.clone());
     tokio::pin!(output);
+    // Counted for each choice of layers on its own: a relation several
+    // layers hold is read once in each, and is no larger for it.
     let limit = candidates.len().saturating_mul(BULK_NEGATION_READ_FACTOR);
-    let mut read = 0usize;
+    let mut read: HashMap<Vec<Vec<u8>>, usize> = HashMap::new();
     let mut present: HashSet<Vec<u8>> = HashSet::new();
     while let Some(row) = output.try_next().await? {
-        read += 1;
-        if read > limit {
+        let layered = layers
+            .iter()
+            .filter_map(|name| Some(row.value_of(name)?.identity_key()))
+            .collect();
+        let read = read.entry(layered).or_default();
+        *read += 1;
+        if *read > limit {
             return Ok(None);
         }
         if let Some(found) = key(&row) {
@@ -732,27 +747,27 @@ fn tied_kind(term: &Term<Any>, tied: &Kind) -> Option<Kind> {
 }
 
 /// `constraint` with each number written out on one side of a comparison
-/// or an equality whose other side is a variable `types` reads through a
-/// float ([`Kind::literal_reading`]) taken as the value of that float
-/// nearest it: a `float:32` read compared with `0.1` is compared with
-/// `0.10000000149011612`, and a `float:` read with `9007199254740993`
-/// with `9007199254740992.0`, as each would read the number were it
-/// stored. A value the variable reads is one of the float's, so `=`,
-/// `!=`, `<`, `<=`, `>` and `>=` each ask of that value what they ask of
-/// the literal's nearest. A literal the float has no finite value for is
-/// left as written. Every other constraint, and a side of any other kind,
-/// is left as it is: this is planning's work alone, and a constraint over
-/// a variable of no float reading costs one lookup of its kind.
+/// or an equality whose other side is a variable `types` reads as a float
+/// ([`Kind::reads_floats`]) taken as the float nearest it: a `float:` read
+/// is compared with `9007199254740993` as with `9007199254740992.0`, as
+/// the read would read the number were it stored. A value the variable
+/// reads is a float, so `=`, `!=`, `<`, `<=`, `>` and `>=` each ask of that
+/// value what they ask of the literal's nearest. A literal with no finite
+/// float is left as written. Every other constraint, and a side of any
+/// other kind, is left as it is: this is planning's work alone, and a
+/// constraint over a variable of no float reading costs one lookup of its
+/// kind.
 fn read_literals(constraint: Constraint, types: &TypeEnv) -> Constraint {
     let reading = |term: &Term<Any>| {
         term.name()
             .and_then(|name| types.get(name))
-            .and_then(Kind::literal_reading)
+            .is_some_and(Kind::reads_floats)
     };
-    let near = |literal: &mut Term<Any>, reading: Option<ValueType>| {
-        if let (Some(reading), Term::Constant(value)) = (reading, &*literal)
+    let near = |literal: &mut Term<Any>, floats: bool| {
+        if floats
+            && let Term::Constant(value) = &*literal
             && value.data_type().is_number()
-            && let Some(read) = value.clone().viewed_as(reading)
+            && let Some(read) = value.clone().viewed_as(ValueType::Float)
             && matches!(read, Value::Float(float) if float.is_finite())
         {
             *literal = Term::Constant(read);
@@ -833,10 +848,19 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
                     let kind = types.get(name)?;
                     let own = numbers(kind).and_then(|_| field_kind(&query.predicate, param));
                     let kind = match own {
-                        Some(own) if crosses_number_types(&own, kind) => match kind.is_optional() {
-                            true => own.optional(),
-                            false => own,
-                        },
+                        own if types.reads_apart(name)
+                            && let Some(stored) = as_stored(own.as_ref(), kind) =>
+                        {
+                            stored
+                        }
+                        Some(own)
+                            if types.reads_apart(name) || crosses_number_types(&own, kind) =>
+                        {
+                            match kind.is_optional() {
+                                true => own.optional(),
+                                false => own,
+                            }
+                        }
                         _ => kind.clone(),
                     };
                     Some(Term::typed_var(name.to_string(), kind))
@@ -862,12 +886,78 @@ fn apply_types_to_proposition(proposition: Proposition, types: &TypeEnv) -> Prop
 /// rule reads through a sized number type ([`viewed_outputs`]).
 pub(crate) const DERIVED: &str = "~derived";
 
+/// The suffix of the variable a formula reads a number from that two reads
+/// give in types of their own ([`viewed_inputs`]).
+const OPERAND: &str = "~operand";
+
+/// `formula`, each number it is given that two reads bind, each in a way of
+/// its own ([`TypeEnv::reads_apart`]), taken in the type the rule infers. The two reads meet by value, and the variable holds the
+/// value of whichever ran first, `9007199254740992` or `9007199254740992.0`,
+/// while a formula computes in the type of what it is given: one adds up to
+/// a number the other cannot hold. So such an input is a variable of its own,
+/// which an equality pushed into `into` binds to the same number of the
+/// inferred type. A formula given none is as it was.
+pub(crate) fn viewed_inputs(
+    formula: FormulaQuery,
+    types: &TypeEnv,
+    into: &mut Vec<Premise>,
+) -> FormulaQuery {
+    let cells = formula.cells();
+    let parameters = formula.parameters();
+    let mut viewed: Vec<(String, Kind)> = Vec::new();
+    for (cell, term) in parameters.iter() {
+        let output = cells
+            .get(cell)
+            .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional));
+        if let Some(name) = term
+            .name()
+            .filter(|name| !output && types.reads_apart(name))
+            && let Some(kind) = types.get(name).filter(|kind| numbers(kind).is_some())
+            && !viewed.iter().any(|(known, _)| known == name)
+        {
+            viewed.push((name.to_string(), kind.clone()));
+        }
+    }
+    if viewed.is_empty() {
+        return formula;
+    }
+    // An output that is an input too keeps its name: it is compared by value.
+    let mut renamed = Parameters::new();
+    for (cell, term) in parameters.iter() {
+        let output = cells
+            .get(cell)
+            .is_some_and(|cell| matches!(cell.requirement(), Requirement::Optional));
+        let read = term
+            .name()
+            .filter(|name| !output && viewed.iter().any(|(known, _)| known == name));
+        renamed.insert(
+            cell.clone(),
+            match read {
+                Some(name) => Term::var(format!("{name}{OPERAND}")),
+                None => term.clone(),
+            },
+        );
+    }
+    let Ok(renamed) = formula.with_parameters(renamed) else {
+        return formula;
+    };
+    for (name, kind) in viewed {
+        into.push(Premise::Assert(Proposition::Constraint(
+            Constraint::Equality(Equality::new(
+                Term::typed_var(format!("{name}{OPERAND}"), kind.clone()),
+                Term::typed_var(name, kind),
+            )),
+        )));
+    }
+    renamed
+}
+
 /// `formula`, and the variables the rule types as a sized number type
 /// ([`Kind::sized_view`]) that it derives read through the type: such an
 /// output is derived into a variable of its own, and an equality binds
 /// the rule's variable to it through the type, as a scan's value is
-/// bound, so a sum concluded into a `float:32` field is the `float:32`
-/// nearest it, and one past a `natural:8` field's range concludes
+/// bound, so a quotient concluded into a `natural:8` field is the
+/// whole number below it, and one past a `natural:8` field's range concludes
 /// nothing. A formula's own cells type its terms, so the type cannot
 /// ride on the formula. A formula deriving no such variable is pushed
 /// into `into` as it is, at the cost, at planning alone, of a copy of
@@ -940,18 +1030,37 @@ fn narrow_attribute(query: AttributeQuery, types: &TypeEnv) -> AttributeQuery {
     // number of the other read, by value. Typed through the meet, a
     // `float:` read joined with an `integer:` read would read a stored
     // 3.5 as the integer 3.
-    if query
-        .is()
-        .kind()
-        .is_some_and(|own| crosses_number_types(&own, kind))
-    {
+    if query.is().kind().is_some_and(|own| {
+        crosses_number_types(&own, kind)
+            || (types.reads_apart(name) && as_stored(Some(&own), kind).is_none())
+    }) {
         return query;
+    }
+    if types.reads_apart(name)
+        && let Some(stored) = as_stored(query.is().kind().as_ref(), kind)
+    {
+        return query.with_type(stored);
     }
     query.with_type(kind.clone())
 }
 
+/// `inferred`, the type a rule infers for a variable, as a read of type `own`
+/// takes it beside a read that rounds: with every number, each as it is
+/// stored. Read through the other read's type, a stored `4.3` would be the
+/// natural `4`, which it is not. `None` where `own` does not hold every
+/// number as it is, or the variable holds none.
+fn as_stored(own: Option<&Kind>, inferred: &Kind) -> Option<Kind> {
+    (holds_every_number(own) && numbers(inferred).is_some())
+        .then(|| inferred.reading_every_number())
+}
+
+/// Whether a read of type `own` gives every number, each as it is stored.
+fn holds_every_number(own: Option<&Kind>) -> bool {
+    own.is_none_or(|own| !reads_several(own) && own.primitive_part().includes(Primitive::NUMBERS))
+}
+
 /// The type the field `name` of `concept` declares, when it declares one.
-fn field_kind(concept: &ConceptDescriptor, name: &str) -> Option<Kind> {
+pub(crate) fn field_kind(concept: &ConceptDescriptor, name: &str) -> Option<Kind> {
     let (_, field) = concept.with().iter().find(|(field, _)| *field == name)?;
     field.content_type().map(Kind::from)
 }

@@ -45,25 +45,25 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::iter;
 use std::mem;
+use std::slice::from_ref;
 
-use crate::Entity;
 use crate::attribute::The;
-use crate::attribute::layer::unlayered;
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::{Constraint, Equality};
 use crate::corpus::Value;
 use crate::error::TypeError;
 use crate::negation::Negation;
+use crate::parameters::Parameters;
 use crate::pattern::{self, Pattern};
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::proposition::shaped::Shaped;
 use crate::reduce::ReduceSpec;
-use crate::rule::RuleKind;
 use crate::rule::deductive::rename::{
     Rename, blank_premises, rename_premises, rename_term, variables,
 };
@@ -71,6 +71,7 @@ use crate::rule::reference;
 use crate::rule::write::{Polarity, Write, Writes};
 use crate::term::Term;
 use crate::types::Any;
+use crate::{Entity, Environment};
 
 /// The most spellings the tie-breaking search tells apart among its
 /// leaves. A rule whose leaves spell more ways has no canonical
@@ -128,28 +129,27 @@ pub struct Identity {
     /// [`DeductiveRule::needing`](crate::DeductiveRule::needing)). Empty
     /// for nearly every rule.
     pub needs: Vec<String>,
-    /// What an inductive rule is called and the attribute that triggers
-    /// it, where its writer says ([`Label`]): part of what it is, so two
-    /// effects of one body under two names are two rules.
+    /// The attribute that triggers an inductive rule, where its writer
+    /// says ([`Label`]): part of what it is, so one body fired by two
+    /// attributes is two rules.
     pub label: Label,
 }
 
-/// What an inductive rule written as an effect is called, `name`, and
-/// the attribute it fires on, `trigger`: what a writer finds it by to
-/// revoke it. Each is a relation's name, `domain/name`; neither is set
-/// for a rule written without them, whose identity is what it was.
+/// The attribute an inductive rule written as an effect fires on,
+/// `trigger`, a relation's name, `domain/name`: what a writer finds it by
+/// to revoke it. It is not set for a rule written without one, whose
+/// identity is what it was. What an effect is called is no part of it: a
+/// name is a fact beside the rule, `dialog.meta/name`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Label {
-    /// The rule's name.
-    pub name: Option<String>,
     /// The attribute the rule fires on, by its identifier.
     pub trigger: Option<String>,
 }
 
 impl Label {
-    /// Whether the rule is written with neither.
+    /// Whether the rule is written with no trigger.
     pub fn is_empty(&self) -> bool {
-        self.name.is_none() && self.trigger.is_none()
+        self.trigger.is_none()
     }
 }
 
@@ -191,6 +191,47 @@ struct Rule<'a> {
 /// deferred, so such a rule is refused as every other is.
 pub(crate) fn reserved(conclusion: &ConceptDescriptor) -> Result<(), TypeError> {
     match conclusion.with().keys().find(|name| *name == "this") {
+        Some(field) => Err(TypeError::ReservedField {
+            field: field.to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a premise applying a concept, or one whose field conforms to
+/// one at any depth, with a field that has the name of another of its
+/// parameters: `this`, its entity, or the key of a collection field beside
+/// it. Both are bound under one name, so the premise joins the two, and a
+/// stored body, which names a field by its place, has no way to say so: it
+/// would answer otherwise once read back. Of several, the one named is the
+/// least.
+pub(crate) fn reserved_in_premises(premises: &[Premise]) -> Result<(), TypeError> {
+    fn collect<'c>(concept: &'c ConceptDescriptor, found: &mut BTreeSet<&'c str>) {
+        for (name, field) in concept.with().iter() {
+            if name == "this" {
+                found.insert(name);
+            }
+            if let The::Collection { .. } = field.the() {
+                let key = concept
+                    .with()
+                    .keys()
+                    .find(|other| The::is_key_operand(other, name));
+                found.extend(key);
+            }
+            if let Some(target) = field.conforms() {
+                collect(target, found);
+            }
+        }
+    }
+    let mut found = BTreeSet::new();
+    for premise in premises {
+        if let Premise::Assert(Proposition::Concept(query))
+        | Premise::Unless(Negation(Proposition::Concept(query))) = premise
+        {
+            collect(&query.predicate, &mut found);
+        }
+    }
+    match found.pop_first() {
         Some(field) => Err(TypeError::ReservedField {
             field: field.to_string(),
         }),
@@ -297,7 +338,7 @@ pub(crate) fn canonicalize(
     // slots only their variables tell apart, which most rules have not.
     let mut classes: Vec<Option<Rename>> = Vec::new();
     for (at, premise) in premises.iter().enumerate() {
-        let (premise, named) = self::unnamed(&without_descriptions(premise), &holes)?;
+        let (premise, named) = self::unnamed(&unsaid(premise)?, &holes)?;
         unnamed.push(premise);
         if let Some(named) = tied(named) {
             classes.resize(at, None);
@@ -305,7 +346,7 @@ pub(crate) fn canonicalize(
         }
     }
     let premises = unnamed.as_slice();
-    let plain = conclusion.without_descriptions();
+    let plain = unsaid_concept(conclusion)?;
     let conclusion = &plain;
 
     let mut atoms = Vec::with_capacity(premises.len() + reduce.len() + fields.len());
@@ -459,17 +500,16 @@ pub(crate) fn canonicalize(
 /// given, since an evaluation reads the head by those names, and renames
 /// the body's other locals.
 pub(crate) fn canonicalize_writes(
-    kind: RuleKind,
     writes: &Writes,
     premises: &[Premise],
 ) -> Result<Canonical, TypeError> {
-    respell(kind, writes, premises, Keyed::Identity).map(|(_, canonical)| canonical)
+    respell(writes, premises, Keyed::Identity).map(|(_, canonical)| canonical)
 }
 
 /// The canonical spelling of a deductive rule making `writes` from
 /// `premises`, encoded with each premise as it answers ([`Keyed::Exactly`]).
 pub(crate) fn exact_writes(writes: &Writes, premises: &[Premise]) -> Result<Vec<u8>, TypeError> {
-    respell(RuleKind::Deductive, writes, premises, Keyed::Exactly).map(|(encoded, _)| encoded)
+    respell(writes, premises, Keyed::Exactly).map(|(encoded, _)| encoded)
 }
 
 /// What a premise is told apart by as a set of writes is labelled and
@@ -488,7 +528,6 @@ enum Keyed {
 /// [`canonicalize_writes`], with each premise told apart as `keyed` says,
 /// beside the encoding the labelling chose the spelling by.
 fn respell(
-    kind: RuleKind,
     writes: &Writes,
     premises: &[Premise],
     keyed: Keyed,
@@ -528,14 +567,8 @@ fn respell(
             break named;
         }
         // An optional field a blank now stands for is dropped, as
-        // `canonicalize` drops it. No read is evaluated within a layer of
-        // an inductive rule, so a read of its across every layer is one
-        // that says none.
+        // `canonicalize` drops it.
         let blanked = blank_premises(current, &once)?;
-        let blanked = match kind {
-            RuleKind::Inductive => unlayered(blanked),
-            RuleKind::Deductive => blanked,
-        };
         let next = distinct(narrowed(blanked))?;
         // Past the first pass, one that drops no premise and no variable
         // changes nothing.
@@ -570,7 +603,7 @@ fn respell(
     // slots only their variables tell apart.
     let mut classes: Vec<Option<Rename>> = Vec::new();
     for (at, premise) in premises.iter().enumerate() {
-        let (premise, named) = self::unnamed(&without_descriptions(premise), &holes)?;
+        let (premise, named) = self::unnamed(&unsaid(premise)?, &holes)?;
         unnamed.push(premise);
         if let Some(named) = tied(named) {
             classes.resize(at, None);
@@ -631,9 +664,8 @@ fn respell(
             pattern => iter::once(("of".to_string(), write.of.clone()))
                 .chain(
                     pattern
-                        .terms()
+                        .places()
                         .into_iter()
-                        .enumerate()
                         .map(|(place, term)| (format!("is.{place}"), term.clone())),
                 )
                 .collect(),
@@ -1210,6 +1242,222 @@ pub(crate) fn once_used(
 /// the body binds: a variable of the rule like any other.
 fn head_layer(field: &ConceptFieldDescriptor) -> Option<&str> {
     field.descriptor().layer().and_then(Term::name)
+}
+
+/// The variables `premise` holds, each by the slot it fills, in the order
+/// of the slots.
+pub(crate) fn held(premise: &Premise) -> Vec<(String, String)> {
+    let parameters = premise.parameters();
+    let named = |(key, term): (&String, &Term<Any>)| Some((key.clone(), term.name()?.to_string()));
+    let mut held: Vec<(String, String)> = if parameters.has_shapes() {
+        let addressed = parameters.addressed();
+        addressed
+            .iter()
+            .filter_map(|(key, term)| named((key, *term)))
+            .collect()
+    } else {
+        parameters.iter().filter_map(named).collect()
+    };
+    held.sort();
+    held
+}
+
+/// `premise` with every variable a hole, encoded: what it is, whatever its
+/// variables are called and whichever of them it holds twice. A premise
+/// with no wire form is written out instead.
+pub(crate) fn shape(premise: &Premise) -> Vec<u8> {
+    let holes: Rename = held(premise)
+        .into_iter()
+        .map(|(_, name)| (name, HOLE.to_string()))
+        .collect();
+    let renamed = rename_premises(from_ref(premise), &holes).unwrap_or_default();
+    let holed = renamed.first().unwrap_or(premise);
+    premise_key(holed).unwrap_or_else(|| format!("{holed:?}").into_bytes())
+}
+
+/// The premises of a body as atoms, told apart by where the variables they
+/// hold occur and never by what those are called.
+pub(crate) struct Body {
+    atoms: Vec<Atom>,
+    /// How many of `atoms` are premises, which come first.
+    premises: usize,
+    locals: Vec<String>,
+    /// Of each of `locals`, where it occurs, as far as refining tells.
+    colours: Vec<Colour>,
+}
+
+/// Where a variable stands in a [`Body`]: 0 and its place among those
+/// refining tells from every other, or that of its branch among the
+/// branches, from 1, and its place there.
+pub(crate) type Stand = (usize, usize);
+
+impl Body {
+    /// The body of `premises`, of these `shapes`. A variable `bound` holds is
+    /// one of an atom of its own as well, so that it is told from one nothing
+    /// has bound yet.
+    pub fn of(
+        premises: &[Premise],
+        shapes: impl IntoIterator<Item = Vec<u8>>,
+        bound: &Environment,
+    ) -> Self {
+        let mut atoms: Vec<Atom> = premises
+            .iter()
+            .zip(shapes)
+            .map(|(premise, shape)| Atom {
+                shape,
+                slots: held(premise),
+            })
+            .collect();
+        let locals: BTreeSet<String> = atoms
+            .iter()
+            .flat_map(|atom| &atom.slots)
+            .map(|(_, name)| name.clone())
+            .collect();
+        let bound = locals.iter().filter(|name| bound.contains(name));
+        atoms.extend(bound.map(|name| Atom {
+            shape: b"bound".to_vec(),
+            slots: vec![(String::new(), name.clone())],
+        }));
+        let locals: Vec<String> = locals.into_iter().collect();
+        let occurrences = Occurrences::new(&locals, &atoms);
+        let colours = refine(initial(&occurrences), &occurrences, false);
+        Self {
+            premises: premises.len(),
+            atoms,
+            locals,
+            colours,
+        }
+    }
+
+    /// The variables the premise at `index` holds, in the order of its slots.
+    pub fn held(&self, index: usize) -> impl Iterator<Item = &String> {
+        self.atoms[index].slots.iter().map(|(_, name)| name)
+    }
+
+    /// What each premise is among the others, whatever the variables are
+    /// called and in whatever order the premises are listed: the colour of its
+    /// [`shape`] and of the variables it holds. Two that swap under some
+    /// renaming always have one colour. Two of one colour are alike as far as
+    /// refining tells, which for bodies as regular as two triangles beside a
+    /// hexagon is not all of it.
+    pub fn structure(&self) -> Vec<Colour> {
+        let locals = self.locals.iter().map(String::as_str);
+        let colours: BTreeMap<&str, &Colour> = locals.zip(&self.colours).collect();
+        self.atoms[..self.premises]
+            .iter()
+            .map(|atom| {
+                let mut hasher = begin(&[&atom.shape]);
+                for (key, name) in &atom.slots {
+                    absorb(&mut hasher, key.as_bytes());
+                    if let Some(colour) = colours.get(name.as_str()) {
+                        absorb(&mut hasher, *colour);
+                    }
+                }
+                *hasher.finalize().as_bytes()
+            })
+            .collect()
+    }
+
+    /// Where each variable stands. Under any other names, or with the
+    /// premises listed in another order, each place goes to the same variable
+    /// or to one that swaps with it under a renaming that leaves the body what
+    /// it is. `None` where [`labelling`] finds more ways to number a branch
+    /// than it tries.
+    ///
+    /// The variables refining tells from every other are fixed, and without
+    /// them the rest falls into branches, which share none. So each branch is
+    /// numbered by itself, and the branches are sorted by how they are
+    /// spelled: two spelled alike swap whole. Numbering the body as one costs
+    /// a body of a hundred alike reads seconds.
+    pub fn stands(&self) -> Option<BTreeMap<String, Stand>> {
+        let mut stands: BTreeMap<String, Stand> = BTreeMap::new();
+        let mut fixed: BTreeMap<&str, String> = BTreeMap::new();
+        for (at, class) in classes(&self.colours).iter().enumerate() {
+            if let [only] = class.as_slice() {
+                let name = &self.locals[*only];
+                stands.insert(name.clone(), (0, at));
+                fixed.insert(name, format!("fixed {at}"));
+            }
+        }
+        let mut branches: Vec<(Vec<u8>, Rename)> = Vec::new();
+        for (locals, atoms) in self.branches(&fixed) {
+            let named = |classes: &[Vec<String>]| {
+                let numbered = classes.iter().enumerate();
+                let names = numbered.flat_map(|(at, class)| {
+                    let name = format!("{at:08}");
+                    class.iter().map(move |local| (local.clone(), name.clone()))
+                });
+                Ok::<Rename, Infallible>(names.collect())
+            };
+            let spelled = |names: &Rename| {
+                let mut spelled: Vec<_> = atoms
+                    .iter()
+                    .map(|atom| {
+                        let slots = atom.slots.iter();
+                        let slots = slots.map(|(key, name)| (key, names.get(name).unwrap_or(name)));
+                        (&atom.shape, slots.collect::<Vec<_>>())
+                    })
+                    .collect();
+                spelled.sort();
+                Ok(format!("{spelled:?}").into_bytes())
+            };
+            let Ok(names) = labelling(&locals, &atoms, named, spelled);
+            let names = names?;
+            let Ok::<_, Infallible>(spelling) = spelled(&names);
+            branches.push((spelling, names));
+        }
+        branches.sort();
+        for (at, (_, names)) in branches.into_iter().enumerate() {
+            for (local, place) in names {
+                stands.insert(local, (at + 1, place.parse().ok()?));
+            }
+        }
+        Some(stands)
+    }
+
+    /// The branches the body falls into without the variables of `fixed`: the
+    /// variables of each, and the atoms that hold them, in which a fixed one
+    /// is called what `fixed` says.
+    fn branches(&self, fixed: &BTreeMap<&str, String>) -> Vec<(Vec<String>, Vec<Atom>)> {
+        let mut joined = Orbits::new(self.locals.len());
+        let places: BTreeMap<&str, usize> = self
+            .locals
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| !fixed.contains_key(name.as_str()))
+            .map(|(at, name)| (name.as_str(), at))
+            .collect();
+        let free = |atom: &Atom| -> Vec<usize> {
+            let names = atom.slots.iter().map(|(_, name)| name.as_str());
+            names.filter_map(|name| places.get(name).copied()).collect()
+        };
+        for atom in &self.atoms {
+            let free = free(atom);
+            for pair in free.windows(2) {
+                joined.join(&vec![(pair[0], pair[1])]);
+            }
+        }
+        let mut branches: BTreeMap<usize, (Vec<String>, Vec<Atom>)> = BTreeMap::new();
+        for (name, at) in &places {
+            let branch = branches.entry(joined.find(*at)).or_default();
+            branch.0.push(name.to_string());
+        }
+        for atom in &self.atoms {
+            let Some(at) = free(atom).first().copied() else {
+                continue;
+            };
+            let slots = atom.slots.iter().map(|(key, name)| {
+                let called = fixed.get(name.as_str()).unwrap_or(name);
+                (key.clone(), called.clone())
+            });
+            let branch = branches.entry(joined.find(at)).or_default();
+            branch.1.push(Atom {
+                shape: atom.shape.clone(),
+                slots: slots.collect(),
+            });
+        }
+        branches.into_values().collect()
+    }
 }
 
 /// The names a labeling assigns the variables: the spelling with the
@@ -2198,8 +2446,7 @@ fn same_premise(one: &Premise, other: &Premise) -> Result<bool, TypeError> {
         return Ok(false);
     }
     let plain = Rename::new();
-    Ok(unnamed(&without_descriptions(one), &plain)?.0
-        == unnamed(&without_descriptions(other), &plain)?.0)
+    Ok(unnamed(&unsaid(one)?, &plain)?.0 == unnamed(&unsaid(other)?, &plain)?.0)
 }
 
 /// A digest two premises [`same_premise`] finds one always share: the
@@ -2322,33 +2569,27 @@ fn blank_layered(query: &ConceptQuery, name: &str, field: &ConceptFieldDescripto
         && query.terms.get(name).is_some_and(Term::says_nothing)
 }
 
-/// Whether a premise of `premises` reads a relation holding one value a
-/// subject in the layer `name`: such a read binds each layer's value, one
-/// row a layer, where a blank in its place elects one value across every
-/// layer (R45, `:in ?layer` against `:in _`), so the variable is not
-/// spelled as a blank though used once.
+/// Whether a premise of `premises` reads its relation in the layer `name`:
+/// such a read finds the facts stored in each layer, one row a layer, where
+/// a blank in its place finds what rules deduce beside them and elects one
+/// value across every layer (R45, `:in ?layer` against `:in _`), so the
+/// variable is not spelled as a blank though used once.
 ///
-/// Only a premise that must hold binds: under `unless` a variable used
-/// once binds nothing whatever it stands in, and is spelled as a blank.
 /// A concept premise needs no arm here: a layered field it leaves unbound
-/// is given a variable of its own (see [`unjoined`]), which reads
-/// one value a layer already.
+/// is given a variable of its own (see [`unjoined`]).
 fn reads_each_layer(premises: &[Premise], name: &str) -> bool {
-    premises.iter().any(|premise| match premise {
-        Premise::Assert(Proposition::Attribute(query)) => {
-            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
-        }
-        Premise::Assert(Proposition::OptionalAttribute(query)) => {
-            let query = query.query();
-            query.cardinality() == crate::Cardinality::One && query.layer().name() == Some(name)
-        }
-        Premise::Assert(Proposition::Shaped(shaped)) => match &**shaped {
-            Shaped::Read(read) => {
-                read.cardinality == crate::Cardinality::One && read.layer.name() == Some(name)
-            }
-            _ => false,
-        },
-        _ => false,
+    premises.iter().any(|premise| {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+        let layer = match proposition {
+            Proposition::Attribute(query) => query.layer(),
+            Proposition::OptionalAttribute(query) => query.query().layer(),
+            Proposition::Shaped(shaped) => match &**shaped {
+                Shaped::Read(read) => &read.layer,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        layer.name() == Some(name)
     })
 }
 
@@ -2412,6 +2653,9 @@ pub(crate) fn distinct(premises: Vec<Premise>) -> Result<Vec<Premise>, TypeError
 /// of spellings is one rule, and once every slot is one of its own and
 /// every bound layer one slot, no field's name and no slot's says
 /// anything, so none can order anything.
+///
+/// A concept a field's value conforms to is read as a premise that binds
+/// nothing, so its layers are read the same way, at any depth.
 fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
     fn query(premise: &Premise) -> Option<&ConceptQuery> {
         match premise {
@@ -2465,7 +2709,20 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
             .enumerate()
             .any(|(at, one)| bindings[at + 1..].contains(one))
     }
-    if !premises.iter().filter_map(query).any(joins) {
+    /// Whether a concept a field of `concept` conforms to, or one below it,
+    /// has a slot that [`joins`].
+    fn conforms_joined(concept: &ConceptDescriptor) -> bool {
+        concept
+            .with()
+            .iter()
+            .filter_map(|(_, field)| field.conforms())
+            .any(|target| joins(&read_alone(target)) || conforms_joined(target))
+    }
+    if !premises
+        .iter()
+        .filter_map(query)
+        .any(|query| joins(query) || conforms_joined(&query.predicate))
+    {
         return Ok(None);
     }
     // Names no author's parameter has, each tried until free.
@@ -2479,9 +2736,22 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
     };
     let mut unjoined = Vec::with_capacity(premises.len());
     for premise in premises {
-        let Some(query) = query(premise).filter(|query| joins(query)) else {
+        let Some(query) =
+            query(premise).filter(|query| joins(query) || conforms_joined(&query.predicate))
+        else {
             unjoined.push(premise.clone());
             continue;
+        };
+        let conformed;
+        let query = match conforms_joined(&query.predicate) {
+            false => query,
+            true => {
+                conformed = ConceptQuery {
+                    predicate: conforming_unjoined(&query.predicate)?,
+                    terms: query.terms.clone(),
+                };
+                &conformed
+            }
         };
         let free = |name: &str| query.terms.contains(name) || parameter(query, name);
         let mut terms = query.terms.clone();
@@ -2540,6 +2810,36 @@ fn unjoined(premises: &[Premise]) -> Result<Option<Vec<Premise>>, TypeError> {
         });
     }
     Ok(Some(unjoined))
+}
+
+/// `concept` as it is read where a field's value conforms to it: by its
+/// entity alone, so as a premise that binds nothing.
+fn read_alone(concept: &ConceptDescriptor) -> ConceptQuery {
+    ConceptQuery {
+        predicate: concept.clone(),
+        terms: Parameters::new(),
+    }
+}
+
+/// `concept` with each concept a field of it conforms to read as
+/// [`unjoined`] reads a premise.
+fn conforming_unjoined(concept: &ConceptDescriptor) -> Result<ConceptDescriptor, TypeError> {
+    let fields = concept
+        .with()
+        .iter()
+        .map(|(name, field)| {
+            let Some(target) = field.conforms() else {
+                return Ok((name.to_string(), field.clone()));
+            };
+            let read = Premise::Assert(Proposition::Concept(read_alone(target)));
+            let target = match unjoined(&[read])?.as_deref() {
+                Some([Premise::Assert(Proposition::Concept(query))]) => query.predicate.clone(),
+                _ => target.clone(),
+            };
+            Ok((name.to_string(), field.conforming_as(target)))
+        })
+        .collect::<Result<Vec<_>, TypeError>>()?;
+    ConceptDescriptor::try_from(fields)
 }
 
 /// The layer a slot bound to `pattern` reads in, when the pattern is a
@@ -2893,21 +3193,61 @@ fn tied(classes: Rename) -> Option<Rename> {
     (distinct.len() < classes.len()).then_some(classes)
 }
 
-/// A premise with its concepts' descriptions dropped.
-fn without_descriptions(premise: &Premise) -> Premise {
-    let strip = |query: &ConceptQuery| ConceptQuery {
-        predicate: query.predicate.without_descriptions(),
-        terms: query.terms.clone(),
+/// A premise with what is no part of any identity dropped from its
+/// concepts: descriptions, and the names of the concepts their fields
+/// conform to (see [`unsaid_concept`]).
+fn unsaid(premise: &Premise) -> Result<Premise, TypeError> {
+    let strip = |query: &ConceptQuery| -> Result<ConceptQuery, TypeError> {
+        Ok(ConceptQuery {
+            predicate: unsaid_concept(&query.predicate)?,
+            terms: query.terms.clone(),
+        })
     };
-    match premise {
+    Ok(match premise {
         Premise::Assert(Proposition::Concept(query)) => {
-            Premise::Assert(Proposition::Concept(strip(query)))
+            Premise::Assert(Proposition::Concept(strip(query)?))
         }
         Premise::Unless(Negation(Proposition::Concept(query))) => {
-            Premise::Unless(Negation(Proposition::Concept(strip(query))))
+            Premise::Unless(Negation(Proposition::Concept(strip(query)?)))
         }
         other => other.clone(),
+    })
+}
+
+/// `concept` without descriptions, each concept a field of it conforms to
+/// spelled by what it reads.
+///
+/// Such a concept is read by its entity alone, so nothing outside it names
+/// its fields or the slots of its variable layers, and what it calls them
+/// says nothing. Left in, the names would reach the labelling, which reads
+/// a premise's encoding, and number the variables of one rule two ways.
+fn unsaid_concept(concept: &ConceptDescriptor) -> Result<ConceptDescriptor, TypeError> {
+    fn spelled(concept: &ConceptDescriptor) -> Result<ConceptDescriptor, TypeError> {
+        if concept
+            .with()
+            .iter()
+            .all(|(_, field)| field.conforms().is_none())
+        {
+            return Ok(concept.clone());
+        }
+        let fields = concept
+            .with()
+            .iter()
+            .map(|(name, field)| {
+                let field = match field.conforms() {
+                    None => field.clone(),
+                    Some(target) => {
+                        let (read, _) =
+                            rekey(&read_alone(&spelled(target)?), &Term::clone, &Rename::new())?;
+                        field.conforming_as(read.predicate)
+                    }
+                };
+                Ok((name.to_string(), field))
+            })
+            .collect::<Result<Vec<_>, TypeError>>()?;
+        ConceptDescriptor::try_from(fields)
     }
+    spelled(&concept.without_descriptions())
 }
 
 /// A premise's encoding: its polarity, then its proposition. `None`
@@ -2929,10 +3269,18 @@ fn encode_premise(premise: &Premise) -> Option<Vec<u8>> {
         bytes.extend(reference::proposition(proposition)?.as_bytes());
         return Some(bytes);
     }
-    let mut bytes = vec![tag];
-    bytes.extend(serde_ipld_dagcbor::to_vec(proposition).ok()?);
+    // The buffer has room from the start, and does not grow to its size
+    // step by step.
+    let mut bytes = Vec::with_capacity(ENCODED);
+    bytes.push(tag);
+    serde_ipld_dagcbor::to_writer(&mut bytes, proposition).ok()?;
     Some(bytes)
 }
+
+/// How many bytes an encoded premise is given room for at first. More would
+/// allocate what most premises never fill, and less grows the buffer more
+/// often.
+const ENCODED: usize = 128;
 
 fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, TypeError> {
     serde_ipld_dagcbor::to_vec(value).map_err(|error| TypeError::TypeInference {
@@ -3088,51 +3436,33 @@ mod tests {
         assert_eq!(blank.encode(), unbound.encode(), "one body");
     }
 
-    /// A one-valued attribute read in a layer variable it alone names
-    /// reads one value a layer (R45): the variable is kept, so the rule is
-    /// not the one reading the layer as a blank, which elects across
-    /// every layer. A many-valued read spells it as a blank. A
-    /// body stored in the blank spelling, as
-    /// every once-used layer was before, decodes under the identity it
-    /// was stored under.
+    /// An attribute read in a layer variable it alone names finds the facts
+    /// stored in each layer (R45): the variable is kept, so the rule is not
+    /// the one whose layer is a blank, which finds what rules deduce too,
+    /// and elects across every layer.
     #[dialog_common::test]
-    fn it_keeps_the_layer_a_one_valued_read_alone_names() {
-        let read = |cardinality: &str, layer: Value| {
-            json!({
-                "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
-                "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} }, "in": layer }
-            })
-        };
-        let free = || json!({ "?": { "name": "layer" } });
-        let blank = || json!({ "?": {} });
-
-        let each = rule(vec![knows("this", "friend"), read("one", free())]);
-        let every = rule(vec![knows("this", "friend"), read("one", blank())]);
-        assert_ne!(each.this(), every.this(), "a layer each, not elected");
-        let stored = DeductiveRule::decode(&every.encode()).expect("decodes");
-        assert_eq!(
-            stored.this(),
-            every.this(),
-            "the blank spelling keeps its identity"
-        );
-
-        let many = rule(vec![knows("this", "friend"), read("many", free())]);
-        let many_blank = rule(vec![knows("this", "friend"), read("many", blank())]);
-        assert_eq!(
-            many.this(),
-            many_blank.this(),
-            "a many-valued read blanks it"
-        );
+    fn it_keeps_the_layer_a_read_alone_names() {
+        for cardinality in ["one", "many"] {
+            let read = |layer: Value| {
+                json!({
+                    "assert": { "the": { "symbol:": "social/seen" }, "cardinality": cardinality },
+                    "where": { "of": { "?": { "name": "friend" } }, "is": { "?": {} }, "in": layer }
+                })
+            };
+            let each = read(json!({ "?": { "name": "layer" } }));
+            let blank = read(json!({ "?": {} }));
+            let each = rule(vec![knows("this", "friend"), each]);
+            let every = rule(vec![knows("this", "friend"), blank]);
+            assert_ne!(each.this(), every.this(), "{cardinality}: each layer's");
+            let stored = DeductiveRule::decode(&every.encode()).expect("decodes");
+            assert_eq!(stored.this(), every.this(), "{cardinality}: its identity");
+        }
     }
 
-    /// A read saying nothing of its layer and one across every layer are
-    /// two rules, since a read within a layer fills the first alone
-    /// (#1139): two identities, each its own once stored and read back.
-    /// The first spells no `in`, as every body stored before did, so
-    /// those keep their identity. A layer variable a many-valued read
-    /// alone names reads each layer, so it is the second.
+    /// A read whose layer is a blank and one with no layer are one read
+    /// across every layer: one identity and one body, which spells no `in`.
     #[dialog_common::test]
-    fn it_tells_a_read_of_every_layer_from_one_naming_none() {
+    fn it_spells_a_blank_layer_as_none() {
         for cardinality in ["one", "many"] {
             let read = |layer: Option<Value>| {
                 let mut read = json!({
@@ -3144,18 +3474,10 @@ mod tests {
                 }
                 rule(vec![knows("this", "friend"), read])
             };
-            let unsaid = read(None);
-            let every = read(Some(json!({ "?": {} })));
-            assert_ne!(unsaid.this(), every.this(), "{cardinality}");
-            for rule in [&unsaid, &every] {
-                let stored = DeductiveRule::decode(&rule.encode()).expect("decodes");
-                assert_eq!(stored.this(), rule.this(), "{cardinality}");
-                assert_eq!(stored.encode(), rule.encode(), "{cardinality}");
-            }
-            if cardinality == "many" {
-                let free = read(Some(json!({ "?": { "name": "layer" } })));
-                assert_eq!(free.this(), every.this());
-            }
+            let none = read(None);
+            let blank = read(Some(json!({ "?": {} })));
+            assert_eq!(none.this(), blank.this(), "{cardinality}: one identity");
+            assert_eq!(none.encode(), blank.encode(), "{cardinality}: one body");
         }
     }
 
@@ -3345,6 +3667,49 @@ mod tests {
             ),
             "{compiled:?}"
         );
+    }
+
+    /// A field a premise's concept, or a concept one conforms to, names as
+    /// it names its entity or a collection field's key is refused: the rule
+    /// joined the two, and its stored body did not, so it answered
+    /// otherwise once read back.
+    #[dialog_common::test]
+    fn it_refuses_a_premise_field_named_as_another_parameter() {
+        let entries = json!({ "the": { "domain": "doc.part", "keyed": "dictionary" },
+            "as": "entity:" });
+        let title = json!({ "the": "doc/title", "as": "text:" });
+        let var = |name: &str| json!({ "?": { "name": name } });
+        let compile = |with: serde_json::Value, conformed: bool| {
+            let (with, field) = match conformed {
+                false => (with, "parts"),
+                true => (
+                    json!({ "parts": { "the": "doc/owner", "as": "entity:",
+                        "conforms": { "with": with } } }),
+                    "parts",
+                ),
+            };
+            let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
+                "deduce": head("friend", "social/friend"),
+                "when": [{ "assert": { "with": with },
+                    "where": { "this": var("this"), field: var("friend") } }],
+            }))
+            .expect("descriptor parses");
+            descriptor.compile()
+        };
+        for conformed in [false, true] {
+            for named in ["this", "parts/key"] {
+                let refused = compile(json!({ "parts": entries, named: title }), conformed);
+                assert!(
+                    matches!(&refused, Err(TypeError::ReservedField { field }) if field == named),
+                    "{named}, conformed {conformed}: {refused:?}"
+                );
+            }
+            // The key of no collection field beside it is a name like any other.
+            for named in ["title", "other/key"] {
+                compile(json!({ "parts": entries, named: title }), conformed)
+                    .unwrap_or_else(|error| panic!("{named}, conformed {conformed}: {error}"));
+            }
+        }
     }
 
     /// Calling a local `x` or `a` does not make another rule.
@@ -3543,7 +3908,6 @@ mod tests {
         let before = stored_plans();
         let covering = source
             .covering(&concept)
-            .expect("covering compiles")
             .expect("the rule covers the concept's friend field");
         assert_eq!(stored_plans(), before, "a covering rule is not planned");
 
@@ -3597,7 +3961,7 @@ mod tests {
         .expect("concept parses");
         let covering = with_unplannable_spelling(|| source.covering(&concept));
         assert!(
-            matches!(&covering, Ok(Some(_))),
+            covering.is_some(),
             "a rule built for a read is not planned as one to store: {covering:?}"
         );
     }
@@ -3693,12 +4057,12 @@ mod tests {
             "when": [
                 {
                     "assert": { "with": {
-                        "a": { "the": "test/a", "as": "composite:list" },
+                        "a": { "the": "test/a", "as": "composite:tuple" },
                         "a.0": { "the": "test/a0", "as": "text:" }
                     } },
                     "where": {
                         "this": { "?": { "name": "this" } },
-                        "a": { "match": { "list": [
+                        "a": { "match": { "tuple": [
                             { "?": { "name": first } },
                             { "?": { "name": second } }
                         ] } },
@@ -3722,8 +4086,8 @@ mod tests {
     /// the concept's fields are re-keyed `#0`, `#1` before the labelling
     /// reads them, so no rule's atom holds two slots under one key, and
     /// the three spellings are three rules, each always named alike. The
-    /// entities are pinned as a rule's head became a set of writes; on
-    /// `a48d84a2` they were `rule:AxMUyqNy7fP1e6ARBRM7wTiTkBnFhH3t3xKxqDHHorQQ`,
+    /// entities are pinned as a tuple's wire word became `tuple`, which the
+    /// numbering of a rule's variables hashes; on `a48d84a2` they were `rule:AxMUyqNy7fP1e6ARBRM7wTiTkBnFhH3t3xKxqDHHorQQ`,
     /// `rule:EG8SVTdtQ1xjapfb45t6vRuPW3tF5z2nhmoP9nX2eYkM` and
     /// `rule:99NvGFqiwGvaHN5ks3kikZAmnnhVBQ5MhnqmkxQGiGzJ`.
     #[dialog_common::test]
@@ -3731,15 +4095,15 @@ mod tests {
         let cases = [
             (
                 listed_beside_dotted("out", "y", "y"),
-                "rule:9b5D3LYBstkiLjdP2igFGwMyJLEL5z8Zi2c4irGFZ54e",
+                "rule:312SzYGJe4nv3kpM13SavmFidDjdLKCX9HUL6aYtA8ho",
             ),
             (
                 listed_beside_dotted("y", "out", "y"),
-                "rule:9GpUXLtp6TNdcbKfECw2FuuXGCJ9fP9PYbW8VxXcanmV",
+                "rule:2VVpeZrcztjXRtBY8SuHTesznGNsMFptA8W3S5TyopF6",
             ),
             (
                 listed_beside_dotted("out", "y", "out"),
-                "rule:9JVqvMWKhaQeqrtHmYGwSMrGtrCMbWwwZNoy6x5k5yM3",
+                "rule:C1D6cZA2VJYVNN4Zt9Eqtw7dV7fh8JtYueFSMe3zuLpa",
             ),
         ];
         let computed: Vec<String> = cases

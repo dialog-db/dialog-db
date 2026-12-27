@@ -43,7 +43,11 @@ Most facts do not name one. Three rules say what they mean, and they are the sam
 
 So with no `:in`, a fact is in `:memory`. With a `!` at the end of the relation's name, it is in `:channel`. A fact cannot have both a `!` and an `:in`.
 
-An app that never mentions a layer therefore works with the branch alone. A value that some other layer holds does not turn up in its reads by surprise.
+What a [rule](./queries.md#rules) derives is stored nowhere and is in no layer. A read with no `:in` finds it as well, and so do `:in :memory` and `:in _`. A read that names any other layer finds stored facts only.
+
+A premise of a [concept](./definitions.md), a view or a rule follows the same table, whoever reads the definition. One that should see the session says `:in :session` itself: `(select (?t :todo/open {:title ?x} :in :session))` is refused where `:todo/open` is a concept, and says so.
+
+An app that never mentions a layer therefore works with the branch and its rules alone. A value that some other layer holds turns up in its reads only through a rule that reads other layers, with an `:in` that names one or with `:in _`.
 
 ## Reading more than one layer
 
@@ -79,11 +83,9 @@ An **effect** receives it. Its first fact is its trigger. When a fact of the tri
 ```clj
 (effect (_ :grocery/toggle! {:item ?item}) @name :demo.grocery/flip
   (?item :grocery/done ?done)
-  (?done boolean/not ?flipped)
+  (?done boolean-not ?flipped)
   (assert (?item :grocery/done ?flipped)))
 ```
-
-(In the code today an effect's name is written `:name` and not yet `@name`.)
 
 The whole life of the command is one turn. It arrives, the effect fires, and its write goes to the branch in the same commit. Then the command is gone. Alice's laptop never sees it. What her laptop does see, after the next sync, is that the eggs are done.
 
@@ -111,10 +113,10 @@ Several effects can have the same trigger, and all of them run. A command that n
 
 ### Who is the fact about?
 
-The command above names no entity. A fact always has one, so Dialog derives it from the relation and the value, with the formula `entity/from`. In full, the invocation is:
+The command above names no entity. A fact always has one, so Dialog derives it from the relation and the value, with the formula `entity-from`. In full, the invocation is:
 
 ```clj
-({:relation :demo.grocery/toggle :payload {:item item:2}} entity/from ?invocation)
+({:relation :demo.grocery/toggle :payload {:item item:2}} entity-from ?invocation)
 (?invocation :grocery/toggle {:item item:2} :in :channel)
 ```
 
@@ -141,7 +143,9 @@ Dialog runs the rules it finds in the session and memory layers. A rule written 
 
 <div class="aside">
 
-**What is still open.** A definition such as a [concept](./definitions.md) is read in one layer too. If Bob reads a concept `:in :session`, do the premises that name no layer mean `:memory`, as everywhere else, or the session? The code takes the session. The maintainer has not confirmed it ([#1261](https://github.com/dialog-db/dialog-db/issues/1261)). Also open is what `:in _` should call the newest value, since layers do not share a clock ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
+**What is still open.** What should `:in _` call the newest value, when layers do not share a clock? ([#1457](https://github.com/dialog-db/dialog-db/issues/1457)).
+
+Two things on this page are how it works now and are still to be confirmed ([#1351](https://github.com/dialog-db/dialog-db/issues/1351)): that `:in :memory` finds what a rule derives while any other named layer does not, and that a read of a concept or a view in another layer is refused.
 
 </div>
 

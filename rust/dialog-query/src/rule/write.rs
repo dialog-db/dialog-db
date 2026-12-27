@@ -908,9 +908,8 @@ pub struct Induce {
     /// [`DeductiveRule::needing`]). Empty for nearly every rule, and then
     /// not written.
     pub needs: Vec<String>,
-    /// What the rule is called and the attribute it fires on, where it
-    /// is written with them (see [`InductiveRule::labeled`]); neither is
-    /// written where it is not.
+    /// The attribute the rule fires on, where it is written with one (see
+    /// [`InductiveRule::labeled`]), and not written where it is not.
     pub label: Label,
 }
 
@@ -1122,8 +1121,6 @@ struct InduceOut<'a, P: Serialize> {
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     needs: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     trigger: Option<&'a str>,
 }
 
@@ -1269,8 +1266,12 @@ struct InduceIn {
     unless: Vec<Proposition>,
     #[serde(default)]
     needs: Vec<String>,
-    #[serde(default)]
-    name: Option<String>,
+    /// What an effect is called, which a body held before a name was a
+    /// fact beside the rule. It is read so that such a rule is still found
+    /// and moved, and is no part of the rule read. Read as the text it was:
+    /// a strict reading refuses what it skips.
+    #[serde(default, rename = "name")]
+    _name: Option<String>,
     #[serde(default)]
     trigger: Option<String>,
 }
@@ -1325,7 +1326,6 @@ impl Serialize for InduceDescriptor {
             when: &self.induce.when,
             unless: &self.induce.unless,
             needs: &self.induce.needs,
-            name: self.induce.label.name.as_deref(),
             trigger: self.induce.label.trigger.as_deref(),
         }
         .serialize(serializer)
@@ -1339,7 +1339,7 @@ impl<'de> Deserialize<'de> for InduceDescriptor {
             when,
             unless,
             needs,
-            name,
+            _name,
             trigger,
         } = InduceIn::deserialize(deserializer)?;
         Ok(InduceDescriptor {
@@ -1349,7 +1349,7 @@ impl<'de> Deserialize<'de> for InduceDescriptor {
                 assert: induce.assert.0,
                 retract: induce.retract.0,
                 needs,
-                label: Label { name, trigger },
+                label: Label { trigger },
             },
         })
     }
@@ -1405,7 +1405,6 @@ impl Serialize for Borrowed<'_> {
                 when,
                 unless,
                 needs,
-                name: label.name.as_deref(),
                 trigger: label.trigger.as_deref(),
             }
             .serialize(serializer),

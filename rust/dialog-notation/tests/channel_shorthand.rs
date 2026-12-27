@@ -7,7 +7,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -188,14 +189,14 @@ async fn it_places_a_fact_with_no_subject_in_the_layer_it_names() -> Result<()> 
         (claim (:demo/note text) :demo.ping/note)
         (claim (:demo/heard* entity) :demo.ping/heard)
         (claim (:demo/said* text) :demo.ping/said)
-        (effect (?i :demo/ping! {:n ?n}) :name :demo.ping/hear
+        (effect (?i :demo/ping! {:n ?n}) @name :demo.ping/hear
           (assert (x:1 :demo/heard* ?i)))
-        (effect (:demo/ping {:n ?n} :in channel:outbox) :name :demo.ping/out
+        (effect (:demo/ping {:n ?n} :in channel:outbox) @name :demo.ping/out
           (assert (x:2 :demo/said* ?n)))
-        (effect (?i :demo/ping {:n ?n} :in channel:outbox) :name :demo.ping/out-hear
+        (effect (?i :demo/ping {:n ?n} :in channel:outbox) @name :demo.ping/out-hear
           (:demo/ping {:n ?n} :in channel:outbox)
           (assert (x:3 :demo/heard* ?i)))";
-    const FORWARD: &str = "(effect (:demo/ping! {:n ?n}) :name :demo.ping/forward
+    const FORWARD: &str = "(effect (:demo/ping! {:n ?n}) @name :demo.ping/forward
           (assert (:demo/ping {:n ?n} :in channel:outbox)))";
     let reads = [
         "(select (x:1 :demo/heard* ?i))",

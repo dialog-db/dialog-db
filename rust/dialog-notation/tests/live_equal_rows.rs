@@ -7,12 +7,13 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
 use dialog_html::{HtmlMount, StringHost};
+use dialog_notation::compiler::check;
 use dialog_notation::live::{Live, Standing};
 use dialog_notation::view::leveled::Leveled;
 use dialog_notation::view::mount::Mount;
 use dialog_notation::view::places::Places;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Step, check};
+use dialog_notation::{Analyzer, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -30,7 +31,7 @@ const CLAIMED: &str = "
     (concept (?p :z/top {:n (max ?n)}) (?p :z/title _) (?p :z/log {?k ?m}) (?m :z/n ?n))";
 
 /// Views of a page that read its log without the key.
-const VIEWS: [&str; 5] = [
+const VIEWS: [&str; 7] = [
     // The entries, and their count.
     "(?p :z/title _) (?p :z/log {?k ?m})
      (?v = [:main [:p (count ?m)] [:ul ... #{[:li {:of ?m}]}]])",
@@ -42,6 +43,11 @@ const VIEWS: [&str; 5] = [
     // A list in each row of a list.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?m :z/log {?j ?o})
      (?v = [:ul ... #{[:li {:of ?m} ... #{[:b {:of ?o}]}]}])",
+    // The keys, counted.
+    "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:p (count ?k)])",
+    // The keys counted, beside the entities counted and listed.
+    "(?p :z/title _) (?p :z/log {?k ?m}) (?p :z/log {?j ?o}) (?p :z/log {?i ?q})
+     (?v = [:main [:p (count ?k)] [:b (count ?o)] [:ul ... #{[:li {:of ?q}]}]])",
     // The key shown.
     "(?p :z/title _) (?p :z/log {?k ?m}) (?v = [:ul ... {?k [:li {:of ?m}]}])",
 ];

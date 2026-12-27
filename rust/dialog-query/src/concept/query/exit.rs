@@ -60,8 +60,7 @@ impl Exiting {
                 if let Some((name, field)) = concept.attribute_field() {
                     let election = Election::of(field);
                     if election.elects() {
-                        fixpoint::rank_successions(&mut rows, name);
-                        rows = election.elect_rows(rows, name)?;
+                        rows = election.elect_component(rows, name)?;
                     }
                 }
                 match stored {

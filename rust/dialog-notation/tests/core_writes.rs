@@ -8,7 +8,8 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, Segment, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Segment, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -26,7 +27,7 @@ const CLAIMS: &str = "
 (claim (:n/copy {:x text}) :xyz.n/copy)
 (claim (:n/go {:x text}) :xyz.n/go)
 (claim (:n/went* {:to entity}) :xyz.n/went)
-(effect (?task :n/go! {:x _}) :name :n/hear (assert (n:log :n/went* {:to ?task})))";
+(effect (?task :n/go! {:x _}) @name :n/hear (assert (n:log :n/went* {:to ?task})))";
 
 /// What the check refuses `text` with, after [`CLAIMS`].
 fn refusals(text: &str) -> Result<Vec<Error>> {
@@ -151,7 +152,7 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
             r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `retract`"#,
         ),
         (
-            r#"(assert (:memory claim/one {:the :xyz.n/a :of ?n :is "x"}))"#,
+            r#"(assert (:memory claim-one {:the :xyz.n/a :of ?n :is "x"}))"#,
             |error| matches!(error, Error::Refused(_)),
             "leaves its entity open: a top-level `assert`",
         ),
@@ -236,7 +237,7 @@ async fn it_derives_one_entity_whichever_form_writes_the_fact() -> Result<()> {
     let expected = rows(
         &mut notebook,
         "(select (?e :n/note {:x ?x})
-           ({:relation :xyz.n/note :payload {:x ?x}} entity/from ?e))",
+           ({:relation :xyz.n/note :payload {:x ?x}} entity-from ?e))",
     )
     .await?;
     assert_eq!(expected.len(), 1, "{expected:?}");
@@ -312,7 +313,7 @@ fn it_counts_a_command_once_however_it_is_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_keeps_the_last_of_several_commands_to_one_entity() -> Result<()> {
     const HEAR: &str = "(claim (:n/say text) :xyz.n/say) (claim (:n/heard* text) :xyz.n/heard)
-        (effect (?t :n/say! ?x) :name :n/h (assert (?t :n/heard* ?x)))";
+        (effect (?t :n/say! ?x) @name :n/h (assert (?t :n/heard* ?x)))";
     type Spelled = fn(&str) -> String;
     let spellings: [Spelled; 3] = [
         |text| format!(r#"(assert (t:1 :n/say! "{text}"))"#),
@@ -446,7 +447,7 @@ fn it_checks_a_rule_of_many_unless_in_linear_time() -> Result<()> {
         let mut least = std::time::Duration::MAX;
         for _ in 0..5 {
             let analyzer = Analyzer::new()?;
-            let start = std::time::Instant::now();
+            let start = dialog_common::time::Instant::now();
             let checked = check(&analyzer, &text);
             least = least.min(start.elapsed());
             anyhow::ensure!(checked.refusals().next().is_none(), "{count} refused");

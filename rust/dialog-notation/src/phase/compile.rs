@@ -14,13 +14,14 @@
 //! - **A send as data.** A send's entity is derived in its `:when`
 //!   ([`super::claim::invocation`]); where that derivation is all a
 //!   write's premises are and it derives from constants alone, the
-//!   entity is worked out here by the engine's own `entity/from`
+//!   entity is worked out here by the engine's own `entity-from`
 //!   (`dialog_query::formula::entity::record`), and the write is made once, as any
 //!   write of data is: a rule of no fact premise would never be woken.
 
 use std::collections::BTreeMap;
 
 use dialog_corpus::Value;
+use dialog_corpus::tree::APPROVED_WITH;
 use dialog_query::rule::canonical::Label;
 
 use crate::Error;
@@ -38,11 +39,9 @@ use super::{keyword, member, option, typed};
 pub struct Compiled {
     /// The rules and facts, in order.
     pub steps: Vec<Step>,
-    /// The `:name` written after the head. Of an effect, an `induce`
-    /// written with `:on`, it is part of what the rule is, and stored
-    /// beside it as `dialog.rule/name` ([`label`]); of any other rule it
-    /// is a fact about the rule, kept out of what it is: a concept's
-    /// `deduce` is named by its relation.
+    /// The `:name` of a `deduce`: a concept's is named by its relation.
+    /// It is kept out of what the rule is. An `induce` has none
+    /// ([`Error::NameWithin`]).
     pub name: Option<Syntax>,
     /// The `:description`.
     pub description: Option<String>,
@@ -161,6 +160,11 @@ fn dialog_owned(definition: &Definition) -> Result<(), Error> {
         if crate::compile::writes_into_dialog(&attribute) && !notation {
             return Err(Error::DialogOwned(attribute));
         }
+        // That two rules are approved together is a member's to write,
+        // and no rule's to conclude.
+        if attribute == APPROVED_WITH && matches!(definition.kind, Kind::Deduce | Kind::Induce) {
+            return Err(Error::Approves);
+        }
     }
     Ok(())
 }
@@ -227,7 +231,7 @@ pub(crate) fn compiled_with(
 
 /// `definition`, where it is a send as data, with the entity of each
 /// write worked out: its premises are each the derivation of an entity,
-/// `({:relation :app.todo/create :payload {:title "Buy milk"}} entity/from ?invocation)`,
+/// `({:relation :app.todo/create :payload {:title "Buy milk"}} entity-from ?invocation)`,
 /// from constants alone. Any other definition is as it is.
 fn sent(definition: &Definition) -> Result<Definition, Error> {
     if definition.when.is_empty() || !definition.writes_once() {
@@ -348,11 +352,11 @@ fn repeated(tree: &Syntax) -> Option<Syntax> {
 }
 
 /// The entity the derivation `premise` gives, where it derives from
-/// constants alone: what the engine's `entity/from` gives the record
+/// constants alone: what the engine's `entity-from` gives the record
 /// (`dialog_query::formula::entity::record`).
 pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>, Error> {
     match primitive::premise(&engine_premise(premise)?)? {
-        primitive::Premise::Formula(formula) if formula.name == "entity/from" => {
+        primitive::Premise::Formula(formula) if formula.name == "entity-from" => {
             match &formula.subject {
                 Some(subject) => Ok(crate::compile::value(subject, None)?
                     .as_ref()
@@ -469,11 +473,23 @@ fn rules(
         .iter()
         .map(premise)
         .collect::<Result<Vec<_>, _>>()?;
+    // How a number is spelled types no write: one a claim of a number type
+    // writes or retracts stands typed by it, and any other is as it is,
+    // compared with nothing but itself (#1510).
+    let write = |fact: &Fact| -> Result<_, Error> {
+        let mut read = head(fact)?;
+        if definition.kind != Kind::Deduce && bare_number(&fact.is) {
+            for field in &mut read.fields {
+                field.kind = None;
+            }
+        }
+        Ok(read)
+    };
     let mut heads = Vec::new();
     for fact in &definition.assert {
         heads.push(Written {
             retract: false,
-            read: head(fact)?,
+            read: write(fact)?,
         });
     }
     for fact in &definition.retract {
@@ -485,7 +501,7 @@ fn rules(
         }
         heads.push(Written {
             retract: true,
-            read: head(fact)?,
+            read: write(fact)?,
         });
     }
     let kind = match definition.kind {
@@ -495,39 +511,35 @@ fn rules(
     crate::compile::rule_of(kind, description, label, when, unless, heads, &form)
 }
 
-/// What an effect is called and the attribute it fires on, as
-/// `definition` says them, `:name` and `:on`: an `induce` written with
-/// `:on` is an effect, and both are part of what it is
-/// ([`dialog_query::InductiveRule::labeled`]), found again by them to
-/// revoke it (`(retract (effect :todo/toggle! :name :app.todo/flip))`).
-/// A rule written with no `:on` is labeled with nothing, and so is the
-/// rule it was before an effect could be: a `:name` alone is a fact
-/// about the rule, a concept's `deduce` is named by its relation, and
-/// neither is stored.
+/// The attribute an effect fires on, as `definition` says it, `:on`: an
+/// `induce` written with `:on` is an effect, and its trigger is part of
+/// what it is ([`dialog_query::InductiveRule::labeled`]). A rule written
+/// with no `:on` is labeled with nothing, and so is the rule it was
+/// before an effect could be.
 ///
 /// The trigger is the attribute, as the resolve phase gives it, which a
-/// premise under `:when` reads ([`Error::Untriggered`]); it and the name
-/// are each a relation's name, `domain/name` ([`Error::Unnamed`]); and a
-/// `deduce` fires on nothing ([`Error::Untriggerable`]).
+/// premise under `:when` reads ([`Error::Untriggered`]); it is a
+/// relation's name, `domain/name` ([`Error::Unnamed`]); and a `deduce`
+/// fires on nothing ([`Error::Untriggerable`]). What a rule is called is
+/// said beside it, `@name`, so an `induce` with a `:name` is refused
+/// ([`Error::NameWithin`]).
 fn label(definition: &Definition) -> Result<Label, Error> {
+    if definition.kind == Kind::Induce
+        && let Some(name) = definition.key("name")
+    {
+        return Err(Error::NameWithin(name.to_string()));
+    }
     let Some(on) = definition.key("on") else {
         return Ok(Label::default());
     };
     if definition.kind == Kind::Deduce {
         return Err(Error::Untriggerable(on.to_string()));
     }
-    let relation = |key: &str, value: &Syntax| {
-        value
-            .as_label()
-            .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
-            .map(str::to_string)
-            .ok_or_else(|| Error::Unnamed(key.into(), value.to_string()))
-    };
-    let trigger = relation("on", on)?;
-    let name = definition
-        .key("name")
-        .map(|name| relation("name", name))
-        .transpose()?;
+    let trigger = on
+        .as_label()
+        .filter(|name| name.parse::<dialog_query::attribute::Relation>().is_ok())
+        .map(str::to_string)
+        .ok_or_else(|| Error::Unnamed("on".into(), on.to_string()))?;
     let read = definition.when.iter().any(|premise| {
         matches!(premise, Premise::Fact(fact)
             if matches!(&fact.the, The::Attribute(attribute) if *attribute == trigger))
@@ -536,7 +548,6 @@ fn label(definition: &Definition) -> Result<Label, Error> {
         return Err(Error::Untriggered(on.to_string()));
     }
     Ok(Label {
-        name,
         trigger: Some(trigger),
     })
 }
@@ -583,7 +594,7 @@ fn wrap(word: &str, inner: Syntax) -> Result<Syntax, Error> {
 
 /// The type a constant carries, by its word: `false` is a boolean. All
 /// numbers are one band; a whole number not below zero is a natural.
-fn carried(constant: &Value) -> Option<&'static str> {
+pub(super) fn carried(constant: &Value) -> Option<&'static str> {
     match constant {
         Value::String(_) => Some("text"),
         Value::Boolean(_) => Some("boolean"),
@@ -593,6 +604,12 @@ fn carried(constant: &Value) -> Option<&'static str> {
         Value::Float(_) => Some("float"),
         _ => None,
     }
+}
+
+/// Whether `is` is a number written out and typed by nothing.
+fn bare_number(is: &Syntax) -> bool {
+    let is = option(is).unwrap_or(is);
+    matches!(is, Syntax::Constant(number) if number.data_type().is_number())
 }
 
 /// A value's term, its type and whether it may be missing: `(option
@@ -611,9 +628,9 @@ fn value(is: &Syntax) -> (Syntax, Option<String>, bool) {
     if let Some((word, term)) = typed(is) {
         return (term.clone(), Some(word.to_string()), false);
     }
-    // A number a sized float reads is its nearest value of the type,
-    // however the number came to stand there (written in, or put in for
-    // a variable `=` ties to it).
+    // A number typed by its claim is the value of that type, a float's
+    // nearest, however the number came to stand there (written in, or put
+    // in for a variable `=` ties to it).
     if let Some((word, number)) = super::typed_number(is) {
         let near = super::resolve::nearest(number, &super::claim::Type::Word(word.to_string()));
         return (near, Some(word.to_string()), false);
@@ -649,9 +666,9 @@ pub(super) fn key_name(key: &Syntax) -> Result<Option<String>, Error> {
 
 /// A position written where a positional relation's key goes: text that
 /// is a fractional position (`dialog_corpus::position`), as the
-/// `dialog/position` formula makes one. Anything else is refused where it
+/// `position` formula makes one. Anything else is refused where it
 /// is written, so no write stores a member at a key no read orders.
-fn position(key: &Syntax) -> Option<String> {
+pub(crate) fn position(key: &Syntax) -> Option<String> {
     match key {
         Syntax::Constant(Value::String(text))
             if dialog_corpus::position::Position::try_from(text.as_str()).is_ok() =>
@@ -773,22 +790,16 @@ pub(crate) fn engine_read(fact: &Fact) -> Result<Syntax, Error> {
     held = match &fact.layer {
         Syntax::Blank => held,
         layer if layer.as_label() == Some(primitive::CHANNEL) => wrap(primitive::CHANNEL, held)?,
-        layer => {
-            let at = match *layer == super::primitive::every() {
-                true => Syntax::Blank,
-                false => layer.clone(),
-            };
-            Syntax::Application(
-                Box::new(Syntax::Constant(syntax::entity(&format!(
-                    "{}:",
-                    primitive::IN
-                ))?)),
-                Parameters {
-                    items: vec![held],
-                    terms: BTreeMap::from([("at".into(), at)]),
-                },
-            )
-        }
+        layer => Syntax::Application(
+            Box::new(Syntax::Constant(syntax::entity(&format!(
+                "{}:",
+                primitive::IN
+            ))?)),
+            Parameters {
+                items: vec![held],
+                terms: BTreeMap::from([("at".into(), layer.clone())]),
+            },
+        ),
     };
     if let Some((key, by)) = key {
         let by = match by {
@@ -866,7 +877,7 @@ fn reported(held: &Syntax) -> Option<Syntax> {
 }
 
 /// A formula, a constraint or a type as the engine reads one:
-/// `(?d boolean/not ?f)` is `(:boolean/not ?d is: ?f)`.
+/// `(?d boolean-not ?f)` is `(:boolean-not ?d is: ?f)`.
 pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
     let tree = premise.form();
     let label = |word: &str| syntax::entity(&format!("{word}:")).map(Syntax::Constant);
@@ -897,7 +908,13 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                         "{tree}: coalesce takes a record, `{{:source ?a :fallback ?b}}`"
                     )));
                 };
-                let mut terms = BTreeMap::from([("is".to_string(), right.clone())]);
+                let mut terms = match super::written_type(right) {
+                    Some((word, given)) => BTreeMap::from([
+                        ("is".to_string(), given.clone()),
+                        ("as".to_string(), Syntax::Reference(word.to_string())),
+                    ]),
+                    None => BTreeMap::from([("is".to_string(), right.clone())]),
+                };
                 for (key, part) in entries {
                     match member(key) {
                         Some(cell @ ("source" | "fallback")) => {
@@ -912,6 +929,39 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     }
                 }
                 Ok(application(label("coalesce")?, Vec::new(), terms))
+            }
+            // `({:of ?effects :by [:assert _]} collection-partition {:match
+            // ?asserts :rest ?others})`: the engine's partition, its
+            // cells the members of the two records.
+            crate::compile::PARTITION => {
+                let (Syntax::Map(given), Syntax::Map(made)) = (left, right) else {
+                    return Err(Error::Refused(format!(
+                        "{tree}: a partition takes a record and gives one, `({{:of ?all :by \
+                         PATTERN}} collection-partition {{:match ?fitting :rest ?others}})`"
+                    )));
+                };
+                let mut terms = BTreeMap::new();
+                for (entries, cells) in [(given, ["of", "by"]), (made, ["match", "rest"])] {
+                    for (key, part) in entries {
+                        match member(key) {
+                            Some(cell) if cells.contains(&cell) => {
+                                terms.insert(cell.to_string(), part.clone());
+                            }
+                            _ => {
+                                return Err(Error::Refused(format!(
+                                    "{tree}: a partition takes `:{}` and `:{}` there, and {key} \
+                                     is neither",
+                                    cells[0], cells[1]
+                                )));
+                            }
+                        }
+                    }
+                }
+                Ok(application(
+                    label(crate::compile::PARTITION)?,
+                    Vec::new(),
+                    terms,
+                ))
             }
             other => Err(Error::Unsupported(format!(
                 "{tree}: the constraint `{other}` has no spelling in a rule of the notation yet"
@@ -949,10 +999,10 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                     .collect()
             };
             match name.as_str() {
-                // The engine's `entity/from`, of the record as written: its
+                // The engine's `entity-from`, of the record as written: its
                 // keys are names, which hold no `/` or `.`.
-                "entity/from" => {
-                    let record = record("`entity/from`")?;
+                "entity-from" => {
+                    let record = record("`entity-from`")?;
                     if let Some((key, _)) = record.iter().find(|(key, _)| key.contains(['/', '.']))
                     {
                         return Err(Error::Unsupported(format!(
@@ -961,7 +1011,7 @@ pub(crate) fn engine_premise(premise: &Premise) -> Result<Syntax, Error> {
                         )));
                     }
                     Ok(application(
-                        label("entity/from")?,
+                        label("entity-from")?,
                         vec![input.clone()],
                         BTreeMap::from([("is".into(), output.clone())]),
                     ))
@@ -992,7 +1042,7 @@ mod tests {
     use crate::parse::parse;
 
     /// The notation and the engine derive one entity from one record: a
-    /// send's invocation worked out here and the engine's `entity/from`
+    /// send's invocation worked out here and the engine's `entity-from`
     /// a rule runs (`dialog_query::formula::entity::record`) name the
     /// same entity, so a command the host sends and a rule that reads it
     /// agree.
@@ -1006,7 +1056,7 @@ mod tests {
         ] {
             let premise = Premise::Formula {
                 input: parse(record)?.remove(0),
-                name: "entity/from".into(),
+                name: "entity-from".into(),
                 output: Syntax::Variable("e".into()),
             };
             let sent = derived(&premise)?.expect("an entity from constants");

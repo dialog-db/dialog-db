@@ -7,7 +7,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -69,7 +70,7 @@ async fn it_answers_the_value_equal_to_the_constant() -> Result<()> {
                     format!("(deduce (?t :out/v* ?v) {})", pair(&read)),
                     format!("(deduce (?t :out/v* ?v) {})", pair(&member)),
                     format!("(concept (?t :k/v {{:v ?v}}) {})", pair(&read)),
-                    format!("(effect {read} :name :app/e {tie} (assert (?t :c/one ?v)))"),
+                    format!("(effect {read} @name :app/e {tie} (assert (?t :c/one ?v)))"),
                     format!("(assert (t:1 :c/any {constant}))"),
                     format!("(assert (t:2 :c/any {other}))"),
                     format!("(assert (t:3 :c/r {{:m {constant}}}))"),
@@ -200,7 +201,7 @@ fn it_refuses_a_constant_the_type_does_not_hold() -> Result<()> {
             "(concept (?t :k/v {:v ?v}) ONE OTHER)",
             "(select (?t :c/one ?v) ONE OTHER)",
             "(select (?t :c/one _) ONE OTHER)",
-            "(effect (?t :c/one ?v) :name :app/e ONE OTHER (assert (?t :c/one ?v)))",
+            "(effect (?t :c/one ?v) @name :app/e ONE OTHER (assert (?t :c/one ?v)))",
         ] {
             let mut said = Vec::new();
             for (one, other) in [(&read, &tie), (&tie, &read)] {

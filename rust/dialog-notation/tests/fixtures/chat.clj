@@ -117,25 +117,25 @@
 
 ; CHANGED: the old fixture named a post's message in a derived rule,
 ; `xyz.chat.posted`, since `id` could name only the entity of its own
-; rule's head. `entity/from` names an entity in any rule, so each rule
+; rule's head. `entity-from` names an entity in any rule, so each rule
 ; derives the message itself, from what the old `id` took.
 
 ; A post makes its message. The page and the nonce keep two posts of one
 ; text apart.
 (effect (_ :chat/post! {:channel ?c :text ?x :page ?p :nonce ?n :author ?a :time ?t})
-  :name :chat/message
+  @name :chat/message
 
-  ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m)
+  ({:channel ?c :page ?p :nonce ?n :text ?x} entity-from ?m)
   (assert (?m :message/channel ?c :message/author ?a :message/time ?t :message/text ?x)))
 
 ; A post to a channel puts its message in the channel's log at the post's
 ; key, which is then the channel's newest, and counts it.
 (effect (_ :chat/post! {:channel ?c :text ?x :page ?p :nonce ?n :position ?k})
-  :name :chat/entry
+  @name :chat/entry
 
   (?c :channel/head ?head)
-  ({:of ?head :with 1} math/sum ?next)
-  ({:channel ?c :page ?p :nonce ?n :text ?x} entity/from ?m)
+  ({:of ?head :with 1} math-sum ?next)
+  ({:channel ?c :page ?p :nonce ?n :text ?x} entity-from ?m)
   (assert (?c :channel/log {?k ?m}))
   (assert (?c :channel/last ?k))
   (assert (?c :channel/head ?next)))
@@ -147,10 +147,10 @@
 ; Creating a channel that has no count yet names it, counts nothing, and
 ; posts the system's message first in its log.
 (effect (_ :chat/create! {:channel ?c :name ?name :position ?k})
-  :name :chat/create
+  @name :chat/create
 
   (unless (?c :channel/head _))
-  ({:channel ?c :created ?name} entity/from ?m)
+  ({:channel ?c :created ?name} entity-from ?m)
   (assert (?c :channel/name ?name :channel/head 0 :channel/last ?k))
   (assert (?c :channel/log {?k ?m}))
   (assert (?m :message/channel ?c :message/author chat:system :message/time 0
@@ -158,7 +158,7 @@
 
 ; Opening a channel shows it on the page.
 (effect (_ :chat/open! {:page ?p :channel ?c})
-  :name :chat/open
+  @name :chat/open
 
   (assert (?p :page/channel ?c :in :session)))
 
@@ -168,7 +168,7 @@
 
 ; A scroll moves the window.
 (effect (_ :chat/scroll! {:page ?p :from ?lo :to ?hi})
-  :name :chat/scroll
+  @name :chat/scroll
 
   (assert (?p :window/from ?lo :in :session))
   (assert (?p :window/to ?hi :in :session)))

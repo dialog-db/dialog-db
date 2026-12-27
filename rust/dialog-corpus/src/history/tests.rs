@@ -17,7 +17,7 @@ use crate::{DialogCorpusError, Entity, Fact, Instruction, Relation, Value, encod
 use super::{
     Authority, Causality, CausalityCache, Cause, Claim, Edition, History, HistorySelector,
     MemoryHistory, Origin, Revision, RevisionRecord, TreeHistory, Version, causality,
-    common_ancestor, extend_skips, log, novelty,
+    common_ancestor, context_of, extend_skips, log, novelty, recovered,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -2242,11 +2242,11 @@ async fn it_logs_ancestry_newest_first() -> Result<()> {
 }
 
 /// The novelty of a head is what a replica lacks of its history, ancestors
-/// first, and a revision of that history whose record is not present fails
-/// the walk rather than truncating it.
+/// first, and a revision of that history whose record is not present is
+/// named, with what lies beyond it still listed.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
-async fn it_lists_the_novelty_of_a_head_and_fails_on_a_hole() -> Result<()> {
+async fn it_lists_the_novelty_of_a_head_and_names_a_hole() -> Result<()> {
     let repo = Entity::new()?;
     let alice = signing_key(1);
     let bob = signing_key(2);
@@ -2267,7 +2267,7 @@ async fn it_lists_the_novelty_of_a_head_and_fails_on_a_hole() -> Result<()> {
         known.record_revision(revision)?;
     }
 
-    let novel = novelty(&tip.version(), &upstream, &known).await?;
+    let novel = novelty(&tip.version(), &upstream, &known).await?.whole()?;
 
     let versions: Vec<_> = novel.iter().map(|(version, _)| *version).collect();
     assert_eq!(
@@ -2277,26 +2277,59 @@ async fn it_lists_the_novelty_of_a_head_and_fails_on_a_hole() -> Result<()> {
     );
     assert_eq!(novel[0].1.authority, authority_of(&bob).to_string());
     assert!(
-        novelty(&a1.version(), &upstream, &known).await?.is_empty(),
+        novelty(&a1.version(), &upstream, &known)
+            .await?
+            .whole()?
+            .is_empty(),
         "a head the replica holds brings nothing"
     );
 
-    // A hole: b1's record is absent from the upstream's history, so the
-    // merge cannot be vouched for, and the walk fails.
+    // A hole: b1's record is absent from the upstream's history. The rest
+    // is listed, b1 is named, and the answer is not had as a whole.
     let mut holed = MemoryHistory::default();
     for revision in [&genesis, &a1, &merge, &tip] {
         holed.record_revision(revision)?;
     }
-    let error = novelty(&tip.version(), &holed, &known)
-        .await
-        .expect_err("a hole fails the walk");
-    assert!(
-        matches!(error, DialogCorpusError::IncompleteHistory(_)),
-        "{error:?}"
-    );
-    // The same hole is no hole for a replica that holds b1.
+    let walked = novelty(&tip.version(), &holed, &known).await?;
+    assert_eq!(walked.missing(), [b1.version()]);
+    assert!(matches!(
+        walked.clone().whole(),
+        Err(DialogCorpusError::IncompleteHistory(named)) if named == b1.version().to_string()
+    ));
+    let listed = |novel: &[(Version, RevisionRecord)]| -> Vec<Version> {
+        novel.iter().map(|(version, _)| *version).collect()
+    };
+    let (rest, _) = walked.into_parts();
+    assert_eq!(listed(&rest), vec![merge.version(), tip.version()]);
+    // A head with no record is itself what is missing.
+    let nothing = novelty(&b1.version(), &holed, &known).await?;
+    assert_eq!(nothing.missing(), [b1.version()]);
+
+    // A replica that went on without b1 asks for it again: of the same
+    // history in vain, and of one that has come to hold it with success,
+    // where the novelty of the head no longer lists it.
+    for revision in [&merge, &tip] {
+        known.record_revision(revision)?;
+    }
+    let again = recovered(&[b1.version()], &holed, &known).await?;
+    assert_eq!(again.missing(), [b1.version()]);
+    let later = novelty(&tip.version(), &upstream, &known).await?.whole()?;
+    assert!(later.is_empty());
+    let found = recovered(&[b1.version()], &upstream, &known)
+        .await?
+        .whole()?;
+    assert_eq!(listed(&found), vec![b1.version()]);
+    // It is listed too once the replica holds it.
     known.record_revision(&b1)?;
-    assert_eq!(novelty(&tip.version(), &holed, &known).await?.len(), 2);
+    let held = recovered(&[b1.version()], &holed, &known).await?.whole()?;
+    assert_eq!(listed(&held), vec![b1.version()]);
+
+    // The context of the head counts b1, and names it.
+    let walked = context_of(&tip.version(), &holed).await?;
+    assert_eq!(walked.missing(), [b1.version()]);
+    let (context, _) = walked.into_parts();
+    let whole = context_of(&tip.version(), &upstream).await?.whole()?;
+    assert_eq!(context, whole, "every ancestor is reached another way");
 
     Ok(())
 }

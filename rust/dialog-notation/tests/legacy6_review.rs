@@ -9,7 +9,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 use dialog_query::Value;
 use dialog_query::query::Output as _;
 
@@ -22,17 +23,17 @@ const CLAIMS: &str = r#"
 (claim (:a/n8 natural8) :xyz.a/n8)
 (claim (:a/i integer) :xyz.a/i)
 (claim (:a/f float) :xyz.a/f)
-(claim (:a/f32 float32) :xyz.a/f32)
+(claim (:a/f2 float) :xyz.a/f2)
 (claim (:a/any any) :xyz.a/any)
 (claim (:r/n natural) :xyz.r/n)
 (claim (:r/n8 natural8) :xyz.r/n8)
 (claim (:r/i integer) :xyz.r/i)
 (claim (:r/f float) :xyz.r/f)
-(claim (:r/f32 float32) :xyz.r/f32)
+(claim (:r/f2 float) :xyz.r/f2)
 (claim (:c/n8 natural8) :xyz.c/n8)
 (claim (:c/n natural) :xyz.c/n)
 (claim (:c/i integer) :xyz.c/i)
-(claim (:c/rec {:v float32}) :xyz.c/rec)
+(claim (:c/rec {:v float}) :xyz.c/rec)
 (claim (:dst/any any) :xyz.dst/any)
 (claim (:item/page {:html any}) :xyz.item/page)"#;
 
@@ -144,7 +145,7 @@ fn written(kind: &str, head: &str, body: &str) -> String {
 }
 
 /// C2. Arithmetic of one number type whose result is concluded, not read,
-/// into a field of another number type (a natural sum into a `float32`,
+/// into a field of another number type (a natural sum into a `float`,
 /// an `integer` or a `natural8` relation or record field, a quotient into
 /// a natural, a difference of naturals into a natural, a floor into a
 /// float) is a mix, refused at the check, in a `deduce` and an `assert`
@@ -154,41 +155,41 @@ fn it_refuses_a_result_concluded_into_another_number_type() {
     let mut wrong = Vec::new();
     for (head, body) in [
         (
-            "(?p :r/f32 ?r)",
-            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?r)",
+            "(?p :r/f2 ?r)",
+            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?r)",
         ),
         (
-            "(?p :r/f32 ?r)",
-            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?r)",
+            "(?p :r/f2 ?r)",
+            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?r)",
         ),
         (
             "(?p :r/i ?r)",
-            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?r)",
+            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?r)",
         ),
         (
             "(?p :r/n8 ?r)",
-            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?r)",
+            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?r)",
         ),
         (
             "(?p :r/n ?r)",
-            "(?p :a/n8 ?x) ({:of ?x :with 1} math/sum ?r)",
+            "(?p :a/n8 ?x) ({:of ?x :with 1} math-sum ?r)",
         ),
         (
             "(?p :c/rec {:v ?r})",
-            "(?p :a/n ?x) ({:of ?x :with 1} math/sum ?r)",
+            "(?p :a/n ?x) ({:of ?x :with 1} math-sum ?r)",
         ),
         (
             "(?p :r/n ?r)",
-            "(?p :a/n ?x) ({:of ?x :by 2} math/quotient ?r)",
+            "(?p :a/n ?x) ({:of ?x :by 2} math-quotient ?r)",
         ),
         (
             "(?p :r/n ?r)",
-            "(?p :a/n ?x) ({:of ?x :subtract 1} math/difference ?r)",
+            "(?p :a/n ?x) ({:of ?x :subtract 1} math-difference ?r)",
         ),
-        ("(?p :r/f ?r)", "(?p :a/f ?x) ({:of ?x} math/floor ?r)"),
+        ("(?p :r/f ?r)", "(?p :a/f ?x) ({:of ?x} math-floor ?r)"),
         (
-            "(?p :r/f32 ?r)",
-            "(?p :a/f ?x) ({:of ?x :times 2} math/product ?r)",
+            "(?p :r/f2 ?r)",
+            "(?p :a/i ?x) ({:of ?x :times 2} math-product ?r)",
         ),
     ] {
         for kind in ["deduce", "assert"] {
@@ -209,11 +210,11 @@ fn it_refuses_a_result_concluded_into_another_number_type() {
 fn it_refuses_a_mix_whatever_the_order_of_the_premises() {
     let mut wrong = Vec::new();
     for body in [
-        "({:of ?x :with 2} math/sum ?r) (?p :r/f32 ?r) (?p :a/n ?x)",
-        "({:of ?x :with 2} math/sum ?r) (?p :a/n ?x) (?p :r/f32 ?r)",
-        "({:of ?s :with 1} math/sum ?t) (?p :r/f32 ?t) ({:of ?x :with 1} math/sum ?s) (?p :a/n ?x)",
-        "({:of ?d :with 1} math/sum ?r) (?p :r/n ?r) ({:of ?x :subtract 1} math/difference ?d) (?p :a/n ?x)",
-        "(?p :a/n ?x) ({:of ?x :subtract 1} math/difference ?d) ({:of ?d :with 1} math/sum ?r) (?p :r/n ?r)",
+        "({:of ?x :with 2} math-sum ?r) (?p :r/f2 ?r) (?p :a/n ?x)",
+        "({:of ?x :with 2} math-sum ?r) (?p :a/n ?x) (?p :r/f2 ?r)",
+        "({:of ?s :with 1} math-sum ?t) (?p :r/f2 ?t) ({:of ?x :with 1} math-sum ?s) (?p :a/n ?x)",
+        "({:of ?d :with 1} math-sum ?r) (?p :r/n ?r) ({:of ?x :subtract 1} math-difference ?d) (?p :a/n ?x)",
+        "(?p :a/n ?x) ({:of ?x :subtract 1} math-difference ?d) ({:of ?d :with 1} math-sum ?r) (?p :r/n ?r)",
     ] {
         for document in [
             format!("(select (?p :dst/any ?p) {body})"),
@@ -235,13 +236,13 @@ fn it_refuses_a_mix_whatever_the_order_of_the_premises() {
 fn it_refuses_a_number_the_type_does_not_hold_wherever_it_is_written() {
     let mut wrong = Vec::new();
     for body in [
-        "(?p :a/n ?x) ({:of ?x :with 1} math/sum 2.5)",
-        "(?p :a/n ?x) ({:of ?x :with 1} math/sum -1)",
-        "(?p :a/n ?x) (?y = 1.5) ({:of ?x :with ?y} math/sum ?r)",
-        "(?p :a/n8 ?x) (?y = 300) ({:of ?x :with ?y} math/sum ?r)",
-        "(?p :a/n8 ?x) ({:of ?x :with 300} math/sum ?r)",
-        "(?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 256} math/sum ?r)",
-        "(?p :a/f ?x) ({:of ?x} math/floor 2.5)",
+        "(?p :a/n ?x) ({:of ?x :with 1} math-sum 2.5)",
+        "(?p :a/n ?x) ({:of ?x :with 1} math-sum -1)",
+        "(?p :a/n ?x) (?y = 1.5) ({:of ?x :with ?y} math-sum ?r)",
+        "(?p :a/n8 ?x) (?y = 300) ({:of ?x :with ?y} math-sum ?r)",
+        "(?p :a/n8 ?x) ({:of ?x :with 300} math-sum ?r)",
+        "(?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 256} math-sum ?r)",
+        "(?p :a/f ?x) ({:of ?x} math-floor 2.5)",
     ] {
         let document = format!("(select {body})");
         let refused = refusals(&document);
@@ -259,9 +260,9 @@ fn it_refuses_a_number_the_type_does_not_hold_wherever_it_is_written() {
 fn it_refuses_a_mix_in_a_view_and_nested_arithmetic_under_unless() {
     let mut wrong = Vec::new();
     for document in [
-        "(view/html (?i :item/page ?p) (?i :a/n ?v) (?i :r/f32 ?r) ({:of ?v :with 1} math/sum ?r) (?p = [:b ?r]))",
-        "(view/html (?i :item/page ?p) (?i :a/any ?v) ({:of ?v :with 1} math/sum ?w) (?p = [:b ?w]))",
-        "(view/html (?i :item/page ?p) (?i :a/n ?v) ({:of ?v :by 2} math/quotient ?w) (?i :r/n ?w) (?p = [:b ?w]))",
+        "(view/html (?i :item/page ?p) (?i :a/n ?v) (?i :r/f2 ?r) ({:of ?v :with 1} math-sum ?r) (?p = [:b ?r]))",
+        "(view/html (?i :item/page ?p) (?i :a/any ?v) ({:of ?v :with 1} math-sum ?w) (?p = [:b ?w]))",
+        "(view/html (?i :item/page ?p) (?i :a/n ?v) ({:of ?v :by 2} math-quotient ?w) (?i :r/n ?w) (?p = [:b ?w]))",
     ] {
         let refused = refusals(document);
         if !refused_at_check(&refused) {
@@ -269,15 +270,15 @@ fn it_refuses_a_mix_in_a_view_and_nested_arithmetic_under_unless() {
         }
     }
     for document in [
-        "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math/sum ?_n) ({:of ?_n :with 1} math/sum ?r)))",
-        "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math/sum ?_n) ({:of ?_n :times 1} math/product ?r)))",
+        "(select (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :with 1} math-sum ?r)))",
+        "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/n ?r) (unless ({:of ?x :with 0} math-sum ?_n) ({:of ?_n :times 1} math-product ?r)))",
     ] {
         let refused = refusals(document);
         if !matches!(refused.as_slice(), [Error::Refused(_)]) {
             wrong.push(format!("{document}: {refused:?}"));
         }
     }
-    let one = "(view/html (?i :item/page ?p) (?i :a/n ?v) (?i :r/n ?r) ({:of ?v :with 1} math/sum ?_n) ({:of ?_n :with 1} math/sum ?r) (?p = [:b ?r]))";
+    let one = "(view/html (?i :item/page ?p) (?i :a/n ?v) (?i :r/n ?r) ({:of ?v :with 1} math-sum ?_n) ({:of ?_n :with 1} math-sum ?r) (?p = [:b ?r]))";
     let refused = refusals(one);
     if !refused.is_empty() {
         wrong.push(format!("{one}: {refused:?}"));
@@ -286,23 +287,23 @@ fn it_refuses_a_mix_in_a_view_and_nested_arithmetic_under_unless() {
 }
 
 /// C1/C2. A variable arithmetic makes, set equal by `=` to a read of
-/// another number type, joins a natural sum with a `float32` read: it is
+/// another number type, joins a natural sum with a `float` read: it is
 /// either refused at the check or answers exactly (`3 + 1` is the stored
 /// `4.0`, not `4.5`).
 #[dialog_common::test]
 async fn it_joins_a_made_variable_with_a_read_of_another_type_exactly_or_refuses() -> Result<()> {
     let mut notebook = notebook(&[
         ("xyz.a/n", "x:1", Value::UnsignedInt(3)),
-        ("xyz.r/f32", "x:1", Value::Float(4.0)),
+        ("xyz.r/f2", "x:1", Value::Float(4.0)),
         ("xyz.a/n", "x:2", Value::UnsignedInt(3)),
-        ("xyz.r/f32", "x:2", Value::Float(4.5)),
+        ("xyz.r/f2", "x:2", Value::Float(4.5)),
     ])
     .await?;
     let mut wrong = Vec::new();
     for body in [
-        "(?p :a/n ?x) (?p :r/f32 ?y) ({:of ?x :with 1} math/sum ?s) (?s = ?y)",
-        "(?p :a/n ?x) (?p :r/f32 ?y) ({:of ?x :with 1} math/sum ?s) (?y = ?s)",
-        "(?p :a/n ?x) (?p :r/f32 ?y) ({:of ?x :with 1} math/sum ?s) (?s = ?y)",
+        "(?p :a/n ?x) (?p :r/f2 ?y) ({:of ?x :with 1} math-sum ?s) (?s = ?y)",
+        "(?p :a/n ?x) (?p :r/f2 ?y) ({:of ?x :with 1} math-sum ?s) (?y = ?s)",
+        "(?p :a/n ?x) (?p :r/f2 ?y) ({:of ?x :with 1} math-sum ?s) (?s = ?y)",
     ] {
         let read = format!("(select {body})");
         let refused = refusals(&read);
@@ -331,7 +332,7 @@ async fn it_answers_no_row_of_a_natural8_sum_past_its_range() -> Result<()> {
         ("xyz.r/n8", "x:2", Value::UnsignedInt(120)),
     ])
     .await?;
-    let read = "(select (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math/sum ?r))";
+    let read = "(select (?p :a/n8 ?x) (?p :r/n8 ?r) ({:of ?x :with 100} math-sum ?r))";
     assert!(refusals(read).is_empty(), "{:?}", refusals(read));
     assert_eq!(
         answer(&mut notebook, read).await,
@@ -352,7 +353,7 @@ async fn it_concludes_a_natural8_sum_into_a_natural8_relation() -> Result<()> {
         ("xyz.a/n8", "x:2", Value::UnsignedInt(20)),
     ])
     .await?;
-    let rule = "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))";
+    let rule = "(deduce (?p :c/n8 ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))";
     assert!(refusals(rule).is_empty(), "{:?}", refusals(rule));
     notebook.submit(rule).await?;
     let found = rows(&mut notebook, "(select (?p :c/n8 ?v))").await;
@@ -381,9 +382,9 @@ async fn it_computes_on_an_integer_difference_of_naturals() -> Result<()> {
     .await?;
     let mut wrong = Vec::new();
     for body in [
-        "(?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math/difference ?_n) ({:of ?_n :with 1} math/sum ?r)",
-        "(?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math/difference ?d) ({:of ?d :with 1} math/sum ?r)",
-        "(?p :r/i ?r) ({:of ?d :with 1} math/sum ?r) ({:of ?x :subtract 5} math/difference ?d) (?p :a/n ?x)",
+        "(?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?_n) ({:of ?_n :with 1} math-sum ?r)",
+        "(?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?d) ({:of ?d :with 1} math-sum ?r)",
+        "(?p :r/i ?r) ({:of ?d :with 1} math-sum ?r) ({:of ?x :subtract 5} math-difference ?d) (?p :a/n ?x)",
     ] {
         let read = format!("(select {body})");
         match answer(&mut notebook, &read).await {
@@ -395,10 +396,9 @@ async fn it_computes_on_an_integer_difference_of_naturals() -> Result<()> {
     Ok(())
 }
 
-/// The first `(a, c)` among a few, `a` a float stored under a `float32`
-/// claim and `c` a whole number, whose `float32` result of `op` differs
-/// from the `float` result of `op` on the stored `a` rounded to
-/// `float32`: where reading `a` as `float32` first matters.
+/// An operand `a` stored as a float, and a whole number `c`, of which `op`
+/// in single floats, each operand rounded first, makes another number than
+/// `op64` does: that number too, where an answer in singles would be told.
 fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64) -> (f64, f64, f32) {
     for k in 1..20_000u32 {
         let a = f64::from(k) / 1000.0 + 0.0001;
@@ -413,7 +413,7 @@ fn telling(op: fn(f32, f32) -> f32, op64: fn(f64, f64) -> f64) -> (f64, f64, f32
     panic!("no telling operand found");
 }
 
-/// An infix operator, its engine name, and it on `float32` and `float`.
+/// An infix operator, its engine name, and it on single and double floats.
 type Op = (
     &'static str,
     &'static str,
@@ -421,35 +421,34 @@ type Op = (
     fn(f64, f64) -> f64,
 );
 
-/// C1. `float32` arithmetic computes on each operand read as `float32`
-/// and answers exactly, a quotient as a sum or a product: the result is
-/// the `float32` of the `float32` operands, by name, infix, and under
-/// `unless` its complement, though the operand is stored as a wider
-/// float, as a peer's value arrives.
+/// C1. `float` arithmetic computes on each operand as it is stored, in
+/// doubles, and answers exactly, a quotient as a sum or a product: by name,
+/// infix, and under `unless` its complement. What the same arithmetic makes
+/// in single floats is another number and is not met.
 #[dialog_common::test]
-async fn it_computes_float32_arithmetic_on_operands_read_as_float32() -> Result<()> {
+async fn it_computes_float_arithmetic_on_operands_as_stored() -> Result<()> {
     let mut wrong = Vec::new();
     let ops: [Op; 3] = [
-        ("/", "math/quotient", |a, b| a / b, |a, b| a / b),
-        ("*", "math/product", |a, b| a * b, |a, b| a * b),
-        ("+", "math/sum", |a, b| a + b, |a, b| a + b),
+        ("/", "math-quotient", |a, b| a / b, |a, b| a / b),
+        ("*", "math-product", |a, b| a * b, |a, b| a * b),
+        ("+", "math-sum", |a, b| a + b, |a, b| a + b),
     ];
     for (_infix, name, op, op64) in ops {
         let (a, c, narrow) = telling(op, op64);
         let cell = match name {
-            "math/quotient" => ":by",
-            "math/product" => ":times",
+            "math-quotient" => ":by",
+            "math-product" => ":times",
             _ => ":with",
         };
         let mut notebook = notebook(&[
-            ("xyz.a/f32", "x:1", Value::Float(a)),
-            ("xyz.r/f32", "x:1", Value::Float(f64::from(narrow))),
-            ("xyz.a/f32", "x:2", Value::Float(a)),
-            ("xyz.r/f32", "x:2", Value::Float(op64(a, c))),
+            ("xyz.a/f2", "x:1", Value::Float(a)),
+            ("xyz.r/f2", "x:1", Value::Float(op64(a, c))),
+            ("xyz.a/f2", "x:2", Value::Float(a)),
+            ("xyz.r/f2", "x:2", Value::Float(f64::from(narrow))),
         ])
         .await?;
         let c = c as u64;
-        let premises = "(?p :a/f32 ?x) (?p :r/f32 ?r)";
+        let premises = "(?p :a/f2 ?x) (?p :r/f2 ?r)";
         for (formula, expected) in [
             (format!("({{:of ?x {cell} {c}}} {name} ?r)"), ["x:1"]),
             (
@@ -458,14 +457,7 @@ async fn it_computes_float32_arithmetic_on_operands_read_as_float32() -> Result<
             ),
         ] {
             let read = format!("(select {premises} {formula})");
-            // x:2's stored float rounds to x:1's float32 or not: only
-            // where they differ is x:2 told apart.
-            let stored = (op64(a, c as f64) as f32) == narrow;
-            let expected: BTreeSet<String> = match (stored, formula.starts_with("(unless")) {
-                (true, false) => set(&["x:1", "x:2"]),
-                (true, true) => set(&[]),
-                (false, _) => set(&expected),
-            };
+            let expected = set(&expected);
             match answer(&mut notebook, &read).await {
                 Ok(found) if found == expected => {}
                 other => wrong.push(format!(
@@ -490,19 +482,19 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
         ("xyz.a/n", "x:1", Value::UnsignedInt(3)),
         ("xyz.r/n", "x:1", Value::UnsignedInt(5)),
         ("xyz.r/f", "x:1", Value::Float(2.5)),
-        ("xyz.r/f32", "x:1", Value::Float(5.0)),
+        ("xyz.r/f2", "x:1", Value::Float(5.0)),
     ])
     .await?;
     notebook
         .submit(
-            "(concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math/sum ?r))
-             (concept (?p :c/q {:v ?r}) (?p :a/n ?x) ({:of ?x :by 2} math/quotient ?r))",
+            "(concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))
+             (concept (?p :c/q {:v ?r}) (?p :a/n ?x) ({:of ?x :by 2} math-quotient ?r))",
         )
         .await?;
     let mut wrong = Vec::new();
     for read in [
-        "(select (?p :c/s {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math/sum ?w))",
-        "(select (?p :c/q {:v ?v}) (?p :r/f ?w) ({:of ?v :with 1} math/sum ?w))",
+        "(select (?p :c/s {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(select (?p :c/q {:v ?v}) (?p :r/f ?w) ({:of ?v :with 1} math-sum ?w))",
     ] {
         match answer(&mut notebook, read).await {
             Ok(found) if found == set(&["x:1"]) => {}
@@ -510,8 +502,8 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
         }
     }
     for read in [
-        "(select (?p :c/s {:v ?v}) (?p :r/f32 ?w) ({:of ?v :with 1} math/sum ?w))",
-        "(select (?p :c/q {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math/sum ?w))",
+        "(select (?p :c/s {:v ?v}) (?p :r/f2 ?w) ({:of ?v :with 1} math-sum ?w))",
+        "(select (?p :c/q {:v ?v}) (?p :r/n ?w) ({:of ?v :with 1} math-sum ?w))",
     ] {
         if answer(&mut notebook, read).await.is_ok() {
             wrong.push(format!("{read}: accepted"));
@@ -522,10 +514,9 @@ async fn it_types_a_concept_field_made_by_arithmetic_as_what_it_makes() -> Resul
 }
 
 /// C5 (the `=` side 51ca2b2 stopped asserting). A float quotient by a
-/// float divisor a premise binds, `({:of ?x :by ?y} math/quotient ?r)`, still answers
-/// exactly where it must hold, and an infinity of a division by a float
-/// zero is still the infinity it was (the single-type row of what
-/// `it_divides_by_a_float_zero_and_not_by_a_whole_one` dropped).
+/// float divisor a premise binds, `({:of ?x :by ?y} math-quotient ?r)`, still answers
+/// exactly where it must hold, and a float zero divides nothing, as a
+/// whole one does (#1690).
 #[dialog_common::test]
 async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     let mut notebook = notebook(&[
@@ -542,7 +533,7 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     assert_eq!(
         answer(
             &mut notebook,
-            "(select (?p :a/f ?x) (?p :b/f ?y) (?p :r/f ?r) ({:of ?x :by ?y} math/quotient ?r))"
+            "(select (?p :a/f ?x) (?p :b/f ?y) (?p :r/f ?r) ({:of ?x :by ?y} math-quotient ?r))"
         )
         .await,
         Ok(set(&["x:1"]))
@@ -550,14 +541,13 @@ async fn it_divides_floats_by_a_bound_float_divisor_exactly() -> Result<()> {
     notebook
         .submit(
             "(claim (:z/f float) :xyz.z/f) (assert (x:1 :z/f 0.0))
-             (deduce (?p :dst/any ?q) (?p :a/f ?x) (?p :z/f ?y) ({:of ?x :by ?y} math/quotient ?q))",
+             (deduce (?p :dst/any ?q) (?p :a/f ?x) (?p :z/f ?y) ({:of ?x :by ?y} math-quotient ?q))",
         )
         .await?;
     let found = rows(&mut notebook, "(select (?p :dst/any ?v))")
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
-    assert_eq!(subjects(&found), set(&["x:1"]), "{found:?}");
-    assert!(found[0].contains("inf"), "{found:?}");
+    assert!(found.is_empty(), "{found:?}");
     Ok(())
 }
 
@@ -580,12 +570,12 @@ async fn it_concludes_a_sum_into_another_number_type_only_exactly() -> Result<()
     let mut wrong = Vec::new();
     for (rule, read, expected) in [
         (
-            "(deduce (?p :c/i ?r) (?p :a/n ?x) ({:of ?x :with 1} math/sum ?r))",
+            "(deduce (?p :c/i ?r) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))",
             "(select (?p :c/i ?v))",
             "x:2 4",
         ),
         (
-            "(deduce (?p :c/n ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math/sum ?r))",
+            "(deduce (?p :c/n ?r) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))",
             "(select (?p :c/n ?v))",
             "x:2 120",
         ),
@@ -609,11 +599,11 @@ async fn it_concludes_a_sum_into_another_number_type_only_exactly() -> Result<()
 }
 
 /// C3. A peer's stored rule that reads a natural relation through a
-/// `float32` lens, its arithmetic of one type, written through the peer's
+/// `float` lens, its arithmetic of one type, written through the peer's
 /// path (the rule as stored, not the checked notation), reads each number
 /// through its own lens, as the guide's Numbers section says (guide/src/
 /// facts.md, "### Numbers": a number is viewed through each type's lens):
-/// the natural `3` is the `float32` `3.0`, so the rule answers `5.0` for
+/// the natural `3` is the `float` `3.0`, so the rule answers `5.0` for
 /// x:1 and nothing for x:2. It is not set aside, and unrelated reads
 /// answer as before (the maintainer, 2026-12-17: reads follow the guide).
 #[dialog_common::test]
@@ -624,7 +614,7 @@ async fn it_reads_a_peers_rule_through_its_own_lenses() -> Result<()> {
     // relation then swapped to a natural one: what a peer of another
     // build, or one bypassing the check, stores.
     let single =
-        "(deduce (?p :dst/any ?r) (?p :a/f32 ?x) (?p :r/f32 ?r) ({:of ?x :with 2} math/sum ?r))";
+        "(deduce (?p :dst/any ?r) (?p :a/f2 ?x) (?p :r/f2 ?r) ({:of ?x :with 2} math-sum ?r))";
     let mut relations = phase::Relations::new();
     let refused = phase::declare(
         &phase::read(&format!("{CLAIMS}\n{single}"))?,
@@ -647,15 +637,15 @@ async fn it_reads_a_peers_rule_through_its_own_lenses() -> Result<()> {
     }
     let stored = stored.ok_or_else(|| anyhow::anyhow!("no rule compiled"))?;
     let json = serde_json::to_string(&stored)?;
-    anyhow::ensure!(json.contains("xyz.a/f32"), "{json}");
+    anyhow::ensure!(json.contains("xyz.a/f2"), "{json}");
     let mixed: dialog_query::DeductiveRule =
-        serde_json::from_str(&json.replace("xyz.a/f32", "xyz.a/n"))?;
+        serde_json::from_str(&json.replace("xyz.a/f2", "xyz.a/n"))?;
 
     let mut notebook = notebook(&[
         ("xyz.a/n", "x:1", Value::UnsignedInt(3)),
-        ("xyz.r/f32", "x:1", Value::Float(5.0)),
+        ("xyz.r/f2", "x:1", Value::Float(5.0)),
         ("xyz.a/n", "x:2", Value::UnsignedInt(3)),
-        ("xyz.r/f32", "x:2", Value::Float(5.5)),
+        ("xyz.r/f2", "x:2", Value::Float(5.5)),
         ("xyz.a/i", "x:9", Value::SignedInt(-7)),
     ])
     .await?;
@@ -754,7 +744,7 @@ fn stored_as_a_peer(single: &str, swaps: &[(&str, &str)]) -> Result<dialog_query
 #[dialog_common::test]
 async fn it_sums_a_peers_any_read_through_its_natural_lens() -> Result<()> {
     let mixed = stored_as_a_peer(
-        "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/n ?y) ({:of ?x :with ?y} math/sum ?r))",
+        "(deduce (?p :dst/any ?r) (?p :a/n ?x) (?p :r/n ?y) ({:of ?x :with ?y} math-sum ?r))",
         &[("xyz.r/n", "xyz.a/any")],
     )?;
     let mut notebook = notebook(&[
@@ -807,39 +797,39 @@ async fn it_answers_differences_and_a_made_field_exactly() -> Result<()> {
     let mut wrong = Vec::new();
     for (read, expected) in [
         (
-            "(select (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math/difference ?r))",
+            "(select (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math/difference ?r))",
+            "(select (?p :a/n ?x) (?p :r/i ?r) ({:of ?x :subtract 5} math-difference ?r))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math/difference ?r)))",
+            "(select (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
             set(&["x:2"]),
         ),
         (
-            "(select (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math/difference ?r)))",
+            "(select (?p :a/n ?x) (?p :r/i ?r) (unless ({:of ?x :subtract 5} math-difference ?r)))",
             set(&["x:2"]),
         ),
         (
-            "(select (?p :a/n ?x) ({:of ?x :subtract 5} math/difference 4))",
+            "(select (?p :a/n ?x) ({:of ?x :subtract 5} math-difference 4))",
             set(&["x:2"]),
         ),
         (
-            "(select (?p :a/n ?x) (unless ({:of ?x :subtract 5} math/difference 4)))",
+            "(select (?p :a/n ?x) (unless ({:of ?x :subtract 5} math-difference 4)))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/i ?x) ({:of ?x :subtract 5} math/difference 2))",
+            "(select (?p :a/i ?x) ({:of ?x :subtract 5} math-difference 2))",
             set(&["x:1"]),
         ),
         (
-            "(select (?p :a/i ?x) ({:of ?x :subtract 5} math/difference -12))",
+            "(select (?p :a/i ?x) ({:of ?x :subtract 5} math-difference -12))",
             set(&["x:2"]),
         ),
         (
-            "(select (?p :a/f ?x) ({:of ?x :subtract 0.5} math/difference 2))",
+            "(select (?p :a/f ?x) ({:of ?x :subtract 0.5} math-difference 2))",
             set(&["x:1"]),
         ),
     ] {
@@ -849,7 +839,7 @@ async fn it_answers_differences_and_a_made_field_exactly() -> Result<()> {
         }
     }
     notebook
-        .submit("(concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math/sum ?r))")
+        .submit("(concept (?p :c/s {:v ?r}) (?p :a/n ?x) ({:of ?x :with 1} math-sum ?r))")
         .await?;
     for (read, expected) in [
         ("(select (?p :c/s {:v 4}))", set(&["x:1"])),

@@ -5,8 +5,9 @@
 //! of a declared command whose fields may read the event.
 
 use anyhow::Result;
+use dialog_notation::compiler::check;
 use dialog_notation::view::shape::Subscription;
-use dialog_notation::{Analyzer, Checked, Error, Step, check};
+use dialog_notation::{Analyzer, Checked, Error, Step};
 
 /// Items with a title, a list of them, a list of the done ones, and a
 /// page that holds both lists.
@@ -258,7 +259,7 @@ fn a_time_stamp_fills_a_float_field_only() -> Result<()> {
             "{kind}: {refused:?}"
         );
     }
-    for kind in ["float", "float32", "any"] {
+    for kind in ["float", "any"] {
         refused_none(&stamped(kind))?;
     }
     Ok(())

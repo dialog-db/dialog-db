@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dialog_capability::{Provider, Subject, did};
 use dialog_common::time::sleep;
-use dialog_common::{Buffer, ConditionalSend, Held, Holds};
+use dialog_common::{Buffer, ConditionalSend, Held, Holds, Priority, Scheduler};
 use dialog_corpus::helpers::CountingBlocks;
 use dialog_corpus::tree::{Corpus, CorpusExt as _, spill_cache};
 use dialog_corpus::{ArchiveDelta, Cardinality, Fact, Instruction, Selector, Value};
@@ -231,6 +231,47 @@ async fn it_bounds_what_it_asks_for_ahead(address: SlowObjectsAddress) -> anyhow
     #[cfg(target_arch = "wasm32")]
     assert_eq!(super::browser::unread(), 0, "every share is given back");
     assert_eq!(client.seen().await?.asked, READS + 1);
+    Ok(())
+}
+
+/// The bound holds too while another read of the same scheduler waits,
+/// which polls the requests of the readers that are away. That read is
+/// answered, and so are they, each asked for once.
+#[dialog_common::test]
+async fn it_bounds_what_it_asks_for_ahead_beside_a_read_that_waits(
+    address: SlowObjectsAddress,
+) -> anyhow::Result<()> {
+    const READS: usize = 40;
+    let client = Client::new(&address);
+    let scheduler = Scheduler::<&'static str, String, Result<usize, String>>::new(64);
+    let read = |name: String| {
+        let client = client.clone();
+        scheduler.join("server", name.clone(), Priority::Demand, move || async move {
+            (client.block(HUGE, name).await).map_err(|error| error.to_string())
+        })
+    };
+    let mut left: Vec<_> = (0..READS)
+        .map(|at| Box::pin(read(format!("left-{at}"))))
+        .collect();
+    leave(&mut left).await;
+
+    for at in 0..3 {
+        let next = in_time(async { Ok(read(format!("next-{at}")).await) }).await?;
+        assert_eq!(next, Ok(HUGE));
+        sleep(LATE).await;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use super::browser::{ASKED_AHEAD, UNREAD_BUDGET, unread};
+        let bound = UNREAD_BUDGET + (ASKED_AHEAD * HUGE) as u64;
+        assert!(unread() <= bound, "{} bytes held", unread());
+        let asked = client.seen().await?.asked - 3;
+        assert!((asked * HUGE) as u64 <= bound, "{asked} asked for ahead");
+    }
+    for read in in_time(async { Ok(join_all(left).await) }).await? {
+        assert_eq!(read, Ok(HUGE));
+    }
+    assert_eq!(client.seen().await?.asked, READS + 3);
     Ok(())
 }
 

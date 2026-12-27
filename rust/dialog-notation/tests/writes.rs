@@ -6,8 +6,11 @@
 use anyhow::Result;
 use dialog_corpus::{Changes, Statement as _};
 use dialog_notation::apply::Writer;
-use dialog_notation::{Analyzer, Diagnostic, Error, Severity, Step, check, check_forms};
+use dialog_notation::compiler::{check, check_forms};
+use dialog_notation::{Analyzer, Diagnostic, Error, Severity, Step};
 
+#[path = "support/driven.rs"]
+mod driven;
 #[path = "support/session.rs"]
 mod session;
 use session::Notebook;
@@ -25,7 +28,7 @@ const CLAIMS: &str = r#"
     (claim (:c/v* integer) :xyz.c/v)
     (claim (:c/n natural) :xyz.c/n)
     (claim (:c/t text) :xyz.c/t)
-    (claim (:c/f float32) :xyz.c/f)
+    (claim (:c/f float) :xyz.c/f)
     (claim (:out/integer* integer) :xyz.out/integer)
     (claim (:out/text* text) :xyz.out/text)
     (claim (:out/yes boolean) :xyz.out/yes)
@@ -85,8 +88,8 @@ fn rules(text: &str) -> Result<Vec<String>> {
 /// Every form that makes a rule refuses an attribute beside its facts that
 /// nothing reads, `Error::Unread` naming each, whatever order they are
 /// written in: `:in` would read as the layer the rule writes into, and it
-/// writes into the primary. `:name`, `:on` and a `:description` that is
-/// text are read.
+/// writes into the primary. `:on`, a `deduce`'s `:name` and a
+/// `:description` that is text are read.
 #[dialog_common::test]
 async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
     let form = |at: usize, attributes: &str| match at {
@@ -94,7 +97,7 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
             "(induce {{:when #{{(?t :a/title ?x)}} :assert #{{(?t :out/text* ?x)}} {attributes}}})"
         ),
         1 => format!(
-            "(effect (?t :a/title ?x) :name :a/copy {attributes} (assert (?t :out/text* ?x)))"
+            "(effect (?t :a/title ?x) @name :a/copy {attributes} (assert (?t :out/text* ?x)))"
         ),
         2 => format!("(deduce (?t :out/text* ?x) {attributes} (?t :a/title ?x))"),
         3 => format!(
@@ -129,9 +132,7 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
         }
     }
     for (at, attributes) in [
-        (0, ":name :a/copy"),
         (0, ":on :a/title"),
-        (0, ":name :a/copy :on :a/title"),
         (2, ":name :a/copy"),
         (3, ":name :a/copy"),
         (6, ":name :a/copy"),
@@ -140,7 +141,15 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
         let error = refused(&form)?;
         assert!(error.is_none(), "{form}: {error:?}");
     }
-    for at in [0, 2, 3, 6] {
+    for name in [":a/copy", "5", r#""n""#, "_"] {
+        let form = form(0, &format!(":name {name}"));
+        let error = refused(&form)?;
+        assert!(
+            matches!(&error, Some(Error::NameWithin(said)) if said == name),
+            "{form}: {error:?}"
+        );
+    }
+    for at in [2, 3, 6] {
         for name in ["5", r#""n""#, "_"] {
             let form = form(at, &format!(":name {name}"));
             let error = refused(&form)?;
@@ -180,22 +189,26 @@ async fn it_refuses_an_attribute_on_a_rule_that_nothing_reads() -> Result<()> {
 }
 
 /// A rule about syntax is written as a `deduce`, and is held to the same: it
-/// takes a name and a description, and its word is not defined where it is
-/// refused.
+/// takes a name and a description, and an attribute nothing reads refuses it.
 #[dialog_common::test]
-fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result<()> {
+async fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result<()> {
     let form = |attributes: &str| {
         format!(
-            "(deduce {{:when #{{(expand (demo/copied ?t))}}
-               :assert #{{(syntax (assert (?t :out/text* \"copied\")))}} {attributes}}})"
+            "(deduce {{:when #{{(?form :syntax-form `(demo/copied ?t))}}
+               :assert #{{(?form :syntax-expansion* `(assert (?t :out/text* \"copied\")))}} {attributes}}})"
         )
     };
+    let read = async |text: &str| -> Result<Option<Error>> {
+        let mut analyzer = Analyzer::new()?;
+        analyzer.applied(&check(&analyzer, CLAIMS));
+        let checked = driven::check(&analyzer, text).await?;
+        Ok(checked
+            .refusals()
+            .next()
+            .and_then(|refused| refused.refusal.clone()))
+    };
     type Is = fn(&Error) -> bool;
-    let cases: [(&str, Is); 8] = [
-        (
-            ":name 5",
-            |e| matches!(e, Error::Unnamed(key, said) if key == "name" && said == "5"),
-        ),
+    let cases: [(&str, Is); 6] = [
         (
             ":on :a/title",
             |e| matches!(e, Error::Untriggerable(on) if on == ":a/title"),
@@ -217,40 +230,25 @@ fn it_refuses_an_attribute_on_a_rule_about_syntax_that_nothing_reads() -> Result
             |e| matches!(e, Error::Unread(all) if all == &["`:foo`", "`:in`"]),
         ),
         (
-            ":name :a :name :b",
-            |e| matches!(e, Error::Refused(said) if said.contains("twice")),
-        ),
-        (
             r#":description "a" :description "b""#,
             |e| matches!(e, Error::Refused(said) if said.contains("twice")),
         ),
     ];
+    // A description is a rule's own, and the stored form has no place for it
+    // yet.
+    let described = read(&form(r#":description "said""#)).await?;
+    assert!(
+        matches!(&described, Some(Error::Unsupported(why)) if why.contains("`:description`")),
+        "{described:?}"
+    );
     for (attributes, is) in cases {
         let form = form(attributes);
-        let error = refused(&form)?;
+        let error = read(&form).await?;
         assert!(error.as_ref().is_some_and(is), "{form}: {error:?}");
-        let mut analyzer = Analyzer::new()?;
-        analyzer.applied(&check(&analyzer, CLAIMS));
-        let used = format!("{form} (demo/copied z:1)");
-        // A key written twice does not parse, and a document that does not
-        // is read no further.
-        let twice = matches!(error, Some(Error::Refused(_)));
-        let whole = check(&analyzer, &used);
-        assert_eq!(
-            whole.refusals().count(),
-            if twice { 1 } else { 2 },
-            "{form}"
-        );
-        let forms = check_forms(&analyzer, &used);
-        assert_eq!(forms.refusals().count(), 2, "{form}");
     }
-    for attributes in [
-        "",
-        ":name :copied",
-        r#":name :a/copied :description "said""#,
-    ] {
+    for attributes in ["", ":name :copied", ":name :a/copied"] {
         let form = format!("{} (demo/copied z:1)", form(attributes));
-        let error = refused(&form)?;
+        let error = read(&form).await?;
         assert!(error.is_none(), "{form}: {error:?}");
     }
     Ok(())
@@ -449,7 +447,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
         ("(concept (?x :k/w ?v) (?x :c/v* (count ?v)))", 2),
         ("(concept (?x :k/w ?v) (?x :c/n ?v))", 4),
         (
-            "(concept (?x :k/w ?v) (?x :c/n ?n) ({:of ?n :with 1} math/sum ?v))",
+            "(concept (?x :k/w ?v) (?x :c/n ?n) ({:of ?n :with 1} math-sum ?v))",
             5,
         ),
         (
@@ -478,7 +476,7 @@ async fn it_writes_what_a_concepts_read_binds() -> Result<()> {
         .submit(
             "(claim (:c/at entity) :xyz.c/at)
              (concept (?x :k/w ?v) (?x :c/v* (max ?v)))
-             (effect (?x :c/at ?y) :name :app.c/copy
+             (effect (?x :c/at ?y) @name :app.c/copy
                (?y :k/w ?v)
                (assert (?x :out/integer* ?v)))",
         )
@@ -579,28 +577,30 @@ async fn it_types_a_concept_of_two_types_the_same_in_any_order() -> Result<()> {
 
 /// A rule that reads a concept's value, whole, compared with a number, or
 /// as a record's member, is the rule an earlier release installed: these
-/// are the entities it had before #1165 was fixed.
+/// are the entities it had before #1165 was fixed, when a member naming no
+/// layer was stored as one written `:in _` is now.
 #[dialog_common::test]
 fn it_keeps_the_identity_of_a_rule_that_reads_a_concepts_value() -> Result<()> {
     assert_eq!(
         rules(
-            "(concept (?x :k/w ?v) (?x :c/v* (max ?v)))
-             (deduce (?t :out/yes true) (?t :k/w ?v) (?v > 1))
-             (concept (?x :k/f ?v) (?x :c/f ?v))
-             (deduce (?t :out/yes true) (?t :k/f ?v))
-             (deduce (?t :out/yes true) (?t :k/f ?v) (?v > 0.1))
-             (concept (?t :k/r {:m ?v}) (?t :k/f ?v))
-             (deduce (?t :out/yes true) (?t :k/r {:m ?v}))
-             (effect (?t :k/r {:m ?v}) :name :app/e (assert (?t :out/yes true)))"
+            "(concept (?x :k/w ?v) (?x :c/v* (max ?v) :in _))
+             (deduce (?t :out/yes true) (?t :k/w ?v :in _) (?v > 1))
+             (concept (?x :k/f ?v) (?x :c/f ?v :in _))
+             (deduce (?t :out/yes true) (?t :k/f ?v :in _))
+             (deduce (?t :out/yes true) (?t :k/f ?v :in _) (?v > 0.1))
+             (concept (?t :k/r {:m ?v}) (?t :k/f ?v :in _))
+             (deduce (?t :out/yes true) (?t :k/r {:m ?v} :in _))
+             (effect (?t :k/r {:m ?v}) @name :app/e (assert (?t :out/yes true)))"
         )?,
         vec![
             "rule:5VbogM5KGGjYaXLKucN64F3evYpfmCJ1QdXgAA87h8dV",
-            "rule:8s7HwEudZGJqAFy3AEx4xWLDjeVhSzSeHEkbggnn5TW1",
-            "rule:9aDaqUo6ocSWjDXKWxQvpUa2Toqo9oiRh2CW5M3Q1P2t",
             "rule:A55tEcChuBfH7srqYwsM1qpvhs5FPMCjvkLShEyCstAS",
             "rule:AGSzSAYYeSvT86qzpySsebn55VK7p3HWTita6kb5nzhz",
+            "rule:BcCGVaModBUNBXvuV9sZXVdr1PjpaNLNmpxoPKj3qQyd",
             "rule:CPcgb6Knuksqs6GLVsJzBgpPRFPL2WGrDJLmTsVC97YP",
             "rule:D5Ja5bCfiK3rJvXRytHhJoMkZdu8e9juim8xBN3sGmvx",
+            // Compares with `0.1`, not with the `0.1` a single float holds.
+            "rule:EQdBBSwkDT4KCtZ4bLJKcdB7P5fxXBTQj5VQtXTKDjgz",
             "rule:F4opEcWivF9WBDdJsssCpdMpugoPvHaJQHpHCRHhf2Ed",
         ],
     );
@@ -823,7 +823,7 @@ async fn reads_a_member_of_a_later_type<E: Writer>(
     notebook
         .submit(
             "(deduce (?t :out/derived ?a) (?t :k/r {:a ?a}))
-             (effect (?t :k/r {:a ?a}) :name :app/e (assert (?t :out/written ?a)))",
+             (effect (?t :k/r {:a ?a}) @name :app/e (assert (?t :out/written ?a)))",
         )
         .await?;
     match peer {
@@ -1687,7 +1687,7 @@ async fn stores_values_of_the_type_written<E: Writer>(
                         match word {
                             "deduce" => format!("(deduce {fact} {premises})"),
                             _ => format!(
-                                "(effect (_ :c/go ?y) :name :app.write/{name}
+                                "(effect (_ :c/go ?y) @name :app.write/{name}
                                    {premises} (assert {fact}))"
                             ),
                         },
@@ -1845,7 +1845,7 @@ async fn it_keeps_the_value_held_where_a_concept_reads_another_type() -> Result<
            (claim (:c/go entity) :xyz.c/go) (assert (c:2 :c/s :done)) (assert (c:2 :out/t "kept"))"#,
         "(concept (?x :k/w* ?v) (?x :c/s ?v))",
         "(concept (?x :k/w* ?v) (?x :c/t ?v))",
-        "(effect (?x :c/go ?y) :name :app.c/x (?y :k/w* ?v) (assert (?y :out/t ?v)))",
+        "(effect (?x :c/go ?y) @name :app.c/x (?y :k/w* ?v) (assert (?y :out/t ?v)))",
         "(assert (c:7 :c/go c:2))",
     ] {
         notebook.submit(document).await?;
@@ -1874,13 +1874,13 @@ async fn it_warns_by_no_definition_its_document_retracts() -> Result<()> {
     for write in [
         "(deduce (?t :out/text* ?v) (?t :k/w* ?v))",
         "(deduce (?t :out/text* ?v) (?t :k/r* {:a ?v}))",
-        "(effect (?t :c/t _) :name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
+        "(effect (?t :c/t _) @name :app.c/x (?t :k/w* ?v) (assert (?t :out/text* ?v)))",
     ] {
         for document in orders(&[&retract, write]) {
             let checked = check(&analyzer, &document);
             assert_eq!(checked.refusals().count(), 0, "{document}");
             let said = warned(checked.diagnostics());
-            assert_eq!(said.as_deref(), Some("float32"), "{document}");
+            assert_eq!(said.as_deref(), Some("float"), "{document}");
         }
         let again = format!("{retract} {natural} {write}");
         let checked = check(&alone, &again);
@@ -2056,19 +2056,19 @@ async fn it_refuses_a_member_of_a_value_of_any_type_in_a_listing() -> Result<()>
 /// claim says the concept's type, the write is refused, `Error::Mistyped`.
 #[dialog_common::test]
 async fn it_warns_of_a_number_a_narrower_type_may_change() -> Result<()> {
-    let program = "(claim (:c/wider float) :xyz.c/wider) (claim (:out/f float32) :xyz.out/f)
-                   (concept (?x :k/w ?v) (?x :c/wider ?v)) (deduce (?t :out/f ?v) (?t :k/w ?v))";
+    let program = "(claim (:c/wider natural) :xyz.c/wider) (claim (:out/n natural8) :xyz.out/n)
+                   (concept (?x :k/w ?v) (?x :c/wider ?v)) (deduce (?t :out/n ?v) (?t :k/w ?v))";
     let mut notebook = Notebook::open().await?;
     let (_, said) = notebook.submit(program).await?;
-    assert_eq!(warned(&said).as_deref(), Some("float"), "{said:?}");
+    assert_eq!(warned(&said).as_deref(), Some("natural"), "{said:?}");
     assert!(
         said.iter()
             .any(|said| said.message.contains("which may be another number")),
         "{said:?}"
     );
-    let error = refused(&format!("(claim (:k/w float) :app.k/w) {program}"))?;
+    let error = refused(&format!("(claim (:k/w natural) :app.k/w) {program}"))?;
     assert!(
-        matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "float"),
+        matches!(&error, Some(Error::Mistyped(mistyped)) if mistyped.bound == "natural"),
         "{error:?}"
     );
     Ok(())

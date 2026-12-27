@@ -297,6 +297,18 @@ impl ConceptFieldDescriptor {
         }
     }
 
+    /// This field with the concept its value conforms to spelled `target`,
+    /// its other options kept.
+    pub(crate) fn conforming_as(&self, target: ConceptDescriptor) -> Self {
+        Self {
+            descriptor: self.descriptor.clone(),
+            optional: self.optional,
+            conforms: Some(Box::new(target)),
+            aggregate: self.aggregate,
+            attribute: Memo::default(),
+        }
+    }
+
     /// A required concept field wrapping the given attribute descriptor.
     pub fn required(descriptor: AttributeDescriptor) -> Self {
         Self {

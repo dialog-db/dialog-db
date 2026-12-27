@@ -37,6 +37,8 @@ pub mod claim;
 pub mod concept;
 /// Constraint system for filtering and validating variable bindings.
 pub mod constraint;
+/// A rule in its primitive form, as a type and as a value.
+pub mod definition;
 /// Static descriptor trait for attribute and concept metadata.
 pub mod descriptor;
 
@@ -141,6 +143,10 @@ mod type_name_tests;
 #[cfg(test)]
 mod succession_tests;
 
+/// Typing a rule ends for every rule, pinned as tests.
+#[cfg(test)]
+mod typing_ends_tests;
+
 /// The order `max` and `min` pick numbers in, pinned as tests.
 #[cfg(test)]
 mod pick_order_tests;
@@ -151,10 +157,16 @@ mod entity_from_tests;
 /// Arithmetic over numbers of different types, pinned as tests.
 #[cfg(test)]
 mod mixed_arithmetic_tests;
+/// One verdict and one set of answers in every order of a rule's
+/// premises, pinned as tests.
+#[cfg(test)]
+mod premise_order_tests;
 /// A pattern in a rule's cell, and a read of a collection by key, pinned
 /// as tests.
 #[cfg(test)]
 mod value_pattern_tests;
+#[cfg(test)]
+mod whole_cycle_tests;
 #[cfg(test)]
 mod written_number_tests;
 
@@ -171,6 +183,10 @@ mod equality_number_tests;
 #[cfg(test)]
 mod range_order_tests;
 
+/// Two reads of one variable of different number types, pinned as tests.
+#[cfg(test)]
+mod read_apart_tests;
+
 /// A read of a deduced relation whose value is bound to a number
 /// constant, pinned as tests.
 #[cfg(test)]
@@ -182,6 +198,10 @@ mod deduced_constant_tests;
 mod deduced_writes_tests;
 #[cfg(test)]
 mod fold_write_tests;
+
+/// A read of a derived relation as an input of a merge on its entity.
+#[cfg(test)]
+mod merge_order_tests;
 
 /// A typed read of a relation a rule deduces, pinned as tests.
 #[cfg(test)]
@@ -227,7 +247,10 @@ pub use formula::*;
 pub use negation::*;
 pub use optional::OptionalAttributeQuery;
 pub use parameters::*;
-pub use pattern::{ListPattern, MapPattern, MapPatternError, Pattern, Shape};
+pub use pattern::{
+    ListPattern, MapPattern, MapPatternError, Pattern, SetPart, SetPattern, SetPatternError, Shape,
+    Specificity, Unordered, Why,
+};
 pub use planner::*;
 pub use predicate::*;
 pub use premise::*;

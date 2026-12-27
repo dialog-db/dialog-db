@@ -1,7 +1,7 @@
 //! A concept's head field bound by an `=` among its premises to a list
 //! written out, `(concept (?p :app/page {:html ?h}) … (?h = [:h1 ?t]))`,
 //! holds the list in its head, and the list is put wherever else the
-//! variable is written (`prelude.clj`, `:bound`; `syntax/bound`). Nothing
+//! variable is written (`prelude.clj`, `:bound`; `syntax-bound`). Nothing
 //! of it knows a display: any field is put so, and the concept answers
 //! what the same premises answer with the `=` kept.
 
@@ -9,7 +9,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::Result;
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -353,7 +354,7 @@ async fn an_induce_or_effect_equating_a_list_to_what_it_holds_is_refused() -> Re
     for document in [
         format!("(induce {{:when #{{{premises}}} :assert #{{(?p :app/cached ?h)}}}})"),
         format!("(induce {{:when #{{{premises}}} :retract #{{(?p :app/cached ?h)}}}})"),
-        "(effect (?p :app/title ?t) :name :app/cache (?h = [1 ?t]) (?h = ?t)
+        "(effect (?p :app/title ?t) @name :app/cache (?h = [1 ?t]) (?h = ?t)
            (assert (?p :app/cached ?h)))"
             .to_string(),
     ] {
@@ -408,7 +409,7 @@ fn a_variable_bound_to_itself_or_to_two_values_is_refused() -> Result<()> {
         ("(deduce (?p :app/cached ?h)", ")"),
         ("(induce {:assert #{(?p :app/cached ?h)} :when #{", "}})"),
         (
-            "(effect (?p :app/title ?t) :name :app/cache",
+            "(effect (?p :app/title ?t) @name :app/cache",
             " (assert (?p :app/cached ?h)))",
         ),
     ] {

@@ -174,11 +174,11 @@ impl Core {
     }
 
     /// The form, printed as the notation's data:
-    /// `(induce {:when #{…} :assert #{…} :name :grocery/flip})`. A set
+    /// `(induce {:when #{…} :assert #{…} :on :grocery/toggle!})`. A set
     /// with nothing in it is left out. What must not hold is each an
     /// `(unless premise)` of `:when`, after what must. A write made once
     /// is its fact and its attributes, `(assert (item:1 :grocery/done
-    /// true) :name :grocery/flip)`; one of a fact of several relations
+    /// true) :description "…")`; one of a fact of several relations
     /// holds the set of its facts, as the reader gives such a fact.
     pub fn form(&self) -> Syntax {
         let forms = |members: &[Member]| -> Vec<Syntax> {

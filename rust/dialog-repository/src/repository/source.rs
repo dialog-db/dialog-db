@@ -55,6 +55,8 @@ use std::sync::Arc;
 
 use crate::repository::branch::BranchMetadata;
 use crate::repository::branch::LayerMetadataMemo;
+use crate::repository::branch::dropped::Dropped;
+use crate::repository::branch::induction::Clear;
 use crate::repository::caches::CacheBudget;
 use crate::rules::{RuleCache, RuleContent, SharedRuleCache};
 use crate::schema::Replica;
@@ -189,6 +191,14 @@ impl<'a> Live<'a> {
         match self {
             Live::Branch(branch) => branch.contexts(),
             Live::Snapshot(snapshot) => snapshot.caches().contexts.clone(),
+        }
+    }
+
+    /// The merges dropped on this line, and on those it shares caches with.
+    pub(crate) fn dropped(self) -> &'a Dropped {
+        match self {
+            Live::Branch(branch) => branch.dropped(),
+            Live::Snapshot(snapshot) => &snapshot.caches().dropped,
         }
     }
 
@@ -336,6 +346,11 @@ impl<'a> View<'a> {
     /// The shared causal-context memo.
     pub(crate) fn contexts(&self) -> ContextCache {
         self.live.contexts()
+    }
+
+    /// The merges dropped on this line.
+    pub(crate) fn dropped(&self) -> &'a Dropped {
+        self.live.dropped()
     }
 
     /// The live-spine slot commits on this line reuse.
@@ -534,6 +549,16 @@ impl Source {
 }
 
 impl Source {
+    /// `branch` pinned at `revision`, a head its reader took, wherever the
+    /// branch stands now, over a handle its owner keeps. `None` reads the
+    /// empty tree.
+    pub(crate) fn at(branch: Arc<Branch>, revision: Option<Revision>) -> Self {
+        Source {
+            held: Held::Branch(branch),
+            revision,
+        }
+    }
+
     /// `snapshot` pinned at `revision`, whatever head it holds: how a
     /// durable layer, a [`Snapshot::detached`] line, is read at the
     /// revision its primary points at. `None` reads the empty tree.
@@ -618,6 +643,12 @@ pub(crate) struct Caches {
     /// [`Branch::layer_metadata`](crate::Branch)), so a branch opened again
     /// does not derive and key it again.
     pub(crate) metadata: LayerMetadataMemo,
+    /// Where nothing is owed the durable layers, so a branch opened again
+    /// commits without reading it.
+    pub(crate) owed: Clear,
+    /// The merges the branch dropped, for the next revisions of its line,
+    /// and of its durable layers' lines, to carry the records of.
+    pub(crate) dropped: Dropped,
     /// How large the caches of a set derived from this one (a transaction
     /// batch's) may grow.
     pub(crate) limits: CacheBudget,
@@ -640,6 +671,8 @@ impl Caches {
             rewrites: Cache::with_capacity(entries),
             spine: SpineSlot::new(),
             metadata: LayerMetadataMemo::default(),
+            owed: Clear::default(),
+            dropped: Dropped::default(),
             limits,
         }
     }

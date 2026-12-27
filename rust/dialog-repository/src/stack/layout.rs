@@ -156,8 +156,12 @@ pub(crate) fn declared_in(changes: &Changes) -> Vec<Written> {
         .iter()
         .filter(|(_, attribute, _)| **attribute == the)
         .map(|(of, _, change)| match change {
-            Change::Assert(value, _) => (of.clone(), true, value.clone()),
-            Change::Retract(value) => (of.clone(), false, value.clone()),
+            Change::Assert(value, _) | Change::AssertThrough(value, _) => {
+                (of.clone(), true, value.clone())
+            }
+            Change::Retract(value) | Change::RetractThrough(value, _) => {
+                (of.clone(), false, value.clone())
+            }
         })
         .collect()
 }
@@ -294,11 +298,6 @@ impl Layout {
         let resolved = state.resolved()?;
         self.build(&mut state, resolved, true)?;
         Ok(())
-    }
-
-    /// The branch the stack is over.
-    pub(crate) fn primary(&self) -> &Branch {
-        &self.primary
     }
 
     /// The declarations the primary's tree at `head` holds.

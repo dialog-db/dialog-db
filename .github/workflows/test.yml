@@ -374,6 +374,12 @@ jobs:
           # Only main writes the cache: an upload must not fail a PR's
           # checks, and an unmerged branch must not write what main reads.
           skipPush: ${{ github.ref != 'refs/heads/main' }}
+      # The two largest test programs are compiled at the same time and want
+      # more memory together than the runner has (#1488). In the background:
+      # the disk has room only once nothing-but-nix is done with it.
+      - name: 'Add swap'
+        shell: bash
+        run: scripts/ci/swap.sh start
       # TMPDIR and cargo's home live on the large /nix volume, not the
       # root filesystem. nothing-but-nix leaves the root filesystem only
       # root-safe-haven (16GB) of free space, which the test artifacts
@@ -396,3 +402,7 @@ jobs:
             --set-env-var TMPDIR /nix/tmp \
             --set-env-var CARGO_HOME /nix/cargo \
             --command ${{ matrix.configuration }}
+      - name: 'Report memory and swap'
+        if: always()
+        shell: bash
+        run: scripts/ci/swap.sh report

@@ -3,6 +3,10 @@ mod induce;
 #[cfg(test)]
 mod invariants;
 #[cfg(test)]
+mod later_links_tests;
+#[cfg(test)]
+mod later_session_tests;
+#[cfg(test)]
 mod migration;
 #[cfg(test)]
 mod oracle;
@@ -12,6 +16,8 @@ mod pick_migration;
 mod quarantine;
 #[cfg(test)]
 mod refuse_tests;
+#[cfg(test)]
+mod sized_float_migration;
 pub(crate) use induce::{induction_ignores, probe_lines};
 mod query;
 mod retractions;
@@ -384,7 +390,10 @@ impl<L: Line> Transaction<L> {
             if !is_layer(layer) {
                 continue;
             }
-            if !composite.absorb(layer, share, Moment::PENDING) {
+            // One that retracts through a number type is applied once the
+            // read has named the facts it takes.
+            let named = share.cells_retracted_through().is_empty();
+            if !named || !composite.absorb(layer, share, Moment::PENDING) {
                 layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
             }
         }
@@ -585,7 +594,7 @@ impl TransactionCommit<&Snapshot> {
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
-        let (outcome, _, ticks, _, _, _, _) = Box::pin(mint_link(
+        let (outcome, _, ticks, _, _, _, _, _) = Box::pin(mint_link(
             View::at(Live::Snapshot(snapshot), Some(&previous)),
             |_, issuer| (lineage.clone(), origin_of(&lineage, issuer)),
             self.changes,
@@ -595,7 +604,9 @@ impl TransactionCommit<&Snapshot> {
             None,
             None,
             Vec::new(),
+            &[],
             self.tell,
+            None,
             env,
         ))
         .await?;
@@ -606,6 +617,7 @@ impl TransactionCommit<&Snapshot> {
                     revision,
                     record,
                     context,
+                    replaced: _,
                 } = *minted;
                 snapshot.advance(&previous, revision.clone(), lineage)?;
                 // Seed the memos once the head has moved: the next

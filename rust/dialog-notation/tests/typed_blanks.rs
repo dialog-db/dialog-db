@@ -159,7 +159,9 @@ async fn it_reads_a_blank_that_may_be_missing_as_a_variable_there() -> Result<()
                 (Ok(blank), Ok(variable)) => assert_eq!(blank.0, variable.0, "{}", ask(word)),
                 (Err(blank), Err(variable)) => {
                     let blank = format!("{blank:#}");
-                    assert_eq!(blank, format!("{variable:#}"), "{}", ask(word));
+                    // Each quotes what was written.
+                    let variable = format!("{variable:#}").replace("?w", "_");
+                    assert_eq!(blank, variable, "{}", ask(word));
                     assert!(!blank.contains("dialog.n.report"), "{blank}");
                 }
                 (blank, variable) => panic!("{}: {blank:?} beside {variable:?}", ask(word)),
@@ -286,7 +288,7 @@ async fn it_reads_an_empty_value_as_a_value_beside_a_blank() -> Result<()> {
                 derived
                     .submit(&format!(
                         "(deduce (?x :out/o* true) (?x :m/b* ?n) {fact})
-                         (effect (?x :m/b* ?n) :name :app/e {fact} (assert (?x :out/f* true)))"
+                         (effect (?x :m/b* ?n) @name :app/e {fact} (assert (?x :out/f* true)))"
                     ))
                     .await?;
                 for fact in &facts {

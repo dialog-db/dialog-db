@@ -6,10 +6,10 @@
 //!
 //! ```clj
 //! (effect (_ :grocery/toggle! {:item ?item})
-//!   :name :grocery/flip
+//!   @name :grocery/flip
 //!   :description "Toggling an item flips whether it is done."
 //!   (?item :grocery/item {:done ?done})
-//!   (?done boolean/not ?flipped)
+//!   (?done boolean-not ?flipped)
 //!   (assert (?item :grocery/done ?flipped)))
 //! ```
 //!
@@ -105,6 +105,41 @@ pub fn facts(form: &Syntax) -> Syntax {
     }
 }
 
+/// The one fact of several relations the set `form` was read from
+/// ([`facts`]), its relations in the order of the set: `None` where `form`
+/// is no set of facts of one relation about one subject.
+#[cfg(feature = "repository")]
+pub(crate) fn one_fact(form: &Syntax) -> Option<Syntax> {
+    let Syntax::Map(members) = form else {
+        return None;
+    };
+    if members.len() < 2 || !crate::select::is_set(form) {
+        return None;
+    }
+    let mut about = None;
+    let mut items = Vec::with_capacity(2 * members.len());
+    for (_, fact) in members {
+        if !is_fact(fact) || subjectless(fact) || super::applied_layer(fact).is_some() {
+            return None;
+        }
+        let Syntax::Application(subject, operand) = fact else {
+            return None;
+        };
+        if operand.items.len() != 2
+            || !operand.terms.is_empty()
+            || *about.get_or_insert(subject) != subject
+        {
+            return None;
+        }
+        items.extend(operand.items.iter().cloned());
+    }
+    let operand = Parameters {
+        items,
+        terms: Default::default(),
+    };
+    Some(Syntax::Application(about?.clone(), operand))
+}
+
 /// Where a part of what [`facts`] made of `written` was written: the way
 /// `path` into the made form, given back as a way into `written`. A
 /// fact of several relations is where its set is; a fact of the set is
@@ -194,6 +229,10 @@ pub fn read(text: &str) -> Result<Vec<Syntax>, Error> {
 
 /// `tree` with `said` as its `:description`, where it has none.
 pub(crate) fn described(mut tree: Syntax, said: String) -> Syntax {
+    // What is said of a form is around it.
+    if let Syntax::Said(form, relations) = tree {
+        return Syntax::Said(Box::new(described(*form, said)), relations);
+    }
     let text = Syntax::Constant(Value::String(said));
     let core = matches!(tree.applies(), Some("induce" | "deduce"));
     let fact = is_fact(&tree);
@@ -219,13 +258,7 @@ pub(crate) fn described(mut tree: Syntax, said: String) -> Syntax {
     if says || operand.items.is_empty() || fact {
         return tree;
     }
-    // An effect's `:name` follows its head (`prelude.clj`, `:effect`),
-    // so the description goes after the name.
-    let at = match operand.items.get(1).and_then(Syntax::as_label) {
-        Some("name") if operand.items.len() > 2 => 3,
-        _ => 1,
-    };
-    operand.items.insert(at, keyword("description"));
-    operand.items.insert(at + 1, text);
+    operand.items.insert(1, keyword("description"));
+    operand.items.insert(2, text);
     tree
 }

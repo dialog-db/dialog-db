@@ -7,7 +7,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
-use dialog_notation::{Analyzer, Error, Step, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step};
 
 #[path = "support/session.rs"]
 mod session;
@@ -47,11 +48,11 @@ const WRITES: [(&str, &str); 7] = [
     ("into", "(deduce (?t :out/r* {:m ?v}) (?t :c/v ?v))"),
     (
         "effect",
-        "(effect (?t :c/v ?v) :name :app/e (assert (?t :out/v* ?v)))",
+        "(effect (?t :c/v ?v) @name :app/e (assert (?t :out/v* ?v)))",
     ),
     (
         "retract",
-        "(effect (?t :c/v ?v) :name :app/e (retract (?t :out/v* ?v)))",
+        "(effect (?t :c/v ?v) @name :app/e (retract (?t :out/v* ?v)))",
     ),
     (
         "send",
@@ -685,7 +686,7 @@ fn it_checks_a_write_through_a_plain_concept_as_a_direct_one() -> Result<()> {
         );
         for order in orders(&["(?x :c/a ?v)", "(?x :c/b ?v)"]) {
             let concept = format!("(concept (?x :k/w* ?v) {})", order.join(" "));
-            let retract = "(effect (?x :k/w* ?v) :name :app/e (retract (?x :o/v* ?v)))";
+            let retract = "(effect (?x :k/w* ?v) @name :app/e (retract (?x :o/v* ?v)))";
             let refused = refusal(&claims, &format!("{concept} {retract}"))?;
             assert!(
                 match &refused {
@@ -749,7 +750,7 @@ fn it_says_why_a_retraction_is_refused() -> Result<()> {
     ] {
         let refused = refusal(
             &claims(from, into),
-            "(effect (?t :c/v ?v) :name :app/e (retract (?t :out/v* ?v)))",
+            "(effect (?t :c/v ?v) @name :app/e (retract (?t :out/v* ?v)))",
         )?;
         let Some(refused @ Error::Mistyped(_)) = refused else {
             panic!("{from} {into}: {refused:?}");
@@ -784,10 +785,10 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let program = |concept: Option<&str>, premise: &str| {
         let retract = "(retract (?x :o/v* ?v))";
         match concept {
-            None => format!("(effect (?x :c/a ?v) :name :app/e {premise} {retract})"),
+            None => format!("(effect (?x :c/a ?v) @name :app/e {premise} {retract})"),
             Some(read) => format!(
                 "(concept (?x :k/w* ?v) (?x :c/a ?v) (?x :c/b ?v) {read})
-                 (effect (?x :k/w* ?v) :name :app/e {premise} {retract})"
+                 (effect (?x :k/w* ?v) @name :app/e {premise} {retract})"
             ),
         }
     };
@@ -815,7 +816,7 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     for effect in [
         program(None, narrower),
         // As the refusal says to read it.
-        "(effect (?x :c/a ([:done] ?v)) :name :app/e (retract (?x :o/v* ?v)))".to_string(),
+        "(effect (?x :c/a ([:done] ?v)) @name :app/e (retract (?x :o/v* ?v)))".to_string(),
         program(Some(""), narrower),
         // The claim is the one a refusal without it says to write.
         format!(
@@ -871,7 +872,7 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
             "(view/html (?t :app/button [:button {{:onclick (:send/v! {{:x ?v}})}} ?l])
                (?t :c/label ?l) {read})"
         ),
-        to => format!("(effect (?t :c/label ?l) :name :app/e {read} ({to}))"),
+        to => format!("(effect (?t :c/label ?l) @name :app/e {read} ({to}))"),
     };
     for to in [
         "assert (?t :out/v* ?v)",
@@ -955,9 +956,9 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
         "(?t :c/many* (max ?v))",
     ] {
         for write in [
-            "(effect (?t :c/label ?l) :name :app/e READ (assert (?t :out/v* ?v)))",
-            "(effect (?t :c/label ?l) :name :app/e READ (retract (?t :out/v* ?v)))",
-            "(effect (?t :c/label ?l) :name :app/e READ (assert (?t :out/k {?l ?v})))",
+            "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/v* ?v)))",
+            "(effect (?t :c/label ?l) @name :app/e READ (retract (?t :out/v* ?v)))",
+            "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/k {?l ?v})))",
             "(deduce (?t :out/v* ?v) (?t :c/label ?l) READ)",
             "(deduce (?t :out/k {?l ?v}) (?t :c/label ?l) READ)",
             "(view/html (?t :app/button [:button {:onclick (:send/v! {:x ?v})} ?l])

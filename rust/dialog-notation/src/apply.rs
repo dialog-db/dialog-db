@@ -43,7 +43,9 @@ use dialog_effects::authority::Attest;
 use dialog_effects::blob::Import as BlobImport;
 use dialog_effects::blob::Size as BlobSize;
 use dialog_effects::memory::Publish;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt as _};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use dialog_corpus::{Entity, Relation, Statement, Value, ValueDataType, memory_layer};
@@ -59,6 +61,8 @@ use dialog_repository::{
 use crate::live::gather;
 use crate::live::{Live, LiveError, Reader};
 use crate::store::{LeftOut, Read, Rows};
+use crate::view::leveled::{CHAINS_AT_ONCE, Leveled};
+use crate::view::shape::Subscription;
 use crate::written::Segment;
 use crate::{Analyzer, Checked, Diagnostic, Error, Step, Syntax};
 
@@ -389,23 +393,26 @@ pub enum Did {
     /// A rule whose value is structured, kept as the shape its selects
     /// and subscriptions are kept by: nothing of it is written.
     Shaped,
-    /// A revoke, `(retract (effect :todo/toggle! :name :app.todo/flip))`:
-    /// the attribute it fires on, the name, `None` for `:name _`, and the
+    /// A revoke, `(retract (effect :todo/toggle! @name :app.todo/flip))`:
+    /// the attribute it fires on, the name, `None` for `@name _`, the
     /// effects it took, each retracted as [`Uninstalled`](Did::Uninstalled)
-    /// says. Empty where none matched, which is no error.
+    /// says, and those it took the name of alone. Both are empty where none
+    /// matched, which is no error.
     Revoked {
         /// The attribute the effects fire on.
         trigger: String,
         /// The name revoked, or `None` for every name.
         name: Option<String>,
-        /// The effects taken.
+        /// The effects taken: they had no other name.
         rules: Vec<Entity>,
+        /// The effects that go by another name still, and stand.
+        kept: Vec<Entity>,
     },
     /// What a revoke found under the `dialog.rule/trigger` index that the
     /// rule's body does not bear out, the rule and what: a peer's, or one a
-    /// release wrote that this one does not read. The revoke tells an
-    /// effect by its body alone and took no part of this into what it
-    /// matched; the rule stays as it is (`dialog.rule/invalid` reports a
+    /// release wrote that this one does not read. The revoke tells what an
+    /// effect fires on by its body alone and took no part of this into what
+    /// it matched; the rule stays as it is (`dialog.rule/invalid` reports a
     /// body set aside). Said so that what is set aside is seen.
     Strayed(Entity, Stray),
 }
@@ -414,9 +421,6 @@ pub enum Did {
 /// ([`Did::Strayed`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stray {
-    /// A `dialog.rule/name`, its value, that is not the name the body
-    /// holds: another name, or a value that is no name at all.
-    Name(dialog_corpus::Value),
     /// The rule is found under the trigger revoked, and its body fires on
     /// another, the one given, or on none.
     Trigger(Option<String>),
@@ -432,6 +436,8 @@ pub enum Installation {
     Deduction,
     /// A rule that writes when its premises come to hold.
     Induction,
+    /// A rule about syntax: what a form of its operator stands for.
+    Syntax,
     /// A concept marked as a command's: its facts hold for one round.
     Transient,
 }
@@ -565,6 +571,11 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
                 did.push(Did::Installed(Installation::Induction, Some(rule.this())));
                 transaction.assert((**rule).clone())
             }
+            Step::Syntax(rule) => {
+                let entity = rule.entity().clone();
+                did.push(Did::Installed(Installation::Syntax, Some(entity)));
+                transaction.assert((**rule).clone())
+            }
             Step::Transient(concept) => {
                 did.push(Did::Installed(
                     Installation::Transient,
@@ -626,17 +637,18 @@ async fn staged<T: Stage + Read<E>, E: Reader>(
             // Read through the transaction, so an effect installed by a
             // form before it in the document is found too.
             Step::Revoke { trigger, name } => {
-                let (staged, revoked, strayed) =
-                    revoke(transaction, trigger, name.as_deref(), env).await?;
+                let (staged, taken) = revoke(transaction, trigger, name.as_deref(), env).await?;
                 did.extend(
-                    strayed
+                    taken
+                        .strayed
                         .into_iter()
                         .map(|(rule, stray)| Did::Strayed(rule, stray)),
                 );
                 did.push(Did::Revoked {
                     trigger: trigger.clone(),
                     name: name.clone(),
-                    rules: revoked,
+                    rules: taken.revoked,
+                    kept: taken.kept,
                 });
                 staged
             }
@@ -674,18 +686,34 @@ fn withdraw<T: Stage>(transaction: T, claim: &dialog_query::Claim) -> T {
     }
 }
 
-/// The effects stored firing on `trigger` that a revoke of `name` takes,
-/// every one on it where `name` is `None`, retracted in `transaction` as
+/// What a revoke came to ([`revoke`]).
+#[derive(Default)]
+struct Taken {
+    /// The effects retracted.
+    revoked: Vec<Entity>,
+    /// Those the name alone was taken of.
+    kept: Vec<Entity>,
+    /// The candidates whose body does not bear out the index ([`Stray`]): a
+    /// body firing on another trigger, or no body that decodes.
+    strayed: Vec<(Entity, Stray)>,
+}
+
+/// `transaction` with `name` taken of each effect stored firing on
+/// `trigger` that goes by it, and what that came to.
+///
+/// An effect that goes by another name stands, by that one: a name is a
+/// reference to it, and it goes with the last (R67). One with none left,
+/// and every effect on the trigger where `name` is `None`, is retracted as
 /// a rule's retraction retracts one: every `dialog.rule/*` fact stored
-/// under each, as stored. Given back with the effects it took, and what
-/// it found beside each candidate that the candidate's body does not bear
-/// out ([`Stray`]): a `dialog.rule/name` the body does not hold, a body
-/// firing on another trigger, or no body that decodes.
+/// under it, as stored, and what was said of it.
 ///
 /// The candidates are the rules the `dialog.rule/trigger` index holds
-/// under `trigger`; each is told by the label its body holds, decoded,
-/// never by an index fact, which a peer may have written beside a rule
-/// whose body says otherwise. A body that does not decode here is a rule
+/// under `trigger`; what each fires on is told by its body, decoded, never
+/// by the index, which a peer may have written beside a rule whose body
+/// says otherwise. What it is called is told by the `dialog.meta/name`
+/// facts beside it, whoever wrote them, any one of several; and by the
+/// `dialog.rule/name` an effect was stored with while its name was part of
+/// its body, until an upgrade moves it. A body that does not decode here is a rule
 /// set aside (`dialog.rule/invalid`), taken by no revoke and reported.
 /// Finding none is no error: a revoke takes what is there.
 async fn revoke<T: Stage + Read<E>, E: Reader>(
@@ -693,7 +721,7 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
     trigger: &str,
     name: Option<&str>,
     env: &E,
-) -> Result<(T, Vec<Entity>, Vec<(Entity, Stray)>), ApplyError> {
+) -> Result<(T, Taken), ApplyError> {
     use dialog_corpus::Value;
     use dialog_query::Term;
     use dialog_query::rule::statement::{name_attr, source_attr, trigger_attr};
@@ -713,9 +741,11 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
         }
     }
     let source = dialog_query::Relation::from(source_attr());
-    let named = dialog_query::Relation::from(name_attr());
-    let mut revoked = Vec::new();
-    let mut strayed = Vec::new();
+    let names = [
+        dialog_corpus::tree::META_NAME.to_string(),
+        name_attr().to_string(),
+    ];
+    let mut taken = Taken::default();
     for rule in candidates {
         let stored = transaction.read(rule_facts(&rule), &[], env).await?;
         let facts: Vec<_> = stored
@@ -737,30 +767,45 @@ async fn revoke<T: Stage + Read<E>, E: Reader>(
         let own = bodies.iter().find(|body| body.stored_as(&rule));
         let label = own.or(bodies.first()).map(|body| body.label().clone());
         let Some(label) = label else {
-            strayed.push((rule, Stray::Undecodable));
+            taken.strayed.push((rule, Stray::Undecodable));
             continue;
         };
-        for claim in &facts {
-            let holds = matches!(&claim.is, Value::Symbol(said)
-                if label.name.as_deref() == Some(said.as_str()));
-            if *claim.the() == named && !holds {
-                strayed.push((rule.clone(), Stray::Name(claim.is.clone())));
-            }
-        }
         if label.trigger.as_deref() != Some(trigger) {
-            strayed.push((rule, Stray::Trigger(label.trigger.clone())));
+            taken
+                .strayed
+                .push((rule, Stray::Trigger(label.trigger.clone())));
             continue;
         }
-        let takes = name.is_none_or(|name| label.name.as_deref() == Some(name));
-        if !takes {
-            continue;
+        // What a peer wrote as a name that is none keeps no effect: no
+        // revoke could take it.
+        let called = |claim: &dialog_query::Claim| {
+            names
+                .contains(&claim.the().to_string())
+                .then(|| crate::relate::called(&claim.is))
+                .flatten()
+        };
+        if let Some(name) = name {
+            let of_name = |claim: &dialog_query::Claim| called(claim).as_deref() == Some(name);
+            if !facts.iter().any(of_name) {
+                continue;
+            }
+            if facts
+                .iter()
+                .any(|claim| called(claim).is_some() && !of_name(claim))
+            {
+                for claim in facts.iter().filter(|claim| of_name(claim)) {
+                    transaction = withdraw(transaction, claim);
+                }
+                taken.kept.push(rule);
+                continue;
+            }
         }
         for claim in facts {
             transaction = withdraw(transaction, &claim);
         }
-        revoked.push(rule);
+        taken.revoked.push(rule);
     }
-    Ok((transaction, revoked, strayed))
+    Ok((transaction, taken))
 }
 
 /// Every fact stored under `rule`, whatever its attribute.
@@ -826,11 +871,134 @@ pub struct FormAnswer {
     pub left_out: Vec<LeftOut>,
 }
 
+/// How many of a document's queries, selects and views are read at once: a
+/// document may hold any number.
+///
+/// It multiplies with how many lists of one page are ([`CHAINS_AT_ONCE`]):
+/// 64 pages of 16 lists would be 1,024 reads at once. Where a document's
+/// views have more than [`LISTS_AT_ONCE`] lists, each reads fewer of its own
+/// together ([`chains_at_once`]).
+const READS_AT_ONCE: usize = 64;
+
+/// How many lists of all the views read at once are read together. Over six
+/// connections more were no faster: 64 pages of 16 lists take as long 2
+/// lists of each at once as 16.
+const LISTS_AT_ONCE: usize = 128;
+
+/// How many lists of each of `views` are read at once: as many as a view
+/// read alone, unless they have too many together.
+fn chains_at_once<'a>(views: impl Iterator<Item = &'a Subscription>) -> usize {
+    let (views, lists) = views.fold((0, 0), |(views, lists), view| {
+        (views + 1, lists + view.shaped.count())
+    });
+    match lists <= LISTS_AT_ONCE {
+        true => CHAINS_AT_ONCE,
+        false => (LISTS_AT_ONCE / READS_AT_ONCE.min(views)).min(CHAINS_AT_ONCE),
+    }
+}
+
+/// What one step that asks answers, and what its reads left out.
+type Answered = Result<(Vec<Syntax>, Vec<LeftOut>), LiveError>;
+
+/// What `asked`, the step at `step`, answers, `chains` lists of a view read
+/// at once.
+async fn ask<S: Read<E>, E: Reader>(
+    store: &S,
+    live: &Live,
+    step: usize,
+    asked: &Step,
+    chains: usize,
+    env: &E,
+) -> (usize, Answered) {
+    let answered = match asked {
+        Step::Query(query) => rows(store, query, env)
+            .await
+            .map(|read| (read.rows, read.left_out)),
+        Step::Subscribed(view) => match view.leveled(live) {
+            Ok(mut leveled) => view.answer_from(&mut leveled, env, chains).await,
+            Err(error) => Err(error),
+        },
+        _ => Ok((Vec::new(), Vec::new())),
+    };
+    (step, answered)
+}
+
+/// What `view`, the step at `step`, answers through `leveled`, its levels,
+/// `chains` lists of it read at once.
+async fn poll<E: Reader>(
+    step: usize,
+    view: &Subscription,
+    leveled: &mut Leveled,
+    chains: usize,
+    env: &E,
+) -> (usize, Answered) {
+    (step, view.answer_from(leveled, env, chains).await)
+}
+
+/// Whether `error` is of the store or the network, and so may not come again:
+/// not of what the step asks.
+fn may_pass(error: &LiveError) -> bool {
+    matches!(
+        error,
+        LiveError::Evaluation(EvaluationError::Store(_) | EvaluationError::UnreadLayer { .. })
+    )
+}
+
+/// What each of `asks`, steps that ask, answers. None reads what another
+/// answers, so they are read together, a bounded number at once.
+async fn ask_together<'a, S, E>(
+    store: &S,
+    live: &Live,
+    asks: impl Iterator<Item = (usize, &'a Step)> + Clone,
+    env: &E,
+) -> BTreeMap<usize, Answered>
+where
+    S: Read<E> + dialog_common::ConditionalSync,
+    E: Reader,
+{
+    let chains = chains_at_once(asks.clone().filter_map(|(_, asked)| match asked {
+        Step::Subscribed(view) => Some(&**view),
+        _ => None,
+    }));
+    // Those that lay a fold on the session overlay wait for the others:
+    // laying one moves the session, which a view reads again for.
+    let mut plain = Vec::new();
+    let mut laying = Vec::new();
+    for (step, asked) in asks {
+        match asked {
+            Step::Subscribed(view) if !view.shaped.laid.is_empty() => laying.push((step, view)),
+            _ => plain.push(Box::pin(ask(store, live, step, asked, chains, env))),
+        }
+    }
+    let mut read: BTreeMap<usize, Answered> =
+        stream::iter(plain).buffered(READS_AT_ONCE).collect().await;
+    for together in laying.chunks(READS_AT_ONCE) {
+        // Every fold is laid before any view is read, and taken off once
+        // all have been.
+        let mut views = Vec::with_capacity(together.len());
+        for (step, view) in together {
+            match view.leveled(live) {
+                Ok(leveled) => views.push((*step, view, leveled)),
+                Err(error) => {
+                    read.insert(*step, Err(error));
+                }
+            }
+        }
+        let mut polls = Vec::with_capacity(views.len());
+        for (step, view, leveled) in &mut views {
+            polls.push(Box::pin(poll(*step, view, leveled, chains, env)));
+        }
+        read.extend(join_all(polls).await);
+    }
+    read
+}
+
 /// The answers to the queries, selects and views of `checked`, form by
 /// form, read from `store` as it stands: after the caller committed
 /// what [`stage`] staged, what the whole document left. A form that
 /// cannot be answered says why in its own entry, and the forms after it
-/// are answered still.
+/// are answered still. They are read together, a bounded number at once,
+/// and those that fail on the store or the network once more.
 ///
 /// `store` is a [`Branch`] or a [`Stack`](dialog_repository::Stack) over
 /// one. A document staged through a stack is answered through the same
@@ -843,21 +1011,40 @@ where
     E: Reader,
 {
     let live: Live = store.into();
+    let no_names = BTreeMap::new();
+    let asks = || {
+        checked
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| matches!(step, Step::Query(_) | Step::Subscribed(_)))
+    };
+    let mut read = ask_together(store, &live, asks(), env).await;
+    // Steps read together share the request for a block, and so its failure.
+    // Those it failed are read once more, together, so that one request
+    // dropped fails none of them. Once: a link that is down stays down.
+    let failed: BTreeSet<usize> = read
+        .iter()
+        .filter(|(_, answered)| matches!(answered, Err(error) if may_pass(error)))
+        .map(|(step, _)| *step)
+        .collect();
+    if !failed.is_empty() {
+        let again = asks().filter(|(step, _)| failed.contains(step));
+        read.extend(ask_together(store, &live, again, env).await);
+    }
     let mut answers = Answers::default();
-    for (step, at) in checked.steps.iter().zip(&checked.step_forms) {
-        let no_names = BTreeMap::new();
-        let (answered, left_out, names) = match step {
-            Step::Query(query) => match rows(store, query, env).await {
-                Ok(read) => (Ok(read.rows), read.left_out, &query.names),
-                Err(error) => (Err(error), Vec::new(), &query.names),
-            },
-            Step::Subscribed(subscription) => {
-                match subscription.answer_reported(&live, env).await {
-                    Ok((rows, left_out)) => (Ok(rows), left_out, &no_names),
-                    Err(error) => (Err(error), Vec::new(), &no_names),
-                }
-            }
-            _ => continue,
+    for (step, asked) in asks() {
+        let Some(at) = checked.step_forms.get(step) else {
+            continue;
+        };
+        let (answered, left_out) = match read.remove(&step) {
+            Some(Ok((rows, left_out))) => (Ok(rows), left_out),
+            Some(Err(error)) => (Err(error), Vec::new()),
+            None => continue,
+        };
+        let names = match asked {
+            Step::Query(query) => &query.names,
+            _ => &no_names,
         };
         for left in &left_out {
             let diagnostic = Diagnostic::left_out(

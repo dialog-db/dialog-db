@@ -142,7 +142,10 @@ impl Stimulus {
             };
             self.rows.push(match change {
                 Change::Assert(is, cardinality) => Instruction::Assert(fact(is), *cardinality),
-                Change::Retract(is) => Instruction::Retract(fact(is)),
+                Change::AssertThrough(is, lens) => Instruction::AssertThrough(fact(is), *lens),
+                Change::Retract(is) | Change::RetractThrough(is, _) => {
+                    Instruction::Retract(fact(is))
+                }
             });
         }
     }
@@ -152,8 +155,8 @@ impl Stimulus {
     fn asserted<'s>(&'s self, the: &'s Relation) -> impl Iterator<Item = (&'s Entity, &'s Fact)> {
         self.runs()
             .flat_map(|(layer, _, rows)| rows.iter().map(move |row| (layer, row)))
-            .filter_map(move |(layer, row)| match row {
-                Instruction::Assert(fact, _) if fact.the == *the => Some((layer, fact)),
+            .filter_map(move |(layer, row)| match row.asserted() {
+                Some(fact) if fact.the == *the => Some((layer, fact)),
                 _ => None,
             })
     }
@@ -201,7 +204,9 @@ pub(super) fn arrivals_undone<'a, 's>(
             };
             let changes = &mut undone[at].1;
             match row {
-                Instruction::Assert(fact, _) if retracting => {
+                Instruction::Assert(fact, _) | Instruction::AssertThrough(fact, _)
+                    if retracting =>
+                {
                     changes.dissociate(fact.the.clone(), fact.of.clone(), fact.is.clone());
                 }
                 Instruction::Retract(fact) if !retracting => changes.associate(
@@ -498,14 +503,31 @@ pub(super) async fn fire_triggered<'a>(
 ) -> Result<(), CommitError> {
     #[cfg(test)]
     super::oracle::fired_in_full();
+    let matches = triggered_matches(rule, trigger, stimulus, view, before, emits.aside).await?;
+    if matches.is_empty() {
+        return Ok(());
+    }
+    emit_matches(rule, transient_head, matches, view, emits).await
+}
+
+/// The matches [`fire_triggered`] writes the heads of. Why the firing was set
+/// aside joins `aside`, and it finds none.
+pub(super) async fn triggered_matches<'a>(
+    rule: &InductiveRule,
+    trigger: &Trigger,
+    stimulus: &Stimulus,
+    view: &QueryEnv<'a>,
+    before: Option<&QueryEnv<'a>>,
+    aside: &mut Vec<String>,
+) -> Result<Vec<Match>, CommitError> {
     let plan =
         match Planner::with_types(trigger.premises.clone(), Arc::clone(&rule.analysis().types))
             .plan(&Environment::new())
         {
             Ok(plan) => plan,
             Err(error) => {
-                emits.aside.push(planning(rule, "its firing", error));
-                return Ok(());
+                aside.push(planning(rule, "its firing", error));
+                return Ok(Vec::new());
             }
         };
     let matches = view.setting_aside(|| {
@@ -523,21 +545,19 @@ pub(super) async fn fire_triggered<'a>(
     let mut matches = match matches {
         Ok(matches) => matches,
         Err(error) => {
-            emits
-                .aside
-                .push(evaluation(rule, "its firing in full", error)?);
-            return Ok(());
+            aside.push(evaluation(rule, "its firing in full", error)?);
+            return Ok(Vec::new());
         }
     };
     let held = match held {
         Ok(held) => held,
         Err(unread) => {
             let what = "its trigger's rows before the round";
-            emits.aside.push(match unread {
+            aside.push(match unread {
                 Unread::Planning(error) => planning(rule, what, error),
                 Unread::Evaluation(error) => evaluation(rule, what, error)?,
             });
-            return Ok(());
+            return Ok(Vec::new());
         }
     };
     let mut asserted: HashMap<&Entity, Vec<(&Entity, &Value)>> = HashMap::new();
@@ -568,10 +588,7 @@ pub(super) async fn fire_triggered<'a>(
             .enumerate()
             .any(|(at, read)| read.row(matched).is_some_and(|row| touched(at, &row)))
     });
-    if matches.is_empty() {
-        return Ok(());
-    }
-    emit_matches(rule, transient_head, matches, view, emits).await
+    Ok(matches)
 }
 
 #[cfg(test)]

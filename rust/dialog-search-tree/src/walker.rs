@@ -83,6 +83,16 @@ pub enum KeyHandle {
     },
 }
 
+impl KeyHandle {
+    /// This key as a copy of its own, which keeps no leaf's arena alive.
+    pub fn detached(self) -> Self {
+        match self {
+            KeyHandle::Owned(_) => self,
+            KeyHandle::Arena { .. } => KeyHandle::Owned(self.as_ref().to_vec()),
+        }
+    }
+}
+
 impl AsRef<[u8]> for KeyHandle {
     fn as_ref(&self) -> &[u8] {
         match self {
@@ -1014,6 +1024,10 @@ where
 /// when its caller observes it. A read that completes leaves `queued`, so the
 /// walk knows it no longer has to be joined. Reads still queued when the
 /// caller is dropped are dropped with it.
+///
+/// The first time `read` is not ready, every queued read is started. One poll
+/// of the set may stop after two that wake themselves, and the rest would go
+/// out only when the walk waits again, a round trip or many later.
 async fn while_warming<Read, Warm>(
     read: Read,
     warming: &mut FuturesUnordered<Warm>,
@@ -1023,16 +1037,27 @@ where
     Read: Future,
     Warm: Future<Output = Blake3Hash>,
 {
+    /// How many futures one poll of a set polls at least, or else all.
+    const AT_LEAST: usize = 2;
+
     let mut read = std::pin::pin!(read);
+    let mut unstarted = warming.len();
 
     std::future::poll_fn(move |context| {
         if let Poll::Ready(output) = read.as_mut().poll(context) {
             return Poll::Ready(output);
         }
 
-        while let Poll::Ready(Some(warmed)) = warming.poll_next_unpin(context) {
-            queued.remove(&warmed);
+        loop {
+            match warming.poll_next_unpin(context) {
+                Poll::Ready(Some(warmed)) => {
+                    queued.remove(&warmed);
+                }
+                Poll::Pending if unstarted > AT_LEAST => unstarted -= AT_LEAST,
+                Poll::Ready(None) | Poll::Pending => break,
+            }
         }
+        unstarted = 0;
 
         Poll::Pending
     })
@@ -1297,13 +1322,15 @@ mod walker_novelty_tests {
     #![allow(unexpected_cfgs)]
 
     use std::ops::Bound;
+    use std::sync::Arc;
 
     use crate::helpers::Blocks;
     use anyhow::Result;
     use dialog_common::Blake3Hash;
     use futures_util::StreamExt as _;
 
-    use crate::{Delta, HitchhikerTree, PersistentNode, PersistentTree};
+    use super::ScanKey as _;
+    use crate::{Delta, HitchhikerTree, KeyHandle, NodeBody, PersistentNode, PersistentTree};
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -1381,6 +1408,38 @@ mod walker_novelty_tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// A key of a warm leaf shares the decoded keys of the whole leaf, and
+    /// lets go of them once it is detached.
+    #[dialog_common::test]
+    async fn it_keeps_no_other_key_of_its_leaf_once_detached() -> Result<()> {
+        let storage: Store = Blocks::new();
+        let mut delta = Delta::zero();
+        let mut edit = Tree::empty_in(crate::helpers::test_subject()).edit();
+        for at in 0..20u32 {
+            edit = edit.insert(at.to_be_bytes(), vec![1], &storage).await?;
+        }
+        edit.persist(&mut delta)?;
+        let (_, leaf) = delta
+            .flush()
+            .find(|(_, node)| matches!(node.body(), NodeBody::Segment(_)))
+            .expect("a tree with keys has a leaf");
+        let keys = leaf.memoized_keys()?;
+        let shared = Arc::downgrade(&keys);
+        let handles = (0..keys.len())
+            .map(|at| KeyHandle::from_arena(&keys, at))
+            .collect::<Result<Vec<_>, _>>()?;
+        let before = shared.strong_count();
+        let detached: Vec<_> = handles.into_iter().map(KeyHandle::detached).collect();
+        assert_eq!(shared.strong_count(), before - detached.len());
+        assert!(
+            detached
+                .iter()
+                .all(|key| matches!(key, KeyHandle::Owned(_)))
+        );
+        assert_eq!(detached[7].as_ref(), 7u32.to_be_bytes());
         Ok(())
     }
 
@@ -1921,6 +1980,49 @@ mod prefetch_tests {
             "a leaf-narrow range scan reads the descent path and nothing beside it"
         );
 
+        Ok(())
+    }
+
+    /// The first time a scan waits it has asked for every sibling its range
+    /// can still visit, though each read here wakes itself within its first
+    /// poll, of which one poll of a set starts no more than two. Over a store
+    /// that answers from elsewhere one poll starts them all. A page that ends
+    /// in the first leaf asks for the path to that leaf alone.
+    #[dialog_common::test]
+    async fn it_asks_for_every_sibling_the_first_time_it_waits() -> Result<()> {
+        use futures_util::StreamExt as _;
+
+        let mut storage = ObservingBlocks::new();
+        let tree = built_tree(&mut storage).await?;
+        let backend = storage.clone();
+        let root = load(&storage, tree.root()).await?;
+        let NodeBody::Index(index) = root.body() else {
+            anyhow::bail!("the built tree has a single leaf; nothing to warm")
+        };
+        let mut children = Vec::new();
+        for at in 0..index.len() {
+            children.push(index.hash_at(at)?.clone());
+        }
+        let leaf = load(&storage, &children[0]).await?;
+        let NodeBody::Segment(first) = leaf.body() else {
+            anyhow::bail!("the built tree has more levels than two")
+        };
+
+        for (page, asked) in [(1, 1), (first.len(), 1), (first.len() + 1, children.len())] {
+            // A cold node cache the read-aheads land in.
+            let store = crate::helpers::Holding::new(&storage);
+            let scan = Tree::at(crate::helpers::test_subject(), tree.root().clone());
+            backend.reset();
+            let entries: Vec<_> = scan.stream(&store).take(page).try_collect().await?;
+            assert_eq!(entries.len(), page);
+
+            let reads: HashSet<_> = backend.read_log().into_iter().collect();
+            let expected: HashSet<_> = std::iter::once(tree.root())
+                .chain(&children[..asked])
+                .cloned()
+                .collect();
+            assert_eq!(reads, expected, "a page of {page}");
+        }
         Ok(())
     }
 

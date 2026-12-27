@@ -6,7 +6,8 @@
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 use anyhow::{Result, anyhow};
-use dialog_notation::{Analyzer, Error, check};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error};
 
 #[path = "support/session.rs"]
 mod session;
@@ -196,8 +197,8 @@ fn it_refuses_an_unlisted_fallback_a_rule_writes_or_a_page_sends() -> Result<()>
         format!("(induce {{:when #{{{premises}}} :assert #{{(?t :out/v* ?v)}}}})"),
         format!("(induce {{:when #{{{premises}}} :assert #{{(?t :out/keyed* {{:a ?v}})}}}})"),
         format!("(induce {{:when #{{{premises}}} :retract #{{(?t :out/v* ?v)}}}})"),
-        format!("(effect (?t :c/text ?x) :name :app/e {premises} (assert (?t :out/v* ?v)))"),
-        format!("(effect (?t :c/text ?x) :name :app/e {premises} (retract (?t :out/v* ?v)))"),
+        format!("(effect (?t :c/text ?x) @name :app/e {premises} (assert (?t :out/v* ?v)))"),
+        format!("(effect (?t :c/text ?x) @name :app/e {premises} (retract (?t :out/v* ?v)))"),
         format!(
             "{command} (view/html (?t :c/page [:button {{:onclick (:c/set! {{:to ?v}})}} \"set\"]) \
              {premises})"

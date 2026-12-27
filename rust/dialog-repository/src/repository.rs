@@ -37,12 +37,14 @@ pub(crate) use staged::*;
 mod error;
 pub use error::*;
 
-mod fetch;
+pub(crate) mod fetch;
 
 mod load;
 pub use load::*;
 
 mod memory;
+#[cfg(test)]
+pub(crate) use memory::answers_tests;
 pub use memory::*;
 
 pub mod secrets;

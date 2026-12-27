@@ -153,21 +153,19 @@ impl InductiveRule {
         self.analysis.needs()
     }
 
-    /// This rule called `label.name` and firing on `label.trigger`, as an
-    /// effect is written: both are part of what it is, so the same body
-    /// under another name is another rule. Each is a relation's name,
-    /// `domain/name`, and the trigger is an attribute the rule reads
-    /// where it must hold, `when`.
+    /// This rule firing on `label.trigger`, as an effect is written: part
+    /// of what it is, so the same body on another trigger is another rule.
+    /// The trigger is a relation's name, `domain/name`, and an attribute
+    /// the rule reads where it must hold, `when`.
     pub fn labeled(self, label: Label) -> Result<Self, TypeError> {
-        // Each is a relation's name first: a trigger that is none is
-        // refused as one, not as one the rule does not read.
-        for name in label.name.iter().chain(label.trigger.iter()) {
-            name.parse::<Relation>()
-                .map_err(|_| TypeError::InvalidAttributeSyntax {
-                    actual: name.clone(),
-                })?;
-        }
         if let Some(trigger) = &label.trigger {
+            // A relation's name first: a trigger that is none is refused
+            // as one, not as one the rule does not read.
+            trigger
+                .parse::<Relation>()
+                .map_err(|_| TypeError::InvalidAttributeSyntax {
+                    actual: trigger.clone(),
+                })?;
             let read = trigger
                 .parse::<dialog_corpus::Relation>()
                 .ok()
@@ -188,8 +186,7 @@ impl InductiveRule {
         }
     }
 
-    /// What this rule is called and the attribute it fires on, where it
-    /// is written with them.
+    /// The attribute this rule fires on, where it is written with one.
     pub fn label(&self) -> &Label {
         &self.spelling().label
     }

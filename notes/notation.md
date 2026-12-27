@@ -922,7 +922,7 @@ Constraints restrict variable bindings within a rule body.
 
 ##### Equality
 
-An equality constraint asserts that two terms must hold equal values. It can filter (both bound), infer (one bound, one free), or fail (neither bound). Two numbers are equal where they are one number (`Value::same_number`), `-0.0` the number zero. Two variables of declared types, both bound, are compared through the meet of their types, as one variable read by both reads them: a peer's unrounded `0.1` read as `any` equals a `float32` read of `0.1`, as the join of the two reads binds them. The same equality under `unless` is typed as it is where it holds, so it fails of exactly the rows the equality keeps.
+An equality constraint asserts that two terms must hold equal values. It can filter (both bound), infer (one bound, one free), or fail (neither bound). Two numbers are equal where they are one number (`Value::same_number`), `-0.0` the number zero. Two variables of declared types, both bound, are compared through the meet of their types, as one variable read by both reads them: a `0.1` read as `any` equals a `float` read of `0.1`, as the join of the two reads binds them. The same equality under `unless` is typed as it is where it holds, so it fails of exactly the rows the equality keeps.
 
 ```json
 {
@@ -1133,7 +1133,7 @@ The notation compiles every arithmetic formula, `+ - * /` and the `math/*` names
 }
 ```
 
-**Modulo**: Computes the remainder of division. Produces no result when the divisor is zero.
+**Modulo**: Computes the remainder of division, which has the sign of the number divided: `-7` modulo `3` is `-1`, and `7` modulo `-3` is `1`. Produces no result when the divisor is zero.
 
 ```json
 { 

@@ -16,6 +16,7 @@ use crate::pattern;
 use crate::planner::{Conjunction, Planner};
 use crate::premise::Premise;
 use crate::proposition::{Proposition, shaped};
+use crate::rule::refuse_blank_inputs;
 use crate::rule::types::TypeEnv;
 use crate::selection::{self, Match};
 use crate::term::Term;
@@ -60,6 +61,10 @@ const UNKEYED: &str = "premises:";
 pub struct PremiseQuery {
     plan: Arc<Conjunction>,
     premises: Arc<Vec<Premise>>,
+    /// The premises as the planner lowers them: a read by key, or one
+    /// holding a pattern, as the attribute reads it is run by. A changed
+    /// fact is bound into these.
+    lowered: Arc<Vec<Premise>>,
     types: Arc<TypeEnv>,
     this: Option<String>,
     select: Vec<String>,
@@ -101,15 +106,19 @@ impl PremiseQuery {
         // Inferred over the premises as the planner lowers them, which is
         // what planning without types infers over, so the plan is the one
         // it would make.
-        let types = Arc::new(TypeEnv::infer(&pattern::lower(premises.clone())).map_err(
-            |error| TypeError::TypeInference {
-                reason: error.to_string(),
-            },
-        )?);
+        let lowered = pattern::lower(premises.clone());
+        let types =
+            Arc::new(
+                TypeEnv::infer(&lowered).map_err(|error| TypeError::TypeInference {
+                    reason: error.to_string(),
+                })?,
+            );
+        refuse_blank_inputs(&lowered)?;
         let plan = Planner::with_types(premises.clone(), types.clone()).plan(&Environment::new())?;
         let query = Self {
             plan: Arc::new(plan),
             premises: Arc::new(premises),
+            lowered: Arc::new(lowered),
             types,
             this: None,
             select,
@@ -296,7 +305,7 @@ impl Application for PremiseQuery {
         if self.pinned.is_some() || self.resolves() {
             return None;
         }
-        Some(Body::new(&self.premises, &self.types, this))
+        Some(Body::new(&self.lowered, &self.types, this))
     }
 
     fn realize(&self, input: Match) -> Result<PremiseRow, EvaluationError> {
