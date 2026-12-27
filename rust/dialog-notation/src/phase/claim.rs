@@ -1,3 +1,4 @@
+// older-claim-spelling: this file shows both.
 //! Claims: what a short name refers to. A `claim` declares a qualified
 //! relation: the short name a document uses, the attribute its facts are
 //! kept under (`:the`), and its value's type (`:as`):
@@ -662,7 +663,7 @@ pub struct Claim {
     /// Whether a `concept` declared it.
     pub concept: bool,
     /// What a read of a concept binds, where `value` does not say: a
-    /// variable its head concludes, `(concept (?x :k/w ?v) …)`, and a
+    /// variable its head concludes, `(assert (?x :k/w ?v) …)`, and a
     /// record's member read from one, which `value` types as the record of
     /// no members. Only the warning on a write asks ([`reads`](Self::reads)):
     /// a concept can gain a definition of another type later, so what is
@@ -833,7 +834,7 @@ impl Claim {
     /// Read a `(claim …)`, its relation named short or in full, and the
     /// way to the name as written.
     ///
-    /// After its head a claim says its attribute, `:the`, as a bare
+    /// After the older head a claim says its attribute, `:the`, as a bare
     /// keyword, `(claim (:todo/title text) :app.todo/title)`, or a map of
     /// what it says, `{:the :app.todo/title}`. A layer, ending its head,
     /// `(:todo/title text :in :memory)`, or said in the map, is refused
