@@ -1247,29 +1247,31 @@ where
                 // derivedly through the deductive closure, and a touched
                 // relation a premise reads directly, which a seed binds
                 // into no premise.
-                let PremiseReach {
-                    positive,
-                    unless,
-                    direct,
-                } = premise_reach(&rule);
                 // An effect is seeded by its trigger's rows, and evaluated in
                 // full where its trigger changed derivedly or is read
                 // directly; no other premise decides it. In full, only the
                 // matches of a trigger row the round touched are written.
-                let full = match &trigger {
-                    Some(trigger) => trigger.in_full(&direct, &expanded),
-                    None => {
-                        installed.contains(&entity)
-                            || expanded.iter().any(|a| {
-                                positive.iter().chain(unless.iter()).any(|p| p.overlaps(a))
-                            })
-                            || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
-                            || retract_attrs
-                                .iter()
-                                .any(|a| unless.iter().any(|u| u.covers(a)))
-                            || replace_attrs
-                                .iter()
-                                .any(|a| unless.iter().any(|u| u.covers(a)))
+                let full = {
+                    let PremiseReach {
+                        positive,
+                        unless,
+                        direct,
+                    } = premise_reach(&rule);
+                    match &trigger {
+                        Some(trigger) => trigger.in_full(&direct, &expanded),
+                        None => {
+                            installed.contains(&entity)
+                                || expanded.iter().any(|a| {
+                                    positive.iter().chain(unless.iter()).any(|p| p.overlaps(a))
+                                })
+                                || touched.iter().any(|a| direct.iter().any(|d| d.overlaps(a)))
+                                || retract_attrs
+                                    .iter()
+                                    .any(|a| unless.iter().any(|u| u.covers(a)))
+                                || replace_attrs
+                                    .iter()
+                                    .any(|a| unless.iter().any(|u| u.covers(a)))
+                        }
                     }
                 };
                 // What the rule or the data it reads makes a firing raise is
@@ -4022,6 +4024,21 @@ fn written_head(rule: &InductiveRule, matched: &Match) -> Result<WrittenHead, Co
         };
         let Ok(Binding::Present(value)) = matched.lookup(write.value()) else {
             continue;
+        };
+        // A number a formula makes is of the body until here: the head reads
+        // it through its type, and a match past the type's range writes
+        // nothing.
+        let types = &rule.analysis().types;
+        let read = write.value().name();
+        let value = match read.and_then(|name| types.concluded_as(name)) {
+            Some(kind) if value.data_type().is_number() => match kind.view(value) {
+                Some(value) => value,
+                None => return Ok(Vec::new()),
+            },
+            Some(kind) if !kind.primitive_part().contains(value.data_type()) => {
+                return Ok(Vec::new());
+            }
+            _ => value,
         };
         // A collection write lands under `domain/key`, the key being
         // what the body bound to the write's key.
