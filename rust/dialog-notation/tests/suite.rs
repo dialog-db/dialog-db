@@ -248,6 +248,8 @@ mod live_recursion_in_layers;
 mod lone_of_member;
 #[path = "lower.rs"]
 mod lower;
+#[path = "made_numbers.rs"]
+mod made_numbers;
 #[path = "many_negated.rs"]
 mod many_negated;
 #[path = "match_bound.rs"]
@@ -264,6 +266,8 @@ mod mutual_concepts;
 mod narrowing;
 #[path = "natural_and_integer.rs"]
 mod natural_and_integer;
+#[path = "never_holds.rs"]
+mod never_holds;
 #[path = "not_accepted.rs"]
 mod not_accepted;
 #[path = "notation.rs"]
@@ -396,6 +400,8 @@ mod shared_reads;
 mod signature;
 #[path = "sized.rs"]
 mod sized;
+#[path = "sized_conclusions.rs"]
+mod sized_conclusions;
 #[path = "sized_members.rs"]
 mod sized_members;
 #[path = "sized_numbers.rs"]
