@@ -559,10 +559,15 @@ pub(crate) fn as_number(word: &str, value: &Value) -> Option<Value> {
         ("natural" | "integer", Value::Float(float))
             if float.is_finite() && float.fract() == 0.0 =>
         {
-            let whole = *float as i128;
-            (whole as f64 == *float)
-                .then(|| as_number(word, &Value::SignedInt(whole)))
-                .flatten()
+            // A cast stops at the widest integer, which is another number:
+            // 2^127 is no integer of 128 bits, and is a natural.
+            let past = 2f64.powi(127);
+            let whole = match *float {
+                float if float < -past || float >= 2.0 * past => return None,
+                float if float < 0.0 => Value::SignedInt(float as i128),
+                float => Value::UnsignedInt(float as u128),
+            };
+            as_number(word, &whole)
         }
         _ => None,
     }

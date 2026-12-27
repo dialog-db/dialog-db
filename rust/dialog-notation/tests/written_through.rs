@@ -511,6 +511,11 @@ fn it_refuses_a_conclusion_its_claim_does_not_have() -> Result<()> {
             "[:a :b] where one of `:a`, `:b` stands",
         ),
         ("natural", "-1e30", "`-1e30` is no natural"),
+        (
+            "integer",
+            "1.7014118346046923e38",
+            "`1.7014118346046923e38` is no integer",
+        ),
         ("natural64", "1e30", "`1e30` is no natural64"),
     ] {
         let claims = claimed(kind);
@@ -618,6 +623,7 @@ async fn it_writes_a_whole_number_past_64_bits() -> Result<()> {
         ("integer", "-1e19"),
         ("integer", "1e30"),
         ("natural", "1e30"),
+        ("natural", "1.7014118346046923e38"),
     ] {
         let mut found = Vec::new();
         for form in [
