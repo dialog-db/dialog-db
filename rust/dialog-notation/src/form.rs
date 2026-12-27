@@ -1565,11 +1565,11 @@ mod tests {
             read("(quasiquote (app/greet ?who ... ?rest))").unwrap()
         );
         assert_eq!(held[0].to_string(), "`(app/greet ?who ... ?rest)");
-        let rule = "(deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) \
+        let rule = "(assert (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) \
                     (?f :syntax-form `(app/greet ?who ?text)))";
         assert_eq!(
             read(rule).unwrap()[0].to_string(),
-            "(deduce (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) \
+            "(assert (?f :syntax-expansion* `(assert (?who :app/greeting ?text))) \
              (?f :syntax-form `(app/greet ?who ?text)))"
         );
         assert_eq!(read("``?x").unwrap()[0].to_string(), "``?x");

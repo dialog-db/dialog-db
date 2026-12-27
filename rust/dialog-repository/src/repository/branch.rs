@@ -136,6 +136,8 @@ pub use upstream::*;
 mod integration_tests;
 
 #[cfg(test)]
+mod asked_cycle_tests;
+#[cfg(test)]
 mod attributes_tests;
 #[cfg(test)]
 mod cause_match_tests;
@@ -151,6 +153,8 @@ mod cold_merge_tests;
 mod cold_number_join_tests;
 #[cfg(test)]
 mod cold_report_tests;
+#[cfg(test)]
+mod cold_retract_tests;
 #[cfg(test)]
 mod concept_layer_tests;
 #[cfg(test)]

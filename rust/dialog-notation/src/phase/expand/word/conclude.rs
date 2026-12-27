@@ -17,7 +17,7 @@ use crate::phase::claim::attribute_shape;
 use crate::syntax::{CONCEPT, Parameters, Syntax, tagged};
 
 use super::super::super::{
-    apply, apply_parts, fact_parts, formula_parts, keyword, member, wrapped,
+    apply, apply_parts, fact_parts, formula_parts, keyword, member, member_key, wrapped,
 };
 use super::{Made, Parts, Refused, core, is_fact, parts, refused, set, unnamed, written, wrong};
 
@@ -522,10 +522,10 @@ impl Election {
     /// value. With no candidate there is no record.
     ///
     /// ```clj
-    /// (deduce* [(_ claim-many {:the ranks :of ?subject :is ?rank})
-    ///           (_ claim-many {:the records :of ?slot :is record})]
-    ///   premise…
-    ///   ({:subject ?subject :rank ?rank} entity-from ?slot))
+    /// (deduce {:when   #{premise…
+    ///                    ({:subject ?subject :rank ?rank} entity-from ?slot)}
+    ///          :assert #{(_ claim-many {:the ranks :of ?subject :is ?rank})
+    ///                    (_ claim-many {:the records :of ?slot :is record})}})
     /// (assert (?subject relation record) :key value…
     ///   (_ claim-max {:the ranks :of ?subject :is ?rank})
     ///   ({:subject ?subject :rank ?rank} entity-from ?slot)
@@ -559,14 +559,15 @@ impl Election {
             "entity-from",
             slot.clone(),
         );
-        let kept = Syntax::Tuple(vec![
+        let kept = vec![
             of("claim-many", &self.ranks, subject, &self.rank),
             of("claim-many", &self.records, &slot, &self.record),
+        ];
+        let candidates = premises.iter().cloned().chain([slotted.clone()]).collect();
+        let candidates = Syntax::Map(vec![
+            (member_key("when"), set(candidates)),
+            (member_key("assert"), set(kept)),
         ]);
-        let candidates = std::iter::once(kept)
-            .chain(premises.iter().cloned())
-            .chain([slotted.clone()])
-            .collect();
         let elected = std::iter::once(fact(subject, relation, self.record.clone(), None))
             .chain(written(attributes))
             .chain([
@@ -576,6 +577,9 @@ impl Election {
                 apply_parts(winner.clone(), "=", self.record.clone()),
             ])
             .collect();
-        vec![apply("deduce*", candidates), rule(elected)]
+        vec![
+            crate::pattern::called(apply("deduce", vec![candidates])),
+            rule(elected),
+        ]
     }
 }
