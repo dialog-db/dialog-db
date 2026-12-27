@@ -14,6 +14,37 @@ says how to cut a release.
 
 ## Unreleased
 
+### A sum or a comparison beside the reads of a rule costs no round trip
+
+[#9999](https://github.com/dialog-db/dialog-db/pull/9999), for [#2048](https://github.com/dialog-db/dialog-db/issues/2048).
+
+A rule that reads two relations of one thing and computes of what they hold
+reads each relation once and in order, as the two reads alone do. It looked the
+second relation up for each row of the first. An optional field a rule reads
+beside another is read in order again too.
+
+What this changes for you:
+
+- `(?p :a/v ?u) (?p :b/v ?f) ({:of ?u :with ?f} math-sum ?x)` over 2,000 things
+  takes a replica that holds none of them 5 round trips where it took 16. The
+  same for a comparison of the two, for `coalesce`, for several computed steps
+  one after another, and for each of them under `unless`.
+- `(?p :a/v ?x) (?p :b/v (option ?f))` over 2,000 things takes 5 where it took
+  17.
+- Two reads of one thing take one round trip less than they did, over few
+  things and many.
+- Where few of the things have the relation a rule reads first, a rule that
+  also computes may fetch one block more than it did, in no more round trips.
+- A rule that compares with a constant, `(?x < 4000)`, reads as before.
+- The rows are the same, and may come in another order.
+
+Why: what is computed of a row asks the store nothing, so it is no reason to
+read row by row.
+
+#### Compatibility and migration
+
+Nothing stored is rewritten, and no result differs.
+
 ### A constant that several claims of one name hold is refused with advice that works
 
 [#2081](https://github.com/dialog-db/dialog-db/pull/2081), for [#1187](https://github.com/dialog-db/dialog-db/issues/1187).

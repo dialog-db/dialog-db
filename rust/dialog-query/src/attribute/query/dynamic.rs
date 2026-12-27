@@ -523,6 +523,15 @@ impl DynamicAttributeQuery {
         if !self.walks_in_order(variable, row) {
             return Ok(true);
         }
+        self.may_be_derived(env).await
+    }
+
+    /// Whether a rule may answer this read with rows that are not stored
+    /// under what it scans.
+    pub(crate) async fn may_be_derived<Env>(&self, env: &Env) -> Result<bool, EvaluationError>
+    where
+        Env: Provider<DerivesRelation> + ConditionalSync,
+    {
         match self.reach() {
             Some(reach) => Provider::<DerivesRelation>::execute(env, reach).await,
             None => Ok(false),

@@ -1468,6 +1468,14 @@ impl<'a> QueryEnv<'a> {
         }
     }
 
+    /// Whether a scan of `input` reads the line at `index`: every line, unless
+    /// it names one layer.
+    fn reads_line(&self, input: &Selector<Constrained>, index: usize) -> bool {
+        input
+            .layer()
+            .is_none_or(|layer| *layer == self.line_layer(index))
+    }
+
     /// Whether `layer`'s writes are bound for the line at `index`: the
     /// primary's writes, which name no layer, for the first line, and a
     /// share for the line its layer names. A staged retraction hides a
@@ -2819,7 +2827,9 @@ enum Group {
 }
 
 // A range-size estimate for the planner's merge-versus-fold choice:
-// the range's edge paths per line, summed. The `Changes` overlay is not
+// the range's edge paths per line, summed, over the lines the selector
+// reads: another line's blocks would be read for nothing, and its facts
+// counted into a range the scan never walks. The `Changes` overlay is not
 // consulted (small, and irrelevant to the order-of-magnitude answer a
 // strategy heuristic needs). Summing lines is an upper bound — a fact
 // on two lines counts twice — which is the safe direction for a "how
@@ -2833,8 +2843,14 @@ impl Provider<Estimate> for QueryEnv<'_> {
     ) -> Result<Option<u64>, DialogCorpusError> {
         let mut total: Option<u64> = None;
         let env: &dyn TreeEnv = self.env;
-        let estimates = of_each(&self.sources, |_, source| {
-            crate::Select::from_view(source.as_view(), input.clone()).estimate(env)
+        let input = &input;
+        let estimates = of_each(&self.sources, async |line, source| {
+            if !self.reads_line(input, line) {
+                return Ok(None);
+            }
+            crate::Select::from_view(source.as_view(), input.clone())
+                .estimate(env)
+                .await
         });
         for estimate in estimates.await {
             if let Some(estimate) = estimate? {
@@ -2852,7 +2868,10 @@ impl Provider<AtHand> for QueryEnv<'_> {
         if !self.fetches() {
             return true;
         }
-        for source in &self.sources {
+        for (line, source) in self.sources.iter().enumerate() {
+            if !self.reads_line(&input, line) {
+                continue;
+            }
             let select = crate::Select::from_view(source.as_view(), input.clone());
             if !select.at_hand(self.env as &dyn TreeEnv).await {
                 return false;
