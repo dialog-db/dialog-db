@@ -1,8 +1,8 @@
 diff --git a/rust/dialog-notation/tests/view.rs b/rust/dialog-notation/tests/view.rs
-index bdaba679e..bb6fd16a4 100644
+index 34aba81a2..5e183cd12 100644
 --- a/rust/dialog-notation/tests/view.rs
 +++ b/rust/dialog-notation/tests/view.rs
-@@ -4025,3 +4025,141 @@ async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
+@@ -4930,3 +4930,148 @@ async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
      }
      Ok(())
  }
@@ -19,6 +19,7 @@ index bdaba679e..bb6fd16a4 100644
 +    (claim (:s/name text) {:the :xyz.s/name :cardinality :one})
 +    (claim (:s/has* entity) :xyz.s/has)
 +    (claim (:s/tag* text) :xyz.s/tag)
++    (claim (:s/kind text) {:the :xyz.s/kind :cardinality :one})
 +    (claim (:s/log {text entity}) {:the :xyz.s.log :cardinality :one})
 +    (claim (:s/view {:html any}) {:the :xyz.s/view})"#;
 +const ASK: &str = "(select (page:1 :s/view {:html ?view}))";
@@ -44,6 +45,9 @@ index bdaba679e..bb6fd16a4 100644
 +    let own = self.n; let hops = [1, 1, 2, 2, 3][r.n(5)]; let mut at = from; let loose = r.n(12) == 0;
 +    for h in 0..hops { let next = self.new(true); match r.n(8) { _ if loose && h == 0 => {} 0 | 1 | 2 => self.ps.push(("has", at, None, next)), 3 => self.ps.push(("has", next, None, at)), 4 => self.ps.push(("by", at, None, next)), 5 => self.ps.push(("by", next, None, at)), 6 => { let t = self.new(false); self.ps.push(("tag", at, None, t)); self.ps.push(("tag", next, None, t)); if r.n(4) == 0 { row.shows.push(t); } else { hidden.push(t); } } _ => { let k = self.new(false); self.ps.push(("log", at, Some(k), next)); if row.key.is_none() && r.n(3) > 0 { row.key = Some(k); } else { hidden.push(k); } } } at = next; line.push(next); if h + 1 < hops && r.n(4) == 0 { row.shows.push(next); } else if h + 1 < hops { hidden.push(next); } }
 +    match r.n(4) { 0 => row.shows.push(at), 1 => { row.shows.push(at); let n = self.new(false); self.ps.push(("name", at, None, n)); row.shows.push(n); } 2 => { let n = self.new(false); self.ps.push(("name", at, None, n)); row.shows.push(n); hidden.push(at); } _ => { let n = self.new(false); self.ps.push(("tag", at, None, n)); row.shows.push(n); hidden.push(at); } }
++    if env("ZY_SECOND", 0) == 1 { // one more premise between two things that one joins already, a hidden one most often
++      let new: Vec<P> = self.ps.iter().copied().filter(|p| ["has", "by", "one"].contains(&p.0) && p.3 >= own && self.ents.contains(&p.3) || ["has", "by"].contains(&p.0) && p.1 >= own && self.ents.contains(&p.3)).collect();
++      if !new.is_empty() && r.n(3) > 0 { let p = new[r.n(new.len())]; let rel = ["has", "by"][r.n(2)]; let q = if r.n(2) == 0 { (rel, p.1, None, p.3) } else { (rel, p.3, None, p.1) }; if !self.ps.contains(&q) { self.ps.push(q); } } }
 +    if r.n(3) == 0 { // a second way, or a condition
 +      let es: Vec<usize> = line.iter().copied().filter(|x| self.ents.contains(x)).collect(); let a = es[r.n(es.len())]; let b = es[r.n(es.len())]; if a != b { let rel = ["has", "by"][r.n(2)]; self.ps.push((rel, a, None, b)); } else { let z = self.new(r.n(2) == 0); if self.ents.contains(&z) { self.ps.push((["has", "by"][r.n(2)], a, None, z)); } else { self.ps.push(("tag", a, None, z)); } hidden.push(z); } }
 +    if loose { if !self.ps.iter().any(|p| p.1 == own || p.3 == own) { let n = self.new(false); self.ps.push(("name", own, None, n)); } }
@@ -126,7 +130,10 @@ index bdaba679e..bb6fd16a4 100644
 +          let (mut b, w) = c.say(&names); b.push(w); let t = b.join(" "); let (g, _) = run(b).await; if bad(&g) { continue }
 +          let (have, _) = got(&base); let (less, _) = got(&g); let dir: String = pick[..pick.len() - 1].iter().map(|i| format!("/{i}")).collect(); let e = BTreeSet::new();
 +          // the rows that held the list, and every row above them
-+          let mut path = dir.clone(); loop { let (x, y) = (have.get(&path).unwrap_or(&e), less.get(&path).unwrap_or(&e)); if y.iter().any(|l| !x.contains(l)) { notes.push(format!("PEEL {path} gives {g} for {t}")); break } match path.rfind('/') { Some(i) => path.truncate(i), None => break } } } }
++          let mut path = dir.clone(); loop { let (x, y) = (have.get(&path).unwrap_or(&e), less.get(&path).unwrap_or(&e)); if y.iter().any(|l| !x.contains(l)) { notes.push(format!("PEEL {path} gives {g} for {t}")); break } match path.rfind('/') { Some(i) => path.truncate(i), None => break } }
++          // the lists that stood beside it, in the rows that stand in both
++          for (i, now) in (0..).map(|i| (i, if i < last { i } else { i + 1 })).take(8) { let (a, b) = (format!("{dir}/{now}"), format!("{dir}/{i}")); let cut = |all: &BTreeMap<String, BTreeSet<Vec<String>>>, p: &str, other: &BTreeMap<String, BTreeSet<Vec<String>>>| -> BTreeMap<String, BTreeSet<Vec<String>>> { all.iter().filter(|(k, _)| **k == p || k.starts_with(&format!("{p}/"))).map(|(k, v)| (k[p.len()..].to_string(), v.iter().filter(|l| other.get(&dir).is_some_and(|rows| rows.iter().any(|r| l.starts_with(r)))).cloned().collect())).filter(|(_, v): &(String, BTreeSet<Vec<String>>)| !v.is_empty()).collect() };
++            if cut(&have, &a, &less) != cut(&less, &b, &have) { notes.push(format!("ALONE {a} gives {g} for {t}")); break } } } }
 +      if let Some(x) = v.root.kids[0].shows.last().copied() { // a count of what the first list shows last, beside it
 +        let (mut b, w) = v.say(&names); b.push(w.replacen("[:main", &format!("[:main [:i (count ?{})]", names[x]), 1)); let t = b.join(" "); let (g, _) = run(b).await;
 +        if bad(&g) { if !bad(&base) { notes.push(format!("COUNT gives {g} for {t}")); } } else if bad(&base) { notes.push(format!("COUNT gives {g} for {t}")); } else if g.is_empty() || base.is_empty() { if g != base { notes.push(format!("COUNTPAGE gives {g} for {t}")); } } else {

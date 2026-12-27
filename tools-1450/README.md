@@ -27,3 +27,24 @@ For bodies of your own, one line of facts and then one body a line, blocks parte
     ZY_FILE=$PWD/tools-1450/cases.txt cargo test -p dialog-notation --test suite zy_file -- --nocapture
 
 `cases.txt` holds the faults found at ee1866553 and what is near them, six blocks. `python3 tools-1450/compare.py here.txt before.txt` compares two runs over the same seeds.
+
+## Pages in shapes the generator does not draw
+
+`shapes.py` and `pairs.py` draw them through `zy_file`. Build the suite with the
+patch, copy its binary to `tools-1450/suite` (or name it in `BIN`), and run them
+from the root of the checkout, or name the crate's folder in `CRATE`:
+
+    python3 tools-1450/shapes.py SEED ROUNDS
+    python3 tools-1450/pairs.py SEED ROUNDS          # HIDDEN=1 for the shapes with a hidden step
+
+`shapes.py` compares each page with an answer worked out from the facts
+(`WRONG`), in up to 24 orders of its premises (`ORDER`), with a condition of
+each thing that all of them meet (`CONDITION`), and with a list beside it that
+shares nothing with it (`BESIDE`). Two of its notes are its own mistakes: `one
+list in two places` leaves `?b` unwritten, which is a condition of `?a`, and
+`keyed three deep` takes a key from no map and is refused.
+
+`pairs.py` ties each two variables of a page once, by a relation or by its
+`unless`, and prints where an order or a condition that all meet moves the page.
+At db12b8cf3 only an `unless` between two lists beside each other does, where one
+is reached through a determined thing that the page does not write.
