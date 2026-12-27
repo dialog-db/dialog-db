@@ -1196,8 +1196,26 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        if let Err(errors) = super::closure::self_held(&premises) {
-            refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
+        // A form that is closed below, or as a select is lowered, is refused
+        // there where its equalities cannot hold together. Any other, a
+        // view's, is refused here.
+        let of_a_fact = operand.items.first().is_some_and(is_fact);
+        let closed = match tree.word() {
+            Some("select" | "deduce" | EFFECT) => true,
+            Some(WHILE) => of_a_fact,
+            Some("induce") => !of_a_fact,
+            _ => false,
+        };
+        match super::closure::self_held(&premises) {
+            Ok(()) if closed => {}
+            Ok(()) => {
+                if let Err(errors) = super::closure::contradicted(&premises) {
+                    contradicted.extend(errors.into_iter().map(|error| (at, error)));
+                }
+            }
+            Err(errors) => {
+                refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
+            }
         }
     }
     // A list or a record equated to a variable, `([:h1 ?t] = ?h)`, is read as the

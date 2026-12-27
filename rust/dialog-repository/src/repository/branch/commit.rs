@@ -467,7 +467,7 @@ where
             // `VersionMismatch` any other stale write gets, so the caller
             // refreshes and retries against the fresh snapshot.
             Outcome::Unchanged(base) => {
-                super::resolve_readable(&branch.revision, env).await?;
+                super::resolve_readable(&branch.revision, branch.shown(), env).await?;
                 let actual = branch.revision.edition().map(|edition| edition.version);
                 if actual != base_version {
                     return Err(PublishError::VersionMismatch {
@@ -482,7 +482,8 @@ where
         };
 
         branch.save_dropped::<_, CommitError>(env).await?;
-        if let Err(lost) = head.publish(revision.clone(), env).await {
+        let moved = |landed: &mut dyn FnMut()| branch.shown().moved(&revision, landed);
+        if let Err(lost) = head.publish_as(revision.clone(), env, moved).await {
             return match (lost, merging) {
                 (lost @ PublishError::VersionMismatch { .. }, Some(base)) => {
                     merge_with_winner(branch, base, revision, lost, env).await
