@@ -265,8 +265,21 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
         retract: Vec::new(),
         keys: core.keys.clone(),
     };
-    let demanded = demands(core, relations);
-    let guards = guards(core, relations);
+    // A head that elects writes one of its candidates, so each is judged, as
+    // the head without its fold is.
+    let judged = Core {
+        assert: core
+            .assert
+            .iter()
+            .map(|member| Member {
+                form: super::concluded(&member.form),
+                ..member.clone()
+            })
+            .collect(),
+        ..core.clone()
+    };
+    let demanded = demands(&judged, relations);
+    let guards = guards(&judged, relations);
     // What each premise of `:when` that reads a claim is a value of.
     let mut read_as: Vec<(usize, Type)> = Vec::new();
     // A number written out that a comparison sets against a variable read
@@ -347,7 +360,7 @@ fn resolve_given(core: &Core, relations: &Relations, judge: Judged) -> Result<Re
                     bound: &demanded.bound,
                     read_as: &read_as,
                 };
-                written_misfits(core, &mut primitive.when, &guards, relations)
+                written_misfits(&judged, &mut primitive.when, &guards, relations)
             }
             Err(refusals) => refusals,
         },
