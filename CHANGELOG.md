@@ -2332,7 +2332,7 @@ finish reading.
 
 ### A commit lands on a head whose revision record cannot be read
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#2009](https://github.com/dialog-db/dialog-db/issues/2009).
+[#2020](https://github.com/dialog-db/dialog-db/pull/2020), for [#2009](https://github.com/dialog-db/dialog-db/issues/2009).
 
 A commit reads the record of the revision it stands on, to carry its skip links
 along. Where a peer had published a head whose record cannot be read, a replica
