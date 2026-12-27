@@ -38,7 +38,7 @@ fn relation(at: usize, of: usize) -> usize {
 
 fn claims() -> String {
     (0..HELD).fold(String::new(), |mut claims, at| {
-        let _ = writeln!(claims, "(claim :k{at}/v* :the app.k{at}/v :as text)");
+        let _ = writeln!(claims, "(claim :k{at}/v :the app.k{at}/v :as text)");
         claims
     })
 }

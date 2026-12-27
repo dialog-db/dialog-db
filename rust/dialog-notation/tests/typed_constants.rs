@@ -19,7 +19,7 @@ const CLAIMS: &str = "(claim :c/one :the xyz.c/one :as any)
     (claim :c/two :the xyz.c/two :as any)
     (claim :c/two :the xyz.c/words :as text)
     (claim :c/r :the xyz.c/r :as {:m any})
-    (claim :out/v* :the xyz.out/v :as any)
+    (claim :out/v :the xyz.out/v :as any)
     (claim :k/v :the xyz.k/v :as {:v any})";
 
 /// What `text` is refused with beside [`CLAIMS`]; `None` where it is not.
