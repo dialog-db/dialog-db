@@ -362,3 +362,99 @@ async fn it_compares_the_trips_after_a_write_into_the_primary() -> Result<()> {
     }
     Ok(())
 }
+
+/// Two replicas hold the same and poll the same query, one with the watch
+/// on the layers' rules and one without: the trips each waits after each
+/// thing that can arrive, after a pull of the primary and after a sync.
+#[dialog_common::test]
+async fn it_compares_the_trips_of_each_arrival() -> Result<()> {
+    use crate::repository::branch::subscription::WATCH_ON;
+    use Arrives::*;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::Ordering::SeqCst;
+    for count in [1usize, 10, 40] {
+        for arrives in [Nothing, OneLayer, AllLayers, RuleInOne, LayerRead] {
+            for synced in [false, true] {
+                let mut cold: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+                let mut warm: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+                for run in 0..3u64 {
+                    let seed = Seed::new(1_712_000 + count as u64 * 100 + run);
+                    let _entropy = seed.entropy();
+                    let mut all = apart(&seed, volatile_peers(&seed, 3).await).await?;
+                    let (c, b, a) = (all.remove(2), all.remove(1), all.remove(0));
+                    let layers: Vec<Entity> = (0..count).map(layer).collect();
+                    let mut declared = Changes::new();
+                    for layer in &layers {
+                        LayerDeclaration::new(layer.clone(), LayerType::Branch)
+                            .assert(&mut declared);
+                    }
+                    a.commit(declared).await?;
+                    a.stack.repoint(&a.operator).await?;
+                    write(&a, &layers, filler()?).await?;
+                    write(&a, &[notes()], filler()?).await?;
+                    a.sync(Download::MinimalRanges).await?;
+                    b.pull().await?;
+                    c.pull().await?;
+                    let mut with = b.stack.subscription(derived()?);
+                    let mut without = c.stack.subscription(derived()?);
+                    WATCH_ON.store(true, SeqCst);
+                    with.poll(&b.operator).await?;
+                    WATCH_ON.store(false, SeqCst);
+                    without.poll(&c.operator).await?;
+                    for round in 0..5 {
+                        let mut facts = Changes::new();
+                        for id in 0..5 {
+                            let of = format!("do:p{run}-{round}-{id}").parse()?;
+                            let is = Value::String("y".into());
+                            facts.associate("doc/filler".parse()?, of, is, Cardinality::One);
+                        }
+                        match arrives {
+                            Nothing | Primary => {}
+                            OneLayer => write(&a, &layers[..1], facts).await?,
+                            AllLayers => write(&a, &layers, facts).await?,
+                            LayerRead => write(&a, &[notes()], facts).await?,
+                            RuleInOne => {
+                                let concept = |the: &str| serde_json::json!({ "with": { "v": { "the": the, "as": "boolean:" } } });
+                                let var = |name: &str| serde_json::json!({ "?": { "name": name } });
+                                let rule: dialog_query::DeductiveRule =
+                                    serde_json::from_value(serde_json::json!({
+                                        "deduce": concept("doc/r"),
+                                        "when": [{
+                                            "assert": concept(&format!("doc/base{round}")),
+                                            "where": { "this": var("this"), "v": var("v") }
+                                        }]
+                                    }))?;
+                                let placed = rule.at(layers[0].clone());
+                                let transaction = a.stack.transaction().assert(placed);
+                                transaction.commit().publish().perform(&a.operator).await?;
+                            }
+                        }
+                        a.sync(Download::MinimalRanges).await?;
+                        let mut waited = Vec::new();
+                        for (on, at, live) in [(true, &b, &mut with), (false, &c, &mut without)] {
+                            if synced {
+                                at.sync(Download::MinimalRanges).await?;
+                            } else {
+                                let pull = at.stack.primary().pull(Download::MinimalRanges);
+                                pull.perform(&at.operator).await?;
+                            }
+                            WATCH_ON.store(on, SeqCst);
+                            let env = Counting::new(at.operator.clone());
+                            let (polled, rounds) =
+                                env.rounds(Order::Together, live.poll(&env)).await;
+                            polled?;
+                            waited.push(rounds.len());
+                        }
+                        let counts = if round == 0 { &mut cold } else { &mut warm };
+                        *counts.entry((waited[1], waited[0])).or_default() += 1;
+                    }
+                }
+                WATCH_ON.store(true, SeqCst);
+                println!(
+                    "EACH layers={count} {arrives:?} synced={synced} (without, with): first {cold:?} later {warm:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
