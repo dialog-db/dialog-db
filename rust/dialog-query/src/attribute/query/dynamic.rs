@@ -1112,23 +1112,10 @@ impl Application for DynamicAttributeQuery {
     }
 
     fn binds(&self) -> Option<Vec<&str>> {
-        let mut names = Vec::new();
-        for name in [
-            self.the().name(),
-            self.of().name(),
-            self.is().name(),
-            self.cause().name(),
-            self.layer().name(),
-            self.deduced().name(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !names.contains(&name) {
-                names.push(name);
-            }
+        match self {
+            DynamicAttributeQuery::All(q) => q.binds(),
+            DynamicAttributeQuery::Only(q) => q.binds(),
         }
-        Some(names)
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {

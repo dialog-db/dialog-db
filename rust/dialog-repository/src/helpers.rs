@@ -1264,8 +1264,10 @@ pub enum Fault {
 
 /// What a read says of the block `name` that is not held here while the remote
 /// that has it does not answer, as a hydrating read says it.
-fn unanswered(name: &Blake3Hash) -> String {
-    format!("block {name} is not in the local archive and could not hydrate: no answer")
+fn unanswered(name: &Blake3Hash) -> dialog_effects::Rejection {
+    dialog_effects::Rejection::unavailable(format!(
+        "block {name} is not in the local archive and could not hydrate: no answer"
+    ))
 }
 
 /// A write a [`Failing`] env answers with an error.
@@ -1438,7 +1440,7 @@ where
                 (Fault::Fails, _) => storage(DialogStorageError::Storage("the disk failed".into())),
                 (Fault::Corrupt, _) | (Fault::Tampered, false) => storage(unverified()),
                 (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
-                (Fault::Away, false) => storage(DialogStorageError::Storage(unanswered(&name))),
+                (Fault::Away, false) => storage(DialogStorageError::Rejected(unanswered(&name))),
             };
             let answer: Box<dyn Any> = Box::new(answer);
             if let Ok(output) = answer.downcast::<C::Output>() {
@@ -1461,7 +1463,7 @@ where
                     storage("Retrieved bytes did not match the provided hash".into())
                 }
                 (Fault::Absent, _) | (Fault::Away | Fault::Tampered, true) => Ok(None),
-                (Fault::Away, false) => storage(unanswered(&name)),
+                (Fault::Away, false) => Err(ArchiveError::Rejected(unanswered(&name))),
             };
             let answer: Box<dyn Any> = Box::new(answer);
             if let Ok(output) = answer.downcast::<C::Output>() {
