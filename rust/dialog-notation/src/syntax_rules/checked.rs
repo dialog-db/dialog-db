@@ -16,7 +16,7 @@ use super::lower;
 use super::names::Meanings;
 use super::origin::Origins;
 use super::spelling::Kept;
-use super::stored::{applied, evaluate, saying_names, stored_by, unclaimed};
+use super::stored::{applied, evaluate, one_spelling, saying_names, stored_by, unclaimed};
 use crate::check::{self as compiler, check_forms_parsed, check_parsed};
 use crate::declare::{Declaration, DeclarationSource};
 use crate::live::Reader;
@@ -119,12 +119,15 @@ pub async fn check_written<E: Reader>(
     let known = relations(analyzer, &trees);
     let theirs = theirs.iter().map(|tree| match tree.applies() {
         Some("claim") => Ok(tree.clone()),
-        _ => saying_names(tree, &known),
+        _ => saying_names(&one_spelling(tree)?, &known),
     });
     let theirs = theirs.collect::<Result<Vec<_>, _>>()?;
     let rules = rules_of(&theirs, &from)?;
     let mut said = left_out(analyzer, &trees, &about);
-    said.extend((about.iter()).filter_map(|at| Some((*at, unclaimed(&trees[*at], &known)?))));
+    said.extend((about.iter()).filter_map(|at| {
+        let rule = one_spelling(&trees[*at]).ok()?;
+        Some((*at, unclaimed(&rule, &known)?))
+    }));
     if !said.is_empty() {
         let said = said.into_iter().map(|(at, error)| {
             let path = vec![Segment::Item(at)];
@@ -497,11 +500,19 @@ impl Own {
             .filter(|tree| tree.applies() == Some("claim"))
             .collect();
         for at in about {
-            if let Some(error) = unclaimed(&trees[at], &known) {
+            // A name an equality puts in a template is written there.
+            let rule = match one_spelling(&trees[at]) {
+                Ok(rule) => rule,
+                Err(error) => {
+                    own.refused.push(refusal(at, error));
+                    continue;
+                }
+            };
+            if let Some(error) = unclaimed(&rule, &known) {
                 own.refused.push(refusal(at, error));
                 continue;
             }
-            match stored_by(&trees[at], &claims, &known) {
+            match stored_by(&rule, &claims, &known) {
                 Ok(rule) => {
                     let taken = (analyzer.words().builtins())
                         .find(|word| rule.operators().contains(*word))

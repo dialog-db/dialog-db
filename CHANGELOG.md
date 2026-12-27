@@ -39,11 +39,17 @@ What this changes for you:
   the value was there. Read it without `(option …)`.
 - A key tied to a constant its listing cannot hold is quoted in the refusal as
   that constant and no longer as the variable.
+- A member that may be missing, tied to a constant, is that constant: `{:nick
+  (option ?n)}` beside `(?n = "Al")` reads `{:nick "Al"}`. The row refused it.
+- Two variables of a head tied to each other are one, in the row and in a
+  `concept` too, and so are two that an effect writes.
 - A pair of variables that nothing else in a map says, `(?x = ?y)`, is no
   condition, as in a row. It was refused.
 
-A number tied by `=` stays another rule than the number in place, but in a
-`concept`, and `(?n > 3)` another than `(3 < ?n)`.
+Left with its `=`, and so a rule of its own, is a number tied outside a
+`concept`, and a constant tied to a variable with a type written on it,
+`(text ?v)`, or to one the head folds, `(count ?v)`. `(?n > 3)` and `(3 < ?n)`
+are two rules, as they were.
 
 Why: how an author spells a rule is not part of what it means, and two entities
 of one rule are two rules to retract, approve and sync.

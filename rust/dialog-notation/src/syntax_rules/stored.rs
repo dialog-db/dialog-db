@@ -96,7 +96,8 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
 /// `rule` with what its equalities tie put in its place, as a rule over data
 /// is stored ([`phase::closure`]), so one rule about syntax is one rule
 /// however its author wrote it.
-fn one_spelling(rule: &Syntax) -> Result<Syntax, Error> {
+pub(super) fn one_spelling(rule: &Syntax) -> Result<Syntax, Error> {
+    let rule = &phase::closure::asking(rule);
     let written_out = rule.operand().is_some_and(|operand| {
         operand.items.is_empty() || matches!(operand.items[0], Syntax::Map(_))
     });

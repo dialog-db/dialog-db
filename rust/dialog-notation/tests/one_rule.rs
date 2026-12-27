@@ -12,10 +12,12 @@
 //! beside the map, a layer, a name, a `retract`. [`MACROS`] lists rules
 //! about syntax.
 //!
-//! This is not every spelling. Left out: folds, arithmetic (an exchanged
-//! sum, `{:of ?n :with 1}` and `{:of 1 :with ?n}`, among it), `coalesce`,
-//! `(option …)`, a constant under a key or in a list, views, a rule
-//! asserting several facts, a number read as two types, a head field named
+//! A view stores no rule, so it has no entity to hold.
+//!
+//! This is not every spelling. Left out: arithmetic (an exchanged sum, `{:of ?n :with 1}` and `{:of 1 :with ?n}`, among it), `coalesce`,
+//! a constant under a key or in a list, a rule asserting several facts, a
+//! variable a type is written on, which keeps its `=`, a number read as two
+//! types, a head field named
 //! in digits, and a body that arrives already stored, which nothing here
 //! lifts.
 
@@ -40,6 +42,7 @@ const CLAIMS: &str = "(claim (:c/b text) :xyz.c/b)
     (claim (:c/n integer) :xyz.c/n)
     (claim (:c/m integer) :xyz.c/m)
     (claim (:c/r {:x text}) {:the :xyz.c/r})
+    (claim (:c/card {:name text :nick (option text)}) :xyz.c/card)
     (claim (:c/page {:html any}) :xyz.c/page)
     (claim (:k/v* {:v text}) :xyz.k/v)
     (claim (:out/v* any) :xyz.out/v)";
@@ -188,13 +191,13 @@ const APART: &[(&str, &[&str])] = &[
     ("a number read", NUMBERS),
 ];
 
-/// The rule each `text` is, beside [`CLAIMS`].
+/// The entity of the rule `text` is, beside [`CLAIMS`].
 fn rule(text: &str) -> Result<String> {
     let checked = check(&Analyzer::new()?, &format!("{CLAIMS}\n{text}"));
     if let Some(refused) = checked.refusals().next() {
         return Err(anyhow!("{text}: {}", refused.message));
     }
-    let rules: Vec<String> = checked
+    let rules: BTreeSet<String> = checked
         .steps()
         .iter()
         .filter_map(|step| match step {
@@ -203,9 +206,10 @@ fn rule(text: &str) -> Result<String> {
             _ => None,
         })
         .collect();
-    match rules.as_slice() {
-        [rule] => Ok(rule.clone()),
-        rules => Err(anyhow!("{text}: {} rules", rules.len())),
+    // A concept that elects a value is stored as several.
+    match rules.is_empty() {
+        true => Err(anyhow!("{text}: no rule")),
+        false => Ok(rules.into_iter().collect::<Vec<_>>().join(" ")),
     }
 }
 
@@ -338,6 +342,143 @@ const WHOLE: &[Case] = &[
             ),
         ],
     ),
+    (
+        "a member that may be missing, tied",
+        &[
+            (
+                "(deduce (?t :out/v* ?b) %)",
+                &["(?t :c/card {:name ?b :nick \"a\"})"],
+            ),
+            (
+                "(deduce (?t :out/v* ?b) %)",
+                &["(?t :c/card {:name ?b :nick (option ?n)})", "(?n = \"a\")"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* ?b)}})",
+                &["(?t :c/card {:name ?b :nick (option ?n)})", "(\"a\" = ?n)"],
+            ),
+        ],
+    ),
+    (
+        "a fact that may be missing, tied",
+        &[
+            ("(deduce (?t :out/v* ?b) %)", &[B, "(?t :c/s \"a\")"]),
+            (
+                "(deduce (?t :out/v* ?b) %)",
+                &[B, "(?t :c/s (option ?s))", "(?s = \"a\")"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* ?b)}})",
+                &[B, "(?t :c/s (option ?s))", "(?s = \"a\")"],
+            ),
+        ],
+    ),
+    (
+        "two variables of a head tied",
+        &[
+            (
+                "(deduce (?t :out/v* {:a ?b :b ?b}) %)",
+                &[B, "(?t :c/s ?b)"],
+            ),
+            (
+                "(deduce (?t :out/v* {:a ?b :b ?s}) %)",
+                &[B, "(?t :c/s ?s)", "(?b = ?s)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* {:a ?b :b ?s})}})",
+                &[B, "(?t :c/s ?s)", "(?s = ?b)"],
+            ),
+        ],
+    ),
+    (
+        "two writes of an effect tied",
+        &[
+            (
+                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?b)))",
+                &["(?t :c/s ?b)"],
+            ),
+            (
+                "(effect (?t :c/b ?b) % (assert (?t :out/v* ?b)) (retract (?t :c/other* ?s)))",
+                &["(?t :c/s ?s)", "(?b = ?s)"],
+            ),
+        ],
+    ),
+    (
+        "a count of values of a constant",
+        &[
+            (
+                "(deduce (?t :out/v* (count ?s)) %)",
+                &["(?t :c/k :tui)", "(?t :c/other* ?s)"],
+            ),
+            (
+                "(deduce (?t :out/v* (count ?s)) %)",
+                &["(?t :c/k ?k)", "(?t :c/other* ?s)", "(?k = :tui)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* (count ?s))}})",
+                &["(?t :c/k ?k)", "(?t :c/other* ?s)", "(:tui = ?k)"],
+            ),
+            (
+                "(concept (?t :out/v* (count ?s)) %)",
+                &["(?t :c/k ?k)", "(?t :c/other* ?s)", "(:tui = ?k)"],
+            ),
+        ],
+    ),
+    (
+        "a count of the values that are a constant",
+        &[
+            (
+                "(deduce (?t :out/v* (count ?o)) %)",
+                &["(?t :c/other* ?o)", "(?o = \"a\")"],
+            ),
+            (
+                "(deduce (?t :out/v* (count ?o)) %)",
+                &["(?t :c/other* ?o)", "(\"a\" = ?o)"],
+            ),
+            (
+                "(deduce (?t :out/v* (count ?p)) %)",
+                &["(?t :c/other* ?o)", "(\"a\" = ?o)", "(?o = ?p)"],
+            ),
+            (
+                "(deduce {:when #{%} :assert #{(?t :out/v* (count ?o))}})",
+                &["(?t :c/other* ?o)", "(\"a\" = ?o)"],
+            ),
+        ],
+    ),
+    (
+        "a greatest beside the member it is of",
+        &[
+            (
+                "(concept (?t :k/last {:at (max ?n) :item ?o}) %)",
+                &["(?t :c/n ?n)", "(?t :c/other* ?o)"],
+            ),
+            (
+                "(concept (?t :k/last {:at (max ?n) :item ?i}) %)",
+                &["(?t :c/n ?n)", "(?t :c/other* ?o)", "(?o = ?i)"],
+            ),
+            (
+                "(concept (?t :k/last {:at (max ?m) :item ?o}) %)",
+                &["(?t :c/n ?n)", "(?t :c/other* ?o)", "(?m = ?n)"],
+            ),
+        ],
+    ),
+    (
+        "values gathered under a constant",
+        &[
+            (
+                "(concept (?t :k/all {:k :tui :all (distinct ?o)}) %)",
+                &[B, "(?t :c/other* ?o)"],
+            ),
+            (
+                "(concept (?t :k/all {:k ?k :all (distinct ?o)}) %)",
+                &[B, "(?t :c/other* ?o)", "(?k = :tui)"],
+            ),
+            (
+                "(concept (?t :k/all {:k ?k :all (distinct ?p)}) %)",
+                &[B, "(?t :c/other* ?o)", "(:tui = ?k)", "(?o = ?p)"],
+            ),
+        ],
+    ),
 ];
 
 /// The rules of [`WHOLE`] are one each, in whichever form.
@@ -425,7 +566,40 @@ const MACROS: &[(&str, &[&str])] = &[
             "(deduce (?f :syntax-expansion* `(app/q ?x :tui)) (?f :syntax-form `(app/p ?x)))",
         ],
     ),
+    (
+        "a key the form may leave out, asked for",
+        &[
+            "(deduce {:when #{(?f :syntax-form `(app/p {:b ?b :a :tui}))} :assert #{(?f :syntax-expansion* `(app/q ?b))}})",
+            "(deduce {:when #{(?f :syntax-form `(app/p {:b ?b :a (option ?a)})) (?a = :tui)} :assert #{(?f :syntax-expansion* `(app/q ?b))}})",
+            "(deduce (?f :syntax-expansion* `(app/q ?b)) (?f :syntax-form `(app/p {:b ?b :a (option ?a)})) (:tui = ?a))",
+        ],
+    ),
+    (
+        "a word of a type in the form read",
+        &[
+            "(deduce {:when #{(?f :syntax-form `(app/p ?n (text :tui)))} :assert #{(?f :syntax-expansion* `(app/q ?n))}})",
+            "(deduce {:when #{(?f :syntax-form `(app/p ?n (text ?v))) (?v = :tui)} :assert #{(?f :syntax-expansion* `(app/q ?n))}})",
+        ],
+    ),
 ];
+
+/// Code concluded as data, `'(app/x ?b)`, says no variable of the rule's, so
+/// what the rule ties to one of that name changes nothing of it.
+#[dialog_common::test]
+fn it_puts_nothing_into_quoted_code() -> Result<()> {
+    let mut entities = BTreeSet::new();
+    for text in [
+        "(deduce (?t :out/v* '(app/x ?b)) (?t :c/b \"a\"))",
+        "(deduce (?t :out/v* '(app/x ?b)) (?t :c/b ?b) (?b = \"a\"))",
+        "(deduce {:when #{(\"a\" = ?b) (?t :c/b ?b)} :assert #{(?t :out/v* '(app/x ?b))}})",
+    ] {
+        entities.insert(rule(text)?);
+    }
+    assert_eq!(entities.len(), 1, "{entities:?}");
+    let other = rule("(deduce (?t :out/v* '(app/x \"a\")) (?t :c/b \"a\"))")?;
+    assert!(!entities.contains(&other));
+    Ok(())
+}
 
 /// A rule about syntax is one entity in every spelling, as one over data is.
 #[dialog_common::test]

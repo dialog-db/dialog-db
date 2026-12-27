@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::primitive::OPTIONAL;
+use crate::primitive::{OPTIONAL, QUASIQUOTE, QUOTE};
 use crate::syntax::{Parameters, Syntax};
 
 /// The variable under `term`, when it is written under `(:optional …)`.
@@ -229,6 +229,12 @@ fn closed_keeping(
     held_by_itself(body, &mut classes, &consumed)?;
     let mut types = types_asserted(body);
     types_written(head, &mut types);
+    // What a rule's head folds, `(count ?v)`, is a variable its body binds,
+    // so it stays one, and the `=` beside it.
+    let mut folded = Vec::new();
+    if keep != Keep::ReadNumbers {
+        folds(head, &mut folded);
+    }
     // The variables each `unless` types.
     let within: Vec<Vec<String>> = body
         .iter()
@@ -260,7 +266,8 @@ fn closed_keeping(
         // a comparison or formula it is compared as written.
         let read = keep != Keep::ReadNumbers
             || members.iter().any(|member| read_by_a_read.contains(member));
-        let typed = types.iter().any(|(name, _)| members.contains(name));
+        let typed = types.iter().any(|(name, _)| members.contains(name))
+            || folded.iter().any(|name| members.contains(name));
         let constant = classes
             .constant(&root)
             .filter(|constant| !typed && !(keep_numbers && read && number(constant)));
@@ -292,22 +299,6 @@ fn closed_keeping(
         }
         let into = match constant {
             Some(constant) => constant.clone(),
-            // Two head parameters tied are left as written: one head
-            // parameter for the two changes the head.
-            None if heads.len() > 1 => {
-                for (at, premise) in body.iter().enumerate() {
-                    if consumed[at]
-                        && equated(premise).is_some_and(|(this, is)| {
-                            [this, is].iter().any(|side| {
-                                matches!(side, Syntax::Variable(name) if members.contains(name))
-                            })
-                        })
-                    {
-                        consumed[at] = false;
-                    }
-                }
-                continue;
-            }
             // A head parameter keeps its name; otherwise a variable
             // naming a read's layer does, so a refusal of that read's
             // layer names the variable its author wrote there.
@@ -325,7 +316,7 @@ fn closed_keeping(
             }
         }
     }
-    let head = crate::pattern::replaced(head, &becomes);
+    let head = put(head, &becomes, true);
     let body = body
         .iter()
         .zip(&within)
@@ -348,7 +339,7 @@ fn closed_keeping(
                     false => (name.clone(), into.clone()),
                 })
                 .collect();
-            let premise = crate::pattern::replaced(premise, &becomes);
+            let premise = put(premise, &becomes, premise.applies() != Some("unless"));
             let premise = match equated(&premise) {
                 Some((constant @ Syntax::Constant(_), variable)) if turned.contains(&at) => {
                     equality(variable, constant)
@@ -359,6 +350,127 @@ fn closed_keeping(
         })
         .collect();
     Ok((head, body))
+}
+
+/// `tree` with each variable `given` names put in by what it names. What
+/// stands after `'` is data and holds no variable. A value that may be
+/// missing, `(option ?v)`, whose variable is a constant is there, so where
+/// `there` the mark goes with the variable: `:nick (option ?n)` beside
+/// `(?n = "Al")` is `:nick "Al"`. Within a backtick `(option …)` is what the
+/// template or the pattern says, and stays.
+fn put(tree: &Syntax, given: &BTreeMap<String, Syntax>, there: bool) -> Syntax {
+    let each = |part: &Syntax| put(part, given, there);
+    match tree {
+        Syntax::Variable(name) => given.get(name).cloned().unwrap_or_else(|| tree.clone()),
+        Syntax::Application(operator, operand) => {
+            if tree.applies() == Some(QUOTE) {
+                return tree.clone();
+            }
+            if there
+                && let Some(Syntax::Variable(name)) = crate::phase::option(tree)
+                && let Some(constant @ Syntax::Constant(_)) = given.get(name)
+            {
+                return constant.clone();
+            }
+            let there = there && tree.applies() != Some(QUASIQUOTE);
+            let each = |part: &Syntax| put(part, given, there);
+            Syntax::Application(
+                Box::new(each(operator)),
+                Parameters {
+                    items: operand.items.iter().map(each).collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| (label.clone(), each(term)))
+                        .collect(),
+                },
+            )
+        }
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (each(key), each(value)))
+                .collect(),
+        ),
+        Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(each).collect()),
+        other => other.clone(),
+    }
+}
+
+/// `rule`, a rule about syntax, with the mark taken off each key its patterns
+/// say may be left out, `:a (option ?a)`, whose variable an equality of its
+/// own premises names, `(?a = :tui)`: such a premise holds of no form without
+/// the key, so the rule asks for it. Said of the pattern, it stands when the
+/// equality is closed away.
+pub(crate) fn asking(rule: &Syntax) -> Syntax {
+    fn held(tree: &Syntax, named: &BTreeSet<String>) -> Syntax {
+        if tree.applies() == Some(QUOTE) {
+            return tree.clone();
+        }
+        if let Some(inner @ Syntax::Variable(name)) = crate::phase::option(tree)
+            && named.contains(name)
+        {
+            return inner.clone();
+        }
+        let each = |part: &Syntax| held(part, named);
+        match tree {
+            Syntax::Application(operator, operand) => Syntax::Application(
+                Box::new(each(operator)),
+                Parameters {
+                    items: operand.items.iter().map(each).collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| (label.clone(), each(term)))
+                        .collect(),
+                },
+            ),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (each(key), each(value)))
+                    .collect(),
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(each).collect()),
+            other => other.clone(),
+        }
+    }
+    let asked = |premises: &mut dyn Iterator<Item = &mut Syntax>| {
+        let premises: Vec<&mut Syntax> = premises.collect();
+        let named: BTreeSet<String> = premises
+            .iter()
+            .filter_map(|premise| equated(premise))
+            .flat_map(|(this, is)| [this, is])
+            .filter_map(|side| match side {
+                Syntax::Variable(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        for premise in premises {
+            if premise.applies() != Some("unless") {
+                *premise = held(premise, &named);
+            }
+        }
+    };
+    let mut rule = rule.clone();
+    let Syntax::Application(_, operand) = &mut rule else {
+        return rule;
+    };
+    let when = match operand.items.as_mut_slice() {
+        [] => operand.terms.get_mut("when"),
+        [Syntax::Map(entries)] => entries
+            .iter_mut()
+            .find(|(key, _)| key.as_label() == Some("when"))
+            .map(|(_, when)| when),
+        [_, premises @ ..] => {
+            asked(&mut premises.iter_mut());
+            None
+        }
+    };
+    if let Some(Syntax::Map(members)) = when {
+        asked(&mut members.iter_mut().map(|(_, member)| member));
+    }
+    rule
 }
 
 /// The variables the reads in `tree` read where they must hold, within
@@ -800,9 +912,11 @@ fn types_asserted(body: &[Syntax]) -> Vec<(String, &Syntax)> {
 }
 
 /// Into `found`, each variable `tree` types, `(text ?v)`, `(any ?v)` or
-/// `([:done :todo] ?v)`, with the type as it is written.
+/// `([:done :todo] ?v)`, with the type as it is written. After a backtick or
+/// a `'` such a form is syntax, and types nothing.
 fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
     match tree {
+        Syntax::Application(..) if matches!(tree.applies(), Some(QUASIQUOTE | QUOTE)) => {}
         Syntax::Application(operator, operand) => {
             if let [Syntax::Variable(name)] = operand.items.as_slice()
                 && operand.terms.is_empty()
@@ -820,6 +934,29 @@ fn types_written<'a>(tree: &'a Syntax, found: &mut Vec<(String, &'a Syntax)>) {
             .iter()
             .for_each(|(_, value)| types_written(value, found)),
         Syntax::Tuple(items) => items.iter().for_each(|item| types_written(item, found)),
+        _ => {}
+    }
+}
+
+/// Into `found`, each variable `head` folds, `(count ?v)` or `(max ?v)`.
+fn folds(head: &Syntax, found: &mut Vec<String>) {
+    match head {
+        Syntax::Application(_, operand) => {
+            if matches!(
+                head.applies(),
+                Some("count" | "distinct" | "list" | "max" | "min")
+            ) && let Some(Syntax::Variable(name)) = operand.items.first()
+            {
+                found.push(name.clone());
+            }
+            if !matches!(head.applies(), Some(QUASIQUOTE | QUOTE)) {
+                for part in operand.items.iter().chain(operand.terms.values()) {
+                    folds(part, found);
+                }
+            }
+        }
+        Syntax::Map(entries) => entries.iter().for_each(|(_, value)| folds(value, found)),
+        Syntax::Tuple(items) => items.iter().for_each(|item| folds(item, found)),
         _ => {}
     }
 }

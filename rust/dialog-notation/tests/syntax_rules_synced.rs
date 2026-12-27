@@ -11,7 +11,7 @@ use dialog_credentials::{Credential, SignerCredential};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_notation::apply::Installation;
-use dialog_notation::phase::{Macro, Refusal};
+use dialog_notation::phase::{self, Macro, Refusal};
 use dialog_notation::syntax_rules::{
     Approvals, Rules, StoredRules, check, check_forms, check_trees, expand_stored, stored, told,
 };
@@ -1354,23 +1354,44 @@ async fn it_asks_of_a_key_that_may_be_missing_by_a_stored_rule() -> Result<()> {
         "(app/p {:b 1})",
         "(app/p {:b 1 :a 1})",
         "(app/p {:b 1 :a 2})",
+        "(app/p {:b 1 :a :tui})",
+        "(app/p {:b 1 :a \"x\"})",
+        "(app/p {:b 1 :a true})",
+        "(app/p {:b 1 :c 1})",
+        "(app/p {:b 1 :a 2 :c 2})",
+        "(app/p {:b 1 :a 2 :c 1})",
+        "(app/p {})",
     ])?;
-    let rule = tree(
-        "(deduce {:when   #{(?f :syntax-form `(app/p {:b ?b :a (option ?a)})) (?a = 1)}
-                  :assert #{(?f :syntax-expansion* `(app/out ?b))}})",
-    )?;
-    let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
-    let there = expand_stored(
-        &forms,
-        &mut branch.syntax_rules(),
-        &Approvals::default(),
-        &reader,
-    )
-    .await?;
-    let here = Rules::of(&[rule])?.expand(&forms, &reader).await?;
-    for (given, by) in [(&there.forms, "stored"), (&here, "written")] {
-        let given: Vec<bool> = given.iter().map(Result::is_ok).collect();
-        assert_eq!(given, [false, true, false], "{by}");
+    let one = "{:b ?b :a (option ?a)}";
+    let two = "{:b (option ?b) :a (option ?a) :c (option ?c)}";
+    for (parts, tie, fit) in [
+        (one, "(?a = 1)", vec![1]),
+        (one, "(?a = :tui)", vec![3]),
+        (one, "(:tui = ?a)", vec![3]),
+        (one, "(?a = \"x\")", vec![4]),
+        (one, "(?a = true)", vec![5]),
+        (one, "(?a = ?b)", vec![1]),
+        (one, "(?a = ?a)", vec![1, 2, 3, 4, 5]),
+        (two, "(?a = ?c)", vec![7]),
+        (two, "(?a = ?c) (?a = ?b)", vec![]),
+    ] {
+        let rule = tree(&format!(
+            "(deduce {{:when   #{{(?f :syntax-form `(app/p {parts})) {tie}}}
+                       :assert #{{(?f :syntax-expansion* `(app/out 1))}}}})"
+        ))?;
+        let (reader, branch) = replica(vec![stored(&rule, &[])?]).await?;
+        let there = expand_stored(
+            &forms,
+            &mut branch.syntax_rules(),
+            &Approvals::default(),
+            &reader,
+        )
+        .await?;
+        let here = Rules::of(&[rule])?.expand(&forms, &reader).await?;
+        for (given, by) in [(&there.forms, "stored"), (&here, "written")] {
+            let given: Vec<usize> = (0..forms.len()).filter(|at| given[*at].is_ok()).collect();
+            assert_eq!(given, fit, "{parts} {tie}, {by}");
+        }
     }
     Ok(())
 }
@@ -2215,5 +2236,73 @@ async fn it_sets_aside_a_stored_rule_with_a_formula_it_has_none_of() -> Result<(
     }
     let kept = held(branch, "dialog.rule/source", writer).await?;
     assert!(kept.is_empty(), "{kept:?}");
+    Ok(())
+}
+
+/// A rule of a map as it was stored before its equalities were closed away,
+/// `=` among its premises and the tied variable in its head. Its text is
+/// refused now, and that says nothing of what is stored: it answers where the
+/// value is there, on the replica that holds it and on one it is synced to.
+#[dialog_common::test]
+async fn it_answers_by_a_stored_rule_whose_text_is_now_refused() -> Result<()> {
+    let claims = "(claim (:a/n natural) :xyz.a/n) (claim (:out/r* any) :xyz.out/r)";
+    let origin = Origin::new().await?;
+    let mut author = Analyzer::new()?;
+    let facts = format!(
+        "{claims} (assert (z:1 :a/n 4)) (claim (:a/t text) :xyz.a/t) (assert (z:1 :a/t \"1\")) (assert (z:2 :a/t \"2\"))"
+    );
+    run(&mut author, &origin.branch, &facts, &origin.writer).await?;
+
+    let refused = check(
+        &author,
+        &origin.branch,
+        "(deduce {:when #{(?p :a/t ?t) (?p :a/n (option ?v)) (?v = ?w)} :assert #{(?p :out/r* ?w)}})",
+        &origin.writer,
+    )
+    .await?;
+    assert!(
+        (refused.refusals()).any(|said| said.message.contains("only an optional premise binds")),
+        "{:?}",
+        refused.diagnostics()
+    );
+
+    let form = "(deduce {:when #{(_ claim-one {:the :xyz.a/t :of ?p :is (text ?t)})
+                                 (_ claim-one {:the :xyz.a/n :of ?p :is (option (natural ?v))})
+                                 (?v = ?w)}
+                         :assert #{(_ claim-many {:the :xyz.out/r :of ?p :is ?w})}})";
+    let trees = phase::read(form)?;
+    let definition = phase::Definition::read(&trees[0]).map_err(|(_, error)| error)?;
+    let steps = phase::compile(&definition)?.steps;
+    let [Step::Deduce(rule)] = steps.as_slice() else {
+        bail!("{steps:?}");
+    };
+    #[allow(deprecated)]
+    (origin
+        .branch
+        .transaction()
+        .assert((**rule).clone())
+        .commit()
+        .publish())
+    .perform(&origin.writer)
+    .await?;
+
+    let ask = format!("{claims} (select (?p :out/r* ?r))");
+    let (reader, branch) = origin.replica().await?;
+    for (branch, env, on) in [
+        (&origin.branch, &origin.writer, "the one that holds it"),
+        (&branch, &reader, "the one it is synced to"),
+    ] {
+        let (_, applied) = run(&mut Analyzer::new()?, branch, &ask, env).await?;
+        assert!(
+            applied.diagnostics.is_empty(),
+            "{on}: {:?}",
+            applied.diagnostics
+        );
+        let answered = &applied.answers.forms.last().context("an answer")?.answered;
+        let Ok(rows) = answered else {
+            bail!("{on}: {answered:?}");
+        };
+        assert_eq!(rows.len(), 1, "{on}: {rows:?}");
+    }
     Ok(())
 }
