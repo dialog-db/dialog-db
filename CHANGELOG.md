@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a plain retraction of a value that is not the last says so
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+[#2088](https://github.com/dialog-db/dialog-db/pull/2088), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
 
 `(retract (item:1 :grocery/tag "dairy"))` takes nothing where "dairy" is among
 the item's tags and another tag is the last. The report of the document says
