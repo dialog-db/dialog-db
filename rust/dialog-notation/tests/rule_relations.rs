@@ -3,8 +3,8 @@
 //! sections "Patterns and expansions", "Premises beside the pattern" and
 //! "Variables an expansion introduces".
 //!
-//! A rule about syntax is a `deduce` that reads a form by `:syntax/form`
-//! and concludes what it expands to by `:syntax/expansion*`. A backtick
+//! A rule about syntax is a `deduce` that reads a form by `:syntax-form`
+//! and concludes what it expands to by `:syntax-expansion*`. A backtick
 //! holds the syntax of the pattern and of the expansion. A test is a
 //! premise. A variable that only the expansion names is new at each use,
 //! and one it names once refuses the rule.
@@ -25,8 +25,8 @@ use driven::{core, refused, shown};
 
 /// `(app/overdue ?t)` stands for a fact, the rule written with its head
 /// first.
-const OVERDUE: &str = "(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) \
-     (?f :syntax/form `(app/overdue ?t)))";
+const OVERDUE: &str = "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) \
+     (?f :syntax-form `(app/overdue ?t)))";
 
 /// The premises of a rule that has `written` as its one premise, once the
 /// rules `rules` have expanded it.
@@ -39,8 +39,8 @@ async fn premise(rules: &[&str], written: &str) -> Result<Vec<String>> {
 /// rule as the core form it is short for.
 #[dialog_common::test]
 async fn a_rule_about_syntax_is_a_deduce_of_an_expansion() -> Result<()> {
-    let long = "(deduce {:when #{(?f :syntax/form `(app/overdue ?t))} \
-         :assert #{(?f :syntax/expansion* `(?t :todo/overdue true))}})";
+    let long = "(deduce {:when #{(?f :syntax-form `(app/overdue ?t))} \
+         :assert #{(?f :syntax-expansion* `(?t :todo/overdue true))}})";
     for rule in [OVERDUE, long] {
         assert_eq!(
             premise(&[rule], "(app/overdue ?t)").await?,
@@ -70,12 +70,12 @@ fn the_spelling_before_is_no_rule_about_syntax() {
 #[dialog_common::test]
 async fn a_test_is_a_premise_beside_the_pattern() -> Result<()> {
     let rules = [
-        "(deduce (?f :syntax/expansion* `(?s ?r ?v)) \
-           (?f :syntax/form `(app/holds ?s ?r ?v)) (keyword ?r) (unless (text ?v)))",
-        "(deduce (?f :syntax/expansion* `(?s :app/said ?v)) \
-           (?f :syntax/form `(app/said ?s ?v)) (text ?v))",
-        "(deduce (?f :syntax/expansion* `(?s :app/bound ?v)) \
-           (?f :syntax/form `(app/bound ?s ?v)) (variable ?v))",
+        "(deduce (?f :syntax-expansion* `(?s ?r ?v)) \
+           (?f :syntax-form `(app/holds ?s ?r ?v)) (keyword ?r) (unless (text ?v)))",
+        "(deduce (?f :syntax-expansion* `(?s :app/said ?v)) \
+           (?f :syntax-form `(app/said ?s ?v)) (text ?v))",
+        "(deduce (?f :syntax-expansion* `(?s :app/bound ?v)) \
+           (?f :syntax-form `(app/bound ?s ?v)) (variable ?v))",
     ];
     for (written, made) in [
         ("(app/holds ?t :todo/done true)", "(?t :todo/done true)"),
@@ -99,17 +99,17 @@ async fn a_test_is_a_premise_beside_the_pattern() -> Result<()> {
 #[dialog_common::test]
 async fn a_variable_the_expansion_names_once_refuses_the_rule() -> Result<()> {
     for rule in [
-        "(deduce (?f :syntax/expansion* `(?t :todo/title ?titel)) \
-           (?f :syntax/form `(app/titled ?t ?title)))",
-        "(deduce {:when #{(?f :syntax/form `(app/titled ?t ?title))} \
-                  :assert #{(?f :syntax/expansion* `(?t :todo/title ?titel))}})",
+        "(deduce (?f :syntax-expansion* `(?t :todo/title ?titel)) \
+           (?f :syntax-form `(app/titled ?t ?title)))",
+        "(deduce {:when #{(?f :syntax-form `(app/titled ?t ?title))} \
+                  :assert #{(?f :syntax-expansion* `(?t :todo/title ?titel))}})",
     ] {
         let why = refused(rule);
         assert!(why.contains("?titel"), "{why}");
         assert!(why.contains("once"), "{why}");
     }
-    let due = "(deduce (?f :syntax/expansion* `(?t :todo/due _)) \
-           (?f :syntax/form `(app/has-due ?t)))";
+    let due = "(deduce (?f :syntax-expansion* `(?t :todo/due _)) \
+           (?f :syntax-form `(app/has-due ?t)))";
     assert_eq!(
         premise(&[due], "(app/has-due ?t)").await?,
         ["(?t :todo/due _)"]
@@ -123,16 +123,16 @@ async fn a_variable_the_expansion_names_once_refuses_the_rule() -> Result<()> {
 #[dialog_common::test]
 fn a_pattern_and_an_expansion_are_written_after_a_backtick() {
     for rule in [
-        "(deduce (?f :syntax/expansion* `(?t :todo/overdue true)) \
-           (?f :syntax/form (app/overdue ?t)))",
-        "(deduce (?f :syntax/expansion* (?t :todo/overdue true)) \
-           (?f :syntax/form `(app/overdue ?t)))",
-        "(deduce (?f :syntax/expansion* `(?t :todo/tag ?k)) \
-           (?f :syntax/form `(app/tagged ?t ?k)) \
-           (unless (?f :syntax/form (app/tagged ?any :urgent))))",
-        "(deduce (?f :syntax/expansion* \
-                    `(deduce (?g :syntax/expansion* `?output) (?g :syntax/form `?pattern))) \
-           (?f :syntax/form `(app/define ?output (source ?pattern))))",
+        "(deduce (?f :syntax-expansion* `(?t :todo/overdue true)) \
+           (?f :syntax-form (app/overdue ?t)))",
+        "(deduce (?f :syntax-expansion* (?t :todo/overdue true)) \
+           (?f :syntax-form `(app/overdue ?t)))",
+        "(deduce (?f :syntax-expansion* `(?t :todo/tag ?k)) \
+           (?f :syntax-form `(app/tagged ?t ?k)) \
+           (unless (?f :syntax-form (app/tagged ?any :urgent))))",
+        "(deduce (?f :syntax-expansion* \
+                    `(deduce (?g :syntax-expansion* `?output) (?g :syntax-form `?pattern))) \
+           (?f :syntax-form `(app/define ?output (source ?pattern))))",
     ] {
         let why = refused(rule);
         assert!(why.contains("backtick"), "{rule}: {why}");
@@ -140,17 +140,17 @@ fn a_pattern_and_an_expansion_are_written_after_a_backtick() {
 }
 
 /// "A rule says a shape its form does not have": with ``(unless (?f
-/// :syntax/form `pattern))`` a rule leaves a form of that shape to the
+/// :syntax-form `pattern))`` a rule leaves a form of that shape to the
 /// rule that is for it. A variable of that pattern binds nothing.
 #[dialog_common::test]
 async fn a_rule_leaves_a_form_of_another_shape_to_the_rule_for_it() -> Result<()> {
     for rule in [
-        "(deduce (?f :syntax/expansion* `(?t :todo/tag ?k)) \
-           (?f :syntax/form `(app/tagged ?t ?k)) \
-           (unless (?f :syntax/form `(app/tagged ?any :urgent))))",
-        "(deduce {:when #{(?f :syntax/form `(app/tagged ?t ?k)) \
-                          (unless (?f :syntax/form `(app/tagged ?any :urgent)))} \
-                  :assert #{(?f :syntax/expansion* `(?t :todo/tag ?k))}})",
+        "(deduce (?f :syntax-expansion* `(?t :todo/tag ?k)) \
+           (?f :syntax-form `(app/tagged ?t ?k)) \
+           (unless (?f :syntax-form `(app/tagged ?any :urgent))))",
+        "(deduce {:when #{(?f :syntax-form `(app/tagged ?t ?k)) \
+                          (unless (?f :syntax-form `(app/tagged ?any :urgent)))} \
+                  :assert #{(?f :syntax-expansion* `(?t :todo/tag ?k))}})",
     ] {
         assert_eq!(
             premise(&[rule], "(app/tagged ?a :later)").await?,

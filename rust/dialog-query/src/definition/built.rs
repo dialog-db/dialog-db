@@ -28,12 +28,13 @@ use super::{
     Member, Names, Pick, Premise, Shape, Term, The, TypeWord, Write, Written, word, write,
 };
 use crate::Aggregator;
-use crate::attribute::{self, Keyed, The as Read, layer};
+use crate::attribute::{self, Keyed, The as Read};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
 use crate::concept::query::ConceptQuery;
 use crate::constraint::Constraint as EngineConstraint;
 use crate::constraint::type_of::{TypeOf, inhabits};
 use crate::corpus::{Entity, Type as ValueType, Value};
+use crate::formula::name::full_of;
 use crate::notation::fold::is_fold;
 use crate::pattern::Pattern;
 use crate::proposition::Proposition;
@@ -80,8 +81,12 @@ impl TryFrom<&DeductiveRule> for Definition {
         let mut when = body.members(premises)?;
         needing(rule.needs(), &when)?;
         let assert = body.writes(&mut when, &writes.assert, folds, |layer| match layer {
-            Layer::Unsaid => Ok(layer),
-            _ => Err(Unsayable::LayeredConclusion),
+            // Where a conclusion that says no layer is.
+            Layer::Named(layer) if layer == dialog_corpus::memory_layer() => Ok(Layer::Unsaid),
+            Layer::Named(layer) if dialog_corpus::is_channel(&layer) => {
+                Err(Unsayable::ChannelConclusion)
+            }
+            layer => Ok(layer),
         })?;
         Ok(Definition::Deduce(Deduce {
             when,
@@ -446,7 +451,7 @@ impl Body {
                 }
                 Ok(vec![Premise::Formula(Formula {
                     input: record(input),
-                    name: query.name().to_string(),
+                    name: full_of(query.name()),
                     output: given(output),
                 })])
             }
@@ -523,7 +528,7 @@ impl Body {
                         name: Some(slot), ..
                     }) => match query.terms.get(slot) {
                         Some(held) if !held.is_blank() => entity_layer(held)?,
-                        _ => return Err(Unsayable::EveryLayer),
+                        _ => return Err(Unsayable::UnboundLayer),
                     },
                     Some(layer) => read_layer(layer)?,
                 },
@@ -1002,7 +1007,8 @@ fn deduced(term: &EngineTerm<bool>) -> Said<Option<Term>> {
 }
 
 fn read_layer(term: &EngineTerm<Entity>) -> Said<Layer> {
-    match layer::unsaid(term) {
+    match term.is_blank() {
+        // A blank reads every layer, as `_` does.
         true => Ok(Layer::Unsaid),
         false => entity_layer(term),
     }
@@ -1015,7 +1021,7 @@ fn entity_layer<T: Typed>(term: &EngineTerm<T>) -> Said<Layer> {
         EngineTerm::Variable {
             name: Some(name), ..
         } => Ok(Layer::Variable(name.to_string())),
-        EngineTerm::Variable { name: None, .. } => Err(Unsayable::EveryLayer),
+        EngineTerm::Variable { name: None, .. } => Err(Unsayable::UnboundLayer),
     }
 }
 
@@ -1103,7 +1109,7 @@ fn formula(name: &str, schema: &Schema, parameters: &Parameters) -> Said<Vec<Pre
             1 => input.remove(0).1,
             _ => record(input),
         },
-        name: name.to_string(),
+        name: full_of(name),
         output: match answers_is {
             true => output.remove(0).1,
             false => given(output),
@@ -1169,7 +1175,7 @@ fn constrained(constraint: &EngineConstraint) -> Said<Option<Premise>> {
                     cell("source", &held.source)?,
                     cell("fallback", &held.fallback)?,
                 ]),
-                name: COALESCE.to_string(),
+                name: full_of(COALESCE),
                 output: Shape::Term(bare(&held.is)?),
             })))
         }

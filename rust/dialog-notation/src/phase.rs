@@ -15,22 +15,22 @@
 //! (effect (_ :grocery/toggle! {:item ?item})
 //!   @name :grocery/flip
 //!   (?item :grocery/done ?done)
-//!   (?done boolean/not ?flipped)
+//!   (?done boolean-not ?flipped)
 //!   (assert (?item :grocery/done ?flipped)))
 //!
 //! ; expanded: a core form, short names
 //! (induce {:when #{(_ :grocery/toggle! {:item ?item})
 //!                  (?item :grocery/done ?done)
-//!                  (?done boolean/not ?flipped)}
+//!                  (?done boolean-not ?flipped)}
 //!          :assert #{(?item :grocery/done ?flipped)}
 //!          :on :grocery/toggle!})
 //!
 //! ; resolved: the primitive form
-//! (induce {:when #{(:channel claim/one
+//! (induce {:when #{(:channel claim-one
 //!                    {:the :demo.grocery/toggle :of _ :is {:item (entity ?item) ... _}})
-//!                  (_ claim/one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
-//!                  (?done boolean/not ?flipped)}
-//!          :assert #{(:memory claim/one
+//!                  (_ claim-one {:the :demo.grocery/done :of ?item :is (boolean ?done)})
+//!                  (?done boolean-not ?flipped)}
+//!          :assert #{(:memory claim-one
 //!                      {:the :demo.grocery/done :of ?item :is (boolean ?flipped)})}
 //!          :on :demo.grocery/toggle})
 //! ```
@@ -55,6 +55,7 @@ pub mod read;
 pub mod resolve;
 
 pub(crate) mod ask;
+pub(crate) mod blank;
 pub(crate) mod closure;
 pub(crate) mod document;
 pub(crate) mod fold;
@@ -73,6 +74,7 @@ pub use self::read::read;
 pub use self::resolve::{Resolved, Use, resolve};
 
 use dialog_corpus::Value;
+use dialog_query::formula::name::short;
 
 use crate::Error;
 use crate::syntax::{Parameters, Syntax};
@@ -80,6 +82,101 @@ use crate::written::{Path, Segment};
 
 /// A refusal of a phase, at the way into the form as written.
 pub type Refusal = (Path, Error);
+
+/// Why a form is refused: every problem of it that is one by itself, by
+/// the place it is written at. The same ones in every order the form is
+/// written in, one at least.
+///
+/// A problem that only follows from another is not among them: what a
+/// premise that is refused would have bound is not said to be unbound.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Refusals(Box<Refusal>, Vec<Refusal>);
+
+impl Refusals {
+    /// The refusals `found`, an error where there is one.
+    pub(crate) fn gathered(found: Vec<Refusal>) -> Result<(), Refusals> {
+        let mut found = found.into_iter();
+        match found.next() {
+            Some(first) => Err(Refusals::of(first, found)),
+            None => Ok(()),
+        }
+    }
+
+    /// `refusal` and `others`, by the place each is written at, and each
+    /// said once.
+    pub(crate) fn of(refusal: Refusal, others: impl IntoIterator<Item = Refusal>) -> Refusals {
+        let place = |(at, error): &Refusal| (at.clone(), error.to_string());
+        let mut others: Vec<Refusal> = others.into_iter().collect();
+        let mut first = refusal;
+        for other in &mut others {
+            if place(other) < place(&first) {
+                std::mem::swap(&mut first, other);
+            }
+        }
+        others.sort_by_cached_key(place);
+        others.dedup();
+        others.retain(|other| *other != first);
+        Refusals(Box::new(first), others)
+    }
+
+    /// `found`, refused for each of `said` too where there are any. One of
+    /// `found` at a part `said` refuses, in it or around it is left out: it
+    /// may follow from that.
+    pub(crate) fn beside<T>(said: Vec<Refusal>, found: Result<T, Refusals>) -> Result<T, Refusals> {
+        let follows = |place: &Path| {
+            said.iter()
+                .any(|(at, _)| place.starts_with(at) || at.starts_with(place))
+        };
+        let others: Vec<Refusal> = match found {
+            Ok(found) if said.is_empty() => return Ok(found),
+            Ok(_) => Vec::new(),
+            Err(refusals) if said.is_empty() => return Err(refusals),
+            Err(refusals) => refusals
+                .into_iter()
+                .filter(|(place, _)| !follows(place))
+                .collect(),
+        };
+        let mut said = said.into_iter();
+        let first = said.next().expect("said is not empty here");
+        Err(Refusals::of(first, said.chain(others)))
+    }
+
+    /// The refusal of the problem written first.
+    pub(crate) fn first(self) -> Refusal {
+        *self.0
+    }
+
+    /// These, each at the way `place` gives for its own.
+    pub(crate) fn placed(self, place: &dyn Fn(Path) -> Path) -> Refusals {
+        let mut placed = self.into_iter().map(|(at, error)| (place(at), error));
+        let first = placed.next().expect("one refusal at least");
+        Refusals::of(first, placed)
+    }
+
+    /// These, each error passed through `say`.
+    pub(crate) fn said(self, say: &dyn Fn(Error) -> Error) -> Refusals {
+        let said = |(at, error)| (at, say(error));
+        Refusals(
+            Box::new(said(*self.0)),
+            self.1.into_iter().map(said).collect(),
+        )
+    }
+}
+
+impl From<Refusal> for Refusals {
+    fn from(refusal: Refusal) -> Self {
+        Refusals(Box::new(refusal), Vec::new())
+    }
+}
+
+impl IntoIterator for Refusals {
+    type Item = Refusal;
+    type IntoIter = std::iter::Chain<std::iter::Once<Refusal>, std::vec::IntoIter<Refusal>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        std::iter::once(*self.0).chain(self.1)
+    }
+}
 
 /// Whether `word` types a value or a collection's key: a type,
 /// `keyword` or `any`, or `position`, the key of a positional relation,
@@ -134,10 +231,10 @@ pub(crate) fn is_fact(tree: &Syntax) -> bool {
 ///
 /// The reader gives a call written as one record of field names as the
 /// call of its fields (`form.rs`): `(:todo/create {:title "Buy milk"})`
-/// reads as `(:todo/create title: "Buy milk")`, and a member `:of` as the
-/// call's first part. Such a call is the fact of that record
+/// reads as `(:todo/create title: "Buy milk")`, and a member `:of` beside
+/// others as the call's first part. Such a call is the fact of that record
 /// ([`subjectless_value`]), whatever its members are named. A call of a
-/// formula of the older spelling has the same shape, `(:boolean/not ?d
+/// formula of the older spelling has the same shape, `(:boolean-not ?d
 /// is: ?f)`, and is told apart by its name: one of the formulas the
 /// notation compiles ([`formula_name`]) is no fact.
 pub(crate) fn subjectless(tree: &Syntax) -> bool {
@@ -150,16 +247,20 @@ pub(crate) fn subjectless(tree: &Syntax) -> bool {
         (true, _) => false,
         (false, items) => items.len() <= 1,
     };
-    shaped
-        && relation
-            .as_label()
-            .is_some_and(|name| name.contains('/') && !formula_name(name))
+    shaped && relation.as_label().is_some_and(relation_name)
+}
+
+/// Whether the keyword `name` is a relation's, `:todo/create`, which a fact
+/// written with no subject begins with, and no formula's of the older
+/// spelling ([`formula_name`]).
+pub(crate) fn relation_name(name: &str) -> bool {
+    name.contains('/') && !formula_name(name)
 }
 
 /// Whether `name` names a formula the notation compiles, called in the
-/// older spelling as `(:boolean/not ?d is: ?f)`: one of Dialog-DB's
+/// older spelling as `(:boolean-not ?d is: ?f)`: one of Dialog-DB's
 /// ([`crate::compile::ENGINE_FORMULAS`]), or one whose code is the
-/// notation's (`syntax/read`, `syntax/expand`, `syntax/analyze`).
+/// notation's (`syntax-read`, `syntax-expand`, `syntax-analyze`).
 pub(crate) fn formula_name(name: &str) -> bool {
     crate::compile::ENGINE_FORMULAS
         .iter()
@@ -233,9 +334,11 @@ pub(crate) fn applied_layer(form: &Syntax) -> Option<&Syntax> {
 }
 
 /// The input, the name and the output of a formula or a constraint
-/// written `(input name output)`: `(?d boolean/not ?f)`, `(?a = ?b)`. A
+/// written `(input name output)`: `(?d boolean-not ?f)`, `(?a = ?b)`. A
 /// list is the input of an equality alone, whose sides say one thing
-/// whichever is written first: `([1 2] = ?a)` is `(?a = [1 2])`.
+/// whichever is written first: `([1 2] = ?a)` is `(?a = [1 2])`. The name
+/// is given short, `boolean-not`, also where it is written in full,
+/// `dialog/boolean-not` ([`dialog_query::formula::name`]).
 pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
     let Syntax::Application(input, operand) = tree else {
         return None;
@@ -246,11 +349,12 @@ pub(crate) fn formula_parts(tree: &Syntax) -> Option<(&Syntax, &str, &Syntax)> {
     let [Syntax::Reference(name), output] = operand.items.as_slice() else {
         return None;
     };
+    let name = short(name);
     match &**input {
         Syntax::Variable(_) | Syntax::Blank | Syntax::Constant(_) | Syntax::Map(_) => {
-            Some((&**input, name.as_str(), output))
+            Some((&**input, name, output))
         }
-        Syntax::Tuple(_) if name == "=" => Some((&**input, name.as_str(), output)),
+        Syntax::Tuple(_) if name == "=" => Some((&**input, name, output)),
         _ => None,
     }
 }

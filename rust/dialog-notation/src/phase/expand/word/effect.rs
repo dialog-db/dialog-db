@@ -2,7 +2,7 @@
 //!
 //! ```clj
 //! (effect (?todo :todo/toggle! {}) @name :app.todo/flip
-//!   (?todo :todo/status ?s) (?s boolean/not ?next)
+//!   (?todo :todo/status ?s) (?s boolean-not ?next)
 //!   (assert (?todo :todo/status ?next)))
 //! ```
 //!
@@ -28,7 +28,7 @@ const HEADLESS: &str = "has no head: an effect's first part is the fact of its t
 /// `(effect head :key value… part…)` as the `induce` it is.
 ///
 /// ```clj
-/// (induce {:when    #{(?todo :todo/toggle! {}) (?todo :todo/status ?s) (?s boolean/not ?next)}
+/// (induce {:when    #{(?todo :todo/toggle! {}) (?todo :todo/status ?s) (?s boolean-not ?next)}
 ///          :assert  #{(?todo :todo/status ?next)}
 ///          :retract #{}
 ///          :on      :todo/toggle!})

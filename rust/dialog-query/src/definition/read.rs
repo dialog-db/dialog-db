@@ -189,8 +189,7 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
             }))
         }
         Some([left, Value::Symbol(name), right]) => {
-            let spelled = name.as_str();
-            let name = spelled.strip_prefix('/').unwrap_or(spelled);
+            let name = name.as_str();
             if let Some(is) = word::comparison(name) {
                 return Ok(Premise::Constraint(Constraint {
                     left: shape(left)?,
@@ -199,15 +198,14 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
                 }));
             }
             if !word::is_formula(name) {
-                return expected(Part::Premise, value);
-            }
-            if spelled != name
-                && name
-                    .split('/')
-                    .next()
-                    .is_some_and(|domain| domain != name && !domain.is_empty())
-            {
-                return Err(ReadError::spelling(value, "its name has no `/` before it"));
+                return match word::is_respelled(name) {
+                    true => Err(ReadError::spelling(
+                        value,
+                        "with its name in full, under `dialog/`: `dialog/math-sum`, `dialog/=`, \
+                         `dialog/claim-one`",
+                    )),
+                    false => expected(Part::Premise, value),
+                };
             }
             Ok(Premise::Formula(Formula {
                 input: shape(left)?,
@@ -219,8 +217,8 @@ fn premise(value: &Value) -> Result<Premise, ReadError> {
     }
 }
 
-/// The writes under `key`. Those of an `induce` are each in a layer, those of
-/// a `deduce` in none.
+/// The writes under `key`, each in a layer as a write of an `induce`
+/// (`layered`) or of a `deduce` says it ([`Layer::is_written`]).
 fn writes(
     form: &'static str,
     key: &'static str,
@@ -252,7 +250,7 @@ fn write(value: &Value, layered: bool) -> Result<Write, ReadError> {
         _ => return expected(Part::WritePick, pick),
     };
     let held = self::layer(layer)?;
-    if (held != Layer::Unsaid) != layered {
+    if !held.is_written(layered) {
         return expected(Part::Layer, layer);
     }
     let [the, of, is] = fields(FACT, Part::Write, body, ["the", "of", "is"])?;

@@ -58,7 +58,7 @@ pub struct Checked {
     /// Everything there is to say about the document, each with where
     /// in the text it is.
     pub(crate) diagnostics: Vec<Diagnostic>,
-    /// The rows of `:syntax/origin*` of the compile: which rule about
+    /// The rows of `:syntax-origin*` of the compile: which rule about
     /// syntax concluded what of each form. Nothing where no rule about
     /// syntax was evaluated.
     #[cfg(feature = "repository")]
@@ -76,7 +76,7 @@ type Relations = BTreeMap<usize, Vec<crate::syntax::Said>>;
 
 impl Checked {
     /// Which rule about syntax concluded what of each form of the
-    /// compile: the rows of `:syntax/origin*`, given by the compiler
+    /// compile: the rows of `:syntax-origin*`, given by the compiler
     /// for this compile alone and held in no layer. Nothing where the
     /// text was checked with no rule about syntax evaluated.
     #[cfg(feature = "repository")]
@@ -509,7 +509,6 @@ fn checked_without(
     let described_trees = described_trees.into_iter().zip(&analysis.origin);
     for ((tree, origin), foreseen) in described_trees.zip(foreseen) {
         let compiled = compiled_under(&tree, &mut trial, &prior, &functional, foreseen);
-        let shown = tree.to_string();
         if let Ok(steps) = &compiled
             && let rules = installed(steps)
             && !rules.is_empty()
@@ -538,7 +537,7 @@ fn checked_without(
                 failed.insert(*origin);
                 checked
                     .diagnostics
-                    .push(compile_refusal(error, &shown, &trees, *origin));
+                    .extend(compile_refusals(error, &tree, &trees, *origin));
             }
         }
     }
@@ -1077,10 +1076,12 @@ fn compiled_under(
     };
     let shaped = steps.iter().any(|step| matches!(step, Step::Shaped(_)));
     if !shaped && let Some(relation) = crate::view::shape::reads(tree, analyzer.shapes()) {
+        let instead = analyzer.shapes().get(relation).and_then(|it| it.instead());
         return Err(Error::Unsupported(format!(
             "{relation} is kept as a shape, its value structured: a select reads it alone, \
-             whole or by its fields, `(select (?s :rel ?value))`, and no premise of a rule, a \
-             concept or a view reads it yet"
+             whole or by its fields, `(select (?s :rel ?value))`, and a concept whose head is a \
+             record reads it, `(concept (?s :name {{:part ?value}}) …)`; no other premise does yet{}",
+            instead.unwrap_or_default()
         )));
     }
     for step in &mut steps {
@@ -1111,12 +1112,43 @@ fn compiled_under(
     Ok(steps)
 }
 
-/// What the compiler refuses of the rule `shown`, which came of the tree
+/// What the compiler refuses of the rule `tree`, which came of the tree
 /// at `origin`, said of that tree: nothing yet says which part of it.
 /// Where the refusal quotes the rule it compiled, the author's form is
 /// quoted. [`check`] and [`check_forms`] both say it so.
-fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -> Diagnostic {
+///
+/// A premise with a `_` where it needs a value is refused whatever stands
+/// beside it, so each one written is said, at its place. One a rule about
+/// syntax made is written nowhere, and is said of the form.
+fn compile_refusals(
+    error: Error,
+    tree: &Syntax,
+    trees: &[Syntax],
+    origin: usize,
+) -> Vec<Diagnostic> {
     let written = trees.get(origin).cloned();
+    let blank = written.iter().flat_map(crate::phase::blank::premises);
+    let mut said: Vec<Diagnostic> = blank
+        .map(|(at, premise, error)| {
+            let at = std::iter::once(Segment::Item(origin)).chain(at).collect();
+            Diagnostic::refused(Some(premise), at, error)
+        })
+        .collect();
+    if said.is_empty() {
+        let made = crate::phase::blank::premises(tree).into_iter();
+        let mut made: Vec<Error> = made.map(|(_, _, error)| error).collect();
+        made.sort_by_cached_key(Error::to_string);
+        made.dedup();
+        said.extend(
+            made.into_iter().map(|error| {
+                Diagnostic::refused(written.clone(), vec![Segment::Item(origin)], error)
+            }),
+        );
+    }
+    if !said.is_empty() {
+        return said;
+    }
+    let shown = &tree.to_string();
     let error = match &written {
         Some(written) => {
             let written = written.to_string();
@@ -1124,7 +1156,11 @@ fn compile_refusal(error: Error, shown: &str, trees: &[Syntax], origin: usize) -
         }
         None => error,
     };
-    Diagnostic::refused(written, vec![Segment::Item(origin)], error)
+    vec![Diagnostic::refused(
+        written,
+        vec![Segment::Item(origin)],
+        error,
+    )]
 }
 
 /// Parse, analyze and compile `text` form by form, by the definitions in
@@ -1270,8 +1306,7 @@ fn read_forms(
             }
             Err(error) => {
                 refused.insert(*origin);
-                let shown = tree.to_string();
-                late.push(compile_refusal(error, &shown, &trees, *origin));
+                late.extend(compile_refusals(error, &tree, &trees, *origin));
             }
         }
     }
@@ -1819,6 +1854,7 @@ mod tests {
             Error::MisplacedSaid(_) => "misplaced-said",
             Error::NameWithin(_) => "name-within",
             Error::Unknown(_) => "unknown",
+            Error::Lacking(..) => "lacking",
             Error::Undeclared(_) => "undeclared",
             Error::Unclaimed(_) => "unclaimed",
             Error::ReadUnmarked(_) => "read-unmarked",
@@ -1827,7 +1863,6 @@ mod tests {
             Error::Unfitting(..) => "unfitting",
             Error::Forged(_) => "forged",
             Error::Concluded(_) => "concluded",
-            Error::Placed(..) => "placed",
             Error::Subjectless(_) => "subjectless",
             Error::Refused(_) => "refused",
             Error::SetPattern(..) => "set-pattern",
@@ -1836,12 +1871,14 @@ mod tests {
             Error::Unplaced(_) => "unplaced",
             Error::Sent(_) => "sent",
             Error::UnknownLayer(..) => "unknown-layer",
+            Error::UnknownFormula(..) => "unknown-formula",
             Error::Unkeyed(..) => "unkeyed",
             Error::Unpositioned(..) => "unpositioned",
             Error::Unfolded(..) => "unfolded",
             Error::Twofold(..) => "twofold",
             Error::Unsupported(_) => "unsupported",
             Error::Reserved(_) => "reserved",
+            Error::DialogName(_) => "dialog-name",
             Error::Clash(..) => "clash",
             Error::Several(..) => "several",
             Error::Together(..) => "together",
@@ -1860,6 +1897,7 @@ mod tests {
             Error::UnstarredPosition(..) => "unstarred-position",
             Error::ElectsOne(..) => "elects-one",
             Error::ClaimLayer(..) => "claim-layer",
+            Error::InNoLayer(..) => "in-no-layer",
             Error::BangClaim(..) => "bang-claim",
             Error::Misnamed(..) => "misnamed",
             Error::Disjoint(..) => "disjoint",
@@ -1888,6 +1926,7 @@ mod tests {
             Error::Unsubstituted(..) => "unsubstituted",
             Error::Unmarked(..) => "unmarked",
             Error::Circular(..) => "circular",
+            Error::BlankInput(..) => "blank-input",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
             Error::Unread(_) => "unread",
@@ -2159,7 +2198,7 @@ mod tests {
         let [refused] = unsupported.diagnostics.as_slice() else {
             panic!("one refusal: {:?}", unsupported.diagnostics);
         };
-        assert!(matches!(&refused.refusal, Some(Error::Unsupported(_))));
+        assert!(matches!(&refused.refusal, Some(Error::UnknownFormula(..))));
         assert_eq!(started(refused), (1, 23));
         assert!(unsupported.steps.is_empty());
         Ok(())
@@ -2203,7 +2242,7 @@ mod tests {
                 .refusals()
                 .next()
                 .and_then(|refused| refused.refusal.as_ref()),
-            Some(Error::Unsupported(_))
+            Some(Error::UnknownFormula(..))
         ));
         assert!(refused.steps.is_empty());
         let after = check(&analyzer, "(select (?i :item/n ?n))");
@@ -2359,7 +2398,7 @@ mod tests {
         let [refusal] = checked.refusals().collect::<Vec<_>>()[..] else {
             panic!("one refusal: {:?}", checked.diagnostics);
         };
-        assert!(matches!(refusal.refusal, Some(Error::Unsupported(_))));
+        assert!(matches!(refusal.refusal, Some(Error::UnknownFormula(..))));
         assert_eq!(refusal.path.first(), Some(&Segment::Item(1)));
         assert_eq!(checked.declaration_forms, vec![0]);
         assert_eq!(checked.step_forms, vec![2]);

@@ -175,7 +175,7 @@ fn place(term: &mut Term, numbers: &BTreeMap<String, Value>) {
 struct Uses {
     /// Those named as an entity, a layer, a key, a rest, under `option`, in a
     /// set, in the shape of each part after `...`, by a fold, by a type or a
-    /// kind of node alone, under `claim/max` or `claim/min`, which pick
+    /// kind of node alone, under `dialog/claim-max` or `dialog/claim-min`, which pick
     /// before they compare, or with a type that is of no number.
     open: BTreeSet<String>,
 }

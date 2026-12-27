@@ -37,12 +37,11 @@
 //! - A relation some rule derives is no relation of written facts alone:
 //!   where the environment says a rule may derive the guard's relation
 //!   ([`DerivesRelation`]), every rule guarded by it is evaluated.
-//! - A premise naming its layer by a variable other than the one a rule
-//!   rewritten within a layer binds first is no guard, nor is one under
+//! - A premise naming its layer by a variable is no guard, nor is one under
 //!   `unless`, an optional one, or one of a rule that folds.
 //!
-//! The rules are indexed as they are evaluated: a read `:in` a layer
-//! indexes the rules rewritten within it, whose guards read that layer.
+//! A read in a layer that holds nothing deduced evaluates no rule, and so
+//! asks no guard.
 
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
@@ -53,15 +52,12 @@ use futures_util::TryStreamExt;
 
 use crate::attribute::Relation;
 use crate::attribute::query::all::AttributeQueryAll;
-use crate::constraint::Constraint;
 use crate::corpus::{CorpusRelation, Entity, Value};
 use crate::error::EvaluationError;
 use crate::parameters::Parameters;
-use crate::pattern::Pattern;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::deductive::DeductiveRule;
-use crate::rule::deductive::within::LAYER;
 use crate::rule::statement::Reach;
 use crate::selection::Match;
 use crate::source::DerivesRelation;
@@ -111,7 +107,7 @@ struct Guard {
 /// The rules deriving one relation, by guard (see the module).
 ///
 /// A rule is named by its place among the rules a plan holds a
-/// conjunction for ([`ConceptRules::planned`](super::ConceptRules)).
+/// conjunction for, the installed ones that reduce nothing.
 #[derive(Debug)]
 pub(crate) struct Guards {
     /// Each guard read with the rules guarded by it, by constant, each
@@ -173,6 +169,12 @@ impl Guards {
             open,
             installed,
         })
+    }
+
+    /// How many rules a plan holds a conjunction for.
+    #[cfg(test)]
+    pub(crate) fn planned(&self) -> usize {
+        self.installed.len()
     }
 
     /// Where the rule at `place` among the planned rules lies among the
@@ -281,21 +283,6 @@ fn guard_of(rule: &DeductiveRule) -> Option<Guard> {
         None => (rule, "this"),
     };
     let premises = &body.analysis().premises;
-    // The layer a rule rewritten within one layer binds before any
-    // premise runs.
-    let within = premises.iter().find_map(|premise| match premise {
-        Premise::Assert(Proposition::Constraint(Constraint::Equality(equality))) => {
-            match (&equality.this, &equality.is) {
-                (Pattern::Term(variable), Pattern::Term(Term::Constant(Value::Entity(layer))))
-                    if variable.name() == Some(LAYER) =>
-                {
-                    Some(layer.clone())
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    });
     premises.iter().find_map(|premise| match premise {
         Premise::Assert(Proposition::Attribute(query)) => {
             let Term::Constant(Value::Symbol(the)) = query.the() else {
@@ -307,11 +294,7 @@ fn guard_of(rule: &DeductiveRule) -> Option<Guard> {
             let Term::Constant(constant) = query.is() else {
                 return None;
             };
-            Guard::new(
-                the,
-                layer_of(Some(query.layer()), None, within.as_ref())?,
-                constant,
-            )
+            Guard::new(the, layer_of(Some(query.layer()), None)?, constant)
         }
         // A concept premise scans each of its required fields no rule
         // derives as the attribute premise above scans its relation,
@@ -330,11 +313,7 @@ fn guard_of(rule: &DeductiveRule) -> Option<Guard> {
                     return None;
                 };
                 let the = field.the().attribute()?;
-                let layer = layer_of(
-                    field.descriptor().layer(),
-                    Some(&query.terms),
-                    within.as_ref(),
-                )?;
+                let layer = layer_of(field.descriptor().layer(), Some(&query.terms))?;
                 Guard::new(&the, layer, constant)
             })
         }
@@ -357,21 +336,10 @@ impl Guard {
 }
 
 /// The layer a guard written with `layer` reads: a blank for one naming
-/// none, the layer it names by a constant, or `within`, the layer a rule
-/// rewritten within one binds [`LAYER`] to, for one reading by it. A
-/// field of a concept premise names its layer by a slot of `terms`.
-/// `None` for a layer only a row can tell.
-fn layer_of(
-    layer: Option<&Term<Entity>>,
-    terms: Option<&Parameters>,
-    within: Option<&Entity>,
-) -> Option<Term<Entity>> {
-    let named = |name: &str| -> Option<Term<Entity>> {
-        match (name == LAYER, within) {
-            (true, Some(layer)) => Some(Term::Constant(Value::Entity(layer.clone()))),
-            _ => None,
-        }
-    };
+/// none, or the layer it names by a constant. A field of a concept premise
+/// names its layer by a slot of `terms`. `None` for a layer only a row can
+/// tell.
+fn layer_of(layer: Option<&Term<Entity>>, terms: Option<&Parameters>) -> Option<Term<Entity>> {
     match layer {
         None | Some(Term::Variable { name: None, .. }) => Some(Term::blank()),
         Some(Term::Constant(layer)) => Some(Term::Constant(layer.clone())),
@@ -380,11 +348,8 @@ fn layer_of(
         }) => match terms.and_then(|terms| terms.get(name)) {
             // The slot of a concept's field, which the premise's terms fill.
             Some(Term::Constant(layer)) => Some(Term::Constant(layer.clone())),
-            Some(Term::Variable {
-                name: Some(slot), ..
-            }) => named(slot),
             Some(Term::Variable { name: None, .. }) => Some(Term::blank()),
-            None => named(name),
+            Some(Term::Variable { name: Some(_), .. }) | None => None,
         },
     }
 }

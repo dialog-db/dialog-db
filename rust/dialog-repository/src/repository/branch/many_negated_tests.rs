@@ -133,8 +133,18 @@ async fn not_dark<S: PeerSpace>(
     Ok(answered)
 }
 
+/// The layers in which a stored tag is not "dark".
 const STORED: [&str; 3] = ["doc:1 memory:", "doc:2 memory:", "doc:2 session:"];
-const DEDUCED: [&str; 2] = ["doc:2 memory:", "doc:2 session:"];
+
+/// A deduced shade is in memory, whichever layer the tag it is deduced
+/// from is in, so one read in the layer of the row hides the row in memory
+/// of each document dark anywhere.
+const DEDUCED: [&str; 4] = [
+    "doc:0 session:",
+    "doc:1 session:",
+    "doc:2 memory:",
+    "doc:2 session:",
+];
 
 async fn drops_alike<S: PeerSpace>(operator: &Peer<S, Session>, peer: &Peer<S>) -> Result<()> {
     // 15 marks are checked one by one, 16 and more by one read.
