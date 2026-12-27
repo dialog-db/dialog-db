@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A check ends where a rule about syntax writes a view of a host's own
 
-PRLINK
+[#2014](https://github.com/dialog-db/dialog-db/pull/2014).
 
 Checking a document never ended where a rule about syntax it uses writes a word
 that the host expands itself, one given to `Analyzer::with_macro` such as
