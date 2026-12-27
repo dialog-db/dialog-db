@@ -150,17 +150,17 @@ async fn it_refuses_what_is_not_written_so_and_writes_nothing() -> Result<()> {
         (
             r#"(assert (?n :n/a "x"))"#,
             |error| matches!(error, Error::Refused(_)),
-            r#"(?n :n/a "x") is written once and leaves its entity open: this `assert`"#,
+            r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `assert`"#,
         ),
         (
             r#"(retract (?n :n/a "x"))"#,
             |error| matches!(error, Error::Refused(_)),
-            r#"(?n :n/a "x") is written once and leaves its entity open: this `retract`"#,
+            r#"(?n :n/a "x") is written once and leaves its entity open: a top-level `retract`"#,
         ),
         (
             r#"(assert (:memory claim-one {:the :xyz.n/a :of ?n :is "x"}))"#,
             |error| matches!(error, Error::Refused(_)),
-            "leaves its entity open: this `assert`",
+            "leaves its entity open: a top-level `assert`",
         ),
         // The short form of a rule has no `:when`.
         (

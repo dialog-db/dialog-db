@@ -117,7 +117,7 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
     let claims = "(claim :a/n :the xyz.a/n :as natural) (claim :a/f :the xyz.a/f :as float) \
                   (claim :a/u :the xyz.a/u :as any) (claim :a/t :the xyz.a/t :as text) \
                   (claim :a/b :the xyz.a/b :as natural8) (claim :a/m :the xyz.a/m :as any) \
-                  (assert (?p :c/u {:v ?v}) (?p :a/u ?v))";
+                  (concept (?p :c/u {:v ?v}) (?p :a/u ?v))";
     let past = Value::UnsignedInt(9_007_199_254_740_993);
     let mut facts = Vec::new();
     for (of, is) in [
@@ -187,7 +187,7 @@ async fn it_meets_an_any_read_by_the_number_stored() -> Result<()> {
                     .submit(&format!(
                         "(claim :r{at}/x :the xyz.r{at}/x :as any) (deduce (?p :r{at}/x ?x) {body}) \
                          (claim :c{at}/x :the xyz.c{at}/x :as any) \
-                         (assert (?p :c{at}/k {{:x ?x}}) {body})"
+                         (concept (?p :c{at}/k {{:x ?x}}) {body})"
                     ))
                     .await?;
                 if let Some(refused) = said.iter().find_map(|said| said.refusal.as_ref()) {
@@ -391,7 +391,7 @@ async fn it_takes_a_written_number_and_arithmetic_beside_a_float() -> Result<()>
                     "select" => vec![format!("(select {body})")],
                     "deduce" => rule(&body).to_vec(),
                     _ => vec![
-                        format!("(assert (?p :c/z {{:r {made}}}) {body})"),
+                        format!("(concept (?p :c/z {{:r {made}}}) {body})"),
                         "(select (?p :c/z ?r))".to_string(),
                     ],
                 };
@@ -438,11 +438,11 @@ async fn it_meets_two_reads_that_round_by_the_number_each_reads() -> Result<()> 
     let claims = "(claim :a/n8 :the xyz.a/n8 :as natural8) (claim :a/i8 :the xyz.a/i8 :as integer8) \
                   (claim :a/f :the xyz.a/f :as float) (claim :a/u :the xyz.a/u :as any) \
                   (claim :a/n :the xyz.a/n :as natural) \
-                  (assert (?p :k/n8 {:v ?v}) (?p :a/n8 ?v)) \
-                  (assert (?p :k/i8 {:v ?v}) (?p :a/i8 ?v)) \
-                  (assert (?p :k/f {:v ?v}) (?p :a/f ?v)) \
-                  (assert (?p :k/u {:v ?v}) (?p :a/u ?v)) \
-                  (assert (?p :k/n {:v ?v}) (?p :a/n ?v))";
+                  (concept (?p :k/n8 {:v ?v}) (?p :a/n8 ?v)) \
+                  (concept (?p :k/i8 {:v ?v}) (?p :a/i8 ?v)) \
+                  (concept (?p :k/f {:v ?v}) (?p :a/f ?v)) \
+                  (concept (?p :k/u {:v ?v}) (?p :a/u ?v)) \
+                  (concept (?p :k/n {:v ?v}) (?p :a/n ?v))";
     let mut facts = Vec::new();
     for (of, is) in [
         ("x:1", Value::Float(1.5)),

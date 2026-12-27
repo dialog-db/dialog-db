@@ -461,7 +461,7 @@ async fn it_concludes_nothing_past_the_range_in_an_inferred_concept() -> Result<
     ])
     .await?;
     notebook
-        .submit("(assert (?p :c/z {:v ?r}) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))")
+        .submit("(concept (?p :c/z {:v ?r}) (?p :a/n8 ?x) ({:of ?x :with 100} math-sum ?r))")
         .await?;
     let found = rows(&mut notebook, "(select (?p :c/z ?v))")
         .await

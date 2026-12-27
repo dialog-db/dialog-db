@@ -231,8 +231,8 @@ async fn it_elects_one_card_across_two_definitions_of_an_unstarred_concept() -> 
     const CLAIMS: &str = r#"
 (claim :doc/imported-title :the app.doc/imported-title :as text)
 (claim :doc/edited-title :the app.doc/edited-title :as text)"#;
-    const IMPORTED: &str = "(assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
-    const EDITED: &str = "(assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
+    const IMPORTED: &str = "(concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))";
+    const EDITED: &str = "(concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))";
     for (first, second) in [(IMPORTED, EDITED), (EDITED, IMPORTED)] {
         let mut notebook = Notebook::open().await?;
         notebook
@@ -389,7 +389,7 @@ async fn it_stands_a_member_written_under_two_keys_at_its_least() -> Result<()> 
 fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
     let (refused, steps) = refusal(
         "(claim :doc/local-card :the app.doc/local-card :as {:state [:draft :published] :title text})
-(assert (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
+(concept (?d :doc/card {:state ([:draft :published] ?state) :title ?t})
   (?d :doc/local-card {:state ?state :title ?t}))",
     )?;
     assert!(
@@ -408,7 +408,7 @@ fn it_refuses_a_ranked_sentinel_it_does_not_elect_by() -> Result<()> {
 fn it_refuses_a_concept_head_one_definition_gives_several_candidates() -> Result<()> {
     let (refused, steps) = refusal(&format!(
         "{SCORES}
-(assert (?b :app.board/total {{:sum ?s}})
+(concept (?b :app.board/total {{:sum ?s}})
   (?b :board/score* ?x)
   ({{:of ?x :with 1}} math-sum ?s))"
     ))?;

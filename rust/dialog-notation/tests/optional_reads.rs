@@ -211,7 +211,7 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
             let body = order.join(" ");
             for form in [
                 "",
-                "(assert (?p :c/r* {:t ?t}) BODY)",
+                "(concept (?p :c/r* {:t ?t}) BODY)",
                 "(deduce (?p :out/r* ?t) BODY)",
                 "(deduce {:when #{BODY} :assert #{(?p :out/r* ?t)}})",
             ] {
@@ -229,7 +229,7 @@ async fn it_holds_two_missing_values_equal_in_every_form_and_order() -> Result<(
                     .await?;
                 let ask = match form {
                     "" => format!("(select (?p :a/t ?t) {body})"),
-                    rule if rule.starts_with("(assert") => {
+                    concept if concept.starts_with("(concept") => {
                         "(select (?p :c/r* {:t ?t}))".to_string()
                     }
                     _ => "(select (?p :out/r* ?t))".to_string(),

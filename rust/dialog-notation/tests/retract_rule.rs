@@ -775,7 +775,7 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
 #[dialog_common::test]
 async fn it_takes_a_claim_of_a_concept_the_text_retracts() -> Result<()> {
     const BASE: &str = "(claim :c/k :the xyz.c/k :as natural) (assert (c:1 :c/k 1))";
-    const CONCEPT: &str = "(assert (?t :k/a {:x ?x}) (?t :c/k ?x))";
+    const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const ROWS: [&str; 1] = ["(c:1 :k/a {:x 1})"];
     let select = "(select (?t :k/a ?v))";
     for claim in [
@@ -839,7 +839,7 @@ async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
         &operator,
         "(claim :c/k :the xyz.c/k :as natural)
          (assert (c:1 :c/k 1))
-         (assert (?t :k/a {:x ?x}) (?t :c/k ?x))",
+         (concept (?t :k/a {:x ?x}) (?t :c/k ?x))",
     )
     .await?;
     let rule = rule_of(&mut analyzer, &branch, &operator, "derives").await?;
@@ -889,7 +889,7 @@ const KEPT: &str = r#"
     (claim :o/v* :the xyz.o/v :as any)
     (assert (x:1 :c/k "a")) (assert (x:1 :c/n 3)) (assert (x:1 :c/any "z"))
     (assert (x:2 :c/k "b"))"#;
-const W: &str = "(assert (?x :k/w* {:m ?v}) (?x :c/k ?v))";
+const W: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/k ?v))";
 
 /// An analyzer that read `texts`, each taken with no warning.
 fn having(texts: &[&str]) -> Result<Analyzer> {
@@ -924,7 +924,7 @@ fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
     for used in [
         "(deduce (?x :o/v* true) (?x :c/n _) (unless (?x :k/w* _)))",
         "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v}))",
-        "(assert (?x :k/b* {:m ?v}) (?x :k/w* {:m ?v}))",
+        "(concept (?x :k/b* {:m ?v}) (?x :k/w* {:m ?v}))",
         "(select (?x :k/w* ?v))",
         r#"(assert (x:9 :k/w* {:m "c"}))"#,
     ] {
@@ -967,10 +967,10 @@ fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
 /// beside either.
 #[dialog_common::test]
 fn it_refuses_a_claim_a_concepts_value_fits_too() -> Result<()> {
-    const W1: &str = "(assert (?x :k/w* {:m ?v}) (?x :c/n ?v))";
-    const W2: &str = "(assert (?x :k/w* {:n ?v}) (?x :c/n ?v))";
-    const B: &str = "(assert (?x :k/b* {:m ?v}) (?x :k/w* {:m ?v}))";
-    const MQ: &str = "(assert (?x :k/w* {:m ?v :q ?q}) (?x :c/any ?v) (?x :c/n ?q))";
+    const W1: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/n ?v))";
+    const W2: &str = "(concept (?x :k/w* {:n ?v}) (?x :c/n ?v))";
+    const B: &str = "(concept (?x :k/b* {:m ?v}) (?x :k/w* {:m ?v}))";
+    const MQ: &str = "(concept (?x :k/w* {:m ?v :q ?q}) (?x :c/any ?v) (?x :c/n ?q))";
     for (before, claim, refused) in [
         (&[W][..], "(claim :k/w* :the xyz.mine/w :as any)", true),
         (&[W], "(claim :k/w* :the xyz.mine/w :as {:m text})", true),
@@ -1071,7 +1071,7 @@ async fn it_refuses_a_concept_and_a_claim_that_share_a_member_in_either_order() 
 /// refused naming one of them, whichever was defined first.
 #[dialog_common::test]
 fn it_names_one_relation_of_two_in_either_order() -> Result<()> {
-    const ONE: &str = "(assert (?x :k/w {:m ?v}) (?x :c/k ?v))";
+    const ONE: &str = "(concept (?x :k/w {:m ?v}) (?x :c/k ?v))";
     let mut named = Vec::new();
     for texts in [[KEPT, W, ONE], [KEPT, ONE, W]] {
         let mut analyzer = having(&texts)?;
@@ -1097,7 +1097,7 @@ fn it_names_one_relation_of_two_in_either_order() -> Result<()> {
 /// It says nothing where the rule reads on.
 #[dialog_common::test]
 fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
-    const BOTH: &str = "(assert (?x :k/w* {:m ?v :n ?v}) (?x :c/any ?v))";
+    const BOTH: &str = "(concept (?x :k/w* {:m ?v :n ?v}) (?x :c/any ?v))";
     const READS_M: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v}))";
     const READS_N: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:n ?v}))";
     const MAY_N: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v :n (option ?n)}))";
@@ -1233,8 +1233,8 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_the_retraction_of_one_rule_of_a_form_its_text_writes() -> Result<()> {
     const BOTH: &str = "(deduce {:when #{(?form :syntax-form `(app/both ?a ?b))}
-                                 :assert #{(?form :syntax-expansion* `(assert (?t ?a {:m ?y}) (?t :c/k ?y)))
-                                           (?form :syntax-expansion* `(assert (?t ?b {:m ?y}) (?t :c/k ?y)))}})";
+                                 :assert #{(?form :syntax-expansion* `(concept (?t ?a {:m ?y}) (?t :c/k ?y)))
+                                           (?form :syntax-expansion* `(concept (?t ?b {:m ?y}) (?t :c/k ?y)))}})";
     const FORM: &str = "(app/both :k/w* :k/z*)";
     const READS: [&str; 2] = ["(select (?x :k/w* {:m ?v}))", "(select (?x :k/z* {:m ?v}))"];
     let analyzer = having(&[KEPT])?;
@@ -1349,8 +1349,8 @@ fn it_retracts_no_claim() -> Result<()> {
 /// one says it.
 #[dialog_common::test]
 fn it_names_what_the_definitions_left_read() -> Result<()> {
-    const W1: &str = "(assert (?x :k/w* {:m ?v}) (?x :c/n ?v))";
-    const W2: &str = "(assert (?x :k/w* {:m ?v}) (?x :c/any ?v))";
+    const W1: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/n ?v))";
+    const W2: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/any ?v))";
     let write = r#"(assert (x:1 :k/w* {:m "c"}))"#;
     let said = |texts: &[&str]| -> Result<String> {
         let mut analyzer = having(texts)?;
@@ -1373,8 +1373,8 @@ fn it_names_what_the_definitions_left_read() -> Result<()> {
 /// the definitions came; retracting those takes the concept away.
 #[dialog_common::test]
 async fn it_refuses_a_retract_by_a_name() -> Result<()> {
-    let one = "(assert (?t :k/w* ?x) (?t :todo/title ?x))";
-    let other = "(assert (?t :k/w* ?x) (?t :todo/seen ?x))";
+    let one = "(concept (?t :k/w* ?x) (?t :todo/title ?x))";
+    let other = "(concept (?t :k/w* ?x) (?t :todo/seen ?x))";
     let mut told = Vec::new();
     for order in [[one, other], [other, one]] {
         let (operator, peer) = test_session_with_peer().await;

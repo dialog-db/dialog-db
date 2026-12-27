@@ -40,7 +40,7 @@ async fn answers(head: &str, premises: &[&str]) -> Result<Vec<String>> {
             if reversed {
                 body.reverse();
             }
-            let concept = format!("(assert (?t :c/read {head}) {})", body.join(" "));
+            let concept = format!("(concept (?t :c/read {head}) {})", body.join(" "));
             let mut notebook = Notebook::open().await?;
             notebook.submit(CLAIMS).await?;
             notebook.submit(TODOS).await?;
@@ -322,12 +322,12 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
         notebook.submit(TODOS).await?;
         notebook
             .submit(
-                "(assert (?t :c/opt {:x ?x :y (option ?y)})
+                "(concept (?t :c/opt {:x ?x :y (option ?y)})
                    (?t :todo/title ?x) (?t :todo/flag (option ?y)))",
             )
             .await?;
         notebook
-            .submit(&format!("(assert (?t :c/read {{:x ?x :y ?y}}) {body})"))
+            .submit(&format!("(concept (?t :c/read {{:x ?x :y ?y}}) {body})"))
             .await?;
         let mut rows = notebook.submit("(select (?t :c/read ?v))").await?.0;
         rows.sort();
@@ -342,7 +342,7 @@ async fn it_requires_a_member_however_deep_the_record_is_reached() -> Result<()>
 /// every order of its premises and whichever concept is defined first.
 #[dialog_common::test]
 async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
-    let concept = "(assert (?t :c/oth {:x ?x :y (option ?y)})
+    let concept = "(concept (?t :c/oth {:x ?x :y (option ?y)})
            (?t :todo/title ?x) (?t :todo/other (option ?y)))";
     let premises = [
         "(?t :todo/title ?x)",
@@ -358,7 +358,7 @@ async fn it_requires_the_member_of_a_concept_with_no_claim() -> Result<()> {
         [2, 1, 0],
     ] {
         let when = order.map(|at: usize| premises[at]).join(" ");
-        let reader = format!("(assert (?t :c/read {{:x ?x :y ?y}}) {when})");
+        let reader = format!("(concept (?t :c/read {{:x ?x :y ?y}}) {when})");
         for documents in [
             vec![format!("{concept} {reader}")],
             vec![format!("{reader} {concept}")],

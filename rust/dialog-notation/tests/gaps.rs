@@ -39,7 +39,7 @@ const DERIVED_KEYED: &str = r#"
     (claim :item/title :the app.item/title :as text)
     (claim :list/at :the app.list.at :as {text entity})
     (deduce (list:1 :list/at {?title ?item}) (?item :item/title ?title))
-    (assert (?item :item/listed {:key ?key})
+    (concept (?item :item/listed {:key ?key})
       (list:1 :list/at {?key ?item}))"#;
 
 /// A keyed collection a rule derives is read by a select, and by another
@@ -81,9 +81,9 @@ async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<(
 const UNLESS_RECORD: &str = r#"
     (claim :item/title :the app.item/title :as text)
     (claim :item/flag :the app.item/flag :as boolean)
-    (assert (?item :item/flagged {:on ?on})
+    (concept (?item :item/flagged {:on ?on})
       (?item :item/flag ?on))
-    (assert (?item :item/plain {:title ?title})
+    (concept (?item :item/plain {:title ?title})
       (?item :item/title ?title)
       (unless (?item :item/flagged {:on true})))"#;
 
@@ -153,9 +153,9 @@ async fn it_reads_unless_over_a_concepts_record_with_a_free_field() -> Result<()
 
 /// Two plain definitions of one unstarred concept, as A1 writes them.
 const IMPORTED: &str = r#"
-    (assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))"#;
+    (concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))"#;
 const EDITED: &str = r#"
-    (assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))"#;
+    (concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))"#;
 const TITLES: &str = r#"
     (claim :doc/imported-title :the app.doc/imported-title :as text)
     (claim :doc/edited-title :the app.doc/edited-title :as text)"#;

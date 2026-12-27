@@ -364,7 +364,7 @@ async fn a_refusal_of_one_form_leaves_the_others() -> Result<()> {
     let facts = syntax_rules::check(&analyzer, &branch, &facts, &operator).await?;
     apply(&mut analyzer, &branch, &facts, &operator).await?;
     // Two values for a relation of one, and a select that no rule answers.
-    let two = "(assert (?t :todo/card {:n ?n}) (?t :todo/title _) (app/sized ?t ?n))";
+    let two = "(concept (?t :todo/card {:n ?n}) (?t :todo/title _) (app/sized ?t ?n))";
     let uses = "(select (?t :todo/card ?c))";
     let read = "(select (?t :todo/title ?s) ({:text ?s} syntax-read {:at ?n :tree ?tree}) \
                 (app/over ?t))";
@@ -456,8 +456,8 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
          (claim :k/told :the xyz.k/told :as natural)
          (deduce {:when #{(?f :syntax-form `(app/mk ?a))}
                   :assert #{(?f :syntax-expansion* `(claim (:k/made natural) :xyz.k/made))
-                            (?f :syntax-expansion* `(assert (?t ?a ?y) (?t :c/base ?y)))}})
-         (assert (?f :syntax-expansion* `(assert (?t ?a ?y) (?t ?b ?y) (?t :k/told ?y)))
+                            (?f :syntax-expansion* `(concept (?t ?a ?y) (?t :c/base ?y)))}})
+         (concept (?f :syntax-expansion* `(concept (?t ?a ?y) (?t ?b ?y) (?t :k/told ?y)))
                   (?f :syntax-form `(app/rd ?a ?b)))";
     let earlier = syntax_rules::check(&analyzer, &branch, earlier, &operator).await?;
     assert_eq!(earlier.refusals().next(), None);
@@ -465,7 +465,7 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
     for (declares, reader) in [
         (
             "(app/mk :k/other)",
-            "(assert (?x :c/reader ?v) (?x :c/two ?v) (?x :k/made ?v))",
+            "(concept (?x :c/reader ?v) (?x :c/two ?v) (?x :k/made ?v))",
         ),
         (
             "(app/mk :k/other)",
@@ -478,8 +478,8 @@ async fn a_form_is_judged_again_beside_the_macros_of_an_earlier_document() -> Re
     ] {
         let text = format!(
             "{declares}
-             (assert (?x :c/two ?v) (?x :c/nowhere ?v))
-             (assert (?x :c/two ?v) (?x :c/base ?v))
+             (concept (?x :c/two ?v) (?x :c/nowhere ?v))
+             (concept (?x :c/two ?v) (?x :c/base ?v))
              {reader}"
         );
         let checked = syntax_rules::check_forms(&analyzer, &branch, &text, &operator).await?;

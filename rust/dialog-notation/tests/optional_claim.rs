@@ -53,7 +53,7 @@ fn forms(premises: &str) -> [(&'static str, String); 4] {
         ("deduce", format!("(deduce (?p :app/seen true) {premises})")),
         (
             "concept",
-            format!("(assert (?p :app/person {{:nick ?n}}) {premises})"),
+            format!("(concept (?p :app/person {{:nick ?n}}) {premises})"),
         ),
         (
             "effect",
@@ -110,7 +110,7 @@ async fn it_refuses_a_plain_variable_of_an_optional_member() -> Result<()> {
              (claim :app/ask :the demo.app/ask :as {:who entity :why (option text)})
              (assert (person:ada :app/card {:name "Ada"}))
              (assert (person:bob :app/card {:name "Bob" :nick "B"}))
-             (assert (?p :app/free {:name ?m :nick (option ?n)})
+             (concept (?p :app/free {:name ?m :nick (option ?n)})
                (?p :app/name ?m) (?p :app/nick (option ?n)))"#,
         )
         .await?;

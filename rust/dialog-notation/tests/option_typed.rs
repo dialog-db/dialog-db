@@ -179,7 +179,7 @@ async fn it_answers_an_option_read_that_agrees_with_the_values_other_reads() -> 
 
     answered(
         &mut notebook,
-        "(assert (?p :c/o {:t ?t :n ?n}) (?p :a/t ?t) (?p :a/n (option ?n)))",
+        "(concept (?p :c/o {:t ?t :n ?n}) (?p :a/t ?t) (?p :a/n (option ?n)))",
     )
     .await?;
     let mut rows = answered(&mut notebook, "(select (?p :c/o ?v))").await?;
@@ -288,7 +288,7 @@ async fn it_answers_option_reads_of_no_common_type_where_all_are_missing() -> Re
     let mut notebook = notebook().await?;
     let body = "(?p :a/t ?t) (?p :a/n (option ?v)) (?p :a/b (option ?v))";
     for document in [
-        format!("(assert (?p :c/x {{:t ?t}}) {body})"),
+        format!("(concept (?p :c/x {{:t ?t}}) {body})"),
         format!("(deduce (?p :dst/any ?t) {body})"),
     ] {
         let refused = refusals(&document);

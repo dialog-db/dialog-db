@@ -296,8 +296,8 @@ fn it_identifies_a_rule_by_the_float_its_numbers_are() {
             "(deduce (?p :dst/n ?x) (?p :src/f2 ?v) (?p :src/n ?x) (?v <= 9007199254740992.0))",
         ),
         (
-            "(assert (?p :dst/any ?x) (?p :src/n ?x) (?k = 0.1) (?p :src/f2 ?k))",
-            "(assert (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f2 0.1))",
+            "(concept (?p :dst/any ?x) (?p :src/n ?x) (?k = 0.1) (?p :src/f2 ?k))",
+            "(concept (?p :dst/any ?x) (?p :src/n ?x) (?p :src/f2 0.1))",
         ),
     ] {
         assert_eq!(identities(one), identities(other), "{one} and {other}");
@@ -344,7 +344,7 @@ fn it_refuses_an_inexact_literal_reaching_arithmetic_through_any_variable() {
                                           {premises}}}
                               :assert #{{(?p :dst/any ?r)}}}})"
             ),
-            format!("(assert (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
+            format!("(concept (?p :dst/any ?r) (?p :src/n ?x) {premises})"),
             format!("(select (?p :src/n ?x) {premises})"),
             format!("(view/html (?p :app/page [:h1 ?r]) (?p :src/n ?x) {premises})"),
         ] {
@@ -438,7 +438,7 @@ async fn it_concludes_nothing_of_an_inexact_literal_reaching_arithmetic() -> Res
 /// The concept the clauses of which make `(?p :x/pair {:a ?h :b ?h})`
 /// hold a list itself, beside a read of its title.
 const PAIR: &str =
-    "(assert (?p :x/pair {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
+    "(concept (?p :x/pair {:a ?a :b ?b}) (?p :app/title ?t) (?a = [:w ?b]) (?b = ?t))";
 
 /// The read [`PAIR`]'s clause answers nothing for.
 const CIRCLE: &str = "(select (?p :x/pair {:a ?h :b ?h}))";
@@ -477,7 +477,7 @@ async fn it_refuses_a_write_of_a_concept_retracted_and_defined_anew() -> Result<
     let rules = identities(PAIR);
     notebook
         .submit(&format!(
-            "(retract {})\n(assert (?p :x/pair {{:a ?t :b ?t}}) (?p :app/title ?t))",
+            "(retract {})\n(concept (?p :x/pair {{:a ?t :b ?t}}) (?p :app/title ?t))",
             rules[0]
         ))
         .await?;
@@ -561,7 +561,7 @@ async fn it_ties_a_variable_to_one_number_however_written() -> Result<()> {
 #[dialog_common::test]
 async fn it_identifies_a_definition_tying_one_number_two_ways_as_one() -> Result<()> {
     let rule = |ties: &str| format!("(deduce (?p :dst/any ?h) (?p :app/title ?t) {ties})");
-    let concept = |ties: &str| format!("(assert (?p :dst/any ?h) (?p :app/title ?t) {ties})");
+    let concept = |ties: &str| format!("(concept (?p :dst/any ?h) (?p :app/title ?t) {ties})");
     for make in [rule, concept] {
         let one = identities(&make("(?h = 1) (?h = 1.0)"));
         assert_eq!(one, identities(&make("(?h = 1.0) (?h = 1)")));

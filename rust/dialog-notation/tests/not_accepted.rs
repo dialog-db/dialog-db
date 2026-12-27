@@ -30,7 +30,7 @@ const CLAIMS: &str = r#"
 (claim :todo/at :the xyz.todo/at :as text)
 (claim :todo/rows :the xyz.todo/rows :as {:html any})
 (claim :todo/add :the xyz.todo/add :as {:title text})
-(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x))
+(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x))
 "#;
 
 /// A write in the agreed spelling, submitted with each case: a refused
@@ -73,8 +73,8 @@ const TITLES: &str = "(select (?t :todo/title ?x))";
 async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<()> {
     for (case, unknown) in [
         (
-            "(assert (todo ?t title: ?x) (?t :todo/title ?x))",
-            "(assert (todo ?t title: ?x) (?t :todo/title ?x))",
+            "(concept (todo ?t title: ?x) (?t :todo/title ?x))",
+            "(concept (todo ?t title: ?x) (?t :todo/title ?x))",
         ),
         (
             "(select (?t :todo/title ?x) (todo ?t title: ?x))",
@@ -99,11 +99,11 @@ async fn it_refuses_the_older_concept_head_and_its_reads_and_writes() -> Result<
 /// channel.
 #[dialog_common::test]
 async fn it_refuses_the_older_command_concept() -> Result<()> {
-    let case = "(assert (todo/add title: ?t) (xyz.todo.add/title of: _ is: ?t in: :channel))";
+    let case = "(concept (todo/add title: ?t) (xyz.todo.add/title of: _ is: ?t in: :channel))";
     let refusal = refused(case, TITLES).await?;
     assert!(
         matches!(&refusal, Error::Unknown(form)
-            if form == "(assert (todo/add title: ?t) (xyz.todo.add/title _ in: :channel is: ?t))"),
+            if form == "(concept (todo/add title: ?t) (xyz.todo.add/title _ in: :channel is: ?t))"),
         "{refusal:?}"
     );
     Ok(())
@@ -417,7 +417,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     }
     // `top` in a head is a call where a value stands, as `frob` is.
     for word in ["top", "frob"] {
-        let case = format!("(assert (?t :todo/top {{:x ({word} ?x)}}) (?t :todo/title ?x))");
+        let case = format!("(concept (?t :todo/top {{:x ({word} ?x)}}) (?t :todo/title ?x))");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
@@ -440,7 +440,7 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     }
     // `collect` is no fold, as `sum` is not.
     for word in ["collect", "sum"] {
-        let case = format!("(assert (?t :todo/c {{:x ({word} ?x)}}) (?t :todo/title ?x))");
+        let case = format!("(concept (?t :todo/c {{:x ({word} ?x)}}) (?t :todo/title ?x))");
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Unfolded(fold) if fold == &format!("({word} ?x)")),

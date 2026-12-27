@@ -104,7 +104,7 @@ async fn compared(word: &str, many: &str) -> Result<Vec<String>> {
                  (deduce (?p :o/r{name} true) {is} {test})\n\
                  (deduce (?p :o/s{name} true) {test} {is})\n\
                  (deduce (?p :o/u{name} true) {is} (unless {test}))\n\
-                 (assert (?p :k/c{name} {{:x ?p}}) {is} {test})\n"
+                 (concept (?p :k/c{name} {{:x ?p}}) {is} {test})\n"
             );
             for (select, expected) in [
                 (format!("(select {is} {test})"), &met),

@@ -109,7 +109,7 @@
 (claim :block/source :the xyz.example.notebook.block/source :as text)
 
 ; One markdown block of a notebook, read whole.
-(assert (?b :notebook/block {:notebook ?n :source ?s})
+(concept (?b :notebook/block {:notebook ?n :source ?s})
   (?b :block/notebook ?n :block/source ?s))
 
 ; A block and the block that follows it, or `case:none` at the document
@@ -288,7 +288,7 @@
 
 ; The notebook index (`/space/{repo}/notebook`): the space repository and
 ; branch, picked off the site entity.
-(assert (?site :notebook/index-route {:repo ?repo :branch ?branch})
+(concept (?site :notebook/index-route {:repo ?repo :branch ?branch})
   (?site :site/repo ?repo :site/branch ?branch))
 
 ; The index is a notebook, a draft one: the same <tonk-notebook> opened on
@@ -311,7 +311,7 @@
 
 ; A single notebook page (`/space/{repo}/notebook/{entity}`): the notebook
 ; entity, the space repository and branch, picked off the site entity.
-(assert (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch})
+(concept (?site :notebook/route {:entity ?entity :repo ?repo :branch ?branch})
   (?site :site/entity ?entity :site/repo ?repo :site/branch ?branch))
 
 ; Its view, `(view notebook/route :ui …)` as it was, is a view in notebook-views.clj.

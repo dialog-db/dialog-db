@@ -1118,7 +1118,7 @@ where
 /// optional field read through a target concept),
 /// [`JuniorTaughtReport`] (an optional field read in the rule itself),
 /// [`Superior`] (recursive rules), [`VouchedMentee`] and
-/// [`AloneLedReport`] (assert premises two layers deep, positive and
+/// [`AloneLedReport`] (concept premises two layers deep, positive and
 /// negated), and [`VouchedMenteeLed`] and [`AloneLedLedReport`] (three
 /// layers deep, positive and negated).
 struct Watched {

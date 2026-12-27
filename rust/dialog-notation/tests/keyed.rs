@@ -154,7 +154,7 @@ async fn it_joins_keyed_lines_that_share_a_key_without_crossing() -> Result<()> 
     notebook
         .submit(&format!(
             r#"{PANELS}
-               (assert (?i :panel/variant* {{:variant ?d :markup ?m :title ?t}})
+               (concept (?i :panel/variant* {{:variant ?d :markup ?m :title ?t}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/title {{?d ?t}}))
                (assert (p:1 :panel/markup {{"tui" "[T]"}} :panel/title {{"tui" "Terminal"}}))
@@ -187,7 +187,7 @@ async fn it_repeats_an_unkeyed_line_beside_each_keyed_row() -> Result<()> {
     notebook
         .submit(&format!(
             r#"{PANELS}
-               (assert (?i :panel/owned* {{:variant ?d :markup ?m :owner ?o}})
+               (concept (?i :panel/owned* {{:variant ?d :markup ?m :owner ?o}})
                  (?i :panel/markup {{?d ?m}})
                  (?i :panel/owner ?o))
                (assert (o:1 :panel/markup {{"tui" "[T]"}} :panel/owner "Ann"))
@@ -252,7 +252,7 @@ async fn it_tells_two_rules_for_one_entity_apart_by_their_key() -> Result<()> {
 /// threads the key: a read giving `:key` reads the block at that key,
 /// one leaving it free every block with its key.
 const CARDS: &str = r#"
-    (assert (?n :nb/card* {:key ?k :block ?b})
+    (concept (?n :nb/card* {:key ?k :block ?b})
       (?n :nb/block* {?k ?b}))
 "#;
 
@@ -305,7 +305,7 @@ async fn it_spreads_entries_in_the_order_of_their_keys() -> Result<()> {
             r#"(claim :nb/title :the xyz.nb/title :as text)
                (assert (nb:1 :nb/title "Field notes"))
                (assert (nb:2 :nb/title "Untitled"))
-               (assert (?n :nb/outline {:title ?t :blocks [... {?k {:key ?k :block ?b}}]})
+               (concept (?n :nb/outline {:title ?t :blocks [... {?k {:key ?k :block ?b}}]})
                  (?n :nb/title ?t)
                  (?n :nb/block* {?k ?b}))"#,
         )
@@ -375,7 +375,7 @@ async fn it_reads_every_pair_of_entries_of_two_collections_at_two_keys() -> Resu
                (claim :two/block* :the xyz.two.block :as {position entity})
                (claim :two/pair* :the xyz.two/pair
                  :as {:name text :source text :at text :block entity})
-               (assert (?e :two/pair* {:name ?n :source ?s :at ?p :block ?b})
+               (concept (?e :two/pair* {:name ?n :source ?s :at ?p :block ?b})
                  (?e :two/source {?n ?s})
                  (?e :two/block* {?p ?b}))
                (assert (e:1 :two/source {"a" "x"}))
@@ -597,7 +597,7 @@ async fn it_reports_a_match_keyed_by_a_text_its_listing_cannot_hold() -> Result<
                 .submit(&format!(
                     "(claim :r/derived* :the xyz.r/derived :as any)
                      (deduce (?t :r/derived* ?k) (?t :r/key ?k))
-                     (assert (?t :r/keyed {{:k ?k}}) (?t :r/key ?k))
+                     (concept (?t :r/keyed {{:k ?k}}) (?t :r/key ?k))
                      (assert (t:1 :r/key {bad:?}))
                      (assert (t:2 :r/key {good:?}))
                      (induce {{:when #{{(_ :e/add! {{:item ?t}}) {read}}}

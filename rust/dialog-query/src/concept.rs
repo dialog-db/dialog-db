@@ -1972,7 +1972,7 @@ mod tests {
         assert_eq!(task::Reference::descriptor().name(), Some("reference"));
         assert_eq!(task::Reference::the().to_string(), "task/reference");
 
-        // Concept descriptor should have "ref" key (assert field rename)
+        // Concept descriptor should have "ref" key (concept field rename)
         let descriptor = Task::descriptor();
         let attrs: Vec<_> = descriptor.with().iter().collect();
         let ref_attr = attrs.iter().find(|(k, _)| *k == "ref");

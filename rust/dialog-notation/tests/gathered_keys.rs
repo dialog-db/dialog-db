@@ -38,7 +38,7 @@ async fn read(fields: &str, more: &str, asked: &str) -> Result<[Vec<String>; 2]>
     notebook.submit(HELD).await?;
     notebook
         .submit(&format!(
-            "(assert (?p :z/keys {fields}) (?p :z/title _) (?p :z/log {{?k ?m}}) {more})"
+            "(concept (?p :z/keys {fields}) (?p :z/title _) (?p :z/log {{?k ?m}}) {more})"
         ))
         .await?;
     let select = &format!("(select (page:1 :z/keys {asked}))");

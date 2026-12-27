@@ -209,7 +209,7 @@ async fn it_refuses_what_a_retract_by_pattern_does_not_take() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_retract_by_pattern_of_a_concept() -> Result<()> {
     let (outcome, rows) = refused(
-        "(assert (?t :todo/item {:title ?x}) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
+        "(concept (?t :todo/item {:title ?x}) (?t :todo/title ?x)) (retract (todo:1 :todo/item _))",
     )
     .await?;
     assert!(

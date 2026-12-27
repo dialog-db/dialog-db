@@ -150,54 +150,6 @@ async fn it_stores_a_fact_with_no_premise() -> Result<()> {
     Ok(())
 }
 
-/// `concept` is warned of, once a form, where it is written on its own and in
-/// the template of a macro. `assert` is not.
-#[dialog_common::test]
-async fn it_warns_of_the_older_word() -> Result<()> {
-    let template = "(assert (?f :syntax-expansion* `(assert (?i :grocery/open ?n)
-                      (?i :grocery/name ?n)))
-                    (?f :syntax-form `(app/open)))";
-    for (text, older) in [
-        (OPEN.to_string(), false),
-        (template.to_string(), false),
-        (OPEN.replace("(assert ", "(concept "), true),
-        (template.replace("`(assert ", "`(concept "), true),
-        (template.replace("(assert ", "(concept "), true),
-    ] {
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(CLAIMS).await?;
-        let (_, said) = notebook.submit(&text).await?;
-        let said: Vec<&str> = said.iter().map(|said| said.message.as_str()).collect();
-        match older {
-            false => assert!(said.is_empty(), "{text}: {said:?}"),
-            true => assert!(
-                matches!(said.as_slice(), [one] if one.starts_with("`concept` is the older word")),
-                "{text}: {said:?}"
-            ),
-        }
-    }
-    Ok(())
-}
-
-/// A stored macro whose template writes `concept` is not warned of where it is
-/// used: whoever uses it did not write it.
-#[dialog_common::test]
-async fn it_warns_of_the_older_word_where_it_is_written() -> Result<()> {
-    let mut notebook = Notebook::open().await?;
-    notebook.submit(CLAIMS).await?;
-    let (_, said) = notebook
-        .submit(
-            "(assert (?f :syntax-expansion* `(concept (?i :grocery/open ?n)
-                       (?i :grocery/name ?n)))
-               (?f :syntax-form `(app/open)))",
-        )
-        .await?;
-    assert_eq!(said.len(), 1, "{said:?}");
-    let (_, said) = notebook.submit("(app/open)").await?;
-    assert!(said.is_empty(), "{said:?}");
-    Ok(())
-}
-
 /// Two facts in one `assert` read as two writes and are a rule, which stores
 /// nothing: it is warned of. A rule with a variable is not.
 #[dialog_common::test]

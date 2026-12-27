@@ -603,7 +603,7 @@ pub struct PushUpstream {
 /// `Profile` / `Operator` are cardinality-one (one per session); the
 /// `Branch` attribute is cardinality-many — asserted once per layered
 /// branch the session is reading from. `Branch` deliberately isn't a
-/// field on the [`Session`] concept (assert fields are cardinality-
+/// field on the [`Session`] concept (concept fields are cardinality-
 /// one); query it separately as a standalone attribute on `db:session`
 /// to enumerate the branches in scope.
 pub mod session {

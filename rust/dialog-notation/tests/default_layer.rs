@@ -286,7 +286,7 @@ async fn it_answers_a_rule_stored_with_a_blank_premise_as_stored() -> Result<()>
         (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
         (claim :grocery/item :the demo.grocery/item
           :as {:name text :done boolean})
-        (assert (?item :grocery/item {:name ?name :done ?done})
+        (concept (?item :grocery/item {:name ?name :done ?done})
           (?item :grocery/name ?name :in _) (?item :grocery/done ?done :in _))"#;
     let rule = |premise: &str| -> Result<Box<dialog_query::InductiveRule>> {
         let checked = check(

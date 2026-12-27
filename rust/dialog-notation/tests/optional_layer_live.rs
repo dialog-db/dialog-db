@@ -124,11 +124,11 @@ const RULES: [(&str, &str); 6] = [
         "(?t :h/r* ?x",
     ),
     (
-        "(assert (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
+        "(concept (?a :k/r* {:x ?x}) (?a :n/w* ?x :in ?l) (?a :h/one (option ?y) :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
-        "(assert (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
+        "(concept (?a :k/r* {:x ?x}) (?a :h/one (option ?y) :in ?l) (?a :n/w* ?x :in ?l))",
         "(?t :k/r* ?r",
     ),
     (
@@ -148,7 +148,7 @@ async fn it_answers_live_what_the_query_answers_anew() -> Result<()> {
         for layer in ["", " :in memory:a", " :in session:s"] {
             let mut replica = Replica::open(&format!("{CLAIMS} {rule}")).await?;
             // A read of a concept in a layer a variable names is refused.
-            let reads: &[&str] = match rule.starts_with("(assert") {
+            let reads: &[&str] = match rule.starts_with("(concept") {
                 true => &["", " :in _"],
                 false => &["", " :in _", " :in ?in"],
             };

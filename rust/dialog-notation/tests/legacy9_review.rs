@@ -429,7 +429,7 @@ async fn it_answers_every_float_join_spelling_in_every_premise_order() -> Result
         let def = format!(
             "(claim :hit{index}/v :the xyz.hit{index}/v :as any)
              (deduce (?p :hit{index}/v ?v) {body})
-             (assert (?p :c/hit{index} {{:v ?v}}) {body})"
+             (concept (?p :c/hit{index} {{:v ?v}}) {body})"
         );
         let (_, said) = nb.submit(&def).await?;
         if let Some(refused) = said.iter().find_map(|said| said.refusal.clone()) {

@@ -42,7 +42,7 @@ fn chain() -> String {
             _ => format!("(?x :chain/c{}* {{:v ?v}})", at - 1),
         };
         text.push_str(&format!(
-            "(assert (?x :chain/c{at}* {{:v ?v}})\n  {premise})\n"
+            "(concept (?x :chain/c{at}* {{:v ?v}})\n  {premise})\n"
         ));
     }
     text

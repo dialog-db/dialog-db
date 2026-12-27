@@ -18,7 +18,7 @@
 //! ```clj
 //! (claim :todo/title :the xyz.todo/title :as text)
 //! (claim :todo/done :the xyz.todo/done :as boolean)
-//! (assert (?t :todo/item {:title ?x :done ?d})
+//! (concept (?t :todo/item {:title ?x :done ?d})
 //!   (?t :todo/title ?x)
 //!   (?t :todo/done ?d))
 //! (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -49,7 +49,7 @@
 //!     &branch,
 //!     r#"(claim :todo/title :the xyz.todo/title :as text)
 //!        (claim :todo/done :the xyz.todo/done :as boolean)
-//!        (assert (?t :todo/item {:title ?x :done ?d})
+//!        (concept (?t :todo/item {:title ?x :done ?d})
 //!          (?t :todo/title ?x)
 //!          (?t :todo/done ?d))
 //!        (assert (todo:1 :todo/title "Buy milk" :todo/done false))
@@ -172,9 +172,9 @@
 //!   (assert (item:2 :item/title "same"))
 //!   (assert (item:3 :item/title "other"))
 //!
-//!   (assert (?l :list/titles {:all (distinct ?x) :n (count ?x)})
+//!   (concept (?l :list/titles {:all (distinct ?x) :n (count ?x)})
 //!     (?l :list/name _) (?l :list/item* ?t) (?t :item/title ?x))
-//!   (assert (?l :list/size {:items (count ?t)})
+//!   (concept (?l :list/size {:items (count ?t)})
 //!     (?l :list/name _) (?l :list/item* ?t))
 //!
 //!   (select (?l :list/titles ?v))

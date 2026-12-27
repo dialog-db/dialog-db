@@ -33,7 +33,7 @@ const SIZES: &str = r#"
 /// rest of its body as `head` and `body` say.
 fn small(head: &str, body: &str) -> String {
     format!(
-        "(assert (?x :thing/label {{:is ?n {head}}})
+        "(concept (?x :thing/label {{:is ?n {head}}})
            (?x :thing/size ?n)
            (?n < 10)
            {body})"
@@ -217,7 +217,7 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
     );
     let concept = |display: &str, body: &str| {
         format!(
-            "(assert (?x :thing/small {{:display {display} :size ?n}})
+            "(concept (?x :thing/small {{:display {display} :size ?n}})
                (?x :thing/size ?n)
                (?n < 10)
                {body})"
@@ -283,7 +283,7 @@ fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
 fn it_names_a_reads_layer_as_written_and_keeps_one_identity_whatever_names_it() -> Result<()> {
     for body in ["(?l = ?v)", "(?v = ?l)"] {
         let refused = layered(&format!(
-            "(assert (?t :p/x {{:n ?n}}) (?t :todo/count ?n) (?t :todo/title ?v :in ?l) {body})"
+            "(concept (?t :p/x {{:n ?n}}) (?t :todo/count ?n) (?t :todo/title ?v :in ?l) {body})"
         ));
         // The layer is the title's own value, an entity and a text at
         // once: Dialog-DB's type inference refuses the rule, naming the
@@ -302,13 +302,13 @@ fn it_names_a_reads_layer_as_written_and_keeps_one_identity_whatever_names_it() 
             .collect())
     };
     let plain = identity(
-        "(assert (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?t :todo/title ?v :in ?l))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?t :todo/title ?v :in ?l))",
     )?;
     assert_eq!(plain.len(), 1);
     for definition in [
-        "(assert (?t :p/y {:title ?v}) (cfg:main :app/layer ?k) (?k = ?l) (?t :todo/title ?v :in ?l))",
-        "(assert (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?l = ?k) (?t :todo/title ?v :in ?k))",
-        "(assert (?t :p/y {:title ?v}) (cfg:main :app/layer ?a) (?t :todo/title ?v :in ?a))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?k) (?k = ?l) (?t :todo/title ?v :in ?l))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?l) (?l = ?k) (?t :todo/title ?v :in ?k))",
+        "(concept (?t :p/y {:title ?v}) (cfg:main :app/layer ?a) (?t :todo/title ?v :in ?a))",
     ] {
         assert_eq!(identity(definition)?, plain, "{definition}");
     }

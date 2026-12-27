@@ -180,29 +180,29 @@ const SHAPES: &[Shape] = &[
     (
         "a concept of a declared claim",
         &[
-            "(assert (?t :n/pair {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y) (unless (?t :n/c ?x)))",
-            "(assert (?u :n/pair {:y ?b :x ?a}) (unless (?u :n/c ?a)) (?u :n/b ?b) (?u :n/a ?a))",
+            "(concept (?t :n/pair {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y) (unless (?t :n/c ?x)))",
+            "(concept (?u :n/pair {:y ?b :x ?a}) (unless (?u :n/c ?a)) (?u :n/b ?b) (?u :n/a ?a))",
         ],
         &["deduce rule:9ZPyaTj5S5xJntW12tnVEkmMB171Jsj2zyCJFrCyoB5y"],
     ),
     (
         "a concept of an inferred claim",
-        &["(assert (?t :n/fresh {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y))"],
+        &["(concept (?t :n/fresh {:x ?x :y ?y}) (?t :n/a ?x) (?t :n/b ?y))"],
         &["deduce rule:B7PVMBG8F2RSgr2E6YsvqCR6yH9XZXRJHfBqFz8649ga"],
     ),
     (
         "a concept named in full",
-        &["(assert (?t :xyz.n/full {:x ?x}) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
+        &["(concept (?t :xyz.n/full {:x ?x}) (?t :n/a ?x) (unless (?t :n/b ?x)))"],
         &["deduce rule:FpQG5u12eEMkGXXnTEw6LkZuUARFtVGCW2CLoegSzRnh"],
     ),
     (
         "a concept whose field is bound to a list",
-        &["(assert (?t :n/listed {:x ?l}) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
+        &["(concept (?t :n/listed {:x ?l}) (?t :n/a ?x) (?t :n/b ?y) (?l = [?x ?y]))"],
         &["deduce rule:5MyVi2HuDRPZnNEnuNbyNp4rqEMbrr29Uuce7boU6x4x"],
     ),
     (
         "a concept of the greatest",
-        &["(assert (?t :xyz.n/best {:x ?x :rank (max ?r)})
+        &["(concept (?t :xyz.n/best {:x ?x :rank (max ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &[
             "deduce rule:9aMzQ1WtPxJCY25CwLQMJpKCJq7s8WpkqKz9V3doDJSQ",
@@ -211,7 +211,7 @@ const SHAPES: &[Shape] = &[
     ),
     (
         "a concept of the least",
-        &["(assert (?t :xyz.n/best {:x ?x :rank (min ?r)})
+        &["(concept (?t :xyz.n/best {:x ?x :rank (min ?r)})
              (?t :n/a ?x) (?t :n/rank ?r) (unless (?t :n/b ?x)))"],
         &[
             "deduce rule:G39wR1ewCtgzy2xJhx3TvCFXVWtMHgTf6a7GVY74pZqE",

@@ -435,7 +435,7 @@ async fn it_refuses_syntax_read_where_a_rule_would_hold_it() -> Result<()> {
          (deduce (?c :cell/bad* ?r) (?c :cell/source ?s) \
            ({:text ?s} syntax-read {:tree ?t}) ({:tree ?t} syntax-expand {:said ?r}))",
         "(assert (x:3 :cell/source \"written\")) \
-         (assert (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read ?n)) \
+         (concept (?c :cell/place* ?n) (?c :cell/source ?s) ({:text ?s} syntax-read ?n)) \
          (select (?c :cell/place* ?n))",
         "(assert (x:3 :cell/source \"written\")) \
          (claim :cell/shown :the xyz.cell/shown :as {:html any}) \
@@ -559,7 +559,7 @@ async fn asked(premises: Vec<Premise>, selected: &[&str]) -> Result<Vec<PremiseR
 #[dialog_common::test]
 async fn it_reads_a_text_and_expands_its_forms_in_one_query() -> Result<()> {
     let fact = "(assert (item:1 :grocery/done false))";
-    let concept = "(assert (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))";
+    let concept = "(concept (?t :demo.todo/card {:title ?x}) (?t :todo/title ?x))";
     let select = "(select (?t :todo/title ?x))";
     let text = format!("{fact}\n{concept}\n{select}");
     let mut rows = asked(

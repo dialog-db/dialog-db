@@ -36,7 +36,7 @@ const SEND: &str = "(:item/check! {:item app:main :done true})";
 const ELSEWHERE: [&str; 3] = [
     "(deduce (?i :item/button ?b) (?i :item/title ?t) (?b = [:button {KEY VALUE} ?t]))",
     r#"(deduce (app:main :app/button {:html [:button {KEY VALUE} "x"]}) (app:main :app/name _))"#,
-    "(assert (?i :item/widget {:html [:button {KEY VALUE} ?t]}) (?i :item/title ?t))",
+    "(concept (?i :item/widget {:html [:button {KEY VALUE} ?t]}) (?i :item/title ?t))",
 ];
 
 /// Each place a view holds its markup: bound by `=`, or written in the

@@ -18,7 +18,7 @@ use dialog_notation::{Analyzer, Checked, Declaration};
 /// `comment`, the lines above a concept and above its one line, checked.
 fn checked(comment: &str) -> Checked {
     let text = format!(
-        "(claim :todo/title :the xyz.todo/title :as text)\n{comment}(assert (?t :todo/item {{:title ?title}})\n{line}  (?t :todo/title ?title))\n",
+        "(claim :todo/title :the xyz.todo/title :as text)\n{comment}(concept (?t :todo/item {{:title ?title}})\n{line}  (?t :todo/title ?title))\n",
         line = comment
             .lines()
             .map(|line| format!("  {line}\n"))
@@ -132,7 +132,7 @@ fn it_takes_off_one_space_after_the_marker_and_no_more() {
 /// it, as one more line.
 #[dialog_common::test]
 fn it_keeps_the_comment_that_ends_the_line_as_a_line_after_the_block() {
-    let text = "(claim :todo/title :the xyz.todo/title :as text)\n; Something to do,\n; on a list.\n(assert (?t :todo/item {:title ?title})\n  (?t :todo/title ?title)) ; kept\n";
+    let text = "(claim :todo/title :the xyz.todo/title :as text)\n; Something to do,\n; on a list.\n(concept (?t :todo/item {:title ?title})\n  (?t :todo/title ?title)) ; kept\n";
     let checked = check(
         &Analyzer::new()
             .expect("the prelude")

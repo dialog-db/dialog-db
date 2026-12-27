@@ -268,7 +268,7 @@ async fn it_answers_a_rule_folding_what_a_select_folded() -> Result<()> {
         (assert (b:1 :board/tag* "a"))
         (assert (b:1 :board/tag* "b"))"#;
     let select = "(select (?b :board/tag* (count ?n)))";
-    let rule = "(assert (?b :board/tags {:n ?n}) (?b :board/tag* (count ?n)))";
+    let rule = "(concept (?b :board/tags {:n ?n}) (?b :board/tag* (count ?n)))";
     let mut answered = Vec::new();
     for first in ["", select] {
         let mut notebook = Notebook::open().await?;

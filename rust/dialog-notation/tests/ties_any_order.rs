@@ -737,7 +737,7 @@ fn it_says_to_declare_a_claim_only_of_a_read() -> Result<()> {
 /// claim written for the concept is one to refuse by.
 #[dialog_common::test]
 fn it_refuses_a_tie_by_written_claims_alone() -> Result<()> {
-    let concept = "(assert (?c :k/made {:v ?v}) (?c :c/t ?v))";
+    let concept = "(concept (?c :k/made {:v ?v}) (?c :c/t ?v))";
     let ties = [
         "(?c :k/made {:v ?a}) (?c :c/s* (count ?b)) (?a = ?b)",
         "(?c :k/made {:v ?a}) (?c :c/s* (count ?a))",

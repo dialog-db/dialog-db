@@ -48,8 +48,8 @@ const CLAIMS: &str = r#"(claim :c/done :the app.c/done :as text)
 (claim :o/tag* :the app.o/tag :as text)
 (claim :o/out* :the app.o/out :as text)
 (claim :o/count :the app.o/count :as integer)
-(assert (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
-(assert (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
+(concept (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
+(concept (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
 
 /// The effect of #1339: what is done is taken out of `:o/v`.
 const TAKES: &str = r#"(effect (?x :c/done ?v) @name :app/e
@@ -477,7 +477,7 @@ where
     let on_paid = "(effect (?x :order/paid true) @name :app/ship
   (?x :order/address ?a)
   (assert (?x :order/shipping ?a)))";
-    let on_ready = "(assert (?x :order/ready {:address ?a})
+    let on_ready = "(concept (?x :order/ready {:address ?a})
   (?x :order/paid true)
   (?x :order/address ?a))
 (effect (?x :order/ready {:address ?a}) @name :app/ship
@@ -829,7 +829,7 @@ where
     let claims = "(claim :o/blocked :the app.o/blocked :as text)";
     let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
-    let free = r#"(assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
+    let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     for into in ["", done] {
         let rules = format!("{claims}\n{noted}\n{free}");
@@ -1070,7 +1070,7 @@ where
     let claims = "(claim :o/blocked :the app.o/blocked :as text)";
     let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
-    let free = r#"(assert (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
+    let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
         (effect (?x :o/free* ?k) @name :app/free (assert (?x :o/out* ?k)))"#;
     let blocked = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
     let commits = async |n: &mut Notebook<Peer<S, Session>>, changes| -> Result<()> {

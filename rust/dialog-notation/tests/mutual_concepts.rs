@@ -24,9 +24,9 @@ const NAMES: &str =
     "(claim :k/b :the xyz.k/b :as {:m keyword}) (claim :k/r :the xyz.k/r :as {:m keyword})";
 
 const DEFINITIONS: [&str; 3] = [
-    "(assert (?x :k/b {:m ?v}) (?x :c/k ?v))",
-    "(assert (?x :k/r {:m ?v}) (?x :k/b {:m ?v}))",
-    "(assert (?x :k/b {:m ?v}) (?x :k/r {:m ?v}))",
+    "(concept (?x :k/b {:m ?v}) (?x :c/k ?v))",
+    "(concept (?x :k/r {:m ?v}) (?x :k/b {:m ?v}))",
+    "(concept (?x :k/b {:m ?v}) (?x :k/r {:m ?v}))",
 ];
 
 const ORDERS: [[usize; 3]; 6] = [

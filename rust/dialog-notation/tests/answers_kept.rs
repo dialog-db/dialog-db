@@ -98,7 +98,7 @@ async fn it_keeps_an_entity_without_a_member_of_a_sized_type() -> Result<()> {
                 "(?p :a/t ?t) (?p :a/v (option ?v))",
                 "(?p :a/v (option ?v)) (?p :a/t ?t)",
             ] {
-                let concept = format!("(assert (?p :c/o {{:t ?t :v ?v}}) {body})");
+                let concept = format!("(concept (?p :c/o {{:t ?t :v ?v}}) {body})");
                 let parts = [&claims, facts, &concept, readers].map(ToString::to_string);
                 for texts in [parts.to_vec(), vec![parts.join("\n")]] {
                     let got = answers(

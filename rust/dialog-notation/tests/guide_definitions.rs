@@ -113,11 +113,11 @@ async fn it_refuses_what_the_section_says_is_refused() -> Result<()> {
 async fn it_keeps_both_rules_for_one_form_and_warns() -> Result<()> {
     let greeting = r#"
 (claim :app/greeting :the demo.app/greeting :as text)
-(assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))"#;
     let greeted = r#"
 (claim :app/greeted :the demo.app/greeted :as text)
-(assert (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
+(concept (?form :syntax-expansion* `(assert (?who :app/greeted ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))"#;
     let form = r#"(app/greet person:ada "Hello")"#;
     let expanded = driven::expanded(&[greeting, greeted], form).await??;

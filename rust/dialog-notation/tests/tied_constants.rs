@@ -68,7 +68,7 @@ async fn it_elects_among_the_values_of_the_constants_kind_in_every_form() -> Res
                         .await?;
                     for line in [
                         format!("(deduce (?t :out/rule* ?v) (?t :c/v ?v) {tie})"),
-                        format!("(assert (?t :k/v {{:v ?v}}) (?t :c/v ?v) {tie})"),
+                        format!("(concept (?t :k/v {{:v ?v}}) (?t :c/v ?v) {tie})"),
                         format!(
                             "(effect (?t :c/go ?g) @name :app/e (?t :c/v ?v) {tie}
                                (assert (?t :out/effect* ?v)))"
@@ -150,7 +150,7 @@ async fn it_fires_an_effect_on_the_value_its_kind_elects() -> Result<()> {
 fn rules(body: &str) -> [String; 4] {
     [
         format!("(deduce (?t :out/rule* true) (?t :c/go ?g) {body})"),
-        format!("(assert (?t :k/v {{:g ?g}}) (?t :c/go ?g) {body})"),
+        format!("(concept (?t :k/v {{:g ?g}}) (?t :c/go ?g) {body})"),
         format!("(effect (?t :c/go ?g) @name :app/e {body} (assert (?t :out/effect* true)))"),
         format!("(induce {{:when #{{(?t :c/go ?g) {body}}} :assert #{{(?t :out/induce* true)}}}})"),
     ]
@@ -437,8 +437,8 @@ async fn it_finds_a_number_by_a_tie_as_its_claim_reads_it() -> Result<()> {
                 "(deduce {{:when #{{(?p :p/score ?n) (?n = {asked})}}
                            :assert #{{(?p :p/tied* true)}}}})"
             ),
-            format!("(assert (?p :p/lifted {{:n ?n}}) (?p :p/score ?n) (?n = {asked}))"),
-            format!("(assert (?p :p/written {{:is true}}) (?p :p/score {asked}))"),
+            format!("(concept (?p :p/lifted {{:n ?n}}) (?p :p/score ?n) (?n = {asked}))"),
+            format!("(concept (?p :p/written {{:is true}}) (?p :p/score {asked}))"),
         ] {
             notebook.submit(&line).await?;
         }
@@ -509,9 +509,9 @@ fn it_names_a_rule_with_a_written_number_alike_under_two_types() -> Result<()> {
         Ok(rules)
     };
     for (rule, alike) in [
-        ("(assert (?p :p/four {:is true}) (?p :p/score 4))", true),
+        ("(concept (?p :p/four {:is true}) (?p :p/score 4))", true),
         (
-            "(assert (?p :p/four {:is true}) (?p :p/score ?n) (?n = 4))",
+            "(concept (?p :p/four {:is true}) (?p :p/score ?n) (?n = 4))",
             true,
         ),
         (

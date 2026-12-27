@@ -22,7 +22,7 @@ const CLAIMS: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :o/r* :the xy
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [
     "(select (?e :c/v ?a) %)",
-    "(assert (?e :k/r* ?a) (?e :c/v ?a) %)",
+    "(concept (?e :k/r* ?a) (?e :c/v ?a) %)",
     "(deduce (?e :o/r* 1) (?e :c/v ?a) %)",
     "(induce {:when #{(?e :c/v ?a) %} :assert #{(?e :o/r* 1)}})",
     "(effect (?e :c/v ?a) @name :xyz.e/f % (assert (?e :o/r* 1)))",

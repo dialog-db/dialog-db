@@ -1,6 +1,6 @@
 //! Dialog's own written forms, `assert` with premises, `effect` and the
-//! short `deduce`, each expanded by Rust: one module a word, one function a
-//! step.
+//! short `deduce`,
+//! each expanded by Rust: one module a word, one function a step.
 //!
 //! The rules about syntax a library or a document writes are evaluated by
 //! [`crate::syntax_rules`]. Dialog's own words are not among them yet,
@@ -113,7 +113,7 @@ fn parts(operand: &Parameters) -> Option<Parts<'_>> {
 }
 
 /// Refused where `operand`, of `form`, has a part written with a name,
-/// `(assert head name: x)`: what `form` becomes has no place for it.
+/// `(concept head name: x)`: what `form` becomes has no place for it.
 fn unnamed(form: &Syntax, operand: &Parameters) -> Result<(), Refused> {
     match operand.terms.iter().next() {
         Some((label, item)) => Err(refused(form, crate::pattern::named_part(label, item))),

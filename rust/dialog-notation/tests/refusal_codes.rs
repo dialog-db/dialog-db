@@ -94,8 +94,8 @@ async fn it_refuses_a_quote_of_nothing_where_it_is_written() -> Result<()> {
         "(assert (person:q :q/any (quote)))",
         "(assert (person:q :q/any [1 (quote)]))",
         "(select (?p :q/any (quote)))",
-        "(assert (?p :q/seen ?v) (?p :q/any ?v) (unless (?p :q/any (quote))))",
-        "(assert (?f :syntax-expansion* `(assert (person:q :q/any (quote))))
+        "(concept (?p :q/seen ?v) (?p :q/any ?v) (unless (?p :q/any (quote))))",
+        "(concept (?f :syntax-expansion* `(assert (person:q :q/any (quote))))
            (?f :syntax-form `(app/q)))
          (app/q)",
     ] {
@@ -106,7 +106,7 @@ async fn it_refuses_a_quote_of_nothing_where_it_is_written() -> Result<()> {
         );
     }
     // A rule about syntax compares with no quoted form yet, this one neither.
-    let compared = "(assert (?f :syntax-expansion* `(assert (person:q :q/any 1)))
+    let compared = "(concept (?f :syntax-expansion* `(assert (person:q :q/any 1)))
            (?f :syntax-form `(app/q ?part)) (?part = (quote)))";
     let given = refusals(&format!("{CLAIMS} {compared}")).await?;
     assert!(

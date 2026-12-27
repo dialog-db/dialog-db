@@ -69,7 +69,7 @@ async fn a_document_may_define_a_macro_named_app_query() -> Result<()> {
     let document = format!(
         "{CARDS}\
          (deduce {{:when #{{(?f :syntax-form `(app/query ?head ?premise))}}\n\
-                   :assert #{{(?f :syntax-expansion* `(assert ?head ?premise))}}\n\
+                   :assert #{{(?f :syntax-expansion* `(concept ?head ?premise))}}\n\
                    :name :app/query}})\n\
          (app/query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))\n\
          (assert (card:a :card/title \"one\"))\n\
@@ -110,7 +110,7 @@ async fn a_bare_query_macro_is_refused_as_the_cores() -> Result<()> {
     let refused = refusals(&format!(
         "{CARDS}\
          (deduce {{:when #{{(?f :syntax-form `(query ?head ?premise))}}\n\
-                   :assert #{{(?f :syntax-expansion* `(assert ?head ?premise))}}\n\
+                   :assert #{{(?f :syntax-expansion* `(concept ?head ?premise))}}\n\
                    :name :query}})\n\
          (query (?c :card/heading {{:title ?t}}) (?c :card/title ?t))"
     ))

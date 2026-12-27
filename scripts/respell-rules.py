@@ -29,7 +29,9 @@ import re
 import subprocess
 import sys
 
-START = re.compile(r"\(concept(?=\s|\\n)")
+# What follows the word in a rule: a part of it, or a stand-in for its head. In
+# prose, "(concept fields are …)", it is another word.
+START = re.compile(r"\(concept(?=(?:\s|\\n)+(?:[^\w\s]|_|(?:HEAD|head)\b))")
 SPACE = re.compile(r"(?:\s|,|\\n|\\\n|;[^\n]*)+")
 RECORDS = ("notes/", "research/", "CHANGELOG.md", "design/")
 KEEP = "older-rule-word"

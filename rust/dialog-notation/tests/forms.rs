@@ -388,11 +388,11 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
         .submit(
             r#"(claim :grocery/item :the demo.grocery/item
                  :as {:name text :done boolean})
-               (assert (?item :grocery/item {:name ?name :done ?done})
+               (concept (?item :grocery/item {:name ?name :done ?done})
                  (?item :grocery/name ?name :grocery/done ?done))
                (assert (item:1 :grocery/name "milk" :grocery/done false))
                (assert (item:2 :grocery/name "eggs" :grocery/done true))
-               (assert (?item :grocery/open ?name)
+               (concept (?item :grocery/open ?name)
                  (?item :grocery/item {:name ?name :done false}))"#,
         )
         .await?;
@@ -413,7 +413,7 @@ async fn it_reads_a_concept_named_in_the_spelling_of_a_fact() -> Result<()> {
     // name, and a use whose terms fit both is refused, naming both.
     let refused = refusals(
         "(claim :grocery/name :the demo.grocery/name-done :as {:done boolean})
-         (assert (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
+         (concept (?item :grocery/name {:done ?d}) (?item :grocery/done ?d))
          (select (?item :grocery/name ?n))",
     )?;
     assert!(
@@ -603,12 +603,12 @@ async fn it_runs_the_haiku_todo_list_on_its_own_data() -> Result<()> {
 fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     analyzer.applied(&check(&analyzer, "(claim :c/i :the app.c/i :as integer)"));
-    let refused = "(assert (?x :k/u {:l ?v}) (?x :k/s* {:n ?v}))";
+    let refused = "(concept (?x :k/u {:l ?v}) (?x :k/s* {:n ?v}))";
     let write = "(assert (x:1 :k/u 1))";
     let forms = [
         "(claim :k/u :the app.k/s :as any)",
         refused,
-        "(assert (?x :k/s* {:m ?v :n ?w}) (?x :c/i ?v) (?x :c/i ?w))",
+        "(concept (?x :k/s* {:m ?v :n ?w}) (?x :c/i ?v) (?x :c/i ?w))",
         write,
     ];
     let said = |checked: &Checked, text: &str| -> Vec<(String, Error)> {
@@ -639,7 +639,7 @@ fn it_leaves_nothing_of_a_concept_that_is_refused_late() -> Result<()> {
         later.applied(&checked);
         assert_eq!(check(&later, write).refusals().count(), 0, "{text}");
     }
-    let reads = "(assert (?x :k/w ?v) (?x :k/u {:l ?v}))";
+    let reads = "(concept (?x :k/w ?v) (?x :k/u {:l ?v}))";
     for order in [[1, 2, 4], [4, 2, 1], [2, 4, 1]] {
         let text = order.map(|at| if at == 4 { reads } else { forms[at] });
         let text = text.join("\n");
@@ -663,13 +663,13 @@ fn it_refuses_a_chain_of_concepts_link_by_link() -> Result<()> {
     let length = 200;
     let mut text = String::from(
         "(claim :c/base :the xyz.c/base :as text)
-         (assert (?x :c/two ?v) (?x :c/link0 ?v))
-         (assert (?x :c/two ?v) (?x :c/base ?v))
-         (assert (?x :c/reader ?v) (?x :c/two ?v))
-         (assert (?x :c/link0 ?v) (?x :c/nowhere ?v))",
+         (concept (?x :c/two ?v) (?x :c/link0 ?v))
+         (concept (?x :c/two ?v) (?x :c/base ?v))
+         (concept (?x :c/reader ?v) (?x :c/two ?v))
+         (concept (?x :c/link0 ?v) (?x :c/nowhere ?v))",
     );
     for at in 1..length {
-        text += &format!(" (assert (?x :c/link{at} ?v) (?x :c/link{} ?v))", at - 1);
+        text += &format!(" (concept (?x :c/link{at} ?v) (?x :c/link{} ?v))", at - 1);
     }
     let checked = check_forms(&Analyzer::new()?, &text);
     let refused: Vec<(Vec<Segment>, String)> = checked

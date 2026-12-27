@@ -367,10 +367,10 @@ impl<E: Writer> Grid<E> {
             let other = subject.other();
             install.push_str(&format!(
                 "(claim :j{at}/v* :the xyz.j{at}/v :as any)\n(deduce (?p :j{at}/v* {other}) {body})\n\
-                 (assert (?p :c{at}/p {{:x ?p}}) {body})\n"
+                 (concept (?p :c{at}/p {{:x ?p}}) {body})\n"
             ));
             if other == "?q" {
-                install.push_str(&format!("(assert (?q :c{at}/q {{:x ?q}}) {body})\n"));
+                install.push_str(&format!("(concept (?q :c{at}/q {{:x ?q}}) {body})\n"));
             }
         }
         let (_, said) = self.notebook.submit(&install).await?;
@@ -907,8 +907,8 @@ async fn it_joins_an_optional_member_by_the_number_it_reads() -> Result<()> {
         .map(|(word, _)| {
             format!(
                 "(claim :o/{word} :the xyz.o/{word} :as {{:n any :v (option {word})}})\n\
-                 (assert (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
-                 (assert (?p :u/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
+                 (concept (?p :o/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n\
+                 (concept (?p :u/{word} {{:n ?n :v ?v}}) (?p :k/at ?n) (?p :g/{word} (option ?v)))\n"
             )
         })
         .collect();

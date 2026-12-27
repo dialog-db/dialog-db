@@ -287,7 +287,7 @@ pub fn derive(input: TokenStream) -> TokenStream {
         });
 
         // Statement emission via the trait method. The concept's
-        // `this` field is an `Entity` (assert structs always have
+        // `this` field is an `Entity` (concept structs always have
         // `this: Entity`), passed through to each field's
         // statement(s). Required impls push one statement; optional
         // impls push zero or one depending on Some/None.

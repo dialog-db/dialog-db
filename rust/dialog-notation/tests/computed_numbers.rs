@@ -65,7 +65,7 @@ const PLACES: [(&str, &str, &str); 5] = [
     ),
     (
         "concept",
-        "(assert (?c :out/c# {:l ?l}) (?c :c/l ?l) %)",
+        "(concept (?c :out/c# {:l ?l}) (?c :c/l ?l) %)",
         "(select (?c :out/c# {:l ?l}))",
     ),
     (

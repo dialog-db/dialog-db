@@ -31,12 +31,12 @@ says how to cut a release.
 An `assert` says that something holds. With premises it holds while they do,
 and nothing is stored but the rule. With none it is a write, as before, and
 makes no rule. This is what `(concept HEAD premise…)` said, and the messages
-and the guide now say "rule" where they said "concept".
+now say "rule" where they said "concept".
 
 What this changes for you:
 
 - Write `(assert HEAD premise…)` where you wrote `(concept HEAD premise…)`.
-  The older word is still read as the same rule, with a warning.
+  The older word is still read as the same rule.
 - An `assert` with premises was refused, `Error::PremisedWrite`. That refusal
   is now of a `retract` with premises alone, and says to write an effect.
 - `(assert (item:1 :grocery/name "milk") (item:1 :grocery/done true))`, two

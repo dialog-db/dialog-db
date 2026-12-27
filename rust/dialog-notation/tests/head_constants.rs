@@ -130,14 +130,14 @@ async fn it_unites_the_rules_of_one_head_that_differ_by_a_constant() -> Result<(
 /// The kind of a small thing, `:small`, as a concept reading the claim
 /// of a thing's size.
 const KIND: &str = r#"
-    (assert (?x :thing/kind {:is :small})
+    (concept (?x :thing/kind {:is :small})
       (?x :thing/size ?n)
       (?n < 10))
 "#;
 
 /// The concept of (c): a label for each thing, for the terminal.
 const TUI: &str = r#"
-    (assert (?x :thing/label* {:display :tui :label ?l})
+    (concept (?x :thing/label* {:display :tui :label ?l})
       (?x :thing/kind {:is ?l}))
 "#;
 
@@ -183,7 +183,7 @@ async fn it_answers_a_concepts_head_constant_however_it_is_read() -> Result<()> 
 /// thing is sized, a keyword as the terminal's label is, so the two
 /// definitions give one record.
 const GUI: &str = r#"
-    (assert (?x :thing/label* {:display :gui :label ?l})
+    (concept (?x :thing/label* {:display :gui :label ?l})
       (?x :thing/size _)
       (?l = :sized))
 "#;
@@ -250,7 +250,7 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
         (claim :window/width :the xyz.window/width :as integer)
         (assert (window:1 :window/width 1))
         (assert (window:2 :window/width 2))
-        (assert (?w :window/page ?p)
+        (concept (?w :window/page ?p)
           (?w :window/width ?p))
         "#,
     )
@@ -269,7 +269,7 @@ async fn it_selects_by_an_asks_constant_on_a_label() -> Result<()> {
 /// The card of (f) and of (d) through a read: a concept passing its own
 /// `:display ?d` down to the label it reads.
 const CARD: &str = r#"
-    (assert (?x :thing/card* {:display ?d :card {:label ?l}})
+    (concept (?x :thing/card* {:display ?d :card {:label ?l}})
       (?x :thing/label* {:display ?d :label ?l}))
 "#;
 
@@ -396,7 +396,7 @@ async fn it_keeps_a_definition_written_twice_once() -> Result<()> {
 async fn it_checks_an_asks_constant_on_a_field_the_body_builds() -> Result<()> {
     let mut notebook = holding(&format!(
         "{KIND}
-        (assert (?x :thing/label* {{:display ?d :label ?l}})
+        (concept (?x :thing/label* {{:display ?d :label ?l}})
           (?x :thing/kind {{:is ?l}})
           (?d = :tui))"
     ))

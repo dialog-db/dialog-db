@@ -558,7 +558,6 @@ impl Expansion {
         });
         let mut said = Vec::new();
         for (at, rule) in own {
-            said.extend(compiler::older_word(&trees[*at], *at));
             if let Some(why) = aside(rule.entity()) {
                 said.push(Diagnostic::refused(
                     Some(trees[*at].clone()),
@@ -943,16 +942,6 @@ fn compiled(
         written_at(again);
         written_at(first);
     }
-    // The older word in what a rule made is the template's, which whoever
-    // uses the rule did not write.
-    checked.diagnostics.retain(|diagnostic| {
-        let Some(Segment::Item(at)) = diagnostic.path.first() else {
-            return true;
-        };
-        matches!(origin.get(*at), None | Some((_, true)))
-            || compiler::older_word(&made[*at], *at)
-                .is_none_or(|older| older.message != diagnostic.message)
-    });
     for diagnostic in &mut checked.diagnostics {
         let Some(Segment::Item(at)) = diagnostic.path.first().cloned() else {
             continue;

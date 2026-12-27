@@ -379,11 +379,11 @@ async fn it_reads_a_whole_number_written_with_a_point_as_the_number() -> Result<
 async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> {
     let mut wrong = Vec::new();
     for document in [
-        "(assert (?p :c/u {:x ?x}) (?p :src/any ?x) (?p :src/f2 ?x)) \
+        "(concept (?p :c/u {:x ?x}) (?p :src/any ?x) (?p :src/f2 ?x)) \
          (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
-        "(assert (?p :c/u {:x ?x}) (?p :src/f2 ?x) (?p :src/any ?x)) \
+        "(concept (?p :c/u {:x ?x}) (?p :src/f2 ?x) (?p :src/any ?x)) \
          (deduce (?q :dst/f2 ?v) (?q :c/u {:x ?v}))",
-        "(assert (?p :c/m {:x ?x}) (?p :src/any ?x) (?p :src/n ?x)) \
+        "(concept (?p :c/m {:x ?x}) (?p :src/any ?x) (?p :src/n ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/m {:x ?v}))",
     ] {
         let refused = refusals(document);
@@ -392,9 +392,9 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
         }
     }
     for document in [
-        "(claim :c/t :the app.c/t :as {:x text}) (assert (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
+        "(claim :c/t :the app.c/t :as {:x text}) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
-        "(claim :c/t :the app.c/t :as {:x text}) (assert (?p :c/t {:x ?x}) (?p :src/t ?x) (?p :src/any ?x)) \
+        "(claim :c/t :the app.c/t :as {:x text}) (concept (?p :c/t {:x ?x}) (?p :src/t ?x) (?p :src/any ?x)) \
          (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
     ] {
         let refused = refusals(document);
@@ -418,7 +418,7 @@ async fn it_types_a_concept_field_by_every_clause_that_reads_it() -> Result<()> 
     .await?;
     let submitted = notebook
         .submit(
-            "(claim :c/t :the app.c/t :as {:x text}) (assert (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
+            "(claim :c/t :the app.c/t :as {:x text}) (concept (?p :c/t {:x ?x}) (?p :src/any ?x) (?p :src/t ?x)) \
              (deduce (?q :dst/n ?v) (?q :c/t {:x ?v}))",
         )
         .await;
@@ -502,7 +502,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         [
             format!("(select {reads} {tie})"),
             format!("(deduce (?p :dst/any ?x) {reads} {tie})"),
-            format!("(assert (?p :c/v {{:x ?x}}) {reads} {tie})"),
+            format!("(concept (?p :c/v {{:x ?x}}) {reads} {tie})"),
         ]
     };
     for reads in [
@@ -563,7 +563,7 @@ async fn it_refuses_a_number_written_out_tied_to_a_variable_of_two_number_types(
         "(select (?p :src/any ?x) (?p :src/f2 ?x) (?x <= 0.1) (?x >= 0.1))",
         "(select (?p :src/any ?x) (?p :src/f2 ?y) (?x = 0.1))",
         "(deduce (?p :dst/any ?x) (?p :src/f ?x) (?p :src/g ?x) (?x = 0.1))",
-        "(assert (?p :c/w {:x ?x}) (?p :src/any ?x) (?x = 0.1))",
+        "(concept (?p :c/w {:x ?x}) (?p :src/any ?x) (?x = 0.1))",
     ] {
         let refused = refusals(document);
         if !refused.is_empty() {

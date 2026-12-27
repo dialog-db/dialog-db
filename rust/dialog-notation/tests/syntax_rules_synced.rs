@@ -381,7 +381,7 @@ async fn it_writes_the_users_relation_where_the_form_passes_its_name() -> Result
     let origin = Origin::new().await?;
     let mut author = Analyzer::new()?;
     let defines = "(claim :app/greeting :the demo.app/greeting :as text)
-        (assert (?form :syntax-expansion* `(assert (?who ?rel ?text)))
+        (concept (?form :syntax-expansion* `(assert (?who ?rel ?text)))
           (?form :syntax-form `(app/greet-as ?rel ?who ?text)))
         (app/greet-as :app/greeting person:ada \"by the author\")";
     let (checked, _) = run(&mut author, &origin.branch, defines, &origin.writer).await?;

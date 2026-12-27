@@ -14,12 +14,12 @@ mod driven;
 const GREET: &str = r#"
 (claim :app/greeting :the demo.app/greeting :as text)
 
-(assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+(concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
   (?form :syntax-form `(app/greet ?who ?text)))
 "#;
 
 const GREET_AS: &str = r#"
-(assert (?form :syntax-expansion* `(assert (?who ?relation ?text)))
+(concept (?form :syntax-expansion* `(assert (?who ?relation ?text)))
   (?form :syntax-form `(app/greet-as ?relation ?who ?text)))
 "#;
 
@@ -27,17 +27,17 @@ const PERSON: &str = r#"
 (claim :app/name :the demo.app/name :as text)
 (claim :app/nick :the demo.app/nick :as (option text))
 
-(assert (?form :syntax-expansion* `(assert (?who :app/name ?name :app/nick (option ?nick))))
+(concept (?form :syntax-expansion* `(assert (?who :app/name ?name :app/nick (option ?nick))))
   (?form :syntax-form `(app/person ?who {:name ?name :nick (option ?nick)})))
 "#;
 
 const FRIEND: &str = r#"
-(assert (?form :syntax-expansion* `(app/person ?who {:name ?name :nick (option ?nick)}))
+(concept (?form :syntax-expansion* `(app/person ?who {:name ?name :nick (option ?nick)}))
   (?form :syntax-form `(app/friend ?who {:name ?name :nick (option ?nick)})))
 "#;
 
 const NUMBER: &str = r#"
-(assert (?form :syntax-error* {:at ?text :reason "a greeting is text, not a number"})
+(concept (?form :syntax-error* {:at ?text :reason "a greeting is text, not a number"})
   (?form :syntax-form `(app/greet ?who ?text))
   (integer ?text))
 "#;
@@ -45,7 +45,7 @@ const NUMBER: &str = r#"
 const TAGGED: &str = r#"
 (claim :todo/tag :the demo.todo/tag :as keyword)
 
-(assert (?form :syntax-expansion* `(assert (?t :todo/tag ?k)))
+(concept (?form :syntax-expansion* `(assert (?t :todo/tag ?k)))
   (?form :syntax-form `(app/tagged ?t ?k))
   (unless (?form :syntax-form `(app/tagged ?any :urgent))))
 "#;
@@ -53,7 +53,7 @@ const TAGGED: &str = r#"
 const MEMO: &str = r#"
 (claim :memo/text :the demo.memo/text :as text)
 
-(assert (?form :syntax-expansion* `(assert (?t ?name ?x) (?t :memo/text ?x)))
+(concept (?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))
   (?form :syntax-form `(app/memo-kind ?name)))
 "#;
 

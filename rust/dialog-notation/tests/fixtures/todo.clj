@@ -41,7 +41,7 @@
          :assert #{(:todo/complete! {:list ?l :text ?x})}})
 
 ; What is left to do, derived and never stored.
-(assert (?t :todo/pending {:text ?x})
+(concept (?t :todo/pending {:text ?x})
   (?t :todo/text ?x :todo/state :open))
 
 (:todo/add! {:list list:home :text "Buy milk"})

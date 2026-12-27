@@ -4,7 +4,7 @@
 //! ```clj
 //! ; one author
 //! (claim :app/greeting :the demo.app/greeting :as text)
-//! (assert (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
+//! (concept (?form :syntax-expansion* `(assert (?who :app/greeting ?text)))
 //!   (?form :syntax-form `(app/greet ?who ?text)))
 //! ; another, in another document
 //! (claim :app/greeting :the other.app/salute :as text)
