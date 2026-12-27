@@ -53,6 +53,7 @@ use crate::constraint::{Constraint, Equality};
 use crate::corpus::{Composite, CompositeError, CompositeKind, Value};
 use crate::error::EvaluationError;
 use crate::matching::reads_several;
+use crate::negation::Negation;
 use crate::proposition::{Proposition, shaped};
 use crate::selection::{Match, Selection};
 use crate::term::{Term, buffer};
@@ -2023,6 +2024,12 @@ pub(crate) fn lower_with(
                     },
                     &mut lowered,
                 );
+            }
+            Premise::Unless(Negation(Proposition::Shaped(shaped))) if which == Lowering::Every => {
+                // One that is several is refused before (`shaped::negated`).
+                lowered.push(Premise::Unless(Negation(
+                    shaped.alone().unwrap_or(Proposition::Shaped(shaped)),
+                )));
             }
             other => lowered.push(other),
         }
