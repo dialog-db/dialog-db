@@ -448,7 +448,7 @@ async fn it_refuses_a_handler_edited_to_another_layer_selector_or_attribute() ->
 #[dialog_common::test]
 fn it_resolves_a_handler_of_a_renamed_command_to_the_same_attribute() -> Result<()> {
     let renamed = GROCERY.replace(":grocery/toggle", ":grocery/check");
-    assert!(renamed.contains("(claim (:grocery/check {:item entity})"));
+    assert!(renamed.contains("(claim :grocery/check :the "));
     assert!(renamed.contains(":onchange (:grocery/check! {:item ?item})"));
     let resolve = |text: &str, form: &Syntax| -> Result<phase::Resolved> {
         let core = phase::expand(form)

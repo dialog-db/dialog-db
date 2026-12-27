@@ -3722,15 +3722,15 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             );
             assert_eq!(refused.message, said, "{text}");
             assert_eq!(
-                refused.form.as_ref().map(ToString::to_string),
-                Some(format!(":{attribute}")),
+                refused.form.as_ref().map(ToString::to_string).as_deref(),
+                Some(attribute),
                 "{text}"
             );
             assert_eq!(
                 refused.path,
                 vec![
                     dialog_notation::Segment::Item(0),
-                    dialog_notation::Segment::Item(1)
+                    dialog_notation::Segment::Item(2)
                 ],
                 "{text}"
             );
@@ -3745,7 +3745,7 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
         (
             "(claim :t/name :the xyz.t/9name :as text)",
             "invalid relation \"xyz.t/9name\": name must start with a lowercase letter",
-            ":xyz.t/9name",
+            "xyz.t/9name",
         ),
         (
             "(claim (:t/name text) :xyz.t/caf\u{e9})",
@@ -3779,17 +3779,17 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
         (
             "(claim :n/x :the Xyz.n :as {text entity})",
             "Invalid attribute: Invalid symbol \"Xyz.n\": Symbol must start with a lowercase letter",
-            ":Xyz.n",
+            "Xyz.n",
         ),
         (
             "(claim :n/x* :the xyz..n :as {position entity})",
             "`xyz..n` has a domain with an empty part between its dots",
-            ":xyz..n",
+            "xyz..n",
         ),
         (
             "(claim :t/go :the xyz.t/Go :as {:page entity})",
             "invalid relation \"xyz.t/Go\": name must start with a lowercase letter",
-            ":xyz.t/Go",
+            "xyz.t/Go",
         ),
     ] {
         let checked = dialog_notation::compiler::check(

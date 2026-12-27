@@ -320,8 +320,9 @@ fn it_shows_a_claim_back_in_its_head() -> Result<()> {
     }
     // Written in the head with its members in order, it shows back as
     // written, to the character.
-    let card = "(claim :grocery/card :the demo.grocery/card
-                  :as {:note (option text) :title text})";
+    // (older-claim-spelling: a claim's form is kept in it.)
+    let card =
+        "(claim (:grocery/card {:note (option text) :title text}) {:the :demo.grocery/card})";
     assert_eq!(declared(card, "grocery/card")?[0].form.to_string(), card);
     Ok(())
 }

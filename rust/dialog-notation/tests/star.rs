@@ -66,7 +66,8 @@ async fn rows(notebook: &mut Notebook, select: &str) -> Result<Vec<String>> {
 /// confirm; R46–R48): a layer ending its head, in either spelling of the
 /// head, or said in its map, is refused, `Error::ClaimLayer`, naming the
 /// layer and the claim's name, and nothing is declared. A claim's
-/// attribute may follow the head bare: both spellings are one claim, of
+/// attribute may follow the head bare (older-claim-spelling: both are
+/// written here on purpose): both spellings are one claim, of
 /// one reference, shown in the spelling with a map. (It read the claim's
 /// layer before; where its facts are kept is now said on each fact.)
 #[dialog_common::test]

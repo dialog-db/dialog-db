@@ -168,7 +168,7 @@ async fn it_answers_a_recursion_over_derived_relations_in_every_order() -> Resul
         }
     }
     for program in programs {
-        let many = if program.contains(":h/i* natural") {
+        let many = if program.contains("(claim :h/i* ") {
             "*"
         } else {
             ""
