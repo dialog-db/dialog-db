@@ -43,7 +43,9 @@ impl Kept {
             if form.applies() != Some("claim") {
                 continue;
             }
-            if let Ok(claim) = Claim::read(form) {
+            // A use names it with a star or without, whichever the claim is
+            // written with.
+            for claim in (Claim::read(form).iter()).flat_map(Claim::names) {
                 claimed.entry(claim.name).or_default().insert(Under {
                     the: claim.the,
                     holds: format!("{} {:?}", claim.value.form(), claim.cardinality),
