@@ -31,6 +31,8 @@ use std::task::{Context, Poll, Waker};
 use dialog_corpus::Entity;
 use dialog_query::EvaluationError;
 use dialog_query::unmade::{LeftOut, ValueLimit};
+
+use crate::repository::branch::missing::Missing;
 use futures_util::{Stream, TryStreamExt as _};
 use pin_project_lite::pin_project;
 
@@ -133,7 +135,7 @@ struct Shared {
     reads: Mutex<Vec<RuleRead>>,
     /// The rows left out for a value past a limit that no one looked at yet
     /// ([`Report::leave_out`]).
-    unmade: Mutex<Vec<LeftOut>>,
+    unmade: Mutex<Vec<Alike>>,
     /// The epoch the environment's run began at, plus one, or zero while
     /// no run noted one: see [`Report::run`].
     run: AtomicU64,
@@ -143,6 +145,22 @@ struct Shared {
 struct Inner {
     entries: Vec<Entry>,
     waiting: Vec<Waker>,
+}
+
+/// Rows a query left out alike ([`LeftOut::alike`]), of which one question
+/// says which are missing.
+#[derive(Debug)]
+pub(crate) struct Alike {
+    /// The rows, one at least.
+    pub(crate) rows: Vec<LeftOut>,
+    /// Whether there were more than are held.
+    pub(crate) more: bool,
+}
+
+impl Alike {
+    /// How many are held, so that what is said of missing rows costs a query
+    /// no more however many it leaves out.
+    const HELD: usize = 1024;
 }
 
 impl Report {
@@ -217,35 +235,45 @@ impl Report {
     /// query asks whether it is a missing one
     /// ([`QueryEnv::settle_left_out`](crate::repository::branch::session::QueryEnv::settle_left_out)).
     pub(crate) fn leave_out(&self, row: LeftOut) {
-        self.unmade().push(row);
+        let mut unmade = self.unmade();
+        match unmade.iter_mut().find(|kind| kind.rows[0].alike(&row)) {
+            Some(kind) if kind.rows.len() < Alike::HELD => kind.rows.push(row),
+            Some(kind) => kind.more = true,
+            None => unmade.push(Alike {
+                rows: vec![row],
+                more: false,
+            }),
+        }
     }
 
     /// The rows held by [`leave_out`](Self::leave_out).
-    pub(crate) fn unmade(&self) -> MutexGuard<'_, Vec<LeftOut>> {
+    pub(crate) fn unmade(&self) -> MutexGuard<'_, Vec<Alike>> {
         self.shared
             .unmade
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// Report that `row`, or one like it, is missing: of each rule that would
-    /// have made it, or of the query where there is none.
-    pub(crate) fn miss(&self, row: &LeftOut) {
-        let limit = row.limit;
-        if row.rules.is_empty() {
-            return self.record(Entry::RowsLeftOut { rule: None, limit });
-        }
-        for rule in row.rules.iter() {
-            let rule = Some(rule.clone());
-            self.record(Entry::RowsLeftOut { rule, limit });
-        }
+    /// Report that the rows `missing` are.
+    pub(crate) fn miss(&self, missing: &Missing) {
+        missing.entries().for_each(|entry| self.record(entry));
     }
 
-    /// Whether rows are missing for a value past a limit.
-    pub(crate) fn misses_rows(&self) -> bool {
-        let inner = self.inner();
-        let mut entries = inner.entries.iter();
-        entries.any(|entry| matches!(entry, Entry::RowsLeftOut { .. }))
+    /// This report as it says that the rows `missing` are, and no others: a
+    /// report of its own where it said something else.
+    pub(crate) fn missing(self, missing: &Missing) -> Self {
+        let (said, mut kept): (Vec<_>, Vec<_>) = self
+            .entries()
+            .into_iter()
+            .partition(|entry| matches!(entry, Entry::RowsLeftOut { .. }));
+        let now: Vec<_> = missing.entries().collect();
+        if said.len() == now.len() && now.iter().all(|entry| said.contains(entry)) {
+            return self;
+        }
+        kept.extend(now);
+        let report = Self::default();
+        report.inner().entries = kept;
+        report
     }
 
     /// Mark the query done: a report stream ends after the entries

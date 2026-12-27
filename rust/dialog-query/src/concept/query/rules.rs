@@ -651,7 +651,9 @@ impl ConceptRules {
     /// held as ([`held_as`](Self::held_as)).
     pub(crate) fn maker(&self, rule: &DeductiveRule) -> Maker {
         match rule.compiled_identity() {
-            Some(identity) => Maker::held_as(self.held_as(&identity), rule.analysis()),
+            Some(identity) => {
+                Maker::held_as(self.held_as(&identity), rule.analysis()).about("this")
+            }
             None => rule.maker(),
         }
     }

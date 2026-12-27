@@ -15,7 +15,7 @@ use dialog_corpus::{
     Cardinality, Changes, Composite, Entity, Fact, MAX_DEPTH, Selector, Statement as _,
     Update as _, Value,
 };
-use dialog_peer::helpers::test_session_with_peer;
+use dialog_peer::helpers::{Seed, test_session_with_peer};
 use dialog_peer::{Peer, PeerSpace, Session};
 use dialog_query::concept::query::growth::{Limits, SetLimits};
 use dialog_query::error::TypeError;
@@ -30,6 +30,8 @@ use dialog_query::{DeductiveRule, MapPattern, Premise, Proposition, Term};
 use futures_util::TryStreamExt as _;
 use serde_json::{Value as Json, json};
 
+use super::cold_lookup_tests::{REPLICA, replica_of};
+use super::missing::Things;
 use crate::helpers::{arrive, test_repo};
 use crate::rules::error::set_aside_attr;
 use crate::{Branch, CommitError, Download, Entry, Report, RuleError, Subscription};
@@ -396,6 +398,178 @@ async fn it_says_live_what_a_fact_arriving_later_leaves_out() -> Result<()> {
         polled(&main, session, &mut live, &query).await?,
         (3, vec![])
     );
+    Ok(())
+}
+
+/// Rows of several things that one rule leaves out are each kept: the rule is
+/// said until the last of them is mended, by polls that derive the things that
+/// changed and nothing else.
+#[dialog_common::test]
+async fn it_says_a_rule_live_until_the_last_of_its_rows_is_there() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let deep = nested(MAX_DEPTH)?;
+    let rule = wrapping()?;
+    let mut facts = Changes::new();
+    rule.clone().assert(&mut facts);
+    for thing in ["t:1", "t:2", "t:3"] {
+        put(&mut facts, "s/holds", thing, deep.clone())?;
+    }
+    arrive(&main, session, facts).await?;
+
+    let query = holding("s/listed")?.this("t")?;
+    let mut live = main.subscribe(query.clone());
+    let missing = vec![left_out(Some(&rule.this()), ValueLimit::Depth)];
+    let said = polled(&main, session, &mut live, &query).await?;
+    assert_eq!(said, (0, missing.clone()));
+
+    for (at, thing) in ["t:2", "t:1", "t:3"].into_iter().enumerate() {
+        // A change to another thing leaves what is said as it is.
+        let mut other = Changes::new();
+        put(&mut other, "s/holds", &format!("x:{at}"), text("flat"))?;
+        arrive(&main, session, other).await?;
+        let said = polled(&main, session, &mut live, &query).await?;
+        assert_eq!(said, (2 * at + 1, missing.clone()));
+
+        let mut mended = Changes::new();
+        mended.dissociate("s/holds".parse()?, thing.parse()?, deep.clone());
+        put(&mut mended, "s/holds", thing, text("flat"))?;
+        arrive(&main, session, mended).await?;
+        let said = polled(&main, session, &mut live, &query).await?;
+        let left = if at == 2 { vec![] } else { missing.clone() };
+        assert_eq!(said, (2 * at + 2, left), "{thing}");
+    }
+    assert_eq!((live.maintenances(), live.recomputes()), (6, 1));
+    Ok(())
+}
+
+/// A row that a rule leaves out of a thing the query reads through another is
+/// said until the query is evaluated whole again, as no poll evaluates it for
+/// that: the thing derived again is not the one the row is about.
+#[dialog_common::test]
+async fn it_says_a_rule_read_through_another_thing_until_evaluated_anew() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let repo = test_repo(session, &peer).await;
+    let main = repo.branch("main").open().perform(session).await?;
+    let deep = nested(MAX_DEPTH)?;
+    let rule = wrapping()?;
+    let mut facts = Changes::new();
+    rule.clone().assert(&mut facts);
+    put(&mut facts, "s/next", "t:1", entity("t:2"))?;
+    put(&mut facts, "s/holds", "t:2", deep.clone())?;
+    arrive(&main, session, facts).await?;
+
+    let premises = vec![read("s/next", "t", "o"), read("s/listed", "o", "n")];
+    let query = asking(premises, &["t", "n"])?.this("t")?;
+    let mut live = main.subscribe(query.clone());
+    let missing = vec![left_out(Some(&rule.this()), ValueLimit::Depth)];
+    let said = polled(&main, session, &mut live, &query).await?;
+    assert_eq!(said, (0, missing.clone()));
+
+    let mut mended = Changes::new();
+    mended.dissociate("s/holds".parse()?, "t:2".parse()?, deep);
+    put(&mut mended, "s/holds", "t:2", text("flat"))?;
+    arrive(&main, session, mended).await?;
+    live.poll(session).await?;
+    assert_eq!(live.results().len(), 1);
+    assert_eq!(live.report().entries(), missing);
+    assert_eq!((live.maintenances(), live.recomputes()), (1, 1));
+
+    // A rule that arrives has it evaluated whole.
+    let other = deducing("s/listed", var("n"), vec![read("s/other", "t", "n")])?;
+    let mut rules = Changes::new();
+    other.assert(&mut rules);
+    arrive(&main, session, rules).await?;
+    let said = polled(&main, session, &mut live, &query).await?;
+    assert_eq!(said, (1, vec![]));
+    assert_eq!(live.recomputes(), 2);
+    Ok(())
+}
+
+/// A replica that holds none of the tree fetches nothing for what is said of
+/// the rows a rule leaves out: one whose other premise lies in blocks that are
+/// not here is not said, and is once they are, for the same answer.
+#[dialog_common::test]
+async fn it_fetches_nothing_to_say_what_is_left_out() -> Result<()> {
+    let rule = deducing(
+        "s/joined",
+        listing("n"),
+        vec![read("s/holds", "t", "n"), read("s/tagged", "t", "g")],
+    )?;
+    let written = rule.clone();
+    let (env, branch) = replica_of(&Seed::new(REPLICA), async |upstream, operator| {
+        let mut facts = Changes::new();
+        written.assert(&mut facts);
+        put(&mut facts, "s/holds", "t:2999", nested(MAX_DEPTH)?)?;
+        for at in 0..4000 {
+            put(&mut facts, "s/tagged", &format!("t:{at}"), text("yes"))?;
+        }
+        arrive(upstream, operator, facts).await?;
+        Ok(())
+    })
+    .await?;
+    let query = holding("s/joined")?.this("t")?;
+    let asked = async || -> Result<Vec<Entry>> {
+        let source = branch.query();
+        let answer = source.select(query.clone()).perform(&env);
+        let (rows, report) = answer.try_report().await?;
+        assert!(rows.is_empty());
+        Ok(report.entries())
+    };
+    assert_eq!(asked().await?, vec![]);
+    let fetched = env.fetched().len();
+    assert!(fetched > 0, "the replica held none of it");
+    let mut live = branch.subscribe(query.clone());
+    live.poll(&env).await?;
+    assert_eq!(live.report().entries(), vec![]);
+    assert_eq!(env.fetched().len(), fetched, "it is asked of what is here");
+
+    let tags = asking(vec![read("s/tagged", "t", "g")], &["t"])?;
+    let source = branch.query();
+    let tagged = source.select(tags).perform(&env);
+    assert_eq!(tagged.try_collect::<Vec<_>>().await?.len(), 4000);
+    let holds: Entity = "t:2999".parse()?;
+    let of = branch.claims().select(Selector::new().of(holds));
+    let of: Vec<_> = of.perform(&env).await?.try_collect().await?;
+    assert_eq!(of.len(), 2);
+    let missing = left_out(Some(&rule.this()), ValueLimit::Depth);
+    assert_eq!(asked().await?, vec![missing]);
+    Ok(())
+}
+
+/// Past as many things as are kept by name, a rule is said until the query is
+/// evaluated whole again, also once every row is there.
+#[dialog_common::test]
+async fn it_keeps_no_more_things_by_name_than_it_may() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let session = &session;
+    let deep = nested(MAX_DEPTH)?;
+    let rule = wrapping()?;
+    let query = holding("s/listed")?.this("t")?;
+    let missing = vec![left_out(Some(&rule.this()), ValueLimit::Depth)];
+    for (things, left) in [(Things::KEPT, vec![]), (Things::KEPT + 1, missing.clone())] {
+        let repo = test_repo(session, &peer).await;
+        let main = repo.branch("main").open().perform(session).await?;
+        let (mut facts, mut mended) = (Changes::new(), Changes::new());
+        rule.clone().assert(&mut facts);
+        for at in 0..things {
+            let thing = format!("t:{at}");
+            put(&mut facts, "s/holds", &thing, deep.clone())?;
+            mended.dissociate("s/holds".parse()?, thing.parse()?, deep.clone());
+        }
+        arrive(&main, session, facts).await?;
+        let mut live = main.subscribe(query.clone());
+        let said = polled(&main, session, &mut live, &query).await?;
+        assert_eq!(said, (0, missing.clone()), "{things}");
+
+        arrive(&main, session, mended).await?;
+        live.poll(session).await?;
+        assert_eq!(live.report().entries(), left, "{things}");
+        assert_eq!(live.recomputes(), 1);
+    }
     Ok(())
 }
 

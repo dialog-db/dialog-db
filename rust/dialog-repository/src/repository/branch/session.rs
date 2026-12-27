@@ -28,6 +28,7 @@ use dialog_query::concept::query::fixpoint::Continuation;
 use dialog_query::concept::query::{ConceptRules, Exact, Installed, PlanCache};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::error::EvaluationError;
+use dialog_query::planner::Conjunction;
 use dialog_query::query::{Application, Output};
 use dialog_query::recall::{BodyMemo, Memo};
 use dialog_query::rule::statement::{Reach, derives_entities, on_entity};
@@ -58,8 +59,9 @@ use crate::CommitError;
 use crate::REGISTRY;
 use crate::layer::{Hidden, MergeKeys, Order, filter_hidden, merge_grouped, merge_grouped_in};
 use crate::placement::{is_channel, is_session, memory_layer, session_layer};
-use crate::report::{Answered, Entry, Report};
+use crate::report::{Alike, Answered, Entry, Report};
 use crate::repository::archive::{TreeEnv, erased};
+use crate::repository::branch::missing::{Missing, Things};
 use crate::repository::branch::select::line_manifest;
 use crate::repository::branch::transaction::DurableLayer;
 use crate::repository::ephemeral::Window;
@@ -704,7 +706,7 @@ pub(crate) async fn refuse_laid(
     (rule, body, reason): RefusedLaid,
     laid: Ephemeral,
     lines: Vec<Source>,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> EvaluationError {
     let map = reason.stored_variable().and_then(|name| {
         let maps = source::map_values(laid.scan(&source::maps_of(&rule)));
@@ -1024,7 +1026,7 @@ impl<T> Capabilities for T where
 
 /// A read's capabilities, erased: the type every query environment
 /// holds its environment as.
-pub(crate) type Erased = dyn Capabilities;
+pub(crate) type Erased<'e> = dyn Capabilities + 'e;
 
 pub(crate) struct QueryEnv<'a> {
     /// Owned (cheaply cloned: shared caches) so the env's only
@@ -1094,8 +1096,12 @@ pub(crate) struct QueryEnv<'a> {
     /// apart so that an evaluation, which has none, is no larger for it
     /// ([`judging`](Self::judging), [`noting_unheld`](Self::noting_unheld)).
     verdict: Option<Arc<Verdict>>,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
 }
+
+/// How many of the rows left out alike are asked about one by one, where they
+/// cannot be asked about together.
+const ALONE: usize = 64;
 
 /// What a query asks for ahead of reading it.
 #[derive(Debug, Default)]
@@ -1228,7 +1234,7 @@ impl<'a> QueryEnv<'a> {
     /// A runtime env over `sources` alone (see [`layered`](Self::layered)):
     /// what the tests build directly.
     #[cfg(test)]
-    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn new(sources: Vec<Source>, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::layered(sources, None, overlay, env, Report::default(), false)
     }
 
@@ -1257,7 +1263,7 @@ impl<'a> QueryEnv<'a> {
         sources: Vec<Source>,
         layered: Option<Arc<SessionLayers>>,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -1296,7 +1302,7 @@ impl<'a> QueryEnv<'a> {
 
     /// A runtime env over `composite`: its lines and its memory layers
     /// (see [`layered`](Self::layered)).
-    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased) -> Self {
+    pub(crate) fn over(composite: Composite, overlay: Ephemeral, env: &'a Erased<'a>) -> Self {
         Self::composed(composite, overlay, env, Report::default(), false)
     }
 
@@ -1307,7 +1313,7 @@ impl<'a> QueryEnv<'a> {
     pub(crate) fn reporting(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         report: Report,
     ) -> Self {
         Self::composed(composite, overlay, env, report, true)
@@ -1316,7 +1322,7 @@ impl<'a> QueryEnv<'a> {
     fn composed(
         composite: Composite,
         overlay: Ephemeral,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         shared: Report,
         reporting: bool,
     ) -> Self {
@@ -2106,7 +2112,7 @@ impl Clone for QueryEnv<'_> {
 /// built in its box ([`Select::execute_boxed`](crate::Select)).
 pub(crate) async fn select_from_source<'a>(
     source: &Source,
-    env: &'a Erased,
+    env: &'a Erased<'a>,
     input: Selector<Constrained>,
 ) -> Result<FactStream<'a>, DialogCorpusError> {
     let select = crate::Select::from_view(source.as_view(), input);
@@ -2144,7 +2150,7 @@ trait Walk: 'static {
     /// direction.
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2159,7 +2165,7 @@ impl Walk for Forward {
 
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -2184,7 +2190,7 @@ impl<Env: ?Sized + 'static> Walk for Backward<Env> {
     #[allow(clippy::manual_async_fn)]
     fn line<'a, 's>(
         source: &'s Source,
-        env: &'a Erased,
+        env: &'a Erased<'a>,
         input: Selector<Constrained>,
     ) -> impl Future<Output = Result<FactStream<'a>, DialogCorpusError>> + ConditionalSend + 's
     where
@@ -4694,6 +4700,43 @@ impl QueryEnv<'_> {
             .unwrap_or_default()
     }
 
+    /// This environment, reading through `near` what this replica holds, for
+    /// what no answer needs: it says nowhere what it leaves out, and what it
+    /// reads is no demand.
+    pub(crate) fn nearby<'n>(&self, near: &'n Nearby<'n>) -> QueryEnv<'n>
+    where
+        Self: 'n,
+    {
+        let QueryEnv {
+            sources,
+            layered,
+            overlay,
+            layers,
+            format,
+            verdict,
+            own,
+            plans,
+            ..
+        } = self.clone();
+        QueryEnv {
+            sources,
+            layered,
+            overlay,
+            layers,
+            format,
+            demand: None,
+            reporting: false,
+            shared: Report::default(),
+            fixpoint: None,
+            ahead: Arc::default(),
+            memo: Memo::default(),
+            own,
+            plans,
+            verdict,
+            env: near,
+        }
+    }
+
     /// What the reads of this environment left out so far.
     pub(crate) fn left_out(&self) -> Vec<Entry> {
         self.shared.entries()
@@ -4705,12 +4748,15 @@ impl QueryEnv<'_> {
     /// not asked about.
     ///
     /// Asked at the end, as the premises that follow the one that makes the
-    /// value are not asked about the row before. A row whose premises cannot
-    /// be read is reported too, as nothing says it is not missing.
+    /// value are not asked about the row before, and of what this replica
+    /// holds alone: the answer needs none of it, and what only explains it is
+    /// worth no round trip. A row whose premises lie in a block that is not
+    /// here is not reported.
     pub(crate) async fn settle_left_out(&self) {
         let rows = take(&mut *self.shared.unmade());
         if !rows.is_empty() {
-            Box::pin(self.ask_left_out(rows, |_| true)).await;
+            let missing = Box::pin(self.ask_left_out(rows, |_| true, 0)).await;
+            self.shared.miss(&missing);
         }
     }
 
@@ -4721,70 +4767,124 @@ impl QueryEnv<'_> {
         rule: &Entity,
         counts: impl Fn(&Match) -> bool + ConditionalSync,
     ) {
-        let mut own = Vec::new();
-        self.shared.unmade().retain(|row| {
-            let theirs = *row.rules != *slice::from_ref(rule);
-            own.extend((!theirs).then(|| row.clone()));
-            theirs
-        });
+        let (own, theirs): (Vec<_>, Vec<_>) = take(&mut *self.shared.unmade())
+            .into_iter()
+            .partition(|kind| *kind.rows[0].rules == *slice::from_ref(rule));
+        self.shared.unmade().extend(theirs);
         if !own.is_empty() {
-            Box::pin(self.ask_left_out(own, counts)).await;
+            let missing = Box::pin(self.ask_left_out(own, counts, 0)).await;
+            self.shared.miss(&missing);
         }
     }
 
-    /// Report each kind of row among `rows` of which one is missing. Rows
-    /// left out alike are asked about by one read, and all the reads at
-    /// once, so that what is waited for goes by the premises and not by the
-    /// rows.
+    /// The rows the reads of this environment left out for a value past a
+    /// limit, found as [`settle_left_out`](Self::settle_left_out) finds them,
+    /// with the things they are about.
+    pub(crate) async fn missing_rows(&self) -> Missing {
+        let rows = take(&mut *self.shared.unmade());
+        match rows.is_empty() {
+            true => Missing::default(),
+            false => Box::pin(self.ask_left_out(rows, |_| true, Things::KEPT)).await,
+        }
+    }
+
+    /// The things that rows were about which a join over the query's own
+    /// premises left out for a value past a limit: each one a row held, and
+    /// where the rows held none, no more than `most` of those they would be
+    /// about, as far as what this replica holds says. What else was left out
+    /// is forgotten.
+    pub(crate) async fn doubtful_things(&self, most: usize) -> BTreeSet<Entity> {
+        let mut rows = take(&mut *self.shared.unmade());
+        rows.retain(|kind| kind.rows[0].rules.is_empty());
+        let (known, unknown): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|kind| kind.rows[0].thing.is_some());
+        let known = known.into_iter().flat_map(|kind| kind.rows);
+        let mut things: BTreeSet<Entity> = known.filter_map(|row| row.thing).collect();
+        if !unknown.is_empty() {
+            let missing = Box::pin(self.ask_left_out(unknown, |_| true, most)).await;
+            things.extend(missing.things().cloned());
+        }
+        things
+    }
+
+    /// Which of the rows of `kinds` are missing, about no more than `most`
+    /// things each by name. Rows left out alike are asked about by one read.
     async fn ask_left_out(
         &self,
-        rows: Vec<unmade::LeftOut>,
+        kinds: Vec<Alike>,
         counts: impl Fn(&Match) -> bool + ConditionalSync,
-    ) {
-        let mut kinds: Vec<Vec<unmade::LeftOut>> = Vec::new();
-        for row in rows {
-            match kinds.iter_mut().find(|kind| kind[0].alike(&row)) {
-                Some(kind) => kind.push(row),
-                None => kinds.push(vec![row]),
-            }
+        most: usize,
+    ) -> Missing {
+        let near = Nearby(self.env);
+        let asking = &self.nearby(&near);
+        let mut missing = Missing::default();
+        for kind in &kinds {
+            let mut things = Things::default();
+            asking.missing(kind, &counts, most, &mut things).await;
+            missing.add(&kind.rows[0], things);
         }
-        let asked = kinds.iter().map(|kind| self.missing(kind, &counts));
-        for (kind, missing) in kinds.iter().zip(join_all(asked).await) {
-            if missing {
-                self.shared.miss(&kind[0]);
-            }
-        }
+        missing
     }
 
-    /// Whether one of `rows`, which were left out alike, is a missing one, in
-    /// a body one of whose rows `counts`.
-    async fn missing<Counts>(&self, rows: &[unmade::LeftOut], counts: &Counts) -> bool
+    /// Add to `things` what the missing ones of the rows of `kind`, in a body
+    /// one of whose rows `counts`, are about.
+    async fn missing<Counts>(&self, kind: &Alike, counts: &Counts, most: usize, things: &mut Things)
     where
         Counts: Fn(&Match) -> bool + ConditionalSync,
     {
-        let plan = match rows[0].question() {
-            Question::Missing => return rows.iter().any(|row| counts(&row.held())),
-            Question::Refused => return false,
-            Question::Asked(plan) => plan,
-        };
-        // What the asking leaves out itself is nobody's to be told.
-        let mut asking = self.clone();
-        asking.reporting = false;
-        asking.shared = Report::default();
-        let asking = &asking;
-        let asked = asking.setting_aside(|| {
-            let held: Vec<_> = rows.iter().map(|row| Ok(row.held())).collect();
-            let found = plan.clone().evaluate(stream::iter(held), asking);
-            let found = found.try_filter(move |row| ready(counts(row)));
-            asking.collect(found.take(1))
-        });
-        asked.await.map_or(true, |found| !found.is_empty())
+        let rows = &kind.rows;
+        match rows[0].question() {
+            Question::Refused => return,
+            Question::Missing => {
+                for row in rows {
+                    if things.is_full() {
+                        return;
+                    }
+                    if counts(&row.held()) {
+                        things.add(row.thing.clone(), most);
+                    }
+                }
+            }
+            Question::Asked(plan) => {
+                let found = self.found(&plan, rows, counts, most, things).await;
+                // One row whose premises are not here hides the others.
+                if found.is_err() && rows.len() > 1 {
+                    for row in rows.iter().take(ALONE) {
+                        let row = slice::from_ref(row);
+                        let _ = self.found(&plan, row, counts, most, things).await;
+                    }
+                }
+            }
+        }
+        if kind.more && !things.is_empty() {
+            things.add(None, most);
+        }
     }
 
-    /// Whether the reads of this environment left out a row for a value past
-    /// a limit that nobody asked about, which are then forgotten.
-    pub(crate) fn forgets_left_out(&self) -> bool {
-        !take(&mut *self.shared.unmade()).is_empty()
+    /// Add to `things` what the rows that `plan` answers for `rows` are about.
+    async fn found<Counts>(
+        &self,
+        plan: &Conjunction,
+        rows: &[unmade::LeftOut],
+        counts: &Counts,
+        most: usize,
+        things: &mut Things,
+    ) -> Result<(), EvaluationError>
+    where
+        Counts: Fn(&Match) -> bool + ConditionalSync,
+    {
+        let held: Vec<_> = rows.iter().map(|row| Ok(row.held())).collect();
+        let found = plan.clone().evaluate(stream::iter(held), self);
+        let mut found = pin!(found);
+        while !things.is_full()
+            && let Some(row) = found.try_next().await?
+        {
+            if counts(&row) {
+                things.add(rows[0].about(&row), most);
+            }
+        }
+        Ok(())
     }
 
     /// This environment with nothing recording its reads: what a test
@@ -7536,11 +7636,13 @@ impl Branch {
 /// satisfy.
 mod keys;
 mod laid;
+pub(crate) mod nearby;
 pub(crate) use keys::KeysRequest;
 #[cfg(test)]
 pub(crate) use keys::rows_in_order;
 pub use keys::{CollectionKeys, KeysQuery};
 use laid::{LaidChanges, Under};
+use nearby::Nearby;
 
 #[cfg(test)]
 mod rule_tests {

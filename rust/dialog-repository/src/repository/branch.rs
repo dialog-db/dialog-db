@@ -81,6 +81,7 @@ pub use open::*;
 
 mod merge;
 mod migrate;
+pub(crate) mod missing;
 pub use migrate::*;
 mod pull;
 pub use pull::*;

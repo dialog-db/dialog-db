@@ -19,7 +19,7 @@ use std::fmt::{self, Debug, Display, Formatter};
 use std::mem::discriminant;
 use std::sync::Arc;
 
-use dialog_corpus::{Entity, MAX_DEPTH};
+use dialog_corpus::{Entity, MAX_DEPTH, Value};
 
 use crate::concept::query::growth::MAX_WEIGHT_OF_ONE;
 use crate::constraint::Constraint;
@@ -64,6 +64,9 @@ pub struct Maker {
     rules: Arc<[Entity]>,
     /// The body the premise is one of, where it is known.
     body: Option<Arc<Body>>,
+    /// The variable that binds the thing each row is about, where the
+    /// premises say.
+    head: Option<Arc<str>>,
 }
 
 /// The premises a row has to meet together, and what its variables are.
@@ -84,7 +87,20 @@ impl Maker {
         Self {
             rules: rules.into(),
             body: Some(Arc::new(Body { premises, types })),
+            head: None,
         }
+    }
+
+    /// This maker, each row of which is about the thing `head` binds.
+    pub fn about(mut self, head: &str) -> Self {
+        self.head = Some(head.into());
+        self
+    }
+
+    /// The rules the premises are of, by the identities they are held under;
+    /// none where they are the query's own.
+    pub fn rules(&self) -> &[Entity] {
+        &self.rules
     }
 
     /// The maker of the premises of the rule analyzed as `rule`, held as
@@ -102,6 +118,10 @@ pub struct LeftOut {
     pub rules: Arc<[Entity]>,
     /// The limit it met.
     pub limit: ValueLimit,
+    /// The thing the row is about, where it held it when the value was made.
+    pub thing: Option<Entity>,
+    /// The variable that binds that thing.
+    head: Option<Arc<str>>,
     /// What says whether the row is one but for the value. `None` where it
     /// is known to be.
     row: Option<Arc<Row>>,
@@ -141,18 +161,21 @@ impl LeftOut {
         Self {
             rules: maker.rules.clone(),
             limit,
+            thing: None,
+            head: maker.head.clone(),
             row: None,
         }
     }
 
     /// `row`, of which `premise`, one of `maker`'s, makes no value.
     fn of(maker: &Maker, limit: ValueLimit, premise: Premise, row: &Match) -> Self {
-        let row = maker.body.clone().map(|body| {
+        let held = maker.body.clone().map(|body| {
             let mut names = BTreeSet::new();
             for premise in &body.premises {
                 names.extend(variables(premise));
                 names.extend(premise.layers());
             }
+            names.extend(maker.head.as_deref().map(str::to_string));
             let held = names.into_iter().filter_map(|name| {
                 let binding = row.lookup(&Term::var(name.as_str())).ok()?;
                 Some((name, binding))
@@ -164,11 +187,15 @@ impl LeftOut {
                 held,
             })
         });
-        Self {
+        let mut left_out = Self {
             rules: maker.rules.clone(),
             limit,
-            row,
-        }
+            thing: None,
+            head: maker.head.clone(),
+            row: held,
+        };
+        left_out.thing = left_out.about(row);
+        left_out
     }
 
     /// Whether `other` was left out as this row was: by the same premise,
@@ -186,6 +213,15 @@ impl LeftOut {
             _ => false,
         };
         shaped && self.rules == other.rules && self.limit == other.limit
+    }
+
+    /// The thing `row`, one that the [`question`](Self::question) of this one
+    /// found, is about, where it holds it.
+    pub fn about(&self, row: &Match) -> Option<Entity> {
+        match row.lookup(&Term::<Any>::var(self.head.as_deref()?)) {
+            Ok(Binding::Present(Value::Entity(thing))) => Some(thing),
+            _ => None,
+        }
     }
 
     /// What the row held when the value was made of it.

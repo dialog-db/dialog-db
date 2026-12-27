@@ -1537,7 +1537,7 @@ struct SplitRule {
 impl SplitRule {
     /// Whose the rule's premises are: the rules it is held under.
     fn maker(&self) -> Maker {
-        Maker::held_as(self.held.as_slice(), self.rule.analysis())
+        Maker::held_as(self.held.as_slice(), self.rule.analysis()).about("this")
     }
 
     /// Split `rule`, one of the concept `descriptor`'s in the component of

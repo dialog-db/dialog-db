@@ -137,6 +137,11 @@ impl PremiseQuery {
         Ok(query)
     }
 
+    /// Whose the premises are: the query's own.
+    fn maker(&self) -> Maker {
+        Maker::new([], (*self.lowered).clone(), self.types.clone())
+    }
+
     /// This query, its rows carrying also the entity `variable` binds:
     /// a row whose `variable` is bound to another value than an entity
     /// fails the query as it is answered.
@@ -145,6 +150,8 @@ impl PremiseQuery {
         if !self.binds(&variable) {
             return Err(TypeError::UnselectedVariable { variable });
         }
+        let plan = (*self.plan).clone();
+        self.plan = Arc::new(plan.made_by(|| self.maker().about(&variable)));
         self.this = Some(variable);
         self.pinned = None;
         self.scoped = Arc::new(OnceLock::new());
@@ -287,10 +294,7 @@ impl Application for PremiseQuery {
             Planner::with_types((*self.premises).clone(), self.types.clone())
                 .plan(&scope)
                 .ok()
-                .map(|plan| {
-                    let body = || (*self.lowered).clone();
-                    Arc::new(plan.made_by(|| Maker::new([], body(), self.types.clone())))
-                })
+                .map(|plan| Arc::new(plan.made_by(|| self.maker().about(this))))
         });
         let Some(plan) = scoped.clone() else {
             return Restriction::Unsupported;

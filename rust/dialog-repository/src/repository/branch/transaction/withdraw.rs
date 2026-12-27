@@ -112,7 +112,7 @@ fn written_bodies(changes: &Changes, entity: &Entity) -> (Vec<Vec<u8>>, Vec<Vec<
 /// Every fact `selector` reads from `source`.
 async fn stored(
     source: &Source,
-    env: &Erased,
+    env: &Erased<'_>,
     selector: Selector<Constrained>,
 ) -> Result<Vec<(Relation, Entity, Value)>, CommitError> {
     Ok(select_from_source(source, env, selector)
@@ -139,7 +139,7 @@ pub(crate) async fn withdraw_retracted_rules(
     source: &Source,
     entities: &[Entity],
     changes: &mut Changes,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<(), CommitError> {
     for entity in entities {
         let (retracted, asserted) = written_bodies(changes, entity);
@@ -185,7 +185,7 @@ pub(crate) async fn withdraw_retracted_rules(
 /// identity is `rule` and that `changes` does not retract already.
 async fn withdraw_at(
     source: &Source,
-    env: &Erased,
+    env: &Erased<'_>,
     changes: &mut Changes,
     place: &Entity,
     rule: &Entity,
@@ -230,7 +230,7 @@ pub(crate) async fn settle_retracted_rules(
     source: &Source,
     entities: &[Entity],
     changes: &mut Changes,
-    env: &Erased,
+    env: &Erased<'_>,
 ) -> Result<(), CommitError> {
     withdraw_retracted_rules(source, entities, changes, env).await?;
     for place in retracted_rules(changes) {
@@ -246,7 +246,7 @@ pub(crate) async fn settle_retracted_rules(
 /// withdraws its own, is not retracted twice.
 async fn withdraw_maps(
     source: &Source,
-    env: &Erased,
+    env: &Erased<'_>,
     changes: &mut Changes,
     place: &Entity,
 ) -> Result<(), CommitError> {
@@ -281,7 +281,7 @@ async fn withdraw_maps(
 /// cannot read is left too, every other one is withdrawn.
 async fn settle_at(
     source: &Source,
-    env: &Erased,
+    env: &Erased<'_>,
     changes: &mut Changes,
     place: &Entity,
 ) -> Result<(), CommitError> {
