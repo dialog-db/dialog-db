@@ -77,6 +77,7 @@ use super::mark::{Mark, marks};
 use super::names;
 use super::spelling::{self, Kept};
 use crate::pattern::optional::expands;
+use crate::pattern::optional::of_syntax;
 use crate::pattern::{REST, collected, rest, rest_of};
 use crate::phase::claim::{APPROVED, Claim};
 use crate::phase::primitive::CONSTRAINTS;
@@ -90,16 +91,6 @@ pub mod whole;
 
 /// The relation an author reads the form a rule is about by.
 pub const FORM: &str = "syntax-form";
-
-/// What the name of a relation of syntax begins with, as an author writes it:
-/// with no slash, as a name of Dialog's is.
-pub const WRITTEN: &str = "syntax-";
-
-/// Whether `relation` is written as a relation of syntax is, `syntax-form`. One
-/// with a slash is the driver's own, `syntax-rule/origin`.
-pub fn of_syntax(relation: &str) -> bool {
-    relation.starts_with(WRITTEN) && !relation.contains('/')
-}
 
 /// The layer the facts of a form are held in while the rules are asked
 /// about it: a store in memory, read as the session's own layer.
@@ -2110,8 +2101,7 @@ impl Lowering {
                 continue;
             }
             // The relation a premise reads, where it is a fact, and
-            // whether a rule that gathers concludes it: such a relation
-            // answers in a layer that depends on the rule.
+            // whether a rule that gathers concludes it.
             let read = phase::fact_parts(&member.form).and_then(|(_, relation, value)| {
                 relation.as_label().map(|label| (label.to_string(), value))
             });
@@ -2136,8 +2126,8 @@ impl Lowering {
                     }
                     premises.push(survey.placed(&member.form, folds));
                 }
-                // What a rule that gathers concludes is read in
-                // whichever layer holds it, the value whole.
+                // What a rule that gathers concludes is read with the
+                // value whole.
                 (None, Some((_, value))) if gathered && unplaced => {
                     if !matches!(
                         value,
@@ -2149,8 +2139,7 @@ impl Lowering {
                             member.form
                         )));
                     }
-                    let layer = self.fresh("layer");
-                    premises.push(placed(&member.form, layer));
+                    premises.push(survey.placed(&member.form, folds));
                 }
                 (None, Some(_)) => premises.push(survey.placed(&member.form, folds)),
                 _ => premises.push(self.over_items(&member.form)),
@@ -2253,8 +2242,6 @@ impl Lowering {
         let gathered = reads
             .as_ref()
             .is_some_and(|relation| survey.gathers(relation));
-        // What a rule that gathers concludes answers in a layer that
-        // depends on the rule, and a negation reads one layer.
         if gathered {
             return Err(unsupported(format!(
                 "{premise}: `unless` of a relation that a rule which gathers concludes"

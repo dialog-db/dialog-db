@@ -227,7 +227,7 @@ impl Channel {
                     of: of.clone(),
                     is: is.clone(),
                 }),
-                Change::Retract(_) => None,
+                Change::Retract(_) | Change::RetractThrough(..) => None,
             })
             .collect();
         if !rows.is_empty() {
