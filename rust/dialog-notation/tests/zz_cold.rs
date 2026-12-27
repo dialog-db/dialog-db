@@ -498,9 +498,13 @@ async fn zz_try() -> Result<()> {
             for round in 0..n {
                 let every: u64 = std::env::var("EVERY").ok().and_then(|x| x.parse().ok()).unwrap_or(1);
                 let mut text = String::new();
-                for i in (0..size).step_by(every as usize) { text += &format!("(assert (i:{i} :i/c {}))", round * 2 + u64::from(ahead)); }
-                put(&mut an, &up, &ust, &op, &text).await?;
-                let set = if let Ok(how) = std::env::var("SET") { mv(match how.as_str() { "walk" => 5 + round * 3, "back" => 5 + (round % 2) * 100, "tri" => 5 + (round % 3) * 100, "stray" => match round % 3 { 0 => 5, 1 => 105, _ => 205 + round * 3 }, "rand" => 5 + (round * 7919) % (size - 20), _ => 5 + round % 2 }) } else { format!("(assert (w:1 :w/pre \"p{}\"))", round * 2 + u64::from(ahead)) };
+                if every > 0 { for i in (0..size).step_by(every as usize) { text += &format!("(assert (i:{i} :i/c {}))", round * 2 + u64::from(ahead)); }
+                put(&mut an, &up, &ust, &op, &text).await?; }
+                let each = round * 2 + u64::from(ahead);
+                let how = std::env::var("SET").unwrap_or_default();
+                let set = if how == "edit" { format!("(assert (i:8 :i/body \"e{each}\"))") }
+                else if how == "new" { let n = size + each; format!("(assert (i:{n} :i/key 8 :i/body \"n{each}\" :i/list l:1)) (assert (l:1 :l/item* {{\"k0008-{each:03}\" i:{n}}}))") }
+                else if let Ok(how) = std::env::var("SET") { mv(match how.as_str() { "walk" => 5 + round * 3, "back" => 5 + (round % 2) * 100, "tri" => 5 + (round % 3) * 100, "stray" => match round % 3 { 0 => 5, 1 => 105, _ => 205 + round * 3 }, "rand" => 5 + (round * 7919) % (size - 20), _ => 5 + round % 2 }) } else { format!("(assert (w:1 :w/pre \"p{}\"))", round * 2 + u64::from(ahead)) };
                 put(&mut an, &up, &ust, &op, &set).await?; up.push().perform(&op).await?;
                 br.pull(Download::MinimalRanges).perform(&env).await?; br.refresh(&env).await?;
                 let was = kept.rows_read().unwrap_or(0); let full = kept.recomputes();
