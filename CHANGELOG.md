@@ -5801,7 +5801,7 @@ wrote refuse a local read that has an answer.
 
 ### What a page leaves out for a missing value does not depend on the order of its premises
 
-[#PULL](https://github.com/dialog-db/dialog-db/pull/PULL), for [#2083](https://github.com/dialog-db/dialog-db/issues/2083).
+[#2123](https://github.com/dialog-db/dialog-db/pull/2123), for [#2083](https://github.com/dialog-db/dialog-db/issues/2083).
 
 The outermost element that shows a missing value is left out. With two such
 values, `[:main [:em [:u ?n] [:b ?m]]]`, that held for the one read first
