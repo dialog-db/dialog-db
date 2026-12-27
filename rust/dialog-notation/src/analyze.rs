@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::phase::claim::{Concept, Defined, Derivation, Type};
-use crate::primitive::QUOTE;
+use crate::primitive::{QUASIQUOTE, QUOTE};
 use crate::written::{Path, Segment};
 use crate::{Error, Syntax};
 use dialog_corpus::{Entity, Value};
@@ -291,6 +291,7 @@ impl State {
             into: &mut BTreeSet<String>,
         ) {
             match markup {
+                data if crate::phase::is_data(data) => {}
                 Syntax::Application(operator, operand) => {
                     let name = match operator.as_ref() {
                         Syntax::Reference(name) => Some(name.as_str()),
@@ -402,7 +403,7 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
             }
             continue;
         };
-        if part.applies() == Some(QUOTE) {
+        if matches!(part.applies(), Some(QUOTE | QUASIQUOTE)) {
             continue;
         }
         // A list equated to a variable, `([:h1 ?t] = ?h)`, binds it as
@@ -414,7 +415,7 @@ fn unbuilt<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<(&'a Syntax
             {
                 // A statement has no premise for the listing to move to, and
                 // a blank names nothing a premise could bind.
-                let instead = match (tree.applies(), typed) {
+                let instead = match (tree.word(), typed) {
                     (Some("assert" | "retract"), _) => {
                         "write the value here, such as one of the cases".to_string()
                     }
@@ -466,7 +467,7 @@ fn written<'a>(tree: &'a Syntax, words: &crate::phase::Words) -> Vec<&'a Syntax>
         return Vec::new();
     };
     let write = |word: Option<&str>| matches!(word, Some("assert" | "retract"));
-    match tree.applies() {
+    match tree.word() {
         word if write(word) => operand.items.iter().collect(),
         Some("effect") => operand
             .items
@@ -565,9 +566,9 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
     let Syntax::Application(_, operand) = tree else {
         return;
     };
-    let read = match tree.applies() {
+    let read = match tree.word() {
         Some("select" | "effect") => operand.items.as_slice(),
-        Some("deduce" | "induce" | "concept") => {
+        Some("deduce" | "induce" | crate::syntax::WHILE) => {
             // `{:when #{…}}` and `when: #{…}`.
             let within = match operand.items.first() {
                 Some(Syntax::Map(entries)) => entries.as_slice(),
@@ -867,6 +868,13 @@ impl Analyzer {
             beside.state.relations.declare(claim);
         }
         beside
+    }
+
+    /// Whether this is an analyzer of the rules that rules about syntax are
+    /// lowered to ([`Analyzer::for_lowered`]).
+    #[cfg(feature = "repository")]
+    pub(crate) fn is_for_lowered(&self) -> bool {
+        self.state.words.is_lowered()
     }
 
     /// An analyzer of the rules that rules about syntax are lowered to
@@ -1614,19 +1622,6 @@ impl Analyzer {
         &self.state.sent
     }
 
-    /// Whether `name` is a name of the relation kept under `attribute`: the
-    /// attribute itself, or a claim's of it, with its star or without.
-    pub(crate) fn calls(&self, name: &str, attribute: &str) -> bool {
-        let bare = |name: &str| name.trim_end_matches('*').to_string();
-        name == attribute
-            || self
-                .state
-                .relations
-                .kept_under(attribute)
-                .iter()
-                .any(|claim| bare(&claim.name) == bare(name))
-    }
-
     /// Whether a rule kept on a branch through this analyzer, and not
     /// retracted since, reads `attribute` as a premise.
     pub(crate) fn kept_reading(&self, attribute: &str) -> bool {
@@ -1824,7 +1819,7 @@ fn sized_floats(tree: &Syntax, way: &mut Path, found: &mut Vec<(Path, String)>) 
     match tree {
         Syntax::Reference(word) if sized(word) => found.push((way.clone(), word.clone())),
         Syntax::Application(operator, operand) => {
-            if tree.applies() == Some("quote") {
+            if matches!(tree.applies(), Some(QUOTE | QUASIQUOTE)) {
                 return;
             }
             match operator.as_label().filter(|word| sized(word)) {

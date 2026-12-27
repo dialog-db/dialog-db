@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::Syntax;
 use crate::phase::Words;
 use crate::phase::expand::several;
-use crate::syntax::Parameters;
+use crate::syntax::{Parameters, WHILE};
 
 /// The forms of a document by the names they write and define, themselves or
 /// in what they expand to: a use of a macro names neither what its expansion
@@ -91,10 +91,10 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
     let Some(operand) = form.operand() else {
         return written_in([form]);
     };
-    match (form.applies(), operand.items.first()) {
+    match (form.word(), operand.items.first()) {
         (Some("select" | "assert" | "retract" | "induce" | "effect"), _) => BTreeSet::new(),
         // A rule written as a struct reads what is under `when`.
-        (Some("concept" | "deduce"), Some(Syntax::Map(entries))) => written_in(
+        (Some(WHILE | "deduce"), Some(Syntax::Map(entries))) => written_in(
             (entries.iter())
                 .filter(|(key, _)| match key {
                     Syntax::Reference(name) => name != "when",
@@ -102,7 +102,7 @@ fn defined_by(form: &Syntax) -> BTreeSet<String> {
                 })
                 .map(|(_, value)| value),
         ),
-        (Some("concept" | "deduce"), head) => {
+        (Some(WHILE | "deduce"), head) => {
             written_in(head.into_iter().chain(operand.terms.values()))
         }
         (Some("claim"), _) => written_in(claimed(operand)),

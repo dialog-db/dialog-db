@@ -76,6 +76,8 @@ use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
 
+use super::resolve::{self, Fit};
+use super::view::Bound;
 use super::{Refusal, is_type_word, listing, member, option, typed, written_type};
 
 /// The type of a relation's value.
@@ -463,9 +465,14 @@ impl Type {
                 };
                 (!fits).then(|| format!("`{value}` is no {}", kind.form()))
             }
-            // A quoted form, `'(1 2)`, is the form as data, a value of several
-            // parts, whatever kind of value a list is.
-            (_, quoted) if quoted.applies() == Some(crate::primitive::QUOTE) => {
+            // A form as data, `'(1 2)` or `` `(todo ?t) ``, is a value only
+            // where any value is.
+            (_, quoted)
+                if matches!(
+                    quoted.applies(),
+                    Some(crate::primitive::QUOTE | crate::primitive::QUASIQUOTE)
+                ) =>
+            {
                 Some(format!("{value} where {} stands", self.form()))
             }
             // No value written out: a name, or an application that is
@@ -664,6 +671,27 @@ pub struct Claim {
     pub(crate) read: Option<Arc<Type>>,
 }
 
+/// The claim to write for the relation `name` of the type `kind`. A name
+/// written in full is the attribute itself, and a claim gives it a short
+/// one: `(claim :k/w :the demo.k/w :as text)`.
+pub(crate) fn to_declare(name: &str, kind: &str) -> String {
+    let (domain, own) = name.split_once('/').unwrap_or(("", name));
+    let kept = own.trim_end_matches('*');
+    match domain.rsplit_once('.') {
+        Some((_, last)) => format!("(claim :{last}/{own} :the {domain}/{kept} :as {kind})"),
+        None => format!("(claim :{name} :the domain.name/{kept} :as {kind})"),
+    }
+}
+
+/// What to say after `claim`, of [`to_declare`]: a relation that was written
+/// in full is typed only where it is read by the short name.
+pub(crate) fn used_by(claim: &str) -> &'static str {
+    match claim.contains(" :the domain.name/") {
+        true => "",
+        false => ", and use the name it gives",
+    }
+}
+
 impl Claim {
     /// Whether `other` is this claim, whatever a read of either binds
     /// ([`read`](Self::read)), which is found from every definition held
@@ -724,13 +752,7 @@ impl Claim {
 
     /// The claim to write for it, typed `kind`.
     pub(crate) fn to_write_as(&self, kind: &Type) -> String {
-        let own = self.name.rsplit('/').next().unwrap_or(&self.name);
-        format!(
-            "(claim :{} :the domain.name/{} :as {})",
-            self.name,
-            own.trim_end_matches('*'),
-            kind.form()
-        )
+        to_declare(&self.name, &kind.form().to_string())
     }
 
     /// What it is called where a use names it: `claim:` or `concept:`
@@ -1292,7 +1314,7 @@ impl Claim {
         })
     }
 
-    /// The claim a concept of a short name infers for itself where no
+    /// The claim a view of a short name infers for itself where no
     /// claim declares its name: of `value`, in no layer, as `cardinality`
     /// says, kept under its short name without the star in the domain
     /// [`INFERRED`]: `concept.todo/model` for `:todo/model`,
@@ -1823,9 +1845,9 @@ pub struct Relations {
     /// answered as, by Dialog-DB's domain of the fold
     /// ([`crate::phase::fold`]): the domain and the name folded.
     folded: BTreeMap<String, (String, String)>,
-    /// Each attribute a concept or a view derives into, with the relation
-    /// it is named by and the relations its definitions read, each once:
-    /// a write of it is refused ([`crate::Error::Derived`]), whichever
+    /// Each attribute a view, or a concept no claim is declared for, derives
+    /// into, with the relation it is named by and the relations its
+    /// definitions read, each once: a write of it is refused ([`crate::Error::Derived`]), whichever
     /// claim, or primitive fact, names it.
     derived: Uncompared<DerivedMap>,
     /// What [`derived`](Self::derived) held before the document being
@@ -1896,6 +1918,17 @@ pub(crate) struct Derivation {
     pub(crate) attribute: String,
     pub(crate) name: String,
     pub(crate) reads: Vec<String>,
+    /// Whether the definition is a view.
+    pub(crate) view: bool,
+}
+
+/// What the definitions that derive into one attribute say: its name, the
+/// relations they read, and whether one is a view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Derived {
+    name: String,
+    reads: Vec<String>,
+    view: bool,
 }
 
 /// A definition of a concept, as what a read of it binds is found from it
@@ -2199,11 +2232,12 @@ impl Relations {
             }
             self.rechannel_name(name);
         }
-        for (attribute, (name, reads)) in &declared.derived {
+        for (attribute, derived) in &declared.derived {
             self.derive(&Derivation {
                 attribute: attribute.clone(),
-                name: name.clone(),
-                reads: reads.clone(),
+                name: derived.name.clone(),
+                reads: derived.reads.clone(),
+                view: derived.view,
             });
         }
         self.folded.extend(declared.folded.clone());
@@ -2331,14 +2365,19 @@ impl Relations {
         let kept = self
             .derived
             .entry(derivation.attribute.clone())
-            .or_insert_with(|| (derivation.name.clone(), Vec::new()));
+            .or_insert_with(|| Derived {
+                name: derivation.name.clone(),
+                reads: Vec::new(),
+                view: false,
+            });
+        kept.view |= derivation.view;
         // Of two names, `:k/w` and `:k/w*`, one whichever came first.
-        if derivation.name < kept.0 {
-            kept.0 = derivation.name.clone();
+        if derivation.name < kept.name {
+            kept.name = derivation.name.clone();
         }
         for read in &derivation.reads {
-            if !kept.1.contains(read) {
-                kept.1.push(read.clone());
+            if !kept.reads.contains(read) {
+                kept.reads.push(read.clone());
             }
         }
     }
@@ -2360,19 +2399,19 @@ impl Relations {
         self.derived.remove(attribute);
     }
 
-    /// The relation of `attribute`, `:todo/open`, where a concept or a view
-    /// derives into it ([`derive`](Self::derive)): it holds what is
-    /// concluded, and nothing written.
-    pub(crate) fn concluded(&self, attribute: &str) -> Option<String> {
-        let (name, _) = self.derived.get(attribute)?;
-        Some(format!(":{name}"))
+    /// The relation of `attribute`, `:item/page`, where a view derives into
+    /// it ([`derive`](Self::derive)): it holds the view's page, in the
+    /// primary, and nothing written.
+    pub(crate) fn viewed(&self, attribute: &str) -> Option<String> {
+        let derived = self.derived.get(attribute)?;
+        derived.view.then(|| format!(":{}", derived.name))
     }
 
     /// The refusal of `write`, a write of `attribute`, where a concept or a
     /// view derives into it ([`derive`](Self::derive)): what it names to
     /// write instead leaves out a relation that is itself derived.
     pub(crate) fn derived_write(&self, attribute: &str, write: &Syntax) -> Option<crate::Error> {
-        let (name, reads) = self.derived.get(attribute)?;
+        let Derived { name, reads, .. } = self.derived.get(attribute)?;
         let derived = |read: &str| {
             let short = read.trim_start_matches(':');
             self.claims(short)
@@ -2614,11 +2653,11 @@ impl Relations {
     /// - `:the` is the relation the head writes in full,
     ///   `:demo.grocery/item`, held to what any claim's is. A head of a
     ///   short name derives into the claim a document declares for it
-    ///   ([`Relations::has_concept`]), or, where none declares its name,
-    ///   into the one it infers ([`Claim::inferred`]).
-    /// - The value is the record of the head's members, each typed as
-    ///   the body's facts type the variable it holds, `members`, optional
-    ///   where the head or the body reads it through `(option …)`.
+    ///   ([`Relations::has_concept`]).
+    /// - The value is `value`, the shape of the head: a record of its
+    ///   members, each optional where the head or the body reads it through
+    ///   `(option …)`, or any value. No member is typed, since another
+    ///   definition may give it another type.
     /// - Cardinality from the name, as any claim's: an unstarred concept
     ///   is one, and a read elects one whole record across its
     ///   definitions (`design/notation-integration.md`, A1); a starred
@@ -2628,14 +2667,14 @@ impl Relations {
     ///
     /// `claim` is the form the concept expanded to, `(claim (:demo.grocery/item
     /// {…}) {…})`, its members the variables of the head: it is declared
-    /// with each typed. It names its relation in full, which a claim a
+    /// with `value` in their place. It names its relation in full, which a claim a
     /// document declares may not ([`Claim::read`]): this one is the
     /// concept's own, which the word of a concept or a view
     /// written in full gives beside its `deduce`, never a form a document
     /// writes, so it is read here and not refused.
-    pub fn concept(claim: &Syntax, members: &[(String, Field)]) -> Result<Claim, Refusal> {
+    pub fn concept(claim: &Syntax, value: Type) -> Result<Claim, Refusal> {
         let mut typed = claim.clone();
-        value_mut(&mut typed, Type::Record(members.to_vec()).form());
+        value_mut(&mut typed, value.form());
         let (mut claim, _) = Claim::declared(&typed)?;
         claim.concept = true;
         Ok(claim)
@@ -2665,8 +2704,9 @@ impl Relations {
     /// as [`has_concept`](Self::has_concept) finds it: the first declared
     /// claim whose value fits, or else the only one that does with a value
     /// the body leaves generic taken as the claim's, as a `deduce` takes it,
-    /// a member that is always there one that may be missing, and a listing
-    /// one of more cases.
+    /// a member that is always there one that may be missing, a listing one
+    /// of more cases, and any other type one that holds every value of it, as
+    /// `integer` holds a natural.
     pub(crate) fn concept_claim(&self, name: &str, value: &Type) -> Option<&Claim> {
         fn fits(declared: &Type, typed: &Type, loose: bool) -> bool {
             match (declared, typed) {
@@ -2689,7 +2729,11 @@ impl Relations {
                     let others: BTreeSet<_> = others.iter().collect();
                     cases == others || (loose && others.is_subset(&cases))
                 }
-                (declared, typed) => declared == typed,
+                (declared, typed) => {
+                    declared == typed
+                        || (loose
+                            && resolve::fit(declared, &Bound::Typed(typed.clone())) == Fit::Held)
+                }
             }
         }
         let declared = self.declared(name);
@@ -2750,7 +2794,7 @@ pub fn invocation(the: &str, value: &Syntax, entity: &Syntax) -> super::primitiv
 
 /// Each attribute a concept derives into, with the relation it is named
 /// by and the relations its definitions read ([`Relations::derive`]).
-pub(crate) type DerivedMap = BTreeMap<String, (String, Vec<String>)>;
+pub(crate) type DerivedMap = BTreeMap<String, Derived>;
 
 /// A part of [`Relations`] its equality leaves out: what the declaration's
 /// fixpoint compares, pass to pass, is the claims, and what is derived is

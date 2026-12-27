@@ -424,6 +424,7 @@ async fn it_reads_a_command_premise_with_no_subject() -> Result<()> {
 const CARDS: &str = r#"
     (claim (:doc/local* {:rank integer :title text}) :app.doc/local)
     (claim (:doc/shared* {:rank integer :title text}) :app.doc/shared)
+    (claim (:doc/card {:rank any :title any}) :demo.doc/card)
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
@@ -517,11 +518,13 @@ const CARD_CLAIMS: &str = r#"
 
 /// The definition of the card that reads the local claim.
 const LOCAL_CARD: &str = r#"
+    (claim (:doc/card {:rank any :title any}) :demo.doc/card)
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/local* {:rank ?r :title ?t}))"#;
 
 /// The definition of the card that reads the shared claim.
 const SHARED_CARD: &str = r#"
+    (claim (:doc/card {:rank any :title any}) :demo.doc/card)
     (concept (?d :doc/card {:rank (max ?r) :title ?t})
       (?d :doc/shared* {:rank ?r :title ?t}))"#;
 

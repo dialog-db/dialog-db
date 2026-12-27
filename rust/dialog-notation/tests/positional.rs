@@ -40,6 +40,7 @@ pub const LIST: &str = r#"
 (claim (:list/move {:list entity :item entity :after text :before text}) :app.list/move)
 
 ; The greatest position of a list.
+(claim (:list/last {:at any}) :app.list/last)
 (concept (?l :list/last {:at (max ?at)})
   (?l :list/item* {?at _}))
 
@@ -323,6 +324,7 @@ async fn it_elects_the_least_and_greatest_position_in_the_relations_order() -> R
         .submit(
             "(claim (:list/first-member* entity) :app.list/first-member)
              (claim (:list/last-member* entity) :app.list/last-member)
+             (claim (:list/first {:at any}) :app.list/first)
              (concept (?l :list/first {:at (min ?at)})
                (?l :list/item* {?at _}))
              (deduce (?l :list/first-member* ?t)

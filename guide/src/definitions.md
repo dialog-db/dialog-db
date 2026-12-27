@@ -14,6 +14,7 @@ Here is everything Bob writes for his grocery list:
 (claim :grocery/name :the demo.grocery/name :as text)
 (claim :grocery/done :the demo.grocery/done :as boolean)
 (claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+(claim :grocery/item :the demo.grocery/item :as {:name text :done boolean})
 
 ; Something on the list.
 (concept (?item :grocery/item {:name ?name :done ?done})
@@ -49,11 +50,11 @@ A definition whose head holds one value refuses a premise that may give several:
 
 The third claim is of a **command**, which nothing in the claim shows. A command is any relation written into the channel, with a `!` after its name (see [Layers and Commands](./layers.md)).
 
-The **concept** reads an item's name and done flag and derives one record holding both. It needs no claim: what its record holds follows from the claims its premises read.
+The **concept** reads an item's name and done flag and derives one record holding both. The fourth claim is the concept's: a concept concludes a relation, and a claim has to say what that relation is, before the concept or after it. Without one the concept is refused, and the message gives the claim to write. So `:grocery/item` is a relation like any other. A document may assert one as well, and a read of an item then gives the newest, stored or derived. What is derived is as new as the newest fact it was derived from.
 
 The **effect** does the work. When a toggle arrives for an item, it reads whether the item is done, and asserts the opposite.
 
-The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a concept whose value is markup, and `view/html` checks that markup while it compiles.
+The **view** reads the item's record and derives a line of markup, a checkbox that invokes the toggle for its item. A view is a concept whose value is markup, and `view/html` checks that markup while it compiles. It needs no claim.
 
 Two more forms are not definitions. `(assert FACT)` and `(retract FACT)` write one fact, once, and `(select PATTERN)` asks. An `assert` takes no premises. To find something and then write to it, define an effect and invoke its trigger.
 
@@ -152,7 +153,7 @@ Expanding is itself done by rules. A **rule about syntax** is an ordinary rule t
   (?form :syntax-form `(app/greet ?who ?text)))
 ```
 
-After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The claim is the author's: `:app/greeting` in the rule means what they claimed, so whoever uses the form needs no claim of their own. The part after a backtick is a form, taken as data, with blanks in it. Dialog gives the forms it is compiling to such rules, for that one compile, the way it gives what a rule derives: they are in no [layer](./layers.md). The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, and names under `dialog/` are Dialog's own, so an app's form has a namespace.
+After this, `(app/greet person:ada "Hello")` means `(assert (person:ada :app/greeting "Hello"))`. The claim is the author's: `:app/greeting` in the rule means what they claimed, so whoever uses the form needs no claim of their own. The part after a backtick is a form, taken as data, with blanks in it. Dialog gives the forms it is compiling to such rules, for that one compile, and a rule reads them like any fact in `:memory`. The rule is stored and synced as every rule is, so another device can use `app/greet` after its next sync. Names with no `/`, such as `concept`, and names under `dialog/` are Dialog's own, so an app's form has a namespace.
 
 No order decides between rules about syntax. Every one that fits a form is in force. Say Alice, on her own device, had also written a rule for `app/greet`, one that notes who was greeted:
 
@@ -238,11 +239,11 @@ The concept takes the same steps. It expands to a `deduce`, since what it derive
    :assert #{(?item :grocery/item {:name ?name :done ?done})}})
 ```
 
-The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in no layer, so the canonical form writes `_` where the layer of its conclusion would stand.
+The record is one value of one relation. A reader that wants only the name takes that member, `(?item :grocery/item {:name ?name})`. What a rule derives is in `:memory` unless its conclusion names [another layer](./layers.md), and the canonical form writes `_` there for `:memory`.
 
 If a head holds `(max ?x)`, the concept picks: `(concept (?shop :grocery/newest {:at (max ?at) :item ?item}) …)` gives each shop the one record with the greatest `:at`. `(min ?x)` picks the least, and `(count ?x)` and `(distinct ?x)` gather.
 
-The view becomes a concept first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to `concept`:
+The view becomes a concept first. Its markup is a value like any other: a tuple that starts with the element's name. `view/html` puts it under the key `:html`, checks the elements, their attributes and the handlers, and leaves the rest to `concept`, with the claim of `:grocery/row` that a view brings with it:
 
 ```clj
 (concept (?item :grocery/row {:html [:li

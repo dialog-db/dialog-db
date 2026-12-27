@@ -267,11 +267,13 @@ async fn it_meets_a_number_written_out_as_a_stored_one() -> Result<()> {
     for (name, concept) in [
         (
             ":c/k",
-            "(concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))",
+            "(claim (:c/k {:x float}) :demo.c/k)
+             (concept (?p :c/k {:x ?x}) (?p :a/any ?x) (?p :a/f2 ?x))",
         ),
         (
             ":c/j",
-            "(concept (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))",
+            "(claim (:c/j {:x float}) :demo.c/j)
+             (concept (?p :c/j {:x ?x}) (?p :a/f2 ?x) (?p :a/any ?x))",
         ),
     ] {
         answered(&mut notebook, concept).await?;
@@ -634,7 +636,7 @@ async fn it_types_a_hole_tied_to_two_typed_reads_alike_in_every_order() -> Resul
 /// is accepted as before.
 #[dialog_common::test]
 async fn it_refuses_a_number_tied_to_a_hole_it_cannot_read_through() -> Result<()> {
-    let concept = "(concept (?p :c/u {:x ?x}) (?p :a/any ?x))";
+    let concept = "(claim (:c/u {:x any}) :demo.c/u) (concept (?p :c/u {:x ?x}) (?p :a/any ?x))";
     let mut wrong = Vec::new();
     for document in [
         format!("{concept} (select (?p :c/u {{:x ?v}}) (?p :a/f2 ?v) (?v = 0.1))"),
@@ -849,9 +851,9 @@ async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<(
             }
         }
         let mut notebook = notebook(&facts).await?;
-        let concept = format!("(concept (?p :c/z {{:x ?x}}) {body})");
+        let concept = format!("(concept (?p :app.c/z {{:x ?x}}) {body})");
         answered(&mut notebook, &concept).await?;
-        let rows = answered(&mut notebook, "(select (?p :c/z ?v))").await?;
+        let rows = answered(&mut notebook, "(select (?p :app.c/z ?v))").await?;
         if named(&rows) != set(&["x:1", "x:2"]) {
             wrong.push(format!("{concept}: {rows:?}"));
         }
@@ -866,7 +868,7 @@ async fn it_meets_a_tied_number_through_a_float_hole_in_every_form() -> Result<(
 /// reads the field as beside `any`.
 #[dialog_common::test]
 fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
-    let sum = "(concept (?p :c/u {:x ?x}) (?p :a/any ?x)) \
+    let sum = "(claim (:c/u {:x any}) :demo.c/u) (concept (?p :c/u {:x ?x}) (?p :a/any ?x)) \
                (select (?p :c/u {:x ?v}) (?p :a/i ?v) ({:of ?v :with 1} math-sum ?r))";
     let refused = refusals(sum);
     assert!(
@@ -875,7 +877,8 @@ fn it_keeps_a_hole_behind_a_concepts_field_unnarrowed() {
     );
     for (relation, number) in [("a/i", "1"), ("a/f", "1.0"), ("a/f", "0.1")] {
         let document = format!(
-            "(concept (?p :c/k {{:x ?x}}) (?p :a/any ?x) (?p :{relation} ?x))
+            "(claim (:c/k {{:x any}}) :demo.c/k)
+             (concept (?p :c/k {{:x ?x}}) (?p :a/any ?x) (?p :{relation} ?x))
              (select (?p :c/k {{:x {number}}}))"
         );
         let refused = refusals(&document);
@@ -940,7 +943,10 @@ async fn it_meets_a_tied_number_through_a_float_hole_over_mixed_stored_numbers()
                 let rows = match form {
                     "select" => answered(&mut notebook, &format!("(select {body})")).await?,
                     "concept" => {
-                        let concept = format!("(concept (?p :c/z {{:x ?v}}) {body})");
+                        let concept = format!(
+                            "(claim (:c/z {{:x float}}) :demo.c/z)
+                         (concept (?p :c/z {{:x ?v}}) {body})"
+                        );
                         answered(&mut notebook, &concept).await?;
                         answered(&mut notebook, "(select (?p :c/z ?v))").await?
                     }

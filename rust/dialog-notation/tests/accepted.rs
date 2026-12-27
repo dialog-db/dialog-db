@@ -99,7 +99,8 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "the whole of a read put in markup (was `PlaceError::Unplaced` when drawn)",
-            r#"(concept (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
+            r#"(claim (:app/tags {:all any}) :demo.app/tags)
+               (concept (?p :app/tags {:all [... #{?t}]}) (?p :app/title _) (?p :app/tag* ?t))
                (deduce (?p :app/page {:html [:ul ?all]}) (?p :app/tags {:all ?all}))"#,
             Then::Refused(|error| matches!(error, Error::Shape(ShapeError::Unplaced { .. }))),
         ),
@@ -128,7 +129,8 @@ async fn it_refuses_at_check_or_runs_whatever_failed_after_it() -> Result<()> {
         ),
         (
             "election table: a ranked sentinel in a concept head (A2, not built)",
-            r#"(concept (?d :app/card {:state ([:draft :published] ?state) :title ?t})
+            r#"(claim (:app/card {:state any :title text}) :demo.app/card)
+               (concept (?d :app/card {:state ([:draft :published] ?state) :title ?t})
                  (?d :app/local-card {:state ?state :title ?t}))"#,
             Then::Refused(
                 |error| matches!(error, Error::Unbuilt(_, what) if what.contains("ranked")),

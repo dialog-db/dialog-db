@@ -35,7 +35,7 @@
 //! So the rule means one thing wherever it is used, and two authors who claim
 //! one name as two relations wrote two rules. A name the author claims nowhere
 //! is what the form that uses the rule means by it. The parts of a call
-//! written with names, `(app/do name: ?n)`, are the call of a map, which is
+//! written with names, `(app/do {:name ?n})`, are the call of a map, which is
 //! how the reader gives `(app/do {:name ?n})` too.
 //!
 //! What stands between two parts, a formula, a comparison or a pick, is stored
@@ -45,15 +45,15 @@
 //! What the stored form has no words for is refused by name, before
 //! anything is stored: a claim of a type other than `any`, a variable key
 //! in a map's pattern, a key written as text where a name can stand, a
-//! premise in a named layer, a test of what kind of node a part is
+//! test of what kind of node a part is
 //! (`(list ?x)`, `(keyword ?x)`), and what is said of a rule beside its body.
-//! The rule's `:name` is no part of the rule and is left out: two rules that
+//! The rule's `@name` is no part of the rule and is left out: two rules that
 //! differ in it alone are one, and it is a fact about that rule's entity.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dialog_corpus::{Composite, Entity, Relation, Value};
+use dialog_corpus::{Composite, Entity, Value};
 use dialog_query::definition::syntax::SyntaxRule;
 use dialog_query::definition::{Definition, Member, Pick, Premise, The};
 use dialog_query::formula::name::{NAMESPACE, short};
@@ -75,7 +75,7 @@ use crate::phase::claim::{Claim, Relations, in_head};
 use crate::phase::expand::SHAPES;
 use crate::phase::{self, member};
 use crate::primitive::{QUASIQUOTE, QUOTE, TYPES};
-use crate::syntax::{Syntax, number};
+use crate::syntax::{Parameters, Syntax, number};
 use crate::{Error, read};
 
 /// The domain the relations of syntax are kept under.
@@ -93,6 +93,118 @@ pub fn stored(rule: &Syntax, claims: &[Syntax]) -> Result<SyntaxRule, Error> {
     stored_by(rule, claims, &relations)
 }
 
+/// Whether `premise` reads a form by a pattern after a backtick.
+fn reads_syntax(premise: &Syntax) -> bool {
+    premise.operand().is_some_and(|operand| {
+        (operand.items.iter()).any(|part| part.applies() == Some(QUASIQUOTE))
+    })
+}
+
+/// `rule`, a rule about syntax, with the mark taken off each key its patterns
+/// say may be left out, `:a (option ?a)`, where an equality of its own
+/// premises names a variable of what the key holds, `(?a = :tui)`: such a premise holds of no form without
+/// the key, so the rule asks for it. Said of the pattern, it stands when the
+/// equality is closed away.
+fn asking(rule: &Syntax) -> Syntax {
+    fn held(tree: &Syntax, named: &BTreeSet<String>) -> Syntax {
+        if tree.applies() == Some(QUOTE) {
+            return tree.clone();
+        }
+        if let Some(inner) = phase::option(tree) {
+            let mut within = Vec::new();
+            inner.variables(&mut within);
+            if within.iter().any(|name| named.contains(name)) {
+                return held(inner, named);
+            }
+        }
+        let each = |part: &Syntax| held(part, named);
+        match tree {
+            Syntax::Application(operator, operand) => Syntax::Application(
+                Box::new(each(operator)),
+                Parameters {
+                    items: operand.items.iter().map(each).collect(),
+                    terms: operand
+                        .terms
+                        .iter()
+                        .map(|(label, term)| (label.clone(), each(term)))
+                        .collect(),
+                },
+            ),
+            Syntax::Map(entries) => Syntax::Map(
+                entries
+                    .iter()
+                    .map(|(key, value)| (each(key), each(value)))
+                    .collect(),
+            ),
+            Syntax::Tuple(items) => Syntax::Tuple(items.iter().map(each).collect()),
+            other => other.clone(),
+        }
+    }
+    let asked = |premises: &mut dyn Iterator<Item = &mut Syntax>| {
+        let premises: Vec<&mut Syntax> = premises.collect();
+        // A run a left out key would hold is there, of no part.
+        let mut unlike = BTreeSet::new();
+        for premise in &premises {
+            phase::closure::unlike_a_part(premise, false, &mut unlike);
+        }
+        let named: BTreeSet<String> = premises
+            .iter()
+            .filter_map(|premise| phase::closure::equated(premise))
+            .flat_map(|(this, is)| [this, is])
+            .filter_map(|side| match side {
+                Syntax::Variable(name) if !unlike.contains(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        for premise in premises {
+            if premise.applies() != Some("unless") && reads_syntax(premise) {
+                *premise = held(premise, &named);
+            }
+        }
+    };
+    let mut rule = rule.clone();
+    let Syntax::Application(_, operand) = &mut rule else {
+        return rule;
+    };
+    let when = match operand.items.as_mut_slice() {
+        [] => operand.terms.get_mut("when"),
+        [Syntax::Map(entries)] => entries
+            .iter_mut()
+            .find(|(key, _)| key.as_label() == Some("when"))
+            .map(|(_, when)| when),
+        [_, premises @ ..] => {
+            asked(&mut premises.iter_mut());
+            None
+        }
+    };
+    if let Some(Syntax::Map(members)) = when {
+        asked(&mut members.iter_mut().map(|(_, member)| member));
+    }
+    rule
+}
+
+/// `rule` with what its equalities tie put in its place, as a rule over data
+/// is stored ([`phase::closure`]), so one rule about syntax is one rule
+/// however its author wrote it.
+pub(super) fn one_spelling(rule: &Syntax) -> Result<Syntax, Error> {
+    // What is said of the rule, its `@name`, is kept around it.
+    if let Syntax::Said(form, said) = rule {
+        return Ok(Syntax::Said(Box::new(one_spelling(form)?), said.clone()));
+    }
+    let rule = &asking(rule);
+    let written_out = rule.operand().is_some_and(|operand| {
+        operand.items.is_empty() || matches!(operand.items[0], Syntax::Map(_))
+    });
+    let closed = match written_out {
+        true => phase::closure::closed_core(rule),
+        false => phase::closure::closed_deduce(rule),
+    };
+    closed.map_err(|errors| match errors.into_iter().next() {
+        Some(error) => error,
+        None => Error::Refused(format!("{rule}: its equalities cannot hold together")),
+    })
+}
+
 /// [`stored`], the names its templates write by what `relations` say of them:
 /// those its author's document has, claimed there or before it.
 pub(super) fn stored_by(
@@ -100,13 +212,9 @@ pub(super) fn stored_by(
     claims: &[Syntax],
     relations: &Relations,
 ) -> Result<SyntaxRule, Error> {
+    let rule = &one_spelling(rule)?;
     let read = lower::read(rule, &phase::Words::new())?;
     let read = by_author(read, relations);
-    // The name is no part of the rule, and is held to what any rule's is.
-    let named = read.core.keys.iter().find(|(key, _)| key == "name");
-    if let Some((key, name)) = named.filter(|(_, name)| name.as_label().is_none()) {
-        return Err(Error::Unnamed(key.clone(), name.to_string()));
-    }
     let stored = defined(&read, &attributes(claims)).map_err(|error| match error {
         Error::Refused(why) => Error::Refused(format!("{rule}: {why}")),
         error => error,
@@ -165,18 +273,17 @@ pub(super) fn saying_names(rule: &Syntax, relations: &Relations) -> Result<Synta
         return Ok(rule.clone());
     }
     let mut core = read.core;
-    // A `concept` is given the relation it defines for a name.
-    core.keys
-        .retain(|(key, _)| key != "name" || read.name.is_some());
     core.keys.push((NAMES.into(), names::form(&read.names)));
-    Ok(core.form())
+    Ok(match rule {
+        Syntax::Said(_, said) => Syntax::Said(Box::new(core.form()), said.clone()),
+        _ => core.form(),
+    })
 }
 
 /// The rule `read` is, as it is stored, and not whether the driver reads it.
 pub(super) fn defined(read: &lower::Read, kept: &Kept) -> Result<SyntaxRule, Error> {
     let core = &read.core;
-    let known = |key: &str| key == "name" || key == NAMES;
-    if let Some((key, form)) = core.keys.iter().find(|(key, _)| !known(key)) {
+    if let Some((key, form)) = core.keys.iter().find(|(key, _)| key != NAMES) {
         return Err(unsupported(form, &format!("the key `:{key}`")));
     }
     let mut when = Vec::new();
@@ -819,7 +926,7 @@ fn data(form: &Form) -> Result<Value, Error> {
             for part in parts {
                 match part {
                     Part::Bare(form) => run(&mut held, form)?,
-                    Part::Named(name, form) => {
+                    Part::Field(name, form) => {
                         named.push((Value::String(name.clone()), data(form)?));
                     }
                     Part::Said(key, _) => {
@@ -918,13 +1025,7 @@ fn map(entries: Vec<(&str, Value)>) -> Result<Value, Error> {
 
 /// The symbol `name` is: one with a domain as it is, any other of none.
 fn symbol(name: &str) -> Result<Value, Error> {
-    let relation = match name.split_once('/') {
-        Some((domain, _)) if !domain.is_empty() => Relation::try_from(name.to_string()),
-        _ => Relation::try_from(format!("/{name}")),
-    };
-    relation
-        .map(Value::Symbol)
-        .map_err(|error| Error::Refused(format!("{name}: {error}")))
+    crate::data::symbol(name).map_err(|error| Error::Refused(format!("{name}: {error}")))
 }
 
 fn items(value: &Value) -> Option<Vec<Value>> {
@@ -1231,6 +1332,24 @@ mod tests {
     fn peers(text: &str) -> Result<SyntaxRule, Error> {
         let read = lower::read(&one(text)?, &phase::Words::new())?;
         defined(&read, &attributes(&[]))
+    }
+
+    /// A stored rule holds a form as the value the form is anywhere else
+    /// ([`Syntax::value`]).
+    #[dialog_common::test]
+    fn it_stores_a_form_as_the_value_it_is() -> Result<(), Error> {
+        for text in [
+            "(app/greet ?who \"Hello\" 1 1.5 -2 true :open item:1 _)",
+            "(f [1 (g ?x)] {:a 1 \"b c\" 2 ?key 3} #{1 (g ?x)} #{} {})",
+            "(f ... ?rest)",
+            "[?first ... ?between ?last]",
+            "(f #{... (g ?x) ... ?rest} {:a ?a ... ?others})",
+            "(f {:of ?x :a 1})",
+            "((f 1) 2)",
+        ] {
+            assert_eq!(data(&one(text)?.form())?, one(text)?.value()?, "{text}");
+        }
+        Ok(())
     }
 
     /// Each thing a rule may say that the engine does not take yet, one of

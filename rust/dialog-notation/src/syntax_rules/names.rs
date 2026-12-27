@@ -31,7 +31,7 @@
 //! the rule is written ([`unclaimed`]), as far as the template says that the
 //! name is a relation. Any other name with no claim of the author's means what
 //! the document that uses the macro says, and so does a name the form gives. A name a
-//! concept defines is claimed by no one: it is read by its name, in every
+//! view defines is claimed by no one: it is read by its name, in every
 //! document.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,7 +47,7 @@ use crate::phase::claim::{Cardinality, Claim, Field, Relations, Type, attribute_
 use crate::phase::view::HTML;
 use crate::phase::{self, core::Core};
 use crate::primitive::{QUASIQUOTE, QUOTE};
-use crate::syntax::{Parameters, Said, Syntax};
+use crate::syntax::{Parameters, Said, Syntax, WHILE};
 
 /// The key a rule says its names under.
 pub(super) const NAMES: &str = "names";
@@ -100,7 +100,7 @@ pub(crate) fn is_marked(name: &str) -> bool {
 }
 
 /// `node` with each name in it that `rename` gives another written so: a
-/// keyword, wherever it stands, and the key of a map or of a named part.
+/// keyword, wherever it stands, and the key of a map or of a field.
 fn renamed(node: &Syntax, rename: &mut dyn FnMut(&str) -> Option<String>) -> Syntax {
     match node {
         Syntax::Constant(_) => match node.as_label().and_then(&mut *rename) {
@@ -234,8 +234,11 @@ impl Named {
             if value.applies() == Some(QUASIQUOTE)
                 && let Some(template) = value.operand().and_then(|of| of.items.first())
             {
-                claims_made(template, &mut named.defined);
-                named.form(template, true);
+                // A template is held with a struct as one part of a call, and
+                // the core forms are read by field.
+                let template = template.clone().folded();
+                claims_made(&template, &mut named.defined);
+                named.form(&template, true);
             }
         }
         named
@@ -281,9 +284,9 @@ impl Named {
             return;
         }
         let items = form.operand().map_or(&[][..], |parts| &parts.items);
-        match form.applies() {
+        match form.word() {
             // The first part names what the form defines.
-            Some(word @ ("concept" | HTML)) => {
+            Some(word @ (WHILE | HTML)) => {
                 if let Some((head, body)) = items.split_first() {
                     self.defined.extend(relations_of(head));
                     if word == HTML {
