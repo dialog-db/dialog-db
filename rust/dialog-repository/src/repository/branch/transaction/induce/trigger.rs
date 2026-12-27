@@ -524,7 +524,7 @@ pub(super) async fn triggered_matches<'a>(
         match Planner::with_types(trigger.premises.clone(), Arc::clone(&rule.analysis().types))
             .plan(&Environment::new())
         {
-            Ok(plan) => plan,
+            Ok(plan) => plan.made_by(|| rule.maker()),
             Err(error) => {
                 aside.push(planning(rule, "its firing", error));
                 return Ok(Vec::new());

@@ -23,8 +23,10 @@ pub use type_of::TypeOf;
 use crate::pattern::Pattern;
 use crate::selection::Selection;
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 use crate::{Environment, Parameters, Schema, Term};
 use auto_enums::auto_enum;
+use dialog_common::ConditionalSend;
 use std::fmt::Display;
 
 /// Constraint enum representing different types of constraints between terms.
@@ -211,10 +213,20 @@ impl Constraint {
     }
 
     /// Evaluates the constraint against the current selection of matches.
-    #[auto_enum(futures03::Stream)]
     pub fn evaluate<M: Selection>(self, selection: M) -> impl Selection {
+        self.evaluate_telling(selection, |_| {})
+    }
+
+    /// [`evaluate`](Self::evaluate), telling `outgrown` of each row left
+    /// out because a value it would hold is past a limit.
+    #[auto_enum(futures03::Stream)]
+    pub(crate) fn evaluate_telling<M: Selection>(
+        self,
+        selection: M,
+        outgrown: impl Fn(ValueLimit) + ConditionalSend,
+    ) -> impl Selection {
         match self {
-            Constraint::Equality(c) => c.evaluate(selection),
+            Constraint::Equality(c) => c.evaluate_telling(selection, outgrown),
             Constraint::Coalesce(c) => c.evaluate(selection),
             Constraint::TypeOf(c) => c.evaluate(selection),
             Constraint::StartsWith(c) => c.evaluate(selection),

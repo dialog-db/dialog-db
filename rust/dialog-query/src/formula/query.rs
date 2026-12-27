@@ -18,8 +18,9 @@ use crate::supplied::{
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 use crate::{Binding, Environment, Formula, Parameters, Requirement, Schema, Value, try_stream};
-use dialog_common::Holds;
+use dialog_common::{ConditionalSend, Holds};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -339,6 +340,14 @@ impl FormulaQuery {
         self.expand_with(matched, &FormulaCache::with_capacity(1))
     }
 
+    /// Whether this formula makes text of what it reads.
+    pub(crate) fn makes_text(&self) -> bool {
+        matches!(
+            self,
+            FormulaQuery::Concatenate(_) | FormulaQuery::Uppercase(_) | FormulaQuery::Lowercase(_)
+        )
+    }
+
     /// [`expand`](Self::expand), through `cache`: a formula derived with
     /// `#[formula(cached)]` computes each set of inputs once for as long as
     /// the cache remembers it.
@@ -347,17 +356,19 @@ impl FormulaQuery {
         matched: Match,
         cache: &FormulaCache,
     ) -> Result<Vec<Match>, EvaluationError> {
-        self.expand_viewed(matched, cache, None)
+        self.expand_viewed(matched, cache, None, |_| {})
     }
 
     /// [`expand_with`](Self::expand_with), each output named in `viewed`
     /// read through its type before it is compared with the value the
-    /// row holds ([`Bindings::viewed`]).
+    /// row holds ([`Bindings::viewed`]). Tells `told` of a row left out
+    /// because the text it would hold is past a limit.
     fn expand_viewed(
         &self,
         matched: Match,
         cache: &FormulaCache,
         viewed: Option<Arc<Vec<(String, Kind)>>>,
+        told: impl Fn(ValueLimit),
     ) -> Result<Vec<Match>, EvaluationError> {
         let formula = Arc::new(self.clone());
         let Some(parameters) = self.adapt_literals(&matched) else {
@@ -366,18 +377,15 @@ impl FormulaQuery {
             return Ok(vec![]);
         };
         // One that makes text makes no more than a few times what it reads.
-        let writes = matches!(
-            self,
-            FormulaQuery::Concatenate(_) | FormulaQuery::Uppercase(_) | FormulaQuery::Lowercase(_)
-        );
-        if writes {
+        if self.makes_text() {
             let names = parameters.leaves().filter_map(|term| term.name());
             let reads = names.filter_map(|name| matched.value_of(name));
             if reads.map(weight).sum::<usize>() > largest(matched.is_bounded()) {
-                return match matched.is_bounded() {
-                    true => Err(outgrown()),
-                    false => Ok(vec![]),
-                };
+                if matched.is_bounded() {
+                    return Err(outgrown());
+                }
+                told(ValueLimit::Size);
+                return Ok(vec![]);
             }
         }
         let mut bindings = Bindings::new(formula, matched, parameters).viewed(viewed);
@@ -400,17 +408,19 @@ impl FormulaQuery {
         selection: M,
         env: &Env,
     ) -> impl Selection {
-        self.evaluate_viewed(selection, env, None)
+        self.evaluate_viewed(selection, env, None, |_| {})
     }
 
     /// [`evaluate`](Self::evaluate), each output named in `viewed` read
     /// through its type before it is compared with the value the row
-    /// holds ([`crate::planner::Header::viewed`]).
-    pub fn evaluate_viewed<M: Selection, Env: Holds + ?Sized>(
+    /// holds ([`crate::planner::Header::viewed`]), telling `told` of each row
+    /// left out because the text it would hold is past a limit.
+    pub(crate) fn evaluate_viewed<M: Selection, Env: Holds + ?Sized>(
         self,
         selection: M,
         env: &Env,
         viewed: Option<Arc<Vec<(String, Kind)>>>,
+        told: impl Fn(ValueLimit) + ConditionalSend,
     ) -> impl Selection {
         let formula = self;
         let cache = FormulaCache::of(env);
@@ -451,7 +461,7 @@ impl FormulaQuery {
                 _ => {}
             }
             for await candidate in selection {
-                for extension in formula.expand_viewed(candidate?, &cache, viewed.clone())? {
+                for extension in formula.expand_viewed(candidate?, &cache, viewed.clone(), &told)? {
                     yield extension;
                 }
             }

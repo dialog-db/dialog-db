@@ -32,6 +32,7 @@ use crate::rule::reference;
 use crate::rule::statement::{self, Reach, direct_reach};
 use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
 use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
+use crate::unmade::Maker;
 use crate::{Environment, Parameters, Proposition, Term};
 use descriptor::InductiveRuleDescriptor;
 use serde::de::Error as _;
@@ -125,6 +126,12 @@ impl InductiveRule {
         Planner::with_types(self.analysis.premises.clone(), self.analysis.types.clone())
             .plan(scope)
             .expect("an analyzed rule is plannable by construction")
+            .made_by(|| self.maker())
+    }
+
+    /// Whose the premises of this rule are.
+    pub fn maker(&self) -> Maker {
+        Maker::held_as([self.this()])
     }
 
     /// Required operand names of the head.

@@ -369,6 +369,7 @@ mod tests {
 
     use super::*;
     use crate::reduce::ReduceEntry;
+    use crate::unmade::LimitsMet;
 
     fn row(group: &str, value: Option<Value>) -> Match {
         let mut row = Match::new();
@@ -392,7 +393,7 @@ mod tests {
     fn folded(reduce: &Reduce, rows: &[Match]) -> Result<Option<Binding>, EvaluationError> {
         reduce
             .clone()
-            .fold_rows(rows)?
+            .fold_rows(rows, &mut LimitsMet::new())?
             .first()
             .map(|row| row.lookup(&Term::<Any>::var("out")))
             .transpose()

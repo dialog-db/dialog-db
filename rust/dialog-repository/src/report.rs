@@ -30,6 +30,7 @@ use std::task::{Context, Poll, Waker};
 
 use dialog_corpus::Entity;
 use dialog_query::EvaluationError;
+use dialog_query::unmade::ValueLimit;
 use futures_util::{Stream, TryStreamExt as _};
 use pin_project_lite::pin_project;
 
@@ -74,6 +75,17 @@ pub enum Entry {
         tree: String,
         /// Why that does not read.
         reason: String,
+    },
+    /// Rows were left out because a value each would hold is past a limit
+    /// one value is held to. What else the same rule or query gives is in
+    /// the answer. Said once for each rule and limit, whatever the number
+    /// of rows, and it names neither the value nor what it was made of.
+    RowsLeftOut {
+        /// The rule that would have made the value, as the store holds it;
+        /// `None` where the query itself would have.
+        rule: Option<Entity>,
+        /// The limit it met.
+        limit: ValueLimit,
     },
     /// The commit landed without the whole check on whether its rules put
     /// a relation on a cycle typing it twice
@@ -185,6 +197,18 @@ impl Report {
             take(&mut inner.waiting)
         };
         waiting.into_iter().for_each(Waker::wake);
+    }
+
+    /// Report that rows were left out because a value would be past `limit`:
+    /// by each of `rules`, or by the query where there is none.
+    pub(crate) fn leave_out(&self, rules: &[Entity], limit: ValueLimit) {
+        if rules.is_empty() {
+            return self.record(Entry::RowsLeftOut { rule: None, limit });
+        }
+        for rule in rules {
+            let rule = Some(rule.clone());
+            self.record(Entry::RowsLeftOut { rule, limit });
+        }
     }
 
     /// Mark the query done: a report stream ends after the entries

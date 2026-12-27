@@ -422,6 +422,26 @@ pub(crate) fn refuse_blank_inputs(premises: &[Premise]) -> Result<(), TypeError>
     Ok(())
 }
 
+/// Refuses `premises` where one is equal to a map, a list or a set that is
+/// past a limit as it is written, whatever its variables are bound to
+/// ([`Pattern::never_made`]): what holds it would answer nothing, on every
+/// read.
+///
+/// [`Pattern::never_made`]: crate::Pattern::never_made
+pub(crate) fn refuse_outgrown(premises: &[Premise]) -> Result<(), TypeError> {
+    for premise in premises {
+        let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) = premise;
+        if let Proposition::Constraint(Constraint::Equality(equality)) = proposition
+            && let Some(limit) = [&equality.this, &equality.is]
+                .into_iter()
+                .find_map(|side| side.never_made())
+        {
+            return Err(TypeError::Outgrown { limit });
+        }
+    }
+    Ok(())
+}
+
 /// [`compile_rule`] for a rule the engine writes for itself: a
 /// concept's implicit rule, a selecting or covering rule, a head
 /// split from a source. Such a rule reads a field under whatever
@@ -806,6 +826,7 @@ fn compile_rule_as<T: Compile>(
     }
 
     refuse_blank_inputs(&analysis.premises)?;
+    refuse_outgrown(&analysis.premises)?;
 
     // Verify the rule is plannable: ordering at an empty scope
     // surfaces unsatisfiable premises (e.g. a formula whose

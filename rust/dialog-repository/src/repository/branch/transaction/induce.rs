@@ -124,7 +124,7 @@ use crate::rules::{
 };
 use crate::stack::durable::{Durables, Local, claims, judge};
 use crate::stack::effect::invoked;
-use crate::{CommitError, RemoteSite, Revision, Staged};
+use crate::{CommitError, Entry, RemoteSite, Revision, Staged};
 use dormancy::Dormancy;
 use held::HeldClaims;
 use lag::{Arrivals, Install, Turn, arrivals, upgraded};
@@ -1135,6 +1135,23 @@ where
                 absorb(&mut emitted_transients, emitted);
             }
         }
+        // What a rule makes past a limit is no row, which stops nothing else
+        // the round derives, and is reported beside what was set aside: of
+        // the rules that fired, and of the rules they read.
+        for entry in view.left_out() {
+            if let Entry::RowsLeftOut {
+                rule: Some(rule),
+                limit,
+            } = entry
+            {
+                let reason = format!(
+                    "rule {rule} left out what it would derive of a value {limit}, which no \
+                     value may be"
+                );
+                aside.push((rule, reason));
+            }
+        }
+
         if round > MAX_ROUNDS / 2 {
             late.extend(contributed.iter().cloned());
         }
@@ -2813,7 +2830,7 @@ async fn evaluate_seed<'a, 'r>(
         let premises = premises.map_or_else(|| analysis.premises.clone(), <[Premise]>::to_vec);
         let plan =
             Planner::with_types(premises, analysis.types.clone()).plan_seeded(&scope, &matched)?;
-        Ok(plan.map(|plan| (plan, matched)))
+        Ok(plan.map(|plan| (plan.made_by(|| rule.maker()), matched)))
     };
     let Some(first) = planned().map_err(|error: TypeError| Seeded::Planning(error.to_string()))?
     else {

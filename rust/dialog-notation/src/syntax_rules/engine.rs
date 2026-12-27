@@ -12,7 +12,7 @@ use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::query::PremiseQuery;
 use dialog_query::session::{QuarantineReason, RuleRegistry};
 use dialog_query::{AttributeDescriptor, AttributeQuery, ConceptQuery, DeductiveRule, Term};
-use dialog_repository::{Ephemeral, KeptRules, QueryLayer};
+use dialog_repository::{Entry, Ephemeral, KeptRules, QueryLayer, Report};
 use serde_json::json;
 
 use super::apart::{ONE, OTHER, apart};
@@ -881,6 +881,16 @@ pub struct Either {
 
 /// The relation, of many values, that an [`Either`]'s premises are read of.
 pub(super) const EITHER_PREMISE: &str = "either-premise/holds";
+
+/// The first thing `report` says the engine left out that leaves what the
+/// rules conclude unknown. Rows left out for a value past a limit do not: a
+/// form nothing else is concluded of is refused as such, and the others
+/// answer.
+fn unanswered(report: &Report) -> Option<LeftOut> {
+    let mut entries = report.entries();
+    entries.retain(|entry| !matches!(entry, Entry::RowsLeftOut { .. }));
+    crate::store::left_out_of(entries).into_iter().next()
+}
 
 fn refused(what: &str, error: impl std::fmt::Display) -> Error {
     Error::Refused(format!("{what}: {error}"))
@@ -1921,7 +1931,7 @@ impl Rules {
             .try_report()
             .await
             .map_err(|error| refused("the engine, asked which rules differ", error))?;
-        if let Some(left) = crate::store::left_out_of(report.entries()).first() {
+        if let Some(left) = unanswered(&report) {
             return Err(Error::Refused(format!(
                 "the engine left a rule of Dialog's own out of its answer: {left:?}"
             )));
@@ -2014,8 +2024,8 @@ impl Rules {
                 .map_err(|error| refused("the engine, asked what the rules conclude", error))?;
             // A rule the engine left out would be a conclusion missing
             // with nothing said.
-            if let Some(left) = crate::store::left_out_of(report.entries()).first() {
-                return Err(self.left_out(left));
+            if let Some(left) = unanswered(&report) {
+                return Err(self.left_out(&left));
             }
             let unread = |what: &str| {
                 Error::Read(format!(
@@ -2590,7 +2600,8 @@ impl Rules {
                 let (deep, _) = chain.form.extent();
                 return Err(match self.eval == Eval::Engine && deep >= DEEP {
                     // The engine gives no row of a value it cannot build,
-                    // and says nothing of it.
+                    // and says which rule would have made one, not of
+                    // which form ([`unanswered`]).
                     true => Error::Refused(format!(
                         "{}: no rule concludes anything of it. It nests {deep} deep, and a \
                          form a rule makes of it is not kept where its value nests more than \

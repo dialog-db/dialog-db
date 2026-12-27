@@ -84,6 +84,7 @@ use ::dialog_query::recall::{BodyMemo, Memo};
 use ::dialog_query::source::{
     AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled, Verdict,
 };
+use ::dialog_query::unmade::{LeavesOut, ValueLimit};
 use ::dialog_query::{Concept, ConceptDescriptor, Entity, Output, Query, RuleRegistry, Term};
 
 /// Attribute markers backing the [`Stuff`] concept. Each derives the
@@ -469,6 +470,11 @@ pub struct JoinEnv<'a, Env> {
     rules: RuleRegistry,
     journal: ReadJournal,
     memo: Memo,
+}
+
+/// A benchmark reads its rows alone.
+impl<Env> LeavesOut for JoinEnv<'_, Env> {
+    fn leave_out(&self, _rules: &[Entity], _limit: ValueLimit) {}
 }
 
 impl<Env> BodyMemo for JoinEnv<'_, Env> {

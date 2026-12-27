@@ -47,6 +47,7 @@ use crate::stream::{fork_stream, stream_select};
 use crate::term::Buffered;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::Any;
+use crate::unmade::LimitsMet;
 use crate::{
     Binding, Cardinality, Environment, EvaluationError, Match, Parameters, Requirement, Schema,
     Term, try_stream,
@@ -3538,13 +3539,17 @@ where
         plan = plan.reading_stored();
     }
     let body = plan.evaluate_within(seed.seed(), env, descent.clone());
+    let mut met = LimitsMet::new();
     let folded = match held {
         true => {
             let declared = fixpoint::declared(rule.conclusion());
-            reducer.fold_held(body, declared).await?
+            reducer.fold_held(body, declared, &mut met).await?
         }
-        false => reducer.fold(body).await?,
+        false => reducer.fold(body, &mut met).await?,
     };
+    for limit in met {
+        env.leave_out_of(&rules.maker(rule), limit);
+    }
     // A folded row cites a standing only for a field a selective fold
     // bound, from the fact it chose.
     let chosen = |matched: &Match| {

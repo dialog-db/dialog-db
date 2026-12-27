@@ -37,6 +37,7 @@ use dialog_query::source::{
     AsideEpoch, DerivesRelation, MissedCycle, SelectRules, SetAside, Settled, Unsettled,
 };
 use dialog_query::type_system::reads_concluded;
+use dialog_query::unmade::{LeavesOut, ValueLimit};
 use dialog_query::{DeductiveRule, Negation, Premise, Proposition, Selection};
 use dialog_search_tree::DialogSearchTreeError;
 use dialog_search_tree::{KeyRanges, Manifest};
@@ -4691,6 +4692,11 @@ impl QueryEnv<'_> {
             .unwrap_or_default()
     }
 
+    /// What the reads of this environment left out so far.
+    pub(crate) fn left_out(&self) -> Vec<Entry> {
+        self.shared.entries()
+    }
+
     /// This environment with nothing recording its reads: what a test
     /// assembles afresh, to compare with what a cache served, without
     /// that work joining the demand or the reads of what is served.
@@ -5736,6 +5742,12 @@ impl<'a> QueryEnv<'a> {
         Ok(Box::pin(stream::iter(
             rows.into_iter().map(|row| Ok(row.into())),
         )))
+    }
+}
+
+impl LeavesOut for QueryEnv<'_> {
+    fn leave_out(&self, rules: &[Entity], limit: ValueLimit) {
+        self.shared.leave_out(rules, limit);
     }
 }
 

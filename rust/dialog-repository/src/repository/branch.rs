@@ -221,6 +221,8 @@ mod optional_field_tests;
 #[cfg(test)]
 mod optional_layer_tests;
 #[cfg(test)]
+mod outgrown_value_tests;
+#[cfg(test)]
 mod overlay_standing_tests;
 #[cfg(test)]
 mod paging_tests;

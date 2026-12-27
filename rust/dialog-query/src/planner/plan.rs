@@ -23,9 +23,11 @@ use crate::try_stream;
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::{Maker, ValueLimit};
 use crate::{ConceptDescriptor, Environment, Parameters, Premise, Term};
 use auto_enums::auto_enum;
 use core::pin::Pin;
+use dialog_common::ConditionalSend;
 use futures_util::TryStreamExt;
 use futures_util::stream;
 use std::collections::BTreeSet;
@@ -65,6 +67,12 @@ pub struct Header {
     /// once when the plan step is built; `None` in the common case so
     /// evaluation pays only a pointer check.
     pub narrowing: Option<Arc<ConceptNarrowing>>,
+    /// Of a step that makes a value ([`Plan::makes`]), whose premise it is,
+    /// to say so where the value is past a limit. The query's own until the
+    /// plan is said to be a rule's ([`Conjunction::made_by`]).
+    ///
+    /// [`Conjunction::made_by`]: super::Conjunction::made_by
+    pub maker: Maker,
 }
 
 /// The ranges a rule's comparisons give the reads among its premises. One
@@ -306,8 +314,12 @@ impl Plan {
             Plan::Concept(header, query) => {
                 query.evaluate_proved(selection, env, header.ranges, header.narrowing, descent)
             }
-            Plan::Formula(header, query) => query.evaluate_viewed(selection, env, header.viewed),
-            Plan::Constraint(_, constraint) => constraint.evaluate(selection),
+            Plan::Formula(header, query) => {
+                query.evaluate_viewed(selection, env, header.viewed, telling(header.maker, env))
+            }
+            Plan::Constraint(header, constraint) => {
+                constraint.evaluate_telling(selection, telling(header.maker, env))
+            }
             Plan::Resolver(_, query) => query.evaluate(env, selection),
             Plan::Negate(_, inner) => negate(*inner, selection, env, descent),
             Plan::Recall(_, recall) => recall.evaluate_within(selection, env, descent),
@@ -320,6 +332,20 @@ impl Plan {
         let (Premise::Assert(proposition) | Premise::Unless(Negation(proposition))) =
             self.as_premise();
         proposition.slots().iter().filter_map(Check::of).collect()
+    }
+
+    /// The header of the step that makes a text or a composite of what it
+    /// reads, if this is one or the negation of one.
+    pub(super) fn makes(&mut self) -> Option<&mut Header> {
+        match self {
+            Plan::Formula(header, query) => query.makes_text().then_some(header),
+            Plan::Constraint(header, Constraint::Equality(equality)) => {
+                let shaped = |side: &Pattern| !matches!(side, Pattern::Term(_));
+                (shaped(&equality.this) || shaped(&equality.is)).then_some(header)
+            }
+            Plan::Negate(_, inner) => inner.makes(),
+            _ => None,
+        }
     }
 
     /// Whether this step can answer one binding with several rows: once for
@@ -405,14 +431,25 @@ impl Plan {
                 descent,
             )),
             Plan::Formula(header, query) => {
-                Box::pin(query.evaluate_viewed(selection, env, header.viewed))
+                let told = telling(header.maker, env);
+                Box::pin(query.evaluate_viewed(selection, env, header.viewed, told))
             }
-            Plan::Constraint(_, constraint) => Box::pin(constraint.evaluate(selection)),
+            Plan::Constraint(header, constraint) => {
+                Box::pin(constraint.evaluate_telling(selection, telling(header.maker, env)))
+            }
             Plan::Resolver(_, query) => Box::pin(query.evaluate(env, selection)),
             Plan::Negate(_, inner) => Box::pin(negate(*inner, selection, env, descent)),
             Plan::Recall(_, recall) => Box::pin(recall.evaluate_within(selection, env, descent)),
         }
     }
+}
+
+/// What tells `env` of each row a step `maker` holds leaves out.
+fn telling<'a, Env: crate::Scope<'a>>(
+    maker: Maker,
+    env: &'a Env,
+) -> impl Fn(ValueLimit) + ConditionalSend + 'a {
+    move |limit| env.leave_out_of(&maker, limit)
 }
 
 /// The rows of an attribute scan, the step `header` heads. A scan of the

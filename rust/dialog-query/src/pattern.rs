@@ -34,6 +34,7 @@
 //! bound. It can only take a value apart.
 
 use crate::concept::query::growth::{largest, outgrown, weight};
+use crate::unmade::ValueLimit;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
@@ -331,13 +332,36 @@ enum Unmade {
     /// A variable has no value there, or the parts make none.
     NoValue,
     /// The value would be too large, or nest too deep.
-    Outgrown,
+    Outgrown(ValueLimit),
+}
+
+/// What a pattern is under a row ([`Pattern::make`]).
+#[derive(Debug)]
+pub(crate) enum Made {
+    /// A value.
+    Value(Value),
+    /// No value, though the row binds every variable of it: it would be
+    /// past this limit.
+    Outgrown(ValueLimit),
+    /// No value.
+    Nothing,
+}
+
+impl Made {
+    /// The value, if it is one.
+    fn value(self) -> Option<Value> {
+        match self {
+            Made::Value(value) => Some(value),
+            _ => None,
+        }
+    }
 }
 
 impl From<CompositeError> for Unmade {
     fn from(error: CompositeError) -> Self {
         match error {
-            CompositeError::TooDeep | CompositeError::TooLarge => Unmade::Outgrown,
+            CompositeError::TooDeep => Unmade::Outgrown(ValueLimit::Depth),
+            CompositeError::TooLarge => Unmade::Outgrown(ValueLimit::Size),
             _ => Unmade::NoValue,
         }
     }
@@ -751,12 +775,64 @@ impl Pattern {
 
     /// [`build`](Self::build), for a row of a rule on a cycle that makes
     /// values: `Err` where the value is too large or nests too deep, which
-    /// ends the recursion. For any other row it makes no value there either.
-    pub(crate) fn make(&self, row: &Match) -> Result<Option<Value>, EvaluationError> {
+    /// ends the recursion. For any other row it makes no value there
+    /// either, and says which limit it met.
+    pub(crate) fn make(&self, row: &Match) -> Result<Made, EvaluationError> {
         match self.build_within(row, &mut largest(row.is_bounded())) {
-            Ok(value) => Ok(Some(value)),
-            Err(Unmade::Outgrown) if row.is_bounded() => Err(outgrown()),
-            Err(_) => Ok(None),
+            Ok(value) => Ok(Made::Value(value)),
+            Err(Unmade::Outgrown(_)) if row.is_bounded() => Err(outgrown()),
+            Err(Unmade::Outgrown(limit)) => Ok(Made::Outgrown(limit)),
+            Err(Unmade::NoValue) => Ok(Made::Nothing),
+        }
+    }
+
+    /// The limit this pattern is past whatever its variables are bound to:
+    /// by the maps, lists and sets written in it, and the constants in
+    /// them. Such a pattern is a value of no row.
+    pub(crate) fn never_made(&self) -> Option<ValueLimit> {
+        match self.outline(&mut largest(false)) {
+            Err(Unmade::Outgrown(limit)) => Some(limit),
+            _ => None,
+        }
+    }
+
+    /// The least value this pattern is of: each variable a value that nests
+    /// nothing, and each run empty.
+    fn outline(&self, room: &mut usize) -> Result<CompositePart, Unmade> {
+        let parts = |patterns: &[Pattern], room: &mut usize| {
+            patterns
+                .iter()
+                .map(|pattern| pattern.outline(room))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        match self {
+            Pattern::Term(Term::Constant(value)) => {
+                *room = room
+                    .checked_sub(weight(value))
+                    .ok_or(Unmade::Outgrown(ValueLimit::Size))?;
+                Ok(CompositePart::Value(value.clone()))
+            }
+            Pattern::Term(Term::Variable { .. }) => Ok(CompositePart::Value(Value::Boolean(true))),
+            Pattern::Map(map) => {
+                let entries = map
+                    .entries
+                    .iter()
+                    .map(|(key, pattern)| Ok((Cow::Borrowed(key), pattern.outline(room)?)))
+                    .collect::<Result<Vec<(Cow<'_, Value>, _)>, Unmade>>()?;
+                Ok(CompositePart::Draft(CompositeDraft::map(entries)?))
+            }
+            Pattern::List(list) => {
+                let mut items = parts(&list.items, room)?;
+                items.extend(parts(list.after(), room)?);
+                Ok(CompositePart::Draft(CompositeDraft::tuple(items)?))
+            }
+            Pattern::Set(set) => {
+                let members = set.parts().iter().filter(|part| !part.is_run());
+                let members = members
+                    .map(|part| part.pattern().outline(room))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(CompositePart::Draft(CompositeDraft::tuple(members)?))
+            }
         }
     }
 
@@ -850,7 +926,9 @@ impl Pattern {
     /// [`Self::leaf`], taking what the value weighs from `room`.
     fn leaf_within(term: &Term<Any>, row: &Match, room: &mut usize) -> Result<Value, Unmade> {
         let value = Self::leaf(term, row).ok_or(Unmade::NoValue)?;
-        *room = room.checked_sub(weight(&value)).ok_or(Unmade::Outgrown)?;
+        *room = room
+            .checked_sub(weight(&value))
+            .ok_or(Unmade::Outgrown(ValueLimit::Size))?;
         Ok(value)
     }
 
@@ -1955,7 +2033,8 @@ pub(crate) fn lower_with(
 /// Before a premise runs: bind each whole from its pattern, in every
 /// row where the pattern is a value and the whole is not yet bound. A
 /// row where it is not a value passes as it is, and the premise binds
-/// the whole.
+/// the whole. One past a limit is among those: the premise reads what is
+/// held or derived, no value of which is past it, so none is left out.
 pub fn build<'a, M: Selection + 'a>(shapes: Arc<[Shape]>, selection: M) -> impl Selection + 'a {
     try_stream! {
         for await row in selection {
@@ -1964,7 +2043,7 @@ pub fn build<'a, M: Selection + 'a>(shapes: Arc<[Shape]>, selection: M) -> impl 
                 if row.contains(&shape.whole) {
                     continue;
                 }
-                if let Some(value) = shape.pattern.make(&row)? {
+                if let Some(value) = shape.pattern.make(&row)?.value() {
                     row.bind(&shape.whole, value)?;
                 }
             }

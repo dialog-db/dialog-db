@@ -78,6 +78,7 @@ use crate::source::{SelectRules, Settled, Unsettled};
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Typed};
+use crate::unmade::{LimitsMet, Maker};
 use crate::{Entity, Environment, Value};
 use core::fmt;
 use core::{iter, mem};
@@ -1443,6 +1444,11 @@ struct SplitRule {
 }
 
 impl SplitRule {
+    /// Whose the rule's premises are: the rules it is held under.
+    fn maker(&self) -> Maker {
+        Maker::held_as(self.held.as_slice())
+    }
+
     /// Split `rule`, one of the concept `descriptor`'s in the component of
     /// `root`; `stored` where it is the concept's own. `named` is the
     /// spelling of each concept its rows are held under, the first met,
@@ -2047,7 +2053,8 @@ where
                 .plan_about(&about, Given::Fitting, false)
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
-                })?;
+                })?
+                .made_by(|| split.maker());
             let plan = match split.stored {
                 true => plan.reading_stored(),
                 false => plan,
@@ -2061,7 +2068,8 @@ where
                 .plan_about(&scope, Given::Fitting, false)
                 .map_err(|error| EvaluationError::Planning {
                     message: error.to_string(),
-                })?;
+                })?
+                .made_by(|| split.maker());
             let plan = match split.stored {
                 true => plan.reading_stored(),
                 false => plan,
@@ -2926,20 +2934,25 @@ where
             if !split.occurrences.is_empty() {
                 continue;
             }
-            let mut plan = split.rule.plan(&Environment::new());
+            let plan = split.rule.plan(&Environment::new());
+            let mut plan = plan.made_by(|| split.maker());
             if split.stored {
                 plan = plan.reading_stored();
             }
             let body = plan.evaluate_within(Match::eager().seed(), env, descent.clone());
+            let mut met = LimitsMet::new();
             let results: Vec<Match> = match split.rule.reducer() {
                 Some(reducer) if split.stored => {
                     reducer
-                        .fold_held(body, declared(&member.descriptor))
+                        .fold_held(body, declared(&member.descriptor), &mut met)
                         .await?
                 }
-                Some(reducer) => reducer.fold(body).await?,
+                Some(reducer) => reducer.fold(body, &mut met).await?,
                 None => body.try_collect().await?,
             };
+            for limit in met {
+                env.leave_out_of(&split.maker(), limit);
+            }
             for matched in results {
                 let Some(row) = project(&member.descriptor, &member.operands, &matched) else {
                     continue;

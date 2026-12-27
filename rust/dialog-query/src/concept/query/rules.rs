@@ -27,6 +27,7 @@ use crate::recall::Recall;
 use crate::rule::deductive::Origin;
 use crate::selection::{Match, Standing};
 use crate::session::{ProgramAnalysis, Quarantine};
+use crate::unmade::Maker;
 use std::collections::{BTreeSet, HashMap};
 use std::slice::from_ref;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -200,10 +201,10 @@ impl ConceptRules {
         let operands = rule.conclusion().sorted_operands();
         let adornment = Adornment::binding(&operands, scope);
         if adornment.into_environment(&operands) != *scope {
-            return rule.plan(scope);
+            return self.planned(rule, scope);
         }
         self.plan_cache
-            .get_or_plan(rule, adornment, || rule.plan(scope))
+            .get_or_plan(rule, adornment, || self.planned(rule, scope))
     }
 
     /// The covering rule's plan for the given binding pattern, through
@@ -567,7 +568,7 @@ impl ConceptRules {
                         Some(origin) => self.recall(rule, origin, &scope),
                         None => self
                             .plan_cache
-                            .get_or_plan(rule, adornment, || rule.plan(&scope)),
+                            .get_or_plan(rule, adornment, || self.planned(rule, &scope)),
                     }),
             )
             .collect();
@@ -614,7 +615,7 @@ impl ConceptRules {
                 Some(origin) => self.recall(rule, origin, &scope),
                 None => self
                     .plan_cache
-                    .get_or_plan(rule, adornment, || rule.plan(&scope)),
+                    .get_or_plan(rule, adornment, || self.planned(rule, &scope)),
             };
             Some((Some(*place), plan))
         });
@@ -623,6 +624,21 @@ impl ConceptRules {
 }
 
 impl ConceptRules {
+    /// The plan of the rule `rule` of these in `scope`, made by the rules
+    /// it is held as.
+    fn planned(&self, rule: &DeductiveRule, scope: &Environment) -> Conjunction {
+        rule.plan(scope).made_by(|| self.maker(rule))
+    }
+
+    /// Whose the premises of `rule`, one of these, are: the rules it is
+    /// held as ([`held_as`](Self::held_as)).
+    pub(crate) fn maker(&self, rule: &DeductiveRule) -> Maker {
+        match rule.compiled_identity() {
+            Some(identity) => Maker::held_as(self.held_as(&identity)),
+            None => Maker::Query,
+        }
+    }
+
     /// The plan for a head split from `origin`: one [`Recall`] step over
     /// the source rule's body, planned with `this` bound iff `scope`
     /// binds it and cached by the source rule, so every head of the
@@ -671,6 +687,7 @@ impl ConceptRules {
             ranges: None,
             viewed: None,
             narrowing: None,
+            maker: Maker::default(),
         };
         let recall = Recall {
             rule: source.memo_key(),

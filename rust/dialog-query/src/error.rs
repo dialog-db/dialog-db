@@ -18,6 +18,7 @@ use crate::selective::Selective;
 use crate::term::Term;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::ValueLimit;
 pub use thiserror::Error;
 
 /// Errors that occur before query execution: during rule compilation, schema
@@ -421,6 +422,17 @@ pub enum TypeError {
     UnnamedRelation {
         /// The premise, as it is displayed.
         premise: String,
+    },
+
+    /// A premise writes a map, a list or a set that is no value whatever its
+    /// variables are bound to: it is past a limit one value is held to.
+    #[error(
+        "A premise writes a value {limit}, which no value may be: whatever its variables are \
+         bound to, nothing would match it"
+    )]
+    Outgrown {
+        /// The limit.
+        limit: ValueLimit,
     },
 
     /// A premise query selects a variable none of its premises binds.

@@ -44,6 +44,7 @@ use crate::rule::{
 use crate::type_system::Primitive;
 use crate::type_system::Type as Kind;
 use crate::types::Any;
+use crate::unmade::Maker;
 pub use crate::{Attribute, Cardinality, Parameters, Proposition, Requirement, Value};
 use crate::{Environment, Term};
 use descriptor::DeductiveRuleDescriptor;
@@ -489,7 +490,15 @@ impl DeductiveRule {
             }
             None => planner.plan_about(scope, Given::Entities(&["this"]), true),
         };
-        planned.expect("an analyzed rule is plannable by construction")
+        planned
+            .expect("an analyzed rule is plannable by construction")
+            .made_by(|| self.maker())
+    }
+
+    /// Whose the premises of this rule are, where no other says which rules
+    /// it was split or rewritten from.
+    pub fn maker(&self) -> Maker {
+        Maker::held_as(self.compiled_identity().as_slice())
     }
 
     /// [`plan`](Self::plan), for a caller that narrows the variables in
