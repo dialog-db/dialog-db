@@ -45,7 +45,8 @@ use serde_json::{Map, Value as Json, json};
 use crate::Error;
 use crate::pattern::{REST, rest_of};
 use crate::primitive::{
-    Field, Formula, Head, Keyed, Premise, QUOTE, Read, Rule, TYPES, Term, sized, type_uri,
+    Field, Formula, Head, Keyed, Premise, QUASIQUOTE, QUOTE, Read, Rule, TYPED, TYPES, Term, sized,
+    type_uri,
 };
 use crate::syntax::{self, Parameters, Syntax};
 
@@ -402,6 +403,7 @@ fn blank_within(term: &Term) -> bool {
 fn holds_blank(tree: &Syntax) -> bool {
     match tree {
         Syntax::Blank => true,
+        Syntax::Application(..) if tree.applies() == Some(QUOTE) => false,
         Syntax::Application(operator, operand) => {
             holds_blank(operator)
                 || operand.items.iter().any(holds_blank)
@@ -1273,19 +1275,39 @@ fn absent(conclusion: &ConceptConclusion, name: &str) -> bool {
 }
 
 /// Whether a map's text key reads as a name.
-fn label(key: &str) -> bool {
+pub(crate) fn label(key: &str) -> bool {
     key.starts_with(|first: char| first.is_ascii_lowercase())
         && key.chars().all(|part| {
             part.is_ascii_lowercase() || part.is_ascii_digit() || matches!(part, '-' | '.' | '/')
         })
 }
 
-/// A value, as the tree that says it. A tuple is said as `[a b]` and a
-/// set as `#{a b}`.
+/// The quoted form that says `value`, `'(app/greet ?who)`: `None` where no
+/// text reads back as the value.
+fn quoted(value: &Value) -> Option<Syntax> {
+    let form = Syntax::try_from(value).ok()?;
+    let read = crate::read(&form.to_string()).ok()?;
+    let [read] = read.as_slice() else {
+        return None;
+    };
+    let again = Syntax::try_from(read).ok()?.value().ok()?;
+    (again == *value).then(|| crate::phase::apply(QUOTE, vec![form]))
+}
+
+/// A value, as the tree that says it. A tuple is said as `[a b]`, a set as
+/// `#{a b}` and a list as `'(a b)`.
 pub(crate) fn written(value: &Value) -> Syntax {
     match value {
         // A map has no order. It is said by its keys in the order of
         // their written form, which is not the order it is kept in.
+        // A key that is a symbol is one after a quote alone, `'{?k 1}`.
+        Value::Composite(composite)
+            if composite.is_map()
+                && (composite.entries()).any(|(key, _)| matches!(key, Value::Symbol(_)))
+                && let Some(quoted) = quoted(value) =>
+        {
+            quoted
+        }
         Value::Composite(composite) if composite.is_map() => {
             let mut entries: Vec<(Syntax, Syntax)> = composite
                 .entries()
@@ -1318,11 +1340,12 @@ pub(crate) fn written(value: &Value) -> Syntax {
         Value::Composite(composite) if composite.is_set() => {
             crate::view::shape::set_of(composite.items().map(|member| written(&member)))
         }
-        // Parentheses are not data without a quote, and a quoted form is
-        // the map of the form, so a list has no written form. It stays the
-        // value it is, and is shown as what has none (see
-        // `Syntax::printed`): a tree would read back as something else.
-        Value::Composite(composite) if composite.is_list() => Syntax::Constant(value.clone()),
+        // A list is the form after a quote, `'(app/greet ?who)`. One that is
+        // no form, an empty list or one that holds bytes, stays the value it
+        // is and is shown as what has no written form (`Syntax::printed`).
+        Value::Composite(composite) if composite.is_list() => {
+            quoted(value).unwrap_or_else(|| Syntax::Constant(value.clone()))
+        }
         Value::Composite(composite) => {
             Syntax::Tuple(composite.items().map(|item| written(&item)).collect())
         }
@@ -2249,6 +2272,17 @@ fn concluded(
     shape_as(form, Meant::Built, name)
 }
 
+/// Whether a part of `node`, a form after a backtick, stands for a value
+/// it does not say: a variable, `_`, or what follows a `...`.
+pub(crate) fn says_more(node: &Syntax) -> bool {
+    rest_of(node).is_some()
+        || matches!(node, Syntax::Variable(_) | Syntax::Blank)
+        || (node.applies() != Some(QUOTE)
+            && crate::phase::expand::children(node)
+                .into_iter()
+                .any(|(_, part)| says_more(part)))
+}
+
 /// How the pattern [`shape_as`] makes is meant.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Meant {
@@ -2292,14 +2326,19 @@ fn shape_as(
             ))),
         }
     }
-    /// The tuple `items` are: `... ?run` after the first of them takes
-    /// the ones after them, as a tuple, and the items written after that
+    /// What a part of a pattern is walked by: [`walk`] outside a backtick,
+    /// [`data`] inside one.
+    type Inside =
+        fn(&Syntax, &mut dyn FnMut(Option<&str>) -> Variable<Any>, Meant) -> Result<Pattern, Error>;
+    /// The tuple, or the `list`, `items` are: `... ?run` after the first of them takes
+    /// the ones after them, as one of the same kind, and the items written after that
     /// are the last of the tuple, `[?first ... ?between ?last]`.
     /// `... PATTERN` is a pattern each of those items matches, and each
     /// of its variables takes a tuple, `[?head ... [?id ?quantity]]`.
     fn sequence(
         node: &Syntax,
         mut items: Vec<&Syntax>,
+        (list, inside): (bool, Inside),
         name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
         open: Meant,
     ) -> Result<Pattern, Error> {
@@ -2310,7 +2349,7 @@ fn shape_as(
                 let taken = match rest_of(items[at]).unwrap_or(&Syntax::Blank) {
                     taken @ (Syntax::Variable(_) | Syntax::Blank) => Some(rest(taken, name)?),
                     pattern => {
-                        each = Some(walk(pattern, name, open)?);
+                        each = Some(inside(pattern, name, open)?);
                         None
                     }
                 };
@@ -2326,12 +2365,14 @@ fn shape_as(
             }
             None => None,
         };
-        let tuple = ListPattern::tuple(
-            items
-                .into_iter()
-                .map(|item| walk(item, name, open))
-                .collect::<Result<Vec<_>, Error>>()?,
-        );
+        let items = items
+            .into_iter()
+            .map(|item| inside(item, name, open))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let tuple = match list {
+            true => ListPattern::new(items),
+            false => ListPattern::tuple(items),
+        };
         let tuple = match (run, each) {
             (Some(run), _) => tuple.with_run(run),
             (None, Some(each)) => tuple.with_each(each),
@@ -2341,11 +2382,137 @@ fn shape_as(
             true => tuple,
             false => tuple.with_after(
                 last.into_iter()
-                    .map(|item| walk(item, name, open))
+                    .map(|item| inside(item, name, open))
                     .collect::<Result<Vec<_>, Error>>()?,
             ),
         }
         .into())
+    }
+    /// The set `node`, whose members are the values of `entries`, is.
+    fn members(
+        node: &Syntax,
+        entries: &[(Syntax, Syntax)],
+        inside: Inside,
+        name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
+        open: Meant,
+    ) -> Result<Pattern, Error> {
+        // The empty set, `#{}`, has no member.
+        let members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
+            Vec::new()
+        } else {
+            entries.iter().map(|(_, member)| member).collect()
+        };
+        if members
+            .iter()
+            .all(|member| matches!(member, Syntax::Constant(_)))
+        {
+            let values = members.iter().filter_map(|member| match member {
+                Syntax::Constant(value) => Some(value.clone()),
+                _ => None,
+            });
+            return Ok(Value::Composite(
+                dialog_corpus::Composite::set(values).map_err(|error| refused("the set", error))?,
+            )
+            .into());
+        }
+        let mut parts = Vec::with_capacity(members.len());
+        for member in members {
+            parts.push(match rest_of(member) {
+                Some(repeated) => SetPart::run(inside(repeated, name, open)?),
+                None => SetPart::one(inside(member, name, open)?),
+            });
+        }
+        Ok(match open {
+            Meant::Built => Pattern::set_of(parts),
+            Meant::Open | Meant::Closed => {
+                Pattern::set(parts).map_err(|error| Error::SetPattern(node.to_string(), error))?
+            }
+        })
+    }
+    /// The pattern a form after a backtick is, `` `(app/greet ?who) ``: the
+    /// value the form is ([`Syntax::value`]), where a variable is the value
+    /// the rule binds it to and `_` any value. A map in it holds what it says
+    /// and no more, read or written, so the pattern of a form fits what it
+    /// makes.
+    fn data(
+        node: &Syntax,
+        name: &mut dyn FnMut(Option<&str>) -> Variable<Any>,
+        open: Meant,
+    ) -> Result<Pattern, Error> {
+        if !says_more(node) {
+            return Ok(node.value()?.into());
+        }
+        let inside: Inside = data;
+        Ok(match node {
+            Syntax::Variable(variable) => name(Some(variable)).into(),
+            Syntax::Blank => name(None).into(),
+            Syntax::Tuple(items) => {
+                sequence(node, items.iter().collect(), (false, inside), name, open)?
+            }
+            Syntax::Map(entries) if crate::select::is_set(node) => {
+                members(node, entries, inside, name, open)?
+            }
+            Syntax::Map(entries) => {
+                let mut held = Vec::with_capacity(entries.len());
+                let mut others = None;
+                for (at, value) in entries {
+                    match at {
+                        Syntax::Reference(dots) if dots == REST => {
+                            others = Some(rest(value, name)?);
+                        }
+                        Syntax::Variable(_) | Syntax::Blank => {
+                            return Err(Error::Unsupported(format!(
+                                "the key {at} in {node}: a key of a map in a form after a \
+                                 backtick is one it says"
+                            )));
+                        }
+                        _ => {
+                            // `(option ?x)` under a key marks an entry that
+                            // may be missing; the list is `'(option ?x)`.
+                            let value =
+                                match (crate::phase::option(value), crate::phase::under_key(value))
+                                {
+                                    (Some(_), _) => walk(value, name, open)?,
+                                    (None, (_, value)) => data(value, name, open)?,
+                                };
+                            held.push((crate::syntax::key(at)?, value));
+                        }
+                    }
+                }
+                let named = MapPattern::new(held).map_err(|error| refused("the struct", error))?;
+                match others {
+                    Some(others) => named.with_rest(others),
+                    None => named,
+                }
+                .into()
+            }
+            Syntax::Application(..) if node.applies() == Some(QUASIQUOTE) => {
+                return Err(Error::Unsupported(format!(
+                    "{node} after another backtick: a variable in it would be the value of \
+                     either; write the form it holds without the second backtick"
+                )));
+            }
+            Syntax::Application(_, operand) if node.applies() == Some(TYPED) => {
+                match operand.items.as_slice() {
+                    [typed] => walk(typed, name, open)?,
+                    _ => return Err(Error::Refused(format!("{node} types nothing"))),
+                }
+            }
+            // `(... ?all)`: the list whose items `?all` takes.
+            run if rest_of(run).is_some() => sequence(node, vec![run], (true, inside), name, open)?,
+            Syntax::Application(operator, operand) => {
+                let parts = operand.parts();
+                let items = std::iter::once(&**operator).chain(parts.iter()).collect();
+                sequence(node, items, (true, inside), name, open)?
+            }
+            Syntax::Said(..) => {
+                return Err(Error::Unsupported(format!(
+                    "{node} after a backtick, with a variable in it: a form that says \
+                     something of itself with `@` is a value after a quote alone"
+                )));
+            }
+            Syntax::Constant(_) | Syntax::Reference(_) => node.value()?.into(),
+        })
     }
     fn walk(
         node: &Syntax,
@@ -2367,38 +2534,7 @@ fn shape_as(
             // a member with the keys of both. Two parts written alike
             // are refused here, where the rule is written.
             Syntax::Map(entries) if crate::select::is_set(node) => {
-                // The empty set, `#{}`, has no member.
-                let members: Vec<&Syntax> = if crate::select::is_empty_set(node) {
-                    Vec::new()
-                } else {
-                    entries.iter().map(|(_, member)| member).collect()
-                };
-                if members
-                    .iter()
-                    .all(|member| matches!(member, Syntax::Constant(_)))
-                {
-                    let values = members.iter().filter_map(|member| match member {
-                        Syntax::Constant(value) => Some(value.clone()),
-                        _ => None,
-                    });
-                    return Ok(Value::Composite(
-                        dialog_corpus::Composite::set(values)
-                            .map_err(|error| refused("the set", error))?,
-                    )
-                    .into());
-                }
-                let mut parts = Vec::with_capacity(members.len());
-                for member in members {
-                    parts.push(match rest_of(member) {
-                        Some(repeated) => SetPart::run(walk(repeated, name, open)?),
-                        None => SetPart::one(walk(member, name, open)?),
-                    });
-                }
-                match open {
-                    Meant::Built => Pattern::set_of(parts),
-                    Meant::Open | Meant::Closed => Pattern::set(parts)
-                        .map_err(|error| Error::SetPattern(node.to_string(), error))?,
-                }
+                members(node, entries, walk, name, open)?
             }
             // The entry under `...` is the entries not named, as a
             // struct.
@@ -2419,22 +2555,32 @@ fn shape_as(
                 .into()
             }
             // `[a b]` is the tuple of what it holds.
-            Syntax::Tuple(items) => sequence(node, items.iter().collect(), name, open)?,
+            Syntax::Tuple(items) => {
+                sequence(node, items.iter().collect(), (false, walk), name, open)?
+            }
             // `'(todo ?t)`: the form as data (`design-quote.md`), the
-            // value `syntax-read` gives as its tree, so a `?t` in it is a
+            // list its parts are ([`Syntax::value`]), so a `?t` in it is a
             // literal, matched as the form holds it, never bound.
             Syntax::Application(_, operand) if node.applies() == Some(QUOTE) => {
                 match (operand.items.as_slice(), operand.terms.is_empty()) {
                     ([form], true) => form.value()?.into(),
-                    // A quote of nothing is the empty name, what a set keeps
-                    // each member under. Only the driver of rules about
-                    // syntax says it: a document that does is refused as it
-                    // is read (`phase::document`).
-                    ([], true) => Syntax::Reference(String::new()).value()?.into(),
                     _ => {
                         return Err(Error::Refused(format!(
                             "{node} quotes more than one form: a quote holds one form, and a \
                              list is `[1 2 3]`"
+                        )));
+                    }
+                }
+            }
+            // `` `(todo ?t) ``: the same value, with what `?t` is bound to in
+            // its place.
+            Syntax::Application(_, operand) if node.applies() == Some(QUASIQUOTE) => {
+                match (operand.items.as_slice(), operand.terms.is_empty()) {
+                    ([held], true) => data(held, name, open)?,
+                    _ => {
+                        return Err(Error::Refused(format!(
+                            "{node} holds more than one form: a backtick stands before one, \
+                             and a list is `[1 2 3]`"
                         )));
                     }
                 }
@@ -2537,8 +2683,8 @@ fn shape_as(
             Syntax::Application(..) | Syntax::Said(..) => {
                 return Err(Error::Refused(format!(
                     "{node} where a value stands: parentheses are not data without a \
-                     quote. A value of several items is `[1 2 3]`, and a form as data is \
-                     quoted, `'(todo ?t)`"
+                     quote. A value of several items is `[1 2 3]`, and a form as data has a \
+                     backtick before it, `` `(todo ?t) ``"
                 )));
             }
             // A name with a `/` in it is the symbol it says, as it is
@@ -2715,9 +2861,6 @@ pub(crate) const PARTITION: &str = "collection-partition";
 /// Whether a struct holds a variable, which a rule binds: a struct with
 /// none is a value.
 fn has_variable(form: &Syntax) -> bool {
-    if form.applies() == Some(QUOTE) {
-        return false;
-    }
     let mut held = Vec::new();
     form.variables(&mut held);
     !held.is_empty()

@@ -633,7 +633,7 @@ async fn it_says_a_refusal_of_a_word_as_a_row() -> Result<()> {
     assert!(items(&rows[1], "said").is_empty());
 
     let rows = asked(
-        vec![expand_of(Some(Value::UnsignedInt(7)))?],
+        vec![expand_of(Some(Value::Bytes(vec![7])))?],
         &["expanded", "said"],
     )
     .await?;
@@ -715,9 +715,8 @@ async fn it_expands_what_read_reads_in_a_documents_select() -> Result<()> {
         .await?;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(
-        rows[0].starts_with("(x:1 :cell/expanded {:at 0 :is [{")
-            && rows[0].contains(":name /assert")
-            && rows[0].ends_with(":said []})"),
+        rows[0]
+            == "(x:1 :cell/expanded {:at 0 :is ['(assert (item:1 :grocery/done false))] :said []})",
         "the assert is a core form, given as it is, with nothing said: {rows:?}"
     );
     assert_eq!(rows[1], "(x:1 :cell/expanded {:at 1 :is [] :said []})");

@@ -440,6 +440,11 @@ pub fn check_trees(analyzer: &Analyzer, trees: Vec<Syntax>) -> Checked {
 /// [`check`] of a text already parsed, or of trees with what `written` says
 /// of them.
 pub(crate) fn check_parsed(analyzer: &Analyzer, parsed: crate::parse::Parsed) -> Checked {
+    #[cfg(feature = "repository")]
+    let parsed = match analyzer.is_for_lowered() {
+        true => crate::syntax_rules::quoted_as_nodes(parsed),
+        false => parsed,
+    };
     let again = parsed.clone();
     let mut checked = checked_without(analyzer, parsed, BTreeSet::new());
     let Retracted { gone, refused } = checked.retracted();

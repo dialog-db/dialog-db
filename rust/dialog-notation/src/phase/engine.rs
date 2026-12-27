@@ -753,6 +753,105 @@ fn term(json: &Json) -> Result<Syntax, Error> {
 /// a variable takes, `... ?rest`, is always shown.
 pub const SHOW_OPEN_MARKER: bool = true;
 
+/// The items of a pattern of a tuple or a list, each said by `said`. Among
+/// them `...` and what takes the items after them are one node.
+fn sequence(
+    list: &dialog_query::ListPattern,
+    said: fn(&dialog_query::Pattern) -> Result<Syntax, Error>,
+) -> Result<Vec<Syntax>, Error> {
+    let mut items = list
+        .items()
+        .iter()
+        .map(said)
+        .collect::<Result<Vec<_>, _>>()?;
+    match list.each() {
+        // A run that is a pattern: the pattern after `...`.
+        Some(each) => items.push(crate::pattern::rest(said(each)?)),
+        None => {
+            if let Some(run) = list.run() {
+                items.push(crate::pattern::rest(leaf(run)?));
+            }
+        }
+    }
+    // The last items stand after what takes the ones between.
+    for last in list.after() {
+        items.push(said(last)?);
+    }
+    Ok(items)
+}
+
+/// The form after a backtick a pattern of the engine is, `(app/greet ?who)`.
+/// A variable of a type is [`TYPED`](crate::primitive::TYPED).
+fn form(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
+    use dialog_query::Pattern;
+    match pattern {
+        Pattern::Term(Term::Constant(constant)) => match Syntax::try_from(constant)? {
+            // A name that is a variable's, where no text says it is a name.
+            said if crate::compile::says_more(&said) => Err(Error::Unsupported(format!(
+                "the name {said} in a form after a backtick: it is a variable there"
+            ))),
+            said => Ok(said),
+        },
+        Pattern::Term(term) => match leaf(term)? {
+            said @ (Syntax::Variable(_) | Syntax::Blank) => Ok(said),
+            typed => Ok(super::apply(crate::primitive::TYPED, vec![typed])),
+        },
+        Pattern::List(list) => {
+            let mut items = sequence(list, form)?.into_iter();
+            match (list.is_tuple(), items.next()) {
+                (true, first) => Ok(Syntax::Tuple(first.into_iter().chain(items).collect())),
+                (false, Some(run))
+                    if items.len() == 0 && crate::pattern::rest_of(&run).is_some() =>
+                {
+                    Ok(run)
+                }
+                (false, Some(operator)) => Ok(Syntax::Application(
+                    Box::new(operator),
+                    crate::syntax::Parameters {
+                        items: items.collect(),
+                        terms: BTreeMap::new(),
+                    },
+                )),
+                (false, None) => Err(Error::Unsupported("the list of nothing".into())),
+            }
+        }
+        Pattern::Map(map) => {
+            let mut entries = Vec::new();
+            for (named, value) in map.entries() {
+                let key = match named {
+                    dialog_query::Value::String(name) => key(name),
+                    other => Syntax::try_from(other)?,
+                };
+                // A list `(option x)` under a key is quoted, for an entry
+                // that may be missing is written so.
+                let value = match form(value)? {
+                    mark if super::option(&mark).is_some() => {
+                        super::apply(crate::primitive::QUOTE, vec![mark])
+                    }
+                    value => value,
+                };
+                entries.push((key, value));
+            }
+            if let Some(rest) = map.rest() {
+                entries.push((Syntax::Reference(crate::pattern::REST.into()), leaf(rest)?));
+            }
+            Ok(Syntax::Map(entries))
+        }
+        Pattern::Set(set) => {
+            let members = set.parts().iter().map(|part| {
+                let written = form(part.pattern())?;
+                Ok(match part.is_run() {
+                    true => crate::pattern::rest(written),
+                    false => written,
+                })
+            });
+            Ok(crate::view::shape::set_of(
+                members.collect::<Result<Vec<_>, Error>>()?.into_iter(),
+            ))
+        }
+    }
+}
+
 /// The primitive record or list a pattern of the engine is: a map its
 /// entries, `{:item ?item ... _}` where it takes what it does not name
 /// ([`SHOW_OPEN_MARKER`]), a tuple its items.
@@ -784,29 +883,15 @@ fn shape(pattern: &dialog_query::Pattern) -> Result<Syntax, Error> {
             Ok(Syntax::Map(entries))
         }
         Pattern::List(list) => {
-            let mut items = list
-                .items()
-                .iter()
-                .map(shape)
-                .collect::<Result<Vec<_>, _>>()?;
+            // A list is a form after a backtick, and what is in it is said
+            // as it is there.
             if !list.is_tuple() {
-                return Err(Error::Unsupported(format!(
-                    "the list {pattern}: parentheses are not data without a quote, so a \
-                     pattern of a list has no written form"
-                )));
+                return Ok(super::apply(
+                    crate::primitive::QUASIQUOTE,
+                    vec![form(pattern)?],
+                ));
             }
-            // Among a tuple's items `...` and what takes the items
-            // after them are one node.
-            match list.each() {
-                // A run that is a pattern: the pattern after `...`.
-                Some(each) => items.push(crate::pattern::rest(shape(each)?)),
-                None => items.extend(rest(list.run())?.map(crate::pattern::rest)),
-            }
-            // The last items stand after what takes the ones between.
-            for last in list.after() {
-                items.push(shape(last)?);
-            }
-            Ok(Syntax::Tuple(items))
+            Ok(Syntax::Tuple(sequence(list, shape)?))
         }
         // A set of patterns: each part written alone, and each run
         // after `...`.

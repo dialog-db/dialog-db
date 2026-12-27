@@ -24,7 +24,7 @@
 //! - that the form fits a pattern ([`Pattern::fits`]);
 //! - what each variable of the pattern took, where a premise or a
 //!   conclusion of the rule's own reads it ([`Pattern::part`]): one
-//!   form as the value its tree is kept as ([`Syntax::value`]), the
+//!   form as the value its tree is kept as ([`Syntax::node`]), the
 //!   parts not named as a list of them, the fields not named as a
 //!   record ([`Takes`]);
 //! - each way the form fits, an entity the parts are facts of, where a
@@ -1579,7 +1579,7 @@ fn matched_members(rule: &Core) -> Core {
     let uses = |core: &Core, name: &str| {
         let mut named = Vec::new();
         for member in core.when.iter().chain(&core.unless).chain(&core.assert) {
-            member.form.variables(&mut named);
+            member.form.mentioned(&mut named);
         }
         named.iter().filter(|other| *other == name).count()
     };
@@ -1588,7 +1588,7 @@ fn matched_members(rule: &Core) -> Core {
         let folded = (|| {
             let (member, shape) = taken_apart(&core.when[at].form)?;
             let mut named = Vec::new();
-            shape.variables(&mut named);
+            shape.mentioned(&mut named);
             let [taken] = named.as_slice() else {
                 return None;
             };
@@ -1766,7 +1766,7 @@ impl Lowering {
     fn of(rule: &Core) -> Lowering {
         let mut named = Vec::new();
         for member in rule.when.iter().chain(&rule.unless).chain(&rule.assert) {
-            member.form.variables(&mut named);
+            member.form.mentioned(&mut named);
         }
         let mut uses: BTreeMap<String, usize> = BTreeMap::new();
         for name in &named {
@@ -1783,7 +1783,7 @@ impl Lowering {
                 .and_then(|operand| operand.items.get(1))
                 .and_then(held)
             {
-                template.variables(&mut inside);
+                template.mentioned(&mut inside);
             }
             let about = phase::fact_parts(&member.form).and_then(|(subject, relation, _)| {
                 relation
@@ -1939,7 +1939,7 @@ impl Lowering {
             // variables takes, and for what the matcher fits no form by.
             self.surveyed(pattern, false)?;
             let mut inside = Vec::new();
-            pattern.variables(&mut inside);
+            pattern.mentioned(&mut inside);
             let mut kept: Vec<String> = Vec::new();
             let mut carried: Vec<String> = Vec::new();
             for name in &inside {
@@ -2134,7 +2134,7 @@ impl Lowering {
         for name in rule.when.iter().flat_map(|member| {
             let mut named = Vec::new();
             if form_premise(&member.form).is_none() {
-                member.form.variables(&mut named);
+                member.form.mentioned(&mut named);
             }
             named
         }) {
@@ -2192,7 +2192,7 @@ impl Lowering {
             )));
         };
         let mut inside = Vec::new();
-        pattern.variables(&mut inside);
+        pattern.mentioned(&mut inside);
         for name in &inside {
             let here = inside.iter().filter(|other| *other == name).count();
             if self.uses.get(name).copied().unwrap_or(0) > here {
@@ -2291,7 +2291,7 @@ impl Lowering {
         let mut rows = Vec::new();
         self.filled(template, false, &mut rows)?;
         let mut inside = Vec::new();
-        template.variables(&mut inside);
+        template.mentioned(&mut inside);
         // Whether it holds something is read from the form again, which is
         // the form the conclusion is about.
         if let Some(name) = inside
@@ -2595,7 +2595,7 @@ impl Lowering {
             )));
         }
         let mut names = Vec::new();
-        rest.variables(&mut names);
+        rest.mentioned(&mut names);
         let several = names.iter().any(|name| {
             matches!(
                 self.holds.get(name),

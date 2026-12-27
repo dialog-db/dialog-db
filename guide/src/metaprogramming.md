@@ -43,7 +43,7 @@ A name the form passes means what the text that wrote the form says.
 Reading turns text into forms, and a form is a value like any other. To a rule, each one is a fact:
 
 ```clj
-(form:F :syntax-form (app/greet person:ada "Hello"))
+(form:F :syntax-form `(app/greet person:ada "Hello"))
 ```
 
 The entity `form:F` is the hash of the form, so the same form written in two places is one entity. Nobody writes these facts. The compiler gives them for the forms it is compiling, and they hold for that compile alone, the way a deduced fact holds while its premises do. So they are in no layer, a rule reads them with no `:in`, and nothing that watches a layer ever sees one. The text itself is never stored.

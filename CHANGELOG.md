@@ -14,6 +14,53 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a form with a backtick is a value, and a form is kept as a list
+
+[#VALUES](https://github.com/dialog-db/dialog-db/pull/VALUES), for [#1550](https://github.com/dialog-db/dialog-db/issues/1550) and [#1573](https://github.com/dialog-db/dialog-db/issues/1573).
+`design/macros/design-quote.md` has the values and the reasons.
+
+```clj
+(assert (note:1 :note/form `(app/greet person:ada "Hello")))
+
+(concept (?note :note/greets ?who)
+  (?note :note/form `(app/greet ?who ... _)))
+```
+
+What this changes for you:
+
+- A form with a backtick stands wherever a value does: in an `assert`, a
+  `select`, and the head and the premises of a rule. A variable in it is the
+  value it is bound to, where the form is written, and takes the part that
+  stands there, where one is read. It was refused, with `'(…)` as the advice.
+- After a quote, `'(app/greet ?who)`, a variable is itself, as before.
+- A form is a list, `'(1 2)`, a tuple in one a tuple, `[1 2]`, a struct a map
+  and a name or a variable a symbol. It was a map of `:type`, `:operator` and
+  `:operand`, so a pattern that names those keys finds nothing. Write the form
+  with a backtick in its place: `` `(todo ... _) `` for every use of `todo`.
+- A list and a tuple are never equal, and a pattern of one does not take the
+  other. A map in a pattern after a backtick holds the keys it says and no
+  more, unless it says `...`.
+- An answer says a list as `'(1 2)`, which reads back as it. It said `…`. A
+  list no text says, an empty one or one that holds bytes, is still `…`.
+- `Syntax::value` gives this value, and so do the trees of `syntax-read`,
+  `syntax-expand` and `:syntax-origin*`. `Syntax::try_from` takes one back.
+  A form of one word is a value of one part, and `Syntax::encode` refuses it.
+- The `form:` name of every form changes.
+
+Why: a rule about syntax writes a form with a backtick, and the same text was
+refused where any other value stands. The value a quote gave was the map the
+compiler worked with, which no text said and no answer could show.
+
+#### Compatibility and migration
+
+- A form an earlier build kept under a claim of `any` stays the map it is, and
+  is answered as that map. Nothing rewrites it. Write the form again to keep it
+  as a list.
+- A stored rule with a quoted form in it holds the map too, and matches only
+  what was kept as one. Retract it and write it again.
+- An earlier build reads a list as the value it is, and shows it as `…`.
+
+
 ### Breaking: `name:` names no part of a form, and a struct is one part of a call
 
 [#LABELS](https://github.com/dialog-db/dialog-db/pull/LABELS), for [#1346](https://github.com/dialog-db/dialog-db/issues/1346).

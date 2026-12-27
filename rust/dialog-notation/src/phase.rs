@@ -386,6 +386,21 @@ pub(crate) fn wrapped<'a>(written: &'a Syntax, word: &str) -> Option<&'a Syntax>
     }
 }
 
+/// Whether `tree` is a form as data, after a quote or a backtick: what is in
+/// it is not said of anything.
+pub(crate) fn is_data(tree: &Syntax) -> bool {
+    matches!(
+        tree.applies(),
+        Some(crate::primitive::QUOTE | crate::primitive::QUASIQUOTE)
+    )
+}
+
+/// Whether `tree` is a value of several parts written out: a tuple, a record,
+/// or a form as data.
+pub(crate) fn is_composite(tree: &Syntax) -> bool {
+    matches!(tree, Syntax::Tuple(_) | Syntax::Map(_)) || is_data(tree)
+}
+
 /// What `(option x)` holds.
 pub(crate) fn option(written: &Syntax) -> Option<&Syntax> {
     wrapped(written, "option")

@@ -549,7 +549,7 @@ mod tests {
         .map(Syntax::value)
         .collect::<Result<_, _>>()?;
         assert!(said(&analyzer, &forms).is_empty());
-        let mut with = vec![Value::UnsignedInt(7)];
+        let mut with = vec![Value::Bytes(vec![7])];
         with.extend(forms);
         with.push(parse("(nothing-here ?x)")?[0].value()?);
         let rows = said(&analyzer, &with);

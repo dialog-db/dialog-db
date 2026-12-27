@@ -2288,7 +2288,8 @@ pub(crate) fn undetermined(
     shown.into_iter().find(|name| !fixed.contains(name))
 }
 
-/// The variables of `tree` outside any application: an aggregate,
+/// The variables of `tree` outside any application but a form after a
+/// backtick, which is a value built of them: an aggregate,
 /// `(count ?todo)`, `(list ?title :by ?k)`, gathers its variables into
 /// one value a subject.
 fn bare(tree: &Syntax, into: &mut Vec<String>) {
@@ -2296,6 +2297,7 @@ fn bare(tree: &Syntax, into: &mut Vec<String>) {
         Syntax::Variable(name) => into.push(name.clone()),
         Syntax::Map(entries) => entries.iter().for_each(|(_, value)| bare(value, into)),
         Syntax::Tuple(items) => items.iter().for_each(|item| bare(item, into)),
+        form if crate::phase::is_data(form) => form.variables(into),
         _ => {}
     }
 }
@@ -2303,6 +2305,7 @@ fn bare(tree: &Syntax, into: &mut Vec<String>) {
 /// Whether `tree` holds an election, `(max ?x)` or `(min ?x)`.
 fn elects(tree: &Syntax) -> bool {
     match tree {
+        form if crate::phase::is_data(form) => false,
         Syntax::Application(operator, operand) => {
             matches!(&**operator, Syntax::Reference(word) if word == "max" || word == "min")
                 || operand.items.iter().any(elects)

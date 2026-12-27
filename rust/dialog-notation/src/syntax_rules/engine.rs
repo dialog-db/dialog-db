@@ -1526,7 +1526,7 @@ impl Rules {
                 .map_err(|error| refused("a fact of a form", error))
         };
         if !fit::valid(form) {
-            form.value()?;
+            form.node()?;
         }
         let word = form.applies().unwrap_or_default();
         let mut with = self
@@ -1540,18 +1540,18 @@ impl Rules {
             let [operator, value, key, named, after, pairs, map_key] = &self.form;
             let (keywords, map_keys) = self.reads;
             with.push(resolved(operator, Value::String(word.to_string()))?);
-            with.push(resolved(value, form.value()?)?);
+            with.push(resolved(value, form.node()?)?);
             // The keyword pairs among its parts, read out once.
             if let Some((form, last, each)) = keyed(form) {
                 with.push(resolved(named, keywords_apart(&form)?)?);
-                with.push(resolved(after, last.value()?)?);
+                with.push(resolved(after, last.node()?)?);
                 if keywords {
-                    with.push(resolved(pairs, each.value()?)?);
+                    with.push(resolved(pairs, each.node()?)?);
                 }
             }
             if map_keys {
                 for pair in lower::whole::map_keys(form) {
-                    with.push(resolved(map_key, pair.value()?)?);
+                    with.push(resolved(map_key, pair.node()?)?);
                 }
             }
             for name in lower::whole::fields(form) {
@@ -1626,7 +1626,7 @@ impl Rules {
                                 way.get(name)
                             {
                                 for member in members {
-                                    parts.push(resolved(attribute, member.value()?)?);
+                                    parts.push(resolved(attribute, member.node()?)?);
                                 }
                             }
                             continue;
@@ -1684,7 +1684,7 @@ impl Rules {
                 }
                 let value = match value {
                     Some(value) => value,
-                    empty => empty.insert(part.value()?),
+                    empty => empty.insert(part.node()?),
                 };
                 with.push((attribute, value.clone()));
             }
@@ -1812,7 +1812,7 @@ impl Rules {
                 // A conclusion that cannot be read back is no row.
                 let concluded = match self.said_of(form, (*first, held), *kind, value) {
                     Ok(Said::Text(text) | Said::Coded(_, text)) => Value::String(text),
-                    Ok(Said::Form(made)) => match made.value() {
+                    Ok(Said::Form(made)) => match made.node() {
                         Ok(value) => value,
                         Err(_) => continue,
                     },
@@ -3096,7 +3096,7 @@ impl Rules {
         // The value of the form of the row at a place, or why it has none:
         // it nests too deep, say.
         let value_at = |at: usize, made: &Syntax| -> Result<Value, Error> {
-            made.value().map_err(|error| match error {
+            made.node().map_err(|error| match error {
                 Error::Refused(why) => Error::Refused(format!(
                     "{form}: what {} concludes of it is no form: {why}",
                     self.said_as(rows[at].rule)
@@ -3236,7 +3236,7 @@ impl Rules {
             let made = tree(concluded)?;
             // What the form left out is left out of what is made of it.
             let mut named = Vec::new();
-            made.variables(&mut named);
+            made.mentioned(&mut named);
             let left_out = tagged(lower::LEFT_OUT, "");
             return Ok(match named.contains(&left_out) {
                 false => made,
@@ -3387,7 +3387,7 @@ impl Rules {
 }
 
 /// The value the part `name` took in `way` is kept as, by what it
-/// `takes`: a form the value of its tree ([`Syntax::value`]), several a
+/// `takes`: a form the value of its tree ([`Syntax::node`]), several a
 /// list of theirs, and fields a record of theirs. `None` where the
 /// way bound nothing for it.
 fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, Error> {
@@ -3395,14 +3395,14 @@ fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, E
         data::tuple(
             trees
                 .iter()
-                .map(|tree| tree.value())
+                .map(|tree| tree.node())
                 .collect::<Result<Vec<_>, _>>()?,
         )
     };
     let record = |row: &BTreeMap<String, Cow<'_, Syntax>>| -> Result<Value, Error> {
         data::map(
             row.iter()
-                .map(|(label, term)| Ok((label.clone(), term.value()?)))
+                .map(|(label, term)| Ok((label.clone(), term.node()?)))
                 .collect::<Result<Vec<_>, Error>>()?,
         )
     };
@@ -3416,7 +3416,7 @@ fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, E
     };
     Ok(match takes {
         Takes::One => match way.get(name) {
-            Some(Binding::One(tree)) => Some(tree.value()?),
+            Some(Binding::One(tree)) => Some(tree.node()?),
             _ => None,
         },
         Takes::Many => many.map(|trees| list(trees)).transpose()?,
@@ -3424,7 +3424,7 @@ fn kept(way: &Bindings<'_>, name: &str, takes: Takes) -> Result<Option<Value>, E
             Some(Binding::Set(members)) => {
                 let members = members
                     .iter()
-                    .map(|member| member.value())
+                    .map(|member| member.node())
                     .collect::<Result<Vec<_>, _>>()?;
                 Some(data::set(members)?)
             }
@@ -3441,11 +3441,11 @@ fn keywords_apart(form: &Syntax) -> Result<Value, Error> {
     let Parameters { items, terms } = form.operand().unwrap_or(&no_parts);
     let items = items
         .iter()
-        .map(Syntax::value)
+        .map(Syntax::node)
         .collect::<Result<Vec<_>, _>>()?;
     let terms = terms
         .iter()
-        .map(|(label, term)| Ok((label.clone(), term.value()?)))
+        .map(|(label, term)| Ok((label.clone(), term.node()?)))
         .collect::<Result<Vec<_>, Error>>()?;
     data::map([("items", data::tuple(items)?), ("terms", data::map(terms)?)])
 }
@@ -3637,7 +3637,7 @@ fn in_place(
 /// the premise names.
 fn read_of(premise: &Syntax, count: usize) -> Syntax {
     let mut named = Vec::new();
-    premise.variables(&mut named);
+    premise.mentioned(&mut named);
     let mut said: Vec<String> = Vec::new();
     for name in named {
         if !said.contains(&name) {
@@ -3672,7 +3672,7 @@ fn candidate(rows: &[Row]) -> Option<Candidate> {
     }
     let concluded: Candidate = compiled()
         .filter_map(|row| match &row.said {
-            Ok(Said::Form(made)) => Some((row.kind, made.value().ok()?, row.rule)),
+            Ok(Said::Form(made)) => Some((row.kind, made.node().ok()?, row.rule)),
             _ => None,
         })
         .collect();
@@ -3883,7 +3883,7 @@ fn named_apart(
     tag: impl FnOnce() -> Result<String, Error>,
 ) -> Result<(), Error> {
     let mut named = Vec::new();
-    form.variables(&mut named);
+    form.mentioned(&mut named);
     if !named.iter().any(|name| name.ends_with("[]")) {
         return Ok(());
     }
@@ -4106,7 +4106,7 @@ fn stand_beside(node: &mut Syntax, forms: &[Syntax]) {
 
 /// The tree a value a rule built keeps.
 ///
-/// It is the tree [`Syntax::value`] keeps, read leniently in one way:
+/// It is the tree [`Syntax::node`] keeps, read leniently in one way:
 /// where a collection of forms stands and the value is the engine's own
 /// set or tuple of them, which is what a premise that gathers binds, it
 /// is read as that collection. So a set node's entries may be the forms
@@ -4254,7 +4254,7 @@ fn tree(value: &Value) -> Result<Syntax, Error> {
 fn as_read_back(template: &Syntax) -> Syntax {
     if lower::fixed(template, true) {
         return template
-            .value()
+            .node()
             .and_then(|value| Ok(tree(&value)?.structured()))
             .unwrap_or_else(|_| template.clone());
     }

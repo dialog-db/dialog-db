@@ -1,10 +1,10 @@
 //! Data: what a syntax tree is kept in.
 //!
 //! A tree is kept as the composite value Dialog-DB has
-//! ([`Composite`]): a map, a tuple, a list, a set, or a value that is neither. Nothing
-//! here knows what a piece of syntax means, or that there is syntax: a
-//! [`Syntax`](crate::Syntax) node is a map that says its `type`, and it
-//! is the layer above that reads it as one.
+//! ([`Composite`]): a map, a tuple, a list, a set, or a value that is
+//! neither. Nothing here knows what a piece of syntax means, or that there is
+//! syntax: which value a [`Syntax`](crate::Syntax) is
+//! ([`Syntax::value`](crate::Syntax::value)) is said a layer above.
 //!
 //! | data | Dialog-DB value | referenced under |
 //! |---|---|---|

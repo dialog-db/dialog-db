@@ -372,6 +372,7 @@ pub(crate) fn derived(premise: &Premise) -> Result<Option<dialog_corpus::Entity>
 fn substitute(tree: &Syntax, name: &str, by: &Syntax) -> Syntax {
     match tree {
         Syntax::Variable(variable) if variable == name => by.clone(),
+        Syntax::Application(..) if tree.applies() == Some(crate::primitive::QUOTE) => tree.clone(),
         Syntax::Application(operator, operand) => Syntax::Application(
             Box::new(substitute(operator, name, by)),
             Parameters {

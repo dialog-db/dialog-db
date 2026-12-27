@@ -2217,7 +2217,7 @@ fn misfit(
                 }
             },
             Syntax::Constant(value) if numeric(value) => continue,
-            Syntax::Constant(_) | Syntax::Tuple(_) | Syntax::Map(_) => {
+            written if matches!(written, Syntax::Constant(_)) || super::is_composite(written) => {
                 Some(Bound::Written(operand.clone()).said())
             }
             _ => continue,
@@ -2758,7 +2758,7 @@ fn types_with(
                 // holding variables, `(?n = [:b ?t])`: a list or a record
                 // whatever its variables hold.
                 (Syntax::Variable(name), "=", value) | (value, "=", Syntax::Variable(name)) => {
-                    if !has_variable(value) || matches!(value, Syntax::Tuple(_) | Syntax::Map(_)) {
+                    if !has_variable(value) || super::is_composite(value) {
                         learned.push((name.clone(), Bound::Written(value.clone())));
                     }
                 }

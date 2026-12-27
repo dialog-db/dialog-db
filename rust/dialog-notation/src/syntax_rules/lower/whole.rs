@@ -5,7 +5,7 @@
 //! read of it, this keeps the form as it is and leaves the reading to
 //! the engine. A form is kept as facts of its entity: the word it
 //! applies, under [`OPERATOR`], the value its tree is kept as
-//! ([`Syntax::value`]), under [`VALUE`], and the name of each of its
+//! ([`Syntax::node`]), under [`VALUE`], and the name of each of its
 //! fields, under [`KEY`]. The pattern is written as what it says of
 //! that value:
 //!
@@ -261,7 +261,7 @@ fn pairs_together(node: &Syntax, key: &str, value: &str, pattern: bool) -> usize
 fn written_apart(rule: &Core) -> BTreeSet<(String, String)> {
     let every = || rule.when.iter().chain(&rule.unless).chain(&rule.assert);
     let mut named = Vec::new();
-    every().for_each(|member| member.form.variables(&mut named));
+    every().for_each(|member| member.form.mentioned(&mut named));
     rule.when
         .iter()
         .filter_map(|member| match held(form_premise(&member.form)?.1)? {
@@ -547,7 +547,7 @@ fn listed(node: &Syntax, out: &mut BTreeSet<String>) {
                 }
                 Some(other) => {
                     let mut named = Vec::new();
-                    other.variables(&mut named);
+                    other.mentioned(&mut named);
                     out.extend(named);
                 }
                 None => listed(part, out),
@@ -672,7 +672,7 @@ impl Optional {
 
     fn read(&mut self, node: &Syntax) {
         if let Some(repeated) = rest_of(node) {
-            repeated.variables(&mut self.runs);
+            repeated.mentioned(&mut self.runs);
             return;
         }
         match node {
@@ -727,8 +727,8 @@ fn variants(rule: &Core) -> Result<Vec<Variant>, Error> {
         if form_premise(&member.form).is_none() {
             let mut named = Vec::new();
             match phase::formula_parts(&member.form) {
-                Some((Syntax::Variable(_), MEMBER, item)) => item.variables(&mut named),
-                _ => member.form.variables(&mut named),
+                Some((Syntax::Variable(_), MEMBER, item)) => item.mentioned(&mut named),
+                _ => member.form.mentioned(&mut named),
             }
             shared.extend(named);
         }
@@ -941,7 +941,7 @@ fn said_whole(pattern: &Syntax, nothing: &BTreeSet<String>, shared: &BTreeSet<St
         Syntax::Variable(name) => nothing.contains(name) && !shared.contains(name),
         _ => {
             let mut named = Vec::new();
-            pattern.variables(&mut named);
+            pattern.mentioned(&mut named);
             empty_of(pattern).is_some() && !named.iter().any(|name| shared.contains(name))
         }
     }
@@ -971,7 +971,7 @@ fn left_out_names(node: &Syntax, out: &mut Vec<String>) {
     }
     if let Some(inner) = phase::option(node) {
         let mut named = Vec::new();
-        inner.variables(&mut named);
+        inner.mentioned(&mut named);
         named.sort();
         named.dedup();
         out.extend(named);
@@ -1035,7 +1035,7 @@ fn required(node: &Syntax, nothing: &BTreeSet<String>) -> Syntax {
 /// Whether `node` names the variable `name`.
 fn names(node: &Syntax, name: &str) -> bool {
     let mut held = Vec::new();
-    node.variables(&mut held);
+    node.mentioned(&mut held);
     held.iter().any(|held| held == name)
 }
 
@@ -1147,7 +1147,7 @@ impl Lowering {
     fn of(rule: &Core) -> Lowering {
         let mut named = Vec::new();
         for member in rule.when.iter().chain(&rule.unless).chain(&rule.assert) {
-            member.form.variables(&mut named);
+            member.form.mentioned(&mut named);
         }
         let mut uses: BTreeMap<String, usize> = BTreeMap::new();
         for name in &named {
@@ -1157,8 +1157,8 @@ impl Lowering {
         for member in &rule.when {
             let mut inside = Vec::new();
             match (form_premise(&member.form), taken_apart(&member.form)) {
-                (Some((_, value)), _) => value.variables(&mut inside),
-                (None, Some((_, pattern))) => pattern.variables(&mut inside),
+                (Some((_, value)), _) => value.mentioned(&mut inside),
+                (None, Some((_, pattern))) => pattern.mentioned(&mut inside),
                 _ => {}
             }
             for name in inside {
@@ -1174,7 +1174,7 @@ impl Lowering {
                 .and_then(|operand| operand.items.get(1))
                 .and_then(held)
             {
-                template.variables(&mut inside);
+                template.mentioned(&mut inside);
             }
             for name in inside {
                 *templated.entry(name).or_default() += 1;
@@ -1290,7 +1290,7 @@ impl Lowering {
     /// rest of a set as one value.
     fn no_rest_of_a_set(&self, node: &Syntax) -> Result<(), Error> {
         let mut named = Vec::new();
-        node.variables(&mut named);
+        node.mentioned(&mut named);
         match named
             .iter()
             .find(|name| self.rests.get(*name) == Some(&true))
@@ -1562,7 +1562,7 @@ impl Lowering {
         for name in rule.when.iter().flat_map(|member| {
             let mut named = Vec::new();
             if form_premise(&member.form).is_none() {
-                member.form.variables(&mut named);
+                member.form.mentioned(&mut named);
             }
             named
         }) {
@@ -1634,7 +1634,7 @@ impl Lowering {
             )));
         };
         let mut inside = Vec::new();
-        pattern.variables(&mut inside);
+        pattern.mentioned(&mut inside);
         for name in &inside {
             let here = inside.iter().filter(|other| *other == name).count();
             if self.uses.get(name).copied().unwrap_or(0) > here {
@@ -1942,7 +1942,7 @@ impl Lowering {
                                     Some((Syntax::Variable(name), "=", none))
                                         if {
                                             let mut held = Vec::new();
-                                            none.variables(&mut held);
+                                            none.mentioned(&mut held);
                                             held.is_empty()
                                         } =>
                                     {
@@ -2069,7 +2069,7 @@ impl Lowering {
                     None => {
                         let mut ordered = Vec::new();
                         for (key, value) in keyed {
-                            ordered.push((key.value()?.to_bytes(), key, value));
+                            ordered.push((key.node()?.to_bytes(), key, value));
                         }
                         ordered.sort_by(|a, b| a.0.cmp(&b.0));
                         let mut pairs = Vec::new();
@@ -2550,7 +2550,7 @@ impl Lowering {
             // lists its variables hold, which it has to name one of.
             Some(Some(each)) => {
                 let mut named = Vec::new();
-                each.variables(&mut named);
+                each.mentioned(&mut named);
                 let repeats = |name: &String| {
                     matches!(
                         self.holds.get(name),

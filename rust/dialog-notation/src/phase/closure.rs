@@ -424,7 +424,7 @@ fn tie(body: &[Syntax], optional: &BTreeSet<String>) -> Result<(Classes, Vec<boo
 /// the list or record: an `=` with it on either side, `(?h = [:h1 ?t])`,
 /// `([:h1 ?t] = ?h)` or `(?h = {:a ?t})`.
 fn list_bound(premise: &Syntax) -> Option<(&str, &Syntax)> {
-    let composite = |value: &Syntax| matches!(value, Syntax::Tuple(_) | Syntax::Map(_));
+    let composite = crate::phase::is_composite;
     if let Some((Syntax::Variable(bound), "=", list)) = crate::phase::formula_parts(premise)
         && composite(list)
     {

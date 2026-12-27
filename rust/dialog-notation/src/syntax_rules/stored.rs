@@ -1225,6 +1225,24 @@ mod tests {
         defined(&read, &attributes(&[]))
     }
 
+    /// A stored rule holds a form as the value the form is anywhere else
+    /// ([`Syntax::value`]).
+    #[dialog_common::test]
+    fn it_stores_a_form_as_the_value_it_is() -> Result<(), Error> {
+        for text in [
+            "(app/greet ?who \"Hello\" 1 1.5 -2 true :open item:1 _)",
+            "(f [1 (g ?x)] {:a 1 \"b c\" 2 ?key 3} #{1 (g ?x)} #{} {})",
+            "(f ... ?rest)",
+            "[?first ... ?between ?last]",
+            "(f #{... (g ?x) ... ?rest} {:a ?a ... ?others})",
+            "(f {:of ?x :a 1})",
+            "((f 1) 2)",
+        ] {
+            assert_eq!(data(&one(text)?.form())?, one(text)?.value()?, "{text}");
+        }
+        Ok(())
+    }
+
     /// Each thing a rule may say that the engine does not take yet, one of
     /// `design/macros/engine-gaps.md`: refused where a rule that says it is
     /// written, and one a peer stored is left out by itself, with why, where

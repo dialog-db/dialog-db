@@ -254,7 +254,8 @@ async fn it_refuses_prefix_formulas_and_unequal() -> Result<()> {
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
-                if why == &format!("{call} is not a term: it applies no formula, and parentheses are not data without a quote: a value of several items is `[1 2 3]`")),
+                if why.starts_with(&format!("{call} is not a term: it applies no formula"))
+                    && why.contains("`[1 2 3]`") && why.contains("backtick")),
             "{operator}: {refusal:?}"
         );
     }

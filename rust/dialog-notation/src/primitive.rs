@@ -331,15 +331,21 @@ pub struct Rule {
 
 /// What the reader makes of `'x`: `(quote x)`. Where a value stands, a
 /// quoted form is the form as data, the value `syntax-read` gives as
-/// its tree.
+/// its tree, and a variable in it is the variable, not its value.
 pub const QUOTE: &str = "quote";
 
 /// What the reader makes of a backtick before a form, `` `form ``:
-/// `(quasiquote form)`. It is syntax that a rule about syntax holds, the
-/// pattern it matches or the expansion it gives (specification 001,
-/// "Patterns and expansions"). No form in it is expanded where it
-/// stands.
+/// `(quasiquote form)`. Where a value stands it is the form as data, each
+/// variable in it the value it is bound to: a value to write, or a pattern a
+/// value read is matched against. In a rule about syntax it is the pattern of
+/// the forms it takes, or the expansion it gives (specification 001,
+/// "Patterns and expansions"). No form in it is expanded where it stands.
 pub const QUASIQUOTE: &str = "quasiquote";
+
+/// What a variable of a type is after a backtick in the primitive form,
+/// `([typed] (text ?x))`: `(text ?x)` there is a form. The analyzer writes it
+/// and no document can, a name having no bracket in it.
+pub(crate) const TYPED: &str = "[typed]";
 
 pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
     Ok(match node {
@@ -354,10 +360,15 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Constant(Value::Symbol(_)) => Term::Symbol(node.to_string()),
         Syntax::Reference(name) => Term::Symbol(name.clone()),
         application if application.is_formula() => Term::Formula(Box::new(formula(application)?)),
-        Syntax::Map(_) | Syntax::Tuple(_) => Term::Struct(node.clone()),
+        Syntax::Map(_) | Syntax::Tuple(_) | Syntax::Constant(Value::Composite(_)) => {
+            Term::Struct(node.clone())
+        }
         // `'(todo ?t)`: the form as data, a value with no variable of the
         // rule's in it.
-        quoted if quoted.applies() == Some(QUOTE) => Term::Struct(node.clone()),
+        // `` `(todo ?t) ``: the same, with the values of its variables in it.
+        quoted if matches!(quoted.applies(), Some(QUOTE | QUASIQUOTE)) => {
+            Term::Struct(node.clone())
+        }
         Syntax::Application(_, operand)
             if node
                 .applies()
@@ -384,7 +395,8 @@ pub(crate) fn term(node: &Syntax) -> Result<Term, Error> {
         Syntax::Application(..) => {
             return Err(Error::Refused(format!(
                 "{node} is not a term: it applies no formula, and parentheses are not data \
-                 without a quote: a value of several items is `[1 2 3]`"
+                 without a quote: a value of several items is `[1 2 3]`, and a form as data has a \
+                 backtick before it, `` `(todo ?t) ``"
             )));
         }
         other => return Err(Error::Refused(format!("{other} is not a term"))),

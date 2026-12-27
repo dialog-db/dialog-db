@@ -315,7 +315,7 @@ impl Repeated for &Syntax {
 
     fn names(&self) -> Vec<String> {
         let mut names = Vec::new();
-        self.variables(&mut names);
+        self.mentioned(&mut names);
         names
     }
 }
@@ -335,7 +335,7 @@ impl Repeated for PairOf<'_> {
 
     fn names(&self) -> Vec<String> {
         let mut names = Vec::new();
-        self.0.iter().for_each(|part| part.variables(&mut names));
+        self.0.iter().for_each(|part| part.mentioned(&mut names));
         names
     }
 }
@@ -431,11 +431,16 @@ pub(crate) fn members_of(tree: &Syntax) -> Option<Vec<&Syntax>> {
 }
 
 /// What a tree is ordered by among the members of a set: the bytes of
-/// the value it is kept as ([`Syntax::value`]), which is the order a
-/// stored set's members are kept in. A tree with no value, a name too
-/// long to keep, is ordered after every one that has one, by its text.
+/// the value it is kept as while rules about syntax are evaluated
+/// (`Syntax::node`), which is the order the engine gives a set's members in.
+/// A tree with no value, a name too long to keep, is ordered after every one
+/// that has one, by its text.
 fn rank(tree: &Syntax) -> (bool, Vec<u8>) {
-    match tree.value() {
+    #[cfg(feature = "repository")]
+    let value = tree.node();
+    #[cfg(not(feature = "repository"))]
+    let value = tree.value();
+    match value {
         Ok(value) => (false, value.to_bytes()),
         Err(_) => (true, tree.to_string().into_bytes()),
     }
@@ -1367,7 +1372,7 @@ fn fill_repeat(
     // Its variables are read from the whole template.
     burn_or_spent(burn_bulk(repeated))?;
     let mut names = Vec::new();
-    repeated.variables(&mut names);
+    repeated.mentioned(&mut names);
     let mut many: Vec<(&str, Vec<&Syntax>)> = Vec::new();
     for name in &names {
         burn_or_spent(burn(1 + name.len()))?;

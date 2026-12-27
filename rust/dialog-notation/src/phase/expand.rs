@@ -656,7 +656,7 @@ fn fresh(form: &Syntax) -> String {
 
 /// The children of `node`, each with the step to it, in the order
 /// [`parts_of`] takes them.
-pub(super) fn children(node: &Syntax) -> Vec<(Segment, &Syntax)> {
+pub(crate) fn children(node: &Syntax) -> Vec<(Segment, &Syntax)> {
     let mut next = Vec::new();
     match node {
         Syntax::Application(operator, operand) => {

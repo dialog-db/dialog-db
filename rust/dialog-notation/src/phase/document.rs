@@ -913,8 +913,8 @@ fn equates_left(tree: &Syntax) -> bool {
             }
             let left = matches!(
                 (&**operator, operand.items.as_slice()),
-                (Syntax::Tuple(_) | Syntax::Map(_), [Syntax::Reference(equal), Syntax::Variable(_)])
-                    if equal == "="
+                (left, [Syntax::Reference(equal), Syntax::Variable(_)])
+                    if equal == "=" && super::is_composite(left)
             );
             left || equates_left(operator)
                 || operand
@@ -940,10 +940,9 @@ fn equated_right(tree: &Syntax) -> Syntax {
             if matches!(tree.applies(), Some(crate::primitive::QUASIQUOTE | "quote")) {
                 return tree.clone();
             }
-            if let (
-                Syntax::Tuple(_) | Syntax::Map(_),
-                [Syntax::Reference(equal), variable @ Syntax::Variable(_)],
-            ) = (&**operator, operand.items.as_slice())
+            if let (left, [Syntax::Reference(equal), variable @ Syntax::Variable(_)]) =
+                (&**operator, operand.items.as_slice())
+                && super::is_composite(left)
                 && equal == "="
                 && operand.terms.is_empty()
             {
