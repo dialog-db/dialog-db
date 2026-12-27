@@ -1,0 +1,284 @@
+{
+ "release": "v0.5.0 875cc7f",
+ "rules": [
+  {
+   "head": "no layer",
+   "entity": "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+   "facts": [
+    [
+     "dialog.rule/conclusion",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "concept:76ikrf8E1BaJcYqrskseqa36hmuY9bh8Sch4gXGCadkp"
+     }
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/v"
+     }
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/s"
+     }
+    ],
+    [
+     "dialog.rule/source",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "bytes:": "a26472756c65a2647768656e81a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a6374686563782f7366646564756365a16477697468a1627e30a262617365746578743a6374686563782f7666666f726d617403"
+     }
+    ]
+   ]
+  },
+  {
+   "head": "memory:",
+   "entity": "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+   "facts": [
+    [
+     "dialog.rule/conclusion",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "concept:76ikrf8E1BaJcYqrskseqa36hmuY9bh8Sch4gXGCadkp"
+     }
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/v"
+     }
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/s"
+     }
+    ],
+    [
+     "dialog.rule/source",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "bytes:": "a26472756c65a2647768656e81a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a6374686563782f7366646564756365a16477697468a1627e30a362617365746578743a62696ea167656e746974793a676d656d6f72793a6374686563782f7666666f726d617403"
+     }
+    ]
+   ]
+  },
+  {
+   "head": "session:",
+   "entity": "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+   "facts": [
+    [
+     "dialog.rule/conclusion",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "concept:76ikrf8E1BaJcYqrskseqa36hmuY9bh8Sch4gXGCadkp"
+     }
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/v"
+     }
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/s"
+     }
+    ],
+    [
+     "dialog.rule/source",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "bytes:": "a26472756c65a2647768656e81a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a6374686563782f7366646564756365a16477697468a1627e30a362617365746578743a62696ea167656e746974793a6873657373696f6e3a6374686563782f7666666f726d617403"
+     }
+    ]
+   ]
+  },
+  {
+   "head": "memory:b",
+   "entity": "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+   "facts": [
+    [
+     "dialog.rule/conclusion",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "concept:76ikrf8E1BaJcYqrskseqa36hmuY9bh8Sch4gXGCadkp"
+     }
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/v"
+     }
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/s"
+     }
+    ],
+    [
+     "dialog.rule/source",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "bytes:": "a26472756c65a2647768656e81a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a6374686563782f7366646564756365a16477697468a1627e30a362617365746578743a62696ea167656e746974793a686d656d6f72793a626374686563782f7666666f726d617403"
+     }
+    ]
+   ]
+  },
+  {
+   "head": "mail:box",
+   "entity": "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+   "facts": [
+    [
+     "dialog.rule/conclusion",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "concept:76ikrf8E1BaJcYqrskseqa36hmuY9bh8Sch4gXGCadkp"
+     }
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/v"
+     }
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/s"
+     }
+    ],
+    [
+     "dialog.rule/source",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "bytes:": "a26472756c65a2647768656e81a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a6374686563782f7366646564756365a16477697468a1627e30a362617365746578743a62696ea167656e746974793a686d61696c3a626f786374686563782f7666666f726d617403"
+     }
+    ]
+   ]
+  },
+  {
+   "head": "control:",
+   "entity": "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+   "facts": [
+    [
+     "dialog.rule/conclusion",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "concept:76ikrf8E1BaJcYqrskseqa36hmuY9bh8Sch4gXGCadkp"
+     }
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/v"
+     }
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "entity:": "on:x/s"
+     }
+    ],
+    [
+     "dialog.rule/source",
+     "rule:2CntnQWL99v9MLSNHtx2RyGeUWXMu284ByxnM1aetb8s",
+     {
+      "bytes:": "a26472756c65a2647768656e81a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a6374686563782f7366646564756365a16477697468a1627e30a362617365746578743a62696ea167656e746974793a68636f6e74726f6c3a6374686563782f7666666f726d617403"
+     }
+    ]
+   ]
+  },
+  {
+   "head": "the variable a premise binds",
+   "entity": "rule:71jdNpRfDwnjTdx6r3NbzdTtzQ97hmZGZUsATJ7p97Ke",
+   "facts": [
+    [
+     "dialog.rule/conclusion",
+     "rule:71jdNpRfDwnjTdx6r3NbzdTtzQ97hmZGZUsATJ7p97Ke",
+     {
+      "entity:": "concept:76ikrf8E1BaJcYqrskseqa36hmuY9bh8Sch4gXGCadkp"
+     }
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:71jdNpRfDwnjTdx6r3NbzdTtzQ97hmZGZUsATJ7p97Ke",
+     {
+      "entity:": "on:x/v"
+     }
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:71jdNpRfDwnjTdx6r3NbzdTtzQ97hmZGZUsATJ7p97Ke",
+     {
+      "entity:": "on:x/s"
+     }
+    ],
+    [
+     "dialog.rule/source",
+     "rule:71jdNpRfDwnjTdx6r3NbzdTtzQ97hmZGZUsATJ7p97Ke",
+     {
+      "bytes:": "a26472756c65a2647768656e81a2657768657265a3616ca1613fa1646e616d65627e30622330a1613fa1646e616d65627e316474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a362617365746578743a62696ea1613fa2646e616d65616c6474797065a1697072696d6974697665a1646269747318406374686563782f7366646564756365a16477697468a1627e31a362617365746578743a62696ea1613fa2646e616d65616c6474797065a1697072696d6974697665a1646269747318406374686563782f7666666f726d617403"
+     }
+    ]
+   ]
+  },
+  {
+   "head": "a variable a fact names",
+   "entity": "rule:GqByvwmMQ3cDTaDV85simeo96wx8S8wQJPVMqz8SL9R5",
+   "facts": [
+    [
+     "dialog.rule/conclusion",
+     "rule:GqByvwmMQ3cDTaDV85simeo96wx8S8wQJPVMqz8SL9R5",
+     {
+      "entity:": "concept:76ikrf8E1BaJcYqrskseqa36hmuY9bh8Sch4gXGCadkp"
+     }
+    ],
+    [
+     "dialog.rule/derives",
+     "rule:GqByvwmMQ3cDTaDV85simeo96wx8S8wQJPVMqz8SL9R5",
+     {
+      "entity:": "on:x/v"
+     }
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:GqByvwmMQ3cDTaDV85simeo96wx8S8wQJPVMqz8SL9R5",
+     {
+      "entity:": "on:x/at"
+     }
+    ],
+    [
+     "dialog.rule/reads",
+     "rule:GqByvwmMQ3cDTaDV85simeo96wx8S8wQJPVMqz8SL9R5",
+     {
+      "entity:": "on:x/s"
+     }
+    ],
+    [
+     "dialog.rule/source",
+     "rule:GqByvwmMQ3cDTaDV85simeo96wx8S8wQJPVMqz8SL9R5",
+     {
+      "bytes:": "a26472756c65a2647768656e82a2657768657265a2622330a1613fa1646e616d65627e306474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617365746578743a6374686563782f73a2657768657265a2622330a1613fa1646e616d65627e316474686973a1613fa1646e616d65647468697366617373657274a16477697468a1622330a262617367656e746974793a6374686564782f617466646564756365a16477697468a1627e30a362617365746578743a62696ea1613fa2646e616d65616c6474797065a1697072696d6974697665a1646269747318406374686563782f7666666f726d617403"
+     }
+    ]
+   ]
+  }
+ ]
+}
