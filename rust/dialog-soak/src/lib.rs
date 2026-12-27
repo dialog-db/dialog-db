@@ -68,6 +68,7 @@ pub mod scenario;
 #[cfg(test)]
 mod stored_pick_tests;
 pub mod sweep;
+pub mod syncs;
 pub mod writer;
 
 pub use compare::{Against, Comparison, Row, Verdict, compare_dirs};
