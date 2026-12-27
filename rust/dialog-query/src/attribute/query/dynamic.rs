@@ -1,6 +1,7 @@
 use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
+use crate::constraint::TypeOf;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::matching::{by_places, reads_several};
@@ -12,6 +13,7 @@ use crate::query::{Application, Restriction};
 use crate::query::{Output, realized};
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
+use crate::stated;
 use crate::type_system::{Primitive, Type as Kind};
 use crate::types::{Any, Record};
 use crate::{Binding, Entity, EvaluationError, Parameters, Premise, Schema, Term, Value};
@@ -24,7 +26,7 @@ use std::ops::Not;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use super::all::AttributeQueryAll;
+use super::all::{AttributeQueryAll, IS, OF};
 use super::beside::{Answered, Beside, beside};
 use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
@@ -37,13 +39,6 @@ use crate::try_stream;
 use dialog_capability::Provider;
 use dialog_common::ConditionalSync;
 use dialog_corpus::Symbol;
-
-/// The variables a query of an attribute binds the entity and the value
-/// of each row under when it leaves them blank, so a claim a row of the
-/// relation's candidates answers can be spelled from its bindings. No
-/// premise can spell them: a variable's name begins with a letter.
-const OF: &str = "~of";
-const IS: &str = "~is";
 
 /// Type-erased attribute query that dispatches between cardinality variants.
 ///
@@ -604,6 +599,21 @@ impl DynamicAttributeQuery {
         self.reading(of, is)
     }
 
+    /// This read as a query asked by itself, and the bounds its rows are
+    /// asked (see [`AttributeQueryAll::alone`]).
+    pub(crate) fn alone(self) -> (Self, Vec<TypeOf>) {
+        match self {
+            DynamicAttributeQuery::All(query) => {
+                let (query, bounds) = query.alone(true);
+                (DynamicAttributeQuery::All(query), bounds)
+            }
+            DynamicAttributeQuery::Only(query) => {
+                let (query, bounds) = query.alone();
+                (DynamicAttributeQuery::Only(query), bounds)
+            }
+        }
+    }
+
     /// This read of the entity `of` and the value `is`, every other term
     /// as it is: how a caller names a blank it needs bound.
     pub fn reading(&self, of: Term<Entity>, is: Term<Any>) -> Self {
@@ -1083,7 +1093,8 @@ impl Application for DynamicAttributeQuery {
     where
         Env: crate::Scope<'a>,
     {
-        self.evaluate(env, selection)
+        let (query, bounds) = self.alone();
+        stated::holding(query.evaluate(env, selection), bounds)
     }
 
     fn realize(&self, input: Match) -> Result<Claim, EvaluationError> {
@@ -1100,7 +1111,9 @@ impl Application for DynamicAttributeQuery {
         Self: Sized,
     {
         realized(self, env, |query, env| {
-            query.read(env, Match::new().seed(), true, Descent::default())
+            let (query, bounds) = query.alone();
+            let rows = query.read(env, Match::new().seed(), true, Descent::default());
+            stated::holding(rows, bounds)
         })
     }
 
@@ -1218,6 +1231,7 @@ mod tests {
     use crate::Value;
     use crate::attribute::AttributeStatement;
     use crate::corpus::Type as ValueType;
+    use crate::optional::OptionalAttributeQuery;
     use crate::query::Output;
     use crate::selection::{Match, Selection};
     use crate::session::RuleRegistry;
@@ -1244,6 +1258,97 @@ mod tests {
                 .await
                 .unwrap();
         }};
+    }
+
+    /// An attribute query asked by itself holds the bound its value's type
+    /// states (#1255), where the range it scans is wider than the bound (a
+    /// `float`, whose range begins at the float before) and where it spans
+    /// every number type, under every cardinality, with the value named and
+    /// blank, and by each way of asking.
+    #[dialog_common::test]
+    async fn it_holds_a_bound_of_a_query_asked_by_itself() -> anyhow::Result<()> {
+        let (operator, profile) = test_session_with_peer().await;
+        let repo = test_repo(&operator, &profile).await;
+        let branch = repo.branch("main").open().perform(&operator).await?;
+        let below = 1.5f64.next_down();
+        for value in [below, 1.5, 2.5] {
+            branch
+                .transaction()
+                .assert(the!("demo/score").of(Entity::new()?).is(value))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+        }
+        // Its newest is below the bound, and no older one stands for it.
+        let fell = Entity::new()?;
+        for value in [7.5, 0.5] {
+            branch
+                .transaction()
+                .assert(the!("demo/score").of(fell.clone()).is(value))
+                .commit()
+                .publish()
+                .perform(&operator)
+                .await?;
+        }
+        let source = TestEnv::new(&branch, &operator, RuleRegistry::new());
+        let kept = |cardinality| {
+            let one = vec![Value::Float(1.5), Value::Float(2.5)];
+            match cardinality {
+                Cardinality::One => one,
+                Cardinality::Many => [one, vec![Value::Float(7.5)]].concat(),
+            }
+        };
+        let mut wrong = Vec::new();
+        for kind in [Kind::from(ValueType::Float), Kind::from(Primitive::NUMERIC)] {
+            let kind = kind
+                .with_interval(&Value::Float(1.5), true, true)
+                .expect("a float takes a bound");
+            for is in [Term::<Any>::var("score"), Term::blank()] {
+                for cardinality in [Cardinality::One, Cardinality::Many] {
+                    let query = DynamicAttributeQuery::new(
+                        Term::from(the!("demo/score")),
+                        Term::<Entity>::var("this"),
+                        is.clone().with_kind(kind.clone()),
+                        Term::blank(),
+                        Some(cardinality),
+                    );
+                    let direct = match query.clone() {
+                        DynamicAttributeQuery::All(q) => {
+                            Application::perform(q, &source).try_vec().await?
+                        }
+                        DynamicAttributeQuery::Only(q) => {
+                            Application::perform(q, &source).try_vec().await?
+                        }
+                    };
+                    let whole = Application::perform(query, &source).try_vec().await?;
+                    for (how, claims) in [("whole", whole), ("direct", direct)] {
+                        let mut values: Vec<Value> =
+                            claims.iter().map(|claim| claim.is().clone()).collect();
+                        values.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+                        if values != kept(cardinality) {
+                            wrong.push(format!("{how} {is} {cardinality:?} {kind}: {values:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+        // A lookup that may find nothing elects before it asks, too.
+        let kind = Kind::from(ValueType::Float)
+            .with_interval(&Value::Float(1.5), true, true)
+            .expect("a float takes a bound");
+        let maybe = OptionalAttributeQuery::new(
+            Term::from(the!("demo/score")),
+            Term::from(fell),
+            Term::<Any>::var("score").with_kind(kind),
+            Term::blank(),
+            Some(Cardinality::One),
+        );
+        let rows = Selection::try_vec(Application::evaluate(maybe, Match::new().seed(), &source));
+        assert_eq!(rows.await?.len(), 0);
+        Ok(())
     }
 
     /// A relation nothing deduces into holds written facts alone: asked

@@ -16,14 +16,19 @@
 //! match ([`denied`]).
 
 use std::cell::{Cell, RefCell};
+use std::future::ready;
+
+use futures_util::TryStreamExt as _;
+use futures_util::future::Either;
 
 use crate::constraint::{Constraint, TypeOf};
-use crate::error::TypeError;
+use crate::error::{EvaluationError, TypeError};
 use crate::parameters::Parameters;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
 use crate::rule::Writes;
 use crate::rule::deductive::rename::change_terms;
+use crate::selection::Selection;
 use crate::term::Term;
 use crate::type_system::{Interval, Type as Kind};
 use crate::types::{Any, Typed};
@@ -152,6 +157,43 @@ pub(crate) fn asked(terms: &Parameters) -> Option<(Parameters, Vec<TypeOf>)> {
     let held = Held::default();
     let bare = terms.map_terms(|term| held.take(term));
     Some((bare, held.asked.into_inner()))
+}
+
+/// Takes note of the bound `term`, one of an attribute query asked by itself,
+/// states: its rows are then asked it ([`holding`]), a blank under the name
+/// `blank`. The bound stays on the term where `scans`, as the range a scan
+/// that elects nothing reads; a read that elects one claim of a cell reads
+/// without it, or an older 7 would stand for a newest 3.
+pub(crate) fn watch<T: Typed>(
+    term: &mut Term<T>,
+    blank: &str,
+    scans: bool,
+    bounds: &mut Vec<TypeOf>,
+) {
+    let Some(kind) = interval(term) else {
+        return;
+    };
+    let name = term.name().unwrap_or(blank).to_string();
+    bounds.push(TypeOf::new(Term::<Any>::var(name.clone()), kind.clone()));
+    let kind = match scans {
+        true => kind,
+        false => kind.without_interval(),
+    };
+    *term = Term::<T>::var(name).with_kind(kind);
+}
+
+/// The rows of a query asked by itself that hold every one of `bounds`. A
+/// query that states none, as nearly every one, passes its rows on.
+pub(crate) fn holding<'a>(rows: impl Selection + 'a, bounds: Vec<TypeOf>) -> impl Selection + 'a {
+    if bounds.is_empty() {
+        return Either::Left(rows);
+    }
+    Either::Right(rows.try_filter_map(move |row| {
+        let holds = bounds.iter().try_fold(true, |held, bound| {
+            Ok::<_, EvaluationError>(held && bound.holds(&row)?)
+        });
+        ready(holds.map(|held| held.then_some(row)))
+    }))
 }
 
 /// The bounds the terms of `proposition`, a denied one, state: the

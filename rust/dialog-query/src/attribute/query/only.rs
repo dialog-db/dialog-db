@@ -3,6 +3,7 @@ use super::all::{AttributeQueryAll, Placed, Placement};
 use crate::Claim;
 use crate::Value;
 use crate::attribute::Relation;
+use crate::constraint::TypeOf;
 use crate::corpus::{Constrained, CorpusRelation, Selector, Type as ValueDataType};
 use crate::environment::Environment;
 #[cfg(feature = "trace-hydration")]
@@ -13,6 +14,7 @@ use crate::query::Output;
 use crate::schema::{Cardinality, estimate_cost};
 use crate::selection::{Match, Selection};
 use crate::selective::{Ranking, Selective};
+use crate::stated;
 use crate::type_system::Type as Kind;
 use crate::types::{Any, Record};
 use crate::{Entity, EvaluationError, Parameters, Schema, Term, try_stream};
@@ -575,6 +577,13 @@ pub struct AttributeQueryOnly {
 }
 
 impl AttributeQueryOnly {
+    /// This read as a query asked by itself, and the bounds its rows are
+    /// asked (see [`AttributeQueryAll::alone`]).
+    pub(crate) fn alone(self) -> (Self, Vec<TypeOf>) {
+        let (query, bounds) = self.query.alone(false);
+        (Self { query, ..self }, bounds)
+    }
+
     /// The slots of this read that take values of one type (see
     /// [`slots`](crate::proposition::slots)).
     pub(crate) fn each_slot<'a>(&'a self, visit: &mut dyn FnMut(Slot<'a>)) {
@@ -974,7 +983,8 @@ impl Application for AttributeQueryOnly {
     where
         Env: crate::Scope<'a>,
     {
-        self.evaluate(env, selection)
+        let (query, bounds) = self.alone();
+        stated::holding(query.evaluate(env, selection), bounds)
     }
 
     fn realize(&self, input: Match) -> Result<Claim, EvaluationError> {

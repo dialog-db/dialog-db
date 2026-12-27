@@ -2,6 +2,7 @@ use crate::Cardinality;
 use crate::Claim;
 use crate::attribute::Relation;
 use crate::attribute::query::Pipelined;
+use crate::constraint::TypeOf;
 use crate::corpus::{Constrained, CorpusRelation, Selector};
 use crate::environment::Environment;
 use crate::formula::number::Numeric;
@@ -13,6 +14,7 @@ use crate::query::Output;
 use crate::query::{Application, distinct};
 use crate::schema::estimate_cost;
 use crate::selection::{Match, Part, Scanned, Selection, Standing};
+use crate::stated;
 use crate::type_system::{IntervalBound, Primitive, Type as Kind};
 use crate::types::{Any, Record};
 use crate::{
@@ -64,6 +66,13 @@ pub(crate) enum Placed {
 /// back, hash to the identity it was stored under, and answer as it did,
 /// and before facts lost their cause every claim read as these bytes.
 pub(crate) const CAUSE: [u8; 32] = [0; 32];
+
+/// The variables a query of an attribute binds the entity and the value
+/// of each row under when it leaves them blank, so that a claim can be
+/// spelled from the bindings of a row, and a bound asked of them. No
+/// premise can spell them: a variable's name begins with a letter.
+pub(crate) const OF: &str = "~of";
+pub(crate) const IS: &str = "~is";
 
 /// Base EAV scan query that yields all matching facts.
 ///
@@ -250,6 +259,18 @@ impl AttributeQueryAll {
             _ => boxed_layer::layered(layer),
         };
         self
+    }
+
+    /// This read as a query asked by itself, and the bounds its terms state,
+    /// which its rows are asked ([`stated`]). A bound stays the range it scans
+    /// where `scans` (see [`stated::watch`]).
+    pub(crate) fn alone(mut self, scans: bool) -> (Self, Vec<TypeOf>) {
+        let mut bounds = Vec::new();
+        stated::watch(&mut self.the, "~the", scans, &mut bounds);
+        stated::watch(&mut self.of, OF, scans, &mut bounds);
+        stated::watch(&mut self.is, IS, scans, &mut bounds);
+        stated::watch(&mut self.cause, "~cause", scans, &mut bounds);
+        (self, bounds)
     }
 
     /// The layer term (`in:`).
@@ -1208,7 +1229,8 @@ impl Application for AttributeQueryAll {
     where
         Env: crate::Scope<'a>,
     {
-        self.evaluate(env, selection)
+        let (query, bounds) = self.alone(true);
+        stated::holding(query.evaluate(env, selection), bounds)
     }
 
     fn realize(&self, input: Match) -> Result<Claim, EvaluationError> {

@@ -31,7 +31,6 @@ use crate::memo::Memo;
 use crate::planner::Conjunction;
 use crate::rule::DeductiveRule;
 use dialog_corpus::identity::SYMBOL;
-use futures_util::{TryStreamExt, future};
 use merkle_reference::{Reference, Type as ReferenceType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -969,14 +968,7 @@ impl Application for ConceptQuery {
             }
             None => (self, Vec::new()),
         };
-        query
-            .evaluate_application(selection, env)
-            .try_filter_map(move |row| {
-                let holds = bounds.iter().try_fold(true, |held, bound| {
-                    Ok::<_, EvaluationError>(held && bound.holds(&row)?)
-                });
-                future::ready(holds.map(|held| held.then_some(row)))
-            })
+        stated::holding(query.evaluate_application(selection, env), bounds)
     }
 
     fn restrict(&self, entity: &Entity) -> Restriction<Self> {
