@@ -25,7 +25,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::all::AttributeQueryAll;
-use super::beside::{Answered, Beside, beside};
+use super::beside::{Ahead, Answered, Beside, beside};
 use super::only::AttributeQueryOnly;
 use crate::attribute::{AttributeDescriptor, Keyed, The};
 use crate::concept::descriptor::{ConceptDescriptor, ConceptFieldDescriptor};
@@ -624,18 +624,22 @@ impl DynamicAttributeQuery {
 
     /// The read of a relation some rule may derive: the relation's
     /// candidates as its attribute concept gathers them, written and
-    /// deduced, or the scan when the rules found for it are none.
-    async fn derived<'a, Env, M: Selection + 'a>(
+    /// deduced, or the scan when the rules found for it are none. The rules
+    /// may be a round trip away, and the rows it reads by are asked for
+    /// meanwhile.
+    async fn derived<'a, Env>(
         self,
         env: &'a Env,
-        selection: M,
+        selection: Pin<Box<dyn Selection + 'a>>,
         descent: Descent<'a>,
     ) -> Result<Pin<Box<dyn Selection + 'a>>, EvaluationError>
     where
         Env: crate::Scope<'a>,
     {
+        let mut selection = Ahead::new(selection);
         if let Some((read, ranking)) = self.relation_read() {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone());
+            let rules = selection.while_waiting(rules).await?;
             if !rules.installed().is_empty() {
                 return Ok(read.read_relation(rules, ranking, selection, env, descent));
             }
@@ -645,7 +649,8 @@ impl DynamicAttributeQuery {
         // key the attribute names, or at every key, each row then binding
         // the attribute variable to the entry it read.
         if let Some((read, ranking, attribute)) = self.collection_read() {
-            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone()).await?;
+            let rules = Provider::<SelectRules>::execute(env, read.predicate.clone());
+            let rules = selection.while_waiting(rules).await?;
             if !rules.installed().is_empty() {
                 let rows = read.read_relation(rules, ranking, selection, env, descent);
                 return Ok(match attribute {

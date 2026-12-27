@@ -104,7 +104,7 @@ fn reads() -> Result<Vec<(&'static str, [usize; 2], PremiseQuery)>> {
         Term::blank(),
         Some(dialog_query::Cardinality::Many),
     );
-    let listed = Premise::Assert(Proposition::Attribute(Box::new(listed)));
+    let listed = || Premise::Assert(Proposition::Attribute(Box::new(listed.clone())));
     let (a, b, c) = (
         || required(the!("join/a"), "a"),
         || required(the!("join/b"), "b"),
@@ -125,12 +125,28 @@ fn reads() -> Result<Vec<(&'static str, [usize; 2], PremiseQuery)>> {
         (
             "listed",
             [0, 2],
-            PremiseQuery::new(vec![listed, b()], ["this", "b"])?,
+            PremiseQuery::new(vec![listed(), b()], ["this", "b"])?,
         ),
         (
             "optional",
             [2, 3],
             PremiseQuery::new(vec![a(), optional.into()], ["this", "a", "b"])?,
+        ),
+        (
+            "derived",
+            [0, 0],
+            PremiseQuery::new(
+                vec![a(), required(the!("join/derived"), "d")],
+                ["this", "a", "d"],
+            )?,
+        ),
+        (
+            "listed derived",
+            [0, 0],
+            PremiseQuery::new(
+                vec![listed(), required(the!("join/derived"), "d")],
+                ["this", "d"],
+            )?,
         ),
     ])
 }
