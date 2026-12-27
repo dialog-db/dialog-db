@@ -821,3 +821,52 @@ fn it_refuses_what_a_handler_or_a_view_may_not_say() -> Result<()> {
     );
     Ok(())
 }
+
+/// What a page draws of each kind of value, as an element's child, as an
+/// attribute's value and as one part of a list of them: text as it is, a
+/// case of a listing by its name, and a record or a collection as an answer
+/// writes it. Never the program's own debug text, which a record was drawn
+/// as before (#1428). A truth as an attribute's value is the attribute
+/// there with nothing in it, or not there.
+#[dialog_common::test]
+async fn it_draws_each_kind_of_value_as_it_is_written() -> Result<()> {
+    let page = r#"
+        (claim :st/v :the xyz.st/v :as any)
+        (claim :st/card :the xyz.st/card :as {:html any})
+        (view/html (?t :st/card ?view)
+          (?t :st/v ?v)
+          (?view = [:p {:title ?v :class ["is " ?v]} ?v]))"#;
+    let titled = |said: &str| format!(r#"<p title="{said}" class="is {said}">{said}</p>"#);
+    for (value, drawn) in [
+        (r#""a <b>""#, titled("a &lt;b&gt;")),
+        ("3", titled("3")),
+        ("-3", titled("-3")),
+        ("2.5", titled("2.5")),
+        ("true", r#"<p title="" class="is true">true</p>"#.into()),
+        ("false", r#"<p class="is false">false</p>"#.into()),
+        (":done", titled("done")),
+        (":app/done", titled("app/done")),
+        ("item:1", titled("item:1")),
+        (r#"{:a "good"}"#, titled("{:a &quot;good&quot;}")),
+        ("{:a 1 :b {:c [1 2]}}", titled("{:a 1 :b {:c [1 2]}}")),
+        ("[1 2]", titled("[1 2]")),
+        ("'(1 2)", titled("&#39;(1 2)")),
+        ("#{2 1}", titled("#{1 2}")),
+        ("{}", titled("{}")),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(page).await?;
+        notebook
+            .submit(&format!("(assert (s:1 :st/v {value}))"))
+            .await?;
+        let mut shown = notebook
+            .page(
+                "(select (s:1 :st/card {:html ?h}))",
+                dialog_html::StringHost::default(),
+            )
+            .await?;
+        notebook.frame(&mut shown).await?;
+        assert_eq!(shown.html.host().html(), drawn, "{value}");
+    }
+    Ok(())
+}

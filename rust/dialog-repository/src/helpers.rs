@@ -288,7 +288,7 @@ use dialog_effects::archive::Put;
 use dialog_effects::authority::{Attest, Identify};
 #[cfg(test)]
 use dialog_effects::blob::Write;
-use dialog_effects::memory::{Publish, Resolve};
+use dialog_effects::memory::{MemoryError, Publish, Resolve, Version};
 use dialog_network::HydrationRequest;
 #[cfg(test)]
 use dialog_network::Network;
@@ -1076,6 +1076,19 @@ pub enum Under {
     /// A write of a memory cell ([`Publish`]): a
     /// branch's head, and what a commit keeps beside it.
     CellWrite,
+    /// The same, once the store has taken the write and before its writer
+    /// is answered.
+    CellTaken,
+}
+
+impl Under {
+    /// What it is counted as: a cell write once, before the store takes it.
+    fn counted(self) -> Self {
+        match self {
+            Under::CellTaken => Under::CellWrite,
+            other => other,
+        }
+    }
 }
 
 /// A [`Provider`] wrapper that does something else under one read:
@@ -1185,18 +1198,18 @@ impl<P> Interposing<P> {
 
     /// Count one read of the kind `under`, and take the armed action when
     /// this read is the one it waits for.
-    fn due(&self, under: Under) -> Option<Interposition<P>> {
+    fn due(&self, under: Under) -> Option<(Under, Interposition<P>)> {
         let counter = match under {
             Under::NodeRead => &self.reads,
             Under::BlobLoad => &self.loads,
-            Under::CellWrite => &self.writes,
+            Under::CellWrite | Under::CellTaken => &self.writes,
         };
         let count = counter.fetch_add(1, Ordering::SeqCst) + 1;
         let mut armed = self.armed.lock();
         match armed.as_ref() {
-            Some((kind, at, _)) if *kind == under && *at == count => {
+            Some((kind, at, _)) if kind.counted() == under && *at == count => {
                 self.fired.store(true, Ordering::SeqCst);
-                armed.take().map(|(_, _, action)| action)
+                armed.take().map(|(kind, _, action)| (kind, action))
             }
             _ => None,
         }
@@ -1235,10 +1248,15 @@ where
         } else {
             None
         };
-        let Some(action) = under.and_then(|under| self.due(under)) else {
+        let Some((kind, action)) = under.and_then(|under| self.due(under)) else {
             return self.inner.execute(input);
         };
         Resume::later(async move {
+            if kind == Under::CellTaken {
+                let answer = self.inner.execute(input).await;
+                action(&self.inner).await;
+                return answer;
+            }
             action(&self.inner).await;
             self.inner.execute(input).await
         })
@@ -1275,6 +1293,17 @@ fn unanswered(name: &Blake3Hash) -> String {
     format!("block {name} is not in the local archive and could not hydrate: no answer")
 }
 
+/// A write a [`Failing`] env answers with an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A write of tree nodes ([`nodes::Write`]), which is not made.
+    Nodes,
+    /// A write of a memory cell ([`Publish`]), which is not made.
+    Cell,
+    /// A write of a memory cell the store does take: its answer is lost.
+    CellTaken,
+}
+
 /// A [`Provider`] wrapper whose storage does not read some tree nodes:
 /// forwards every effect to the env it wraps, except a read of a node a
 /// test names ([`fail`](Self::fail), [`fault`](Self::fault)), which is
@@ -1292,6 +1321,7 @@ pub struct Failing<P> {
     failed: Arc<AtomicU64>,
     asked: Arc<Mutex<HashSet<Blake3Hash>>>,
     slow: Arc<Mutex<Option<crate::Routes>>>,
+    refusing: Arc<Mutex<Option<(Refusal, u64)>>>,
 }
 
 impl<P: fmt::Debug> fmt::Debug for Failing<P> {
@@ -1311,6 +1341,7 @@ impl<P: Clone> Clone for Failing<P> {
             failed: Arc::clone(&self.failed),
             asked: Arc::clone(&self.asked),
             slow: Arc::clone(&self.slow),
+            refusing: Arc::clone(&self.refusing),
         }
     }
 }
@@ -1325,6 +1356,7 @@ impl<P> Failing<P> {
             failed: Arc::new(AtomicU64::new(0)),
             asked: Arc::new(Mutex::new(HashSet::new())),
             slow: Arc::default(),
+            refusing: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1355,9 +1387,29 @@ impl<P> Failing<P> {
         self.nodes.lock().insert(node, fault);
     }
 
-    /// Answer every read again.
+    /// Refuse the `at`-th write of the kind `refusal` (counted from 1, from
+    /// now) and every later one, as a full disk does, until
+    /// [`heal`](Self::heal). A write refused once alone may be made again:
+    /// a durable layer's is.
+    pub fn refuse(&self, refusal: Refusal, at: u64) {
+        *self.refusing.lock() = Some((refusal, at));
+    }
+
+    /// The refusal this write meets, where it is one of the `kinds`.
+    fn refuses(&self, kinds: &[Refusal]) -> Option<Refusal> {
+        let mut refusing = self.refusing.lock();
+        let (refusal, at) = refusing.as_mut()?;
+        if !kinds.contains(refusal) {
+            return None;
+        }
+        *at = at.saturating_sub(1);
+        (*at == 0).then_some(*refusal)
+    }
+
+    /// Answer every read and write again.
     pub fn heal(&self) {
         self.nodes.lock().clear();
+        *self.refusing.lock() = None;
     }
 
     /// Every tree node a read has asked for, answered as a fault says
@@ -1456,6 +1508,37 @@ where
             if let Ok(output) = answer.downcast::<C::Output>() {
                 self.failed.fetch_add(1, Ordering::SeqCst);
                 return Resume::now(*output);
+            }
+        }
+        let input_of = &input as &dyn Any;
+        let refusal = if input_of.is::<nodes::Write<CorpusNode>>() {
+            self.refuses(&[Refusal::Nodes])
+        } else if input_of.is::<Capability<Publish>>() {
+            self.refuses(&[Refusal::Cell, Refusal::CellTaken])
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            let full = "the disk is full".to_string();
+            let answer: Box<dyn Any> = match refusal {
+                Refusal::Nodes => {
+                    let full = dialog_storage::DialogStorageError::Storage(full);
+                    Box::new(Err::<(), _>(DialogSearchTreeError::Storage(full)))
+                }
+                Refusal::Cell | Refusal::CellTaken => {
+                    Box::new(Err::<Version, _>(MemoryError::Storage(full)))
+                }
+            };
+            if let Ok(output) = answer.downcast::<C::Output>() {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+                if refusal != Refusal::CellTaken {
+                    return Resume::now(*output);
+                }
+                let output = *output;
+                return Resume::later(async move {
+                    self.inner.execute(input).await;
+                    output
+                });
             }
         }
         let slow = self.slow.lock().clone();
