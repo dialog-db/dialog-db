@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: what is said of a use of a macro is stored
 
-PRLINK, for [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
+[#2004](https://github.com/dialog-db/dialog-db/pull/2004), for [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
 
 `@name` and any other `@key value` on a form that a rule about syntax takes, or
 that has a part one takes, was dropped, and nothing said so. It is now a fact about
