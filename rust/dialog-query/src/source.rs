@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::fmt::{self, Display, Formatter};
 
 use dialog_capability::Command;
 
@@ -147,56 +146,6 @@ pub struct AsideEpoch;
 impl Command for AsideEpoch {
     type Input = ();
     type Output = u64;
-}
-
-/// Command telling the environment of the deductions a read left out
-/// because they lie in no one layer ([`Unplaced`]). The read answers its
-/// every other row, and the environment reports what it is told where it
-/// reports what else a read leaves out.
-///
-/// An environment that reports nothing answers at once.
-pub struct LeaveOut;
-
-impl Command for LeaveOut {
-    type Input = BTreeSet<Unplaced>;
-    type Output = ();
-}
-
-/// Deductions a read asking for their layer left out, because each lies
-/// in no one layer: its rule read two or more layers with no order
-/// between them, those it names whether or not they held a fact it used (two session layers, a session layer and a memory layer),
-/// so it holds only where all of them are visible, and no one of them
-/// says where. A read naming no layer, or every one, answers them.
-///
-/// Said once for a rule, a relation and the layers cited, as a rule left
-/// out is said once, however many facts lie so: what a peer wrote makes
-/// it no longer, and it names no fact the order of a read would choose.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Unplaced {
-    /// The rule that made the deductions, where it is a stored one.
-    pub rule: Option<crate::Entity>,
-    /// The relation deduced.
-    pub relation: String,
-    /// The layers each was read from but the primary, in the order of
-    /// their names: of a row of a recursion, those of every derivation of
-    /// it that lies in no one layer.
-    pub layers: Vec<crate::Entity>,
-}
-
-impl Display for Unplaced {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "deductions of {} that read {}, which have no order, lie in no one layer, and \
-             a read asking for their layer leaves them out",
-            self.relation,
-            self.layers
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(" and ")
-        )
-    }
 }
 
 #[cfg(test)]
@@ -368,13 +317,6 @@ pub(crate) mod test {
     impl Provider<AsideEpoch> for TestEnv<'_> {
         fn execute(&self, _: ()) -> Resume<'_, u64> {
             Resume::now(0)
-        }
-    }
-
-    /// A test environment reports nothing.
-    impl Provider<LeaveOut> for TestEnv<'_> {
-        fn execute(&self, _: BTreeSet<Unplaced>) -> Resume<'_, ()> {
-            Resume::now(())
         }
     }
 
