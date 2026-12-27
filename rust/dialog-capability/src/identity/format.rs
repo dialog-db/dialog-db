@@ -26,7 +26,7 @@
 //! | level | what a reader must understand |
 //! |---|---|
 //! | 0 | what 0.5.0 wrote; a head carrying no fields |
-//! | 1 | what a release that reads level 0 alone would misread or read in part: labels outside the subset 0.5 stores, which it skips as corrupt entries; values of the composite band (maps, lists, records and sets), whose type it does not know; and rule bodies in formats 4 to 6, which it sets aside |
+//! | 1 | what a release that reads level 0 alone would misread or read in part: labels outside the subset 0.5 stores, which it skips as corrupt entries; values of the composite band (maps, lists, records and sets), whose type it does not know; rule bodies in formats 4 to 6, which it sets aside; and records that say which value they take out, which it reads as taking out all that the named commits wrote |
 //!
 //! A release that writes something an earlier one would misread raises
 //! the level it mints ([`MINTS`]), adds a row here, and reads up to it.

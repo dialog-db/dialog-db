@@ -47,14 +47,14 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// To-dos, two causes declared in no layer, sent and read through `!`,
 /// and the relations their effects write.
-const CLAIMS: &str = r#"(claim (:todo/title text) :app.todo/title)
-(claim (:todo/status boolean) :app.todo/status)
-(claim (:todo/seen boolean) :app.todo/seen)
-(claim (:todo/toggle {:item entity}) :app.todo/toggle)
-(claim (:todo/rename {:item entity :title text}) :app.todo/rename)
-(claim (:rule/name* any) :dialog.meta/name)
-(claim (:rule/trigger* any) :dialog.rule/trigger)
-(claim (:rule/source* any) :dialog.rule/source)"#;
+const CLAIMS: &str = r#"(claim :todo/title :the app.todo/title :as text)
+(claim :todo/status :the app.todo/status :as boolean)
+(claim :todo/seen :the app.todo/seen :as boolean)
+(claim :todo/toggle :the app.todo/toggle :as {:item entity})
+(claim :todo/rename :the app.todo/rename :as {:item entity :title text})
+(claim :rule/name* :the dialog.meta/name :as any)
+(claim :rule/trigger* :the dialog.rule/trigger :as any)
+(claim :rule/source* :the dialog.rule/source :as any)"#;
 
 /// Flips a to-do's status when it is toggled.
 const FLIP: &str = r#"(effect (?c :todo/toggle! {:item ?todo}) @name :app.todo/flip
@@ -188,8 +188,8 @@ async fn an_effect_fires_as_the_induce_it_expands_to() -> Result<()> {
 /// fires on the entries it reads and on no other.
 #[dialog_common::test]
 async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> Result<()> {
-    const TAGS: &str = "(claim (:todo/tags* {text any}) :app.todo.tags)
-(claim (:todo/home* any) :app.todo/home)";
+    const TAGS: &str = "(claim :todo/tags* :the app.todo.tags :as {text any})
+(claim :todo/home* :the app.todo/home :as any)";
     let mut analyzer = analyzer()?;
     let claims = check(&analyzer, TAGS);
     assert!(claims.refusals().next().is_none());
@@ -246,8 +246,8 @@ async fn a_trigger_naming_an_entry_no_premise_reads_is_untriggered() -> Result<(
     let mut analyzer = analyzer()?;
     let claims = check(
         &analyzer,
-        "(claim (:todo/tags* {text any}) :app.todo.tags)
-(claim (:todo/home* any) :app.todo/home)",
+        "(claim :todo/tags* :the app.todo.tags :as {text any})
+(claim :todo/home* :the app.todo/home :as any)",
     );
     assert!(claims.refusals().next().is_none());
     analyzer.applied(&claims);
@@ -405,8 +405,7 @@ fn a_deductions_name_is_still_taken() -> Result<()> {
     analyzer.applied(&check(&analyzer, CLAIMS));
     let checked = check(
         &analyzer,
-        "(deduce {:when #{(?todo :todo/status ?s)} :assert #{(?todo :todo/seen ?s)}
-                  :name :app.todo/seen})",
+        "(deduce {:when #{(?todo :todo/status ?s)} :assert #{(?todo :todo/seen ?s)}} @name :app.todo/seen)",
     );
     assert!(
         checked.refusals().next().is_none(),
@@ -1078,8 +1077,8 @@ async fn it_finds_an_effect_stored_with_its_name_on_a_filesystem_branch() -> Res
 
 /// Claims of one short name kept under two attributes, `:todo/x` told
 /// apart by its record.
-const TWO_X: &str = r#"(claim (:todo/x {:a text}) :app.x/a)
-(claim (:todo/x {:b text}) :app.x/b)"#;
+const TWO_X: &str = r#"(claim :todo/x :the app.x/a :as {:a text})
+(claim :todo/x :the app.x/b :as {:b text})"#;
 
 /// A trigger of a short name that names two attributes is refused at the
 /// check, `Error::Ambiguous`, naming both: an `induce`'s `:on` its
@@ -1327,43 +1326,35 @@ const OLD_FLIP: &str = r#"(induce {:when   #{(?c :todo/toggle! {:item ?todo})
 /// `:in :memory` (decision A', 2026-12-20).
 const OLD_FLIP_RULE: &str = "rule:5Yc3H89oncAAuyNzMrxVmzCQMXuAYjHiBQf4LzukAYoC";
 
-/// A top-level write with premises is retired (R58): each spelling of it,
-/// `assert`, `retract`, `assert*` and `retract*`, with or without `:name`
-/// and `:on`, and one a document's own rule about syntax writes, is
+/// A top-level `retract` or `retract*` with premises, with or without
+/// `:name` and `:on`, and one a document's own rule about syntax writes, is
 /// refused at the check, `Error::PremisedWrite`, saying to write an
-/// `effect`; a document holding one is refused whole and writes nothing.
+/// `effect`; a document holding one is refused whole and writes nothing. An
+/// `assert` with premises is a rule (`assert_rule.rs`).
 #[dialog_common::test]
-async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
+async fn a_premised_top_level_retract_is_refused_at_the_check() -> Result<()> {
     for (text, word) in [
-        (
-            "(assert (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
-        ),
         (
             "(retract (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))",
             "(retract ",
-        ),
-        (
-            "(assert* [(?todo :todo/seen true)] (?c :todo/toggle! {:item ?todo}))",
-            "(assert* ",
         ),
         (
             "(retract* [(?todo :todo/seen true)] (?c :todo/toggle! {:item ?todo}))",
             "(retract* ",
         ),
         (
-            "(assert (?todo :todo/seen true) :name :app.todo/x
+            "(retract (?todo :todo/seen true) :name :app.todo/x
                (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
+            "(retract ",
         ),
         (
-            "(assert (?todo :todo/seen true) :on :todo/toggle! :name :app.todo/x
+            "(retract (?todo :todo/seen true) :on :todo/toggle! :name :app.todo/x
                (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
+            "(retract ",
         ),
         (
-            "(assert (?todo :todo/seen true) layer: x (?c :todo/toggle! {:item ?todo}))",
-            "(assert ",
+            "(retract (?todo :todo/seen true) layer: x (?c :todo/toggle! {:item ?todo}))",
+            "(retract ",
         ),
     ] {
         let refused = refusal(text)?;
@@ -1378,7 +1369,7 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
     desk.apply(CLAIMS).await?;
     let before = desk.branch.revision();
     let text = "(assert (todo:1 :todo/status false))
-                (assert (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))";
+                (retract (?todo :todo/seen true) (?c :todo/toggle! {:item ?todo}))";
     let checked = check(&desk.analyzer, text);
     assert!(
         checked.steps().is_empty(),
@@ -1389,7 +1380,7 @@ async fn a_premised_top_level_write_is_refused_at_the_check() -> Result<()> {
         .next()
         .and_then(|refused| refused.refusal.clone());
     assert!(
-        matches!(&refused, Some(Error::PremisedWrite(form)) if form.starts_with("(assert ")),
+        matches!(&refused, Some(Error::PremisedWrite(form)) if form.starts_with("(retract ")),
         "{refused:?}"
     );
     assert!(desk.apply(text).await.is_err());
@@ -1412,18 +1403,18 @@ async fn it_refuses_a_write_with_premises_a_rule_about_syntax_gives() -> Result<
     analyzer.applied(&check(&analyzer, CLAIMS));
     for text in [
         "(deduce {:when   #{(?f :syntax-form `(app/mark))}
-                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true)
+                  :assert #{(?f :syntax-expansion* `(retract (?todo :todo/seen true)
                                       (_ :todo/toggle! {:item ?todo})))}})
          (app/mark)",
         "(deduce {:when   #{(?f :syntax-form `(app/mark ?todo ?p))}
-                  :assert #{(?f :syntax-expansion* `(assert (?todo :todo/seen true) ?p))}})
+                  :assert #{(?f :syntax-expansion* `(retract (?todo :todo/seen true) ?p))}})
          (app/mark ?todo (?c :todo/toggle! {:item ?todo}))",
     ] {
         let checked = driven::check(&analyzer, text).await?;
         let refused: Vec<_> = checked.refusals().map(|said| &said.refusal).collect();
         assert!(
             matches!(refused.as_slice(), [Some(Error::PremisedWrite(form))]
-                if form.starts_with("(assert ")),
+                if form.starts_with("(retract ")),
             "{text}: {refused:?}"
         );
     }
@@ -1545,6 +1536,34 @@ async fn it_renames_an_effect_in_either_order_on_a_filesystem_branch() -> Result
     let root = tempfile::tempdir()?;
     let (operator, branch) = filesystem::branch(root.path()).await?;
     renames(operator, branch).await
+}
+
+/// An effect changed and applied again under its name stands beside the one it
+/// was changed from, and both fire (#1774): a name is a fact about each. A
+/// revoke by the name takes both.
+#[dialog_common::test]
+async fn it_keeps_an_effect_beside_a_changed_one_of_its_name() -> Result<()> {
+    let (operator, branch) = volatile().await?;
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let flip = desk.install(FLIP).await?;
+    let changed = desk
+        .install(&SEEN.replace(":app.todo/seen", ":app.todo/flip"))
+        .await?;
+    assert_ne!(flip, changed);
+    desk.apply("(assert (todo:1 :todo/status false))").await?;
+    desk.apply("(:todo/toggle! {:item todo:1})").await?;
+    assert_eq!(
+        desk.rows("(select (todo:1 :todo/status ?s))").await?,
+        vec!["(todo:1 :todo/status true)"]
+    );
+    assert!(desk.seen("todo:1").await?);
+    let (did, _) = desk
+        .apply("(retract (effect :todo/toggle! @name :app.todo/flip))")
+        .await?;
+    let gone: std::collections::BTreeSet<_> = revoked(&did).into_iter().collect();
+    assert_eq!(gone, [flip, changed].into());
+    Ok(())
 }
 
 /// An `induce` given a name and no trigger is taken with a warning: a

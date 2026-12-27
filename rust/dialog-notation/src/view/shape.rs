@@ -161,8 +161,8 @@ pub enum ShapeError {
     #[error(
         "the relation holds one value a subject, and ?{0} can take several for one subject: \
          elect the greatest or the least where ?{0} is read of a relation named with a `*`, \
-         `(max ?{0})` or `(min ?{0})` in its place, or in a concept's head, and read that \
-         concept; read ?{0} of a relation \
+         `(max ?{0})` or `(min ?{0})` in its place, or in a rule's head, and read what \
+         it concludes; read ?{0} of a relation \
          that holds one value a subject; show each as a row of a spread, in markup an \
          element a row, `[:ul ... (distinct [:li ?{0}])]`, and elsewhere `[... (distinct ?{0})]`; or \
          gather them into one value, how many there are, `(count ?{0})`, or outside markup \
@@ -628,7 +628,7 @@ fn required(term: &Syntax) -> Option<Syntax> {
 }
 
 /// The field and the variable of `premise` where it reads one field
-/// optional, `(r ?x field: (:optional (:one (:text ?v))))`.
+/// optional, `(r {:of ?x :field (:optional (:one (:text ?v)))})`.
 fn optional_read(premise: &Syntax) -> Option<(String, String)> {
     let Syntax::Application(_, operand) = premise else {
         return None;
@@ -892,7 +892,7 @@ fn sends(tree: &Syntax, variable: &str) -> bool {
 }
 
 /// `value` with each handler in it, kept as the event of a template,
-/// `:on/change (todo/rename! item: ?t title: .target.value)`, as an
+/// `:on/change (todo/rename! {:item ?t :title .target.value})`, as an
 /// author writes it, `:onchange (:todo/rename! {:item ?t :title
 /// .target.value})`: what a select of a view answers, in the one form a
 /// handler is written in.
@@ -926,7 +926,7 @@ pub fn as_written(value: &Syntax) -> Syntax {
     }
 }
 
-/// A handler's event, `(todo/rename! item: ?t title: .target.value)`
+/// A handler's event, `(todo/rename! {:item ?t :title .target.value})`
 /// or the options map holding it under `:assert`, as an author writes
 /// it: `(:todo/rename! {:item ?t :title .target.value})`. What the
 /// lowering of a view's handler (`phase::view`) wrote, undone.
@@ -1418,12 +1418,66 @@ pub struct Subscription {
     /// author could write back. `None` for a select of the older
     /// spelling.
     pub said: Option<String>,
+    /// The forms after a backtick in what it asks, each with the variable
+    /// that stands in its place in `value` ([`apart`]).
+    forms: Vec<(String, Syntax)>,
 }
 
-/// The read `(domain subject name: term)` as the analyzer writes one: its
+/// `value` with a variable in place of each form after a backtick in it,
+/// which `forms` takes with the variable, and each quoted form as the value
+/// it is. What a handler invokes stays as it is.
+pub(crate) fn apart(
+    value: &Syntax,
+    forms: &mut Vec<(String, Syntax)>,
+) -> Result<Syntax, crate::Error> {
+    let mut each = |items: &[Syntax]| {
+        items
+            .iter()
+            .map(|item| apart(item, forms))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(match value {
+        form if crate::phase::is_data(form) => match crate::phase::wrapped(form, "quote") {
+            Some(held) => Syntax::Constant(held.value()?),
+            None => {
+                let name = crate::syntax::tagged("form", &forms.len().to_string());
+                forms.push((name.clone(), form.clone()));
+                Syntax::Variable(name)
+            }
+        },
+        Syntax::Tuple(items) => Syntax::Tuple(each(items)?),
+        Syntax::Map(entries) => Syntax::Map(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    let value = match key {
+                        Syntax::Reference(name) if name.starts_with("on/") => value.clone(),
+                        _ => apart(value, forms)?,
+                    };
+                    Ok((key.clone(), value))
+                })
+                .collect::<Result<_, crate::Error>>()?,
+        ),
+        // The row of a repeat, and a member that may be missing.
+        Syntax::Application(operator, operand)
+            if spread::is_rows(value) || crate::phase::option(value).is_some() =>
+        {
+            Syntax::Application(
+                operator.clone(),
+                Parameters {
+                    items: each(&operand.items)?,
+                    terms: operand.terms.clone(),
+                },
+            )
+        }
+        other => other.clone(),
+    })
+}
+
+/// The read `(domain {:of subject :name term})` as the analyzer writes one: its
 /// relation, `domain/name`, its subject and its term, the cardinality
 /// and type wrappers around it, `(:one …)`, taken off, and the layer it
-/// is read in, `(:in … at: :session)`, taken off and given beside it
+/// is read in, `(:in {:of … :at :session})`, taken off and given beside it
 /// where it names one.
 fn read_of(tree: &Syntax) -> Option<(String, &Syntax, &Syntax, Option<&Syntax>)> {
     let Syntax::Application(operator, operand) = tree else {
@@ -1484,8 +1538,8 @@ impl Shaped {
         };
         (!words.is_empty()).then(|| {
             format!(
-                ": to join on what {} gives, have a concept of what it gathers, \
-                 `(concept (?s :name/each* ?x) \u{2026})`, and gather that where it is read, {}",
+                ": to join on what {} gives, have a rule for what it gathers, \
+                 `(assert (?s :name/each* ?x) \u{2026})`, and gather that where it is read, {}",
                 each(&|word| format!("`({word} ?x)`")),
                 each(&|word| format!("`(?s :name/each* ({word} ?n))`")),
             )
@@ -1494,7 +1548,7 @@ impl Shaped {
 }
 
 /// The first relation of `shapes` that `tree` reads or writes anywhere:
-/// in a read as the engine writes one, `(app.board ?b view: ?v)`, or as
+/// in a read as the engine writes one, `(app.board {:of ?b :view ?v})`, or as
 /// a primitive fact names it, `{:the :app.board/view …}`.
 pub(crate) fn reads<'a>(tree: &Syntax, shapes: &'a BTreeMap<String, Shaped>) -> Option<&'a str> {
     relation_in(tree, &|name| {
@@ -1717,11 +1771,15 @@ impl Subscription {
                 layer: layer.to_string(),
             }));
         }
+        // A quote of a form no value says stays as it is, and fits nothing.
+        let mut forms = Vec::new();
+        let value = apart(value, &mut forms).unwrap_or_else(|_| value.clone());
         Some(Ok(Self {
             shaped: shaped.clone(),
             subject: subject.clone(),
-            value: value.clone(),
+            value,
             said: None,
+            forms,
         }))
     }
 
@@ -1735,7 +1793,7 @@ impl Subscription {
 
     /// Its answers from what `host` holds: for each subject whose value
     /// is what it asks, the read with the subject and the value put in,
-    /// `(app.board b:1 view: {…})`.
+    /// `(app.board {:of b:1 :view {…}})`.
     pub fn rows(&self, host: &ValueHost) -> Vec<Syntax> {
         let (domain, name) = self
             .shaped
@@ -1767,6 +1825,16 @@ impl Subscription {
                 };
                 if !bind(&self.value, &value, &mut bound) {
                     return None;
+                }
+                for (name, form) in &self.forms {
+                    let Some(Syntax::Constant(held)) = bound.get(name) else {
+                        return None;
+                    };
+                    for (name, part) in crate::compile::parts_of(form, held)? {
+                        if !bind(&Syntax::Variable(name), &Syntax::Constant(part), &mut bound) {
+                            return None;
+                        }
+                    }
                 }
                 let filled = answered(&self.value, &bound);
                 if let Some(relation) = &self.said {
@@ -2080,7 +2148,7 @@ fn spread_from(
     far
 }
 
-/// A read as the analyzer writes one, `(domain subject name: term)`:
+/// A read as the analyzer writes one, `(domain {:of subject :name term})`:
 /// its relation, `domain/name`, its subject and its term as written,
 /// the selector and the layer around it.
 fn read_parts(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
@@ -2105,7 +2173,7 @@ fn read_parts(tree: &Syntax) -> Option<(String, &Syntax, &Syntax)> {
 }
 
 /// The label of a wrapper the analyzer puts around a read's term,
-/// `(:one X)`, `(:in X at: :session)`, and what it wraps.
+/// `(:one X)`, `(:in {:of X :at :session})`, and what it wraps.
 fn wrapper(term: &Syntax) -> Option<(&str, &Syntax, &Parameters)> {
     let Syntax::Application(operator, inner) = term else {
         return None;
@@ -2329,14 +2397,16 @@ pub(crate) fn undetermined(
     shown.into_iter().find(|name| !fixed.contains(name))
 }
 
-/// The variables of `tree` outside any application: an aggregate,
-/// `(count ?todo)`, `(list ?title by: ?k)`, gathers its variables into
+/// The variables of `tree` outside any application but a form after a
+/// backtick, which is a value built of them: an aggregate,
+/// `(count ?todo)`, `(list ?title :by ?k)`, gathers its variables into
 /// one value a subject.
 fn bare(tree: &Syntax, into: &mut Vec<String>) {
     match tree {
         Syntax::Variable(name) => into.push(name.clone()),
         Syntax::Map(entries) => entries.iter().for_each(|(_, value)| bare(value, into)),
         Syntax::Tuple(items) => items.iter().for_each(|item| bare(item, into)),
+        form if crate::phase::is_data(form) => form.variables(into),
         _ => {}
     }
 }
@@ -2344,6 +2414,7 @@ fn bare(tree: &Syntax, into: &mut Vec<String>) {
 /// Whether `tree` holds an election, `(max ?x)` or `(min ?x)`.
 fn elects(tree: &Syntax) -> bool {
     match tree {
+        form if crate::phase::is_data(form) => false,
         Syntax::Application(operator, operand) => {
             matches!(&**operator, Syntax::Reference(word) if word == "max" || word == "min")
                 || operand.items.iter().any(elects)
@@ -3177,11 +3248,11 @@ mod tests {
         let shaped = shaped(
             "{:name ?bn :lists [... (distinct {:name ?ln :cards [... (distinct {:title ?ct})]})]}",
             &[
-                "(board ?b name: (:one ?bn))",
-                "(list ?l board: (:one ?b))",
-                "(list ?l name: (:one ?ln))",
-                "(card ?c list: (:one ?l))",
-                "(card ?c title: (:one ?ct))",
+                "(board {:of ?b :name (:one ?bn)})",
+                "(list {:of ?l :board (:one ?b)})",
+                "(list {:of ?l :name (:one ?ln)})",
+                "(card {:of ?c :list (:one ?l)})",
+                "(card {:of ?c :title (:one ?ct)})",
             ],
         )
         .unwrap();
@@ -3208,9 +3279,9 @@ mod tests {
         let shaped = shaped(
             "{:titles [... (distinct ?title)]}",
             &[
-                "(board ?b name: (:one _))",
-                "(todo ?t board: (:one ?b))",
-                "(todo ?t title: (:one ?title))",
+                "(board {:of ?b :name (:one _)})",
+                "(todo {:of ?t :board (:one ?b)})",
+                "(todo {:of ?t :title (:one ?title)})",
             ],
         )
         .unwrap();
@@ -3218,9 +3289,9 @@ mod tests {
         let shaped = shaped_with(
             "{:titles [... (distinct ?title)]}",
             &[
-                "(board ?b name: (:one _))",
-                "(todo ?t board: (:one ?b))",
-                "(todo ?t title: (:many ?title))",
+                "(board {:of ?b :name (:one _)})",
+                "(todo {:of ?t :board (:one ?b)})",
+                "(todo {:of ?t :title (:many ?title)})",
             ],
             &|_| false,
         )
@@ -3231,9 +3302,9 @@ mod tests {
         let shaped = shaped_with(
             "{:titles [... (distinct ?title)]}",
             &[
-                "(board ?b name: (:one _))",
-                "(todo ?t board: (:one ?b))",
-                "(todo ?t title: (:many ?title))",
+                "(board {:of ?b :name (:one _)})",
+                "(todo {:of ?t :board (:one ?b)})",
+                "(todo {:of ?t :title (:many ?title)})",
             ],
             &|relation| relation == "todo/title",
         )
@@ -3247,10 +3318,10 @@ mod tests {
         let shaped = shaped(
             "{:todos [... (distinct {:done ?d :open ?u})]}",
             &[
-                "(board ?b name: (:one _))",
-                "(todo ?t board: (:one ?b))",
-                "(todo ?t done: (:one ?d))",
-                "(:boolean-not ?d is: ?u)",
+                "(board {:of ?b :name (:one _)})",
+                "(todo {:of ?t :board (:one ?b)})",
+                "(todo {:of ?t :done (:one ?d)})",
+                "(:boolean-not {:of ?d :is ?u})",
             ],
         )
         .unwrap();
@@ -3265,9 +3336,9 @@ mod tests {
         let shaped = shaped(
             "{:items [... {?k ?title}]}",
             &[
-                "(board ?b name: (:one _))",
-                "(board ?b item: (:entry (:one (:entity ?t)) key: ?k))",
-                "(todo ?t title: (:one ?title))",
+                "(board {:of ?b :name (:one _)})",
+                "(board {:of ?b :item (:entry {:of (:one (:entity ?t)) :key ?k})})",
+                "(todo {:of ?t :title (:one ?title)})",
             ],
         )
         .unwrap();
@@ -3278,10 +3349,10 @@ mod tests {
     #[test]
     fn it_refuses_a_keyed_spread_two_entries_would_order() {
         let entries = [
-            "(board ?b name: (:one _))",
-            "(board ?b item: (:entry (:one (:entity ?t)) key: ?k))",
-            "(board ?b pin: (:entry (:one (:entity ?t)) key: ?p))",
-            "(todo ?t title: (:one ?title))",
+            "(board {:of ?b :name (:one _)})",
+            "(board {:of ?b :item (:entry {:of (:one (:entity ?t)) :key ?k})})",
+            "(board {:of ?b :pin (:entry {:of (:one (:entity ?t)) :key ?p})})",
+            "(todo {:of ?t :title (:one ?title)})",
         ];
         let refused = shaped("{:items [... {?k ?title}]}", &entries).unwrap_err();
         assert!(matches!(refused, ShapeError::Ordered(_)), "{refused}");
@@ -3295,14 +3366,14 @@ mod tests {
     /// subject must determine.
     #[test]
     fn it_refuses_a_root_hole_its_subject_does_not_determine() {
-        let refused = shaped("{:name ?n}", &["(board ?b name: (:many ?n))"]).unwrap_err();
+        let refused = shaped("{:name ?n}", &["(board {:of ?b :name (:many ?n)})"]).unwrap_err();
         assert!(
             matches!(&refused, ShapeError::Undetermined(hole) if hole == "n"),
             "{refused}"
         );
         shaped_with(
             "{:name ?n}",
-            &["(board ?b name: (:many ?n))"],
+            &["(board {:of ?b :name (:many ?n)})"],
             &|relation| relation == "board/name",
         )
         .unwrap();
@@ -3313,13 +3384,13 @@ mod tests {
         let shaped = shaped(
             "{:cards [... (distinct {:title ?ct :items [... (distinct ?it)] :tags [... (distinct ?gt)]})]}",
             &[
-                "(board ?b name: (:one _))",
-                "(card ?c board: (:one ?b))",
-                "(card ?c title: (:one ?ct))",
-                "(item ?i card: (:one ?c))",
-                "(item ?i text: (:one ?it))",
-                "(tag ?g card: (:one ?c))",
-                "(tag ?g text: (:one ?gt))",
+                "(board {:of ?b :name (:one _)})",
+                "(card {:of ?c :board (:one ?b)})",
+                "(card {:of ?c :title (:one ?ct)})",
+                "(item {:of ?i :card (:one ?c)})",
+                "(item {:of ?i :text (:one ?it)})",
+                "(tag {:of ?g :card (:one ?c)})",
+                "(tag {:of ?g :text (:one ?gt)})",
             ],
         )
         .unwrap();
@@ -3340,10 +3411,10 @@ mod tests {
     #[test]
     fn it_reads_a_premise_between_two_repeats_beside_each_other_in_each() {
         let premises = [
-            "(board ?b name: (:one _))",
-            "(item ?i text: (:one ?it))",
-            "(tag ?g text: (:one ?gt))",
-            "(item ?i tag: (:one ?g))",
+            "(board {:of ?b :name (:one _)})",
+            "(item {:of ?i :text (:one ?it)})",
+            "(tag {:of ?g :text (:one ?gt)})",
+            "(item {:of ?i :tag (:one ?g)})",
         ];
         let shaped = shaped(
             "{:items [... (distinct ?it)] :tags [... (distinct ?gt)]}",
@@ -3361,16 +3432,19 @@ mod tests {
         let shaped = shaped(
             "{:a [... (distinct ?t)] :b [... (distinct ?t)]}",
             &[
-                "(board ?b name: (:one _))",
-                "(board ?b item: (:many ?x))",
-                "(item ?x title: (:one ?t))",
+                "(board {:of ?b :name (:one _)})",
+                "(board {:of ?b :item (:many ?x)})",
+                "(item {:of ?x :title (:one ?t)})",
             ],
         )
         .unwrap();
-        assert_eq!(read(&shaped, 0), ["(board ?b name: (:one _))"]);
+        assert_eq!(read(&shaped, 0), ["(board {:of ?b :name (:one _)})"]);
         assert_eq!(
             read(&shaped, 1),
-            ["(board ?b item: (:many ?x))", "(item ?x title: (:one ?t))"]
+            [
+                "(board {:of ?b :item (:many ?x)})",
+                "(item {:of ?x :title (:one ?t)})"
+            ]
         );
         assert_eq!(read(&shaped, 2), read(&shaped, 1));
         assert_eq!(shaped.parts[1].identity, ["x"]);
@@ -3384,16 +3458,16 @@ mod tests {
         let shaped = shaped(
             "{:name ?bn :lists [... (distinct {:name ?ln :cards [... (distinct {:title ?ct :items [... (distinct {:text ?it :done ?id})] :tags [... (distinct {:tag ?gt})]})]})]}",
             &[
-                "(board ?b name: (:one ?bn))",
-                "(list ?l board: (:one ?b))",
-                "(list ?l name: (:one ?ln))",
-                "(card ?c list: (:one ?l))",
-                "(card ?c title: (:one ?ct))",
-                "(item ?i card: (:one ?c))",
-                "(item ?i text: (:one ?it))",
-                "(item ?i done: (:one ?id))",
-                "(tag ?g card: (:one ?c))",
-                "(tag ?g text: (:one ?gt))",
+                "(board {:of ?b :name (:one ?bn)})",
+                "(list {:of ?l :board (:one ?b)})",
+                "(list {:of ?l :name (:one ?ln)})",
+                "(card {:of ?c :list (:one ?l)})",
+                "(card {:of ?c :title (:one ?ct)})",
+                "(item {:of ?i :card (:one ?c)})",
+                "(item {:of ?i :text (:one ?it)})",
+                "(item {:of ?i :done (:one ?id)})",
+                "(tag {:of ?g :card (:one ?c)})",
+                "(tag {:of ?g :text (:one ?gt)})",
             ],
         )
         .unwrap();
@@ -3413,7 +3487,7 @@ mod tests {
     fn it_refuses_a_repeat_no_premise_reads() {
         let refused = shaped(
             "{:items [... (distinct ?it)]}",
-            &["(board ?b name: (:one _))"],
+            &["(board {:of ?b :name (:one _)})"],
         )
         .unwrap_err();
         assert!(matches!(refused, ShapeError::Unread(_)), "{refused}");
@@ -3427,20 +3501,26 @@ mod tests {
         let shaped = shaped(
             "{:name ?n :items [... (distinct ?it)]}",
             &[
-                "(board ?b owner: (:one ?o))",
-                "(user ?o name: (:one ?n))",
-                "(item ?i owner: (:one ?o))",
-                "(item ?i text: (:one ?it))",
+                "(board {:of ?b :owner (:one ?o)})",
+                "(user {:of ?o :name (:one ?n)})",
+                "(item {:of ?i :owner (:one ?o)})",
+                "(item {:of ?i :text (:one ?it)})",
             ],
         )
         .unwrap();
         assert_eq!(
             read(&shaped, 0),
-            ["(board ?b owner: (:one ?o))", "(user ?o name: (:one ?n))"]
+            [
+                "(board {:of ?b :owner (:one ?o)})",
+                "(user {:of ?o :name (:one ?n)})"
+            ]
         );
         assert_eq!(
             read(&shaped, 1),
-            ["(item ?i owner: (:one ?o))", "(item ?i text: (:one ?it))"]
+            [
+                "(item {:of ?i :owner (:one ?o)})",
+                "(item {:of ?i :text (:one ?it)})"
+            ]
         );
         assert_eq!(shaped.parts[1].identity, ["i"]);
     }
@@ -3453,17 +3533,20 @@ mod tests {
         let shaped = shaped(
             "{:owner ?n :items [... (distinct ?x)]}",
             &[
-                "(board ?b owner: (:one ?o))",
-                "(user ?o name: (:one ?n))",
-                "(user ?o item: (:many ?x))",
+                "(board {:of ?b :owner (:one ?o)})",
+                "(user {:of ?o :name (:one ?n)})",
+                "(user {:of ?o :item (:many ?x)})",
             ],
         )
         .unwrap();
         assert_eq!(
             read(&shaped, 0),
-            ["(board ?b owner: (:one ?o))", "(user ?o name: (:one ?n))"]
+            [
+                "(board {:of ?b :owner (:one ?o)})",
+                "(user {:of ?o :name (:one ?n)})"
+            ]
         );
-        assert_eq!(read(&shaped, 1), ["(user ?o item: (:many ?x))"]);
+        assert_eq!(read(&shaped, 1), ["(user {:of ?o :item (:many ?x)})"]);
         assert_eq!(identities(&shaped), [vec!["b"], vec!["x"]]);
     }
 
@@ -3473,9 +3556,9 @@ mod tests {
         let shaped = shaped(
             "{:items [... (distinct ?it)]}",
             &[
-                "(board ?b open: (:one true))",
-                "(item ?i board: (:one ?b))",
-                "(item ?i text: (:one ?it))",
+                "(board {:of ?b :open (:one true)})",
+                "(item {:of ?i :board (:one ?b)})",
+                "(item {:of ?i :text (:one ?it)})",
             ],
         )
         .unwrap();
@@ -3490,14 +3573,17 @@ mod tests {
     fn it_refuses_a_repeat_written_as_the_retired_form() {
         for value in [
             "{:items (... ?it)}",
-            "{:items (... ?it key: ?i)}",
-            "{:items (... ?it by: ?it)}",
-            "{:items (... {:text ?it} key: ?i)}",
-            "{:items (... text: ?it)}",
+            "{:items (... {:of ?it :key ?i})}",
+            "{:items (... {:of ?it :by ?it})}",
+            "{:items (... {:of {:text ?it} :key ?i})}",
+            "{:items (... {:text ?it})}",
         ] {
             let refused = shaped(
                 value,
-                &["(board ?b name: (:one _))", "(item ?i text: (:one ?it))"],
+                &[
+                    "(board {:of ?b :name (:one _)})",
+                    "(item {:of ?i :text (:one ?it)})",
+                ],
             )
             .unwrap_err();
             assert!(
@@ -3513,13 +3599,13 @@ mod tests {
     #[test]
     fn it_refuses_a_keyed_spread_whose_key_is_an_entity() {
         for item in [
-            "(board ?b item: (:entry (:one (:entity ?t)) key: ?k))",
-            "(todo ?t board: (:one ?b))",
+            "(board {:of ?b :item (:entry {:of (:one (:entity ?t)) :key ?k})})",
+            "(todo {:of ?t :board (:one ?b)})",
         ] {
             let premises = [
-                "(board ?b name: (:one _))",
+                "(board {:of ?b :name (:one _)})",
                 item,
-                "(todo ?t title: (:one ?title))",
+                "(todo {:of ?t :title (:one ?title)})",
             ];
             let refused = shaped("{:items [... {?t ?title}]}", &premises).unwrap_err();
             assert!(
@@ -3538,10 +3624,10 @@ mod tests {
         let shaped = shaped_with(
             "{:items [... {?p ?title}]}",
             &[
-                "(board ?b name: (:one _))",
-                "(board ?b todo: (:many (:entity ?t)))",
-                "(todo ?t position: (:one ?p))",
-                "(todo ?t title: (:one ?title))",
+                "(board {:of ?b :name (:one _)})",
+                "(board {:of ?b :todo (:many (:entity ?t))})",
+                "(todo {:of ?t :position (:one ?p)})",
+                "(todo {:of ?t :title (:one ?title)})",
             ],
             &|relation| relation == "todo/position" || relation == "todo/title",
         )
@@ -3559,17 +3645,17 @@ mod tests {
             shaped(
                 "{:items [... {?p ?title}]}",
                 &[
-                    "(board ?b name: (:one _))",
-                    "(board ?b todo: (:many (:entity ?t)))",
+                    "(board {:of ?b :name (:one _)})",
+                    "(board {:of ?b :todo (:many (:entity ?t))})",
                     by,
-                    "(todo ?t title: (:one ?title))",
+                    "(todo {:of ?t :title (:one ?title)})",
                 ],
             )
         };
-        let shaped = rows("(todo ?t tag: (:many ?p))").unwrap();
+        let shaped = rows("(todo {:of ?t :tag (:many ?p)})").unwrap();
         assert_eq!(shaped.parts[1].identity, ["t", "p"]);
         assert_eq!(shaped.parts[1].order, ["p"]);
-        let refused = rows("(board ?b position: (:one ?p))").unwrap_err();
+        let refused = rows("(board {:of ?b :position (:one ?p)})").unwrap_err();
         assert!(
             matches!(&refused, ShapeError::Unkeyed(_, key) if key == "p"),
             "{refused}"
@@ -3584,9 +3670,9 @@ mod tests {
         let shaped = shaped(
             "{:items [... (distinct ?title)]}",
             &[
-                "(board ?b name: (:one _))",
-                "(board ?b item: (:entry (:one (:entity ?t)) key: ?k))",
-                "(todo ?t title: (:one ?title))",
+                "(board {:of ?b :name (:one _)})",
+                "(board {:of ?b :item (:entry {:of (:one (:entity ?t)) :key ?k})})",
+                "(todo {:of ?t :title (:one ?title)})",
             ],
         )
         .unwrap();
@@ -3601,10 +3687,10 @@ mod tests {
         let shaped = shaped(
             "{:items [... (distinct {:text ?it :done ?id})]}",
             &[
-                "(board ?b name: (:one _))",
-                "(item ?i board: (:one ?b))",
-                "(item ?i text: (:one ?it))",
-                "(item ?i done: (:one ?id))",
+                "(board {:of ?b :name (:one _)})",
+                "(item {:of ?i :board (:one ?b)})",
+                "(item {:of ?i :text (:one ?it)})",
+                "(item {:of ?i :done (:one ?id)})",
             ],
         )
         .unwrap();
@@ -3622,7 +3708,7 @@ mod tests {
     fn it_refuses_a_root_hole_no_premise_binds() {
         let refused = shaped(
             "{:name ?n :items [... (distinct ?it)]}",
-            &["(item ?i text: (:one ?it))"],
+            &["(item {:of ?i :text (:one ?it)})"],
         )
         .unwrap_err();
         assert!(

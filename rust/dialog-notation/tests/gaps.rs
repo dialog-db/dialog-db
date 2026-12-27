@@ -36,10 +36,10 @@ async fn submit(notebook: &mut Notebook, text: &str) -> Result<()> {
 /// Items by title, a rule deriving a keyed collection of them keyed by
 /// title, and a rule reading an entry of that collection in its body.
 const DERIVED_KEYED: &str = r#"
-    (claim (:item/title text) :app.item/title)
-    (claim (:list/at {text entity}) {:the :app.list.at :cardinality :one})
-    (deduce (list:1 :list/at {?title ?item}) (?item :item/title ?title))
-    (concept (?item :item/listed {:key ?key})
+    (claim :item/title :the app.item/title :as text)
+    (claim :list/at :the app.list.at :as {text entity})
+    (assert (list:1 :list/at {?title ?item}) (?item :item/title ?title))
+    (assert (?item :item/listed {:key ?key})
       (list:1 :list/at {?key ?item}))"#;
 
 /// A keyed collection a rule derives is read by a select, and by another
@@ -59,16 +59,16 @@ async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<(
     assert_eq!(
         rows(&mut notebook, "(select (list:1 :list/at {?key ?item}))").await?,
         [
-            "(app.list.at list:1 Apples: item:a)",
-            "(app.list.at list:1 Bread: item:b)"
+            "(app.list.at {:of list:1 :Apples item:a})",
+            "(app.list.at {:of list:1 :Bread item:b})"
         ],
         "the select reads what the rule derives"
     );
     assert_eq!(
         rows(&mut notebook, "(select (?item :item/listed {:key ?key}))").await?,
         [
-            r#"(concept.item item:a listed: {:key "Apples"})"#,
-            r#"(concept.item item:b listed: {:key "Bread"})"#
+            r#"(concept.item {:of item:a :listed {:key "Apples"}})"#,
+            r#"(concept.item {:of item:b :listed {:key "Bread"}})"#
         ],
         "another rule's body reads what the rule derives"
     );
@@ -79,11 +79,11 @@ async fn it_reads_a_derived_keyed_collection_in_another_rules_body() -> Result<(
 /// record; and a concept of the items whose record says no flag, by
 /// `unless` over a read of that record.
 const UNLESS_RECORD: &str = r#"
-    (claim (:item/title text) :app.item/title)
-    (claim (:item/flag boolean) :app.item/flag)
-    (concept (?item :item/flagged {:on ?on})
+    (claim :item/title :the app.item/title :as text)
+    (claim :item/flag :the app.item/flag :as boolean)
+    (assert (?item :item/flagged {:on ?on})
       (?item :item/flag ?on))
-    (concept (?item :item/plain {:title ?title})
+    (assert (?item :item/plain {:title ?title})
       (?item :item/title ?title)
       (unless (?item :item/flagged {:on true})))"#;
 
@@ -112,8 +112,8 @@ async fn it_reads_unless_over_a_concepts_record() -> Result<()> {
         )
         .await?,
         [
-            r#"(concept.item item:b plain: {:title "Bread"})"#,
-            r#"(concept.item item:c plain: {:title "Cheese"})"#
+            r#"(concept.item {:of item:b :plain {:title "Bread"}})"#,
+            r#"(concept.item {:of item:c :plain {:title "Cheese"}})"#
         ]
     );
     Ok(())
@@ -146,19 +146,21 @@ async fn it_reads_unless_over_a_concepts_record_with_a_free_field() -> Result<()
             "(select (?item :item/plain {:title ?title}))"
         )
         .await?,
-        [r#"(concept.item item:c plain: {:title "Cheese"})"#]
+        [r#"(concept.item {:of item:c :plain {:title "Cheese"}})"#]
     );
     Ok(())
 }
 
 /// Two plain definitions of one unstarred concept, as A1 writes them.
 const IMPORTED: &str = r#"
-    (concept (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))"#;
+    (claim :doc/card :the app.doc/card :as {:title text})
+    (assert (?d :doc/card {:title ?t}) (?d :doc/imported-title ?t))"#;
 const EDITED: &str = r#"
-    (concept (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))"#;
+    (claim :doc/card :the app.doc/card :as {:title text})
+    (assert (?d :doc/card {:title ?t}) (?d :doc/edited-title ?t))"#;
 const TITLES: &str = r#"
-    (claim (:doc/imported-title text) :app.doc/imported-title)
-    (claim (:doc/edited-title text) :app.doc/edited-title)"#;
+    (claim :doc/imported-title :the app.doc/imported-title :as text)
+    (claim :doc/edited-title :the app.doc/edited-title :as text)"#;
 
 /// The card a select answers.
 const CARD: &str = "(select (?d :doc/card {:title ?t}))";

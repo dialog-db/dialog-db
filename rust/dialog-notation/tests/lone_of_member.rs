@@ -41,7 +41,7 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Result<Error> {
 
 #[dialog_common::test]
 async fn it_stores_a_record_of_one_of_member_as_written() -> Result<()> {
-    let mut notebook = declared("(claim (:app/sum {:of integer}) :demo.app/sum)").await?;
+    let mut notebook = declared("(claim :app/sum :the demo.app/sum :as {:of integer})").await?;
     notebook.submit("(assert (:app/sum {:of 3}))").await?;
     notebook.submit("(assert (t:1 :app/sum {:of 4}))").await?;
     assert_eq!(
@@ -63,7 +63,7 @@ async fn it_stores_a_record_of_one_of_member_as_written() -> Result<()> {
 /// Under a claim of a number the record is refused, and is not the number.
 #[dialog_common::test]
 async fn it_refuses_the_record_where_its_member_would_stand() -> Result<()> {
-    let mut notebook = declared("(claim (:app/sum integer) :demo.app/sum)").await?;
+    let mut notebook = declared("(claim :app/sum :the demo.app/sum :as integer)").await?;
     let error = refused(&mut notebook, "(assert (:app/sum {:of 3}))").await?;
     assert!(
         matches!(&error, Error::Refused(said) if said.contains("{:of 3} where integer stands")),
@@ -76,7 +76,7 @@ async fn it_refuses_the_record_where_its_member_would_stand() -> Result<()> {
 /// The record and what it holds are two values, whatever the depth.
 #[dialog_common::test]
 async fn it_tells_the_record_from_its_member() -> Result<()> {
-    let mut notebook = declared("(claim (:app/sum any) :demo.app/sum)").await?;
+    let mut notebook = declared("(claim :app/sum :the demo.app/sum :as any)").await?;
     for value in ["{:of 4}", "4", "{:of {:of 1}}", "{:of 1}", "{:by 2 :of 4}"] {
         notebook
             .submit(&format!("(assert (:app/sum {value}))"))
@@ -93,8 +93,8 @@ async fn it_tells_the_record_from_its_member() -> Result<()> {
 #[dialog_common::test]
 async fn it_sends_and_receives_the_record() -> Result<()> {
     let mut notebook = declared(
-        "(claim (:app/sum {:of integer}) :demo.app/sum)
-         (claim (:app/told* integer) :demo.app/told)
+        "(claim :app/sum :the demo.app/sum :as {:of integer})
+         (claim :app/told* :the demo.app/told :as integer)
          (effect (_ :app/sum! {:of ?v}) @name :app/tell (assert (t:9 :app/told* ?v)))",
     )
     .await?;
@@ -107,10 +107,10 @@ async fn it_sends_and_receives_the_record() -> Result<()> {
 #[dialog_common::test]
 async fn it_concludes_and_writes_the_record_in_a_rule() -> Result<()> {
     let mut notebook = declared(
-        "(claim (:app/n integer) :demo.app/n)
-         (claim (:app/two {:of integer}) :demo.app/two)
-         (claim (:app/sum {:of integer}) :demo.app/sum)
-         (deduce (?t :app/two {:of ?n}) (?t :app/n ?n))
+        "(claim :app/n :the demo.app/n :as integer)
+         (claim :app/two :the demo.app/two :as {:of integer})
+         (claim :app/sum :the demo.app/sum :as {:of integer})
+         (assert (?t :app/two {:of ?n}) (?t :app/n ?n))
          (induce {:when #{(?t :app/n ?n)} :assert #{(:app/sum {:of ?n})}})",
     )
     .await?;
@@ -124,7 +124,7 @@ async fn it_concludes_and_writes_the_record_in_a_rule() -> Result<()> {
 /// where it is given one, and takes the record apart.
 #[dialog_common::test]
 async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
-    let claims = "(claim (:app/sum any) :demo.app/sum)";
+    let claims = "(claim :app/sum :the demo.app/sum :as any)";
     for (pattern, template, call, stored) in [
         (
             "(app/keep ?v)",
@@ -150,17 +150,17 @@ async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
             "(app/keep (:app/sum {:of 3}))",
             "{:by 3}",
         ),
-        // Of a word, it is the call with one part, as written.
+        // Of a word it is the struct too, as written.
         (
             "(app/keep (?w {:of ?v}))",
             "(assert (:app/sum {:by ?v}))",
-            "(app/keep (todo 3))",
+            "(app/keep (todo {:of 3}))",
             "{:by 3}",
         ),
     ] {
         let mut notebook = declared(claims).await?;
         let text = format!(
-            "(deduce (?f :syntax-expansion* `{template}) (?f :syntax-form `{pattern})) {call}"
+            "(assert (?f :syntax-expansion* `{template}) (?f :syntax-form `{pattern})) {call}"
         );
         notebook
             .submit(&text)
@@ -174,13 +174,13 @@ async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
 /// What a rule about syntax with `pattern` and `template` makes of `call`:
 /// the values stored, or `None` where the call is refused.
 async fn made(pattern: &str, template: &str, call: &str) -> Result<Option<Vec<String>>> {
-    let mut notebook = declared("(claim (:app/sum any) :demo.app/sum)").await?;
+    let mut notebook = declared("(claim :app/sum :the demo.app/sum :as any)").await?;
     for rule in [
-        format!("(deduce (?f :syntax-expansion* `{template}) (?f :syntax-form `{pattern}))"),
-        "(deduce (?f :syntax-expansion* `(assert (:app/sum {:by ?v})))
+        format!("(assert (?f :syntax-expansion* `{template}) (?f :syntax-form `{pattern}))"),
+        "(assert (?f :syntax-expansion* `(assert (:app/sum {:by ?v})))
                  (?f :syntax-form `(app/put ?v)))"
             .to_string(),
-        "(deduce (?f :syntax-expansion* `(assert (:app/sum {:in ?v})))
+        "(assert (?f :syntax-expansion* `(assert (:app/sum {:in ?v})))
                  (?f :syntax-form `(app/take (:app/sum {:of ?v}))))"
             .to_string(),
     ] {
@@ -196,8 +196,8 @@ async fn made(pattern: &str, template: &str, call: &str) -> Result<Option<Vec<St
 }
 
 /// Whether a pattern's head is `_`, a variable the rule names once or one it
-/// names again, `(?w {:of ?v})` takes the record of a relation and the one
-/// part of a word, and not the bare value of a relation.
+/// names again, `(?w {:of ?v})` takes the struct a relation or a word is
+/// applied to, and not the bare part of either.
 #[dialog_common::test]
 async fn it_takes_the_record_whatever_the_head_is_called() -> Result<()> {
     let stores = "(assert (:app/sum {:by ?v}))";
@@ -215,7 +215,7 @@ async fn it_takes_the_record_whatever_the_head_is_called() -> Result<()> {
             ("(app/keep (:app/sum 3))", false, false),
             ("(app/keep (:app/sum {:by 3}))", false, false),
             ("(app/keep (:app/sum {:by 1 :of 3}))", false, false),
-            ("(app/keep (app/put 3))", true, true),
+            ("(app/keep (app/put 3))", true, false),
             ("(app/keep (app/put {:of 3}))", true, true),
         ] {
             // What the template makes of a head of the other kind is no form.
@@ -234,44 +234,59 @@ async fn it_takes_the_record_whatever_the_head_is_called() -> Result<()> {
     Ok(())
 }
 
-/// In a call that takes more parts by `...` the pattern stands as elsewhere.
-/// In a set, or after `...`, where one pattern tells every part, it cannot say
-/// both, and the rule is refused when it is written.
+/// In a call that takes more parts by `...`, in a set and after `...` the
+/// pattern says what it says elsewhere.
 #[dialog_common::test]
-async fn it_refuses_a_call_of_one_of_part_that_each_part_is_told_by() -> Result<()> {
+async fn it_tells_each_part_by_a_call_of_one_of_part() -> Result<()> {
     let stores = "(assert (:app/sum {:by ?v}))";
-    for call in ["(app/keep (:app/sum {:of 3}) 4)", "(app/keep (todo 3) 4)"] {
+    for call in [
+        "(app/keep (:app/sum {:of 3}) 4)",
+        "(app/keep (todo {:of 3}) 4)",
+    ] {
         let stored = made("(app/keep (?w {:of ?v}) ... ?rest)", stores, call).await?;
         assert_eq!(stored, Some(vec!["{:by 3}".to_string()]), "{call}");
     }
-    for pattern in [
-        "(app/keep ... (?w {:of ?v}))",
-        "(app/keep #{... (?w {:of ?v})})",
-        "(app/keep ... (_ {:of ?v}))",
+    let one = "(assert (:app/sum {:by 1}))";
+    for (pattern, call, taken) in [
+        (
+            "(app/keep ... (?w {:of ?v}))",
+            "(app/keep (:app/sum {:of 3}) (todo {:of 4}))",
+            true,
+        ),
+        (
+            "(app/keep ... (?w {:of ?v}))",
+            "(app/keep (:app/sum {:of 3}) (todo 4))",
+            false,
+        ),
+        (
+            "(app/keep ... (_ {:of ?v}))",
+            "(app/keep (todo {:of 4}))",
+            true,
+        ),
+        (
+            "(app/keep #{... (?w {:of ?v})})",
+            "(app/keep #{(todo {:of 3}) (:app/sum {:of 4})})",
+            true,
+        ),
+        (
+            "(app/keep #{... (?w {:of ?v})})",
+            "(app/keep #{(todo {:of 3}) (:app/sum 4)})",
+            false,
+        ),
     ] {
-        let rule = format!(
-            "(deduce (?f :syntax-expansion* `(assert (:app/sum {{:by 1}})))
-                     (?f :syntax-form `{pattern}))"
-        );
-        let mut notebook = declared("(claim (:app/sum any) :demo.app/sum)").await?;
-        let error = match notebook.submit(&rule).await {
-            Ok(_) => panic!("{rule} is accepted"),
-            Err(error) => error,
-        };
-        assert!(
-            matches!(error.downcast_ref(), Some(Error::Refused(why)) if why.contains("one part `:of`")),
-            "{rule}: {error:#}"
-        );
+        let stored = made(pattern, one, call).await?;
+        let expected = taken.then(|| vec!["{:by 1}".to_string()]);
+        assert_eq!(stored, expected, "{call} by {pattern}");
     }
     Ok(())
 }
 
 /// A template headed by a variable is the call its text would be with the
-/// head written out: of a word, `(app/put 3)`, and of a relation the record.
+/// head written out: a word's and a relation's both hold the struct.
 #[dialog_common::test]
 async fn it_fills_the_head_of_a_call_of_one_of_part() -> Result<()> {
     for (template, call, stored) in [
-        ("(?w {:of ?v})", "(app/keep app/put 3)", "{:by 3}"),
+        ("(?w {:of ?v})", "(app/keep app/put 3)", "{:by {:of 3}}"),
         (
             "(app/take (?w {:of ?v}))",
             "(app/keep :app/sum 3)",
@@ -291,7 +306,7 @@ fn it_prints_the_record_as_it_reads() -> Result<()> {
     for (text, printed) in [
         ("(:app/sum {:of 3})", "(:app/sum {:of 3})"),
         ("(:app/sum 3)", "(:app/sum 3)"),
-        ("(todo {:of 3})", "(todo 3)"),
+        ("(todo {:of 3})", "(todo {:of 3})"),
     ] {
         let read = parse(text)?;
         let said = read[0].to_string();
