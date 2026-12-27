@@ -11,7 +11,7 @@
 //!   seen, so the common case reads one envelope no matter how many
 //!   delegations are retained;
 //! - an **indirect** candidate is deferred until every direct candidate of
-//!   the hop has been tried, preserving the direct-first preference of the
+//!   the level has been tried, preserving the direct-first preference of the
 //!   certificate-store walk;
 //! - a candidate whose subject, command cover, or validity window already
 //!   fails on the facts is skipped without touching its envelope;
