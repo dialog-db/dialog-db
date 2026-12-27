@@ -16,7 +16,7 @@ use dialog_notation::compiler::check;
 use dialog_notation::live::Live;
 use dialog_notation::phase::Words;
 use dialog_notation::supplied::supply;
-use dialog_notation::{Analyzer, Applied, ApplyError, Error, Query, Segment, Step, apply, parse};
+use dialog_notation::{Analyzer, Applied, ApplyError, Error, Query, Step, apply, parse};
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_peer::{Peer, Session};
 use dialog_query::error::{EvaluationError, TypeError};

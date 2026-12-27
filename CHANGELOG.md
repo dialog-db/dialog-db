@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### The short `deduce` is refused, and `concept` is warned of
 
-For [#1625](https://github.com/dialog-db/dialog-db/issues/1625) and
+[#2045](https://github.com/dialog-db/dialog-db/pull/2045), for
+[#1625](https://github.com/dialog-db/dialog-db/issues/1625) and
 [#1982](https://github.com/dialog-db/dialog-db/issues/1982).
 
 A rule has one short form, `(assert HEAD premise…)`, and one written out,

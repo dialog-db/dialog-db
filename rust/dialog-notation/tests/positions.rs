@@ -32,21 +32,31 @@ fn rules() -> Result<Vec<(String, Vec<String>)>> {
     }
     let mut rules = Vec::new();
     for form in parse(NOTEBOOK)? {
-        let (Some("assert"), Some(operand)) = (form.applies(), form.operand()) else {
+        let (Some("assert" | "deduce"), Some(operand)) = (form.applies(), form.operand()) else {
             continue;
         };
-        let Some((head, premises)) = operand.items.split_first() else {
-            continue;
+        let (concluded, read) = match operand.items.as_slice() {
+            // A rule written as a map, what it concludes under `:assert`.
+            [Syntax::Map(entries)] => {
+                let of = |part: &str| -> Vec<String> {
+                    entries
+                        .iter()
+                        .filter(|(key, _)| key.as_label() == Some(part))
+                        .flat_map(|(_, value)| relations(value))
+                        .collect()
+                };
+                (of("assert"), of("when"))
+            }
+            // With no premise it writes a fact, and is no rule.
+            [_] | [] => continue,
+            [head, premises @ ..] => (
+                relations(head),
+                premises.iter().flat_map(relations).collect(),
+            ),
         };
-        let Some(concluded) = relations(head).into_iter().next() else {
-            continue;
-        };
-        // With no premise it writes a fact, and is no rule.
-        if premises.is_empty() {
-            continue;
+        if let Some(concluded) = concluded.into_iter().next() {
+            rules.push((concluded, read));
         }
-        let read = premises.iter().flat_map(relations).collect();
-        rules.push((concluded, read));
     }
     Ok(rules)
 }
