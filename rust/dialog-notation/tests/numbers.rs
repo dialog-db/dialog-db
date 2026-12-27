@@ -41,16 +41,16 @@ use session::Notebook;
 const NUMBERS: &str = r#"
 (claim :app/title :the demo.app/title :as text)
 (claim :app/page :the demo.app/page :as {:html any})
-(claim :board/num* :the demo.board/num :as natural)
+(claim :board/num :the demo.board/num :as natural)
 (claim :board/int :the demo.board/int :as integer)
 (claim :board/flt :the demo.board/flt :as float)
 (claim :board/n8 :the demo.board/n8 :as natural8)
-(claim :board/score* :the demo.board/score :as text)
+(claim :board/score :the demo.board/score :as text)
 (claim :app/n :the demo.app/n :as {:n natural})
 (claim :app/n8 :the demo.app/n8 :as {:n natural8})
 (claim :app/i :the demo.app/i :as {:n integer})
 (claim :app/f :the demo.app/f :as {:n float})
-(claim :got/v* :the demo.got/v :as any)"#;
+(claim :got/v :the demo.got/v :as any)"#;
 
 /// The refusals of `document` checked whole after [`NUMBERS`].
 fn refusals(document: &str) -> Vec<Error> {

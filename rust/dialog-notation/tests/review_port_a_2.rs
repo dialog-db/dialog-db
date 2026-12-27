@@ -34,9 +34,9 @@ const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
     (claim :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
     (claim :t/num :the xyz.t/num :as integer)
     (claim :t/opt :the xyz.t/opt :as text)
-    (claim :t/tag* :the xyz.t/tag :as text)
-    (claim :t/at* :the xyz.t.at :as {text entity})
-    (claim :t/score* :the xyz.t/score :as integer)"#;
+    (claim :t/tag :the xyz.t/tag :as text)
+    (claim :t/at :the xyz.t.at :as {text entity})
+    (claim :t/score :the xyz.t/score :as integer)"#;
 
 const HELD: &[&str] = &[
     r#"(assert (x:1 :t/name "A"))"#,
