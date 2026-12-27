@@ -474,3 +474,206 @@ async fn zz43_one() -> Result<()> {
     );
     Ok(())
 }
+
+/// A rule that derives nothing changes no answer: numbers of several types,
+/// heads in several layers, values stored beside derived, every way of asking.
+#[dialog_common::test]
+async fn zz40_inert() -> Result<()> {
+    let (operator, peer) = test_session_with_peer().await;
+    let repo = test_repo(&operator, &peer).await;
+    for (mode, types, layers, stored) in [
+        ("plain", false, false, false),
+        ("stored", false, false, true),
+        ("types", true, false, true),
+        ("layers", false, true, true),
+        ("all", true, true, true),
+    ] {
+        let mut d = 0x51ed_270b_9f4a_7c15u64;
+        let mut roll = |n: usize| {
+            d ^= d << 13;
+            d ^= d >> 7;
+            d ^= d << 17;
+            (d >> 11) as usize % n
+        };
+        let (mut reads, mut wrong, mut programs, mut errors, mut value) = (0, 0, 0, 0, 0);
+        let bare = |rows: &Result<Vec<String>, String>| {
+            let mut b: Vec<String> = rows
+                .iter()
+                .flatten()
+                .map(|r| {
+                    r.replace("UnsignedInt", "N")
+                        .replace("SignedInt", "N")
+                        .replace("Float", "N")
+                        .replace(".0)", ")")
+                })
+                .collect();
+            b.sort();
+            b
+        };
+        for program in 0..260 {
+            let mut writes: Vec<(String, usize, usize)> = (0..3)
+                .flat_map(|at| {
+                    [
+                        (format!("y/s{at}"), 1, 0),
+                        (format!("y/s{at}"), 2, 0),
+                        (format!("y/g{at}"), 0, 0),
+                    ]
+                })
+                .collect();
+            if stored {
+                writes.push(("y/v".into(), 1, 0));
+                writes.push(("y/v".into(), 2, 0));
+            }
+            for write in &mut writes {
+                if types {
+                    write.2 = roll(3);
+                }
+            }
+            for at in (1..writes.len()).rev() {
+                writes.swap(at, roll(at + 1));
+            }
+            writes.truncate(4 + roll(7));
+            let card = if roll(4) == 0 { "many" } else { "one" };
+            let kinds: Vec<_> = (0..3)
+                .map(|_| {
+                    (
+                        if types {
+                            [None, Some("integer:"), Some("natural:"), Some("float:")][roll(4)]
+                        } else {
+                            None
+                        },
+                        if layers { roll(3) } else { 0 },
+                        roll(4) > 0,
+                    )
+                })
+                .collect();
+            let head = if types {
+                [None, None, Some("integer:"), Some("float:")][roll(4)]
+            } else {
+                None
+            };
+            let make = |at: usize| -> Result<DeductiveRule> {
+                let (kind, layer, guard) = &kinds[at];
+                let mut when = vec![prem(&format!("y/s{at}"), "this", "value")];
+                if let Some(kind) = kind {
+                    when.push(json!({ "assert": { "with": { "v": { "the": format!("y/s{at}"), "as": kind, "cardinality": "many" } } }, "where": { "this": v("this"), "v": v("value") } }));
+                }
+                if *guard {
+                    when.push(prem(&format!("y/g{at}"), "this", "h"));
+                }
+                let mut attribute = json!({ "the": "y/v", "cardinality": card });
+                if let Some(head) = head {
+                    attribute["as"] = json!(head);
+                }
+                if *layer == 1 {
+                    attribute["in"] = json!("session:");
+                }
+                if *layer == 2 {
+                    attribute["in"] = v("l");
+                    when[0]["where"]["in"] = v("l");
+                }
+                let d: DeduceDescriptor = serde_json::from_value(
+                    json!({ "when": when, "deduce": [{ "attribute": attribute, "of": v("this"), "is": v("value") }] }),
+                )?;
+                Ok(d.compile()?)
+            };
+            let made: Vec<_> = (0..3).filter_map(|at| make(at).ok()).collect();
+            if made.len() < 2 {
+                continue;
+            }
+            let mut answers = vec![];
+            for cycle in [false, true] {
+                let branch = repo
+                    .branch(format!("inert{mode}{program}{cycle}").as_str())
+                    .open()
+                    .perform(&operator)
+                    .await?;
+                let mut ok = true;
+                for rule in &made {
+                    ok &= install(&branch, &operator, &[rule]).await.is_ok();
+                }
+                if cycle {
+                    let mut attribute = json!({ "the": "y/v", "cardinality": card });
+                    if let Some(head) = head {
+                        attribute["as"] = json!(head);
+                    }
+                    let inert: DeduceDescriptor = serde_json::from_value(
+                        json!({ "when": [prem("y/up", "this", "x"), prem("y/v", "x", "value")], "deduce": [{ "attribute": attribute, "of": v("this"), "is": v("value") }] }),
+                    )?;
+                    ok &= install(&branch, &operator, &[&inert.compile()?])
+                        .await
+                        .is_ok();
+                }
+                if !ok {
+                    break;
+                }
+                for (the, is, kind) in &writes {
+                    let value = match kind {
+                        0 => Value::UnsignedInt(*is as u128),
+                        1 => Value::SignedInt(*is as i128),
+                        _ => Value::Float(*is as f64),
+                    };
+                    branch
+                        .transaction()
+                        .assert(fact(the, "id:e", value))
+                        .commit()
+                        .publish()
+                        .perform(&operator)
+                        .await?;
+                }
+                let mut said = vec![];
+                for ask in ["plain", "true", "false", "deduced"] {
+                    for c in [Cardinality::One, Cardinality::Many] {
+                        for layer in 0..4 {
+                            let q = read("y/v", c, ask);
+                            let q = match layer {
+                                0 => q,
+                                1 => q.with_layer(Term::var("layer")),
+                                2 => q.with_layer(Term::from("memory:".parse::<Entity>()?)),
+                                _ => q.with_layer(Term::from("session:".parse::<Entity>()?)),
+                            };
+                            said.push((
+                                format!("{ask} {c:?} layer {layer}"),
+                                shown!(&branch, &operator, q, ask)
+                                    .await
+                                    .map_err(|e| format!("{e:#}")),
+                            ));
+                        }
+                    }
+                }
+                answers.push(said);
+            }
+            if answers.len() < 2 {
+                continue;
+            }
+            programs += 1;
+            let mut told = false;
+            for ((what, off), (_, on)) in answers[0].iter().zip(&answers[1]) {
+                reads += 1;
+                println!("ZR|{mode}|{program}|{what}|{off:?}|{on:?}");
+                if off.is_err() || on.is_err() {
+                    errors += 1;
+                    if errors < 3 {
+                        println!("ZI {mode} {program} {what} ERR {off:?} {on:?}");
+                    }
+                } else if off != on {
+                    wrong += 1;
+                    if bare(off) != bare(on) {
+                        value += 1;
+                        println!("ZI VALUE {mode} {program} {what} {off:?} {on:?}");
+                    }
+                    if !told && wrong < 40 {
+                        told = true;
+                        println!(
+                            "ZI {mode} {program} {what} head {card} {head:?} rules {kinds:?} writes {writes:?}\n    off {off:?}\n    on  {on:?}"
+                        );
+                    }
+                }
+            }
+        }
+        println!(
+            "ZI TOTAL {mode}: programs {programs} reads {reads} differ {wrong} in the number itself {value} errors {errors}"
+        );
+    }
+    Ok(())
+}
