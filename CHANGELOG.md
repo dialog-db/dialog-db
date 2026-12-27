@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### Breaking: a rule is named with `@name`, and `:name` in one is refused
 
-For [#1481](https://github.com/dialog-db/dialog-db/issues/1481) and the first part of [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
+[#1993](https://github.com/dialog-db/dialog-db/pull/1993), for [#1481](https://github.com/dialog-db/dialog-db/issues/1481) and the first part of [#1977](https://github.com/dialog-db/dialog-db/issues/1977).
 
 What a rule is called is no part of what the rule is, so it is said of the form:
 `(deduce {:when #{…} :assert #{…}} @name :app.todo/overdue)`. A `:name` among the
