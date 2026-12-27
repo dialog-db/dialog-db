@@ -38,6 +38,12 @@ What this changes for you:
 - `scripts/respell-rules.py PATH…` rewrites both words, to a map where one is
   needed. `scripts/respell-claims.py PATH…` rewrites claims to `(claim :a/b
   :the x.a/b :as text)`. Every text of the repository is rewritten so.
+- What is said of a rule, `@name :app/open` among it, is stored for an `assert`
+  as it was for a `concept`: of the rule, and of the relation it concludes. The
+  short `deduce` stored it of the rule alone, as the map does.
+- A name among the parts of an `assert`, `:name :app/open`, is refused by
+  `Error::NameWithin`, which says to write `@name`. It was refused as a key
+  written twice.
 - Nothing stored changes: a rule has the identity it had, in whichever form it
   is written. A stored macro whose template writes the short `deduce` is
   refused where it is used, with the same message. Define it again to replace
@@ -114,6 +120,11 @@ how a claim comes to hold.
 
 #### Compatibility and migration
 
+- A rule keeps its identity through the change of spelling, so nothing stored is
+  rewritten and there is nothing to run. A stored macro whose template writes
+  `(deduce HEAD premise…)` is refused where it is used. No release ships
+  `dialog-notation`, so only a replica written from `main` or an integration
+  branch may hold one: define the macro again.
 - Nothing stored is rewritten. A rule is one entity under either word, since
   the word is not in what is stored.
 - A macro whose template writes `concept` holds that word as data. Rewriting
