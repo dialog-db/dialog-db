@@ -39,7 +39,7 @@ const CLAIMS: &str = "
 /// Rules that conclude entries: at a key written out, and at any key.
 const RULES: &str = "
 (deduce {:when #{(?x :m/from ?v)}
-         :assert #{(?x :m/w {"k1" ?v})}})
+         :assert #{(?x :m/w {\"k1\" ?v})}})
 (deduce {:when #{(?x :m/key ?k) (?x :m/from ?v)}
          :assert #{(?x :m/w {?k ?v})}})
 ";

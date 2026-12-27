@@ -4679,7 +4679,13 @@ What this changes for you:
   rules of its own to look up.
 - A subscription to one entry no longer wakes when another entry of the
   collection is written.
-- What the reads answer is the same.
+- What the reads answer is the same, but for `(?x :m/e* {:a ?v})` under a
+  number type (`{keyword natural}`, one value shown) where a key holds several
+  numbers. An entity could be missing there, or answered twice, and is now
+  answered once, with its last value. A read of the whole collection,
+  `(?x :m/e {?k ?v})`, still has that fault
+  ([#2114](https://github.com/dialog-db/dialog-db/issues/2114)), so the two
+  can differ until it is cured.
 - A key that another premise binds, `{?k ?v}` with `?k` from a fact, is read
   as before.
 
