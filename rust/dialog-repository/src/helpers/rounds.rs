@@ -25,6 +25,11 @@ const STILL: usize = 3;
 /// would answer that read, so the program is taken to wait for it.
 const STILL_RUNNING: usize = 100;
 
+/// The same while a read of the round is being made. It ends by itself,
+/// however slow the store is, unless its reader left it once it had begun.
+/// Nothing tells the two apart but time.
+const STILL_MADE: usize = 2000;
+
 /// Holds each remote block read until the program can go no further, then
 /// makes all it holds and gives their answers: one round trip. See
 /// [`Counting::rounds`](super::Counting::rounds).
@@ -60,6 +65,9 @@ struct Held {
     make: Option<oneshot::Sender<()>>,
     /// Lets its reader have the answer.
     give: oneshot::Sender<()>,
+    /// Whether the read began once it was let. One whose reader has not come
+    /// back to it does not.
+    began: Arc<AtomicBool>,
     /// Whether the answer is here.
     here: Arc<AtomicBool>,
 }
@@ -69,6 +77,11 @@ impl Held {
     /// or its reader dropped it.
     fn settled(&self) -> bool {
         self.here.load(Ordering::SeqCst) || self.give.is_closed()
+    }
+
+    /// Whether the read is under way.
+    fn is_made(&self) -> bool {
+        self.began.load(Ordering::SeqCst) && !self.settled()
     }
 }
 
@@ -135,20 +148,22 @@ impl Gate {
                 return None;
             }
             let ((make, made), (give, given)) = (oneshot::channel(), oneshot::channel());
-            let here = Arc::default();
+            let (began, here) = (Arc::default(), Arc::default());
             state.moves += 1;
             state.held.push(Held {
                 block,
                 make: Some(make),
                 give,
+                began: Arc::clone(&began),
                 here: Arc::clone(&here),
             });
-            Some((made, (here, given)))
+            Some((made, began, (here, given)))
         });
         let mut answer = None;
-        if let Some((made, given)) = held {
+        if let Some((made, began, given)) = held {
             // A gate that closes lets go of what it held by dropping it.
             let _ = made.await;
+            began.store(true, Ordering::SeqCst);
             answer = Some(given);
         }
         let mut state = self.0.lock();
@@ -165,8 +180,8 @@ impl Gate {
     /// One that asks to be polled again, as a join of many reads does after
     /// some of them, goes on, however long each poll takes. It is polled no
     /// further once `round`, where there is one, is all here. `waiting` says
-    /// that reads of the round before are still to be answered, which it may
-    /// wait for as for one that is held.
+    /// that reads asked for before are still to be let, which it may wait for
+    /// as for one that is held.
     async fn settle<W: Future + Unpin>(
         &self,
         work: &mut W,
@@ -195,12 +210,16 @@ impl Gate {
                 return done;
             }
             let state = self.0.lock();
+            // A read of the round that is being made keeps its turn. One that
+            // never began is waited for by nobody who runs.
+            let made = round.is_some_and(|all| all.iter().any(Held::is_made));
             enough = match state.running {
                 0 => STILL,
+                _ if made => STILL_MADE,
                 _ => STILL_RUNNING,
             };
             let goes_on = asked.swap(false, Ordering::SeqCst) || state.moves != last;
-            let waits = waiting || !state.held.is_empty();
+            let waits = waiting || round.is_some() || !state.held.is_empty();
             match !goes_on && (state.running == 0 || waits) {
                 true => still += 1,
                 false => still = 0,
@@ -252,14 +271,13 @@ impl Gate {
                         let _ = make.send(());
                     }
                 }
-                let waiting = !held.is_empty();
-                if let Some(done) = self.settle(&mut work, Some(&round), waiting).await {
+                if let Some(done) = self.settle(&mut work, Some(&round), false).await {
                     break 'work done;
                 }
                 for read in round {
                     let _ = read.give.send(());
                 }
-                if alone && let Some(done) = self.settle(&mut work, None, waiting).await {
+                if alone && let Some(done) = self.settle(&mut work, None, !held.is_empty()).await {
                     break 'work done;
                 }
             }
@@ -411,6 +429,93 @@ mod tests {
             let ((), rounds) = gate.rounds(order, work).await;
             assert_eq!(rounds, [3], "{order:?}");
         }
+    }
+
+    /// The same where a read of the round was left as well: nobody who runs
+    /// begins it, and its answer is not waited for.
+    #[dialog_common::test]
+    async fn it_answers_a_round_beside_a_read_of_it_its_reader_left() {
+        for order in Order::ALL {
+            let gate = Gate::default();
+            let fetch = async |block: &[u8]| {
+                let read = gate.begin(Some(Blake3Hash::hash(block))).await;
+                read.answered().await;
+            };
+            let work = async {
+                let left = gate.begin(None).await;
+                let mut question = pin!(fetch(b"two"));
+                assert!(poll!(question.as_mut()).is_pending(), "it is held");
+                fetch(b"one").await;
+                question.await;
+                drop(left);
+            };
+            let ((), rounds) = gate.rounds(order, work).await;
+            assert_eq!(rounds, [2], "{order:?}");
+        }
+    }
+
+    /// A read that is slow to make keeps its turn, whether or not an effect
+    /// was left beside it.
+    #[dialog_common::test]
+    async fn it_keeps_the_turn_of_a_slow_read() {
+        for beside in [false, true] {
+            let gate = Gate::default();
+            let fetch = async |name: &'static str| {
+                let running = gate.begin(Some(Blake3Hash::hash(name.as_bytes()))).await;
+                if name == "one" {
+                    sleep(LOOK * STILL_RUNNING as u32 * 3).await;
+                }
+                running.answered().await;
+                name
+            };
+            let work = async {
+                let left = match beside {
+                    true => Some(gate.begin(None).await),
+                    false => None,
+                };
+                let all = FuturesUnordered::from_iter([fetch("one"), fetch("two"), fetch("three")]);
+                let answers: Vec<_> = all.collect().await;
+                drop(left);
+                answers
+            };
+            let (answers, rounds) = gate.rounds(Order::Alone, work).await;
+            assert_eq!(answers, ["one", "two", "three"], "beside {beside}");
+            assert_eq!(rounds, [3], "beside {beside}");
+        }
+    }
+
+    /// A read its reader left once it had begun does not hold the others for
+    /// ever.
+    #[dialog_common::test]
+    async fn it_ends_a_round_beside_a_read_that_was_left_as_it_was_made() {
+        let gate = Gate::default();
+        let begun = AtomicBool::new(false);
+        let work = async {
+            let mut left = pin!(async {
+                let running = gate.begin(Some(Blake3Hash::hash(b"left"))).await;
+                begun.store(true, Ordering::SeqCst);
+                sleep(LOOK).await;
+                running.answered().await;
+            });
+            let mut one = pin!(async {
+                let running = gate.begin(Some(Blake3Hash::hash(b"one"))).await;
+                running.answered().await;
+            });
+            // Both, until the first is being made, and then the second alone.
+            poll_fn(|cx| {
+                let _ = one.as_mut().poll(cx);
+                let _ = left.as_mut().poll(cx);
+                match begun.load(Ordering::SeqCst) {
+                    true => Poll::Ready(()),
+                    false => Poll::Pending,
+                }
+            })
+            .await;
+            one.await;
+            left.await;
+        };
+        let ((), rounds) = gate.rounds(Order::Together, work).await;
+        assert_eq!(rounds, [2]);
     }
 
     /// What a program asks for may go by which of two answers it has first.
