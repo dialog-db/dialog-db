@@ -22,6 +22,7 @@ use crate::phase::Relations;
 use crate::phase::Words;
 use crate::phase::claim::{Claim, INFERRED, Wanted};
 use crate::phase::expand::word::conclude::election;
+use crate::phase::view::HTML;
 use crate::store::Read;
 use crate::syntax::{WHILE, derived};
 use crate::syntax_rules::{Document, StoredRules, documents};
@@ -130,11 +131,13 @@ const ANEW: usize = 4;
 /// its author may have known, and the branch says which one that was: the
 /// one under which the form comes to a rule the branch holds, and one held
 /// for no other form given. Several forms that may each have come to the same
-/// rules are read so that each of the rules is some form's. Where there is none, or several, the form is set
-/// aside, reported and never guessed, and the rest of its document is in
-/// force. So is a form that reads what no document given defines, or what a
-/// form set aside does, which names the form it began with
-/// ([`Error::Unfounded`]). A rule the branch holds answers whether or not the
+/// rules are read so that each of the rules is some form's. Where there is
+/// none, or several, the form is set aside, reported and never guessed, and
+/// the rest of its document is in force. So is a rule that concludes a name no
+/// document given claims, and a form that reads one. What reads a name that is
+/// claimed is in force though a rule that concludes it is set aside; what reads
+/// the name of a view set aside, which claims nothing else, says which form it
+/// began with ([`Error::Unfounded`]). A rule the branch holds answers whether or not the
 /// form it came of is set aside: what is lost is what the form defines for
 /// documents to come.
 ///
@@ -143,6 +146,11 @@ const ANEW: usize = 4;
 /// then be taken, with nothing reported: the rules answer as they were
 /// stored, and a document to come reads the form's relation as the reading
 /// taken defines it.
+///
+/// A rule on the branch says for which attribute its author claimed a name,
+/// and not of which type. Where one attribute is claimed for a name with
+/// several types, the form is read by each of them, up to 64 combinations over
+/// all its names. A rule told by none of those is not found to be the form's.
 ///
 /// A form the branch keeps no rule of is told by nothing there: a view, and a
 /// concept whose record folds a member, as `{:sum (count ?n)}` does. Where a
@@ -430,6 +438,9 @@ async fn at_rest<E: Reader>(
         }
         // Those no one reading of which accounts for all its others do.
         let mut undecided = Vec::new();
+        // Each is told by what was in force before any of them is, so that
+        // which is looked at first says nothing.
+        let mut decided = Vec::new();
         for (at, mut meant) in tied {
             anew[at] += 1;
             let mut accounted: Vec<BTreeSet<Entity>> = Vec::new();
@@ -468,13 +479,14 @@ async fn at_rest<E: Reader>(
                     && others.clone().all(|other| other.is_subset(one))
             });
             match most.map(|most| meant.swap_remove(most)) {
-                Some(meant) => {
-                    meant.take(&settled.documents[at], &mut aside[at]);
-                    readings.hidden[at] = Some(meant.hidden);
-                    again = true;
-                }
+                Some(meant) => decided.push((at, meant)),
                 None => undecided.push((at, meant, accounted)),
             }
+        }
+        for (at, meant) in decided {
+            meant.take(&settled.documents[at], &mut aside[at]);
+            readings.hidden[at] = Some(meant.hidden);
+            again = true;
         }
         // Two forms that may each have come to either of two rules are told
         // together: one came to the one, and one to the other.
@@ -1106,11 +1118,7 @@ fn rest(
             if quiet > 2 * changed.len() + 2 {
                 // With no form left to set aside, what differs is of forms
                 // refused, which give nothing.
-                let mut now = given.landings.clone();
-                for (at, landing) in otherwise {
-                    now[at] = landing;
-                }
-                match unsettled(&restless, &now, texts, aside) {
+                match unsettled(&restless, texts, aside) {
                     true => break None,
                     false => break Some(documents),
                 }
@@ -1822,16 +1830,35 @@ impl<'a> Readings<'a> {
                     for (name, _) in headed {
                         unclaimed.entry(name.clone()).or_default();
                     }
+                    let each = one_of_each(&alone);
+                    let mut left = rules;
+                    let mut comes_to = |shown: &Shown| -> bool {
+                        let read = hidden(&with(&first, shown), &all);
+                        let read = self.without(at, known, by, read);
+                        let mut found = false;
+                        for (_, rule) in read.landing.kept().filter(|(of, _)| of == form) {
+                            found |= left.remove(rule);
+                        }
+                        found
+                    };
                     for shown in [alone, unclaimed, shown] {
                         if meant.contains(&shown) {
                             break;
                         }
-                        let read = hidden(&with(&first, &shown), &all);
-                        let read = self.without(at, known, by, read);
-                        let mut kept = read.landing.kept();
-                        if kept.any(|(of, rule)| of == *form && rules.contains(rule)) {
+                        if comes_to(&shown) {
                             meant.push(shown);
                             break;
+                        }
+                    }
+                    // A rule says which attribute was meant, and not of what
+                    // type: of several claims of one attribute, its author
+                    // knew one.
+                    for shown in each {
+                        if only_first && !meant.is_empty() {
+                            break;
+                        }
+                        if comes_to(&shown) {
+                            meant.push(shown);
                         }
                     }
                 }
@@ -2505,6 +2532,29 @@ impl<'a> Readings<'a> {
     }
 }
 
+/// The ways to show one claim of each name that `shown` shows several of, the
+/// first [`READINGS`] of them; none where it shows several of no name.
+fn one_of_each(
+    shown: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<BTreeMap<String, BTreeSet<String>>> {
+    let several = shown.iter().filter(|(_, told)| told.len() > 1);
+    let mut ways = Vec::new();
+    for (name, told) in several {
+        if ways.is_empty() {
+            ways.push(shown.clone());
+        }
+        let each = ways.iter().flat_map(|way| {
+            told.iter().map(move |only| {
+                let mut way = way.clone();
+                way.insert(name.clone(), BTreeSet::from([only.clone()]));
+                way
+            })
+        });
+        ways = each.take(READINGS).collect();
+    }
+    ways
+}
+
 /// Have `ways` be each of them with each of `more`, but no more than
 /// [`READINGS`], and say whether that is all.
 fn multiply(ways: &mut Vec<Hidden>, more: &[Hidden]) -> bool {
@@ -2688,12 +2738,7 @@ fn head(tree: &Syntax) -> Option<Head> {
 /// place there, that still give other than they did a round earlier, and
 /// say whether there was one. One that only reads such a form, and that no
 /// other of them reads, changes for what it reads and is left.
-fn unsettled(
-    restless: &BTreeSet<(usize, usize)>,
-    given: &[Landing],
-    texts: &[Text<'_>],
-    aside: &mut [Aside],
-) -> bool {
+fn unsettled(restless: &BTreeSet<(usize, usize)>, texts: &[Text<'_>], aside: &mut [Aside]) -> bool {
     let mut forms: BTreeMap<(usize, usize), (Option<Syntax>, String)> = restless
         .iter()
         .filter(|(document, form)| !aside[*document].contains_key(form))
@@ -2709,14 +2754,14 @@ fn unsettled(
             .map(|(at, (_, said))| (*at, written(said)))
             .collect();
         let causes: BTreeSet<(usize, usize)> = forms
-            .keys()
-            .filter(|at| {
-                given[at.0].defines(at.1).any(|name| {
-                    read.iter()
-                        .any(|(other, read)| other != *at && read.contains(bare(name)))
+            .iter()
+            .filter(|(at, (tree, _))| {
+                tree.as_ref().and_then(declares).is_some_and(|name| {
+                    let mut others = read.iter().filter(|(other, _)| other != at);
+                    others.any(|(_, read)| read.contains(bare(name)))
                 })
             })
-            .copied()
+            .map(|(at, _)| *at)
             .collect();
         if causes.is_empty() || causes.len() == forms.len() {
             break;
@@ -2805,7 +2850,7 @@ fn founded(documents: &mut [Checked], texts: &[Text<'_>]) {
     }
 }
 
-/// The name that `tree`, a claim or a concept, declares.
+/// The name that `tree`, a claim, a view or a rule, would have others read.
 fn declares(tree: &Syntax) -> Option<&str> {
     let tree = tree.bare();
     let head = tree.operand()?.items.first()?;
@@ -2815,6 +2860,7 @@ fn declares(tree: &Syntax) -> Option<&str> {
             name => name.as_label(),
         },
         WHILE => head.operand()?.items.first()?.as_label(),
+        HTML => head.operand()?.items.first()?.as_label(),
         _ => None,
     }
 }
@@ -2872,19 +2918,27 @@ mod tests {
         Ok((settled.rounds, refused))
     }
 
-    /// A chain of documents each reading the one before, told backwards,
-    /// is the most rounds valid documents take: each puts one more in
-    /// force, the claim it begins with being so from the start, and one more
-    /// finds that nothing changed.
+    /// The claims of `names`, each under an attribute of its own.
+    fn claimed(names: impl IntoIterator<Item = String>) -> String {
+        let claims = names
+            .into_iter()
+            .map(|name| format!("(claim :{name} :the app.{name} :as any)"));
+        claims.collect::<Vec<_>>().join("\n")
+    }
+
+    /// A rule is read by the claims of the names it writes, and not by the
+    /// rules that conclude them. So a chain of documents each reading the one
+    /// before takes the same few rounds however long it is, told backwards
+    /// too.
     #[dialog_common::test]
-    fn it_takes_a_round_for_each_link_of_a_chain() -> Result<(), Error> {
-        for length in [1, 2, 10, 30] {
-            let mut chain = vec!["(claim (:x/c0 text) :app.x/c0)".to_string()];
+    fn it_takes_no_more_rounds_for_a_longer_chain() -> Result<(), Error> {
+        for length in [2, 10, 30] {
+            let mut chain = vec![claimed((0..length).map(|at| format!("x/c{at}")))];
             for at in 1..length {
-                chain.push(format!("(concept (?t :x/c{at} ?n) (?t :x/c{} ?n))", at - 1));
+                chain.push(format!("(assert (?t :x/c{at} ?n) (?t :x/c{} ?n))", at - 1));
             }
             chain.reverse();
-            assert_eq!(rounds(&chain)?, (length, 0), "{length} documents");
+            assert_eq!(rounds(&chain)?, (2, 0), "{length} documents");
         }
         Ok(())
     }
@@ -2895,16 +2949,16 @@ mod tests {
     #[dialog_common::test]
     async fn it_reads_a_document_again_only_for_what_it_reads() -> anyhow::Result<()> {
         let mut texts = vec![
-            "(claim (:x/c0 text) :app.x/c0)".to_string(),
-            "(claim (:x/said text) :app.x/said)".to_string(),
-            r#"(concept (?form :syntax-expansion* `(assert (?t :x/said "it")))
+            claimed((0..30).map(|at| format!("x/c{at}"))),
+            "(claim :x/said :the app.x/said :as text)".to_string(),
+            r#"(assert (?form :syntax-expansion* `(assert (?t :x/said "it")))
                 (?form :syntax-form `(app/say ?t)))"#
                 .to_string(),
         ];
         for at in 1..30 {
             let said = if at % 2 == 0 { "(app/say :me/it)" } else { "" };
             texts.push(format!(
-                "(concept (?t :x/c{at} ?n) (?t :x/c{} ?n)) {said}",
+                "(assert (?t :x/c{at} ?n) (?t :x/c{} ?n)) {said}",
                 at - 1
             ));
         }
@@ -2937,12 +2991,13 @@ mod tests {
     /// another by a plain value comes to rest, and every form is in force.
     #[dialog_common::test]
     fn it_comes_to_rest_where_a_concept_reads_itself_in_a_record() -> Result<(), Error> {
-        let nested = "(concept (?t :x/a {:left ?n}) (?t :x/a ?n))";
+        let nested = "(assert (?t :x/a {:left ?n}) (?t :x/a ?n))";
         let texts = [
             nested,
-            "(concept (?t :x/b ?n) (?t :x/a ?n))\n(concept (?t :x/a {:left ?n}) (?t :x/b ?n))",
-            "(concept (?t :x/a ?n) (?t :x/z ?n))",
-            "(claim (:x/z integer) :app.x/z)",
+            "(assert (?t :x/b ?n) (?t :x/a ?n))\n(assert (?t :x/a {:left ?n}) (?t :x/b ?n))",
+            "(assert (?t :x/a ?n) (?t :x/z ?n))",
+            "(claim :x/z :the app.x/z :as integer) (claim :x/a :the app.x/a :as any)
+             (claim :x/b :the app.x/b :as any)",
         ];
         let (rounds, refused) = rounds(&texts.map(String::from))?;
         assert_eq!(refused, 0);
@@ -2954,24 +3009,13 @@ mod tests {
     /// aside and said, and one that only reads them is left.
     #[dialog_common::test]
     fn it_sets_aside_what_does_not_come_to_rest() -> Result<(), Error> {
-        let one = "(concept (?t :x/a ?n) (?t :x/b ?n))";
-        let other = "(concept (?t :x/b ?n) (?t :x/a ?n))";
-        let texts = [one, other, "(concept (?t :x/c ?n) (?t :x/a ?n))"];
+        let one = "(view/html (?t :x/a [:p ?n]) (?t :x/b ?n))";
+        let other = "(view/html (?t :x/b [:p ?n]) (?t :x/a ?n))";
+        let texts = [one, other, "(view/html (?t :x/c [:p ?n]) (?t :x/a ?n))"];
         let mut aside = vec![Aside::new(); texts.len()];
-        let before = Analyzer::new()?;
-        // Each beside a claim of what it reads: a concept of a relation that is
-        // claimed is read by the claim, whatever the concept does.
-        let mut reads = ["b", "a", "a"].into_iter();
-        let given = texts.map(|text| {
-            let read = reads.next().unwrap_or_default();
-            let claim = format!("(claim (:x/{read} text) :app.x/{read})");
-            let mut claimed = before.clone();
-            claimed.applied(&crate::check::check(&before, &claim));
-            crate::check::check(&claimed, text).landing
-        });
         let restless = (0..texts.len()).map(|at| (at, 0)).collect();
         let read = plain(&texts);
-        assert!(unsettled(&restless, &given, &read, &mut aside));
+        assert!(unsettled(&restless, &read, &mut aside));
         for (text, aside) in [one, other].iter().zip(&aside) {
             assert!(
                 matches!(&aside[&0][0].refusal, Some(Error::Unsupported(why)) if why.starts_with(text)),
@@ -2979,7 +3023,7 @@ mod tests {
             );
         }
         assert!(aside[2].is_empty(), "{:?}", aside[2]);
-        assert!(!unsettled(&restless, &given, &read, &mut {
+        assert!(!unsettled(&restless, &read, &mut {
             let mut every = aside.clone();
             every[2].insert(0, Vec::new());
             every
@@ -2987,20 +3031,26 @@ mod tests {
         Ok(())
     }
 
-    /// A form that reads what a form set aside defines says where that
-    /// began and why, however far along the chain, and never that its
-    /// author should declare the name again.
+    /// A form that reads what a view set aside defines says where that began
+    /// and why, and never that its author should declare the name again. What
+    /// reads a claimed name is in force, though the rule that concludes it is
+    /// set aside.
     #[dialog_common::test]
-    fn it_names_the_clash_at_the_end_of_a_chain() -> Result<(), Error> {
+    fn it_names_the_clash_that_a_form_set_aside_begins_with() -> Result<(), Error> {
         let mut texts = vec![
-            "(claim (:both/n text) :app.one/n)".to_string(),
-            "(claim (:both/n text) :app.two/n)".to_string(),
-            "(concept (?t :x/c0 ?n) (?t :both/n ?n))".to_string(),
+            "(claim :both/n :the app.one/n :as text)".to_string(),
+            "(claim :both/n :the app.two/n :as text)".to_string(),
+            claimed(
+                (1..10)
+                    .map(|at| format!("x/c{at}"))
+                    .chain(["x/other".into()]),
+            ),
+            "(view/html (?t :x/c0 [:p ?n]) (?t :both/n ?n))".to_string(),
         ];
         for at in 1..10 {
-            texts.push(format!("(concept (?t :x/c{at} ?n) (?t :x/c{} ?n))", at - 1));
+            texts.push(format!("(assert (?t :x/c{at} ?n) (?t :x/c{} ?n))", at - 1));
         }
-        texts.push("(concept (?t :x/other ?n) (?t :x/nowhere ?n))".to_string());
+        texts.push("(assert (?t :x/other ?n) (?t :x/nowhere ?n))".to_string());
         for _ in 0..2 {
             let borrowed: Vec<&str> = texts.iter().map(String::as_str).collect();
             let before = Analyzer::new()?;
@@ -3018,15 +3068,16 @@ mod tests {
                     .collect();
                 let expected = match text {
                     text if text.starts_with("(claim") => said.is_empty(),
-                    text if text.contains(":x/c0 ?n) (?t :both") => {
+                    text if text.contains(":both/n") => {
                         matches!(said[..], [Error::Several(..)])
                     }
                     text if text.contains("nowhere") => {
                         matches!(said[..], [Error::Undeclared(name)] if name == ":x/nowhere")
                     }
+                    text if !text.contains(":x/c0") => said.is_empty(),
                     _ => matches!(said[..], [Error::Unfounded(name, form, why)]
-                        if text.contains(&format!("(?t {name} ?n))"))
-                            && form == "(concept (?t :x/c0 ?n) (?t :both/n ?n))"
+                        if name == ":x/c0"
+                            && form == "(view/html (?t :x/c0 [:p ?n]) (?t :both/n ?n))"
                             && why.contains("(?t :both/n ?n) fits more than one definition")),
                 };
                 assert!(expected, "{text}: {said:?}");
@@ -3043,13 +3094,14 @@ mod tests {
     #[dialog_common::test]
     async fn it_reads_a_concept_beside_the_claim_written_for_it() -> anyhow::Result<()> {
         let texts = [
-            "(claim (:x/n text) :app.x/n)
-             (claim (:x/z text) :app.x/z)
-             (claim (:x/out text) :app.x/out)
-             (deduce (?t :x/out ?v) (?t :x/n ?v))",
-            "(concept (?t :x/c ?v) (?t :x/n ?v))",
-            "(concept (?t :x/n ?v) (?t :x/z ?v))",
-            "(concept (?t :x/n ?v) (?t :x/c ?v))",
+            "(claim :x/n :the app.x/n :as text)
+             (claim :x/z :the app.x/z :as text)
+             (claim :x/out :the app.x/out :as text)
+             (claim :x/c :the app.x/c :as text)
+             (assert (?t :x/out ?v) (?t :x/n ?v))",
+            "(assert (?t :x/c ?v) (?t :x/n ?v))",
+            "(assert (?t :x/n ?v) (?t :x/z ?v))",
+            "(assert (?t :x/n ?v) (?t :x/c ?v))",
         ];
         for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]] {
             let texts = order.map(|at| texts[at]);
@@ -3071,18 +3123,18 @@ mod tests {
             let (one, two) = (TYPES[rng(3)], ["one", "two"][rng(2)]);
             text += &match rng(if macros { 11 } else { 8 }) {
                 0..=2 => format!(
-                    "(claim (:{name} {one}) :app.{two}/{})",
+                    "(claim :{name} :the app.{two}/{} :as {one})",
                     name.replace(['/', '*'], "")
                 ),
-                3 | 4 => format!("(concept (?t :{name} ?n) (?t :{other} ?n))"),
-                5 => format!("(concept (?t :{name} {{:left ?n}}) (?t :{other} ?n))"),
-                6 => format!("(deduce (?t :{name} ?n) (?t :{other} ({one} ?n)))"),
+                3 | 4 => format!("(assert (?t :{name} ?n) (?t :{other} ?n))"),
+                5 => format!("(assert (?t :{name} {{:left ?n}}) (?t :{other} ?n))"),
+                6 => format!("(assert (?t :{name} ?n) (?t :{other} ({one} ?n)))"),
                 7 => format!("(select (?t :{name} ?n))"),
                 8 => format!(
-                    "(concept (?form :syntax-expansion* `(concept (?t :{name} ?n) (?t :{other} ?n))) (?form :syntax-form `(app/both ?t ?n)))"
+                    "(assert (?form :syntax-expansion* `(assert (?t :{name} ?n) (?t :{other} ?n))) (?form :syntax-form `(app/both ?t ?n)))"
                 ),
                 9 => format!(
-                    "(claim (:app/v {{:html any}}) :app.app/v)\n(view/html (?t :app/v [:p ?n]) (?t :{name} ?n))"
+                    "(claim :app/v :the app.app/v :as {{:html any}})\n(view/html (?t :app/v [:p ?n]) (?t :{name} ?n))"
                 ),
                 _ => "(app/both ?t ?n)".to_string(),
             };

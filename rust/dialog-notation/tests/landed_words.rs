@@ -12,11 +12,16 @@ use dialog_notation::{Analyzer, Checked, Error, answer, apply, check, landed, to
 use dialog_peer::helpers::{test_repo, test_session_with_peer};
 use dialog_repository::Branch;
 
-const CLAIMS: &str = "(claim (:task/name text) :app.task/name)
-(claim (:task/note text) :app.task/note)";
+const CLAIMS: &str = "(claim :task/name :the app.task/name :as text)
+(claim :task/note :the app.task/note :as text)
+(claim :task/title :the app.task/title :as text)
+(claim :task/shown :the app.task/shown :as text)
+(claim :task/also :the app.task/also :as text)
+(claim :task/other :the app.task/other :as text)
+(claim :task/peers :the app.task/peers :as text)";
 
 /// A word for a concept that reads another relation as it is.
-const SAME: &str = "(concept (?form :syntax-expansion* `(concept (?t ?as ?n) (?t ?of ?n)))
+const SAME: &str = "(assert (?form :syntax-expansion* `(assert (?t ?as ?n) (?t ?of ?n)))
   (?form :syntax-form `(app/same ?as ?of)))";
 
 const FACTS: &str = r#"(assert (t:1 :task/name "a")) (assert (t:1 :task/note "b"))"#;
@@ -89,7 +94,7 @@ async fn it_reads_a_form_by_the_rules_of_the_branch() -> Result<()> {
     let branch = test_repo(&env, &peer).await;
     let branch = branch.branch("main").open().perform(&env).await?;
     let used = "(app/same :task/title :task/name)";
-    let reads = "(concept (?t :task/shown ?n) (?t :task/title ?n))";
+    let reads = "(assert (?t :task/shown ?n) (?t :task/title ?n))";
     let mut author = Analyzer::new()?;
     for text in [CLAIMS, SAME, used, reads, FACTS] {
         lands(&mut author, &branch, text, &env).await?;
@@ -169,7 +174,7 @@ async fn it_says_what_is_set_aside_where_it_was_written() -> Result<()> {
         lands(&mut author, &branch, text, &env).await?;
     }
     // Never applied: the branch holds no rule of it.
-    let never = "(claim (:task/due text) :app.task/due)\n(app/same :task/title :task/name)";
+    let never = "(claim :task/due :the app.task/due :as text)\n(app/same :task/title :task/name)";
     let mut opened = Analyzer::new()?;
     let documents = landed(&mut opened, &branch, &[CLAIMS, SAME, never], &env).await?;
     let said: Vec<_> = documents[2].refusals().collect();
@@ -185,13 +190,11 @@ async fn it_says_what_is_set_aside_where_it_was_written() -> Result<()> {
         matches!(&said.refusal, Some(Error::Unheld(form, _)) if form == "(app/same :task/title :task/name)"),
         "{said:?}"
     );
-    let read = check(&opened, &branch, "(select (?t :task/title ?n))", &env).await?;
-    assert!(matches!(&refusals(&read)[..], [Error::Undeclared(_)]));
     Ok(())
 }
 
 /// A concept over what a word made.
-const SHOWN: &str = "(concept (?t :task/shown ?n) (?t :task/title ?n))";
+const SHOWN: &str = "(assert (?t :task/shown ?n) (?t :task/title ?n))";
 const USED: &str = "(app/same :task/title :task/name)";
 
 /// An analyzer that reads a view of a page.
@@ -240,8 +243,8 @@ fn warnings(checked: &Checked) -> Vec<&str> {
 
 /// A rule a peer stores of a word, that refuses a form or never ends, takes
 /// out of force what the form defined, and the form is refused with the reason
-/// whichever documents are told and in whatever order. What read it is refused
-/// for it, and the rest is in force.
+/// whichever documents are told and in whatever order. What reads the relation
+/// it concluded stands on the claim of it, and is in force with the rest.
 #[dialog_common::test]
 async fn it_says_of_a_form_that_a_peer_has_its_word_refuse_it() -> Result<()> {
     for concludes in [
@@ -252,7 +255,7 @@ async fn it_says_of_a_form_that_a_peer_has_its_word_refuse_it() -> Result<()> {
             "(deduce {{:when #{{(?f :syntax-form `(app/same ?a ?b))}} :assert #{{{concludes}}}}})"
         );
         // A word of one rule, and one that makes two concepts by two.
-        let more = makes("(concept (?t :task/also ?n) (?t ?a ?n))");
+        let more = makes("(assert (?t :task/also ?n) (?t ?a ?n))");
         for more in [None, Some(more.as_str())] {
             let texts = [CLAIMS, SAME].into_iter().chain(more).chain([USED, SHOWN]);
             branch!(env, branch, texts, [], &peers);
@@ -271,7 +274,6 @@ async fn it_says_of_a_form_that_a_peer_has_its_word_refuse_it() -> Result<()> {
                                 matches!(refused[..], [Error::Refused(_)])
                             }
                             USED => matches!(refused[..], [Error::Endless(_)]),
-                            SHOWN => matches!(refused[..], [Error::Undeclared(_)]),
                             _ => refused.is_empty(),
                         };
                         assert!(right, "{concludes}, {order:?}, {text}: {refused:?}");
@@ -291,12 +293,12 @@ async fn it_says_of_a_form_that_a_peer_has_its_word_refuse_it() -> Result<()> {
 /// several rules and lost one.
 #[dialog_common::test]
 async fn it_warns_of_what_a_form_defined_by_a_rule_its_word_had() -> Result<()> {
-    let concept = makes("(concept (?t ?a ?n) (?t ?b ?n))");
-    let also = makes("(concept (?t :task/also ?n) (?t ?a ?n))");
+    let concept = makes("(assert (?t ?a ?n) (?t ?b ?n))");
+    let also = makes("(assert (?t :task/also ?n) (?t ?a ?n))");
     let fact = makes("(assert (t:9 :task/note \"x\"))");
     let view = |tag: &str| makes(&format!("(view/html (?t ?a [:{tag} ?n]) (?t ?b ?n))"));
     let (small, bold) = (view("p"), view("b"));
-    let title = "(concept (?v1 :task/title ?v2) (?v1 :task/name ?v2))";
+    let title = "(assert (?v1 :task/title ?v2) (?v1 :task/name ?v2))";
     for (rules, lost, since, was) in [
         (vec![&concept], &concept, Some(&fact), title),
         (vec![&concept], &concept, Some(&also), title),
@@ -306,14 +308,21 @@ async fn it_warns_of_what_a_form_defined_by_a_rule_its_word_had() -> Result<()> 
             vec![&concept, &also],
             &also,
             None,
-            "(concept (?v1 :task/also ?v2) (?v1 :task/title ?v2))",
+            "(assert (?v1 :task/also ?v2) (?v1 :task/title ?v2))",
         ),
     ] {
+        // Of a view its author claims nothing: it infers its claim.
+        let unclaimed = CLAIMS.replace("(claim :task/title :the app.task/title :as text)", "");
+        assert_ne!(unclaimed, CLAIMS);
+        let claims = match *lost == small {
+            true => unclaimed.as_str(),
+            false => CLAIMS,
+        };
         let rules = rules.into_iter().map(String::as_str);
-        let texts = [CLAIMS].into_iter().chain(rules).chain([USED]);
+        let texts = [claims].into_iter().chain(rules).chain([USED]);
         let since = since.map_or(FACTS, String::as_str);
-        branch!(env, branch, texts, [lost], &format!("{CLAIMS}\n{since}"));
-        for order in orders(&[CLAIMS, lost, USED]) {
+        branch!(env, branch, texts, [lost], &format!("{claims}\n{since}"));
+        for order in orders(&[claims, lost, USED]) {
             let mut opened = analyzer()?;
             let documents = landed(&mut opened, &branch, &order, &env).await?;
             for (text, document) in order.iter().zip(&documents) {
@@ -329,7 +338,7 @@ async fn it_warns_of_what_a_form_defined_by_a_rule_its_word_had() -> Result<()> 
         }
         // By no document told that has the old rule, it cannot be known.
         let mut opened = analyzer()?;
-        let documents = landed(&mut opened, &branch, &[CLAIMS, USED], &env).await?;
+        let documents = landed(&mut opened, &branch, &[claims, USED], &env).await?;
         assert!(warnings(&documents[1]).is_empty());
     }
     Ok(())
@@ -339,11 +348,11 @@ async fn it_warns_of_what_a_form_defined_by_a_rule_its_word_had() -> Result<()> 
 /// form its word's new rule alone takes.
 #[dialog_common::test]
 async fn it_warns_of_no_form_that_defines_what_it_did() -> Result<()> {
-    let more = "(concept (?form :syntax-expansion*
-        `(concept (?t ?as ?n) (?t ?of ?n) (?t ?beside _)))
+    let more = "(assert (?form :syntax-expansion*
+        `(assert (?t ?as ?n) (?t ?of ?n) (?t ?beside _)))
       (?form :syntax-form `(app/same ?as ?of ?beside)))";
     let longer = "(app/same :task/other :task/name :task/note)";
-    let again = makes("(concept (?t ?a ?n) (?t ?b ?n))");
+    let again = makes("(assert (?t ?a ?n) (?t ?b ?n))");
     branch!(env, branch, [CLAIMS, SAME], [SAME], more);
     let mut later = analyzer()?;
     for text in [CLAIMS, longer] {
@@ -362,22 +371,31 @@ async fn it_warns_of_no_form_that_defines_what_it_did() -> Result<()> {
 
 /// The rules of a peer that each make a concept more of a word have no document
 /// read once more: whatever their number, it takes as many readings, also
-/// where the peer used the word, so that the branch holds rules under every
-/// name they conclude.
+/// where the peer used the word, so that the branch holds rules under the
+/// names they conclude, and where another author claims the names my forms
+/// conclude and read, so that each is in doubt.
 #[dialog_common::test]
 async fn it_reads_no_document_more_for_each_rule_of_a_peer() -> Result<()> {
     const FORMS: usize = 6;
-    for uses in [false, true] {
+    let claim = |name: &str, whose: &str| format!("(claim :{name} :the {whose}.{name} :as text)");
+    for (uses, doubted) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut took = Vec::new();
         for rules in [2, 12] {
             let used: Vec<String> = (0..FORMS)
                 .map(|at| format!("(app/same :task/title-{at} :task/name)"))
                 .collect();
+            let titles = (0..FORMS).map(|at| format!("task/title-{at}"));
+            let titles: Vec<String> = titles.collect();
+            let own: Vec<String> = titles.iter().map(|name| claim(name, "app")).collect();
+            let own = format!("{CLAIMS}\n{}", own.join("\n"));
             let peers: Vec<String> = (0..rules)
-                .map(|at| makes(&format!("(concept (?t :task/more-{at} ?n) (?t ?a ?n))")))
+                .map(|at| {
+                    let makes = makes(&format!("(assert (?t :task/more-{at} ?n) (?t ?a ?n))"));
+                    format!("{}\n{makes}", claim(&format!("task/more-{at}"), "app"))
+                })
                 .collect();
             let texts = || {
-                [CLAIMS, SAME]
+                [own.as_str(), SAME]
                     .into_iter()
                     .chain(used.iter().map(String::as_str))
             };
@@ -388,29 +406,30 @@ async fn it_reads_no_document_more_for_each_rule_of_a_peer() -> Result<()> {
                     lands(&mut peer, &branch, text, &env).await?;
                 }
             }
-            let told: Vec<&str> = texts().collect();
+            let mut told: Vec<&str> = texts().collect();
+            let others = titles.iter().map(String::as_str).chain(["task/name"]);
+            let others: Vec<String> = others.map(|name| claim(name, "peer")).collect();
+            let others = others.join("\n");
+            if doubted {
+                lands(&mut analyzer()?, &branch, &others, &env).await?;
+                told.push(&others);
+            }
             let mut opened = analyzer()?;
             told_by();
             let documents = landed(&mut opened, &branch, &told, &env).await?;
             took.push(told_by().readings);
             // The branch holds what each author made, and no more of them.
-            for document in &documents[2..] {
+            for document in &documents[2..2 + FORMS] {
                 let refused = refusals(document);
                 assert_eq!(refused.len(), rules, "{refused:?}");
                 assert!(refused.iter().all(|said| matches!(said, Error::Unheld(..))));
             }
-            lands(
-                &mut opened,
-                &branch,
-                "(assert (t:1 :task/name \"a\"))",
-                &env,
-            )
-            .await?;
-            let read = rows(&opened, &branch, "(select (?t :task/title-1 ?n))", &env).await?;
-            assert_eq!(read.len(), 1);
         }
-        assert_eq!(took[0], took[1], "uses {uses}");
-        assert!(took[1] <= 12 * FORMS, "uses {uses}: {took:?}");
+        assert_eq!(took[0], took[1], "uses {uses}, doubted {doubted}");
+        assert!(
+            took[1] <= 16 * FORMS,
+            "uses {uses}, doubted {doubted}: {took:?}"
+        );
     }
     Ok(())
 }

@@ -720,20 +720,6 @@ impl Landing {
         }
     }
 
-    /// The names of the concepts the form at `form` defines.
-    pub(crate) fn defines(&self, form: usize) -> impl Iterator<Item = &str> {
-        self.rules
-            .iter()
-            .filter_map(move |ruled| match ruled {
-                Ruled::Keeps {
-                    at, derivations, ..
-                } if *at == form => Some(derivations),
-                _ => None,
-            })
-            .flatten()
-            .map(|derivation| derivation.name.as_str())
-    }
-
     /// Every name and attribute a document that reads one may read
     /// otherwise for this.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {

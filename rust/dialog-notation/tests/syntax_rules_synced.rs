@@ -1406,13 +1406,13 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
         helpers::arrive(&origin.branch, &origin.writer, facts).await?;
         let mut author = Analyzer::new()?;
         run(&mut author, &origin.branch, NAMES, &origin.writer).await?;
-        let others = |at| format!("(concept (?t :app/c{at} ?n) (?t :app/greeting ?n))\n");
+        let others = |at| format!("(assert (?t :app/c{at} ?n) (?t :app/greeting ?n))\n");
         let others: String = (0..many).map(others).collect();
         run(&mut author, &origin.branch, &others, &origin.writer).await?;
-        let concept = "(concept (?t :app/greeted ?n) (?t :app/greeting ?n))";
+        let concept = "(assert (?t :app/greeted ?n) (?t :app/greeting ?n))";
         run(&mut author, &origin.branch, concept, &origin.writer).await?;
-        let same = "(concept
-          (?form :syntax-expansion* `(concept (?t ?as ?n) (?t ?of ?n)))
+        let same = "(assert
+          (?form :syntax-expansion* `(assert (?t ?as ?n) (?t ?of ?n)))
           (?form :syntax-form `(app/same ?as ?of)))";
         run(&mut author, &origin.branch, same, &origin.writer).await?;
         let makes = "(app/same :app/hailed :app/greeting)";
