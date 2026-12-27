@@ -16,7 +16,8 @@ says how to cut a release.
 
 ### A view writes an attribute named as a type is
 
-For [#2100](https://github.com/dialog-db/dialog-db/issues/2100) and
+[#2110](https://github.com/dialog-db/dialog-db/pull/2110), for
+[#2100](https://github.com/dialog-db/dialog-db/issues/2100) and
 [#2103](https://github.com/dialog-db/dialog-db/issues/2103).
 
 `[:tonk-display {:entity ?this}]` was refused with "an attribute's name is a
