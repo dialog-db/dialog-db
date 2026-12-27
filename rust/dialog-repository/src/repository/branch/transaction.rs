@@ -45,6 +45,7 @@ pub(crate) use crate::stack::durable::DurableLayer;
 use crate::stack::durable::{Durables, Pinned};
 use crate::stack::layout::Layout;
 use crate::stack::registry::Registry;
+use crate::stack::subscribe::Scheduled;
 use crate::{
     Branch, CommitError, Ephemeral, PublishError, RemoteSite, Report, Revision, Snapshot, Staged,
 };
@@ -63,7 +64,6 @@ use dialog_effects::memory::{self, Edition, Publish, Resolve};
 use dialog_search_tree::nodes;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 /// A transaction on a line of the repository.
 ///
@@ -175,7 +175,7 @@ pub(crate) struct StackContext {
     /// The stack's mark that a poll of its subscriptions is scheduled:
     /// set by a publish that moved the primary or wrote into a memory
     /// layer.
-    pub(crate) scheduled: Arc<AtomicBool>,
+    pub(crate) scheduled: Arc<Scheduled>,
 }
 
 /// What a [`Transaction`] runs on: a `&`[`Branch`], a `&`[`Snapshot`]

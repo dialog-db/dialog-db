@@ -128,6 +128,45 @@ type Polling<'a> = Pin<Box<dyn Future<Output = Result<Polled, EvaluationError>> 
 #[cfg(target_arch = "wasm32")]
 type Polling<'a> = Pin<Box<dyn Future<Output = Result<Polled, EvaluationError>> + 'a>>;
 
+/// The mark that a poll of a stack's subscriptions is scheduled, which can be
+/// waited for.
+#[derive(Debug, Default)]
+pub(crate) struct Scheduled {
+    set: AtomicBool,
+    /// Woken each time the mark is set.
+    woken: Notify,
+}
+
+impl Scheduled {
+    /// Schedule a poll.
+    pub(crate) fn set(&self) {
+        self.set.store(true, Ordering::Release);
+        self.woken.notify_waiters();
+    }
+
+    fn is_set(&self) -> bool {
+        self.set.load(Ordering::Acquire)
+    }
+
+    /// Clear the mark. Answers whether it was set.
+    fn take(&self) -> bool {
+        self.set.swap(false, Ordering::AcqRel)
+    }
+
+    async fn wait(&self) {
+        loop {
+            let mut woken = pin!(self.woken.notified());
+            // Listening before the mark is read, so one set between the two
+            // is not missed.
+            woken.as_mut().enable();
+            if self.is_set() {
+                return;
+            }
+            woken.await;
+        }
+    }
+}
+
 /// The subscriptions a stack holds, and whether a poll of them is
 /// scheduled.
 #[derive(Default)]
@@ -135,7 +174,7 @@ pub(crate) struct Subscriptions {
     /// Set by a write that can move what a subscription reads, cleared
     /// by [`Stack::settle`]. Shared with every transaction through the
     /// stack, whose publish sets it.
-    scheduled: Arc<AtomicBool>,
+    scheduled: Arc<Scheduled>,
     /// Every subscription the stack holds, in the order they were
     /// registered, each held weakly: its readers keep it.
     entries: Mutex<Vec<Entry>>,
@@ -157,7 +196,7 @@ struct Entry {
 impl Subscriptions {
     /// The flag a transaction through the stack sets when its publish
     /// schedules a poll.
-    pub(crate) fn scheduled(&self) -> Arc<AtomicBool> {
+    pub(crate) fn scheduled(&self) -> Arc<Scheduled> {
         self.scheduled.clone()
     }
 
@@ -474,15 +513,25 @@ impl Stack {
     /// scheduled with this. Costs a flag: the polls a request schedules
     /// coalesce into one.
     pub fn schedule_poll(&self) {
-        self.subscriptions()
-            .scheduled
-            .store(true, Ordering::Release);
+        self.subscriptions().scheduled.set();
     }
 
     /// Whether a poll of the stack's subscriptions is scheduled (see
     /// [`schedule_poll`](Self::schedule_poll)).
     pub fn poll_scheduled(&self) -> bool {
-        self.subscriptions().scheduled.load(Ordering::Acquire)
+        self.subscriptions().scheduled.is_set()
+    }
+
+    /// Wait until a poll of the stack's subscriptions is scheduled (see
+    /// [`schedule_poll`](Self::schedule_poll)): at once where one is.
+    ///
+    /// For a host that settles only when something happens to it: what a
+    /// [`settle`](Self::settle) looks into once it has returned schedules a
+    /// poll when nothing else may happen for long. Such a host waits here in
+    /// a task of its own, and settles. After a `settle` that failed a poll is
+    /// still scheduled, so it pauses before it waits again.
+    pub async fn poll_due(&self) {
+        self.subscriptions().scheduled.wait().await;
     }
 
     /// Poll every subscription of the stack once if a poll is
@@ -500,7 +549,9 @@ impl Stack {
     /// layer changed. Once every poll is done, `settle` starts a look into
     /// that ([`Subscription::check`]) as a task of its own, and returns
     /// without waiting for it. A rule the primary was wrong about schedules a
-    /// poll, so its rows are delivered by the `settle` after. That is one a
+    /// poll, so its rows are delivered by the `settle` after: a host that
+    /// settles only when something happens to it has to wait for that with
+    /// [`poll_due`](Self::poll_due) too, or it delivers them late. That is one a
     /// faulty peer wrote, or a release from before there were such notes.
     /// Where there is no executor to run the task (outside a tokio runtime
     /// and the browser), nothing looks.
@@ -514,7 +565,7 @@ impl Stack {
         Env: OpenStackEnv + Clone + ConditionalSend + 'static,
     {
         let subscriptions = self.subscriptions();
-        if !subscriptions.scheduled.swap(false, Ordering::AcqRel) {
+        if !subscriptions.scheduled.take() {
             return Ok(0);
         }
         let env: Environment = Arc::new(env.clone());

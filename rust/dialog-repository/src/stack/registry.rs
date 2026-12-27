@@ -24,13 +24,13 @@
 //! as the primary, `memory:`, is not.
 
 use std::iter::{from_fn, once};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use dialog_corpus::{Cardinality, Changes, Entity, Update as _, Value};
 use parking_lot::{Mutex, RwLock};
 
 use crate::placement::{channel_layer, layer_type_attr, session_layer};
+use crate::stack::subscribe::Scheduled;
 use crate::{Channel, Ephemeral};
 
 /// The discovery record of `layer`, a session layer or a channel: its
@@ -89,14 +89,14 @@ pub(crate) struct Registry {
     channels: Arc<RwLock<Vec<Channel>>>,
     /// The stack's mark that a poll of its subscriptions is scheduled:
     /// set when a layer is created, since its record moved `session:`.
-    scheduled: Arc<AtomicBool>,
+    scheduled: Arc<Scheduled>,
 }
 
 impl Registry {
     /// The layers of a stack just opened: `own`, its own layer, and the
     /// loopback, nothing else. `scheduled` is the stack's mark that a
     /// poll of its subscriptions is scheduled.
-    pub(crate) fn new(own: Ephemeral, scheduled: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(own: Ephemeral, scheduled: Arc<Scheduled>) -> Self {
         Self {
             own,
             sessions: Arc::default(),
@@ -112,7 +112,7 @@ impl Registry {
         // The own layer is a line of facts that refuses only an asset
         // change, and a record is one fact.
         let _ = self.own.apply(record(layer, kind));
-        self.scheduled.store(true, Ordering::Release);
+        self.scheduled.set();
     }
 
     /// The stack's own layer, `session:`.

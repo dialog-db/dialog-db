@@ -53,7 +53,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dialog_capability::Did;
 use dialog_corpus::{Change, Changes, Entity, Fact, Selector, Value};
@@ -67,6 +67,7 @@ use crate::placement::{
     Declarations, Declared, LayerType, Layers, LegacyLayer, SetAsideLayer, buildable, declarations,
     declared, layer_type_attr, memory_layer,
 };
+use crate::stack::subscribe::Scheduled;
 use crate::{Branch, Channel, CommitError, Ephemeral, Revision, TreeEnv, TreeReference};
 
 /// What the stack resolved, and where it read it.
@@ -206,7 +207,7 @@ pub(crate) struct Layout {
     state: RwLock<State>,
     durables: RwLock<Arc<Durables>>,
     generation: AtomicU64,
-    scheduled: Arc<AtomicBool>,
+    scheduled: Arc<Scheduled>,
     /// What another read lands between the two locks of the next
     /// [`resolve`](Self::resolve) that takes both (see
     /// [`land_between_locks`](Self::land_between_locks)).
@@ -260,7 +261,7 @@ impl Layout {
         profile: &Did,
         own: Ephemeral,
         held: Changes,
-        scheduled: Arc<AtomicBool>,
+        scheduled: Arc<Scheduled>,
     ) -> Self {
         Self {
             primary: primary.clone(),
@@ -546,7 +547,7 @@ impl Layout {
         }
         // What a stack builds when it opens, no subscription has read.
         if !strict {
-            self.scheduled.store(true, Ordering::Release);
+            self.scheduled.set();
         }
         Ok(true)
     }

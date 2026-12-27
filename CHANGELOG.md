@@ -2631,7 +2631,9 @@ What this changes for you:
 - A note that a faulty peer wrote wrong, or that an older release did not
   write, can hide a rule for a while.
   `Stack::settle` looks into it once it has delivered, without waiting for it,
-  and schedules a poll where a rule was hidden. A host that polls a
+  and schedules a poll where a rule was hidden. A host that settles only when
+  something happens to it waits for that with the new `Stack::poll_due`, or it
+  shows the rule at its next event. A host that polls a
   `Subscription` by hand can call the new `Subscription::check` when nobody
   waits.
 

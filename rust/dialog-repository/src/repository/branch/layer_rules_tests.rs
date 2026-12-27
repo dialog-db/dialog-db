@@ -8,6 +8,8 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
+use std::pin::pin;
+
 use anyhow::Result;
 use dialog_common::time::{Duration, sleep};
 use dialog_corpus::{
@@ -19,6 +21,7 @@ use dialog_query::attribute::Relation as QueryRelation;
 use dialog_query::query::{Output as _, PremiseQuery, PremiseRow};
 use dialog_query::rule::DeductiveRuleDescriptor;
 use dialog_query::{AttributeQuery, DeductiveRule, Premise, Proposition, Term};
+use futures_util::future::{Either, select};
 use serde_json::json;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -456,14 +459,11 @@ async fn settles<S: PeerSpace>((env, peer): &Site<S>, noted: bool, paused: bool)
     stack.settle(env).await?;
     live.poll();
 
+    // As a host that sleeps until a poll is due.
     let looked = async || -> bool {
-        for _ in 0..200 {
-            if stack.poll_scheduled() {
-                return true;
-            }
-            sleep(Duration::from_millis(5)).await;
-        }
-        false
+        let due = pin!(stack.poll_due());
+        let late = pin!(sleep(Duration::from_secs(1)));
+        matches!(select(due, late).await, Either::Left(_))
     };
     arrive(&branch, env, moved(&other, Some(&trees[0]), &trees[1])).await?;
     branch.refresh(env).await?;

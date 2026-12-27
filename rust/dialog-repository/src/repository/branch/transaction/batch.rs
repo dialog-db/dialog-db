@@ -95,7 +95,6 @@ use std::iter::once;
 use std::iter::repeat_n;
 use std::mem::take;
 use std::slice::from_ref;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 /// A staged chain of commits on a branch: minted, persisted, invisible.
@@ -1256,7 +1255,7 @@ impl TransactionCommit<&Branch> {
         {
             let (resolved, moved) = stack.state.at(base.as_ref(), erased(env)).await?;
             if moved {
-                stack.scheduled.store(true, Ordering::Release);
+                stack.scheduled.set();
             }
             if !resolved.stands_as(&stack.pinned) {
                 return Err(PublishError::VersionMismatch {
@@ -1716,7 +1715,7 @@ impl Refused<'_> {
             CommitError::LayerUnread { tree, .. } if state.is_faulted(tree) => {
                 return match state.repin(self.base, store).await {
                     Ok(_) => {
-                        stack.scheduled.store(true, Ordering::Release);
+                        stack.scheduled.set();
                         error
                     }
                     Err(unread) => unread,
@@ -1740,7 +1739,7 @@ impl Refused<'_> {
             Ok(repinned) => repinned,
             Err(unread) => return unread,
         };
-        stack.scheduled.store(true, Ordering::Release);
+        stack.scheduled.set();
         let standing = repinned.blocked.iter().position(|blocked| {
             blocked
                 .as_ref()
@@ -1771,7 +1770,7 @@ impl Refused<'_> {
 /// subscription reads. A write into a channel alone does not.
 fn schedule(stack: &StackContext, published: bool, wrote: bool) {
     if published || wrote {
-        stack.scheduled.store(true, Ordering::Release);
+        stack.scheduled.set();
     }
 }
 
