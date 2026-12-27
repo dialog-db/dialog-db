@@ -1252,6 +1252,50 @@ What this changes for you:
 
 Why: a plain `?nick` skipped whoever had none and did not say so.
 
+### Breaking: a rule concludes no case that its target does not list
+
+[#1932](https://github.com/dialog-db/dialog-db/pull/1932), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
+
+A claim that lists its cases, `(claim :out/s* :the xyz.out/s :as [:done :todo])`,
+could come to hold `:huge`: a rule read a relation listing the same cases, and
+a second claim of that relation, or a second definition of a concept, brought
+in another. The check cannot see what a peer writes later. Now the rule itself
+reads by the cases of what it writes into, as if its author had written
+`([:done :todo] ?v)` on the read.
+
+What this changes for you:
+
+- A rule that writes a variable into a claim listing its cases, by an
+  `assert`, a `deduce` of a map or an effect, whole, as a member or under a
+  key, concludes those cases alone. It is so whatever
+  arrives, in whatever order, and on every replica.
+- **More is accepted.** A value of a relation claimed `any`, or of a concept
+  no claim is written for, was refused into a listing, `Error::Unlisted`. It
+  is taken and read by the cases, as one written into `text` is read as text:
+
+  ```clj
+  (claim :todo/state :the xyz.todo/state :as [:open :done])
+  (claim :todo/shown* :the xyz.todo/shown :as [:open :done])
+  (assert (?t :app.todo/item {:state ?s}) (?t :todo/state ?s))
+  (assert (?t :todo/shown* ?s) (?t :app.todo/item {:state ?s}))
+  ```
+
+- Where a definition known here gives a case the target does not list, the
+  rule is taken with a warning that names it.
+- A retraction and a view's command are refused as before: write
+  `([:open :done] ?s)` where the value is read. So is a value read as an
+  `entity` or a `keyword`, or through a claim that lists more.
+- **A `coalesce` gives its fallback for an unlisted case**, as for a value
+  that is missing: with `({:source ?s :fallback :todo} coalesce ?v)`, a stored
+  `:huge` is concluded as `:todo`. A text under a `natural` does the same.
+- Of several values that replicas wrote at once, one is chosen among the
+  listed cases, as one is chosen among the texts for a `text`.
+- A plain read answers what is stored: `(select (?t :todo/state ?s))` still
+  answers a case that another claim stored.
+
+Why: what a listing holds is to be one of its cases. A check reads only the
+definitions its own replica was given, so it cannot promise that alone.
+
 ### A sync keeps a commit that lands while it merges a layer
 
 [#2015](https://github.com/dialog-db/dialog-db/pull/2015).
@@ -1302,50 +1346,6 @@ What this changes for you:
 
 Why: the pattern said that the nick may be missing, and the assertion read
 as if it never were.
-
-### Breaking: a rule concludes no case that its target does not list
-
-[#1932](https://github.com/dialog-db/dialog-db/pull/1932), for [#1257](https://github.com/dialog-db/dialog-db/issues/1257).
-
-A claim that lists its cases, `(claim :out/s* :the xyz.out/s :as [:done :todo])`,
-could come to hold `:huge`: a rule read a relation listing the same cases, and
-a second claim of that relation, or a second definition of a concept, brought
-in another. The check cannot see what a peer writes later. Now the rule itself
-reads by the cases of what it writes into, as if its author had written
-`([:done :todo] ?v)` on the read.
-
-What this changes for you:
-
-- A rule that writes a variable into a claim listing its cases, by an
-  `assert`, a `deduce` of a map or an effect, whole, as a member or under a
-  key, concludes those cases alone. It is so whatever
-  arrives, in whatever order, and on every replica.
-- **More is accepted.** A value of a relation claimed `any`, or of a concept
-  no claim is written for, was refused into a listing, `Error::Unlisted`. It
-  is taken and read by the cases, as one written into `text` is read as text:
-
-  ```clj
-  (claim :todo/state :the xyz.todo/state :as [:open :done])
-  (claim :todo/shown* :the xyz.todo/shown :as [:open :done])
-  (assert (?t :app.todo/item {:state ?s}) (?t :todo/state ?s))
-  (assert (?t :todo/shown* ?s) (?t :app.todo/item {:state ?s}))
-  ```
-
-- Where a definition known here gives a case the target does not list, the
-  rule is taken with a warning that names it.
-- A retraction and a view's command are refused as before: write
-  `([:open :done] ?s)` where the value is read. So is a value read as an
-  `entity` or a `keyword`, or through a claim that lists more.
-- **A `coalesce` gives its fallback for an unlisted case**, as for a value
-  that is missing: with `({:source ?s :fallback :todo} coalesce ?v)`, a stored
-  `:huge` is concluded as `:todo`. A text under a `natural` does the same.
-- Of several values that replicas wrote at once, one is chosen among the
-  listed cases, as one is chosen among the texts for a `text`.
-- A plain read answers what is stored: `(select (?t :todo/state ?s))` still
-  answers a case that another claim stored.
-
-Why: what a listing holds is to be one of its cases. A check reads only the
-definitions its own replica was given, so it cannot promise that alone.
 
 ### A member of a set that fits two records is in both
 
