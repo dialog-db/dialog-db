@@ -16,7 +16,7 @@ says how to cut a release.
 
 ### A rule may conclude every entry of a collection of one value a key
 
-[#PRNUM](https://github.com/dialog-db/dialog-db/pull/PRNUM), for [#1959](https://github.com/dialog-db/dialog-db/issues/1959).
+[#2077](https://github.com/dialog-db/dialog-db/pull/2077), for [#1959](https://github.com/dialog-db/dialog-db/issues/1959).
 
 A rule that concludes a relation of one value is refused where its premises
 can give one subject several. Of an entry of a keyed collection the check asked
