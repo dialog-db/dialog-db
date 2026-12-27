@@ -2970,12 +2970,16 @@ mod tests {
         let texts = [one, other, "(concept (?t :x/c ?n) (?t :x/a ?n))"];
         let mut aside = vec![Aside::new(); texts.len()];
         let before = Analyzer::new()?;
-        let mut claimed = before.clone();
-        claimed.applied(&crate::check::check(
-            &before,
-            "(claim (:x/a text) :app.x/a) (claim (:x/b text) :app.x/b)",
-        ));
-        let given = texts.map(|text| crate::check::check(&claimed, text).landing);
+        // Each beside a claim of what it reads: a concept of a relation that is
+        // claimed is read by the claim, whatever the concept does.
+        let mut reads = ["b", "a", "a"].into_iter();
+        let given = texts.map(|text| {
+            let read = reads.next().unwrap_or_default();
+            let claim = format!("(claim (:x/{read} text) :app.x/{read})");
+            let mut claimed = before.clone();
+            claimed.applied(&crate::check::check(&before, &claim));
+            crate::check::check(&claimed, text).landing
+        });
         let restless = (0..texts.len()).map(|at| (at, 0)).collect();
         let read = plain(&texts);
         assert!(unsettled(&restless, &given, &read, &mut aside));
