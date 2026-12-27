@@ -3442,15 +3442,26 @@ What this changes for you:
 
 - A pull that meets a damaged head answers `Ok(None)` and leaves the branch as
   it was. It logs a warning, and `Branch::heads_set_aside()` lists the upstream,
-  the version of the bytes at the remote and what is wrong, until a pull takes
-  a sound head from there or a push replaces the damaged one.
+  the version of the bytes at the remote, whether the head itself or its context
+  is damaged (`Damage`) and what is wrong, until a pull takes a sound head from
+  there or a push replaces the damaged one.
+- Where this branch had itself adopted a head with such a context, that pull
+  mends it: it answers `Ok(Some(revision))` with a new head of its own, which
+  holds the same facts and a sound context.
 - A push that meets a damaged head reads the remote a second time, and replaces
-  the head if the same bytes are still there. Commits only the damaged head
-  held are not at the remote until their writer pushes again.
+  the head if the same bytes are still there. If the two reads differ it fails
+  and replaces nothing. Commits only the damaged head held are not at the remote
+  until their writer pushes again.
 - A head that another release wrote is never replaced. Pull and push refuse it
   as before (`NewerFormat`, `UnknownField`), and as
   `DialogCorpusError::OtherRelease` when it has a key or a field this release
-  does not know.
+  does not know, or its context is malformed and a revision record it rests on
+  is another release's.
+- A revision record of a later format, or with a field this release does not
+  know, that does not verify is `DialogCorpusError::OtherRelease`. It was
+  `InvalidSignature` or `InvalidValue`.
+- A branch of the same replica is never set aside. A pull from one, and a push
+  to one, goes by the records there are, as the branch itself does.
 - `fetch().perform` of a remote branch fails with `FetchRemoteBranchError::Fact`
   for a head it cannot take, and no longer records one.
 - A context that is malformed is `DialogCorpusError::MalformedContext`, which
