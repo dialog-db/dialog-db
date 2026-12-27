@@ -3987,7 +3987,7 @@ mod tests {
     use crate::Composite;
     use crate::helpers::{arrive, test_repo};
     use crate::repository::source::Live;
-    use crate::rules::Transient;
+    use crate::rules::{Transient, TriggerFootprint, on_attr, reads_attr};
     use crate::{Branch, CommitError, RemoteSite, Revision};
     use anyhow::Result;
     use dialog_capability::{Fork, Provider};
@@ -3999,7 +3999,7 @@ mod tests {
     use dialog_effects::memory::Resolve;
     use dialog_peer::helpers::test_session_with_peer;
     use dialog_query::rule::statement::on_entities;
-    use dialog_query::{AttributeStatement, ConceptDescriptor, InductiveRule};
+    use dialog_query::{AttributeStatement, ConceptDescriptor, DeductiveRule, InductiveRule};
     use dialog_search_tree::nodes;
     use futures_util::StreamExt as _;
     use serde_json::json;
@@ -6136,12 +6136,14 @@ mod tests {
         Ok(())
     }
 
-    /// A rules-free transaction commit carries the trigger footprint
-    /// forward to the head it publishes, so the steady-state no-rules
-    /// commit never re-pays the footprint range scans; a commit that
-    /// installs a rule must NOT carry it (the next dispatch rescans).
+    /// A transaction commit carries the trigger footprint forward to the head
+    /// it publishes, so the steady-state commit never re-pays the footprint
+    /// range scans. One that installs a rule carries what a scan of its tree
+    /// would find, with the keys of the rule in it. One that withdraws a rule
+    /// must NOT carry it (the next dispatch rescans), as another rule may be
+    /// filed under the same keys.
     #[dialog_common::test]
-    async fn it_carries_the_footprint_across_rule_free_commits() -> Result<()> {
+    async fn it_carries_the_footprint_across_commits_that_withdraw_no_rule() -> Result<()> {
         let (operator, profile) = test_session_with_peer().await;
         let repo = test_repo(&operator, &profile).await;
         let branch = repo.branch("main").open().perform(&operator).await?;
@@ -6197,18 +6199,54 @@ mod tests {
             }]
         }))
         .expect("rule compiles");
-        branch
-            .transaction()
-            .assert(stamp)
-            .commit()
-            .publish()
-            .perform(&operator)
-            .await?;
+        let deduces: DeductiveRule = serde_json::from_value(json!({
+            "deduce": {
+                "with": { "target": { "the": "view.carry/target", "as": "entity:" } }
+            },
+            "when": [{
+                "assert": {
+                    "with": { "target": { "the": "raw.carry/target", "as": "entity:" } }
+                },
+                "where": {
+                    "this": { "?": { "name": "this" } },
+                    "target": { "?": { "name": "target" } }
+                }
+            }]
+        }))
+        .expect("rule compiles");
+        let mut rules = [Changes::new(), Changes::new()];
+        dialog_corpus::Statement::assert(stamp.clone(), &mut rules[0]);
+        dialog_corpus::Statement::assert(deduces, &mut rules[1]);
+        for rule in rules {
+            let install = branch.transaction().assert(rule).commit().publish();
+            install.perform(&operator).await?;
+            branch.refresh(&operator).await?;
+            let head = branch.revision().expect("committed");
+            let carried = branch.rule_cache().footprint(&head);
+            let carried = carried.expect("an install carries the footprint");
+            let mut filed = TriggerFootprint::default();
+            for (the, keys) in [(on_attr(), &mut filed.on), (reads_attr(), &mut filed.reads)] {
+                let rows = branch.claims().select(Selector::new().the(the));
+                let rows = rows.perform(&operator).await?;
+                futures_util::pin_mut!(rows);
+                while let Some(row) = rows.next().await {
+                    if let Value::Entity(key) = row?.to_owned()?.is {
+                        keys.insert(key);
+                    }
+                }
+            }
+            assert!(!filed.on.is_empty(), "the effect is filed");
+            assert_eq!(carried.on, filed.on, "what a scan of the tree finds");
+            assert_eq!(carried.reads, filed.reads, "what a scan of the tree finds");
+        }
+
+        let withdraw = branch.transaction().retract(stamp).commit().publish();
+        withdraw.perform(&operator).await?;
         branch.refresh(&operator).await?;
         let head = branch.revision().expect("committed");
         assert!(
             branch.rule_cache().footprint(&head).is_none(),
-            "a rule install invalidates the footprint; the next dispatch rescans"
+            "a withdrawal drops the footprint; the next dispatch rescans"
         );
         Ok(())
     }

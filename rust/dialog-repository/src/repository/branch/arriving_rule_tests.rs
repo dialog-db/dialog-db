@@ -224,11 +224,11 @@ impl Writer {
 }
 
 /// `transaction`, with the rule `at` that arrives in `case`.
-fn installing<'a>(
-    transaction: Transaction<&'a Branch>,
+fn installing(
+    transaction: Transaction<&Branch>,
     case: Case,
     at: usize,
-) -> Result<Transaction<&'a Branch>> {
+) -> Result<Transaction<&Branch>> {
     Ok(match case.rules {
         Rules::Effects => transaction.assert(triggered(effect(at, SHARED, case.writes)?, SHARED)?),
         // The rule an upgrade moves an old one to has no trigger.
