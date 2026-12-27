@@ -2582,6 +2582,7 @@ What this changes for you:
 - So is an `unless` read of what is no entity, `(unless (?k :n/int _)) (?k = 4)`.
 - So is one of a type written there that the constant is not of, `(unless (?n
   :n/any (text ?k))) (?k = 3)`, which every form took.
+- Two `unless` that one constant makes leave nothing out are two refusals.
 
 Why: each is almost always a slip, and its author heard of it in one form and
 not in the next.
