@@ -1,0 +1,38 @@
+on: { push: { branches: ['wip/probe-stop-tests'] } }
+name: 'Probe: stop tests'
+permissions: { contents: read }
+jobs:
+  lint_nix:
+    runs-on: ubuntu-latest
+    steps: [{ run: 'true' }]
+  lint_rust:
+    needs: [lint_nix]
+    runs-on: ubuntu-latest
+    steps: [{ run: 'sleep 90; exit 1' }]
+  gate:
+    needs: [lint_nix]
+    runs-on: ubuntu-latest
+    steps: [{ run: 'sleep 240' }]
+  tests:
+    needs: [lint_nix]
+    strategy:
+      matrix:
+        configuration: ['running', 'queued', 'stopper-queued']
+    # 'queued' never gets a machine: no runner has that label
+    runs-on: ${{ matrix.configuration == 'queued' && 'no-such-runner' || 'ubuntu-latest' }}
+    concurrency:
+      group: tests-${{ matrix.configuration }}-${{ github.run_id }}
+      cancel-in-progress: false
+    steps: [{ run: 'sleep 1500' }]
+  stop_tests:
+    needs: [lint_rust]
+    if: ${{ !cancelled() && needs.lint_rust.result == 'failure' }}
+    strategy:
+      matrix:
+        configuration: ['running', 'queued', 'stopper-queued']
+    # 'stopper-queued': does the test job end while its stopper still waits for a machine?
+    runs-on: ${{ matrix.configuration == 'stopper-queued' && 'no-such-runner' || 'ubuntu-latest' }}
+    concurrency:
+      group: tests-${{ matrix.configuration }}-${{ github.run_id }}
+      cancel-in-progress: true
+    steps: [{ run: 'true' }]
