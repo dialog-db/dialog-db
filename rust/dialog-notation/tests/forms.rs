@@ -223,6 +223,66 @@ fn compiled(text: &str) -> Result<(Vec<String>, usize)> {
     Ok((rules, facts))
 }
 
+/// The form a refused `deduce` or `deduce*` is told to be written as is taken
+/// in its place, whatever the shape of the old one: one head or several, a
+/// record of several relations, no subject, a number tied by `=`, a name.
+/// Written with the map its author meant, it is one rule with it.
+#[dialog_common::test]
+fn it_takes_the_form_a_refused_deduce_is_told_to_be() -> Result<()> {
+    const EACH: &str = "deduce*";
+    const NOTE: &str = "(?i :grocery/note* ?n)";
+    const NAME: &str = "(?i :grocery/name ?n)";
+    let map = |heads: &str, premises: &str| {
+        format!("(deduce {{:when #{{{premises}}} :assert #{{{heads}}}}})")
+    };
+    let added = "(:grocery/add {:list ?i :title ?n})";
+    let counted = "(?i :grocery/count ?c)";
+    let tied = format!("{NAME} {counted} (?c = 2)");
+    let text = format!("{NAME} (?n = \"milk\")");
+    let listed = "(?l :list/title* ?n)";
+    let both = "(?i :grocery/note* ?n :grocery/done true)";
+    // What is written, and the rule meant by it.
+    let cases = [
+        (format!("(deduce {NOTE} {NAME})"), map(NOTE, NAME)),
+        (format!("({EACH} [{NOTE}] {NAME})"), map(NOTE, NAME)),
+        (format!("({EACH} {NOTE} {NAME})"), map(NOTE, NAME)),
+        (
+            format!("({EACH} [{NOTE} {listed}] {NAME} (?l :list/title* ?n))"),
+            map(&format!("{NOTE} {listed}"), &format!("{NAME} {listed}")),
+        ),
+        (
+            format!("(deduce {both} {NAME})"),
+            map(&format!("{NOTE} (?i :grocery/done true)"), NAME),
+        ),
+        (format!("(deduce {added} {NAME})"), map(added, NAME)),
+        (format!("(deduce {NOTE} {tied})"), map(NOTE, &tied)),
+        (format!("({EACH} [{NOTE}] {tied})"), map(NOTE, &tied)),
+        (format!("(deduce {NOTE} {text})"), map(NOTE, &text)),
+        (format!("({EACH} [{NOTE}] {text})"), map(NOTE, &text)),
+        (
+            format!("(deduce {NOTE} :name :app/noted {NAME})"),
+            map(NOTE, NAME),
+        ),
+    ];
+    for (written, meant) in cases {
+        let refused = refusals(&written)?;
+        let [Error::Retired(_, instead)] = refused.as_slice() else {
+            panic!("{written}: {refused:?}");
+        };
+        let told = instead.split('`').nth(1).unwrap_or_default();
+        assert_eq!(
+            compiled(told)?.0,
+            compiled(&meant)?.0,
+            "{written}: {instead}"
+        );
+        // A `deduce*` kept its `=`, and what is written now does not.
+        let moved = written.starts_with("(deduce*") && written.contains("\"milk\"");
+        assert_eq!(!instead.contains("the same rule"), moved, "{instead}");
+        assert_eq!(told.contains("@name :app/noted"), written.contains(":name"));
+    }
+    Ok(())
+}
+
 /// Pairs of a definition are about it and no part of what it is: the
 /// rule is the one written without them. `:description` is what the
 /// comment above a form is sugar for, so the two say the same. What a rule

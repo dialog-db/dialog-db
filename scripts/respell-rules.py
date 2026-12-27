@@ -19,7 +19,8 @@ A `deduce` that `assert` does not say the same of becomes one of a map,
 `(deduce {:when #{…} :assert #{…}})`: a `deduce*`, a head with no subject, a
 head of several relations, one with no variable, one that reads a command, and
 one with a number tied by `=`, which an `assert` writes in the variable's
-place (#1592).
+place (#1592). A `deduce*` that ties a variable by `=` is listed as well: the
+map is stored as another rule, with what `=` ties put in its place.
 
 Usage: scripts/respell-rules.py [--check] [PATH ...]
 
@@ -53,8 +54,10 @@ KEEP = "older-rule-word"
 
 
 # A number tied to a variable by `=`, or what a format string puts there.
-NUMBER = r"(?:-?\d[\d.]*|\{\w*\})"
+NUMBER = r"(?:-?\d[\d.]*(?:[eE][+-]?\d+)?|\{\w*\})"
 TIED = re.compile(rf"^\((?:\?[\w-]+ = {NUMBER}|{NUMBER} = \?[\w-]+)\)$")
+# A premise that ties a variable. A `deduce*` kept it, and a map does not.
+EQUAL = re.compile(r"^\((?:\?[\w-]+ = |.+ = \?[\w-]+\)$)", re.S)
 # A premise that reads a command, which `assert` is warned of.
 COMMAND = re.compile(r"^\((?!unless\b)[^(]*:[\w./-]+\*?![\s*]")
 # A text of a Rust file, and what stands before one whose braces are doubled.
@@ -155,41 +158,75 @@ def mapped(word, said):
     )
 
 
-def map_of(text, start, end, said, twice):
-    """The rule at `start`, as a `deduce` of a map. Its premises stand as they
-    are written, comments and all."""
-    head, rest = said[0], said[1:]
+def spans(text, at, end):
+    """The parts of `text` from `at` to `end`, by where each begins and
+    ends: those of the rule, and what is said of it, `@name :app/x`, each a
+    key and its values, `@doc/tag* :a, :b`."""
+    own, about = [], []
+    more = False
+    while True:
+        space = SPACE.match(text, at)
+        start = space.end() if space else at
+        if start >= end:
+            return own, about
+        listed = about and "," in text[about[-1][1] - 1 : start]
+        at = past(text, start)
+        if text[start] == "@":
+            about.append((start, at))
+            more = True
+        elif more or listed:
+            about[-1] = (about[-1][0], at)
+            more = False
+        else:
+            own.append((start, at))
+
+
+def map_of(text, start, end, twice):
+    """The rule at `start`, as a `deduce` of a map, and what is said of it
+    after the map. Its premises stand as they are written, comments and all."""
+    own, about = spans(text, start + text[start:].index(" "), end)
+    said = [text[a:b].rstrip(",") for a, b in about]
+    (a, b), *own = own
+    head = text[a:b]
     if head.startswith("["):
         head = " ".join(parts(head, 1))
     elif head.startswith("#{"):
         head = " ".join(parts(head, 3 if twice else 2))
     pairs = []
-    while len(rest) > 1 and rest[0].startswith((":", "@")):
-        pairs.append(f"{rest[0]} {rest[1]}")
-        rest = rest[2:]
-    # Where the premises begin: past the head and the attributes.
-    at = SPACE.match(text, start + text[start:].index(" ")).end()
-    for _ in range(1 + 2 * len(pairs)):
-        at = past(text, at)
-        at = SPACE.match(text, at).end()
-    premises = text[at:end].rstrip()
+    while len(own) > 1 and text[own[0][0]] == ":":
+        (a, b), (c, d), *own = own
+        # A name is said of the rule, and is none of its parts.
+        if text[a:b] == ":name":
+            said.append(f"@name {text[c:d]}")
+        else:
+            pairs.append(f"{text[a:b]} {text[c:d]}")
+    premises = ""
+    if own:
+        at = own[0][0]
+        for a, b in about:
+            if a > at:
+                premises += text[at:a].rstrip() if b >= own[-1][1] else text[at:a]
+                at = SPACE.match(text, b).end() if SPACE.match(text, b) else b
+        premises = (premises + text[at:end]).rstrip()
     line = text.rfind("\n", 0, start) + 1
     comment = re.match(r"\s*(?://[/!]?|;+)", text[line:start])
-    between = " "
+    between, after = " ", " "
     if "\n" in text[start:end]:
-        margin = comment.group() if comment else ""
-        between = "\n" + margin.ljust(start - line + len("(deduce {"))
+        margin = "\n" + (comment.group() if comment else "")
+        between = margin.ljust(start - line + 1 + len("(deduce {"))
+        after = margin.ljust(start - line + 1 + len("(deduce "))
     open_, close = ("{{", "}}") if twice else ("{", "}")
     entries = [
         f":when #{open_}{premises}{close}",
         f":assert #{open_}{head}{close}",
         *pairs,
     ]
-    return f"(deduce {open_}{between.join(entries)}{close}"
+    return after.join([f"(deduce {open_}{between.join(entries)}{close}", *said])
 
 
 def respell(text, rust=False):
-    """`text` with its rules respelled, how many, and those left."""
+    """`text` with its rules respelled, how many, and what is to be said of
+    some: those left, and those now stored as another rule."""
     twice = formatted(text) if rust else []
     out = []
     left = []
@@ -206,16 +243,20 @@ def respell(text, rust=False):
         except Left as why:
             line = text.count("\n", 0, match.start()) + 1
             shown = text[match.start() : match.start() + 70].split("\n")[0]
-            left.append((line, str(why), shown))
+            left.append((line, f"left, {why}", shown))
             continue
         if mapped(match.group(), said):
+            if match.group() == "(deduce*" and any(EQUAL.match(part) for part in said):
+                line = text.count("\n", 0, match.start()) + 1
+                shown = text[match.start() : match.start() + 70].split("\n")[0]
+                left.append((line, "stored as another rule, for its `=`", shown))
             end = match.end()
             for part in said:
                 end = past(text, SPACE.match(text, end).end())
             doubled = any(a < match.start() < b for a, b in twice)
             out += [
                 text[at : match.start()],
-                map_of(text, match.start(), end, said, doubled),
+                map_of(text, match.start(), end, doubled),
             ]
             at = end
             count += 1
@@ -276,7 +317,7 @@ def main():
             continue
         new, count, left = respell(text, path.suffix == ".rs")
         for line, why, rule in left:
-            print(f"left {path}:{line}: {why}: {rule}", file=sys.stderr)
+            print(f"{path}:{line}: {why}: {rule}", file=sys.stderr)
         if not count:
             continue
         total += count

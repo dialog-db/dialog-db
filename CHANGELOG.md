@@ -136,13 +136,29 @@ What this changes for you:
 - A name among the parts of an `assert`, `:name :app/open`, is refused by
   `Error::NameWithin`, which says to write `@name`. It was refused as a key
   written twice.
-- Nothing stored changes: a rule has the identity it had, in whichever form it
-  is written. A stored macro whose template writes the short `deduce` is
-  refused where it is used, with the same message. Define it again to replace
-  it.
+- A macro whose template writes the short `deduce` or `deduce*` is refused where
+  it is defined, with the same message.
 
 Why: `assert` says what the short `deduce` said, so one of the two was one word
 too many to learn.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and a stored rule runs as before, in whichever
+  form it was written.
+- A rule written with `concept` or `(deduce HEAD premise…)` has the identity it
+  had when it is written in its new form, so writing it again stores no second
+  one.
+- One exception: a `deduce*` whose premises tie a variable by `=`, to a text or
+  to another variable. It kept the `=` as a premise. A map puts what is tied in
+  its place, as `assert` does, so it is another rule. A replica that holds the
+  old one and is given the new one holds both, until the old one is retracted.
+  The message says so of such a rule, and `scripts/respell-rules.py` lists each
+  it rewrites. The old identity can no longer be written. A few such rules, with
+  a variable tied twice, are refused as a map.
+- A stored macro whose template writes the short `deduce` is refused where it is
+  used, with the message above, and nothing else is affected. Define it again to
+  replace it.
 
 ### A rule about syntax may say `:in :memory`
 

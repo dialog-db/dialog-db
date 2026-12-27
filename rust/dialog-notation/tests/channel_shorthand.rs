@@ -441,13 +441,13 @@ async fn it_refuses_a_definition_of_a_bang_name_and_still_sends() -> Result<()> 
         "(assert (?t :demo/ping*! {:n ?n}) (?t :demo/m ?n))",
         "(assert (?t :demo/ping!* {:n ?n}) (?t :demo/m ?n))",
         "(view/html (?t :demo/ping! [:p ?n]) (?t :demo/m ?n))",
-        "(assert (?t :demo/ping! {:n ?n}) (?t :demo/m ?n))",
+        "(deduce {:when #{(?t :demo/m ?n)} :assert #{(?t :demo/ping! {:n ?n})}})",
     ] {
         let mut documents = vec![
             format!("{CLAIM} {M} {definition}"),
             format!("{definition} {M} {CLAIM}"),
         ];
-        if definition.starts_with("(view") {
+        if !definition.starts_with("(deduce") {
             documents.push(format!("{M} {definition}"));
         }
         for document in documents {

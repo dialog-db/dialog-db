@@ -1,3 +1,4 @@
+// older-claim-spelling: this file shows both.
 //! Claims: what a short name refers to. A `claim` declares a qualified
 //! relation: the short name a document uses, the attribute its facts are
 //! kept under (`:the`), and its value's type (`:as`):
@@ -12,8 +13,8 @@
 //! read, and is the same claim ([`Claim::form`]):
 //!
 //! ```clj
-//! (claim :grocery/done :the demo.grocery/done :as boolean)
-//! (claim :grocery/done :the demo.grocery/done :as boolean)
+//! (claim (:grocery/done boolean) :demo.grocery/done)
+//! (claim (:grocery/done boolean) {:the :demo.grocery/done})
 //! ```
 //!
 //! A claim says no layer (R46–R48; decision A', taken by agents
@@ -826,8 +827,8 @@ impl Claim {
     /// Read a `(claim …)`, its relation named short or in full, and the
     /// way to the name as written.
     ///
-    /// After its head a claim says its attribute, `:the`, as a bare
-    /// keyword, `(claim :todo/title :the app.todo/title :as text)`, or a map of
+    /// After the older head a claim says its attribute, `:the`, as a bare
+    /// keyword, `(claim (:todo/title text) :app.todo/title)`, or a map of
     /// what it says, `{:the :app.todo/title}`. A layer, ending its head,
     /// `(:todo/title text :in :memory)`, or said in the map, is refused
     /// ([`Error::ClaimLayer`]): a claim says no layer. Whatever it was
@@ -1747,7 +1748,7 @@ pub(crate) fn claimed(tree: &Syntax) -> Option<&str> {
 }
 
 /// A claim's form as it is shown to an author, its parts named: `(claim
-/// :a/b :the x.a/b :as text)` for `(claim :a/b :the x.a/b :as text)`.
+/// :a/b :the x.a/b :as text)` for `(claim (:a/b text) {:the :x.a/b})`.
 /// Anything else is shown as it is.
 pub(crate) fn spelled(form: &Syntax) -> Syntax {
     let parts = || {
