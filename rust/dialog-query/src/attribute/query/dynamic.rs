@@ -9,8 +9,8 @@ use crate::negation::Negation;
 use crate::planner::RelativeBound;
 use crate::proposition::Proposition;
 use crate::proposition::slots::Slot;
+use crate::query::Output;
 use crate::query::{Application, Restriction};
-use crate::query::{Output, realized};
 use crate::selection::{Match, Selection};
 use crate::selective::Ranking;
 use crate::stated;
@@ -1110,10 +1110,17 @@ impl Application for DynamicAttributeQuery {
         Env: crate::Scope<'a>,
         Self: Sized,
     {
-        realized(self, env, |query, env| {
-            let (query, bounds) = query.alone();
+        stated::claims(self, env, Self::is, |query, env| {
+            // A read that elects does not see the bound of its value.
+            let (query, bounds) = match query {
+                DynamicAttributeQuery::All(query) => {
+                    let (query, bounds) = query.placed(true);
+                    (DynamicAttributeQuery::All(query), bounds)
+                }
+                query => query.alone(),
+            };
             let rows = query.read(env, Match::new().seed(), true, Descent::default());
-            stated::holding(rows, bounds)
+            stated::holding_boxed(rows, bounds)
         })
     }
 

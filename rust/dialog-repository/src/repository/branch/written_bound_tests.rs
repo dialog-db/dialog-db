@@ -7,11 +7,13 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result};
 use dialog_common::helpers::entropy;
-use dialog_corpus::{Changes, Entity, Relation as CorpusRelation, Statement as _, Value};
+use dialog_corpus::{
+    Changes, Entity, Relation as CorpusRelation, Statement as _, Value, ValueDataType as Type,
+};
 use dialog_effects::credential::prelude::*;
 use dialog_effects::storage::{Directory, Location};
 use dialog_peer::helpers::{Seed, test_session_with_peer, unique_name};
@@ -21,10 +23,11 @@ use dialog_query::error::TypeError;
 use dialog_query::query::Output as _;
 use dialog_query::rule::write::DeduceDescriptor;
 use dialog_query::rule::{DeductiveRuleDescriptor, InduceDescriptor};
+use dialog_query::type_system::{Primitive, Type as Kind};
 use dialog_query::types::Any;
 use dialog_query::{
-    AttributeStatement, Cardinality, ConceptConclusion, DeductiveRule, Parameters, Premise,
-    PremiseQuery, Proposition, Relation, Term,
+    AttributeQuery, AttributeStatement, Cardinality, Claim, ConceptConclusion, DeductiveRule,
+    Parameters, Premise, PremiseQuery, Proposition, Relation, Term,
 };
 use dialog_remote_fs::FsAddress;
 use dialog_storage::provider::FileSystem;
@@ -237,6 +240,230 @@ async fn answered<S: PeerSpace>(
         assert_eq!(live, fresh, "round {round}: live, and asked afresh");
     }
     Ok(fresh)
+}
+
+/// Whether a value lies at or above five. One that no number is ordered
+/// with is not held back.
+fn from_five(claim: &Claim) -> bool {
+    match claim.is() {
+        Value::UnsignedInt(number) => *number >= 5,
+        Value::SignedInt(number) => *number >= 5,
+        Value::Float(number) => *number >= 5.0,
+        _ => true,
+    }
+}
+
+fn claimed<'a>(claims: impl IntoIterator<Item = &'a Claim>) -> BTreeSet<String> {
+    claims
+        .into_iter()
+        .map(|claim| format!("{} {:?}", claim.of(), claim.is()))
+        .collect()
+}
+
+/// Of `claims`, those [`from_five`].
+fn within(claims: &[Claim]) -> BTreeSet<String> {
+    claimed(claims.iter().filter(|claim| from_five(claim)))
+}
+
+/// An attribute query asked by itself answers what it answers without the
+/// bound its value's type states, less the claims outside the bound: of one
+/// value to an entity or every one, of an entity known or free, of each type,
+/// asked afresh, live, and of a transaction not committed, a value in
+/// `session:` among them.
+#[dialog_common::test]
+async fn it_holds_the_bound_of_an_attribute_query_asked_by_itself() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let the = Relation::from("demo.t/value".parse::<CorpusRelation>()?);
+    // One commit's writes: a value in `session:` falls and one stays high.
+    let writes = |round: usize| -> Result<Changes> {
+        let fact = |this: &str, is: Value| -> Result<AttributeStatement> {
+            Ok(AttributeStatement {
+                the: the.clone(),
+                of: this.parse::<Entity>()?,
+                is,
+                cardinality: Some(Cardinality::One),
+            })
+        };
+        let mut changes = Changes::new();
+        for (this, values) in held() {
+            if let Some(value) = values.get(round) {
+                fact(this, value.clone())?.assert(&mut changes);
+            }
+        }
+        for (this, values) in [("t:low", [7u128, 2]), ("t:high", [8, 9])] {
+            fact(this, Value::UnsignedInt(values[round]))?
+                .at("session:".parse::<Entity>()?)
+                .assert(&mut changes);
+        }
+        Ok(changes)
+    };
+    let kinds = [
+        Kind::from(Type::UnsignedInt),
+        Kind::from(Type::SignedInt),
+        Kind::from(Type::Float),
+        Kind::from(Primitive::from(Type::UnsignedInt).union(Primitive::from(Type::SignedInt))),
+        Kind::from(Primitive::NUMERIC),
+        Kind::from(Primitive::from(Type::SignedInt).union(Primitive::from(Type::String))),
+    ];
+    let entities = [None, Some("t:fell"), Some("t:rose"), Some("t:low")];
+    let mut held_back = 0;
+    for kind in kinds {
+        // Written as a type states it: the kind keeps its other members.
+        let mut stated = serde_json::to_value(&kind)?;
+        stated = match stated.get("type") {
+            Some(_) => stated,
+            None => json!({ "type": stated }),
+        };
+        stated[">="] = json!(5);
+        let bounded: Kind = serde_json::from_value(stated)?;
+        assert_eq!(bounded.primitive_part(), kind.primitive_part());
+        for cardinality in [Cardinality::One, Cardinality::Many] {
+            for entity in entities {
+                let query = |kind: &Kind| -> Result<AttributeQuery> {
+                    Ok(AttributeQuery::new(
+                        Term::from(the.clone()),
+                        match entity {
+                            Some(this) => Term::from(this.parse::<Entity>()?),
+                            None => Term::var("this"),
+                        },
+                        Term::<Any>::var("value").with_kind(kind.clone()),
+                        Term::blank(),
+                        Some(cardinality),
+                    ))
+                };
+                let case = format!("{bounded} {cardinality:?} {entity:?}");
+                let repo = test_repo(&session, &peer).await;
+                let branch = repo.branch("main").open().perform(&session).await?;
+                let mut subscription = branch.subscribe(query(&bounded)?);
+                let mut live = BTreeSet::new();
+                for round in 0..2 {
+                    let open = branch.transaction().assert(writes(round)?);
+                    let read = open.query();
+                    let every = read.select(query(&kind)?);
+                    let every = every.perform(&session).try_vec().await?;
+                    let read = open.query();
+                    let answered = read.select(query(&bounded)?);
+                    let answered = answered.perform(&session).try_vec().await?;
+                    held_back += every.len() - within(&every).len();
+                    assert_eq!(
+                        claimed(&answered),
+                        within(&every),
+                        "{case}, round {round}, not committed"
+                    );
+                    open.commit().publish().perform(&session).await?;
+
+                    let read = branch.query();
+                    let every = read.select(query(&kind)?);
+                    let every = every.perform(&session).try_vec().await?;
+                    let read = branch.query();
+                    let answered = read.select(query(&bounded)?);
+                    let answered = answered.perform(&session).try_vec().await?;
+                    assert_eq!(claimed(&answered), within(&every), "{case}, round {round}");
+                    if let Some(change) = subscription.poll(&session).await? {
+                        for gone in claimed(&change.retracted) {
+                            live.remove(&gone);
+                        }
+                        live.extend(claimed(&change.asserted));
+                    }
+                    assert_eq!(live, within(&every), "{case}, round {round}, live");
+                }
+            }
+        }
+    }
+    assert!(held_back > 0, "the bound holds something back");
+    Ok(())
+}
+
+/// A number with a fraction is read by a type of whole numbers as its floor,
+/// and held to the bound as it is read: a stored 5.5 is the 5 that `<= 5`
+/// keeps. Asked over each number type and pair of them, of one value to an
+/// entity and of every one, it is what the query answers without the bound,
+/// less what lies outside.
+#[dialog_common::test]
+async fn it_holds_a_bound_of_the_floor_of_a_number_with_a_fraction() -> Result<()> {
+    let (session, peer) = test_session_with_peer().await;
+    let the = Relation::from("demo.t/value".parse::<CorpusRelation>()?);
+    let repo = test_repo(&session, &peer).await;
+    let branch = repo.branch("main").open().perform(&session).await?;
+    let mut facts = Changes::new();
+    let stored = [4.9, 5.0, 5.5, 5.7, 6.0, 6.2, -4.5, -5.0, -5.5, -6.5];
+    let stored = stored.into_iter().map(Value::Float).chain([
+        Value::UnsignedInt(5),
+        Value::SignedInt(-5),
+        Value::UnsignedInt(u128::MAX),
+    ]);
+    for (at, is) in stored.enumerate() {
+        AttributeStatement {
+            the: the.clone(),
+            of: format!("t:n{at}").parse::<Entity>()?,
+            is,
+            cardinality: Some(Cardinality::One),
+        }
+        .assert(&mut facts);
+    }
+    branch
+        .transaction()
+        .assert(facts)
+        .commit()
+        .publish()
+        .perform(&session)
+        .await?;
+    let number = |claim: &Claim| match claim.is() {
+        Value::UnsignedInt(number) => *number as f64,
+        Value::SignedInt(number) => *number as f64,
+        Value::Float(number) => *number,
+        other => panic!("{other:?} is no number of these types"),
+    };
+    let whole = Primitive::from(Type::UnsignedInt).union(Primitive::from(Type::SignedInt));
+    let kinds = [
+        Kind::from(Type::UnsignedInt),
+        Kind::from(Type::SignedInt),
+        Kind::from(whole),
+        Kind::from(whole.union(Primitive::from(Type::Float))),
+    ];
+    for kind in kinds {
+        let mut stated = serde_json::to_value(&kind)?;
+        if stated.get("type").is_none() {
+            stated = json!({ "type": stated });
+        }
+        for bound in [json!(5), json!(5.5), json!(-5), json!(-4.5)] {
+            for sign in ["<", "<=", ">", ">="] {
+                let mut stated = stated.clone();
+                stated[sign] = bound.clone();
+                let bounded: Kind = serde_json::from_value(stated)?;
+                let limit = bound.as_f64().expect("a number");
+                for cardinality in [Cardinality::One, Cardinality::Many] {
+                    let query = |kind: &Kind| {
+                        AttributeQuery::new(
+                            Term::from(the.clone()),
+                            Term::var("this"),
+                            Term::<Any>::var("value").with_kind(kind.clone()),
+                            Term::blank(),
+                            Some(cardinality),
+                        )
+                    };
+                    let read = branch.query();
+                    let every = read.select(query(&kind));
+                    let every = every.perform(&session).try_vec().await?;
+                    let read = branch.query();
+                    let answered = read.select(query(&bounded));
+                    let answered = answered.perform(&session).try_vec().await?;
+                    let kept = every.iter().filter(|claim| match sign {
+                        "<" => number(claim) < limit,
+                        "<=" => number(claim) <= limit,
+                        ">" => number(claim) > limit,
+                        _ => number(claim) >= limit,
+                    });
+                    assert_eq!(
+                        claimed(&answered),
+                        claimed(kept),
+                        "{kind} {sign} {bound} {cardinality:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The one table: where a bound is written, and what it keeps.

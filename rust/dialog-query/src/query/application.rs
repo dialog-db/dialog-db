@@ -289,6 +289,21 @@ where
     Env: crate::Scope<'a>,
     S: selection::Selection + Unpin + 'a,
 {
+    realized_where(query, env, run, |_, _| true)
+}
+
+/// [`realized`], of the conclusions that `keeps` holds of alone.
+pub(crate) fn realized_where<'a, Q, Env, S>(
+    query: Q,
+    env: &'a Env,
+    run: impl Fn(Q, &'a Env) -> S + ConditionalSend + 'a,
+    keeps: impl Fn(&Q, &Q::Conclusion) -> bool + ConditionalSend + 'a,
+) -> impl Output<Q::Conclusion> + 'a
+where
+    Q: Application,
+    Env: crate::Scope<'a>,
+    S: selection::Selection + Unpin + 'a,
+{
     try_stream! {
         let mut yielded = false;
         loop {
@@ -305,8 +320,11 @@ where
                         break Some(Box::new(error));
                     }
                     Some(each) => {
-                        yielded = true;
-                        yield query.realize(each?)?;
+                        let conclusion = query.realize(each?)?;
+                        if keeps(&query, &conclusion) {
+                            yielded = true;
+                            yield conclusion;
+                        }
                     }
                 }
             };

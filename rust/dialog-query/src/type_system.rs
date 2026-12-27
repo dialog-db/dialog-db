@@ -693,6 +693,48 @@ pub struct IntervalBound {
     pub inclusive: bool,
 }
 
+/// An [`Interval`]'s bounds as values ([`Interval::bounds`]).
+pub(crate) struct Bounds {
+    lower: Option<BoundRead>,
+    upper: Option<BoundRead>,
+}
+
+/// One side of [`Bounds`].
+struct BoundRead {
+    /// The type the bound was written in.
+    shape: ValueType,
+    /// The bound, `None` where its encoding holds no value: nothing lies
+    /// within it.
+    bound: Option<Value>,
+    inclusive: bool,
+}
+
+impl Bounds {
+    /// Whether `value` lies within both, a value that a side can not be
+    /// ordered with being within it.
+    pub(crate) fn hold(&self, value: &Value) -> bool {
+        let sides = [(&self.lower, true), (&self.upper, false)];
+        sides.into_iter().all(|(side, lower)| {
+            let Some(side) = side else {
+                return true;
+            };
+            let shape = value.data_type();
+            if shape != side.shape && !(shape.is_number() && side.shape.is_number()) {
+                return true;
+            }
+            let Some(bound) = &side.bound else {
+                return false;
+            };
+            match (lower, side.inclusive) {
+                (true, true) => AtLeast::holds(value, false, bound, true),
+                (true, false) => GreaterThan::holds(value, false, bound, true),
+                (false, true) => AtMost::holds(value, false, bound, true),
+                (false, false) => LessThan::holds(value, false, bound, true),
+            }
+        })
+    }
+}
+
 /// An interval as a release before named types stored it, its two bounds
 /// under one type.
 #[derive(Deserialize)]
@@ -800,33 +842,32 @@ impl Interval {
     /// With `floats`, the value was read as a float, so a bound is the float
     /// nearest it, as a number written into a comparison is.
     pub(crate) fn holds(&self, value: &Value, floats: bool) -> bool {
-        let sides = [(&self.lower, true), (&self.upper, false)];
-        sides.into_iter().all(|(side, lower)| {
-            let Some(side) = side else {
-                return true;
-            };
-            let shape = value.data_type();
-            let ordered =
-                shape == side.value_type || (shape.is_number() && side.value_type.is_number());
-            if !ordered {
-                return true;
-            }
-            let Some(mut bound) = side.value() else {
-                return false;
-            };
+        self.bounds(floats).hold(value)
+    }
+
+    /// The bounds, read once to be asked of many values: what
+    /// [`holds`](Self::holds) asks of one.
+    pub(crate) fn bounds(&self, floats: bool) -> Bounds {
+        let read = |side: &IntervalBound| {
+            let mut bound = side.value();
             if floats
-                && let Some(near) = bound.clone().viewed_as(ValueType::Float)
+                && let Some(near) = bound
+                    .as_ref()
+                    .and_then(|bound| bound.clone().viewed_as(ValueType::Float))
                 && matches!(near, Value::Float(float) if float.is_finite())
             {
-                bound = near;
+                bound = Some(near);
             }
-            match (lower, side.inclusive) {
-                (true, true) => AtLeast::holds(value, false, &bound, true),
-                (true, false) => GreaterThan::holds(value, false, &bound, true),
-                (false, true) => AtMost::holds(value, false, &bound, true),
-                (false, false) => LessThan::holds(value, false, &bound, true),
+            BoundRead {
+                shape: side.value_type,
+                bound,
+                inclusive: side.inclusive,
             }
-        })
+        };
+        Bounds {
+            lower: self.lower.as_ref().map(read),
+            upper: self.upper.as_ref().map(read),
+        }
     }
 
     /// This interval without a bound at the infinity that ends its side
@@ -1305,6 +1346,18 @@ impl Type {
         match self {
             Type::Primitive(p) => Type::Primitive(p.union(Primitive::NOTHING)),
             Type::Refined(p, r) => Type::Refined(p.union(Primitive::NOTHING), r),
+        }
+    }
+
+    /// The shapes whose values this type reads as they are: those it lists,
+    /// unless it reads through a sized number type.
+    pub(crate) fn read_as_is(&self) -> Primitive {
+        let viewed = self
+            .refinement()
+            .is_some_and(|refinement| !refinement.views.is_empty());
+        match viewed {
+            true => Primitive::EMPTY,
+            false => self.primitive_part(),
         }
     }
 

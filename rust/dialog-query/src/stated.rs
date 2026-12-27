@@ -17,15 +17,19 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::ready;
+use std::pin::Pin;
 
+use dialog_common::ConditionalSend;
 use futures_util::TryStreamExt as _;
 use futures_util::future::Either;
 
+use crate::Claim;
 use crate::constraint::{Constraint, TypeOf};
 use crate::error::{EvaluationError, TypeError};
 use crate::parameters::Parameters;
 use crate::premise::Premise;
 use crate::proposition::Proposition;
+use crate::query::{Application, Output, realized_where};
 use crate::rule::Writes;
 use crate::rule::deductive::rename::change_terms;
 use crate::selection::Selection;
@@ -199,6 +203,58 @@ pub(crate) fn holding<'a>(rows: impl Selection + 'a, bounds: Vec<TypeOf>) -> imp
         });
         ready(holds.map(|held| held.then_some(row)))
     }))
+}
+
+/// [`holding`], of rows boxed already: those of a query that states no bound
+/// are passed on as they are.
+pub(crate) fn holding_boxed<'a>(
+    rows: Pin<Box<dyn Selection + 'a>>,
+    bounds: Vec<TypeOf>,
+) -> Pin<Box<dyn Selection + 'a>> {
+    match bounds.is_empty() {
+        true => rows,
+        false => Box::pin(holding(rows, bounds)),
+    }
+}
+
+/// The claims of an attribute query asked by itself whose value, the term
+/// `is`, holds the bound it states. A claim is asked rather than the row it is
+/// of, which would have its value read twice.
+pub(crate) fn claims<'a, Q, Env, S>(
+    query: Q,
+    env: &'a Env,
+    is: fn(&Q) -> &Term<Any>,
+    run: impl Fn(Q, &'a Env) -> S + ConditionalSend + 'a,
+) -> impl Output<Claim> + 'a
+where
+    Q: Application<Conclusion = Claim>,
+    Env: crate::Scope<'a>,
+    S: Selection + Unpin + 'a,
+{
+    let bounds = stated_kind(is(&query)).and_then(|kind| {
+        let interval = kind.refinement()?.interval.as_ref()?;
+        Some((interval.bounds(kind.reads_floats()), kind.read_as_is()))
+    });
+    realized_where(query, env, run, move |query, claim| {
+        let Some((bounds, as_is)) = &bounds else {
+            return true;
+        };
+        let value = claim.is();
+        if as_is.contains(value.data_type()) {
+            return bounds.hold(value);
+        }
+        stated_kind(is(query))
+            .and_then(|kind| kind.view(value.clone()))
+            .is_some_and(|read| bounds.hold(&read))
+    })
+}
+
+/// The kind of `term` where it is a variable or a blank.
+fn stated_kind(term: &Term<Any>) -> Option<&Kind> {
+    match term {
+        Term::Variable { descriptor, .. } => descriptor.as_kind(),
+        Term::Constant(_) => None,
+    }
 }
 
 /// The bounds the terms of `proposition`, a denied one, state: the

@@ -264,11 +264,18 @@ impl AttributeQueryAll {
     /// This read as a query asked by itself, and the bounds its terms state,
     /// which its rows are asked ([`stated`]). A bound stays the range it scans
     /// where `scans` (see [`stated::watch`]).
-    pub(crate) fn alone(mut self, scans: bool) -> (Self, Vec<TypeOf>) {
+    pub(crate) fn alone(self, scans: bool) -> (Self, Vec<TypeOf>) {
+        let (mut query, mut bounds) = self.placed(scans);
+        stated::watch(&mut query.is, IS, scans, &mut bounds);
+        (query, bounds)
+    }
+
+    /// [`alone`](Self::alone), the bound its value states left to be asked of
+    /// its claims ([`stated::claims`]).
+    pub(crate) fn placed(mut self, scans: bool) -> (Self, Vec<TypeOf>) {
         let mut bounds = Vec::new();
         stated::watch(&mut self.the, "~the", scans, &mut bounds);
         stated::watch(&mut self.of, OF, scans, &mut bounds);
-        stated::watch(&mut self.is, IS, scans, &mut bounds);
         stated::watch(&mut self.cause, "~cause", scans, &mut bounds);
         (self, bounds)
     }
@@ -1233,6 +1240,18 @@ impl Application for AttributeQueryAll {
         stated::holding(query.evaluate(env, selection), bounds)
     }
 
+    fn perform<'a, Env>(self, env: &'a Env) -> impl Output<Claim> + 'a
+    where
+        Env: crate::Scope<'a>,
+        Self: Sized,
+    {
+        stated::claims(self, env, Self::is, |query, env| {
+            let (query, bounds) = query.placed(true);
+            let rows = query.evaluate(env, Match::new().seed());
+            stated::holding_boxed(rows, bounds)
+        })
+    }
+
     fn realize(&self, input: Match) -> Result<Claim, EvaluationError> {
         input.prove(&self.source)
     }
@@ -1475,6 +1494,9 @@ impl AttributeQueryAll {
                         .refinement()
                         .and_then(|refinement| refinement.interval.as_ref())
                 {
+                    // What such a kind reads down to a whole number, a
+                    // stored 5.5 as 5, lies past the bound it is within.
+                    let floors = !reads_fractions(kind);
                     let mut across = false;
                     let mut float = false;
                     for (bound, lower) in [(&interval.lower, true), (&interval.upper, false)] {
@@ -1489,6 +1511,11 @@ impl AttributeQueryAll {
                         let Some(value) = adapt_bound(bound, data_type) else {
                             continue;
                         };
+                        if floors && spans && !lower {
+                            let (value, inclusive) = past(&value, bound.inclusive);
+                            selector = Some(push_bound(selector.take(), value, inclusive, lower));
+                            continue;
+                        }
                         // A number that reads below a float is itself below
                         // it, and one that reads above it above.
                         let pushed = match float && bound.inclusive {
@@ -1594,6 +1621,42 @@ pub(crate) fn read_kind(is: &Term<Any>) -> Option<Kind> {
             Some(Kind::Primitive(Primitive::NUMBERS))
         }
         term => term.kind(),
+    }
+}
+
+/// Whether a kind of several number types reads every stored number as it is:
+/// where it lists the two that hold a fraction, and is of no sized type.
+fn reads_fractions(kind: &Kind) -> bool {
+    let read = kind.read_as_is();
+    read.contains(Type::Float) && read.contains(Type::Decimal)
+}
+
+/// The upper bound on stored numbers, and whether it is itself admitted, that
+/// the upper bound `bound` on what is read as its floor stands for: below 6
+/// for `<= 5` and for `< 5.5`, below 5 for `< 5`.
+fn past(bound: &Value, inclusive: bool) -> (Value, bool) {
+    let floor = |kind| bound.clone().viewed_as(kind);
+    let next = |whole: &Value| match whole {
+        Value::SignedInt(integer) => integer.checked_add(1).map(Value::SignedInt),
+        Value::UnsignedInt(natural) => natural.checked_add(1).map(Value::UnsignedInt),
+        _ => None,
+    };
+    for whole in [floor(Type::SignedInt), floor(Type::UnsignedInt)]
+        .into_iter()
+        .flatten()
+    {
+        if !inclusive && whole.same_number(bound) {
+            return (whole, false);
+        }
+        if let Some(next) = next(&whole) {
+            return (next, false);
+        }
+    }
+    // Past every whole number that is read, or below each: what is read
+    // within it is stored within it, save above the greatest natural.
+    match bound {
+        Value::UnsignedInt(greatest) => (Value::Float(*greatest as f64), false),
+        bound => (bound.clone(), inclusive),
     }
 }
 

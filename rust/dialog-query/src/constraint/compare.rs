@@ -49,7 +49,31 @@ const COMPARE_COST: usize = 1;
 /// number and a value of another type. Two numbers order by value,
 /// whatever types they were read as, a literal adapted to the data's
 /// type where it can be and by value where it cannot.
+#[inline]
 fn ordering(
+    of: &Value,
+    of_is_literal: bool,
+    with: &Value,
+    with_is_literal: bool,
+) -> Option<Ordering> {
+    // Two numbers of one type, as most are, and two whole ones need no
+    // adapting.
+    let whole = |natural: u128, integer: i128| match u128::try_from(integer) {
+        Ok(integer) => natural.cmp(&integer),
+        Err(_) => Ordering::Greater,
+    };
+    match (of, with) {
+        (Value::Float(of), Value::Float(with)) => of.partial_cmp(with),
+        (Value::UnsignedInt(of), Value::UnsignedInt(with)) => Some(of.cmp(with)),
+        (Value::SignedInt(of), Value::SignedInt(with)) => Some(of.cmp(with)),
+        (Value::UnsignedInt(of), Value::SignedInt(with)) => Some(whole(*of, *with)),
+        (Value::SignedInt(of), Value::UnsignedInt(with)) => Some(whole(*with, *of).reverse()),
+        _ => ordering_adapted(of, of_is_literal, with, with_is_literal),
+    }
+}
+
+/// [`ordering`] of any two values, a literal adapted.
+fn ordering_adapted(
     of: &Value,
     of_is_literal: bool,
     with: &Value,

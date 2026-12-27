@@ -224,6 +224,13 @@ define_descriptor!(
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Any(pub Option<type_system::Type>);
 
+impl Any {
+    /// The kind, where it is, for a caller that asks it of many values.
+    pub(crate) fn as_kind(&self) -> Option<&type_system::Type> {
+        self.0.as_ref()
+    }
+}
+
 impl TypeDescriptor for Any {
     const TYPE: Option<Type> = None;
 
