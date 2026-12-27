@@ -4,7 +4,7 @@ The chapters so far followed one fact down to bytes and across to another device
 
 Everything is written in Dialog's notation, which is text an app hands to Dialog. Each example on this page is run by a test, and each answer shown is what the test sees.
 
-Bob starts with an empty repository on his phone.
+Bob builds it, on his phone, in a new repository with nothing in it.
 
 ## One fact
 

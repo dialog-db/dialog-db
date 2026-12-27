@@ -57,9 +57,10 @@ The same list appears in every chapter, so the same facts, keys and hashes turn 
 11. [The Data Model](./model.md): the grocery list as an app, begun: claims, questions, and rules that derive what follows from what was written.
 12. [Commands and Effects](./commands.md): how an app asks for a change, and how the list says what the request means.
 13. [The View](./view.md): the page as one more thing derived from the facts, and how a change comes back as one edit.
-14. [Layers and Commands](./layers.md): facts that are not stored or synced, and how an app asks for a change.
-15. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
-16. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
+14. [Sharing the List](./sharing.md): personas, profiles and peers, what reaches Alice, and what two people writing at once come to.
+15. [Layers and Commands](./layers.md): facts that are not stored or synced, and how an app asks for a change.
+16. [Definitions](./definitions.md): claims, concepts, effects and views as text, and what Dialog stores of them.
+17. [Metaprogramming](./metaprogramming.md): how the text of a definition is facts too, and how a rule gives the notation a new form.
 
 <div class="aside">
 
