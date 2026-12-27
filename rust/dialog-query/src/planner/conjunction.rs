@@ -760,6 +760,8 @@ impl Conjunction {
             };
             let mut decided: Option<bool> = None;
 
+            // The merge ends with the first input that does.
+            let partial = descent.clone().in_part();
             let mut listening = true;
             let mut hinted: HashSet<Selector<Constrained>> = HashSet::new();
             // Which inputs do not answer in order, the optional sides after the
@@ -878,7 +880,7 @@ impl Conjunction {
                         let seeded = base.clone().seed();
                         inputs.push(match scan {
                             MergeInput::Scan(scan) => {
-                                (**scan).clone().evaluate_within(env, seeded, descent.clone())
+                                (**scan).clone().evaluate_within(env, seeded, partial.clone())
                             }
                             MergeInput::Relation(query, narrowing) => {
                                 Box::pin(query.clone().evaluate_proved(
@@ -886,7 +888,7 @@ impl Conjunction {
                                     env,
                                     None,
                                     narrowing.clone(),
-                                    descent.clone(),
+                                    partial.clone(),
                                 ))
                             }
                         });
@@ -895,7 +897,7 @@ impl Conjunction {
                         inputs.push(optional.query().clone().evaluate_within(
                             env,
                             base.clone().seed(),
-                            descent.clone(),
+                            partial.clone(),
                         ));
                     }
                     // Whether a rule derives a relation is itself read from the

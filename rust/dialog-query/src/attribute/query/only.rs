@@ -769,6 +769,21 @@ impl AttributeQueryOnly {
     where
         Env: crate::Scope<'a>,
     {
+        self.evaluate_as(env, selection, false)
+    }
+
+    /// [`evaluate`](Self::evaluate), of rows that may be left before the last
+    /// where they are `partial`
+    /// ([`Descent::in_part`](crate::concept::query::nesting::Descent::in_part)).
+    pub(crate) fn evaluate_as<'a, Env, M: Selection + 'a>(
+        self,
+        env: &'a Env,
+        selection: M,
+        partial: bool,
+    ) -> Pin<Box<dyn Selection + 'a>>
+    where
+        Env: crate::Scope<'a>,
+    {
         let selector = self.query;
         let ranking = self.ranking;
         // Pipeline the probes: while this loop awaits one row's scan, the
@@ -862,7 +877,7 @@ impl AttributeQueryOnly {
                 if let Some((scan, input)) = windowed {
                     // Sliding window path.
                     let electing = selector.reading(&resolved, &base);
-                    let mut ends = ends(env, &input).await;
+                    let mut ends = ends(env, &input, partial).await;
 
                     // A read still binding each row's layer, `in` a
                     // variable the row leaves unbound, reads each row

@@ -306,12 +306,19 @@ fn reads_itself(cycle: Vec<Entity>) -> EvaluationError {
 /// long as the driver's poll lasts, so a descent is freed with the last
 /// of the streams it was handed to.
 #[derive(Clone, Default)]
-pub(crate) struct Descent<'a>(Option<Shared<'a>>);
+pub(crate) struct Descent<'a> {
+    shared: Option<Shared<'a>>,
+    /// See [`in_part`](Self::in_part).
+    partly: bool,
+}
 
 impl<'a> Descent<'a> {
     /// This descent, or one of its own where there is none yet.
     pub(crate) fn root(self) -> Self {
-        Descent(Some(Self::shared(self.0)))
+        Descent {
+            shared: Some(Self::shared(self.shared)),
+            partly: self.partly,
+        }
     }
 
     /// [`root`](Self::root), keeping the rows of each cycle of rules read on
@@ -319,9 +326,13 @@ impl<'a> Descent<'a> {
     /// over and over. An evaluation reads one state of the facts and of the
     /// rules, so what a cycle settled at stays right for as long as it lasts.
     pub(crate) fn keeping(self) -> Self {
-        let shared = Self::shared(self.0);
+        let partly = self.partly;
+        let shared = Self::shared(self.shared);
         lock(&shared).settled.get_or_insert_default();
-        Descent(Some(shared))
+        Descent {
+            shared: Some(shared),
+            partly,
+        }
     }
 
     /// The rows kept of a cycle's `predicate`, read this way, if any are.
@@ -331,7 +342,7 @@ impl<'a> Descent<'a> {
         as_stored: bool,
         lens: Option<&Kind>,
     ) -> Option<Arc<Vec<Answer>>> {
-        let state = lock(self.0.as_ref()?);
+        let state = lock(self.shared.as_ref()?);
         let mut kept = state.settled.as_ref()?.iter();
         let found = kept.find(|it| {
             it.as_stored == as_stored && it.lens.as_ref() == lens && it.predicate == *predicate
@@ -348,7 +359,7 @@ impl<'a> Descent<'a> {
         lens: Option<Kind>,
         rows: &Arc<Vec<Answer>>,
     ) {
-        let Some(shared) = &self.0 else { return };
+        let Some(shared) = &self.shared else { return };
         if let Some(settled) = &mut lock(shared).settled {
             settled.push(Settled {
                 predicate: predicate.clone(),
@@ -362,7 +373,23 @@ impl<'a> Descent<'a> {
     /// Whether a read has rooted this descent: whether reads polled
     /// on it share one.
     pub(crate) fn rooted(&self) -> bool {
-        self.0.is_some()
+        self.shared.is_some()
+    }
+
+    /// This descent, for reads whose rows may be left before the last: the
+    /// inputs of a merge, which ends as soon as one of them does. Such a read
+    /// asks ahead for no more than it is sure to need (see
+    /// [`ends`](crate::attribute::query)).
+    pub(crate) fn in_part(self) -> Self {
+        Descent {
+            partly: true,
+            ..self
+        }
+    }
+
+    /// Whether the rows of these reads may be left before the last.
+    pub(crate) fn is_partial(&self) -> bool {
+        self.partly
     }
 
     /// What the reads of `descent` share, made where there is none yet.
@@ -379,7 +406,7 @@ impl<'a> Descent<'a> {
     /// first polled: the cycle is met before either, and that stream is
     /// then [`admitted`](Nested::admitted).
     pub(crate) fn acyclic(&self) -> Result<(), EvaluationError> {
-        let Some(shared) = &self.0 else {
+        let Some(shared) = &self.shared else {
             return Ok(());
         };
         let cycle = lock(shared).suspected();
@@ -559,7 +586,7 @@ impl<'a, S> Nested<'a, S> {
     /// further reads roots its descent first, and hands it to them.
     pub(crate) fn within(descent: Descent<'a>, concept: Identity, rows: Pin<Box<S>>) -> Self {
         Nested {
-            descent: Descent::shared(descent.0),
+            descent: Descent::shared(descent.shared),
             concept,
             finished: false,
             checked: false,
@@ -849,7 +876,7 @@ struct Feeding<'d, 'a>(Option<(&'d Shared<'a>, usize)>);
 
 impl<'d, 'a> Feeding<'d, 'a> {
     fn enter(descent: &'d Descent<'a>) -> Self {
-        let Descent(Some(shared)) = descent else {
+        let Some(shared) = &descent.shared else {
             return Feeding(None);
         };
         let mut state = lock(shared);

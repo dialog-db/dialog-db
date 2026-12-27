@@ -387,3 +387,54 @@ async fn it_reads_the_entry_a_key_names_of_every_entity() -> Result<()> {
     assert!(over.is_empty(), "{over:#?}");
     Ok(())
 }
+
+/// A join with one entry of every entity waits no longer than the join with
+/// the relation of its name, and asks for at most the last block of the
+/// entry's range beside it, one of each layer: it may end after a few rows,
+/// and what it fetches doesn't grow with how many entities hold the entry.
+#[tokio::test(start_paused = true)]
+async fn it_joins_the_entry_a_key_names_as_its_relation() -> Result<()> {
+    const JOINS: [(&str, &str, usize); 3] = [
+        (
+            "(?x :m/b* ?b IN) (?x :m/e* {:k7 ?v} IN)",
+            "(?x :m/b* ?b IN) (?x :m/k7* ?v IN)",
+            2,
+        ),
+        (
+            "(?x :m/e* {:k7 ?v} IN) (?x :m/e* {:k8 ?w} IN)",
+            "(?x :m/k7* ?v IN) (?x :m/k8* ?w IN)",
+            2,
+        ),
+        (
+            "(?x :m/e* {:none ?v} IN) (?x :m/e* {:k7 ?w} IN)",
+            "(?x :m/none* ?v IN) (?x :m/k7* ?w IN)",
+            0,
+        ),
+    ];
+    let _counted = simulation::counting().await;
+    let mut over = Vec::new();
+    for (database, entries) in [2_000, EACH, ENTRIES].into_iter().enumerate() {
+        for layers in [1, 3] {
+            let site = site(layers, Held { entries, database }).await?;
+            let within: &[&str] = if layers > 1 { &["", " :in _"] } else { &[""] };
+            for within in within {
+                for (keyed, named, rows) in JOINS {
+                    let [keyed, named] = [keyed, named].map(|read| read.replace(" IN", within));
+                    for ahead in [false, true] {
+                        let [cold, warm] = cost(&site, layers, &keyed, rows, ahead).await?;
+                        let [as_relation, _] = cost(&site, layers, &named, rows, ahead).await?;
+                        let most = as_relation.blocks + layers as u64 + 1;
+                        if cold.trips > as_relation.trips || cold.blocks > most || warm.trips > 0 {
+                            over.push(format!(
+                                "{entries} entries, {layers} layers, {keyed}, ahead {ahead}: \
+                                 {cold:?}, then {warm:?}, and {as_relation:?} by its relation"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(over.is_empty(), "{over:#?}");
+    Ok(())
+}
