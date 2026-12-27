@@ -20,7 +20,7 @@
 ; A lean repo's empty starting canvas.
 (claim :tonk/blank :the xyz.tonk/blank :as {:subject entity})
 (assert (?this :tonk/blank {:subject ?subject})
-  (?this :replica/subject ?subject))
+  (?this :replica/subject ?subject :in :session))
 
 ; A request to attach a sync remote to the current space.
 ;   :name - The space's local repository name, stamped into the hidden `name` input
@@ -432,9 +432,9 @@
 ; Database session information
 (claim :db/session* :the xyz.tonk.db/session :as {:profile entity :operator entity :branch entity})
 (assert (?this :db/session* {:profile ?profile :operator ?operator :branch ?branch})
-  (?this :session/profile ?profile)
-  (?this :session/operator ?operator)
-  (?this :session/branch* ?branch))
+  (?this :session/profile ?profile :in :session)
+  (?this :session/operator ?operator :in :session)
+  (?this :session/branch* ?branch :in :session))
 
 ; The branch name
 (claim :branch/name :the dialog.branch/name :as text)
@@ -456,11 +456,11 @@
 ; why a branch is unique per replica rather than per repository.
 (claim :db/branch :the xyz.tonk.db/branch :as {:name text :replica entity :tree entity :revision entity :edition natural})
 (assert (?this :db/branch {:name ?name :replica ?replica :tree ?tree :revision ?revision :edition ?edition})
-  (?this :branch/name ?name)
-  (?this :branch/replica ?replica)
-  (?this :branch/tree ?tree)
-  (?this :branch/revision ?revision)
-  (?this :branch/edition ?edition))
+  (?this :branch/name ?name :in :session)
+  (?this :branch/replica ?replica :in :session)
+  (?this :branch/tree ?tree :in :session)
+  (?this :branch/revision ?revision :in :session)
+  (?this :branch/edition ?edition :in :session))
 
 ; Local name of the space, used in its `/space/{name}` URL
 (claim :replica/name :the xyz.tonk.replica/name :as text)
@@ -499,8 +499,8 @@
 ; and can be used to associate device specific metadata about the repository.
 (claim :tonk/replica :the xyz.tonk/replica :as {:subject entity :profile entity})
 (assert (?this :tonk/replica {:subject ?subject :profile ?profile})
-  (?this :replica/subject ?subject)
-  (?this :replica/peer ?profile))
+  (?this :replica/subject ?subject :in :session)
+  (?this :replica/peer ?profile :in :session))
 
 ; Live observation — sync:idle | sync:pending | sync:offline | sync:local | sync:paused.
 (claim :sync/status :the xyz.tonk.sync/status :as entity)
@@ -837,9 +837,9 @@
   (?this :account/name ?name))
 
 ; Every roster member is an account, named by its membership.
-; GAP: an account with two memberships of two names. The YAML reads the
-; newest; a rule has to elect by value, here the least.
-(assert (?account :member/account {:name (min ?name)})
+; An account may have several memberships of different names. The star keeps
+; them all, and a read of `:member/account` gives the newest.
+(assert (?account :member/account* {:name ?name})
   (_ :tonk/member {:member ?account :name ?name}))
 
 ; The component's name, the file it is in without `.yaml`.
@@ -888,7 +888,7 @@
 
 ; A library component is one an install from the palette can name.
 (assert (?intent :install-component/component* ?component)
-  (?intent :intent/command :xyz.tonk.library/install :in :session)
+  (?intent :tonk/intent {:command :xyz.tonk.library/install})
   (?component :library/component _))
 
 ; The DID of the member to remove.
@@ -898,7 +898,7 @@
 
 ; A member of this space is someone an expel from its palette can name.
 (assert (?intent :expel-member/member* ?member)
-  (?intent :intent/command :xyz.tonk.member/expel :in :session)
+  (?intent :tonk/intent {:command :xyz.tonk.member/expel})
   (?member :member/account _))
 
 ; When the invoker ran it, in milliseconds since the epoch, by its own clock.

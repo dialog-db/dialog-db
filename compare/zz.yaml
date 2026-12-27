@@ -1,0 +1,25 @@
+concept!: &zz
+  description: "one"
+  with:
+    c:
+      description: "one"
+      the: xyz.tonk.command.install-component/component
+      as: entity
+      pick: :all
+
+concept!: &zzm
+  description: "two"
+  with:
+    c:
+      description: "two"
+      the: xyz.tonk.command.expel-member/member
+      as: entity
+      pick: :all
+
+concept!: &zzn
+  description: "three"
+  with:
+    c:
+      description: "three"
+      the: db.name/referent
+      as: entity

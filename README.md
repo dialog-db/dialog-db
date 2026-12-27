@@ -23,6 +23,18 @@ Run on integration at 09607a660 (native, volatile storage). Three lines of
 the write under `dialog.command/failed`, the one under `dialog.x/y`, and the
 `raw` line after them.
 
-Not done yet: the same facts read through the YAML definitions, so nothing here
-says the port answers as tonk does. `; GAP:` in the files marks what has no
-spelling or is known to answer otherwise.
+## The comparison with the YAML
+
+`compare/cmp.py` writes one set of facts for every concept of `core.yaml`, once
+as YAML (`cmp0.yaml`, `cmp1.yaml`) and once in the notation (`cmp0.txt`,
+`cmp1.txt`), with the queries (`cmpq.txt`): an entity with every field, one for
+each field left out, and one for each field written twice. `cmp2.py` compares the
+rows: the YAML's from `tonk query NAME --json`, kept in
+`compare/yaml-out/rows.json`, with those `probe` prints. `names.json` ties the
+names of the two.
+
+`compare/rules*.yaml` and `facts/rules.txt` are the same facts and commands for
+the rules, compared by eye.
+
+The YAML side was read by tonk's `wip/dialog-0.6-trial` at 5d6ef2e. `; GAP:` in
+the files marks what has no spelling or is known to answer otherwise.

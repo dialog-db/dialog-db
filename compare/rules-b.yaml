@@ -1,0 +1,9 @@
+xyz.tonk.membership!:
+  this: m:3
+  member: a:2
+  role: :member
+  name: "Bob"
+
+tonk/rename-repository!:
+  subject: r:1
+  name: "New"

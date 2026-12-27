@@ -1,0 +1,94 @@
+xyz.tonk.repo!:
+  this: r:1
+  name: "Old"
+
+xyz.tonk.agent-handoff!:
+  this: r:1
+  status: "ready"
+  link: "l"
+  account: a:1
+
+xyz.tonk.repo!:
+  this: r:2
+  name: "Waiting"
+
+xyz.tonk.agent-handoff!:
+  this: r:2
+  status: "pending"
+  link: "l"
+  account: a:1
+
+xyz.tonk.membership!:
+  this: m:1
+  member: a:1
+  role: :member
+  name: "Ann"
+
+xyz.tonk.membership!:
+  this: m:2
+  member: a:2
+  role: :member
+  name: "Zoe"
+
+io.gozala.issue!:
+  this: i:1
+  title: "T"
+  description: "D"
+  type: :bug
+  priority: :high
+  status: :open
+
+io.gozala.issue!:
+  this: i:2
+  title: "T"
+
+xyz.tonk.site!:
+  this: s:1
+  repo: "r"
+  branch: "main"
+
+xyz.tonk.route!:
+  this: rt:2
+  path: "/taken"
+  concept: c:2
+
+seed/route!:
+  this: sr:3
+  path: "/taken"
+  concept: c:1
+
+seed/route!:
+  this: sr:1
+  path: "/"
+  concept: c:1
+
+seed/route!:
+  this: sr:2
+  path: "/mine"
+  concept: c:1
+
+seed/name!:
+  this: id:tonk/space
+  entity: c:1
+
+seed/name!:
+  this: id:mine
+  entity: c:1
+
+tonk.dialog.intent!:
+  this: in:1
+  command: library/install
+  expression: x:1
+
+tonk.dialog.intent!:
+  this: in:2
+  command: member/expel
+  expression: x:1
+
+tonk.dialog.intent!:
+  this: in:3
+  command: library/install
+
+xyz.tonk.route!:
+  this: rt:1
+  path: "/{*model}"
