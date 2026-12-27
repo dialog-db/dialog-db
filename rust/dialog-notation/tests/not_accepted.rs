@@ -30,6 +30,7 @@ const CLAIMS: &str = r#"
 (claim (:todo/at text) :xyz.todo/at)
 (claim (:todo/rows {:html any}) :xyz.todo/rows)
 (claim (:todo/add {:title text}) :xyz.todo/add)
+(claim (:todo/item {:title text}) :xyz.todo/item)
 (concept (?t :todo/item {:title ?x}) (?t :todo/title ?x))
 "#;
 
@@ -409,7 +410,10 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     }
     // `top` in a head is a call where a value stands, as `frob` is.
     for word in ["top", "frob"] {
-        let case = format!("(concept (?t :todo/top {{:x ({word} ?x)}}) (?t :todo/title ?x))");
+        let case = format!(
+            "(claim (:todo/top {{:x any}}) :xyz.todo/top)
+                            (concept (?t :todo/top {{:x ({word} ?x)}}) (?t :todo/title ?x))"
+        );
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Refused(why)
@@ -432,7 +436,10 @@ async fn it_refuses_the_removed_forms_as_unknown() -> Result<()> {
     }
     // `collect` is no fold, as `sum` is not.
     for word in ["collect", "sum"] {
-        let case = format!("(concept (?t :todo/c {{:x ({word} ?x)}}) (?t :todo/title ?x))");
+        let case = format!(
+            "(claim (:todo/c {{:x any}}) :xyz.todo/c)
+                            (concept (?t :todo/c {{:x ({word} ?x)}}) (?t :todo/title ?x))"
+        );
         let refusal = refused(&case, TITLES).await?;
         assert!(
             matches!(&refusal, Error::Unfolded(fold) if fold == &format!("({word} ?x)")),

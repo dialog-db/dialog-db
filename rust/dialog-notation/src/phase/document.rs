@@ -673,7 +673,7 @@ fn infer(
         let view = words.walked(tree).steps.iter().any(|step| step.builtin);
         for core in cores {
             let declared = owned(claims, core);
-            let concept = declare_concept(tree, core, declared, relations);
+            let concept = declare_concept(tree, core, declared, view, relations);
             if let Ok(found) = &concept {
                 keep_derived(at, core, found.as_ref(), view, relations);
             }
@@ -777,14 +777,16 @@ fn keep_derived(
 /// `relations` type its body: the claim it expands to, `declared`, typed
 /// by its body. A concept of a short name derives into the claim a
 /// document declares of its name, and is refused where none has its
-/// record; where no claim declares its name, it infers its own
-/// ([`Claim::inferred`]), its record typed by its body. One whose relation
+/// record; where no claim declares its name it is refused
+/// ([`Error::ClaimlessConcept`](crate::Error::ClaimlessConcept)), and a `view` infers a
+/// claim of its own ([`Claim::inferred`]), its record typed by its body. One whose relation
 /// is a `!` name is refused, as a `deduce` into it is
 /// ([`Error::Concluded`](crate::Error::Concluded)).
 fn declare_concept(
     tree: &Syntax,
     core: &Core,
     declared: Option<Syntax>,
+    view: bool,
     relations: &Relations,
 ) -> Result<Option<Claim>, crate::Error> {
     let Some(name) = core.key("name").and_then(Syntax::as_label) else {
@@ -812,35 +814,45 @@ fn declare_concept(
     }
     let members = resolve::concept_members(&head.form, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
-    let infers = declared.is_some() || relations.declared(name).iter().all(|claim| claim.concept);
+    let claimed = !relations.declared(name).iter().all(|claim| claim.concept);
+    let infers = declared.is_some() || !claimed;
     if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
         return Err(error);
     }
+    // What a concept with no claim says to the rules that read it is the
+    // shape of its head: a type its body gives a variable, or a constant its
+    // head concludes has, is its own, and one another definition has is none
+    // of a reader's.
+    let shape = |members: Vec<(String, super::claim::Field)>| match super::fact_parts(&head.form) {
+        Some((_, _, Syntax::Map(_))) => Type::Record(
+            members
+                .into_iter()
+                .map(|(name, mut field)| {
+                    field.kind = Type::Any;
+                    (name, field)
+                })
+                .collect(),
+        ),
+        _ => Type::Any,
+    };
     match declared {
-        Some(claim) => Relations::concept(&claim, &members)
+        // One named in full is its own claim.
+        Some(claim) => Relations::concept(&claim, shape(members))
             .map(Some)
             .map_err(|(_, error)| error),
-        // No claim declares its name: it infers its own.
-        None if relations.declared(name).iter().all(|claim| claim.concept) => {
-            // What it says to the rules that read it is the shape of its
-            // head: a type its body gives a variable, or a constant its head
-            // concludes has, is its own, and one another definition has is
-            // none of a reader's.
-            let value = match super::fact_parts(&head.form) {
-                Some((_, _, Syntax::Map(_))) => Type::Record(
-                    members
-                        .into_iter()
-                        .map(|(name, mut field)| {
-                            field.kind = Type::Any;
-                            (name, field)
-                        })
-                        .collect(),
-                ),
-                _ => Type::Any,
-            };
+        None if !view && !claimed => {
+            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            Err(crate::Error::ClaimlessConcept(
+                tree.to_string(),
+                name.to_string(),
+                value.form().to_string(),
+            ))
+        }
+        // No claim declares its name: a view infers its own.
+        None if !claimed => {
             let claim = Claim::inferred(
                 name,
-                value,
+                shape(members),
                 match name.ends_with('*') {
                     true => Cardinality::Many,
                     false => Cardinality::One,
@@ -854,14 +866,18 @@ fn declare_concept(
             if relations.has_concept(name, &value) {
                 return Ok(None);
             }
+            let claim = super::claim::to_declare(name, &value.form().to_string());
+            // A relation that holds many values has no name in full.
+            let in_full = match name.ends_with('*') {
+                true => String::new(),
+                false => format!(
+                    ", or write the relation in full in its head, `:domain.name/{}`",
+                    name.rsplit('/').next().unwrap_or(name)
+                ),
+            };
             Err(crate::Error::Refused(format!(
                 "{tree} derives `:{name}`, and no claim of `:{name}` with its record is \
-                 declared: declare a claim for it, `(claim :{name} :the \
-                 domain.name/{} :as {})`, or write the relation in full in its head, \
-                 `:domain.name/{}`",
-                name.rsplit('/').next().unwrap_or(name),
-                value.form(),
-                name.rsplit('/').next().unwrap_or(name)
+                 declared: declare a claim for it, `{claim}`{in_full}"
             )))
         }
     }

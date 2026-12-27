@@ -141,10 +141,10 @@ A pattern has to account for every part. A line with one part, or with three, do
 **4. The rule concludes.** With `?form`, `?command` and `?flag` filled, the conclusion is a fact about the same form:
 
 ```clj
-(form:… :syntax-expansion* `(effect (_ :grocery/toggle-weekly! {:item ?item-c87a…})
-                              (?item-c87a… :grocery/weekly ?value-c87a…)
-                              (?value-c87a… boolean-not ?flipped-c87a…)
-                              (assert (?item-c87a… :grocery/weekly ?flipped-c87a…))))
+(form:… :syntax-expansion* `(effect (_ :grocery/toggle-weekly! {:item ?item-73f9…})
+                              (?item-73f9… :grocery/weekly ?value-73f9…)
+                              (?value-73f9… boolean-not ?flipped-73f9…)
+                              (assert (?item-73f9… :grocery/weekly ?flipped-73f9…))))
 ```
 
 No premise filled `?item`, `?value` and `?flipped`. They are the effect's own variables, so they stay variables. Each gets a tag that is new for this use of the rule, so that a variable of an expansion can never be taken for one in the text around it.

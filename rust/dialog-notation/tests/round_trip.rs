@@ -660,7 +660,7 @@ fn it_refuses_a_write_of_an_open_record() -> Result<()> {
 fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
     for (name, text, claims) in [
         ("grocery", GROCERY, 6),
-        ("haiku-todo", TODO, 14),
+        ("haiku-todo", TODO, 18),
         ("toggle", TOGGLE, 3),
         ("pair", PAIR, 3),
         ("keyed", KEYED, 2),

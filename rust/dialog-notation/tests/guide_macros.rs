@@ -208,7 +208,7 @@ async fn it_expands_the_line_to_the_effect() -> Result<()> {
     let (before, _) = made.split_once("})").context("a trigger")?;
     let (_, tag) = before.split_once("?item-").context("a tagged variable")?;
     // The tag the chapter shows the start of.
-    assert!(tag.starts_with("c87a"), "{tag}");
+    assert!(tag.starts_with("73f9"), "{tag}");
     assert_eq!(made.replace(&format!("-{tag}"), ""), shown);
     Ok(())
 }

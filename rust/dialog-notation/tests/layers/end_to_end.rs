@@ -350,7 +350,8 @@ const PICKED: &str = r#"
 const PICKS: &str = "(select (_ claim-many {:the :xyz.note/picked :of ?n :is ?t}))";
 
 /// A concept of what [`PICKED`] derives.
-const PICKED_CONCEPT: &str = "(concept (?n :note/picks* ?t) (?n :note/picked* ?t))";
+const PICKED_CONCEPT: &str = "(claim (:note/picks* text) :xyz.note/picks)
+                              (concept (?n :note/picks* ?t) (?n :note/picked* ?t))";
 
 /// A select of [`PICKED_CONCEPT`]: what is kept standing.
 const PICKED_SELECT: &str = "(select (?n :note/picks* ?t))";
@@ -488,7 +489,8 @@ on_both!(
 );
 
 /// A concept of the notes in `session:a`.
-const IN_A: &str = "(concept (?n :note/in-a ?t) (?n :note/text ?t :in session:a))";
+const IN_A: &str = "(claim (:note/in-a text) :xyz.note/in-a)
+                    (concept (?n :note/in-a ?t) (?n :note/text ?t :in session:a))";
 
 /// A select of [`IN_A`].
 const IN_A_SELECT: &str = "(select (?n :note/in-a ?t))";

@@ -1250,7 +1250,11 @@ fn it_refuses_an_attribute_whose_domain_has_no_dot() -> Result<()> {
 async fn it_takes_a_concepts_relation_from_a_claim_or_from_its_head() -> Result<()> {
     let concept = "(concept (?item :grocery/entry {:name ?name})
        (?item :grocery/name ?name))";
-    assert!(refusals(concept)?.is_empty());
+    let refused = refusals(concept)?;
+    assert!(
+        matches!(refused.as_slice(), [Error::ClaimlessConcept(_, name, _)] if name == "grocery/entry"),
+        "{refused:?}"
+    );
     assert!(
         refusals(&format!(
             "(claim (:grocery/entry {{:name text}}) {{:the :demo.grocery/entry}})
@@ -1367,9 +1371,9 @@ fn signatures(text: &str, name: &str) -> Result<Vec<String>> {
 }
 
 /// A concept that reads a concept written below it declares one claim,
-/// typed by what the one below reads, and a read of it is not refused as
-/// fitting several: a relation's claim is its name, not the type each
-/// pass inferred for it. So for a chain of three written in reverse.
+/// the shape of its head whatever the one below reads, and a read of it is
+/// not refused as fitting several: a relation's claim is its name, not the
+/// type each pass inferred for it. So for a chain of three written in reverse.
 #[dialog_common::test]
 async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result<()> {
     let pair = r#"
@@ -1381,7 +1385,7 @@ async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result
     assert!(refused.is_empty(), "{refused:?}");
     assert_eq!(
         signatures(&format!("{GROCERY}\n{pair}"), "demo.a/listing")?,
-        ["(:demo.a/listing {:title text})"]
+        ["(:demo.a/listing {:title any})"]
     );
 
     let chain = r#"
@@ -1393,7 +1397,7 @@ async fn it_declares_one_claim_for_a_concept_that_reads_one_below_it() -> Result
     for name in ["demo.c/top", "demo.b/middle", "demo.a/bottom"] {
         assert_eq!(
             signatures(&format!("{GROCERY}\n{chain}"), name)?,
-            [format!("(:{name} {{:title text}})")]
+            [format!("(:{name} {{:title any}})")]
         );
     }
 
@@ -1523,7 +1527,7 @@ const LISTS: &str = r#"
 fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     for text in [
         "(select (?l :list/item {_ ?t}) (?n count ?t))",
-        "(concept (?l :list/none ?n)
+        "(claim (:list/none any) :app.list/none) (concept (?l :list/none ?n)
            (?l :list/item {_ ?t})
            (unless (?t :todo/status :done) (?n count ?t)))",
     ] {
@@ -1537,6 +1541,7 @@ fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
     // a read of its entries naming only the list roots.
     let counted = refusals(&format!(
         "{LISTS}
+         (claim (:list/open {{:n any}}) :app.list/open)
          (concept (?l :list/open {{:n (count ?t)}})
            (?l :list/item {{_ _}}) (?l :list/item {{_ ?t}}) (?t :todo/status :todo))"
     ))?;
@@ -1554,6 +1559,7 @@ fn it_refuses_a_count_it_cannot_count_and_never_drops_one() -> Result<()> {
 fn it_refuses_a_handler_in_a_concepts_markup() -> Result<()> {
     let text = format!(
         r#"{GROCERY}
+(claim (:grocery/pair {{:a any :b any}}) :demo.grocery/pair)
 (concept (?item :grocery/pair {{:a ?a :b ?b}})
   (?item :grocery/name ?name)
   (?a = [:button {{:onclick (:grocery/toggle! {{:item ?item}})}} ?name])
@@ -1594,7 +1600,8 @@ async fn it_reads_two_entries_at_any_key_each_at_its_own() -> Result<()> {
     assert_eq!(one.len(), 2, "{one:?}");
     notebook
         .submit(
-            "(concept (?a :list/pair* {:x ?x :y ?y})
+            "(claim (:list/pair* {:x entity :y entity}) :app.list/pair)
+             (concept (?a :list/pair* {:x ?x :y ?y})
                (?a :list/item {_ ?x})
                (?b :list/item {_ ?y})
                (?b = list:2))",
@@ -1617,6 +1624,7 @@ async fn it_keeps_a_concepts_record_apart_from_the_authors_variables() -> Result
     notebook
         .submit(
             r#"(assert (item:1 :grocery/name "milk"))
+               (claim (:grocery/card {:name text :other text}) :demo.grocery/card)
                (concept (?i :grocery/card {:name ?n :other ?record-1})
                  (?i :grocery/name ?n)
                  (?record-1 = "x"))"#,
@@ -1662,7 +1670,7 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         .join("\n");
     let checked = dialog_notation::compiler::check_forms(
         &analyzer,
-        &format!("{claims}\n(concept (?x :my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
+        &format!("{claims}\n(concept (?x :app.my/q ?y) (?x :grocery/name ?y) (nope ?x))"),
     );
     analyzer.applied(&checked);
     assert!(
@@ -1670,13 +1678,13 @@ fn it_keeps_no_declaration_of_a_form_check_forms_refuses() -> Result<()> {
         "{:?}",
         checked.diagnostics()
     );
-    let read = check(&analyzer, "(select (?x :my/q ?y))");
+    let read = check(&analyzer, "(select (?x :app.my/q ?y))");
     let refused: Vec<Error> = read
         .refusals()
         .filter_map(|diagnostic| diagnostic.refusal.clone())
         .collect();
     assert!(
-        matches!(refused.as_slice(), [Error::Undeclared(name)] if name == ":my/q"),
+        matches!(refused.as_slice(), [Error::Undeclared(name)] if name == ":app.my/q"),
         "{refused:?}"
     );
     Ok(())

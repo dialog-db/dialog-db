@@ -13,7 +13,8 @@
 
 use anyhow::Result;
 use dialog_corpus::Value;
-use dialog_notation::{Error, Syntax, read};
+use dialog_notation::compiler::check;
+use dialog_notation::{Analyzer, Error, Step, Syntax, read};
 use dialog_query::concept::descriptor::ConceptStatement;
 use dialog_query::query::Output as _;
 use dialog_query::{Any, AttributeDescriptor, ConceptConclusion, ConceptQuery, Term};
@@ -40,6 +41,7 @@ const TODO: &str = r#"
     (claim (:todo/list entity) :xyz.todo/list)
     (claim (:todo/text text) :xyz.todo/text)
     (claim (:todo/state [:open :done]) :xyz.todo/state)
+    (claim (:todo/item {:list entity :state [:done :open] :text text}) :xyz.todo/item)
     (concept (?t :todo/item {:list ?l :text ?x :state ?s})
       (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
 
@@ -123,6 +125,7 @@ async fn it_runs_a_document_whose_uses_stand_above_its_declarations() -> Result<
                         :assert #{(?t :todo/list ?l :todo/text ?x :todo/state :open)}})
                (select (?t :todo/text ?x))
                (claim (:todo/add {:todo entity :list entity :text text}) :xyz.todo/add)
+               (claim (:todo/item {:list entity :state [:done :open] :text text}) :xyz.todo/item)
                (concept (?t :todo/item {:list ?l :text ?x :state ?s})
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (claim (:todo/list entity) :xyz.todo/list)
@@ -164,6 +167,7 @@ async fn it_makes_an_entity_with_id_in_a_rule() -> Result<()> {
             r#"(claim (:todo/list entity) :xyz.todo/list)
                (claim (:todo/text text) :xyz.todo/text)
                (claim (:todo/state [:open :done]) :xyz.todo/state)
+               (claim (:todo/item {:list entity :state [:done :open] :text text}) :xyz.todo/item)
                (concept (?t :todo/item {:list ?l :text ?x :state ?s})
                  (?t :todo/list ?l) (?t :todo/text ?x) (?t :todo/state ?s))
                (claim (:todo/add {:list entity :text text}) :xyz.todo/add)
@@ -268,6 +272,7 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
         .submit(
             r#"(claim (:move/to entity) :xyz.move/to)
                (claim (:move/at text) :xyz.move/at)
+               (claim (:block/placed* {:at text}) :xyz.block/placed)
                (concept (?x :block/placed* {:at ?p}) (?b :notebook/entry* {?p ?x}))
                (induce {:when   #{(?x :move/to ?b)
                                   (?x :move/at ?p)}
@@ -289,7 +294,8 @@ async fn it_reads_and_writes_the_entries_of_a_collection() -> Result<()> {
     // stray when another of its notebook's entries sorts first.
     notebook
         .submit(
-            "(concept (?x :block/stray* {:at ?p})
+            "(claim (:block/stray* {:at text}) :xyz.block/stray)
+             (concept (?x :block/stray* {:at ?p})
                (?b :notebook/entry* {?p ?x})
                (?b :notebook/entry* {?q ?y})
                (?q < ?p))",
@@ -405,13 +411,16 @@ async fn it_reads_a_concept_with_a_parameter_left_out() -> Result<()> {
         .submit(
             r#"(claim (:todo/text text) :xyz.todo/text)
                (claim (:todo/state [:open :done]) :xyz.todo/state)
+               (claim (:todo/item {:state [:done :open] :text text}) :xyz.todo/item)
                (concept (?t :todo/item {:text ?x :state ?s})
                  (?t :todo/text ?x)
                  (?t :todo/state ?s))
                (assert (todo:1 :todo/text "Call mom" :todo/state :open))
                (assert (todo:2 :todo/text "Buy milk" :todo/state :done))
                (assert (todo:3 :todo/text "No state"))
+               (claim (:todo/said {:text any}) :xyz.todo/said)
                (concept (?t :todo/said {:text ?x}) (?t :todo/item {:text ?x}))
+               (claim (:todo/shown text) :xyz.todo/shown)
                (concept (?t :todo/shown ?x) (?t :todo/text ?x) (?t :todo/state _))"#,
         )
         .await?;
@@ -450,9 +459,11 @@ async fn it_compares_with_equality_and_inequality() -> Result<()> {
                (claim (:pair/right text) :xyz.pair/right)
                (assert (pair:1 :pair/left "a" :pair/right "a"))
                (assert (pair:2 :pair/left "a" :pair/right "b"))
+               (claim (:pair/same {:left text}) :xyz.pair/same)
                (concept (?p :pair/same {:left ?l})
                  (?p :pair/left ?l :pair/right ?r)
                  (?l = ?r))
+               (claim (:pair/other {:left text}) :xyz.pair/other)
                (concept (?p :pair/other {:left ?l})
                  (?p :pair/left ?l :pair/right ?r)
                  (unless (?l = ?r)))"#,
@@ -492,6 +503,7 @@ async fn it_places_an_entry_between_two_with_dialog_position() -> Result<()> {
                (induce {{:when   #{{(_ :block/insert! {{:block ?x :notebook ?b :after ?lo :before ?hi}})
                                     ({{:member ?x :after ?lo :before ?hi}} position ?at)}}
                         :assert #{{(?b :notebook/entry* {{?at ?x}})}}}})
+               (claim (:block/between* {{:at text}}) :xyz.block/between)
                (concept (?x :block/between* {{:at ?k}})
                  (?b :notebook/entry* {{?k ?x}})
                  (?b :notebook/entry* {{?lo block:a}})
@@ -1019,8 +1031,20 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
             descriptor: serde_json::from_value(descriptor)?,
         }));
     }
-    expected.push(Declaration::Concept(Concept {
+    // The claim the concept concludes, declared just above it.
+    let written_form = "(claim (:todo/pending {:text text}) :xyz.todo/pending)";
+    assert_eq!(
+        source(9).span.and_then(|span| span.text(text)),
+        Some(written_form)
+    );
+    expected.push(Declaration::Claim(DeclaredClaim {
+        claim: Claim::read(&dialog_notation::parse(written_form)?[0]).map_err(|(_, why)| why)?,
+        description: None,
         source: source(9),
+        descriptor: serde_json::from_value(json!({"the": "xyz.todo/pending"}))?,
+    }));
+    expected.push(Declaration::Concept(Concept {
+        source: source(10),
         name: "todo/pending".into(),
         description: Some("What is left to do, derived and never stored.".into()),
         entity: Some("t".into()),
@@ -1058,7 +1082,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
             },
         ],
         descriptors: vec![serde_json::from_value(
-            json!({"with": {"pending": {"the": "concept.todo/pending"}}}),
+            json!({"with": {"pending": {"the": "xyz.todo/pending"}}}),
         )?],
     }));
     assert_eq!(checked.declarations(), expected.as_slice());
@@ -1125,11 +1149,12 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
         due.optional = true;
         Ok(due)
     };
-    let card = json!({"with": {"card": {"the": "concept.t/card"}}});
+    let card = json!({"with": {"card": {"the": "xyz.t/card"}}});
 
     // Optional in the head and the premise, each part described.
     let described = concept(&format!(
-        "{claims}; A card, its due date where one is.
+        "{claims}(claim (:t/card {{:title text :due (option text)}}) :xyz.t/card)
+; A card, its due date where one is.
 (concept (?t :t/card {{:title ?x :due (option ?d)}})
   ; Its title.
   (?t :t/title ?x)
@@ -1157,11 +1182,12 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
             descriptors: vec![serde_json::from_value(card.clone())?],
         }
     );
-    assert_eq!(described.source.index, 2);
+    assert_eq!(described.source.index, 3);
 
     // Optional in one fact of several relations, nothing described.
     let inline = concept(&format!(
-        "{claims}(concept (?t :t/card {{:title ?x :due ?d}})
+        "{claims}(claim (:t/card {{:due (option text) :title text}}) :xyz.t/card)
+                 (concept (?t :t/card {{:title ?x :due ?d}})
   (?t :t/title ?x :t/due (option ?d)))"
     ))?;
     assert_eq!(
@@ -1180,6 +1206,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
     // A positional collection, read by its key.
     let keyed = concept(
         "(claim (:n/at* {position entity}) :xyz.n.at)
+(claim (:n/placed* {:at text :block entity}) :demo.n/placed)
 (concept (?n :n/placed* {:at ?k :block ?b}) (?n :n/at* {?k ?b}))",
     )?;
     assert_eq!(
@@ -1214,7 +1241,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
                 }))?),
             }],
             descriptors: vec![serde_json::from_value(
-                json!({"with": {"placed": {"the": "concept.n/placed", "cardinality": "many"}}}),
+                json!({"with": {"placed": {"the": "demo.n/placed", "cardinality": "many"}}}),
             )?],
         }
     );
@@ -1226,6 +1253,7 @@ async fn it_gives_a_concepts_optional_keyed_and_described_lines_as_data() -> Res
 const DROPPABLE: &str = r#"(claim (:todo/title text) :xyz.todo/title)
     (claim (:todo/state [:open :done]) :xyz.todo/state)
     (claim (:todo/list entity) :xyz.todo/list)
+    (claim (:todo/item {:list entity :state [:done :open] :title text}) :xyz.todo/item)
     (concept (?t :todo/item {:title ?title :state ?s :list ?l})
       (?t :todo/title ?title)
       (?t :todo/state ?s)
@@ -1278,9 +1306,7 @@ async fn it_refuses_a_top_level_write_whose_entity_nothing_binds() -> Result<()>
 /// the to-do as it was.
 #[dialog_common::test]
 async fn it_replaces_a_record_by_retracting_it_and_asserting_it_changed() -> Result<()> {
-    let replace = r#"(claim (:todo/item {:title text :state [:open :done] :list entity})
-          :app.todo/item)
-        (claim (:todo/finish {:subject entity}) :xyz.todo/finish)
+    let replace = r#"(claim (:todo/finish {:subject entity}) :xyz.todo/finish)
         (claim (:todo/rename {:subject entity :title text}) :xyz.todo/rename)
         (induce {:when    #{(_ :todo/finish! {:subject ?t})
                             (?t :todo/item {:title ?title :state ?s :list ?l})}
@@ -1404,6 +1430,7 @@ async fn it_runs_a_concept_written_as_lines() -> Result<()> {
                (claim (:todo/state [:open :done]) :xyz.todo/state)
                (claim (:todo/list entity) :xyz.todo/list)
                (claim (:todo/tag* text) :xyz.todo/tag)
+               (claim (:todo/item {:list entity :state [:done :open] :title text}) :xyz.todo/item)
                (concept (?i :todo/item {:list ?l :title ?t :state ?s})
                  (?i :todo/title ?t)
                  (?i :todo/state ?s)
@@ -1488,7 +1515,9 @@ async fn it_elects_a_claim_by_the_elector_in_a_concepts_head() -> Result<()> {
         .submit(
             "(claim (:account/status* [:suspended :active :registered :archived])
                :xyz.account/status)
+             (claim (:account/least {:status any}) :xyz.account/least)
              (concept (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
+             (claim (:account/latest {:status any}) :xyz.account/latest)
              (concept (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))
              (concept (?a :account/statuses* {:status ?s}) (?a :account/status* ?s))",
         )
@@ -1543,9 +1572,13 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_listed_type() -> Result<()
         .submit(
             "(claim (:account/status* [:suspended :active :registered :archived])
                :xyz.account/status)
+             (claim (:account/standing {:status [:active :archived :registered :suspended]}) :xyz.account/standing)
              (concept (?a :account/standing {:status ?s}) (?a :account/status* (min ?s)))
+             (claim (:account/topmost {:status [:active :archived :registered :suspended]}) :xyz.account/topmost)
              (concept (?a :account/topmost {:status ?s}) (?a :account/status* (max ?s)))
+             (claim (:account/least {:status any}) :xyz.account/least)
              (concept (?a :account/least {:status (min ?s)}) (?a :account/status* ?s))
+             (claim (:account/latest {:status any}) :xyz.account/latest)
              (concept (?a :account/latest {:status (max ?s)}) (?a :account/status* ?s))",
         )
         .await?;
@@ -1610,7 +1643,9 @@ async fn it_elects_by_the_elector_on_a_premise_over_a_keyword() -> Result<()> {
     let (_, diagnostics) = notebook
         .submit(
             "(claim (:badge/tag* keyword) :xyz.badge/tag)
+             (claim (:badge/first {:tag keyword}) :xyz.badge/first)
              (concept (?a :badge/first {:tag ?k}) (?a :badge/tag* (min ?k)))
+             (claim (:badge/least {:tag any}) :xyz.badge/least)
              (concept (?a :badge/least {:tag (min ?k)}) (?a :badge/tag* ?k))",
         )
         .await?;
@@ -1669,7 +1704,8 @@ async fn it_keeps_an_elected_members_optional_read() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Result<()> {
     let kind = "(deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
-                 :assert #{(?form :syntax-expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}} @name :app/memo-kind)";
+                 :assert #{(?form :syntax-expansion* `(claim (?name {:text text}) :xyz.memo/note))
+                           (?form :syntax-expansion* `(concept (?t ?name {:text ?x}) (?t :memo/text ?x)))}} @name :app/memo-kind)";
     let rule = "(deduce (?t :out/v ?x) (?t :memo/note {:text ?x}))";
     let declare = "(app/memo-kind :memo/note)";
     let open = || async {
@@ -1732,6 +1768,7 @@ async fn it_reads_a_name_the_document_declares_after_it_once_declared() -> Resul
 #[dialog_common::test]
 async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
     let list = r#"(claim (:list/name text) :xyz.list/name)
+        (claim (:list/label {:name text}) :xyz.list/label)
         (concept (?l :list/label {:name ?n}) (?l :list/name ?n))
         (assert (list:1 :list/name "real"))"#;
     let mut notebook = Notebook::open().await?;
@@ -1780,9 +1817,11 @@ async fn it_refuses_a_relation_the_notation_names() -> Result<()> {
 #[dialog_common::test]
 async fn it_reads_a_concept_a_macro_declares_above_a_concept() -> Result<()> {
     let kind = "(claim (:memo/text text) :xyz.memo/text)
+        (claim (:memo/note text) :xyz.memo/note)
         (deduce {:when #{(?form :syntax-form `(app/memo-kind ?name))}
                  :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :memo/text ?x)))}} @name :memo-kind)";
-    let card = "(concept (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
+    let card = "(claim :memo/card :the xyz.memo/card :as {:text any})
+                (concept (?t :memo/card {:text ?x}) (?t :memo/note ?x))";
     let declare = "(app/memo-kind :memo/note)";
     for order in [[kind, declare, card], [kind, card, declare]] {
         let mut notebook = Notebook::open().await?;
@@ -1822,7 +1861,10 @@ async fn it_says_an_unbound_head_variable_as_the_author_wrote_it() -> Result<()>
     let claims = "(claim (:x/in text) :xyz.in/w)
         (claim (:x/out text) :xyz.out/v)";
     for text in [
-        format!("{claims} (concept (?t :x/shown {{:v ?z}}) (?t :x/in ?w))"),
+        format!(
+            "{claims} (claim (:x/shown {{:v any}}) :demo.x/shown)
+                          (concept (?t :x/shown {{:v ?z}}) (?t :x/in ?w))"
+        ),
         format!(
             "{claims} (induce {{:when   #{{(?t :x/in ?w)}}
                                 :assert #{{(?t :x/out ?z)}}}})"
@@ -1889,9 +1931,18 @@ async fn it_refuses_a_name_the_notation_writes_at_every_way_in() -> Result<()> {
 async fn it_refuses_a_line_that_names_no_attribute_of_a_domain() -> Result<()> {
     for name in ["memo/note", "dialog.n.c/a/b", "a.b/c/d"] {
         for text in [
-            format!("(concept (?t :m/card {{:v ?x}}) (?t :{name} ?x))"),
-            format!("(concept (?t :m/card {{:v (min ?x)}}) (?t :{name} ?x))"),
-            format!("(concept (?t :m/card {{:v ?x}}) (?t :{name} (min ?x)))"),
+            format!(
+                "(claim (:m/card {{:v any}}) :demo.m/card)
+                     (concept (?t :m/card {{:v ?x}}) (?t :{name} ?x))"
+            ),
+            format!(
+                "(claim (:m/card {{:v any}}) :demo.m/card)
+                     (concept (?t :m/card {{:v (min ?x)}}) (?t :{name} ?x))"
+            ),
+            format!(
+                "(claim (:m/card {{:v any}}) :demo.m/card)
+                     (concept (?t :m/card {{:v ?x}}) (?t :{name} (min ?x)))"
+            ),
             format!("(assert (x:1 :{name} \"a\"))"),
             format!("(select (?t :{name} ?x))"),
         ] {
@@ -1945,6 +1996,7 @@ async fn it_derives_an_attribute_in_a_concepts_domain() -> Result<()> {
             r#"(claim (:list/name text) :xyz.list/name)
                (claim (:todo/list entity) :xyz.todo/list)
                (claim (:todo/state [:open :done]) :xyz.todo/state)
+               (claim (:todo/home {:name text}) :xyz.todo/home)
                (concept (?t :todo/home {:name ?n})
                  (?t :todo/list ?l)
                  (?l :list/name ?n))
@@ -2143,6 +2195,7 @@ async fn it_reads_and_writes_a_backlink_through_a_concept() -> Result<()> {
     notebook
         .submit(
             r#"(claim (:todo/list entity) :xyz.todo/list)
+               (claim (:list/item* {:todo entity}) :xyz.list/item)
                (concept (?l :list/item* {:todo ?t}) (?t :todo/list ?l))
                (assert (todo:1 :todo/list list:home))
                (assert (todo:2 :todo/list list:home))
@@ -2174,6 +2227,7 @@ async fn it_joins_the_reads_a_concept_holds_and_negates_them_as_one() -> Result<
         .submit(
             r#"(claim (:person/name* text) :io.person/name)
                (claim (:contact/email* text) :io.contact/email)
+               (claim (:person/author* {:email text :name text}) :io.person/author)
                (concept (?p :person/author* {:name ?n :email ?e})
                  (?p :person/name* ?n)
                  (?p :contact/email* ?e))
@@ -2226,11 +2280,13 @@ async fn it_derives_a_relation_and_reports_rows_of_several_premises() -> Result<
                (assert (item:pot :item/name "Pot" :item/price 30))
                (assert (item:cup :item/name "Cup" :item/price 9))
 
+               (claim (:shop/offer {:name text :price natural}) :demo.shop/offer)
                ; What costs less than ten.
                (concept (?i :shop/offer {:name ?n :price ?p})
                  (?i :item/name ?n :item/price ?p)
                  (?p < 10))
 
+               (claim (:shop/pair* {:with entity :total natural}) :demo.shop/pair)
                (concept (?a :shop/pair* {:with ?b :total ?t})
                  (?a :shop/offer {:price (natural ?p)})
                  (?b :shop/offer {:price (natural ?q)})
@@ -2322,6 +2378,7 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
                (claim (:item/price natural) :shop.item/price)
                (claim (:stock/count natural) :shop.stock/count)
 
+               (claim (:shop/offer {:name text :price natural}) :demo.shop/offer)
                ; What costs less than ten.
                (concept (?i :shop/offer {:name ?n :price ?p})
                  (?i :item/name ?n :item/price ?p)
@@ -2333,6 +2390,7 @@ async fn it_finds_a_rule_by_what_the_comment_above_it_says() -> Result<()> {
                (induce {:when   #{(_ :shop/restock! {:item ?i :count ?n})}
                         :assert #{(?i :stock/count ?n)}})
 
+               (claim (:shop/dear {:name text}) :demo.shop/dear)
                (concept (?i :shop/dear {:name ?n})
                  (?i :item/name ?n :item/price ?p)
                  (?p > 100))"#,
@@ -2425,6 +2483,7 @@ async fn it_asserts_and_retracts_on_a_command_a_rule_deduces() -> Result<()> {
     notebook
         .submit(&format!(
             "{MOVE}
+             (claim (:todo/moving* {{:from entity :to entity}}) :xyz.todo/moving)
              (concept (?t :todo/moving* {{:to ?to :from ?from}})
                (_ :todo/move! {{:todo ?t :list ?to}})
                (?t :todo/list ?from))
@@ -2462,6 +2521,7 @@ async fn it_derives_a_relation_from_itself() -> Result<()> {
              (assert (person:bea :fam/parent* person:cal))
              (assert (person:cal :fam/parent* person:dee))
 
+             (claim (:fam/ancestor* {:descendant entity}) :demo.fam/ancestor)
              (concept (?a :fam/ancestor* {:descendant ?c})
                (?a :fam/parent* ?c))
              (concept (?a :fam/ancestor* {:descendant ?c})
@@ -2728,7 +2788,10 @@ async fn it_keeps_a_struct_and_takes_it_apart_by_a_pattern() -> Result<()> {
     // other rule (format 4 of a stored rule writes a pattern), and the
     // branch derives from it.
     notebook
-        .submit("(concept (?n :note/by* {:author ?who}) (?n :note/about {:author ?who}))")
+        .submit(
+            "(claim (:note/by* {:author any}) :xyz.note/by)
+                 (concept (?n :note/by* {:author ?who}) (?n :note/about {:author ?who}))",
+        )
         .await?;
     assert_eq!(
         report(&mut notebook, "(select (?n :note/by* {:author ?who}))").await?,
@@ -3162,7 +3225,8 @@ async fn it_holds_a_symbol_with_no_domain_as_a_value_and_not_as_an_attribute() -
     assert_eq!(
         report(
             &mut notebook,
-            "(concept (?f :form/read {:head ?h :var ?v :op ?o})
+            "(claim (:form/read {:head any :op any :var any}) :syntax.form/read)
+             (concept (?f :form/read {:head ?h :var ?v :op ?o})
                (?f :form/head ?h :form/var ?v :form/op ?o))
              (select (?f :form/read {:head ?h :var ?v :op ?o}))"
         )
@@ -3331,6 +3395,7 @@ async fn it_names_one_entity_of_a_number_read_and_written() -> Result<()> {
         .submit(
             r#"(claim (:todo/list entity) :xyz.todo/list)
                (claim (:todo/n integer) :xyz.todo/n)
+               (claim (:todo/item {:list entity :n integer}) :xyz.todo/item)
                (concept (?t :todo/item {:list ?l :n ?n})
                  (?t :todo/list ?l)
                  (?t :todo/n ?n))
@@ -3389,7 +3454,8 @@ async fn it_reports_a_formula_in_the_head_of_each_rows_own_values() -> Result<()
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let rows = report(
         &mut notebook,
-        "(concept (?a :tour/morning* {:with ?b :total ?t})
+        "(claim (:tour/morning* {:total any :with entity}) :demo.tour/morning)
+         (concept (?a :tour/morning* {:with ?b :total ?t})
            (?a :todo/hours ?p)
            (?b :todo/hours ?q)
            (?p < ?q)
@@ -3709,15 +3775,17 @@ fn it_pins_what_dialog_db_refuses_of_an_attribute_today() -> Result<()> {
             ":xyz..t/name",
         ),
         (
-            "(claim (:t/title text) :xyz.t/title) (concept (?t :todo/Card {:title ?x}) (?t :t/title ?x))",
+            "(claim (:t/title text) :xyz.t/title)
+             (view/html (?t :todo/Card [:b ?x]) (?t :t/title ?x))",
             "invalid relation \"concept.todo/Card\": name must start with a lowercase letter",
-            "(?t :todo/Card {:title ?x})",
+            "(?t :todo/Card [:b ?x])",
         ),
         (
-            "(claim (:t/title text) :xyz.t/title) (concept (?t :Todo/card {:title ?x}) (?t :t/title ?x))",
+            "(claim (:t/title text) :xyz.t/title)
+             (view/html (?t :Todo/card [:b ?x]) (?t :t/title ?x))",
             "invalid relation \"concept.Todo/card\": domain must contain only lowercase letters, \
              digits, hyphens, or dots",
-            "(?t :Todo/card {:title ?x})",
+            "(?t :Todo/card [:b ?x])",
         ),
         (
             "(claim (:n/x {text entity}) :Xyz.n)",
@@ -3791,6 +3859,7 @@ async fn it_runs_a_document_at_the_limits_of_a_name() -> Result<()> {
     notebook
         .submit(&format!(
             r#"(claim (:t/name text) :{attribute})
+               (claim (:t/card {{:name text}}) :xyz.t/card)
                (concept (?x :t/card {{:name ?n}}) (?x :t/name ?n))
                (assert (t:1 :t/name "kept"))"#
         ))
@@ -4000,6 +4069,7 @@ async fn it_refuses_a_rule_written_by_hand_that_is_no_rule() -> Result<()> {
              (claim (:rule/derives entity) :dialog.rule/derives)
              (claim (:rule/reads entity) :dialog.rule/reads)
              (claim (:rule/on entity) :dialog.rule/on)
+             (claim (:p/card {:n text}) :xyz.p/card)
              (concept (?t :p/card {:n ?n}) (?t :p/n ?n))",
         )
         .await?;
@@ -4252,13 +4322,13 @@ async fn it_pins_what_max_answers_over_values_of_several_types_today() -> Result
         .await?;
     for (text, answers) in [
         (
-            "(concept (?t :c/top {:v (max ?v)}) (?t :c/v* ?v))
+            "(claim (:c/top {:v any}) :xyz.c/top) (concept (?t :c/top {:v (max ?v)}) (?t :c/v* ?v))
              (select (?t :c/top {:v ?v}))",
             "(c:1 :c/top {:v 3})",
         ),
         ("(select (?t :c/v* (max ?v)))", "(c:1 :c/v* 3)"),
         (
-            "(concept (?t :d/top {:v (max ?v)}) (?t :d/v* ?v))
+            "(claim (:d/top {:v any}) :xyz.d/top) (concept (?t :d/top {:v (max ?v)}) (?t :d/v* ?v))
              (select (?t :d/top {:v ?v}))",
             r#"(d:1 :d/top {:v "a"})"#,
         ),
@@ -4443,7 +4513,7 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
              (claim (:out/s symbol) :xyz.out/s)
              (claim (:out/y bytes) :xyz.out/y)
              (claim (:out/i8 integer8) :xyz.out/i8)
-             (concept (?x :k/w ?v) (?x :c/k ?v))
+             (concept (?x :xyz.k/w ?v) (?x :c/k ?v))
              (concept (?x :xyz.k/f {:a ?n}) (?x :c/k ?n))
              (assert (c:1 :c/v* 3))",
         )
@@ -4572,12 +4642,12 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         }),
         // A value a concept's read binds, or one tied to it, is not yet
         // one a rule's write is typed by.
-        ("(select (?t :out/m (max ?v)) (?t :k/w ?v))", |error| {
+        ("(select (?t :out/m (max ?v)) (?t :xyz.k/w ?v))", |error| {
             matches!(error, Error::Unsupported(why)
                 if why.contains("folds ?v, which a read of what a rule concludes binds"))
         }),
         (
-            "(select (?t :out/m (max ?v)) (?t :k/w ?x) (?v = ?x))",
+            "(select (?t :out/m (max ?v)) (?t :xyz.k/w ?x) (?v = ?x))",
             |error| {
                 matches!(error, Error::Unsupported(why)
                 if why.contains("folds ?v, which a read of what a rule concludes binds"))
@@ -4594,9 +4664,9 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         ),
         // A concept's relation is derived by the concept, never folded
         // into.
-        ("(select (?t :k/w (max ?v)) (?t :c/v* ?v))", |error| {
+        ("(select (?t :xyz.k/w (max ?v)) (?t :c/v* ?v))", |error| {
             matches!(error, Error::Unsupported(why)
-                if why.contains(":k/w") && why.contains("which a rule concludes"))
+                if why.contains(":xyz.k/w") && why.contains("which a rule concludes"))
         }),
         // `boolean` is a word whose values are not ordered.
         ("(select (?t :out/b (max ?v)) (?t :c/ok ?v))", |error| {
@@ -4684,18 +4754,18 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
     // refused as one an earlier document defined is, in the head's words.
     for (document, says) in [
         (
-            "(concept (?x :k/z ?v) (?x :c/k ?v))
-             (select (?t :out/m (max ?v)) (?t :k/z ?v))",
+            "(concept (?x :xyz.k/z ?v) (?x :c/k ?v))
+             (select (?t :out/m (max ?v)) (?t :xyz.k/z ?v))",
             "folds ?v, which a read of what a rule concludes binds",
         ),
         (
-            "(concept (?x :k/z ?v) (?x :c/k ?v))
-             (select (?t :out/m (max ?v)) (?t :k/z ?w) (?v = ?w))",
+            "(concept (?x :xyz.k/z ?v) (?x :c/k ?v))
+             (select (?t :out/m (max ?v)) (?t :xyz.k/z ?w) (?v = ?w))",
             "folds ?v, which a read of what a rule concludes binds",
         ),
         (
-            "(concept (?x :k/z ?v) (?x :c/k ?v))
-             (select (?t :k/z (max ?v)) (?t :c/v* ?v))",
+            "(concept (?x :xyz.k/z ?v) (?x :c/k ?v))
+             (select (?t :xyz.k/z (max ?v)) (?t :c/v* ?v))",
             "which a rule concludes",
         ),
         // A concept a rule about syntax expands to, and a view, which
@@ -4703,8 +4773,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         (
             "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
                       :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
-             (app/my-kind :k/q)
-             (select (?t :out/m (max ?v)) (?t :k/q ?v))",
+             (app/my-kind :xyz.k/q)
+             (select (?t :out/m (max ?v)) (?t :xyz.k/q ?v))",
             "folds ?v, which a read of what a rule concludes binds",
         ),
         (
@@ -4716,8 +4786,8 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         (
             "(deduce {:when #{(?form :syntax-form `(app/my-kind ?name))}
                       :assert #{(?form :syntax-expansion* `(concept (?t ?name ?x) (?t :c/k ?x)))}} @name :app/my-kind)
-             (app/my-kind :k/q)
-             (select (?t :k/q (max ?v)) (?t :c/v* ?v))",
+             (app/my-kind :xyz.k/q)
+             (select (?t :xyz.k/q (max ?v)) (?t :c/v* ?v))",
             "which a rule concludes",
         ),
         // A concept or a view written with its relation in full holds its
@@ -4756,6 +4826,99 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
             "{document}: {:?}",
             checked.diagnostics()
         );
+    }
+    Ok(())
+}
+
+/// A concept concludes into a claim of a type that holds what it concludes,
+/// as a `deduce` does: a natural into `integer`, alone or a member,
+/// written out or read, and a listed keyword into `keyword`. One of a type
+/// that does not hold it is refused, and nothing is written.
+#[dialog_common::test]
+async fn it_concludes_a_concept_into_a_claim_of_a_wider_type() -> Result<()> {
+    const DEFINED: &str = "(claim (:c/n natural) :xyz.c/n)
+         (claim (:c/s [:done :todo]) :xyz.c/s)
+         (claim (:c/i integer) :xyz.c/i)
+         (assert (c:1 :c/n 4 :c/s :done :c/i 2))";
+    for (value, head, body, answered) in [
+        ("integer", "7", "(?x :c/n _)", "7"),
+        ("integer", "?n", "(?x :c/n ?n)", "4"),
+        ("{:a integer}", "{:a 7}", "(?x :c/n _)", "{:a 7}"),
+        ("{:a integer}", "{:a ?n}", "(?x :c/n ?n)", "{:a 4}"),
+        ("keyword", "?s", "(?x :c/s ?s)", ":done"),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(DEFINED).await?;
+        let claim = format!("(claim (:k/z {value}) :xyz.k/z)");
+        let mut rules = Vec::new();
+        for word in ["concept", "deduce"] {
+            let rule = format!("{claim} ({word} (?x :k/z {head}) {body})");
+            let checked = check(&Analyzer::new()?, &format!("{DEFINED} {rule}"));
+            rules.extend(checked.steps().iter().filter_map(|step| match step {
+                Step::Deduce(rule) => Some(rule.this().to_string()),
+                _ => None,
+            }));
+            notebook
+                .submit(&rule)
+                .await
+                .map_err(|error| error.context(rule.clone()))?;
+            assert_eq!(
+                notebook.submit("(select (?x :k/z ?v))").await?.0,
+                [format!("(c:1 :k/z {answered})")],
+                "{rule}"
+            );
+        }
+        assert_eq!(rules.len(), 2, "{claim} {head}");
+        assert_eq!(rules[0], rules[1], "one rule, {claim} {head}");
+    }
+    for (value, head, body) in [
+        ("text", "7", "(?x :c/n _)"),
+        ("natural", "?i", "(?x :c/i ?i)"),
+        ("{:a natural}", "{:a ?i}", "(?x :c/i ?i)"),
+        ("[:done]", "?s", "(?x :c/s ?s)"),
+    ] {
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(DEFINED).await?;
+        let before = notebook.branch.revision();
+        let concept = format!("(claim (:k/z {value}) :xyz.k/z) (concept (?x :k/z {head}) {body})");
+        let refused = notebook.submit(&concept).await.expect_err(&concept);
+        assert!(
+            matches!(refused.downcast_ref::<Error>(), Some(Error::Refused(why))
+                if why.contains("no claim of `:k/z` with its record")),
+            "{concept}: {refused:?}"
+        );
+        assert_eq!(notebook.branch.revision(), before, "{concept}");
+    }
+    Ok(())
+}
+
+/// The value a concept's read binds is of the type its claim says, so a
+/// select's head folds it, whether an earlier document defines the
+/// concept or the select's own; and the fold is reported under a name a
+/// concept concludes too, with nothing of the concept's in it.
+#[dialog_common::test]
+async fn it_folds_what_a_claimed_concept_concludes() -> Result<()> {
+    const DEFINED: &str = "(claim (:c/v* integer) :xyz.c/v)
+         (claim (:out/m integer) :xyz.out/m)
+         (claim (:k/w* integer) :xyz.k/w)
+         (claim (:k/z integer) :xyz.k/z)
+         (concept (?x :k/w* ?v) (?x :c/v* ?v))
+         (concept (?x :k/z 7) (?x :c/v* _))
+         (assert (c:1 :c/v* 1))
+         (assert (c:1 :c/v* 3))";
+    for (select, answered) in [
+        (
+            "(select (?t :out/m (max ?v)) (?t :k/w* ?v))",
+            "(c:1 :out/m 3)",
+        ),
+        ("(select (?t :k/z (max ?v)) (?t :c/v* ?v))", "(c:1 :k/z 3)"),
+    ] {
+        let mut later = Notebook::open().await?;
+        later.submit(DEFINED).await?;
+        assert_eq!(later.submit(select).await?.0, [answered], "{select}");
+        let mut one = Notebook::open().await?;
+        let (rows, _) = one.submit(&format!("{DEFINED} {select}")).await?;
+        assert_eq!(rows, [answered], "{select}, one document");
     }
     Ok(())
 }
@@ -4809,6 +4972,7 @@ async fn it_folds_a_selects_head_by_a_claim_a_rule_about_syntax_declares() -> Re
     const BASE: &str = "(claim (:c/k natural) :xyz.c/k)
          (claim (:c/v* natural) :xyz.c/v)
          (claim (:out/m natural) :xyz.out/m)
+         (claim (:k/a natural) :xyz.k/a)
          (assert (c:1 :c/v* 1))
          (assert (c:2 :c/v* 2))";
     let beside = |kind: &str, other: &str| {
@@ -4991,33 +5155,37 @@ async fn it_refuses_a_fold_in_a_selects_head_or_a_writing_rules_head() -> Result
 
 const HOME: &str = r#"(claim (:todo/name text) :xyz.todo/name)
 (claim (:todo/where text) :xyz.todo/where)
+(claim (:todo/home {:name text}) :xyz.todo/home)
 (concept (?t :todo/home {:name ?n}) (?t :todo/name ?n) (?t :todo/where "home"))
 (assert (todo:1 :todo/name "Tea"))
 (assert (todo:1 :todo/where "home"))"#;
 
-/// A document that writes the relation of a concept no claim is declared
-/// for is refused at the check, `Error::Derived`, naming the concept by its relation and the relations
-/// its body reads, which are what a document writes instead: a fact
-/// asserted or retracted, and a rule that asserts or retracts it. It has no
-/// place of its own for facts. One with a claim is written: `one_name.rs`.
-/// Nothing of a refused document is kept, and
-/// the concept answers its deduction alone, as before. Before, each was
-/// accepted, and the concept answered the asserted fact beside what it
-/// derives.
+/// A document that writes the relation of a view no claim is declared for
+/// is refused at the check, `Error::Derived`, naming the view by its
+/// relation and the relations its body reads, which are what a document
+/// writes instead: a fact asserted or retracted, and a rule that asserts
+/// or retracts it. It has no place of its own for facts. A concept has a
+/// claim, and is written: `one_name.rs`. Nothing of a refused document is
+/// kept, and the view answers its deduction alone, as before.
 #[dialog_common::test]
-async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
+async fn it_refuses_a_write_of_a_views_relation() -> Result<()> {
+    const HOME: &str = r#"(claim (:todo/name text) :xyz.todo/name)
+(claim (:todo/where text) :xyz.todo/where)
+(view/html (?t :todo/home [:b ?n]) (?t :todo/name ?n) (?t :todo/where "home"))
+(assert (todo:1 :todo/name "Tea"))
+(assert (todo:1 :todo/where "home"))"#;
     let mut notebook = Notebook::open().await?;
     notebook.submit(HOME).await?;
-    let select = "(select (?t :todo/home {:name ?n}))";
-    let derived = vec![r#"(todo:1 :todo/home {:name "Tea"})"#];
+    let select = "(select (?t :todo/home {:html ?h}))";
+    let derived = vec![r#"(todo:1 :todo/home {:html [:b "Tea"]})"#];
     assert_eq!(report(&mut notebook, select).await?, derived);
     for write in [
-        r#"(assert (todo:1 :todo/home {:name "Away"}))"#,
-        r#"(retract (todo:1 :todo/home {:name "Tea"}))"#,
-        r#"(effect (?t :todo/name ?n) @name :todo/home-set (assert (?t :todo/home {:name ?n})))"#,
-        r#"(effect (?t :todo/name ?n) @name :todo/home-unset (retract (?t :todo/home {:name ?n})))"#,
-        r#"(effect (?t :todo/name ?n) @name :todo/home-memo (assert (?t :todo/home {:name ?n} :in :memory)))"#,
-        r#"(induce {:when #{(?t :todo/name ?n)} :assert #{(?t :todo/home {:name ?n})}})"#,
+        r#"(assert (todo:1 :todo/home {:html [:b "Away"]}))"#,
+        r#"(retract (todo:1 :todo/home _))"#,
+        r#"(effect (?t :todo/name ?n) @name :todo/home-set (assert (?t :todo/home {:html [:b ?n]})))"#,
+        r#"(effect (?t :todo/name ?n) @name :todo/home-unset (retract (?t :todo/home {:html [:b ?n]})))"#,
+        r#"(effect (?t :todo/name ?n) @name :todo/home-memo (assert (?t :todo/home {:html [:b ?n]} :in :memory)))"#,
+        r#"(induce {:when #{(?t :todo/name ?n)} :assert #{(?t :todo/home {:html [:b ?n]})}})"#,
     ] {
         let refused = notebook
             .submit(&format!("(assert (todo:2 :todo/name \"kept?\"))\n{write}"))
@@ -5053,8 +5221,8 @@ async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
     assert_eq!(
         report(&mut notebook, select).await?,
         vec![
-            r#"(todo:1 :todo/home {:name "Tea"})"#,
-            r#"(todo:2 :todo/home {:name "Coffee"})"#,
+            r#"(todo:1 :todo/home {:html [:b "Tea"]})"#,
+            r#"(todo:2 :todo/home {:html [:b "Coffee"]})"#,
         ]
     );
     Ok(())
@@ -5064,7 +5232,7 @@ async fn it_refuses_a_write_of_a_concepts_relation() -> Result<()> {
 /// attribute a view derives into: its claim, a primitive fact naming the
 /// attribute in full, a second claim declared over it, a retract by
 /// pattern; and where the write stands before the definition, here a
-/// concept's no claim is declared for. Nothing of a refused document is
+/// view's no claim is declared for. Nothing of a refused document is
 /// kept. A concept a claim is declared for is written as any relation is:
 /// `one_name.rs`.
 #[dialog_common::test]
@@ -5106,8 +5274,8 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
     let refused = fresh
         .submit(
             r#"(claim (:item/name text) :xyz.item/name)
-               (assert (i:2 :item/card {:name "two"}))
-               (concept (?i :item/card {:name ?n}) (?i :item/name ?n))"#,
+               (assert (i:2 :item/card {:html [:b "two"]}))
+               (view/html (?i :item/card [:b ?n]) (?i :item/name ?n))"#,
         )
         .await;
     assert!(
@@ -5132,9 +5300,9 @@ async fn it_refuses_a_write_of_a_derived_attribute_however_named() -> Result<()>
     Ok(())
 }
 
-/// A fact of a concept's relation a peer wrote, past the check that
-/// refuses it here (`it_refuses_a_write_of_a_concepts_relation`), of a
-/// value the concept's record does not hold, does not stop the replica:
+/// A fact of a concept's relation a peer wrote, past the check that holds
+/// a write here to the claim of its name, of a value the concept's record
+/// does not hold, does not stop the replica:
 /// it reads the branch again, the concept still answers the row it
 /// derives of another subject, and an unrelated read answers as before.
 /// The same fact of a subject the concept derives a row of hides that
@@ -5149,7 +5317,7 @@ async fn it_reads_on_past_a_fact_of_a_concepts_relation_a_peer_wrote() -> Result
         .await?;
     let statement = dialog_query::AttributeStatement {
         the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
-            "concept.todo/home".to_string(),
+            "xyz.todo/home".to_string(),
         )?),
         of: "todo:9".parse::<dialog_query::Entity>()?,
         is: dialog_query::Value::String("written by a peer".into()),
@@ -5187,7 +5355,7 @@ async fn it_hides_a_concepts_row_behind_a_peers_fact_of_its_subject() -> Result<
     notebook.submit(HOME).await?;
     let statement = dialog_query::AttributeStatement {
         the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
-            "concept.todo/home".to_string(),
+            "xyz.todo/home".to_string(),
         )?),
         of: "todo:1".parse::<dialog_query::Entity>()?,
         is: dialog_query::Value::String("written by a peer".into()),
@@ -5225,7 +5393,7 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
     notebook.submit(HOME).await?;
     let statement = dialog_query::AttributeStatement {
         the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
-            "concept.todo/home".to_string(),
+            "xyz.todo/home".to_string(),
         )?),
         of: "todo:1".parse::<dialog_query::Entity>()?,
         is: dialog_query::Value::String("written by a peer".into()),
@@ -5242,7 +5410,7 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
     assert_eq!(report(&mut notebook, select).await?, Vec::<String>::new());
     notebook
         .submit(
-            r#"(induce {:retract #{(:memory claim-one {:the :concept.todo/home :of todo:1 :is "written by a peer"})}})"#,
+            r#"(induce {:retract #{(:memory claim-one {:the :xyz.todo/home :of todo:1 :is "written by a peer"})}})"#,
         )
         .await?;
     assert_eq!(
@@ -5264,11 +5432,13 @@ async fn it_takes_away_a_peers_fact_of_a_concepts_relation_by_a_primitive_retrac
 #[dialog_common::test]
 async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
+         (claim (:k/b natural) :xyz.k/b)
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
                             (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
-    const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
+    const CONCEPT: &str = "(claim :k/a :the xyz.k/a :as {:x natural})
+                           (concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const USE: &str = "(app/mc :k/a :xyz.k/a :k/b)";
     const SELECT: &str = "(select (?t :k/a {:x ?x}))";
     let one = vec!["(c:1 :k/a {:x 1})"];
@@ -5306,6 +5476,7 @@ async fn it_reads_a_concept_over_a_claim_a_macro_declares_in_either_order() -> R
 #[dialog_common::test]
 async fn it_refuses_a_concept_unlike_a_claim_a_macro_declares_in_either_order() -> Result<()> {
     const RULE: &str = "(claim (:c/k natural) :xyz.c/k)
+         (claim (:k/b natural) :xyz.k/b)
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
                   :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
@@ -5782,31 +5953,33 @@ fn it_refuses_a_rule_writing_several_kinds_alike_whatever_its_premises_order() -
 /// A claim that would take the place of a claim of its name and value
 /// naming another attribute is refused at the check, `Error::Supplants`,
 /// and nothing is written; what read the name before answers as before
-/// (#1180). Whether the claim it would replace was inferred by a concept,
+/// (#1180). Whether the claim it would replace was inferred by a view,
 /// declared by an earlier document, or declared earlier in the same one,
 /// by a claim written or one a rule about syntax holds. Declaring a claim
 /// again as it was declared is no replacement.
 #[dialog_common::test]
 async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()> {
     const BASE: &str = "(claim (:c/k natural) :xyz.c/k)
+         (claim (:k/b natural) :xyz.k/b)
+         (claim (:k/c natural) :xyz.k/c)
          (assert (c:1 :c/k 1))
          (deduce {:when #{(?form :syntax-form `(app/mc ?n ?f ?a))}
-                  :assert #{(?form :syntax-expansion* `(claim (?n {:x natural}) ?f))
+                  :assert #{(?form :syntax-expansion* `(claim (?n {:html any}) ?f))
                             (?form :syntax-expansion* `(concept (?t ?a ?y) (?t :c/k ?y)))}} @name :app/mc)";
-    const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
-    const SELECT: &str = "(select (?t :k/a {:x ?x}))";
+    const VIEW: &str = "(view/html (?t :k/a [:b ?x]) (?t :c/k ?x))";
+    const SELECT: &str = "(select (?t :k/a {:html ?x}))";
     const WRITTEN: &str = "(claim (:k/n natural) :xyz.k/n) (assert (c:1 :k/n 5))";
     let cases: [(&str, String, &str, String, bool); 6] = [
         (
-            "a claim written over a concept's relation",
-            CONCEPT.to_string(),
+            "a claim written over a view's relation",
+            VIEW.to_string(),
             SELECT,
-            "(claim (:k/a {:x natural}) :xyz.k/a)".to_string(),
+            "(claim (:k/a {:html any}) :xyz.k/a)".to_string(),
             true,
         ),
         (
-            "a claim a rule about syntax holds over a concept's relation",
-            CONCEPT.to_string(),
+            "a claim a rule about syntax holds over a view's relation",
+            VIEW.to_string(),
             SELECT,
             "(app/mc :k/a :xyz.k/a :k/b)".to_string(),
             true,
@@ -5833,10 +6006,10 @@ async fn it_refuses_a_claim_that_would_take_another_claims_place() -> Result<()>
             false,
         ),
         (
-            "a concept between two claims rules about syntax hold",
+            "a view between two claims rules about syntax hold",
             WRITTEN.to_string(),
             "(select (?t :k/n ?n))",
-            format!("(app/mc :k/a :xyz.k/a :k/b) {CONCEPT} (app/mc :k/a :abc.k/a :k/c)"),
+            format!("(app/mc :k/a :xyz.k/a :k/b) {VIEW} (app/mc :k/a :abc.k/a :k/c)"),
             false,
         ),
     ];
@@ -5884,12 +6057,13 @@ async fn it_reads_a_concept_past_a_peers_facts_of_another_attribute_of_its_name(
         .submit(
             "(claim (:c/k natural) :xyz.c/k)
              (assert (c:1 :c/k 1))
+             (claim (:k/a {:x natural}) :xyz.k/a)
              (concept (?t :k/a {:x ?x}) (?t :c/k ?x))",
         )
         .await?;
     let statement = dialog_query::AttributeStatement {
         the: dialog_query::attribute::Relation::from(dialog_corpus::Relation::try_from(
-            "xyz.k/a".to_string(),
+            "abc.k/a".to_string(),
         )?),
         of: "c:1".parse::<dialog_query::Entity>()?,
         is: dialog_query::Value::String("written by a peer".into()),
