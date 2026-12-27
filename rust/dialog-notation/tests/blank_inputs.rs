@@ -16,15 +16,15 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = "(claim (:c/v natural) :xyz.c/v) (claim (:o/r* any) :xyz.o/r) \
-    (claim (:c/m natural) :xyz.c/m) (claim (:c/l any) :xyz.c/l) \
-    (claim (:k/r* any) :xyz.k/r)";
+const CLAIMS: &str = "(claim :c/v :the xyz.c/v :as natural) (claim :o/r* :the xyz.o/r :as any) \
+    (claim :c/m :the xyz.c/m :as natural) (claim :c/l :the xyz.c/l :as any) \
+    (claim :k/r* :the xyz.k/r :as any)";
 
 /// Each form that holds premises, one of them at the `%`.
 const FORMS: [&str; 5] = [
     "(select (?e :c/v ?a) %)",
-    "(concept (?e :k/r* ?a) (?e :c/v ?a) %)",
-    "(deduce (?e :o/r* 1) (?e :c/v ?a) %)",
+    "(assert (?e :k/r* ?a) (?e :c/v ?a) %)",
+    "(assert (?e :o/r* 1) (?e :c/v ?a) %)",
     "(induce {:when #{(?e :c/v ?a) %} :assert #{(?e :o/r* 1)}})",
     "(effect (?e :c/v ?a) @name :xyz.e/f % (assert (?e :o/r* 1)))",
 ];
@@ -157,7 +157,7 @@ fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
 #[dialog_common::test]
 fn it_says_each_blank_whatever_order_they_are_written_in() -> Result<()> {
     let said = |premises: &str| -> Result<Vec<String>> {
-        let found = refusals(&format!("(deduce (?e :o/r* 1) (?e :c/v ?a) {premises})"))?;
+        let found = refusals(&format!("(assert (?e :o/r* 1) (?e :c/v ?a) {premises})"))?;
         let mut said: Vec<String> = found.iter().map(|(error, _)| error.to_string()).collect();
         assert_eq!(said.len(), 2, "{premises}: {found:?}");
         said.sort();
@@ -177,9 +177,9 @@ async fn it_says_a_premise_a_syntax_rule_made_of_the_form() -> Result<()> {
     let mut analyzer = Analyzer::new()?;
     let claims = check(&analyzer, CLAIMS);
     analyzer.applied(&claims);
-    let rule = "(deduce (?f :syntax-expansion* `(?x > _)) @name :app/above \
+    let rule = "(assert (?f :syntax-expansion* `(?x > _)) @name :app/above \
         (?f :syntax-form `(app/above ?x)))";
-    let used = "(deduce (?e :o/r* 1) (?e :c/v ?a) (app/above ?a))";
+    let used = "(assert (?e :o/r* 1) (?e :c/v ?a) (app/above ?a))";
     let text = format!("{rule} {used}");
     let checked = syntax_rules::check(&analyzer, StoredRules::None, &text, &session).await?;
     let refused: Vec<_> = checked.refusals().collect();
@@ -202,7 +202,7 @@ async fn it_writes_nothing_of_a_document_with_one() -> Result<()> {
         .submit("(assert (c:1 :c/v 3)) (assert (c:2 :o/r* 9))")
         .await?;
     let submitted = notebook
-        .submit("(assert (c:3 :o/r* 8)) (deduce (?e :o/r* 1) (?e :c/v ?a) (?a > _))")
+        .submit("(assert (c:3 :o/r* 8)) (assert (?e :o/r* 1) (?e :c/v ?a) (?a > _))")
         .await
         .map_err(|error| error.downcast::<Error>());
     assert!(
@@ -239,7 +239,7 @@ async fn it_runs_a_blank_that_needs_no_value() -> Result<()> {
             .submit("(assert (c:1 :c/v 3)) (assert (c:1 :c/l [1 2]))")
             .await?;
         notebook
-            .submit(&format!("(deduce (?e :o/r* 1) (?e :c/v ?a) {premise})"))
+            .submit(&format!("(assert (?e :o/r* 1) (?e :c/v ?a) {premise})"))
             .await?;
         let answered = notebook.submit("(select (?e :o/r* ?x))").await?;
         assert_eq!(answered.0, ["(c:1 :o/r* 1)"], "{premise}");
