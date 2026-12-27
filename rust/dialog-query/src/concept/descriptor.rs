@@ -11,7 +11,7 @@ use crate::attribute::{AttributeDescriptor, Attribution, The};
 use crate::concept::query::ConceptQuery;
 use crate::concept::{Concept, Conclusion};
 use crate::error::TypeError;
-use crate::query::{Application, Restriction};
+use crate::query::{Application, Restriction, distinct};
 use crate::selection::{Match, Part, Scanned, Selection};
 use crate::statement::Retraction;
 use crate::term::Term;
@@ -1011,13 +1011,7 @@ impl Application for ConceptQuery {
     }
 
     fn binds(&self) -> Option<Vec<&str>> {
-        let mut names = Vec::new();
-        for name in self.terms.leaves().filter_map(Term::name) {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        Some(names)
+        Some(distinct(self.terms.leaves().map(Term::name)))
     }
 
     /// A restriction pins `this` to a constant, so the rows it realizes
