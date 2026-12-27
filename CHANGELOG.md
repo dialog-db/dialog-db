@@ -14,6 +14,26 @@ says how to cut a release.
 
 ## Unreleased
 
+### Breaking: a plain retraction of a value that is not the last says so
+
+[#2088](https://github.com/dialog-db/dialog-db/pull/2088), for [#1955](https://github.com/dialog-db/dialog-db/issues/1955).
+
+`(retract (item:1 :grocery/tag "dairy"))` takes nothing where "dairy" is among
+the item's tags and another tag is the last. The report of the document says
+which of the two it was: the value is not there, or it is and is not the last.
+
+What this changes for you:
+
+- `Did::NotLast` is new: the facts a plain retraction names that are stored and
+  are not the last. They were in `Did::NotStored`. A match on `Did` needs an arm
+  for it. `(retract (item:1 :grocery/tag* "dairy"))` takes such a value.
+- `Retraction::each` holds a `RetractionOutcome` for each retraction, `Taken`,
+  `Absent` or `NotLast`, in place of a `bool`.
+- What a rule retracts as a commit runs is not reported, as before.
+
+Why: a retraction that does nothing because a `*` is missing looked the same as
+one of a value that was never there.
+
 ### `max` and `min` in a head pick among their own rule's rows
 
 [#2042](https://github.com/dialog-db/dialog-db/pull/2042), for [#1413](https://github.com/dialog-db/dialog-db/issues/1413).
@@ -101,8 +121,8 @@ What this changes for you:
 - Of several retractions in one document or transaction each is of what the ones
   before it left. Values added in one transaction have no order among them: the
   last is the one a read shows.
-- A `Retraction` a commit tells has a new field, `each`: whether each retraction
-  the transaction made of the fact took something out. A fact the transaction
+- A `Retraction` a commit tells has a new field, `each`: what each retraction
+  the transaction made of the fact did. A fact the transaction
   asserted itself is listed too, where one retraction is of the last value.
 - `Change::named` takes a `HeldValues`, the values of a cell as the writes of a
   commit go over it.
@@ -2165,32 +2185,6 @@ parts of a call) had no form short of a rule for each length. The syntax
 rules need it for a pattern or a template written once for each part, and
 any rule over a list of records needs it as much.
 
-### A `coalesce` refuses a blank as its fallback
-
-[#2030](https://github.com/dialog-db/dialog-db/pull/2030), for [#1647](https://github.com/dialog-db/dialog-db/issues/1647).
-
-`({:source ?a :fallback _} coalesce ?b)` was accepted. A blank has no value to
-fall back to, so a row whose source has none was dropped.
-
-What this changes for you:
-
-- It is `Error::BlankInput` at the check, in every form that holds premises,
-  asserted or under `unless`.
-- To drop the rows that have no value, ask for the value: `(?e :c/v ?a)` in place
-  of `(?e :c/v (option ?a))`, with no `coalesce`.
-- The Rust API takes such a `coalesce` as before, and a stored rule that holds
-  one answers as before. The text of that rule can not be submitted again as it
-  is.
-- A stored macro whose template writes a blank fallback can no longer be used: the
-  form that uses it is refused with the same error, until the macro is replaced.
-
-Why: a fallback that gives nothing is a mistake its author can cure, and it lost
-rows silently.
-
-#### Compatibility and migration
-
-- Nothing stored is rewritten, and no rule changes its identity.
-
 ### Breaking: the greatest or the least of a listing's cases is refused
 
 [#2153](https://github.com/dialog-db/dialog-db/pull/2153), for [#1195](https://github.com/dialog-db/dialog-db/issues/1195).
@@ -2235,6 +2229,32 @@ leaves its meaning open.
   runs as it did, by their names, and an older release reads it. Its text is
   refused when it is submitted again: write it with numbers, and retract the
   stored one. Nothing reports such a rule yet, one a peer wrote included.
+
+### A `coalesce` refuses a blank as its fallback
+
+[#2030](https://github.com/dialog-db/dialog-db/pull/2030), for [#1647](https://github.com/dialog-db/dialog-db/issues/1647).
+
+`({:source ?a :fallback _} coalesce ?b)` was accepted. A blank has no value to
+fall back to, so a row whose source has none was dropped.
+
+What this changes for you:
+
+- It is `Error::BlankInput` at the check, in every form that holds premises,
+  asserted or under `unless`.
+- To drop the rows that have no value, ask for the value: `(?e :c/v ?a)` in place
+  of `(?e :c/v (option ?a))`, with no `coalesce`.
+- The Rust API takes such a `coalesce` as before, and a stored rule that holds
+  one answers as before. The text of that rule can not be submitted again as it
+  is.
+- A stored macro whose template writes a blank fallback can no longer be used: the
+  form that uses it is refused with the same error, until the macro is replaced.
+
+Why: a fallback that gives nothing is a mistake its author can cure, and it lost
+rows silently.
+
+#### Compatibility and migration
+
+- Nothing stored is rewritten, and no rule changes its identity.
 
 ### A list pattern says the last items of a list
 
