@@ -566,6 +566,16 @@ impl<P> Counting<P> {
     /// reads as two because chance answered one of them first. What a
     /// program asks for may still depend on the order of the answers, so a
     /// test asks in each ([`Order::ALL`]).
+    ///
+    /// That a program can go no further is seen by looking, so it goes by
+    /// time in three cases, none of which counts too few:
+    ///
+    /// - A wait of some 6 ms with no effect running and nothing waking the
+    ///   program, as for a timer, ends a round. Where no read is held then,
+    ///   it panics.
+    /// - So does a local read that takes 200 ms.
+    /// - A timer that wakes the program every few milliseconds keeps the
+    ///   round open, and the count never ends.
     pub async fn rounds<T>(&self, order: Order, work: impl Future<Output = T>) -> (T, Vec<usize>) {
         self.gate.rounds(order, work).await
     }

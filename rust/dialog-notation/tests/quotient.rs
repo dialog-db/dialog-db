@@ -60,8 +60,9 @@ async fn notebook(steps: &[&str]) -> Result<Notebook> {
 
 /// A quotient of naturals, of integers and of floats is the float
 /// quotient, written as a formula by name, in a `deduce` and an inductive
-/// rule, into a `float` and an `any` field. One of a natural by a float or
-/// by an integer, and of a read of `any`, is a mix of number types,
+/// rule, into a `float` and an `any` field. One of a natural by an integer
+/// is one of integers (#1079). One of a natural by a float, and of a read of
+/// `any`, is a mix of number types,
 /// refused at the check (the maintainer, 2026-12-16, "Approve narrowing").
 #[dialog_common::test]
 async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
@@ -69,8 +70,6 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
         "(?p :src/n ?x) (?p :src/f ?y) ({:of ?x :by ?y} math-quotient ?r)",
         "(?p :src/any ?x) ({:of ?x :by 2} math-quotient ?r)",
         "(?p :src/any ?x) ({:of ?x :by 2.0} math-quotient ?r)",
-        "(?p :src/n ?x) (?p :src/i ?y) ({:of ?x :by ?y} math-quotient ?q) \
-         ({:of ?q :by 2} math-quotient ?r)",
     ] {
         for rule in [
             format!("(deduce (?p :dst/f ?r) {premises})"),
@@ -94,6 +93,11 @@ async fn it_divides_as_floats_whatever_the_operands() -> Result<()> {
         ("(?p :src/f ?x) ({:of ?x :by 4} math-quotient ?r)", "0.5"),
         ("(?p :src/n ?x) ({:of 3 :by 2} math-quotient ?r)", "1.5"),
         ("(?p :src/n ?x) ({:of ?x :by 2.5} math-quotient ?r)", "1.2"),
+        (
+            "(?p :src/n ?x) (?p :src/i ?y) ({:of ?x :by ?y} math-quotient ?q) \
+             ({:of ?q :by 2} math-quotient ?r)",
+            "-0.5",
+        ),
     ] {
         for (rule, read) in [
             (
@@ -207,27 +211,23 @@ async fn it_keeps_a_quotient_concluded_into_a_float_field() -> Result<()> {
 
 /// A division by a whole zero answers nothing, as it did when a
 /// quotient of naturals divided naturals (#1042), and a division by a
-/// float zero is the float it was: the other rows answer. A natural by
-/// an integer is a mix of number types, refused at the check (the
-/// maintainer, 2026-12-16, "Approve narrowing"), so the zero is a
-/// natural's.
+/// float zero is the float it was: the other rows answer. The zero is a
+/// natural's, and an integer's.
 #[dialog_common::test]
 async fn it_answers_nothing_of_a_division_by_an_integer_zero() -> Result<()> {
-    let mixed = "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/i ?y) ({:of ?x :by ?y} math-quotient ?r))";
-    let refused = refusals(mixed);
-    assert!(
-        matches!(refused.as_slice(), [Error::Unsupported(_)]),
-        "{mixed}: {refused:?}"
-    );
-    let mut notebook = notebook(&[
-        "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/e ?d) (?d :src/n ?y) \
-         ({:of ?x :by ?y} math-quotient ?r))",
-        "(assert (e:1 :src/n 3)) (assert (e:1 :src/e d:1)) (assert (d:1 :src/n 0))",
-        "(assert (e:2 :src/n 3)) (assert (e:2 :src/e d:2)) (assert (d:2 :src/n 2))",
-    ])
-    .await?;
-    let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
-    assert_eq!(rows, ["(e:2 :dst/any 1.5)"]);
+    for by in ["n", "i"] {
+        let rule = format!(
+            "(deduce (?p :dst/any ?r) (?p :src/n ?x) (?p :src/e ?d) (?d :src/{by} ?y) \
+             ({{:of ?x :by ?y}} math-quotient ?r))"
+        );
+        let zero =
+            format!("(assert (e:1 :src/n 3)) (assert (e:1 :src/e d:1)) (assert (d:1 :src/{by} 0))");
+        let two =
+            format!("(assert (e:2 :src/n 3)) (assert (e:2 :src/e d:2)) (assert (d:2 :src/{by} 2))");
+        let mut notebook = notebook(&[&rule, &zero, &two]).await?;
+        let (rows, _) = notebook.submit("(select (?p :dst/any ?v))").await?;
+        assert_eq!(rows, ["(e:2 :dst/any 1.5)"], "{by}");
+    }
     Ok(())
 }
 
