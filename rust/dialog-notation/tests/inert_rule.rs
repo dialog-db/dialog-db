@@ -19,61 +19,36 @@ use session::Notebook;
 const CLAIMS: &str = "
 (claim (:item/a natural) :demo.item/a)
 (claim (:item/b natural) :demo.item/b)
-(claim (:item/flag boolean) :demo.item/flag)
-(claim (:item/next entity) :demo.item/next)
+(claim (:item/c natural) :demo.item/c)
+(claim (:item/d natural) :demo.item/d)
+(claim (:item/f boolean) :demo.item/f)
+(claim (:item/g boolean) :demo.item/g)
+(claim (:item/h boolean) :demo.item/h)
 (claim (:item/in* entity) :demo.item/in)
 (claim (:item/one natural) :demo.item/one)
 (claim (:item/many* natural) :demo.item/many)
 (claim (:item/last natural) :demo.item/last)
 (claim (:item/like entity) :demo.item/like)";
 
-/// The rules of each relation a program draws from, by what they read. The
-/// first two derive a value in several ways, and the third reads what they
-/// give.
-const RULES: [(&str, &[(&str, &str)]); 3] = [
-    (
-        ":item/one",
-        &[
-            ("(?i :item/a ?n)", "?n"),
-            ("(?i :item/a ?n) (?i :item/flag _)", "?n"),
-            ("(?i :item/b ?n) (?i :item/flag _)", "?n"),
-            ("(?i :item/b ?n) (?i :item/in* _)", "?n"),
-            ("(?i :item/next ?x) (?x :item/a ?n)", "?n"),
-            ("(?i :item/in* ?x)", "(count ?x)"),
-        ],
-    ),
-    (
-        ":item/many*",
-        &[
-            ("(?i :item/in* ?x) (?x :item/a ?n)", "?n"),
-            ("(?i :item/in* ?x) (?x :item/b ?n)", "?n"),
-            ("(?i :item/in* ?x) (?x :item/one ?n)", "?n"),
-            ("(?i :item/a ?n) (?i :item/flag _)", "?n"),
-        ],
-    ),
-    (
-        ":item/last",
-        &[
-            ("(?i :item/many* (max ?n))", "?n"),
-            ("(?i :item/many* (min ?n))", "?n"),
-            ("(?i :item/one ?n) (?i :item/flag _)", "?n"),
-            ("(?i :item/next ?x) (?x :item/one ?n)", "?n"),
-            ("(?i :item/b ?n) (?i :item/many* _)", "?n"),
-        ],
-    ),
-];
+/// What a value comes from, and what is read beside it.
+///
+/// A read goes wrong where one value comes from an older fact beside the
+/// newest and from a newer fact beside an older one, and another value from a
+/// fact between the two, beside the newest. That takes three sources: with
+/// four, beside one of three facts, about one program in six meets it.
+const SOURCES: [&str; 4] = ["a", "b", "c", "d"];
+const BESIDE: [&str; 3] = ["f", "g", "h"];
 
-/// The relations written, whether each keeps every value, and whether a value
-/// is an item.
-const WRITTEN: [(&str, bool, bool); 8] = [
-    (":item/a", false, false),
-    (":item/b", false, false),
-    (":item/next", false, true),
-    (":item/in*", true, true),
-    (":item/in*", true, true),
-    (":item/one", false, false),
-    (":item/many*", true, false),
-    (":item/last", false, false),
+/// The relations read, and the rules of the last two, each by what it reads
+/// and what it says.
+const READ: [&str; 3] = [":item/one", ":item/many*", ":item/last"];
+const RULES: [(&str, &str, &str); 6] = [
+    (":item/many*", "(?i :item/in* ?x) (?x :item/one ?n)", "?n"),
+    (":item/many*", "(?i :item/in* ?x) (?x :item/a ?n)", "?n"),
+    (":item/last", "(?i :item/many* (max ?n))", "?n"),
+    (":item/last", "(?i :item/one ?n) (?i :item/f _)", "?n"),
+    (":item/last", "(?i :item/b ?n) (?i :item/in* _)", "?n"),
+    (":item/last", "(?i :item/in* ?x)", "(count ?x)"),
 ];
 
 /// A small deterministic generator (xorshift64).
@@ -91,49 +66,55 @@ impl Random {
 /// A program, and rules that derive nothing.
 fn program(random: &mut Random) -> (String, String) {
     let mut program = CLAIMS.to_string();
-    let mut inert = String::new();
-    for (relation, rules) in RULES {
-        for (when, says) in rules {
+    let rule = |relation: &str, when: &str, says: &str| {
+        format!("\n(deduce {{:when #{{{when}}} :assert #{{(?i {relation} {says})}}}})")
+    };
+    for source in SOURCES {
+        for beside in BESIDE {
             if random.below(2) == 0 {
-                program += &format!(
-                    "\n(deduce {{:when #{{{when}}} :assert #{{(?i {relation} {says})}}}})"
-                );
+                let when = format!("(?i :item/{source} ?n) (?i :item/{beside} _)");
+                program += &rule(":item/one", &when, "?n");
             }
         }
-        inert += &format!(
-            "\n(deduce {{:when #{{(?i :item/like ?x) (?x {relation} ?n)}} :assert #{{(?i {relation} ?n)}}}})"
-        );
     }
-    (program, inert)
+    for (relation, when, says) in RULES {
+        if random.below(2) == 0 {
+            program += &rule(relation, when, says);
+        }
+    }
+    let inert = READ.map(|relation| {
+        let when = format!("(?i :item/like ?x) (?x {relation} ?n)");
+        rule(relation, &when, "?n")
+    });
+    (program, inert.concat())
 }
 
-/// A write, or one taken back that `held` says was made.
+/// A write, or one taken back that `held` says was made. Most are of one
+/// item, and of what the rules of `:item/one` read.
 fn write(random: &mut Random, held: &mut Vec<String>) -> String {
-    if random.below(5) == 0 {
-        let item = random.below(3);
-        return format!("(assert (item:{item} :item/flag {}))", random.below(2) == 0);
-    }
-    if !held.is_empty() && random.below(6) == 0 {
-        let fact = held.swap_remove(random.below(held.len()));
-        return format!("(retract {fact})");
-    }
-    let (relation, many, entity) = WRITTEN[random.below(WRITTEN.len())];
-    let item = random.below(3);
-    let value = match entity {
-        true => format!("item:{}", random.below(3)),
-        false => random.below(3).to_string(),
+    let item = usize::from(random.below(8) == 0);
+    let value = random.below(2);
+    let (relation, value) = match random.below(20) {
+        0 if !held.is_empty() => {
+            let fact = held.swap_remove(random.below(held.len()));
+            return format!("(retract {fact})");
+        }
+        0..=7 => (BESIDE[random.below(3)], (value == 0).to_string()),
+        8..=17 => (SOURCES[random.below(4)], value.to_string()),
+        18 => ("in*", format!("item:{value}")),
+        _ => ("one", value.to_string()),
     };
-    let fact = format!("(item:{item} {relation} {value})");
-    if !many {
-        held.retain(|held| !held.starts_with(&format!("(item:{item} {relation} ")));
+    let place = format!("(item:{item} :item/{relation} ");
+    if relation != "in*" {
+        held.retain(|held| !held.starts_with(&place));
     }
-    held.push(fact.clone());
-    format!("(assert {fact})")
+    held.push(format!("{place}{value})"));
+    format!("(assert {place}{value}))")
 }
 
 #[dialog_common::test]
 async fn it_changes_no_answer() -> Result<()> {
-    for seed in 1..=20u64 {
+    for seed in 1..=30u64 {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let (program, inert) = program(&mut random);
         let mut books = [Notebook::open().await?, Notebook::open().await?];
@@ -141,23 +122,23 @@ async fn it_changes_no_answer() -> Result<()> {
         (books[1].submit(&format!("{program}{inert}")).await).context(program.clone())?;
         let mut kept = Vec::new();
         for book in &mut books {
-            for (relation, _) in RULES {
+            for relation in READ {
                 let query = book.select(&format!("(select (?i {relation} ?n))"))?;
                 let standing = Live::new(book.branch.clone()).standing(query)?;
                 kept.push((standing, Vec::new()));
             }
         }
         let (mut held, mut writes) = (Vec::new(), Vec::new());
-        for _ in 0..12 {
+        for _ in 0..24 {
             let write = write(&mut random, &mut held);
             writes.push(write.clone());
             let mut answers = Vec::new();
             for (at, book) in books.iter_mut().enumerate() {
                 book.submit(&write).await?;
                 let env = book.operator.clone();
-                for (relation, (name, _)) in RULES.iter().enumerate() {
+                for (relation, name) in READ.iter().enumerate() {
                     let rows = book.submit(&format!("(select (?i {name} ?n))")).await?.0;
-                    let (standing, last) = &mut kept[at * RULES.len() + relation];
+                    let (standing, last) = &mut kept[at * READ.len() + relation];
                     if let Some(answers) = standing.poll(&env).await? {
                         *last = answers.iter().map(ToString::to_string).collect();
                         last.sort();
@@ -166,7 +147,7 @@ async fn it_changes_no_answer() -> Result<()> {
                     answers.push(rows);
                 }
             }
-            let (without, with) = answers.split_at(RULES.len());
+            let (without, with) = answers.split_at(READ.len());
             assert_eq!(without, with, "seed {seed}: {program}\n{writes:#?}");
         }
     }
