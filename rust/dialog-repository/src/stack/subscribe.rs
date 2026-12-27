@@ -208,7 +208,7 @@ struct Shared<Q: Application> {
     /// across the poll's awaits.
     engine: Mutex<Option<Subscription<Q>>>,
     /// Whether a look into what a poll believed is under way.
-    looking: AtomicBool,
+    looking: Mutex<Looking>,
     /// What the last such look found, for the next poll to take.
     looked: Mutex<Option<(Check, Rules)>>,
     state: Mutex<State<Q::Conclusion>>,
@@ -303,33 +303,77 @@ where
     }
 
     fn look(self: Arc<Self>, stack: &Stack, env: &Environment) {
-        let check = self.engine.lock().as_ref().and_then(Subscription::checking);
-        let Some(check) = check else {
-            return;
-        };
-        if self.looking.swap(true, Ordering::AcqRel) {
-            return;
+        {
+            let mut looking = self.looking.lock();
+            if *looking != Looking::Idle {
+                *looking = Looking::Again;
+                return;
+            }
+            if self.checking().is_none() {
+                return;
+            }
+            *looking = Looking::Once;
         }
         // Its last reader may close it meanwhile, and the look with it.
         let (shared, stack, env) = (Arc::downgrade(&self), stack.clone(), env.clone());
         let started = detach(async move {
-            let found = check.run(&env).await;
-            let Some(shared) = shared.upgrade() else {
-                return;
-            };
-            // One that could not be made is made after the next poll.
-            if let Ok(found) = found {
-                let moved = matches!(found, Rules::Moved);
-                *shared.looked.lock() = Some((check, found));
-                if moved {
-                    stack.schedule_poll();
+            while let Some(check) = shared.upgrade().and_then(|shared| shared.next_look()) {
+                let found = check.run(&env).await;
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                // One that could not be made is made after the next poll.
+                if let Ok(found) = found {
+                    let moved = matches!(found, Rules::Moved);
+                    *shared.looked.lock() = Some((check, found));
+                    if moved {
+                        stack.schedule_poll();
+                    }
                 }
             }
-            shared.looking.store(false, Ordering::Release);
         });
         if !started {
-            self.looking.store(false, Ordering::Release);
+            *self.looking.lock() = Looking::Idle;
         }
+    }
+}
+
+/// How far the looks into what the polls of one subscription believed are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Looking {
+    /// None is under way.
+    Idle,
+    /// One is asked for and not begun.
+    Once,
+    /// One is under way.
+    Under,
+    /// One is under way, and a poll has believed something since it began.
+    Again,
+}
+
+impl<Q> Shared<Q>
+where
+    Q: Application,
+{
+    /// What the polls so far believed; `None` while one runs, which asks for
+    /// a look itself once it is done.
+    fn checking(&self) -> Option<Check> {
+        self.engine.lock().as_ref().and_then(Subscription::checking)
+    }
+
+    /// The look to make next, or none, and then none is under way: a poll
+    /// that asks for one from here on starts it.
+    fn next_look(&self) -> Option<Check> {
+        let mut looking = self.looking.lock();
+        let check = match *looking {
+            Looking::Once | Looking::Again => self.checking(),
+            Looking::Idle | Looking::Under => None,
+        };
+        *looking = match check {
+            Some(_) => Looking::Under,
+            None => Looking::Idle,
+        };
+        check
     }
 }
 
@@ -393,7 +437,7 @@ impl Stack {
         let subscription = Arc::new(Shared {
             hash: hash.clone(),
             engine: Mutex::new(Some(self.subscription(query))),
-            looking: AtomicBool::new(false),
+            looking: Mutex::new(Looking::Idle),
             looked: Mutex::new(None),
             state: Mutex::new(State {
                 evaluated: false,

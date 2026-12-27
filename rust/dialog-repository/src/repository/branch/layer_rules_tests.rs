@@ -419,12 +419,13 @@ async fn it_finds_the_rule_a_wrong_note_hides_on_the_filesystem() -> Result<()> 
     every_note(&filesystem_session_with_peer(root.path()).await?).await
 }
 
-/// A stack that settles looks into what its polls believed by itself: a rule
-/// no note speaks of schedules a poll, which delivers its rows, and one whose
-/// notes were right schedules none.
-#[dialog_common::test]
-async fn it_settles_a_rule_no_note_speaks_of() -> Result<()> {
-    let (env, peer) = &test_session_with_peer().await;
+/// A stack that settles looks into what its polls believed by itself. A
+/// writer that writes no notes moves a layer to a fact, and then to a rule:
+/// where the layer has no note (or, `noted`, the older one, of a revision the
+/// pointer has moved past) the poll cannot tell, and the look schedules one
+/// that delivers the rule's rows. It does too where the rule arrives while
+/// the look into the fact may still be under way (not `paused`).
+async fn settles<S: PeerSpace>((env, peer): &Site<S>, noted: bool, paused: bool) -> Result<()> {
     let repo = test_repo(env, peer).await;
     let donor = repo.branch("donor").open().perform(env).await?;
     let mut rules = Changes::new();
@@ -444,7 +445,11 @@ async fn it_settles_a_rule_no_note_speaks_of() -> Result<()> {
         declared.commit().publish().perform(env).await?;
     }
     arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
-    arrive(&branch, env, moved(&other, None, &trees[0])).await?;
+    let mut pointer = moved(&other, None, &trees[0]);
+    if noted {
+        pointer = with_note(pointer, &other, None, &trees[0]);
+    }
+    arrive(&branch, env, pointer).await?;
     branch.refresh(env).await?;
     let stack = branch.stack().perform(env).await?;
     let mut live = stack.subscribe(derived(Some(&notes))?);
@@ -464,7 +469,9 @@ async fn it_settles_a_rule_no_note_speaks_of() -> Result<()> {
     branch.refresh(env).await?;
     stack.schedule_poll();
     assert_eq!(stack.settle(env).await?, 0, "a fact it does not read");
-    assert!(!looked().await, "there was nothing to find");
+    if paused {
+        assert!(!looked().await, "there was nothing to find");
+    }
 
     arrive(&branch, env, moved(&other, Some(&trees[1]), &trees[2])).await?;
     branch.refresh(env).await?;
@@ -475,4 +482,25 @@ async fn it_settles_a_rule_no_note_speaks_of() -> Result<()> {
     let rows: usize = live.poll().iter().map(|delta| delta.asserted.len()).sum();
     assert_eq!(rows, 1);
     Ok(())
+}
+
+async fn every_settle<S: PeerSpace>(site: &Site<S>) -> Result<()> {
+    for noted in [false, true] {
+        for paused in [true, false] {
+            settles(site, noted, paused).await?;
+        }
+    }
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_settles_a_rule_a_writer_without_notes_left() -> Result<()> {
+    every_settle(&test_session_with_peer().await).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_settles_a_rule_a_writer_without_notes_left_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    every_settle(&filesystem_session_with_peer(root.path()).await?).await
 }
