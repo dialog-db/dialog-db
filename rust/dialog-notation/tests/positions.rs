@@ -37,18 +37,12 @@ fn rules() -> Result<Vec<(String, Vec<String>)>> {
         };
         let (concluded, read) = match operand.items.as_slice() {
             // A rule written as a map, what it concludes under `:assert`.
-            [Syntax::Map(entries)] => {
-                let of = |part: &str| -> Vec<String> {
-                    entries
-                        .iter()
-                        .filter(|(key, _)| key.as_label() == Some(part))
-                        .flat_map(|(_, value)| relations(value))
-                        .collect()
-                };
+            [] => {
+                let of = |part: &str| operand.terms.get(part).map(relations).unwrap_or_default();
                 (of("assert"), of("when"))
             }
             // With no premise it writes a fact, and is no rule.
-            [_] | [] => continue,
+            [_] => continue,
             [head, premises @ ..] => (
                 relations(head),
                 premises.iter().flat_map(relations).collect(),

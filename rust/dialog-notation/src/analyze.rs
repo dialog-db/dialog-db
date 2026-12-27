@@ -2040,9 +2040,8 @@ mod tests {
 
 (select (?t :todo/text ?x))
 
-(assert (?t :seen/text ?x)
-  (?t :todo/text ?x)
-  (frobnicate ?t))
+(deduce {:when #{(?t :todo/text ?x) (frobnicate ?t)}
+         :assert #{(?t :seen/text ?x)}})
 ";
         let mut analyzer = Analyzer::new()?;
         let (trees, written) = parse_written(broken)?;
@@ -2068,17 +2067,24 @@ mod tests {
             &unknown.refusal,
             Some(Error::Refused(_) | Error::Unknown(_))
         ));
-        assert_eq!(unknown.path, vec![Segment::Item(4), Segment::Item(2)]);
+        assert_eq!(
+            unknown.path,
+            vec![
+                Segment::Item(4),
+                Segment::Term("when".into()),
+                Segment::Value(1)
+            ]
+        );
         assert_eq!(
             written.span(&unknown.path),
             Some(Span {
                 start: Point {
-                    line: 10,
-                    column: 2
+                    line: 8,
+                    column: 36
                 },
                 end: Point {
-                    line: 10,
-                    column: 17
+                    line: 8,
+                    column: 51
                 },
             })
         );

@@ -346,7 +346,7 @@ mod tests {
         let kept = Kept::of(&forms);
         let rule = forms
             .iter()
-            .find(|form| form.bare().applies() == Some("deduce"))
+            .find(|form| matches!(form.bare().applies(), Some("assert" | "deduce")))
             .expect("a rule is written");
         read(rule, &phase::Words::new())?.canonical(&kept)
     }
