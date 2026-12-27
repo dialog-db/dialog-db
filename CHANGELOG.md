@@ -2800,6 +2800,36 @@ What this changes for you:
 Why: over a network the time of a commit is its round trips, and these reads
 do not depend on one another.
 
+### A form that can never hold, or whose `unless` leaves nothing out, is refused in every form
+
+[#1867](https://github.com/dialog-db/dialog-db/pull/1867), for [#1849](https://github.com/dialog-db/dialog-db/issues/1849) and [#1274](https://github.com/dialog-db/dialog-db/issues/1274).
+
+`(?y = 1) (?y = 2)` was refused in a select and a rule, and accepted in an
+`induce`, which then never fired. A constant tied to what a read under
+`unless` cannot hold, `(unless (?n :n/int ?k)) (?k = 3.5)`, was refused in a
+select and a concept and accepted in the others, where the `unless` left
+nothing out. Both are refused in every form.
+
+What this changes for you:
+
+- An `induce`, an effect or a `deduce` with such premises gives
+  `Error::Refused` at the check. Take the equality or the `unless` out.
+- That holds where another premise reads the variable too: `(?p :a/i ?x)
+  (unless (?p :a/n ?x)) (?x = -3)` was answered by a select and a `deduce`.
+- So is an `unless` read of what is no entity, `(unless (?k :n/int _)) (?k = 4)`.
+- So is one of a type written there that the constant is not of, `(unless (?n
+  :n/any (text ?k))) (?k = 3)`, which every form took.
+- Two `unless` that one constant makes leave nothing out are two refusals.
+
+Why: each is almost always a slip, and its author heard of it in one form and
+not in the next.
+
+#### Compatibility and migration
+
+- Nothing is rewritten. A rule already stored, or a peer's, is kept and runs as
+  before. Nothing reports it yet
+  ([#1228](https://github.com/dialog-db/dialog-db/issues/1228)).
+
 ### A write reads the nodes its buffered writes go to together
 
 [#1602](https://github.com/dialog-db/dialog-db/pull/1602), for [#1575](https://github.com/dialog-db/dialog-db/issues/1575).
@@ -15985,7 +16015,7 @@ What this changes for you:
   answered.
 - A type within `unless` leaves the reads outside it as they are, also where
   `=` ties its variable to a constant: `(?t :c/n ?v) (?v = :a) (unless (?t
-  :c/one (text ?v)))` reads `:a` as it does without the `unless`.
+  :c/one (keyword ?v)))` reads `:a` as it does without the `unless`.
 - A type on a `_`, or on a variable nothing else reads, is asked of a value a
   rule concludes too: `(deduce (?t :out/v* 1) (?t :d/one (text _)))` concluded
   for a `:d/one` that is no text, where another rule concludes `:d/one`.
