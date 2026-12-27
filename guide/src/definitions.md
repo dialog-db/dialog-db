@@ -173,7 +173,7 @@ First the layer the fact is in. Then how its values are picked: `claim-one` wher
    :on     :demo.grocery/toggle})
 ```
 
-The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the effect reads. An effect that reads no command fires on each relation it reads, and where there are several it has no `:on`. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
+The `!` became the layer `:channel`, and a fact with no layer is in `:memory`. `:on` is the relation of the command the effect reads. Where an effect reads no command, `:on` is the one relation it reads. The formula `boolean-not` is no name of Bob's to look up. A name with no `/` is Dialog's, and is short for the same name under `dialog/`. An author may write either, and `math` with a slash before `sum` would be a name of the author's own.
 
 If a name could mean two claims with different types, the rule is refused, and the error lists them. The author then says which, by writing the type: `(?item :grocery/size (text ?size))`. Once resolved, the choice is part of the rule. A claim that arrives later cannot change it.
 

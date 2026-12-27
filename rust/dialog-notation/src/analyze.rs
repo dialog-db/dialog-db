@@ -216,14 +216,14 @@ impl State {
                 // An effect a revoke between may take is no repeat: it is
                 // installed again, and a revoke that left it leaves it the
                 // one rule it is. Which names it goes by a branch says, so
-                // any revoke by a relation it fires on counts.
+                // any revoke that finds it counts.
                 let revoked = kept.is_some()
                     && primitives
                         .iter()
                         .rev()
                         .take_while(|kept| **kept != rule)
                         .filter_map(revokes)
-                        .any(|trigger| fires_on(&rule, trigger));
+                        .any(|trigger| found_by(&rule, trigger));
                 match kept {
                     _ if revoked => {
                         numbered.entry(number).or_default().push(primitives.len());
@@ -597,11 +597,11 @@ fn read_listings<'a>(tree: &'a Syntax, words: &crate::phase::Words, found: &mut 
     read.iter().for_each(|item| premise(item, found));
 }
 
-/// Whether a fact of the relation `trigger` fires the effect `rule` is.
-fn fires_on(rule: &Syntax, trigger: &str) -> bool {
+/// Whether a revoke by the relation `trigger` finds the effect `rule` is.
+fn found_by(rule: &Syntax, trigger: &str) -> bool {
     use crate::phase::primitive::Definition;
     rule.applies() == Some("induce")
-        && Definition::read(rule).is_ok_and(|definition| definition.fires_on(trigger))
+        && Definition::read(rule).is_ok_and(|definition| definition.found_by(trigger))
 }
 
 /// The relation `rule` revokes effects by, where it is such a revoke.
@@ -1299,9 +1299,9 @@ impl Analyzer {
     }
 
     /// The rules kept on a branch through this analyzer that `step`, a
-    /// revoke, takes: each an `induce` kept that its relation fires, that was
+    /// revoke, takes: each an `induce` kept that its relation finds, that was
     /// called its name ([`keep_name`](Self::keep_name)), or any it
-    /// fires for `@name _`. A revoke of a rule this
+    /// finds for `@name _`. A revoke of a rule this
     /// analyzer never saw finds it where the document is applied
     /// (`crate::apply`). Any other step retracts none.
     fn retracting(&self, step: &crate::Step) -> Vec<dialog_corpus::Entity> {
@@ -1311,7 +1311,7 @@ impl Analyzer {
                 .stored
                 .iter()
                 .filter(|(_, tree)| {
-                    Definition::read(tree).is_ok_and(|definition| definition.fires_on(trigger))
+                    Definition::read(tree).is_ok_and(|definition| definition.found_by(trigger))
                 })
                 .flat_map(|(rules, _)| rules.iter())
                 .filter(|rule| {

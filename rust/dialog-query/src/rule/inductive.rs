@@ -32,10 +32,11 @@ use crate::rule::reference;
 use crate::rule::statement::{self, Reach, direct_reach};
 use crate::rule::write::{self, Borrowed, InduceDescriptor, Writes};
 use crate::rule::{Compile, RuleKind, compile_writes, concluding, fmt_rule_schema};
-use crate::{Environment, Parameters, Proposition, Term};
+use crate::{Environment, Parameters, Proposition, Term, Value};
 use descriptor::InductiveRuleDescriptor;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Arc;
 
@@ -203,29 +204,40 @@ impl InductiveRule {
         &self.spelling().label
     }
 
-    /// Whether a fact of `relation` fires this rule: the one it is
-    /// written with, its trigger, or any it reads where it must hold,
-    /// where it is written with none.
-    pub fn fires_on(&self, relation: &dialog_corpus::Relation) -> bool {
-        match &self.label().trigger {
-            Some(trigger) => trigger
-                .parse::<dialog_corpus::Relation>()
-                .is_ok_and(|trigger| trigger == *relation),
-            None => statement::on_entity(relation)
-                .is_some_and(|on| statement::when_entities(self).contains(&on)),
-        }
+    /// The attributes a revoke finds this rule by: the one it fires on,
+    /// and, where that is a command, every other command it reads, as it
+    /// fires in the one round that holds them all. None for a rule written
+    /// with no trigger.
+    pub fn triggers(&self) -> impl Iterator<Item = &str> {
+        let trigger = self.label().trigger.as_deref();
+        let commands: BTreeSet<&str> = match trigger {
+            Some(_) => self.commands(),
+            None => BTreeSet::new(),
+        };
+        let others = match trigger.is_some_and(|trigger| commands.contains(trigger)) {
+            true => commands,
+            false => BTreeSet::new(),
+        };
+        let others = others
+            .into_iter()
+            .filter(move |other| Some(*other) != trigger);
+        trigger.into_iter().chain(others)
     }
 
-    /// Whether there is a relation whose facts fire this rule
-    /// ([`fires_on`](Self::fires_on)): none does one that reads collections
-    /// alone, whole, or a relation by a variable.
-    pub fn fires_on_one(&self) -> bool {
-        self.label().trigger.is_some()
-            || statement::when_entities(self).iter().any(|on| {
-                on.as_str()
-                    .split_once('/')
-                    .is_some_and(|(_, name)| !name.starts_with('_'))
-            })
+    /// The attributes this rule reads on a channel where they must hold.
+    fn commands(&self) -> BTreeSet<&str> {
+        let mut commands = BTreeSet::new();
+        for premise in &self.analysis.premises {
+            let Premise::Assert(Proposition::Attribute(query)) = premise else {
+                continue;
+            };
+            let on_channel = matches!(query.layer().as_constant(), Some(Value::Entity(layer))
+                if layer.as_str().starts_with("channel:"));
+            if let (true, Some(Value::Symbol(read))) = (on_channel, query.the().as_constant()) {
+                commands.insert(read.as_str());
+            }
+        }
+        commands
     }
 
     /// Which premises of [`analysis`](Self::analysis) read the trigger

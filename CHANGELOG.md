@@ -22,36 +22,43 @@ The first fact of an `effect` was its trigger. Written with another read
 first, a toggle did nothing when it was toggled, and nothing was said of it.
 What fires an effect is told from what it reads now, and not from the order:
 
-- the command it reads, wherever it stands;
-- where it reads no command, each stored relation it reads;
-- where it reads two commands, the turn that holds both.
+- the command it reads, wherever it stands. Of two commands it needs both, in
+  one turn;
+- where it reads no command, the one relation it reads, stored or concluded by
+  rules;
+- where it reads no command and several relations, nothing says which. It is
+  refused.
 
 What this changes for you:
 
 - A command, other reads, `(assert …)` and `(retract …)` stand in any order,
   and each order is one stored rule. `@name` and `:description` follow the
   first part, as before.
-- An effect that reads several stored relations and no command fires when any
-  of them is written, where only its first did. It writes again for what it
-  reads through a rule, for rows that were there before too: a mark taken back
-  by hand comes back. To keep one relation as the trigger, write
-  `(induce {:on :order/paid :when #{…} :assert #{…}})`.
-- An effect that reads an entry of a collection and no command,
-  `(?x :todo/tags* {"home" ?v})`, was refused, and is taken.
-- `(retract (effect RELATION @name …))` takes an effect by any relation that
-  fires it, and `@name _` every effect the relation fires. An `induce` with no
-  `:on` is among them; no revoke took one before.
+- An effect that reads several relations and no command is refused where it is
+  written, `Error::SeveralTriggers`. Read a command in it, or conclude what
+  they say together with a rule and read that:
+
+  ```clj
+  (assert (?order :order/ready true) (?order :order/paid true) (?order :order/packed true))
+  (effect (?order :order/ready true) (assert (?order :order/shipped true)))
+  ```
+
+  What stands under `unless` is not counted, nor is an optional read,
+  `(?order :order/note (option ?note))`, beside one that must hold.
+- `(retract (effect COMMAND @name …))` finds an effect that needs two commands
+  by either. It sleeps while the claim of either is revoked, and
+  `dialog.rule/dormant` lists it with each that is.
 - An effect that reads no command and asserts what it reads, as it stands or
-  through a rule, is warned of (`REFIRES`): its own write fires it again.
-- The warning `UNREVOCABLE` is given only of a named effect that reads
-  collections whole and nothing else. Its text differs.
+  through a rule, is warned of (`REFIRES`): its own write fires it again. Two
+  effects that fire each other are not told of.
 - An effect with nothing to read, or nothing that must hold, is refused.
 - `effect` expands to an `induce` with `:on _`, and an `induce` may be written
-  so. `InductiveRule` has `fires_on` and `fires_on_one`.
+  so. `InductiveRule::triggers` gives what a revoke finds a rule by.
 
 Why: "you could write assert in the head and command it tail it should not
 matter". This replaces the choice of #1361, that the first relation alone fires
-an effect.
+an effect. Firing on each of several relations is left for after #2128: such a
+rule writes every match again at each change today, and a person's edit is lost.
 
 ### A constant that several claims of one name hold is refused with advice that works
 
@@ -112,15 +119,16 @@ retraction that named another was the one use that did not.
 
 #### Compatibility and migration
 
-- An `effect` that reads a command, or a single stored relation, keeps its
-  identity (#2132). One that reads several stored relations and no command has a
-  new one, as has one that reads two commands: it is stored with no
-  `dialog.rule/trigger`. One stored before runs as it did, fired by its first
-  relation alone, and is not rewritten. Submit its source again and both stand,
-  so retract the old one first, `(retract (effect RELATION @name …))` with that
-  relation, which takes both where they have one name. An older release runs
-  what this one stores: it is an `induce` with no `:on`, which it has. It does
-  not find it to revoke it.
+- An `effect` whose first part is its command, or that reads one relation
+  alone, keeps its identity (#2132). One written with a stored read first and
+  its command second has a new one: it was stored as fired by that read. So may
+  one that reads two commands: it is stored with the one that comes first by
+  name. One stored before runs as it did, fired by its first relation alone, an
+  effect of several relations and no command among them, and is not rewritten.
+  Where the new text is submitted beside it both stand, so retract the old one
+  first, `(retract (effect RELATION @name …))` with the relation it was written
+  with first. An older release runs what this one stores. Of two commands it
+  revokes an effect, and lets it sleep, by the one it is stored with alone.
 - Nothing stored is rewritten. A stored rule that retracts through a relation of
   one value now takes the last value alone, by the count it was stored with. To
   have it take any, submit it again with a star.

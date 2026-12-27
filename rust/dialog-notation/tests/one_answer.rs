@@ -157,7 +157,7 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
                 ),
                 format!(
                     "(claim :o/effect{at}* :the xyz.o/effect{at} :as any)
-                     (effect (?p :c/go ?g) @name :app/e{at} {body} (assert (?p :o/effect{at}* ?v)))"
+                     (effect (?p :c/go! ?g) @name :app/e{at} {body} (assert (?p :o/effect{at}* ?v)))"
                 ),
             ];
             let mut taken = Vec::new();
@@ -200,7 +200,7 @@ async fn it_answers_one_body_alike_in_every_form_and_order() -> Result<()> {
         };
         let going: String = things
             .iter()
-            .map(|thing| format!("(assert ({thing} :c/go 1))"))
+            .map(|thing| format!("(assert ({thing} :c/go 1)) (assert ({thing} :c/go! 1))"))
             .collect();
         notebook.submit(&going).await?;
         for (at, body) in &asked {

@@ -107,7 +107,25 @@ A rule and an effect look alike, and they differ in the one way that matters.
 
 A rule describes. An effect changes. Neither is a procedure that some code has to call: both are stored in the repository with the data, and Dialog runs them where the data is.
 
-An effect may read stored facts alone. With no command to wait for, it runs whenever one of the facts it reads is written, whichever one that is. That suits what should be noted down whenever something is stored, whoever stored it.
+An effect may read two commands. It runs in the turn that holds both. A command is gone after its turn, so one tap now and the other a moment later run nothing.
+
+An effect may also read a stored relation and no command. It runs whenever that relation is written, whoever wrote it. That suits what should be noted down whenever something is stored.
+
+Where it takes several facts together, a rule says what they come to, and the effect waits for that one fact. Bob wants to keep where he last bought a thing, once it is in the basket and has a shop:
+
+```clj
+(claim :grocery/bought :the demo.grocery/bought :as {:shop entity})
+(claim :grocery/last-shop :the demo.grocery/last-shop :as entity)
+
+(assert (?item :grocery/bought {:shop ?shop})
+  (?item :grocery/done true)
+  (?item :grocery/shop ?shop))
+
+(effect (?item :grocery/bought {:shop ?shop})
+  (assert (?item :grocery/last-shop ?shop)))
+```
+
+It makes no difference which came first, the tick or the shop. An effect that reads both relations itself, and no command, is refused where it is written: nothing in it says which of the two it waits for.
 
 Such an effect must not write what it reads. "When a toggle arrives, flip it" happens once for each tap. "Whenever `done` is written, flip it" has no end, because its own write makes it run again:
 
@@ -117,7 +135,7 @@ Such an effect must not write what it reads. "When a toggle arrives, flip it" ha
   (assert (?item :grocery/done ?flipped)))
 ```
 
-Dialog warns of it where it is defined. While there is an item for it to flip, the commit that would run it fails, and nothing of that commit is stored.
+Dialog warns of it where it is defined. Applied to a list with an item to flip, the commit fails and nothing of it is stored. Where the items come later they are stored, and the effect is left out and writes nothing.
 
 ## Adding an item
 
@@ -255,7 +273,7 @@ So far Bob still invokes them by typing. The next chapter draws the list, and pu
 |---|---|
 | `(:name! VALUE)` | Invokes a command: a fact that is there for one turn and is not stored |
 | `(effect COMMAND condition… write…)` | When the command arrives, does its writes once for each way the conditions are met. Its parts stand in any order |
-| `(effect condition… write…)` | The same, whenever a fact that a condition reads is written |
+| `(effect FACT write…)` | The same, whenever the relation of that fact is written |
 | `(assert FACT)` in an effect | Writes one fact |
 | `(retract FACT)` in an effect | Takes a fact back. A `_` as its value takes back whatever is there |
 

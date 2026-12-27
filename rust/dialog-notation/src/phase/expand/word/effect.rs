@@ -13,12 +13,12 @@
 //! the first part.
 //!
 //! What fires it is told from its premises, not from their order: the
-//! command it reads, or each relation it reads where it reads none
+//! command it reads, or the one relation it reads where it reads none
 //! (`resolve.rs`, `told`).
 //!
 //! Its trigger is part of what the rule is. Its name is not: `@name` is
 //! said of the rule and is no part of the form (`relate.rs`). It is revoked
-//! by a relation it fires on and the name, `(retract (effect :todo/toggle!
+//! by that relation and the name, `(retract (effect :todo/toggle!
 //! @name :app.todo/flip))`.
 
 use crate::Error;

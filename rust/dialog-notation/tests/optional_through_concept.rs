@@ -168,9 +168,8 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
              (assert (t:2 :todo/raw {:x "without"}))
              (assert (?t :todo/up ?x) (?t :concept.c/opt {:x ?x :y (option ?y)}))
              (assert (?t :todo/plain (text ?x)) (?t :todo/raw {:x ?x :y (option (text ?y))}))
-             (effect (?t :todo/title ?x)
-               (?t :concept.c/opt {:x ?x :y (option ?y)})
-               (assert (?t :todo/seen ?x)))"#,
+             (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
+               :assert #{(?t :todo/seen ?x)}})"#,
         )
         .await?;
     for relation in [":todo/up", ":todo/plain", ":todo/seen"] {
@@ -263,7 +262,7 @@ const CONCLUDING: [(&str, &str); 4] = [
     ("(assert (?t :concept.c/read ?y) BODY)", ":concept.c/read"),
     ("(assert (?t :todo/copy ?y) BODY)", ":todo/copy"),
     (
-        "(effect (?t :todo/go _) BODY (assert (?t :todo/copy ?y)))",
+        "(effect (?t :todo/go! _) BODY (assert (?t :todo/copy ?y)))",
         ":todo/copy",
     ),
 ];
@@ -350,7 +349,7 @@ async fn it_takes_a_head_that_says_a_field_another_premise_holds() -> Result<()>
                 let rule = rule.replace("BODY", &format!("{body} {held}"));
                 notebook.submit(&rule).await?;
                 notebook
-                    .submit(r#"(assert (t:1 :todo/go "x")) (assert (t:2 :todo/go "x"))"#)
+                    .submit(r#"(assert (t:1 :todo/go! "x")) (assert (t:2 :todo/go! "x"))"#)
                     .await?;
                 let rows = notebook
                     .submit(&format!("(select (?t {name} ?v))"))
@@ -490,42 +489,31 @@ fn it_keeps_the_identity_of_the_rules() -> Result<()> {
 }
 
 /// An effect installed over facts writes for each of them, a row whose
-/// field is missing among them. Woken later by a title, one stored with the
-/// title as its trigger writes for that title, and for none that was there.
-/// An `effect` that reads the title and the concept fires on both (#2132):
-/// the concept is derived, and the rows of it that were there write again.
+/// field is missing among them. Woken later it writes for the fact that
+/// woke it, and for none that was there.
 #[dialog_common::test]
 async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
     const SECOND: &str = r#"(t:2 :todo/seen {:x "without"})"#;
-    const THIRD: &str = r#"(t:3 :todo/seen {:x "new"})"#;
-    let claims = "(claim :todo/seen :the app.todo/seen :as any)
-        (claim :todo/other :the app.todo/other :as text)";
-    let on_title = r#"(induce {:on :todo/title
-          :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
-          :assert #{(?t :todo/seen {:x ?x :y ?y})}})"#;
-    let effect = r#"(effect (?t :todo/title ?x)
-          (?t :concept.c/opt {:x ?x :y (option ?y)})
-          (assert (?t :todo/seen {:x ?x :y ?y})))"#;
-    for (rule, last) in [
-        (on_title, &[FIRST, THIRD][..]),
-        (effect, &[FIRST, SECOND, THIRD]),
+    let mut notebook = Notebook::open().await?;
+    notebook.submit(DEFINED).await?;
+    notebook.submit(TODOS).await?;
+    let installed = r#"
+        (claim :todo/seen :the app.todo/seen :as any)
+        (claim :todo/other :the app.todo/other :as text)
+        (induce {:on :todo/title :when #{(?t :todo/title ?x) (?t :concept.c/opt {:x ?x :y (option ?y)})}
+               :assert #{(?t :todo/seen {:x ?x :y ?y})}})"#;
+    let third = r#"(t:3 :todo/seen {:x "new"})"#;
+    for (submitted, expected) in [
+        (installed, &[FIRST, SECOND][..]),
+        (r#"(retract (t:2 :todo/seen {:x "without"}))"#, &[FIRST]),
+        (r#"(assert (t:3 :todo/other "x"))"#, &[FIRST]),
+        (r#"(assert (t:3 :todo/title "new"))"#, &[FIRST, third]),
     ] {
-        let mut notebook = Notebook::open().await?;
-        notebook.submit(DEFINED).await?;
-        notebook.submit(TODOS).await?;
-        let installed = format!("{claims}\n{rule}");
-        for (submitted, expected) in [
-            (installed.as_str(), &[FIRST, SECOND][..]),
-            (r#"(retract (t:2 :todo/seen {:x "without"}))"#, &[FIRST]),
-            (r#"(assert (t:3 :todo/other "x"))"#, &[FIRST]),
-            (r#"(assert (t:3 :todo/title "new"))"#, last),
-        ] {
-            notebook.submit(submitted).await?;
-            let mut rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
-            rows.sort();
-            assert_eq!(rows, expected, "{rule}: {submitted}");
-        }
+        notebook.submit(submitted).await?;
+        let mut rows = notebook.submit("(select (?t :todo/seen ?v))").await?.0;
+        rows.sort();
+        assert_eq!(rows, expected, "{submitted}");
     }
     Ok(())
 }
@@ -537,9 +525,8 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
     const FIRST: &str = r#"(t:1 :todo/seen {:x "with" :y "f"})"#;
     let effect = |field: &str| {
         format!(
-            "(effect (?t :todo/title ?x) @name :app/seen
-               (?t :concept.c/opt {{:x ?x :y {field}}})
-               (assert (?t :todo/seen {{:x ?x :y ?y}})))"
+            "(induce {{:on :todo/title :when #{{(?t :todo/title ?x) (?t :concept.c/opt {{:x ?x :y {field}}})}}
+               :assert #{{(?t :todo/seen {{:x ?x :y ?y}})}}}} @name :app/seen)"
         )
     };
     let retracted = "(retract (effect :todo/title @name :app/seen))";

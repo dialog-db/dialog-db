@@ -75,6 +75,8 @@
 //!
 //! A refusal says the part of the form as written it is about.
 
+use std::collections::BTreeSet;
+
 use dialog_corpus::Value;
 
 use crate::Error;
@@ -392,15 +394,12 @@ fn together(
     primitive: &mut Definition,
     relations: &Relations,
 ) -> Result<(), Vec<Refusal>> {
-    match trigger(core, &primitive.when).map_err(|refusal| vec![refusal])? {
-        Some(on) => {
-            for (key, value) in &mut primitive.keys {
-                if key == "on" {
-                    *value = on.clone();
-                }
+    if let Some(on) = trigger(core, &primitive.when).map_err(|refusal| vec![refusal])? {
+        for (key, value) in &mut primitive.keys {
+            if key == "on" {
+                *value = on.clone();
             }
         }
-        None => primitive.keys.retain(|(key, _)| key != "on"),
     }
     if let Some(name) = primitive.key("name")
         && name.as_label().is_none()
@@ -603,9 +602,8 @@ fn concluded(
 /// effect is stored with the attribute it fires on, whatever short name
 /// it was written with (OQ7). `when` is `core`'s `:when`, resolved, one
 /// premise a member. A trigger written in full, the attribute, is one a
-/// premise reads by any name. `None` where `core` names no trigger, and
-/// where what an effect fires on, `:on _`, is every relation it reads
-/// ([`told`]).
+/// premise reads by any name. `:on _`, an effect's, is told from what it
+/// reads ([`told`]). `None` where `core` names no trigger.
 ///
 /// A `deduce` fires on nothing, [`Error::Untriggerable`]; a trigger that
 /// is no relation is [`Error::Unnamed`], one no premise reads,
@@ -620,7 +618,7 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
         return Err((Vec::new(), Error::Untriggerable(on.to_string())));
     }
     if *on == Syntax::Blank {
-        return told(core, when);
+        return told(core, when).map(Some);
     }
     let Some(name) = on.as_label().filter(|name| name.contains('/')) else {
         return Err((Vec::new(), Error::Unnamed("on".into(), on.to_string())));
@@ -662,23 +660,52 @@ fn trigger(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
 }
 
 /// What an effect fires on, `:on _`, told from the premises `when` of
-/// `core` that must hold, in whatever order they are written:
+/// `core`, in whatever order they are written:
 ///
-/// - the command it reads, where it reads one: a command is there for one
-///   round, so nothing else it reads can fire it without the command;
-/// - the one relation it reads, where it reads no command and one relation;
-/// - `None`, every relation it reads, else. Of two commands neither is the
-///   trigger: both are there in one round, or the effect does nothing.
+/// - the command it reads. A command is there for one round, so nothing else
+///   it reads can fire it without the command. Of several commands it is the
+///   first by name: they are all there in one round, or the effect does
+///   nothing, so which one is asked makes no difference;
+/// - the relation it reads, where it reads no command and one relation,
+///   stored or concluded by rules.
 ///
-/// One that reads no fact is refused: nothing would fire it.
-fn told(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
-    let facts = || {
-        when.iter().filter_map(|premise| match premise {
-            Premise::Fact(fact) => Some(&**fact),
+/// Reading no command and several relations, it is refused,
+/// [`Error::SeveralTriggers`]: which of them fires it would be told by their
+/// order alone. An effect stored by its first relation, as each was before
+/// #2132, runs on.
+///
+/// Only what must hold counts: nothing under `unless` does, and an optional
+/// read, `(?x :r (option ?v))`, only where nothing else is read. One that
+/// reads no fact is refused: nothing would fire it. One entry of a
+/// collection fires no effect, [`Error::EntryTrigger`].
+fn told(core: &Core, when: &[Premise]) -> Result<Syntax, Refusal> {
+    let read: Vec<(&Member, &Fact)> = core
+        .when
+        .iter()
+        .zip(when)
+        .filter_map(|(member, premise)| match premise {
+            Premise::Fact(fact) => Some((member, &**fact)),
             _ => None,
         })
-    };
-    if facts().next().is_none() {
+        .collect();
+    let required: Vec<_> = read
+        .iter()
+        .copied()
+        .filter(|(_, fact)| crate::phase::option(&fact.is).is_none())
+        .collect();
+    let read = if required.is_empty() { read } else { required };
+    let commands: BTreeSet<&str> = read
+        .iter()
+        .filter(|(_, fact)| is_channel(&fact.layer))
+        .filter_map(|(_, fact)| match &fact.the {
+            The::Attribute(attribute) => Some(attribute.as_str()),
+            _ => None,
+        })
+        .collect();
+    if let Some(command) = commands.first() {
+        return Ok(keyword(command));
+    }
+    let Some((first, fact)) = read.first() else {
         let written = core.assert.first().or(core.retract.first());
         let written = written.map(|member| member.form.to_string());
         return Err((
@@ -689,26 +716,30 @@ fn told(core: &Core, when: &[Premise]) -> Result<Option<Syntax>, Refusal> {
                 written.unwrap_or_default()
             )),
         ));
-    }
-    // The one relation of `facts`; `None` for several, for an entry of a
-    // collection, which no effect is stored firing on, and for a relation
-    // read by a variable.
-    let one = |facts: &mut dyn Iterator<Item = &Fact>| {
-        let mut one = None;
-        for fact in facts {
-            match (&fact.the, one) {
-                (The::Attribute(attribute), None) => one = Some(attribute),
-                (The::Attribute(attribute), Some(read)) if attribute == read => {}
-                _ => return None,
-            }
-        }
-        one.map(|attribute| keyword(attribute))
     };
-    let command = |fact: &&Fact| is_channel(&fact.layer);
-    Ok(match facts().any(|fact| command(&fact)) {
-        true => one(&mut facts().filter(command)),
-        false => one(&mut facts()),
-    })
+    let written = |member: &Member| {
+        fact_parts(&member.form).map_or_else(
+            || member.form.to_string(),
+            |(_, relation, _)| relation.to_string(),
+        )
+    };
+    let same = |other: &The| match (&fact.the, other) {
+        (The::Entry { domain, .. }, The::Entry { domain: other, .. }) => domain == other,
+        (one, other) => one == other,
+    };
+    if !read.iter().all(|(_, other)| same(&other.the)) {
+        // In one order, whichever is written first.
+        let relations: BTreeSet<String> = read.iter().map(|(member, _)| written(member)).collect();
+        return Err((
+            Vec::new(),
+            Error::SeveralTriggers(relations.into_iter().collect()),
+        ));
+    }
+    match &fact.the {
+        The::Attribute(attribute) => Ok(keyword(attribute)),
+        The::Entry { .. } => Err((Vec::new(), Error::EntryTrigger(written(first)))),
+        The::Variable(_) => Err((Vec::new(), Error::Unnamed("on".into(), written(first)))),
+    }
 }
 
 /// Whether `name`, a relation written in full, is one a premise that reads

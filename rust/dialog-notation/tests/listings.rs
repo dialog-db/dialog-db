@@ -788,12 +788,18 @@ async fn it_retracts_a_case_read_through_a_narrower_claim() -> Result<()> {
     let claim = "(assert (x:1 :o/v* :done))";
     let kept = &["(x:1 :o/v* :done)"][..];
     let program = |concept: Option<&str>, premise: &str| {
-        let retract = "(retract (?x :o/v* ?v))";
+        let effect = |on: &str| {
+            format!(
+                "(induce {{:on {on} :when #{{(?x {on} ?v) {premise}}}
+                          :retract #{{(?x :o/v* ?v)}}}} @name :app/e)"
+            )
+        };
         match concept {
-            None => format!("(effect (?x :c/a ?v) @name :app/e {premise} {retract})"),
+            None => effect(":c/a"),
             Some(read) => format!(
                 "(assert (?x :k/w* ?v) (?x :c/a ?v) (?x :c/b ?v) {read})
-                 (effect (?x :k/w* ?v) @name :app/e {premise} {retract})"
+                 {}",
+                effect(":k/w*")
             ),
         }
     };
@@ -883,7 +889,7 @@ fn it_judges_every_write_of_an_unclaimed_concept_alike() -> Result<()> {
             "(view/html (?t :app/button [:button {{:onclick (:send/v! {{:x ?v}})}} ?l])
                (?t :c/label ?l) {read})"
         ),
-        to => format!("(effect (?t :c/label ?l) @name :app/e {read} ({to}))"),
+        to => format!("(effect (?t :c/label! ?l) @name :app/e {read} ({to}))"),
     };
     for to in [
         "assert (?t :out/v* ?v)",
@@ -964,8 +970,8 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
          (claim :raw/k :the xyz.out.k :as {text any})
          (claim :send/v :the xyz.send/v :as {:x [:done]})";
     let facts =
-        "(assert (x:1 :c/any :huge)) (assert (x:1 :c/r {:m :huge})) (assert (x:1 :c/label \"k\"))
-         (assert (x:2 :c/any :done)) (assert (x:2 :c/r {:m :done})) (assert (x:2 :c/label \"k\"))
+        "(assert (x:1 :c/any :huge)) (assert (x:1 :c/r {:m :huge})) (assert (x:1 :c/label \"k\")) (assert (x:1 :c/label! \"k\"))
+         (assert (x:2 :c/any :done)) (assert (x:2 :c/r {:m :done})) (assert (x:2 :c/label \"k\")) (assert (x:2 :c/label! \"k\"))
          (assert (x:2 :c/done :done)) (assert (x:1 :c/many* :huge))
          (assert (x:2 :c/many* :done)) (assert (x:2 :c/many* :huge))";
     for read in [
@@ -975,9 +981,9 @@ async fn it_stores_no_unlisted_case_of_a_value_of_any() -> Result<()> {
         "(?t :c/many* (max ?v))",
     ] {
         for write in [
-            "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/v* ?v)))",
-            "(effect (?t :c/label ?l) @name :app/e READ (retract (?t :out/v* ?v)))",
-            "(effect (?t :c/label ?l) @name :app/e READ (assert (?t :out/k {?l ?v})))",
+            "(effect (?t :c/label! ?l) @name :app/e READ (assert (?t :out/v* ?v)))",
+            "(effect (?t :c/label! ?l) @name :app/e READ (retract (?t :out/v* ?v)))",
+            "(effect (?t :c/label! ?l) @name :app/e READ (assert (?t :out/k {?l ?v})))",
             "(assert (?t :out/v* ?v) (?t :c/label ?l) READ)",
             "(assert (?t :out/k {?l ?v}) (?t :c/label ?l) READ)",
             "(view/html (?t :app/button [:button {:onclick (:send/v! {:x ?v})} ?l])

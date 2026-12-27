@@ -30,7 +30,7 @@ const FORMS: [&str; 7] = [
     "(induce {:when #{(?n :n/f ?f) %} :assert #{(?n :out/f* ?f)}})",
     "(assert (?n :it/is {:f ?f}) (?n :n/f ?f) %)",
     "(view/html (?n :it/page [:p ?f]) (?n :n/f ?f) %)",
-    "(effect (?n :n/f ?f) @name :app/effect % (assert (?n :out/f* ?f)))",
+    "(effect (?n :n/f! ?f) @name :app/effect % (assert (?n :out/f* ?f)))",
 ];
 
 /// What the check refuses `document` for.

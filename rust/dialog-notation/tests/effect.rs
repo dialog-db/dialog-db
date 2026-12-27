@@ -27,14 +27,16 @@
 #![allow(deprecated)]
 
 use anyhow::Result;
-use dialog_corpus::{Entity, Statement as _, Update as _, Value};
+use dialog_corpus::{Cardinality, Entity, Statement as _, Update as _, Value};
 use dialog_notation::apply::Writer;
 use dialog_notation::apply::{Installation, Stray};
 use dialog_notation::compiler::check;
 use dialog_notation::{Analyzer, ApplyError, Did, Error, Step, apply};
 use dialog_peer::{Peer, PeerSpace, Session};
+use dialog_query::attribute::AttributeDescriptor;
 use dialog_query::rule::canonical::Label;
 use dialog_repository::Branch;
+use std::collections::BTreeSet;
 
 #[path = "support/driven.rs"]
 mod driven;
@@ -309,10 +311,11 @@ const BOTH: [&str; 4] = [
     "(assert (?todo :todo/title ?title))",
 ];
 
-/// An effect that reads two commands is one rule in each order, with no
-/// trigger. It fires in the turn that holds both, whichever is written
-/// first, once, and on neither alone, nor on what it reads beside them. A
-/// revoke finds it by either command.
+/// An effect that reads two commands is one rule in each order, stored with
+/// the first of them by name. It fires in the turn that holds both,
+/// whichever is written first, once, and on neither alone, nor on what it
+/// reads beside them. A revoke finds it by either command, and by no
+/// relation it reads beside them.
 async fn needs_both_commands<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     branch: Branch,
@@ -321,7 +324,7 @@ where
     Peer<S, Session>: Writer,
 {
     let both = one_induced(&orders(":app.todo/both", &BOTH)[0])?;
-    assert_eq!(both.label(), &Label::default());
+    assert_eq!(both.label(), &label("app.todo/rename"));
     for text in orders(":app.todo/both", &BOTH) {
         assert_eq!(one_induced(&text)?.this(), both.this(), "{text}");
     }
@@ -335,7 +338,7 @@ where
     let toggle = "(:todo/toggle! {:item todo:1})";
     let rename = |title: &str| format!("(:todo/rename! {{:item todo:1 :title \"{title}\"}})");
     let title = "(select (todo:1 :todo/title ?t))";
-    for by in [":todo/toggle!", ":todo/rename!", ":todo/status"] {
+    for by in [":todo/toggle!", ":todo/rename!"] {
         let rule = desk.install(&text).await?;
         desk.apply("(assert (todo:1 :todo/title \"old\")) (assert (todo:1 :todo/status true))")
             .await?;
@@ -359,6 +362,8 @@ where
             ["(todo:1 :todo/title \"three\")"],
             "{by}"
         );
+        let beside = "(retract (effect :todo/status @name :app.todo/both))";
+        assert!(revoked(&desk.apply(beside).await?.0).is_empty());
         let revoke = format!("(retract (effect {by} @name :app.todo/both))");
         assert_eq!(revoked(&desk.apply(&revoke).await?.0), [rule], "{by}");
         desk.apply(&format!("{toggle} {}", rename("four"))).await?;
@@ -368,6 +373,51 @@ where
             "{by}"
         );
     }
+
+    // It sleeps while the claim of either command is revoked, and says so.
+    let rule = desk.install(&text).await?;
+    for command in ["app.todo/toggle", "app.todo/rename"] {
+        let claim = || {
+            anyhow::Ok(AttributeDescriptor::new(
+                command.parse()?,
+                "",
+                Cardinality::One,
+                None,
+            ))
+        };
+        desk.branch
+            .transaction()
+            .revoke(&claim()?)?
+            .commit()
+            .publish()
+            .perform(&desk.operator)
+            .await?;
+        desk.branch.refresh(&desk.operator).await?;
+        let dormant = "(claim :rule/dormant* :the dialog.rule/dormant :as any)
+            (select (?r :rule/dormant* ?t))";
+        assert_eq!(
+            desk.rows(dormant).await?,
+            [format!("({rule} :rule/dormant* {command})")],
+            "{command}"
+        );
+        desk.apply(&format!("{toggle} {}", rename("asleep")))
+            .await?;
+        assert_eq!(
+            desk.rows(title).await?,
+            ["(todo:1 :todo/title \"three\")"],
+            "{command}"
+        );
+        desk.branch
+            .transaction()
+            .declare(&claim()?)?
+            .commit()
+            .publish()
+            .perform(&desk.operator)
+            .await?;
+        desk.branch.refresh(&desk.operator).await?;
+    }
+    desk.apply(&format!("{toggle} {}", rename("awake"))).await?;
+    assert_eq!(desk.rows(title).await?, ["(todo:1 :todo/title \"awake\")"]);
     Ok(())
 }
 
@@ -378,70 +428,169 @@ const TITLED: [&str; 3] = [
     "(assert (?todo :todo/seen true))",
 ];
 
-/// An effect that reads several stored relations and no command is one rule
-/// in each order, and fires as each of them is written, whichever is second.
-/// One an older build stored with a trigger stands beside it, still fired by
-/// that alone, and a revoke by the trigger and the name takes both.
-async fn fires_on_each_stored_relation<S: PeerSpace + 'static>(
+/// An effect that reads several relations and no command is refused in each
+/// order of its parts, in the same words, naming each relation, and nothing
+/// is written.
+#[dialog_common::test]
+async fn it_refuses_an_effect_of_several_relations_and_no_command() -> Result<()> {
+    let mut said = BTreeSet::new();
+    for text in orders(":app.todo/titled", &TITLED) {
+        let refused = refusal(&text)?;
+        assert!(
+            matches!(&refused, Error::SeveralTriggers(read)
+                if read == &[":todo/status", ":todo/title"]),
+            "{text}: {refused:?}"
+        );
+        said.insert(refused.to_string());
+    }
+    assert_eq!(said.len(), 1, "{said:?}");
+
+    // One of them an entry, and one concluded by a rule.
+    let shown = "(claim :todo/shown :the app.todo/shown :as {:title text})
+        (claim :todo/tags* :the app.todo.tags :as {text any})
+        (assert (?t :todo/shown {:title ?n}) (?t :todo/title ?n))";
+    for parts in [
+        "(?t :todo/shown {:title ?n}) (?t :todo/status true)",
+        "(?t :todo/tags* {\"home\" ?v}) (?t :todo/status true)",
+    ] {
+        let mut analyzer = analyzer()?;
+        for claims in [CLAIMS, shown] {
+            let checked = check(&analyzer, claims);
+            assert_eq!(checked.refusals().next(), None);
+            analyzer.applied(&checked);
+        }
+        let text = format!("(effect {parts} (assert (?t :todo/seen true)))");
+        let checked = check(&analyzer, &text);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::SeveralTriggers(read)) if read.len() == 2),
+            "{text}: {refused:?}"
+        );
+    }
+
+    let (operator, branch) = volatile().await?;
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
+    let text = format!(
+        "(assert (todo:1 :todo/title \"a\")) (effect {})",
+        TITLED.join(" ")
+    );
+    assert!(desk.apply(&text).await.is_err());
+    assert!(
+        desk.rows("(select (todo:1 :todo/title ?t))")
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+/// One relation fires an effect of no command, whatever else stands beside
+/// it: the same relation again, one it reads where there is one, one that
+/// must not hold. In each order it is one rule, of that relation.
+#[dialog_common::test]
+fn it_counts_only_what_an_effect_must_read() -> Result<()> {
+    let write = "(assert (?t :todo/seen true))";
+    for beside in [
+        "(?other :todo/title ?n)",
+        "(?t :todo/status (option ?s))",
+        "(unless (?t :todo/status true))",
+    ] {
+        let mut rules = BTreeSet::new();
+        for text in orders(":app.todo/one", &["(?t :todo/title ?n)", beside, write]) {
+            let rule = one_induced(&text)?;
+            assert_eq!(rule.label(), &label("app.todo/title"), "{text}");
+            rules.insert(rule.this());
+        }
+        assert_eq!(rules.len(), 1, "{beside}");
+    }
+    // Read only where there is one, it fires on that.
+    let rule = one_induced(
+        "(effect (todo:1 :todo/status (option ?s)) (assert (todo:1 :todo/seen true)))",
+    )?;
+    assert_eq!(rule.label(), &label("app.todo/status"));
+    Ok(())
+}
+
+/// Both ways the refusal names: a command, and one relation a rule
+/// concludes of the several. The second writes once for each to-do as it
+/// comes to hold, whichever part comes second, and a person's edit of what
+/// it wrote stands while another to-do comes to hold (#2128). Beside it, an
+/// effect an older build stored on the first of several relations still
+/// fires, on that relation alone, and a revoke finds it.
+async fn takes_either_way_out<S: PeerSpace + 'static>(
     operator: Peer<S, Session>,
     branch: Branch,
 ) -> Result<()>
 where
     Peer<S, Session>: Writer,
 {
-    let texts = orders(":app.todo/titled", &TITLED);
-    let titled = one_induced(&texts[0])?;
-    assert_eq!(titled.label(), &Label::default());
-    for text in &texts {
-        assert_eq!(one_induced(text)?.this(), titled.this(), "{text}");
-    }
+    let mut desk = Desk::new(operator, branch)?;
+    desk.apply(CLAIMS).await?;
     let older = "(induce {:on :todo/title
         :when #{(?todo :todo/title _) (?todo :todo/status true)}
         :assert #{(?todo :todo/seen true)}} @name :app.todo/titled)";
-    let mut desk = Desk::new(operator, branch)?;
-    desk.apply(CLAIMS).await?;
     let old = desk.install(older).await?;
-    assert_ne!(old, titled.this());
     desk.apply("(assert (todo:1 :todo/title \"a\"))").await?;
     desk.apply("(assert (todo:1 :todo/status true))").await?;
-    assert!(!desk.seen("todo:1").await?, "the older fires on a title");
+    assert!(!desk.seen("todo:1").await?, "it fires on a title");
     desk.apply("(assert (todo:2 :todo/status true))").await?;
     desk.apply("(assert (todo:2 :todo/title \"b\"))").await?;
     assert!(desk.seen("todo:2").await?);
+    let revoke = "(retract (effect :todo/title @name :app.todo/titled))";
+    assert_eq!(revoked(&desk.apply(revoke).await?.0), [old]);
 
-    let new = desk.install(&texts[0]).await?;
-    assert!(desk.seen("todo:1").await?, "fired by what holds");
-    for (first, second) in [
+    desk.apply(&format!(
+        "(effect {} {} (_ :todo/toggle! {{:item ?todo}}) {})",
+        TITLED[0], TITLED[1], TITLED[2]
+    ))
+    .await?;
+    assert!(!desk.seen("todo:1").await?);
+    desk.apply("(:todo/toggle! {:item todo:1})").await?;
+    assert!(desk.seen("todo:1").await?);
+
+    desk.apply(
+        "(claim :todo/ready :the app.todo/ready :as {:title text})
+         (claim :todo/label :the app.todo/label :as text)
+         (assert (?t :todo/ready {:title ?n}) (?t :todo/title ?n) (?t :todo/status true))
+         (effect (?t :todo/ready {:title ?n}) (assert (?t :todo/label ?n)))",
+    )
+    .await?;
+    let label = async |desk: &mut Desk<S>, todo: &str| {
+        desk.rows(&format!("(select ({todo} :todo/label ?l))"))
+            .await
+    };
+    assert_eq!(
+        label(&mut desk, "todo:1").await?,
+        ["(todo:1 :todo/label \"a\")"]
+    );
+    desk.apply("(assert (todo:1 :todo/label \"edited\"))")
+        .await?;
+    for (todo, writes) in [
         (
-            "(assert (todo:3 :todo/title \"c\"))",
-            "(assert (todo:3 :todo/status true))",
+            "todo:3",
+            [
+                "(assert (todo:3 :todo/title \"c\"))",
+                "(assert (todo:3 :todo/status true))",
+            ],
         ),
         (
-            "(assert (todo:4 :todo/status true))",
-            "(assert (todo:4 :todo/title \"d\"))",
+            "todo:4",
+            [
+                "(assert (todo:4 :todo/status true))",
+                "(assert (todo:4 :todo/title \"d\"))",
+            ],
         ),
     ] {
-        let todo = if first.contains("todo:3") {
-            "todo:3"
-        } else {
-            "todo:4"
-        };
-        desk.apply(first).await?;
-        assert!(!desk.seen(todo).await?, "{first}");
-        desk.apply(second).await?;
-        assert!(desk.seen(todo).await?, "{second}");
+        desk.apply(writes[0]).await?;
+        assert!(label(&mut desk, todo).await?.is_empty(), "{todo}");
+        desk.apply(writes[1]).await?;
+        assert_eq!(label(&mut desk, todo).await?.len(), 1, "{todo}");
+        assert_eq!(
+            label(&mut desk, "todo:1").await?,
+            ["(todo:1 :todo/label \"edited\")"],
+            "{todo}"
+        );
     }
-    let (did, _) = desk
-        .apply("(retract (effect :todo/title @name :app.todo/titled))")
-        .await?;
-    let mut taken = revoked(&did);
-    taken.sort();
-    let mut both = vec![old, new];
-    both.sort();
-    assert_eq!(taken, both);
-    desk.apply("(assert (todo:5 :todo/title \"e\")) (assert (todo:5 :todo/status true))")
-        .await?;
-    assert!(!desk.seen("todo:5").await?);
     Ok(())
 }
 
@@ -604,13 +753,12 @@ fn it_refuses_an_effect_nothing_fires() -> Result<()> {
     Ok(())
 }
 
-/// A rule that names an entry of a collection as its trigger is refused as
-/// one, whether the key its premise reads is written or a variable, and not
-/// as one whose trigger no premise reads. What the refusal says to write
-/// instead is taken, and so is the effect that names none: both fire on the
-/// entries they read and on no other.
+/// An effect whose head reads an entry of a collection is refused as one,
+/// whether its key is written or a variable, and not as one whose trigger
+/// no premise reads. What the refusal says to write instead is taken, and
+/// fires on the entries it reads and on no other.
 #[dialog_common::test]
-async fn an_entry_is_refused_as_a_trigger_and_fires_the_effect_that_reads_it() -> Result<()> {
+async fn an_effect_on_an_entry_is_refused_and_what_it_says_to_write_fires() -> Result<()> {
     const TAGS: &str = "(claim :todo/tags* :the app.todo.tags :as {text any})
 (claim :todo/home* :the app.todo/home :as any)";
     let mut analyzer = analyzer()?;
@@ -620,38 +768,44 @@ async fn an_entry_is_refused_as_a_trigger_and_fires_the_effect_that_reads_it() -
     for (key, fired) in [("\"home\"", vec!["1"]), ("?k", vec!["1", "2"])] {
         let head = format!("(?x :todo/tags* {{{key} ?v}})");
         let effect = format!("(effect {head} @name :app.todo/home (assert (?x :todo/home* ?v)))");
-        // By the claim's name, and by the entry's in full.
-        for on in [":todo/tags*", ":app.todo.tags/home"] {
-            let named = format!(
-                "(induce {{:when #{{{head}}} :on {on} :assert \
-                 #{{(?x :todo/home* ?v)}}}} @name :app.todo/home)"
-            );
-            let checked = check(&analyzer, &named);
-            let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
-            assert!(
-                matches!(&refused, Some(Error::EntryTrigger(entry)) if entry == on),
-                "{named}: {refused:?}"
-            );
-        }
+        let checked = check(&analyzer, &effect);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":todo/tags*"),
+            "{effect}: {refused:?}"
+        );
 
-        let induce = format!("(induce {{:when #{{{head}}} :assert #{{(?x :todo/home* ?v)}}}})");
+        // The entry named in full is one the premise reads as well.
+        let full = format!(
+            "(induce {{:when #{{{head}}} :on :app.todo.tags/home :assert \
+             #{{(?x :todo/home* ?v)}}}} @name :app.todo/home)"
+        );
+        let checked = check(&analyzer, &full);
+        let refused = checked.refusals().next().and_then(|it| it.refusal.clone());
+        assert!(
+            matches!(&refused, Some(Error::EntryTrigger(on)) if on == ":app.todo.tags/home"),
+            "{full}: {refused:?}"
+        );
+
+        let mut notebook = Notebook::open().await?;
+        notebook.submit(TAGS).await?;
+        notebook
+            .submit(&format!(
+                "(induce {{:when #{{{head}}} :assert #{{(?x :todo/home* ?v)}}}})"
+            ))
+            .await?;
+        for write in [r#"{"home" 1}"#, r#"{"away" 2}"#] {
+            notebook
+                .submit(&format!("(assert (todo:1 :todo/tags* {write}))"))
+                .await?;
+        }
+        let (mut rows, _) = notebook.submit("(select (todo:1 :todo/home* ?v))").await?;
+        rows.sort();
         let fired: Vec<String> = fired
             .iter()
             .map(|value| format!("(todo:1 :todo/home* {value})"))
             .collect();
-        for rule in [&effect, &induce] {
-            let mut notebook = Notebook::open().await?;
-            notebook.submit(TAGS).await?;
-            notebook.submit(rule).await?;
-            for write in [r#"{"home" 1}"#, r#"{"away" 2}"#] {
-                notebook
-                    .submit(&format!("(assert (todo:1 :todo/tags* {write}))"))
-                    .await?;
-            }
-            let (mut rows, _) = notebook.submit("(select (todo:1 :todo/home* ?v))").await?;
-            rows.sort();
-            assert_eq!(rows, fired, "{rule}");
-        }
+        assert_eq!(rows, fired, "{key}");
     }
     Ok(())
 }
@@ -1457,19 +1611,19 @@ async fn it_needs_both_commands_on_a_filesystem_branch() -> Result<()> {
 
 /// On the volatile provider.
 #[dialog_common::test]
-async fn it_fires_on_each_stored_relation_on_a_volatile_branch() -> Result<()> {
+async fn it_takes_either_way_out_on_a_volatile_branch() -> Result<()> {
     let (operator, branch) = volatile().await?;
-    fires_on_each_stored_relation(operator, branch).await
+    takes_either_way_out(operator, branch).await
 }
 
 /// On the filesystem provider. Native only, as
 /// `it_revokes_effects_by_trigger_and_name_on_a_filesystem_branch` says.
 #[cfg(not(target_arch = "wasm32"))]
 #[dialog_common::test]
-async fn it_fires_on_each_stored_relation_on_a_filesystem_branch() -> Result<()> {
+async fn it_takes_either_way_out_on_a_filesystem_branch() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (operator, branch) = filesystem::branch(root.path()).await?;
-    fires_on_each_stored_relation(operator, branch).await
+    takes_either_way_out(operator, branch).await
 }
 
 /// On the volatile provider.
@@ -1644,31 +1798,23 @@ async fn an_effect_says_what_must_not_hold_with_unless() -> Result<()> {
     Ok(())
 }
 
-/// An `induce` with no `:on` fires on all it reads, so a revoke finds it by
-/// any relation of those and its name; by one it only checks under an
-/// `unless`, or by another name, it takes nothing, and the rule fires on.
+/// An `induce` with no `:on` fires on all it reads, so no revoke, which
+/// names a trigger, takes it, whatever it is called: the revoke says it
+/// took nothing, and the rule fires on. It is retracted by its entity.
 #[dialog_common::test]
-async fn a_revoke_takes_a_rule_written_without_a_trigger() -> Result<()> {
+async fn a_revoke_takes_no_rule_written_without_a_trigger() -> Result<()> {
     let (operator, branch) = volatile().await?;
     let mut desk = Desk::new(operator, branch)?;
     desk.apply(CLAIMS).await?;
     let rule = desk.install(UNTRIGGERED).await?;
     assert_eq!(desk.stored(&rule, "name").await?.len(), 1);
-    for none in [
-        "(retract (effect :todo/toggle! @name :app.todo/y))",
-        "(retract (effect :todo/status @name :app.todo/x))",
-        "(retract (effect :todo/title @name :app.todo/x))",
-    ] {
-        let (did, _) = desk.apply(none).await?;
-        assert!(revoked(&did).is_empty(), "{none}: {did:?}");
-        assert!(strayed(&did).is_empty(), "{none}: {did:?}");
-    }
-    desk.apply("(:todo/toggle! {:item todo:1})").await?;
-    assert!(desk.seen("todo:1").await?, "the rule fires on");
     let (did, _) = desk
         .apply("(retract (effect :todo/toggle! @name :app.todo/x))")
         .await?;
-    assert_eq!(revoked(&did), std::slice::from_ref(&rule));
+    assert!(revoked(&did).is_empty(), "{did:?}");
+    desk.apply("(:todo/toggle! {:item todo:1})").await?;
+    assert!(desk.seen("todo:1").await?, "the rule fires on");
+    desk.apply(&format!("(retract {rule})")).await?;
     assert!(desk.stored(&rule, "name").await?.is_empty());
     Ok(())
 }
@@ -2042,11 +2188,10 @@ async fn it_keeps_an_effect_beside_a_changed_one_of_its_name() -> Result<()> {
     Ok(())
 }
 
-/// A name on an effect that reads a collection whole and nothing else is
-/// taken with a warning: a revoke finds an effect by a relation that fires
-/// it, and none does this one.
+/// An `induce` given a name and no trigger is taken with a warning: a
+/// revoke finds an effect by its trigger, so none finds it by the name.
 #[dialog_common::test]
-fn it_warns_of_a_name_no_revoke_finds() -> Result<()> {
+fn it_warns_of_a_name_on_a_rule_with_no_trigger() -> Result<()> {
     let warned = |text: &str| -> Result<Vec<String>> {
         let mut all = Vec::new();
         for check in [check, dialog_notation::compiler::check_forms] {
@@ -2064,15 +2209,11 @@ fn it_warns_of_a_name_no_revoke_finds() -> Result<()> {
         assert_eq!(all[0], all[1]);
         Ok(all.remove(0))
     };
-    let said = warned(
-        "(claim :todo/tags* :the app.todo.tags :as {text any})
-         (effect (?x :todo/tags* {?k ?v}) @name :app.todo/x (assert (?x :todo/seen true)))",
-    )?;
+    let said = warned(UNTRIGGERED)?;
     assert!(
         matches!(said.as_slice(), [one] if one.contains("@name :app.todo/x")),
         "{said:?}"
     );
-    assert!(warned(UNTRIGGERED)?.is_empty());
     assert!(warned(FLIP_INDUCE)?.is_empty());
     assert!(warned(FLIP)?.is_empty());
     Ok(())

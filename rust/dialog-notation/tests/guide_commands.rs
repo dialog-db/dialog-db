@@ -246,6 +246,58 @@ async fn it_warns_of_a_flip_without_a_command_and_fails_its_commit() -> Result<(
         run(&mut notebook, "(select (item:3 :grocery/tag ?tag))").await?,
         Vec::<String>::new()
     );
+
+    // Where the items come later they are stored, and the effect is left out.
+    run(&mut empty, "(assert (item:3 :grocery/done false))").await?;
+    assert_eq!(
+        run(&mut empty, "(select (item:3 :grocery/done ?done))").await?,
+        ["(item:3 :grocery/done false)"]
+    );
+    Ok(())
+}
+
+/// Where it takes several facts, a rule gathers them and an effect waits for
+/// what it concludes: whichever comes second, the shop is kept. An effect that
+/// reads both itself is refused, and one of two commands needs one turn.
+#[dialog_common::test]
+async fn it_waits_for_what_a_rule_gathers() -> Result<()> {
+    let bought = r#"
+(claim :grocery/bought :the demo.grocery/bought :as {:shop entity})
+(claim :grocery/last-shop :the demo.grocery/last-shop :as entity)
+
+(assert (?item :grocery/bought {:shop ?shop})
+  (?item :grocery/done true)
+  (?item :grocery/shop ?shop))
+
+(effect (?item :grocery/bought {:shop ?shop})
+  (assert (?item :grocery/last-shop ?shop)))
+"#;
+    let mut notebook = Notebook::open().await?;
+    run(&mut notebook, MODEL).await?;
+    run(&mut notebook, bought).await?;
+    for (item, writes) in [
+        ("item:7", ["done true", "shop shop:market"]),
+        ("item:8", ["shop shop:market", "done true"]),
+    ] {
+        let last = format!("(select ({item} :grocery/last-shop ?shop))");
+        let mut kept = Vec::new();
+        for write in writes {
+            run(
+                &mut notebook,
+                &format!("(assert ({item} :grocery/{write}))"),
+            )
+            .await?;
+            kept.push(run(&mut notebook, &last).await?);
+        }
+        let line = format!("({item} :grocery/last-shop shop:market)");
+        assert_eq!(kept, [Vec::new(), vec![line]]);
+    }
+
+    let both = "(effect (?item :grocery/done true) (?item :grocery/shop ?shop)
+        (assert (?item :grocery/last-shop ?shop)))";
+    let refused = notebook.submit(both).await.err().context("accepted")?;
+    let refused = refused.downcast::<Error>().map_err(anyhow::Error::msg)?;
+    assert!(matches!(refused, Error::SeveralTriggers(_)), "{refused:?}");
     Ok(())
 }
 

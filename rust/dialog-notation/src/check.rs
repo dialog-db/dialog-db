@@ -862,7 +862,8 @@ fn momentary(checked: &mut Checked, trees: &[Syntax]) {
 /// `(effect (?item :grocery/done ?done) (?done boolean-not ?flipped) (assert
 /// (?item :grocery/done ?flipped)))`: its own write fires it again. One that
 /// comes to rest works, so it is not refused; one that does not fails the
-/// commit it runs in, or is set aside where the facts arrive later.
+/// commit that installs it over facts, and is set aside where they arrive
+/// later. Two effects that fire each other are not told of.
 ///
 /// What it reads through a rule counts too. A retraction of what it reads
 /// takes away what it fired on, and is not told of.
@@ -911,8 +912,9 @@ fn refiring(checked: &mut Checked, trees: &[Syntax], analyzer: &Analyzer) {
         };
         let message = format!(
             "this effect reads no command, and {written} is what it reads: {REFIRES}. Unless it \
-             comes to rest by itself, the commit it runs in fails. To write once, read a command \
-             beside the rest, `(_ :todo/toggle! {{:todo ?todo}})`"
+             comes to rest by itself it does not run: where there are facts for it as it is \
+             defined the commit fails, and where they come later the effect is left out and \
+             writes nothing. To write once, read a command, `(_ :todo/toggle! {{:todo ?todo}})`"
         );
         found.push(Diagnostic::warned(
             trees.get(*at).cloned(),
@@ -1204,21 +1206,20 @@ fn unordered(
 }
 
 /// A warning on each name `steps`, whose forms `forms` are, give a rule
-/// that no one relation fires, one that reads a collection whole or a
-/// relation by a variable: a revoke finds an effect by a relation it fires
-/// on, so none finds this one by the name.
+/// that fires on no one attribute, an `induce` with no `:on`: a revoke finds
+/// an effect by its trigger, so none finds this one by the name.
 fn unrevocable(steps: &[Step], forms: &[usize], trees: &[Syntax]) -> Vec<Diagnostic> {
-    let unnamed: BTreeSet<dialog_corpus::Entity> = steps
+    let untriggered: BTreeSet<dialog_corpus::Entity> = steps
         .iter()
         .filter_map(|step| match step {
-            Step::Induce(rule) if !rule.fires_on_one() => Some(rule.this()),
+            Step::Induce(rule) if rule.label().trigger.is_none() => Some(rule.this()),
             _ => None,
         })
         .collect();
     let named = steps.iter().zip(forms).filter_map(|(step, at)| match step {
         Step::Relate(said)
             if said.the.as_str() == dialog_corpus::tree::META_NAME
-                && unnamed.contains(&said.of) =>
+                && untriggered.contains(&said.of) =>
         {
             Some((at, crate::relate::called(&said.is)?))
         }
@@ -1230,8 +1231,9 @@ fn unrevocable(steps: &[Step], forms: &[usize], trees: &[Syntax]) -> Vec<Diagnos
                 trees.get(*at).cloned(),
                 vec![Segment::Item(*at)],
                 format!(
-                    "the rule `@name :{name}` {UNREVOCABLE}: to take it back, retract it by its \
-                     entity, `(retract rule:…)`",
+                    "the rule `@name :{name}` {UNREVOCABLE}: to revoke it by `(retract (effect \
+                     <trigger> @name :{name}))`, add `:on <trigger>`, the relation it fires on, \
+                     or write it as an `effect`",
                     UNREVOCABLE = crate::diagnostic::UNREVOCABLE
                 ),
             )
@@ -2177,6 +2179,7 @@ mod tests {
             Error::BlankInput(..) => "blank-input",
             Error::Untriggered(_) => "untriggered",
             Error::EntryTrigger(_) => "entry-trigger",
+            Error::SeveralTriggers(_) => "several-triggers",
             Error::Unread(_) => "unread",
             Error::Unnamed(..) => "unnamed",
             Error::Untriggerable(_) => "untriggerable",
