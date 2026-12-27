@@ -1963,7 +1963,7 @@ where
             self.demand.anchor_metadata(reading.branch.clone());
             // For a concept query the affected heads are discovered
             // against the resolved rule set: entity-local rules
-            // contribute the changed subjects, non-local rules (concept
+            // contribute the changed subjects, non-local rules (assert
             // premises: conformance checks, variant negations)
             // contribute delta-join heads — the changed fact bound into
             // the premise it matches, remaining premises joined
