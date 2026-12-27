@@ -234,7 +234,7 @@ async fn first_read(
         }
         upstream
             .transaction()
-            .assert(&derive("derived", None, head).expect("a rule"))
+            .assert(derive("derived", None, head).expect("a rule"))
             .integrate(facts.into_iter().collect::<Changes>())
             .commit()
             .publish()
@@ -314,7 +314,7 @@ async fn it_tells_a_subscription_of_a_number_read_down() -> Result<()> {
     }))?;
     branch
         .transaction()
-        .assert(&derive("derived", None, Some("natural:")).expect("a rule"))
+        .assert(derive("derived", None, Some("natural:")).expect("a rule"))
         .assert(&through.compile()?)
         .commit()
         .publish()
