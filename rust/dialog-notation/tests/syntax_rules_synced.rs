@@ -506,7 +506,7 @@ async fn it_writes_what_is_said_of_a_rule_about_syntax_beside_it() -> Result<()>
             _ => None,
         })
         .collect();
-    assert_eq!(rules, [entity.clone()]);
+    assert_eq!(rules, std::slice::from_ref(&entity));
     let rows = async |relation: &str| -> Result<Vec<String>> {
         let found = branch
             .claims()

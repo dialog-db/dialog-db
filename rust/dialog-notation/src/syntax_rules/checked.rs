@@ -416,6 +416,9 @@ fn store(checked: &mut Checked, own: Vec<(usize, SyntaxRule)>, facts: Vec<(usize
     }
 }
 
+/// The steps and the refusals of a document, each with the place of its form.
+type Placed = (Vec<(usize, Step)>, Vec<(usize, Diagnostic)>);
+
 /// The facts said of `rules`, the rules about syntax of the text `trees`,
 /// `@key value` among a rule's parts, each about the entity its rule is stored
 /// under; and a refusal of each that cannot be written, with its place.
@@ -425,7 +428,7 @@ fn said_of(
     trees: &[Syntax],
     claims: &[Syntax],
     rules: &[(usize, SyntaxRule)],
-) -> (Vec<(usize, Step)>, Vec<(usize, Diagnostic)>) {
+) -> Placed {
     let mut relations = BTreeMap::new();
     let mut defined = BTreeMap::new();
     for (at, rule) in rules {

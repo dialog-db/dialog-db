@@ -638,9 +638,11 @@ pub(crate) fn named(form: &Syntax) -> Option<&Syntax> {
             .find_map(|(key, value)| is_name(key).then_some(value)),
         [] => operand.terms.get("name"),
         [_, attributes @ ..] => attributes
-            .chunks_exact(2)
-            .take_while(|pair| pair[0].as_label().is_some())
-            .find_map(|pair| is_name(&pair[0]).then_some(&pair[1])),
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take_while(|[key, _]| key.as_label().is_some())
+            .find_map(|[key, value]| is_name(key).then_some(value)),
     }
 }
 
