@@ -822,6 +822,33 @@ impl Pinned {
         }
     }
 
+    /// Whether every layer stands here where it stands in `other`: at a
+    /// revision of the same version, over the same tree.
+    ///
+    /// Not a comparison of the revisions as a whole. The one a write
+    /// through this stack left is the head it minted, and the same one
+    /// read back through its pointer lacks what a head alone carries: its
+    /// count, its format and its signature ([`revision_of`]).
+    ///
+    /// The version alone would not do. Two writers of one key can mint two
+    /// revisions of one version (dialog-db/dialog-db#705), and the tree
+    /// tells them apart: it is named by its content, which holds the
+    /// revision's own signed record and what it wrote.
+    pub(crate) fn stands_as(&self, other: &Self) -> bool {
+        self.revisions.len() == other.revisions.len()
+            && self
+                .revisions
+                .iter()
+                .zip(&other.revisions)
+                .all(|pair| match pair {
+                    (Some(here), Some(there)) => {
+                        here.tree == there.tree && here.version() == there.version()
+                    }
+                    (None, None) => true,
+                    _ => false,
+                })
+    }
+
     /// Hold the layer at `index`, named `layer`, as `claims` read it: at
     /// its newest claim, the one `last` elects; every claim that does not
     /// read reported; and the layer reported as waiting on a merge when

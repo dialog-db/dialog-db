@@ -1002,6 +1002,9 @@ mod layout_race_tests;
 mod late_answers_tests;
 
 #[cfg(test)]
+mod layer_stands_tests;
+
+#[cfg(test)]
 mod withdrawn_layers_tests;
 
 #[cfg(test)]
