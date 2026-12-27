@@ -79,6 +79,16 @@ const RULE: &str = "rule:";
 /// that save every lookup a round trip.
 const BODY_BLOCKS: usize = 4;
 
+/// How many blocks what a branch says of its ordinary rules may lie in to be
+/// read beside a lookup that finds some of them ([`Branch::beside_rules`]).
+///
+/// Measured over 24 trees each of 100, 200 and 400 rules, for a word that
+/// makes a rule, as the trees where it waited a trip longer than a check that
+/// asks for less: with 4 blocks 12, 22 and 10; with 8 none, none and 10, for at
+/// most 5 and 9 blocks more at 100 and 200. With 12 none, for 13 blocks more
+/// at 400, over ten for the one trip.
+const RULE_BLOCKS: usize = 8;
+
 /// A place in an index: the attribute and the key.
 type Place = (Relation, Entity);
 
@@ -131,7 +141,7 @@ impl Branch {
             let at = Source::from(self.clone());
             let rules = Selector::new().of_starting_with(RULE);
             let rules = Select::from_view(at.as_view(), rules);
-            let _ = rules.read_few(BODY_BLOCKS, env).await;
+            let _ = rules.read_few(RULE_BLOCKS, env).await;
         })
         .await
     }

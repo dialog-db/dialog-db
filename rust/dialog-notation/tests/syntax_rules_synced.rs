@@ -1408,7 +1408,7 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
          (claim :app/known :the demo.app/known :as text)"
     );
     let names = names.as_str();
-    for many in [30, 400, 3_000] {
+    for many in [30, 100, 400, 3_000] {
         let origin = Origin::new().await?;
         let mut facts = Changes::new();
         for at in 0..many {
@@ -1462,12 +1462,12 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
                     blocks.push(rounds.iter().sum::<usize>());
                 }
                 let most = took[0].max(took[1]);
-                let made = if many == 30 { most } else { most + 1 };
+                let made = if many <= 100 { most } else { most + 1 };
                 assert!(
                     took[2] <= most && took[3].max(took[4]) <= made,
                     "{many} rules, {order:?}, ahead {ahead}: {took:?}"
                 );
-                // Four blocks of the rules at most, and the way to them.
+                // Eight blocks of the rules at most, and the way to them.
                 let (reader, branch) = origin.replica().await?;
                 let env = Counting::new(reader).on_demand();
                 let mut analyzer = Analyzer::new()?;
@@ -1479,7 +1479,7 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
                 let alone: usize = alone.iter().sum();
                 let levels = helpers::levels(&origin.branch, &origin.writer).await?;
                 assert!(
-                    ahead || blocks[3] <= alone + 4 + levels,
+                    ahead || blocks[3] <= alone + 8 + levels,
                     "{many} rules, {order:?}: {blocks:?} blocks, {alone} alone"
                 );
             }
