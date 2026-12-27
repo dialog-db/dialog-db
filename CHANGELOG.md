@@ -697,6 +697,23 @@ What this changes for you:
 
 Why: a plain `?nick` skipped whoever had none and did not say so.
 
+### A sync keeps a commit that lands while it merges a layer
+
+[#2015](https://github.com/dialog-db/dialog-db/pull/2015).
+
+`Stack::sync` merges a `memory:<name>` layer that two replicas wrote, and points
+the primary at the merge. A commit into that layer that landed between the two
+was lost: it had succeeded, and no read of the layer gave it any more. Now the
+sync merges the layer again at the head the commit left.
+
+What this changes for you:
+
+- Nothing to change. A sync that no commit overtakes reads and waits for what it
+  did.
+- A row lost this way before does not come back by itself. Write it again.
+
+Why: a commit that has succeeded is kept.
+
 ### Breaking: a macro says which keys of what it asserts may be missing
 
 [#1685](https://github.com/dialog-db/dialog-db/issues/1685).
