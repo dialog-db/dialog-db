@@ -704,17 +704,6 @@ async fn channel_alias<E: dialog_notation::apply::Writer>(mut notebook: Notebook
             .is_empty()
     );
     let before = notebook.branch.revision();
-    let mismatch = notebook
-        .submit("(claim :todo/request* :the xyz.todo/add :as {:text text})")
-        .await;
-    assert!(
-        matches!(
-            mismatch.as_ref().map_err(|e| e.downcast_ref::<Error>()),
-            Err(Some(Error::Uncardinal(..)))
-        ),
-        "{mismatch:?}"
-    );
-    assert_eq!(notebook.branch.revision(), before);
     for written in [
         "(assert (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l))",
         "(assert (?t :todo/add! {:list ?l :text \"d\"}) (?t :todo/list ?l) ({:relation :xyz.todo/add :payload {:list ?l :text \"d\"}} entity-from ?t))",
@@ -999,7 +988,8 @@ async fn it_compiles_a_view_to_its_plan() -> Result<()> {
 #[dialog_common::test]
 async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
     use dialog_notation::{
-        Concept, Declaration, DeclarationSource, DeclaredClaim, Line, Segment, phase::Claim,
+        Concept, Declaration, DeclarationSource, DeclaredClaim, Line, Segment, StoredClaim,
+        phase::Claim,
     };
     let text = include_str!("fixtures/todo.clj");
     let checked = dialog_notation::compiler::check(&dialog_notation::Analyzer::new()?, text);
@@ -1025,6 +1015,7 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         let claim = Claim::read(&dialog_notation::parse(&canonical)?[0])
             .map_err(|(_, why)| why)?;
         expected.push(Declaration::Claim(DeclaredClaim {
+            stored: Box::new(StoredClaim::of(&claim)?),
             claim,
             description: description.map(str::to_string),
             source: source(at),
@@ -1037,8 +1028,10 @@ async fn it_gives_what_a_document_declares_as_data() -> Result<()> {
         source(9).span.and_then(|span| span.text(text)),
         Some(written_form)
     );
+    let claim = Claim::read(&dialog_notation::parse(written_form)?[0]).map_err(|(_, why)| why)?;
     expected.push(Declaration::Claim(DeclaredClaim {
-        claim: Claim::read(&dialog_notation::parse(written_form)?[0]).map_err(|(_, why)| why)?,
+        stored: Box::new(StoredClaim::of(&claim)?),
+        claim,
         description: None,
         source: source(9),
         descriptor: serde_json::from_value(json!({"the": "xyz.todo/pending"}))?,
@@ -4607,9 +4600,6 @@ async fn it_refuses_a_select_head_fold_it_cannot_answer() -> Result<()> {
         }),
         // A premise relation no claim declares is refused as the select
         // refuses it, naming the claim to write, never as a concept.
-        ("(select (?t :out/m (max ?v)) (?t :c/v ?v))", |error| {
-            matches!(error, Error::Misnamed(..))
-        }),
         ("(select (?t :out/m (max ?v)) (?t :nope/x ?v))", |error| {
             matches!(error, Error::Undeclared(_))
         }),

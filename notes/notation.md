@@ -890,16 +890,25 @@ either present in `reduce` or it isn't. In this example `dept` groups because
 
 | `apply` | folds to |
 | --- | --- |
-| `count` | number of present bindings |
+| `count` | number of distinct combinations of what the head names, whose folded value is present |
 | `count-distinct` | number of distinct present values |
 | `sum` | sum of the group's values; identity `0` |
 | `min` | least present value |
 | `max` | greatest present value |
 | `avg` | mean of the present numeric values |
 
+**A fold is over what the head names.** The rows of a group are the distinct
+combinations of the variables of the head, those inside its folds included, as
+in Datomic. Every other variable is dropped first, and so is a blank: what else
+the body reads says whether a combination is there, and never how often. A page
+of three items counts 3 beside a relation it holds two values of, whether they
+are read by `_`, by a variable of their own or by one that two premises share.
+Two folds in one head are over the combinations of both. A `count` alone in its
+head so gives what `count-distinct` gives, and the entries of a log that hold
+one item twice count it once.
+
 **Absent inputs are skipped**, SQL-NULL style: a fold consumes only present
-bindings, and `count` counts present bindings. Coalesce first if you want
-other behaviour.
+bindings. Coalesce first if you want other behaviour.
 
 Whether a reduced field may be required depends on its fold having an
 identity. `count` and `sum` always produce a value, so their head field can be
@@ -1147,7 +1156,7 @@ The notation compiles every arithmetic formula, `+ - * /` and the `math/*` names
 }
 ```
 
-**Floor**, **Round**, **Truncate**: Take a number of any type to an integer, the way from a float to an `integer:` field. `math/floor` is the greatest integer not above the number (`2.7` to `2`, `-2.3` to `-3`), `math/round` the nearest integer with halves away from zero (`2.5` to `3`, `-2.5` to `-3`), `math/truncate` the number with its fraction dropped (`2.7` to `2`, `-2.7` to `-2`). An integer is its own floor, rounding and truncation. A float with no finite value yields no result.
+**Floor**, **Round**, **Truncate**: Take a number of any type to an integer, the way from a float to an `integer:` field. `math/floor` is the greatest integer not above the number (`2.7` to `2`, `-2.3` to `-3`), `math/round` the nearest integer with halves away from zero (`2.5` to `3`, `-2.5` to `-3`), `math/truncate` the number with its fraction dropped (`2.7` to `2`, `-2.7` to `-2`). An integer is its own floor, rounding and truncation. A float with no finite value yields no result. A number written as the result is compared with the integer made by value: `3`, `3.0` and `-3` are written there, and `2.5`, which is no integer, is refused.
 
 ```json
 { 

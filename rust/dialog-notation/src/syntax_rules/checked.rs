@@ -8,9 +8,9 @@ use std::sync::Arc;
 use dialog_corpus::Entity;
 use dialog_corpus::tree::APPROVED_WITH;
 use dialog_query::definition::syntax::SyntaxRule;
-use dialog_repository::{Branch, SyntaxRules};
+use dialog_repository::{Branch, Stack, SyntaxRules};
 
-use super::approval::{Approvals, unwritten};
+use super::approval::{Approvals, named, unwritten};
 use super::engine::{EITHER_PREMISE, Either, Expanded, Gathered, Rules};
 use super::lower;
 use super::names::Meanings;
@@ -179,7 +179,25 @@ impl<'a> From<&'a Branch> for StoredRules<'a> {
     }
 }
 
+impl<'a> From<&'a Stack> for StoredRules<'a> {
+    fn from(stack: &'a Stack) -> Self {
+        StoredRules::Of(stack.primary())
+    }
+}
+
 impl<'a> StoredRules<'a> {
+    /// Read the rules `trees` lead to, as far as their templates say, so that
+    /// a check after this one waits for that much less. What is wrong with
+    /// them, and a failure, are the check's to say.
+    pub(crate) async fn begin<E: Reader>(self, analyzer: &Analyzer, trees: &[Syntax], env: &E) {
+        let mut words = BTreeSet::new();
+        trees.iter().for_each(|tree| applied(tree, &mut words));
+        let mut rules = self.rules().except(analyzer.words().builtins());
+        if (rules.take(words.iter().map(String::as_str), env).await).is_ok() {
+            super::ahead::reached(&mut rules, env).await;
+        }
+    }
+
     fn rules(self) -> SyntaxRules {
         match self {
             StoredRules::Of(branch) => branch.syntax_rules(),
@@ -437,7 +455,9 @@ fn said_of(
     }
     let mut judge = analyzer.clone();
     judge.analyze_forms(beside);
-    let (facts, refused) = crate::relate::relate(&relations, &defined, &BTreeSet::new(), &judge);
+    // A rule about syntax is no claim, so none is stored under a name said here.
+    let (claims, without) = (BTreeMap::new(), BTreeSet::new());
+    let (facts, refused) = crate::relate::relate(&relations, &defined, &claims, &without, &judge);
     let refused = refused
         .into_iter()
         .filter_map(|said| Some((refused_at(&said)?, said)))
@@ -814,11 +834,12 @@ fn parted(trees: &[Syntax]) -> Parted {
         }
         about.extend(more);
     }
+    // By the name with no star: a claim is of both its names.
     let of = |part: fn(&lower::Said) -> &Vec<String>| -> BTreeSet<&str> {
         about
             .iter()
             .flat_map(|at| said[*at].iter().flat_map(part))
-            .map(String::as_str)
+            .map(|relation| relation.trim_end_matches('*'))
             .collect()
     };
     let concluded = of(|said| &said.concludes);
@@ -834,7 +855,8 @@ fn parted(trees: &[Syntax]) -> Parted {
     for (at, tree) in trees.iter().enumerate() {
         let claims = (tree.applies() == Some("claim"))
             .then(|| claimed(tree))
-            .flatten();
+            .flatten()
+            .map(|relation| relation.trim_end_matches('*'));
         match claims {
             _ if about.contains(&at) => {
                 theirs.push(tree.clone());
@@ -940,6 +962,8 @@ fn compiled(
         .chain(kept.named(APPROVED_WITH))
         .chain([APPROVED, APPROVED_WITH])
         .map(str::to_string)
+        // One claimed inside a form that a rule takes is a name of it too.
+        .chain(trees.iter().flat_map(named))
         .collect();
 
     // The names the rules wrote that mean another relation than the text says.
@@ -1130,6 +1154,10 @@ fn compiled(
         shown(&mut checked, meanings);
     }
     checked.diagnostics = said;
+    let by_rules = made.into_iter().zip(&origin);
+    checked.made = by_rules
+        .filter_map(|(form, (_, as_written))| (!as_written).then_some(form))
+        .collect();
     checked
 }
 

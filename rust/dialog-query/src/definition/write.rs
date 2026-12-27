@@ -140,7 +140,7 @@ fn premise(premise: &Premise) -> Result<Draft, WriteError> {
             of,
             is,
         }) => {
-            if matches!(is, Fold::List { .. }) {
+            if matches!(is, Fold::List { .. } | Fold::Pick { .. }) {
                 return unwritable(Part::Premise, format!("{is:?}"));
             }
             let entries = vec![
@@ -209,6 +209,17 @@ fn fold(fold: &Fold) -> Result<Draft, WriteError> {
             words(word::BY)?,
             variable(by)?,
         ],
+        Fold::Pick { greatest, of, by } => {
+            let pick = match greatest {
+                true => word::MAX,
+                false => word::MIN,
+            };
+            let mut parts = vec![words(pick)?, variable(of)?];
+            if let Some(by) = by {
+                parts.extend([words(word::BY)?, variable(by)?]);
+            }
+            parts
+        }
     })
 }
 

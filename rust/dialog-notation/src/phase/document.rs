@@ -477,25 +477,17 @@ fn declare_with(
     let mut refused = Vec::new();
     for (at, tree) in trees.iter().enumerate() {
         for tree in claims(tree, words) {
-            match Claim::read(&tree) {
-                Ok(claim) => match relations.uncardinal(&claim) {
-                    Some(known) => refused.push((
-                        at,
-                        (
-                            Vec::new(),
-                            Error::Uncardinal(
-                                super::claim::spelled(&claim.form).to_string(),
-                                super::claim::spelled(&known.form).to_string(),
-                            ),
-                        ),
-                    )),
-                    None => match relations.supplants(&claim) {
-                        Some(error) => refused.push((at, (Vec::new(), error))),
-                        None => {
-                            declared.push((at, claim.clone()));
-                            relations.declare(claim);
-                        }
-                    },
+            let read = Claim::read(&tree);
+            if let Ok(claim) = &read {
+                relations.claim_here(&claim.name);
+            }
+            match read {
+                Ok(claim) => match relations.supplants(&claim) {
+                    Some(error) => refused.push((at, (Vec::new(), error))),
+                    None => {
+                        declared.push((at, claim.clone()));
+                        relations.declare(claim);
+                    }
                 },
                 Err(refusal) => refused.push((at, refusal)),
             }
@@ -698,7 +690,7 @@ fn infer(
             if let (Some(claim), Some(head)) = (inferred.get(kept), core.assert.first()) {
                 let concept = (claim.name.clone(), claim.the.clone());
                 let definition = Defined {
-                    head: head.form.clone(),
+                    head: super::concluded(&head.form),
                     when: core.when.iter().map(|member| member.form.clone()).collect(),
                     value: claim.value.clone(),
                 };
@@ -804,6 +796,9 @@ fn declare_concept(
     let Some(name) = core.key("name").and_then(Syntax::as_label) else {
         return Ok(None);
     };
+    if let Some(error) = relations.contested(name) {
+        return Err(error);
+    }
     let when: Vec<_> = core
         .when
         .iter()
@@ -813,9 +808,10 @@ fn declare_concept(
     let Some(head) = core.assert.first() else {
         return Ok(None);
     };
+    let concluded = super::concluded(&head.form);
     // A `!` name is the channel's, and a deduction is in no channel: taken,
     // the concept would stand where the claim's sends are written.
-    if super::fact_parts(&head.form)
+    if super::fact_parts(&concluded)
         .and_then(|(_, relation, _)| relation.as_label())
         .is_some_and(|name| name.trim_end_matches('*').ends_with('!'))
     {
@@ -824,18 +820,18 @@ fn declare_concept(
     if super::claim::dialogs(name) {
         return Err(crate::Error::DialogName(format!(":{name}")));
     }
-    let members = resolve::concept_members(&head.form, &when, &core.when, relations);
+    let members = resolve::concept_members(&concluded, &when, &core.when, relations);
     // A concept a claim of the document's declares keeps what that says.
     let claimed = !relations.declared(name).iter().all(|claim| claim.concept);
     let infers = declared.is_some() || !claimed;
-    if infers && let Some(error) = resolve::disjoint_member(&head.form, &core.when, relations) {
+    if infers && let Some(error) = resolve::disjoint_member(&concluded, &core.when, relations) {
         return Err(error);
     }
     // What a concept with no claim says to the rules that read it is the
     // shape of its head: a type its body gives a variable, or a constant its
     // head concludes has, is its own, and one another definition has is none
     // of a reader's.
-    let shape = |members: Vec<(String, super::claim::Field)>| match super::fact_parts(&head.form) {
+    let shape = |members: Vec<(String, super::claim::Field)>| match super::fact_parts(&concluded) {
         Some((_, _, Syntax::Map(_))) => Type::Record(
             members
                 .into_iter()
@@ -853,7 +849,7 @@ fn declare_concept(
             .map(Some)
             .map_err(|(_, error)| error),
         None if !view && !claimed => {
-            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             Err(crate::Error::ClaimlessConcept(
                 tree.to_string(),
                 name.to_string(),
@@ -874,7 +870,7 @@ fn declare_concept(
             Ok(Some(claim))
         }
         None => {
-            let value = resolve::concept_value(&head.form, &when, &core.when, relations);
+            let value = resolve::concept_value(&concluded, &when, &core.when, relations);
             // What it gives is held to a claim that has its members, as any
             // write through it is, where its head is resolved.
             let members = |claim: &Claim| match (&claim.value, &value) {
@@ -1207,8 +1203,26 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             Some(word) if display(word) => operand.items.get(1..).unwrap_or_default().to_vec(),
             _ => continue,
         };
-        if let Err(errors) = super::closure::self_held(&premises) {
-            refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
+        // A form that is closed below, or as a select is lowered, is refused
+        // there where its equalities cannot hold together. Any other, a
+        // view's, is refused here.
+        let of_a_fact = operand.items.first().is_some_and(is_fact);
+        let closed = match tree.word() {
+            Some("select" | "deduce" | EFFECT) => true,
+            Some(WHILE) => of_a_fact,
+            Some("induce") => !of_a_fact,
+            _ => false,
+        };
+        match super::closure::self_held(&premises) {
+            Ok(()) if closed => {}
+            Ok(()) => {
+                if let Err(errors) = super::closure::contradicted(&premises) {
+                    contradicted.extend(errors.into_iter().map(|error| (at, error)));
+                }
+            }
+            Err(errors) => {
+                refused.extend(errors.into_iter().map(|error| (at, (Vec::new(), error))));
+            }
         }
     }
     // A list or a record equated to a variable, `([:h1 ?t] = ?h)`, is read as the
@@ -1496,16 +1510,10 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
             if !refused {
                 if let Some((mut claim, (fold, domain, name))) = heads.remove(&at) {
                     let the = format!("{domain}/{name}");
-                    let named = super::fold::named(
-                        &fold,
-                        &the,
-                        &mut claim,
-                        &mut laid,
-                        asked.as_mut(),
-                        relations,
-                    )
-                    .map_err(|error| (Path::new(), error))
-                    .and_then(|named| Ok((named, Claim::read(&claim)?)));
+                    let named =
+                        super::fold::named(&fold, &the, &mut claim, &mut laid, asked.as_mut())
+                            .map_err(|error| (Path::new(), error))
+                            .and_then(|named| Ok((named, Claim::read(&claim)?)));
                     match named {
                         Ok((named, claim)) => {
                             relations.declare_transient(claim, named.clone());
@@ -1517,7 +1525,7 @@ pub(crate) fn read(trees: &[Syntax], relations: &mut Relations, words: &Words) -
                         }
                     }
                 } else {
-                    for (read, stored) in super::fold::renamed_by_rule(&mut laid, relations) {
+                    for (read, stored) in super::fold::renamed_by_rule(&mut laid) {
                         relations.store_fold(read, stored);
                     }
                 }
