@@ -25,7 +25,7 @@ mod succession;
 mod transact;
 mod withdraw;
 pub use batch::*;
-use batch::{apply_shares, mint_link, overlay_retractions, retract_from_overlay};
+use batch::{apply_shares, mint_link, retract_from_overlay};
 pub use query::{TransactionQuery, TransactionSelectQuery};
 pub use retractions::{Retraction, Retractions};
 pub(crate) use succession::ReadSettlement;
@@ -392,8 +392,8 @@ impl<L: Line> Transaction<L> {
             if !is_layer(layer) {
                 continue;
             }
-            // One that retracts through a number type is applied once the
-            // read has named the facts it takes.
+            // One whose retractions are not named is applied once the
+            // read has named the facts they take.
             let named = share.cells_retracted_through().is_empty();
             if !named || !composite.absorb(layer, share, Moment::PENDING) {
                 layers.push(Staged::from(share.clone()).in_layer(layer.clone()));
@@ -583,7 +583,6 @@ impl TransactionCommit<&Snapshot> {
         // `UnboundLayer`, nothing written, and what a rule derives into
         // one is set aside and reported in `session:`.
         let overlay = snapshot.overlay().clone();
-        let retractions = overlay_retractions(&self.changes, &overlay);
         // The line the commit mints on is inherited from the snapshot's
         // earlier commits, or allocated now for its first: random rather
         // than derived, because two clones of one base must not share
@@ -596,7 +595,7 @@ impl TransactionCommit<&Snapshot> {
         // A snapshot commit reports only its revision: the transients
         // induction emitted surface on a staged
         // [`TransactionBatch::induced`] alone.
-        let (outcome, _, ticks, _, _, _, _, _) = Box::pin(mint_link(
+        let (outcome, _, ticks, _, _, _, _, _, retractions) = Box::pin(mint_link(
             View::at(Live::Snapshot(snapshot), Some(&previous)),
             |_, issuer| (lineage.clone(), origin_of(&lineage, issuer)),
             self.changes,
