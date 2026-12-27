@@ -141,6 +141,15 @@ fn note(of: &str) -> Result<Instruction> {
     Ok(Instruction::Assert(fact, Cardinality::Many))
 }
 
+/// The note `of`, for a transaction.
+fn noted(of: &str) -> Result<Changes> {
+    let mut changes = Changes::new();
+    let (note, body) = (format!("note:{of}"), Value::String(of.into()));
+    let many = Cardinality::Many;
+    changes.associate("note/body".parse()?, note.parse()?, body, many);
+    Ok(changes)
+}
+
 /// Where a replica keeps what it holds.
 pub(super) struct Disk<S: Clone> {
     storage: Storage<S>,
@@ -211,8 +220,9 @@ impl<S: PeerSpace> Replica<S> {
         Ok(())
     }
 
-    /// Store an effect that copies each `cmd/done` into `log/seen`.
-    async fn save_an_effect(&self) -> Result<()> {
+    /// Commit an effect that copies each `cmd/done` into `log/seen`, and the
+    /// note `beside` it.
+    async fn save_an_effect(&self, beside: &str) -> Result<()> {
         let text = |the: &str| json!({ "the": the, "as": "text:" });
         let var = |name: &str| json!({ "?": { "name": name } });
         let effect: InductiveRule = serde_json::from_value(json!({
@@ -223,14 +233,15 @@ impl<S: PeerSpace> Replica<S> {
             }]
         }))?;
         let trigger = Some("cmd/done".into());
-        let mut changes = Changes::new();
+        let mut changes = noted(beside)?;
         effect.labeled(Label { trigger })?.assert(&mut changes);
         self.land(changes).await
     }
 
-    /// Commit `cmd/done` of `of`, which runs the effect.
-    async fn dispatch(&self, of: &str) -> Result<()> {
-        let mut changes = Changes::new();
+    /// Commit `cmd/done` of `of`, which runs the effect, and the note
+    /// `beside` it.
+    async fn dispatch(&self, of: &str, beside: &str) -> Result<()> {
+        let mut changes = noted(beside)?;
         let done = Value::String("done".into());
         changes.associate("cmd/done".parse()?, of.parse()?, done, Cardinality::Many);
         self.land(changes).await
@@ -782,16 +793,15 @@ async fn keeps_its_commits_after_a_stop<S: PeerSpace, F: AsyncFn() -> Result<Dis
                 let world = World::new(1).await?;
                 let mut writer = world.replica("writer", disk().await?).await?;
                 let liar = world.replica("other", disk().await?).await?;
-                writer.write("base").await?;
+                writer.save_an_effect("base").await?;
                 writer.push(0).await?;
                 liar.pull(0).await?;
-                let mut expected = all(&[&writer.write_all("mine", 1).await?, &["theirs".into()]]);
-                // An effect ran, and the process ended before its watermark
-                // moved.
-                writer.save_an_effect().await?;
+                // The commit the claim covers ran the effect, and the process
+                // ended before its watermark moved.
                 let mark = writer.branch.induction_cell();
                 let behind = mark.content().context("a watermark")?;
-                writer.dispatch("doc:1").await?;
+                writer.dispatch("doc:1", "mine").await?;
+                let mut expected = all(&[&["mine".into(), "theirs".into()]]);
                 assert_ne!(mark.content().as_ref(), Some(&behind), "{case}");
                 mark.publish(behind).perform(&writer.session).await?;
                 let own = writer.branch.revision().context("a head")?.origin();
@@ -823,7 +833,7 @@ async fn keeps_its_commits_after_a_stop<S: PeerSpace, F: AsyncFn() -> Result<Dis
                     assert_eq!(writer.notes().await?, expected, "{case}: pull {round}");
                 }
                 assert_eq!(writer.fired().await?, ["doc:1"], "{case}");
-                writer.dispatch("doc:2").await?;
+                writer.dispatch("doc:2", "after").await?;
                 assert_eq!(writer.fired().await?, ["doc:2"], "{case}: once each");
                 if landed {
                     assert!(
