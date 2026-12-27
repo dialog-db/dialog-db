@@ -1392,10 +1392,22 @@ async fn it_looks_up_the_words_of_all_documents_together() -> Result<()> {
 
 /// A concept written with no author's word is asked about beside the words of
 /// the other documents: they take as many round trips together as the one of
-/// the two that takes more, in trees of few levels and of more. So is the
-/// concept a word makes, by the names the form writes.
+/// the two that takes more, in trees of few levels and of more.
+///
+/// The concept a word makes takes at most a trip more. Where the form writes
+/// the name it concludes, the rules under that name are found beside the word's
+/// own, and whether one of them is held is a read after: the word's own rule
+/// waits for none where the definitions are few, as those are fetched with
+/// their index. Where the form does not write the name, only the word's rule
+/// says which it is, so nothing of it can be asked before.
 #[dialog_common::test]
 async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result<()> {
+    let names = format!(
+        "{NAMES}\n(claim :app/greeted :the demo.app/greeted :as text)
+         (claim :app/hailed :the demo.app/hailed :as text)
+         (claim :app/known :the demo.app/known :as text)"
+    );
+    let names = names.as_str();
     for many in [30, 400, 3_000] {
         let origin = Origin::new().await?;
         let mut facts = Changes::new();
@@ -1405,8 +1417,8 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
         }
         helpers::arrive(&origin.branch, &origin.writer, facts).await?;
         let mut author = Analyzer::new()?;
-        run(&mut author, &origin.branch, NAMES, &origin.writer).await?;
-        let others = |at| format!("(assert (?t :app/c{at} ?n) (?t :app/greeting ?n))\n");
+        run(&mut author, &origin.branch, names, &origin.writer).await?;
+        let others = |at| format!("(assert (?t :demo.other/c{at} ?n) (?t :app/greeting ?n))\n");
         let others: String = (0..many).map(others).collect();
         run(&mut author, &origin.branch, &others, &origin.writer).await?;
         let concept = "(assert (?t :app/greeted ?n) (?t :app/greeting ?n))";
@@ -1417,15 +1429,22 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
         run(&mut author, &origin.branch, same, &origin.writer).await?;
         let makes = "(app/same :app/hailed :app/greeting)";
         run(&mut author, &origin.branch, makes, &origin.writer).await?;
+        let known = "(assert
+          (?form :syntax-expansion* `(assert (?t :app/known ?n) (?t ?of ?n)))
+          (?form :syntax-form `(app/know ?of)))";
+        run(&mut author, &origin.branch, known, &origin.writer).await?;
+        let unwritten = "(app/know :app/greeting)";
+        run(&mut author, &origin.branch, unwritten, &origin.writer).await?;
         let word = "(app/w25 person:1 \"it\")";
         for order in Order::ALL {
             for ahead in [false, true] {
                 let mut took = Vec::new();
                 for texts in [
-                    vec![NAMES, concept],
-                    vec![NAMES, word],
-                    vec![NAMES, concept, word],
-                    vec![NAMES, makes],
+                    vec![names, concept],
+                    vec![names, word],
+                    vec![names, concept, word],
+                    vec![names, makes],
+                    vec![names, unwritten],
                 ] {
                     let (reader, branch) = origin.replica().await?;
                     let env = match ahead {
@@ -1442,7 +1461,7 @@ async fn it_asks_about_a_concept_beside_the_words_of_other_documents() -> Result
                 }
                 let most = took[0].max(took[1]);
                 assert!(
-                    took[2].max(took[3]) <= most,
+                    took[2] <= most && took[3].max(took[4]) <= most + 1,
                     "{many} rules, {order:?}, ahead {ahead}: {took:?}"
                 );
             }
