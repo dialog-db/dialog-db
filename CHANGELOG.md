@@ -2063,14 +2063,15 @@ Why: a refusal that names what is not in the document cannot be acted on.
 
 - Nothing stored or synced changes, and there is nothing to run.
 
-### A read from outside a cycle of rules is answered whether a fact was deduced, and its cause
+### A read from outside a cycle of rules is answered whether a fact was deduced
 
 ([#2043](https://github.com/dialog-db/dialog-db/pull/2043),
 [#2026](https://github.com/dialog-db/dialog-db/issues/2026))
 
 An attribute read may ask whether a fact was deduced (`:deduced true`, `false`
-or a variable) and what caused it. Of a relation whose rules read each other in
-a circle it failed, "is derived on a cycle of rules, whose rows keep no cause".
+or a variable). Of a relation whose rules read each other in a circle it failed,
+"is derived on a cycle of rules, whose rows keep no cause", and so did one that
+names the fact's cause, which is the same constant for every fact.
 It is answered now, as it is of a relation on no circle: from the stored facts,
 and from the relation's own rules applied once to what the circle settled at.
 
@@ -2081,8 +2082,10 @@ What this changes for you:
 - Such an effect or rule can be saved beside such a circle, in either order.
   The save failed with `CommitError::Induction` where the effect had something
   to fire on.
-- A deduced fact stands as the newest fact that contributed to it, round the
-  circle too, and its cause is that fact's.
+- Of a relation of one value on a circle, a read that asks and one that does not
+  can pick two values, where several derivations of a value differ in how new
+  they are ([#2040](https://github.com/dialog-db/dialog-db/issues/2040)). Off a
+  circle the two agree.
 - A rule *within* the circle that asks this of the same circle still fails the
   read: it asks before the circle is settled.
 

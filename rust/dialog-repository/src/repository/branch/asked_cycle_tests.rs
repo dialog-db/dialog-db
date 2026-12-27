@@ -1,7 +1,8 @@
-//! A read from outside a cycle of rules asks whether a fact of it was deduced
-//! and what caused it: it answers as it does of the same rules drawn out into
-//! a chain with no cycle, and a replica that pulls the two halves from two
-//! others goes on committing.
+//! A read from outside a cycle of rules asks whether a fact of it was deduced:
+//! it answers as it does of the same rules drawn out into a chain with no
+//! cycle. One that names the cause, the same constant for every fact, does not
+//! fail either, and a replica that pulls the two halves from two others goes on
+//! committing.
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -82,7 +83,7 @@ fn bound(query: &AttributeQuery) -> Vec<&'static str> {
     bound.map(|(name, _)| name).collect()
 }
 
-/// A read of `the`, of `of` where given, asking `deduced` and the cause.
+/// A read of `the`, of `of` where given, asking `deduced`, and naming the cause.
 fn asks(
     the: &str,
     of: Option<&str>,
@@ -245,7 +246,8 @@ async fn it_answers_of_a_cycle_as_of_a_chain_on_a_filesystem_branch() -> Result<
 }
 
 /// `ring/seen(this) = value` for each `ring/a(this) = value` that was deduced,
-/// or, where `cause`, that `ring/source` holds by the same cause.
+/// or, where `cause`, that `ring/source` holds, the two joined on their
+/// cause, which is the same constant for every fact.
 fn effect(cause: bool) -> Result<InductiveRule> {
     let mut when = vec![serde_json::to_value(Proposition::from(asks(
         "ring/a",
