@@ -470,7 +470,12 @@ async fn it_leaves_a_refused_write_whole() -> Result<()> {
                     let asked = AttributeQuery::from(asked)
                         .with_layer(Term::Constant(Value::Entity(layer)));
                     let rows = stack.query().select(asked).perform(&session);
-                    found.extend(rows.try_vec().await?.into_iter().map(|row| row.is));
+                    for row in rows.try_vec().await? {
+                        let Value::String(is) = row.is else {
+                            anyhow::bail!("a text, not {:?}", row.is);
+                        };
+                        found.push(is);
+                    }
                 }
                 Ok(found)
             };
@@ -540,6 +545,21 @@ fn it_shows_the_writes_of_many_threads_whole() -> Result<()> {
         })?;
         let mut live: Subscription<Query<Page>> = stack.subscription(Query::<Page>::default());
         let left = AtomicUsize::new(writers);
+        let write = |by: usize| -> Result<()> {
+            runtime()?.block_on(async {
+                for at in 0..WRITES / writers {
+                    // A write that lost to others too often is made again.
+                    while let Err(error) = stack.assert(signed(by, at)).perform(&session).await {
+                        let lost = matches!(
+                            error,
+                            CommitError::Publish(PublishError::VersionMismatch { .. })
+                        );
+                        anyhow::ensure!(lost, "{error:?}");
+                    }
+                }
+                Ok(())
+            })
+        };
         let mixed = thread::scope(|scope| {
             let polls = scope.spawn(|| {
                 runtime()?.block_on(async {
@@ -557,22 +577,6 @@ fn it_shows_the_writes_of_many_threads_whole() -> Result<()> {
                     }
                 })
             });
-            let write = |by: usize| -> Result<()> {
-                runtime()?.block_on(async {
-                    for at in 0..WRITES / writers {
-                        // A write that lost to others too often is made again.
-                        while let Err(error) = stack.assert(signed(by, at)).perform(&session).await
-                        {
-                            let lost = matches!(
-                                error,
-                                CommitError::Publish(PublishError::VersionMismatch { .. })
-                            );
-                            anyhow::ensure!(lost, "{error:?}");
-                        }
-                    }
-                    Ok(())
-                })
-            };
             let (write, left) = (&write, &left);
             let writes: Vec<_> = (0..writers)
                 .map(|by| {
