@@ -11,9 +11,9 @@ mod session;
 use session::Notebook;
 
 const CLAIMED: &str = "
-    (claim :z/title :the app.z/title :as text)
-    (claim :z/log :the app.z.log :as {text entity})
-    (claim :z/tag* :the app.z/tag :as text)";
+    (claim (:z/title text) :app.z/title)
+    (claim (:z/log {text entity}) :app.z.log)
+    (claim (:z/tag* text) :app.z/tag)";
 
 /// `page:1` holds `e:1` under two keys, and `e:2` under one.
 const HELD: &str = "

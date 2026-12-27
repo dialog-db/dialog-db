@@ -51,8 +51,8 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// The claims of the relations the rules of `app/do` reach their result
 /// through.
 const DO_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
+(claim (:app.do/assert* any) :app.do.form/assert)
+(claim (:app.do/retract* any) :app.do.form/retract)
 "#;
 
 /// `app/do` as facts of its form: each fact an effect asserts, each one
@@ -105,10 +105,10 @@ const TWO_PREMISES: &str = r#"(app/do {:effect #{(assert (?i :item/tag* ?b)) (re
 
 /// The relations the forms above read and write.
 const ITEMS: &str = r#"
-(claim :item/name :the xyz.item/name :as text)
-(claim :item/tag* :the xyz.item/tag :as text)
-(claim :item/retag :the xyz.item/retag :as {:item entity :from text :to text})
-(claim :item/add :the xyz.item/add :as {:name text})
+(claim (:item/name text) :xyz.item/name)
+(claim (:item/tag* text) :xyz.item/tag)
+(claim (:item/retag {:item entity :from text :to text}) :xyz.item/retag)
+(claim (:item/add {:name text}) :xyz.item/add)
 "#;
 
 /// The tree of the one form `text` writes.
@@ -346,7 +346,7 @@ async fn the_result_compiles() -> Result<()> {
 /// The claims of the relations the rules of `app/assert-each` reach its
 /// expansion through.
 const EACH_CLAIMS: &str = r#"
-(claim :app.each/effect* :the app.each.form/effect :as any)
+(claim (:app.each/effect* any) :app.each.form/effect)
 "#;
 
 /// `app/assert-each` as facts of its form: an effect for each fact it
@@ -412,7 +412,7 @@ async fn an_expansion_is_a_form_the_rules_take_again() -> Result<()> {
 #[dialog_common::test]
 async fn the_forms_of_a_text_are_asked_about_together() -> Result<()> {
     let each = r#"(app/assert-each #{(?i :item/name ?n)} (_ :item/add! {:name ?n}))"#;
-    let plain = "(claim :item/name :the xyz.item/name :as text)";
+    let plain = "(claim (:item/name text) :xyz.item/name)";
     let expanded = expanded(&each_rules(), &[RETAG, each, plain, NO_RETRACT, RETAG]).await?;
     let forms: Vec<Vec<Syntax>> = expanded
         .into_iter()
@@ -689,7 +689,7 @@ async fn a_form_nothing_says_the_meaning_of_is_unknown() -> Result<()> {
 fn guarded_rules() -> String {
     format!(
         r#"{}
-(claim :app.do/known* :the app.do.form/known :as any)
+(claim (:app.do/known* any) :app.do.form/known)
 (deduce (?f :app.do/known* `(assert ?fact)) :name :app.do/known-assert
   (?f :app.do/assert* ?fact))
 (deduce (?f :app.do/known* `(retract ?fact)) :name :app.do/known-retract
@@ -1588,9 +1588,9 @@ async fn a_rule_with_variables_named_apart_compiles() -> Result<()> {
     let made = one(LATE_RULE, "(app/late-rule :todo/late)").await?;
     let mut analyzer = Analyzer::new()?;
     let claims = r#"
-(claim :todo/late :the xyz.todo/late :as boolean)
-(claim :todo/due :the xyz.todo/due :as entity)
-(claim :due/late :the xyz.due/late :as boolean)"#;
+(claim (:todo/late boolean) :xyz.todo/late)
+(claim (:todo/due entity) :xyz.todo/due)
+(claim (:due/late boolean) :xyz.due/late)"#;
     let mut trees = dialog_notation::parse(claims)?;
     trees.push(made.clone());
     let checked = dialog_notation::compiler::check_trees(&analyzer, trees);
@@ -1611,12 +1611,12 @@ async fn a_rule_with_variables_named_apart_compiles() -> Result<()> {
 /// The claims of the relations the rules of the whole core form reach
 /// their results through.
 const CORE_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
-(claim :app.do/derive* :the app.do.form/derive :as any)
-(claim :do/writes :the app.do.form/writes :as boolean)
-(claim :do/derives :the app.do.form/derives :as boolean)
-(claim :app.each/effect* :the app.each.form/effect :as any)
+(claim (:app.do/assert* any) :app.do.form/assert)
+(claim (:app.do/retract* any) :app.do.form/retract)
+(claim (:app.do/derive* any) :app.do.form/derive)
+(claim (:do/writes boolean) :app.do.form/writes)
+(claim (:do/derives boolean) :app.do.form/derives)
+(claim (:app.each/effect* any) :app.each.form/effect)
 "#;
 
 /// `fixtures/core-form.clj` as rules on the engine: `app/do` with its
@@ -1810,11 +1810,11 @@ async fn the_core_form_comes_to_what_the_expander_before_gave() -> Result<()> {
 /// The claims of the relations the port of `fixtures/core-form.clj`
 /// keeps the facts of a form under.
 const PORT_CLAIMS: &str = r#"
-(claim :app.do/assert* :the app.do.form/assert :as any)
-(claim :app.do/retract* :the app.do.form/retract :as any)
-(claim :app.do/derive* :the app.do.form/derive :as any)
-(claim :app.do/writes* :the app.do.form/writes :as boolean)
-(claim :app.do/derives* :the app.do.form/derives :as boolean)
+(claim (:app.do/assert* any) :app.do.form/assert)
+(claim (:app.do/retract* any) :app.do.form/retract)
+(claim (:app.do/derive* any) :app.do.form/derive)
+(claim (:app.do/writes* boolean) :app.do.form/writes)
+(claim (:app.do/derives* boolean) :app.do.form/derives)
 "#;
 
 /// `app/do` of `fixtures/core-form.clj` in the new style: the facts of the form (each fact an effect asserts,
@@ -2096,13 +2096,13 @@ async fn the_example_of_the_core_form_compiles() -> Result<()> {
     let expanded = expanded(&core_rules(false), &[ADD, FRESH, NAMED, RETAG]).await?;
     let mut trees = dialog_notation::parse(
         r#"
-(claim :item/name :the xyz.item/name :as text)
-(claim :item/tag* :the xyz.item/tag :as text)
-(claim :item/fresh :the xyz.item/fresh :as text)
-(claim :item/named :the xyz.item/named :as text)
-(claim :item/known :the xyz.item/known :as text)
-(claim :item/add :the xyz.item/add :as {:name text})
-(claim :item/retag :the xyz.item/retag :as {:item entity :from text :to text})"#,
+(claim (:item/name text) :xyz.item/name)
+(claim (:item/tag* text) :xyz.item/tag)
+(claim (:item/fresh text) :xyz.item/fresh)
+(claim (:item/named text) :xyz.item/named)
+(claim (:item/known text) :xyz.item/known)
+(claim (:item/add {:name text}) :xyz.item/add)
+(claim (:item/retag {:item entity :from text :to text}) :xyz.item/retag)"#,
     )?;
     for expanded in expanded {
         trees.extend(expanded?.forms);
@@ -2342,8 +2342,8 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
         bail!("one warning: {:?}", checked.diagnostics());
     };
     // The rules alone, with no claim beside them, say what their names mean.
-    let names = "#{(claim :item/name :the xyz.item/name :as text)
-                   (claim :item/add :the xyz.item/add :as {:name text})}";
+    let names = "#{(claim (:item/name text) :xyz.item/name)
+                   (claim (:item/add {:name text}) :xyz.item/add)}";
     let meant =
         |name: &str, text: &str| rule(name, text).replace(name, &format!("{name} :names {names}"));
     warned_of(
@@ -2396,9 +2396,9 @@ async fn what_the_rules_say_of_a_form_is_said_where_it_is_written() -> Result<()
 async fn a_text_compiles_through_a_form_inside_a_concept() -> Result<()> {
     let (operator, _profile) = test_session_with_peer().await;
     let claims = r#"
-(claim :todo/title :the app.todo/title :as text)
-(claim :todo/done :the app.todo/done :as boolean)
-(claim :todo/open :the app.todo/open :as {:title text})"#;
+(claim (:todo/title text) {:the :app.todo/title :cardinality :one})
+(claim (:todo/done boolean) {:the :app.todo/done :cardinality :one})
+(claim (:todo/open {:title text}) {:the :app.todo/open})"#;
     let defined = format!(
         r#"{claims}
 (deduce (?f :syntax-expansion* `(?t :todo/done true)) :name :app/done
@@ -2920,8 +2920,8 @@ fn two_words(reversed: bool) -> String {
         words.reverse();
     }
     format!(
-        r#"(claim :pair/assert* :the pair.form/assert :as any)
-(claim :pair/asserts :the pair.form/asserts :as boolean)
+        r#"(claim (:pair/assert* any) :pair.form/assert)
+(claim (:pair/asserts boolean) :pair.form/asserts)
 {}
 (deduce (?f :pair/asserts true) :name :pair/asserts
   (?f :pair/assert* ?fact))
@@ -3090,7 +3090,7 @@ async fn a_test_is_of_one_part_and_not_of_a_run() -> Result<()> {
         );
 
         let rules = Rules::read_by(
-            "(claim :app/key* :the app.form/key :as any)
+            "(claim (:app/key* any) :app.form/key)
              (deduce (?f :app/key* ?one) (?f :syntax-form `(app/ask #{... ?w}))
                (?w collection-member ?one) (keyword ?one))
              (deduce (?f :syntax-expansion* `(app/keys #{... ?keys}))
@@ -3208,7 +3208,7 @@ async fn a_test_follows_a_part_through_the_premises() -> Result<()> {
 fn a_test_of_what_is_no_part_of_the_form_is_refused() -> Result<()> {
     for test in ["(keyword ?x)", "(unless (keyword ?x))"] {
         let rules = format!(
-            "(claim :my/part* :the my.form/part :as any)
+            "(claim (:my/part* any) :my.form/part)
              (deduce (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
              (deduce (?f :syntax-expansion* `(app/is))
                (?f :syntax-form `(app/a _)) (?f :my/part* ?x) {test})"
@@ -3233,7 +3233,7 @@ async fn a_member_of_the_rest_of_a_call_is_one_of_its_parts() -> Result<()> {
          (?f :syntax-form `(app/ask ... ?all)) (?all collection-member ?x))";
     let both = "(deduce (?f :syntax-expansion* `(app/one ?x ... ?all))
          (?f :syntax-form `(app/ask ... ?all)) (?all collection-member ?x))";
-    let without = "(claim :my/has* :the my.form/has :as any)
+    let without = "(claim (:my/has* any) :my.form/has)
          (deduce (?f :my/has* true)
            (?f :syntax-form `(app/ask ... ?all)) (?all collection-member 1))
          (deduce (?f :syntax-expansion* `(app/one ... ?all))
@@ -3462,7 +3462,7 @@ async fn a_run_is_asked_for_what_a_rule_writes_out() -> Result<()> {
 /// never accepted as what holds of nothing.
 #[dialog_common::test]
 fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
-    let passed = "(claim :my/part* :the my.form/part :as any)
+    let passed = "(claim (:my/part* any) :my.form/part)
          (deduce (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))";
     for (before, pattern, test, why) in [
         (
@@ -3526,7 +3526,7 @@ fn what_a_part_cannot_be_asked_is_refused() -> Result<()> {
 /// rule does.
 #[dialog_common::test]
 async fn a_value_another_rule_concludes_is_compared_as_a_value() -> Result<()> {
-    let rules = "(claim :my/way* :the my.form/way :as any)
+    let rules = "(claim (:my/way* any) :my.form/way)
          (deduce (?f :my/way* 1) (?f :syntax-form `(app/a :k)))
          (deduce (?f :my/way* 2) (?f :syntax-form `(app/a :l)))
          (deduce (?f :syntax-expansion* `(app/is))
@@ -3602,7 +3602,7 @@ async fn a_run_is_told_from_an_empty_one() -> Result<()> {
 async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
     let rules = |read: &str| {
         format!(
-            "(claim :my/part* :the my.form/part :as any)
+            "(claim (:my/part* any) :my.form/part)
              (deduce (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
              (deduce (?f :syntax-expansion* `(app/is)) (?f :syntax-form `(app/a _)) {read})
              (deduce (?f :syntax-expansion* `(app/any)) (?f :syntax-form `(app/a _)))"
@@ -3656,7 +3656,7 @@ async fn a_part_passed_on_is_read_as_no_value() -> Result<()> {
 async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
     let rules = |test: &str| {
         format!(
-            "(claim :my/part* :the my.form/part :as any)
+            "(claim (:my/part* any) :my.form/part)
              (deduce (?f :my/part* ?x) (?f :syntax-form `(app/a ?x)))
              (deduce (?f :syntax-expansion* `(app/is))
                (?f :syntax-form `(app/a _)) (?f :my/part* ?p) {test})
@@ -3700,7 +3700,7 @@ async fn a_part_passed_on_is_compared_with_what_is_quoted() -> Result<()> {
 /// be a conclusion missing, so the form is refused, and why is said.
 #[dialog_common::test]
 async fn a_recursion_without_end_is_refused_and_not_left_out() -> Result<()> {
-    let counts = "(claim :my/depth* :the my.form/depth :as integer)
+    let counts = "(claim (:my/depth* integer) :my.form/depth)
          (deduce (?f :my/depth* 0) (?f :syntax-form `(app/deep _)))
          (deduce (?f :my/depth* ?n) :name :counts-on
            (?f :my/depth* ?m) ({:of ?m :with 1} math-sum ?n))

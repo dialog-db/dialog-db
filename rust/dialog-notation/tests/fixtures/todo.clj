@@ -5,22 +5,22 @@
 
 ; Something to do, on a list. A claim is one attribute: its relation and
 ; type, and the attribute it is kept as; one claim a to-do.
-(claim :todo/list :the xyz.todo/list :as entity)
-(claim :todo/text :the xyz.todo/text :as text)
-(claim :todo/state :the xyz.todo/state :as [:open :done])
+(claim (:todo/list entity) :xyz.todo/list)
+(claim (:todo/text text) :xyz.todo/text)
+(claim (:todo/state [:open :done]) :xyz.todo/state)
 
 ; A command is a claim of facts kept in the channel. Sent, it holds for
 ; the next tick and that tick only; its entity is derived from what it
 ; says.
 
 ; Adding a to-do, to a list.
-(claim :todo/add :the xyz.todo/add :as {:list entity :text text})
+(claim (:todo/add {:list entity :text text}) :xyz.todo/add)
 
 ; Completing one, found by its list and its text.
-(claim :todo/complete :the xyz.todo/complete :as {:list entity :text text})
+(claim (:todo/complete {:list entity :text text}) :xyz.todo/complete)
 
 ; Archiving a list.
-(claim :list/archive :the xyz.list/archive :as {:list entity})
+(claim (:list/archive {:list entity}) :xyz.list/archive)
 
 ; Adding a to-do opens it. Its entity is the one its list and its text
 ; identify, so the same list and text make one to-do on every device.

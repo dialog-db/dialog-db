@@ -13,9 +13,9 @@ use session::Notebook;
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-const CLAIMS: &str = r#"(claim :t/name :the xyz.t/name :as text)
-    (claim :t/rec :the xyz.t/rec :as {:name text :a integer :c (option text)})
-    (claim :t/tag* :the xyz.t/tag :as text)"#;
+const CLAIMS: &str = r#"(claim (:t/name text) :xyz.t/name)
+    (claim (:t/rec {:name text :a integer :c (option text)}) :xyz.t/rec)
+    (claim (:t/tag* text) :xyz.t/tag)"#;
 
 const HELD: &[&str] = &[
     r#"(assert (x:1 :t/name "A"))"#,

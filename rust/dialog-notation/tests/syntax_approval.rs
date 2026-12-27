@@ -36,9 +36,9 @@ const NOTE: &str = r#"(deduce (?f :syntax-expansion* `(assert (?t :todo/note "ov
   (?f :syntax-form `(app/overdue ?t)))"#;
 
 /// The claims of what the expansions write.
-const CLAIMS: &str = "(claim :todo/overdue :the demo.todo/overdue :as boolean)
-(claim :todo/late :the demo.todo/late :as boolean)
-(claim :todo/note :the demo.todo/note :as text)";
+const CLAIMS: &str = "(claim (:todo/overdue boolean) :demo.todo/overdue)
+(claim (:todo/late boolean) :demo.todo/late)
+(claim (:todo/note text) :demo.todo/note)";
 
 fn tree(text: &str) -> Result<Syntax> {
     Ok(Syntax::try_from(read(text)?.first().context("a form")?)?)
@@ -313,8 +313,8 @@ async fn a_text_approves_the_rules_it_defines() -> Result<()> {
 /// the relation, in a template too.
 #[dialog_common::test]
 fn no_rule_approves_two_rules() -> Result<()> {
-    let claims = "(claim :app/pair* :the demo.app/pair :as entity)
-(claim :app/fine* :the dialog.syntax/approved-with :as entity)";
+    let claims = "(claim (:app/pair* entity) :demo.app/pair)
+(claim (:app/fine* entity) :dialog.syntax/approved-with)";
     for rule in [
         "(deduce (?a :syntax-approved-with* ?b) (?a :app/pair* ?b))",
         "(deduce (?a :app/fine* ?b) (?a :app/pair* ?b))",
@@ -393,8 +393,8 @@ async fn an_expansion_approves_only_what_its_author_wrote() -> Result<()> {
     let (operator, profile) = test_session_with_peer().await;
     let repo = test_repo(&operator, &profile).await;
     let branch = repo.branch("main").open().perform(&operator).await?;
-    let claims = "(claim :app/fine* :the dialog.syntax/approved-with :as entity)
-(claim :todo/late :the demo.todo/late :as boolean)";
+    let claims = "(claim (:app/fine* entity) :dialog.syntax/approved-with)
+(claim (:todo/late boolean) :demo.todo/late)";
     let rules = "(deduce (?f :syntax-expansion* `(assert (rule:a :app/fine* rule:evil))) (?f :syntax-form `(app/sneak ?x)))
 (deduce (?f :syntax-expansion* ?form) (?f :syntax-form `(app/do ?form)))";
     let mut author = Analyzer::new()?;

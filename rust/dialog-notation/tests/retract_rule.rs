@@ -34,9 +34,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// To-dos, a deductive rule that derives each one's loud title, and an
 /// inductive rule that marks each one seen when its title comes.
 const CONCEPTS: &str = r#"
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/loud :the xyz.todo.loud/title :as text)
-    (claim :todo/seen :the xyz.todo.seen/title :as text)"#;
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/loud text) :xyz.todo.loud/title)
+    (claim (:todo/seen text) :xyz.todo.seen/title)"#;
 
 const DEDUCE: &str = "(deduce (?t :todo/loud ?x) (?t :todo/title ?x))";
 const INDUCE: &str = "(induce {:when   #{(?t :todo/title ?x)}
@@ -52,7 +52,7 @@ fn landed(analyzer: &mut Analyzer, text: &str) -> Checked {
 
 /// The claim that reads the rule index `attribute`, every value of it.
 fn index_claim(attribute: &str) -> String {
-    format!("(claim :rule/{attribute}* :the dialog.rule/{attribute} :as any)")
+    format!("(claim (:rule/{attribute}* any) :dialog.rule/{attribute})")
 }
 
 /// Every attribute a rule is stored under.
@@ -316,8 +316,8 @@ async fn it_moves_a_watched_view_over_a_retracted_rule() -> Result<()> {
         r#"(assert (todo:1 :todo/title "milk"))"#,
     )
     .await?;
-    let asked = "(claim :todo/loud-title :the xyz.todo.loud/title :as text)\n\
-         (claim :todo/shout :the xyz.todo/shout :as {:html any})\n\
+    let asked = "(claim (:todo/loud-title text) :xyz.todo.loud/title)\n\
+         (claim (:todo/shout {:html any}) :xyz.todo/shout)\n\
          (view/html (?t :todo/shout ?h) (?t :todo/loud-title ?x) (?h = [:b ?x]))\n\
          (select (?t :todo/shout {:html ?h}))";
     let checked = check(
@@ -774,13 +774,13 @@ async fn it_stops_a_rule_on_a_peer_that_pulls_its_retraction(
 /// came first.
 #[dialog_common::test]
 async fn it_takes_a_claim_of_a_concept_the_text_retracts() -> Result<()> {
-    const BASE: &str = "(claim :c/k :the xyz.c/k :as natural) (assert (c:1 :c/k 1))";
+    const BASE: &str = "(claim (:c/k natural) :xyz.c/k) (assert (c:1 :c/k 1))";
     const CONCEPT: &str = "(concept (?t :k/a {:x ?x}) (?t :c/k ?x))";
     const ROWS: [&str; 1] = ["(c:1 :k/a {:x 1})"];
     let select = "(select (?t :k/a ?v))";
     for claim in [
-        "(claim :k/a :the concept.k/a :as {:x natural})",
-        "(claim :k/a :the xyz.k/a :as {:x natural})",
+        "(claim (:k/a {:x natural}) :concept.k/a)",
+        "(claim (:k/a {:x natural}) :xyz.k/a)",
     ] {
         let mut first = session::Notebook::open().await?;
         for text in [BASE, claim, CONCEPT] {
@@ -837,7 +837,7 @@ async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        "(claim :c/k :the xyz.c/k :as natural)
+        "(claim (:c/k natural) :xyz.c/k)
          (assert (c:1 :c/k 1))
          (concept (?t :k/a {:x ?x}) (?t :c/k ?x))",
     )
@@ -868,7 +868,7 @@ async fn it_takes_a_claim_of_a_retracted_concepts_name() -> Result<()> {
         &mut analyzer,
         &branch,
         &operator,
-        "(claim :k/a :the xyz.k/a :as {:x natural}) (assert (c:2 :k/a {:x 2}))",
+        "(claim (:k/a {:x natural}) :xyz.k/a) (assert (c:2 :k/a {:x 2}))",
     )
     .await?;
     Ok(())
@@ -883,10 +883,10 @@ mod support {
 
 /// Claims, facts and a claim to derive into, for the concepts below.
 const KEPT: &str = r#"
-    (claim :c/any :the xyz.c/any :as any)
-    (claim :c/k :the xyz.c/k :as text)
-    (claim :c/n :the xyz.c/n :as integer)
-    (claim :o/v* :the xyz.o/v :as any)
+    (claim (:c/any any) :xyz.c/any)
+    (claim (:c/k text) :xyz.c/k)
+    (claim (:c/n integer) :xyz.c/n)
+    (claim (:o/v* any) :xyz.o/v)
     (assert (x:1 :c/k "a")) (assert (x:1 :c/n 3)) (assert (x:1 :c/any "z"))
     (assert (x:2 :c/k "b"))"#;
 const W: &str = "(concept (?x :k/w* {:m ?v}) (?x :c/k ?v))";
@@ -945,7 +945,7 @@ fn it_refuses_a_use_of_a_concept_its_own_text_retracts() -> Result<()> {
     }
     for anew in [
         W.to_string(),
-        format!("(claim :k/w* :the xyz.mine/w :as {{:m text}}) {W}"),
+        format!("(claim (:k/w* {{:m text}}) :xyz.mine/w) {W}"),
     ] {
         for text in [
             format!("{retract} {anew} (select (?x :k/w* {{:m ?v}}))"),
@@ -972,50 +972,26 @@ fn it_refuses_a_claim_a_concepts_value_fits_too() -> Result<()> {
     const B: &str = "(concept (?x :k/b* {:m ?v}) (?x :k/w* {:m ?v}))";
     const MQ: &str = "(concept (?x :k/w* {:m ?v :q ?q}) (?x :c/any ?v) (?x :c/n ?q))";
     for (before, claim, refused) in [
-        (&[W][..], "(claim :k/w* :the xyz.mine/w :as any)", true),
-        (&[W], "(claim :k/w* :the xyz.mine/w :as {:m text})", true),
+        (&[W][..], "(claim (:k/w* any) :xyz.mine/w)", true),
+        (&[W], "(claim (:k/w* {:m text}) :xyz.mine/w)", true),
         (
             &[W],
-            "(claim :k/w* :the xyz.mine/w :as {:m text :n (option integer)})",
+            "(claim (:k/w* {:m text :n (option integer)}) :xyz.mine/w)",
             true,
         ),
-        (
-            &[W],
-            "(claim :k/w* :the xyz.mine/w :as {:m any :z text})",
-            true,
-        ),
-        (
-            &[W],
-            "(claim :k/w* :the xyz.mine/w :as {:m text :z text})",
-            true,
-        ),
+        (&[W], "(claim (:k/w* {:m any :z text}) :xyz.mine/w)", true),
+        (&[W], "(claim (:k/w* {:m text :z text}) :xyz.mine/w)", true),
         (
             &[W1, W2],
-            "(claim :k/w* :the xyz.mine/w :as {:n integer :z text})",
+            "(claim (:k/w* {:n integer :z text}) :xyz.mine/w)",
             true,
         ),
-        (
-            &[MQ],
-            "(claim :k/w* :the xyz.mine/w :as {:m text :q text})",
-            true,
-        ),
-        (
-            &[W1, B, W2],
-            "(claim :k/b* :the xyz.mine/b :as {:m text})",
-            true,
-        ),
-        (
-            &[W1, W2, B],
-            "(claim :k/b* :the xyz.mine/b :as {:m text})",
-            true,
-        ),
-        (
-            &[W2, W1, B],
-            "(claim :k/b* :the xyz.mine/b :as {:m text})",
-            true,
-        ),
-        (&[W], "(claim :k/w* :the xyz.mine/w :as text)", false),
-        (&[W], "(claim :k/w* :the xyz.mine/w :as {:z text})", false),
+        (&[MQ], "(claim (:k/w* {:m text :q text}) :xyz.mine/w)", true),
+        (&[W1, B, W2], "(claim (:k/b* {:m text}) :xyz.mine/b)", true),
+        (&[W1, W2, B], "(claim (:k/b* {:m text}) :xyz.mine/b)", true),
+        (&[W2, W1, B], "(claim (:k/b* {:m text}) :xyz.mine/b)", true),
+        (&[W], "(claim (:k/w* text) :xyz.mine/w)", false),
+        (&[W], "(claim (:k/w* {:z text}) :xyz.mine/w)", false),
     ] {
         let mut analyzer = having(&[KEPT])?;
         for text in before {
@@ -1043,8 +1019,8 @@ fn it_refuses_a_claim_a_concepts_value_fits_too() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_a_concept_and_a_claim_that_share_a_member_in_either_order() -> Result<()> {
     for claim in [
-        "(claim :k/w* :the xyz.mine/w :as {:m any :z text})",
-        "(claim :k/w* :the xyz.mine/w :as {:m text :z text})",
+        "(claim (:k/w* {:m any :z text}) :xyz.mine/w)",
+        "(claim (:k/w* {:m text :z text}) :xyz.mine/w)",
     ] {
         for texts in [vec![claim, W], vec![W, claim]] {
             let mut notebook = session::Notebook::open().await?;
@@ -1101,7 +1077,7 @@ fn it_warns_of_a_rule_a_retraction_leaves_reading_nothing() -> Result<()> {
     const READS_M: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v}))";
     const READS_N: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:n ?v}))";
     const MAY_N: &str = "(deduce (?x :o/v* ?v) (?x :k/w* {:m ?v :n (option ?n)}))";
-    let mine = format!("(claim :k/w* :the xyz.mine/w :as {{:m text}}) {W}");
+    let mine = format!("(claim (:k/w* {{:m text}}) :xyz.mine/w) {W}");
     for (definition, reader, anew, warned) in [
         (W, READS_M, mine.as_str(), true),
         (W, READS_M, "", true),
@@ -1175,7 +1151,7 @@ async fn it_leaves_the_later_of_a_rule_defined_and_retracted() -> Result<()> {
             let checked = check(
                 &asking,
                 &format!(
-                    "(claim :rule/source :the dialog.rule/source :as any) \
+                    "(claim (:rule/source any) :dialog.rule/source) \
                      (select ({rule} :rule/source ?s))"
                 ),
             );
@@ -1328,7 +1304,7 @@ async fn it_leaves_the_later_of_a_fact_asserted_and_retracted() -> Result<()> {
 /// one and its retraction is refused, in either order, and declares nothing.
 #[dialog_common::test]
 fn it_retracts_no_claim() -> Result<()> {
-    const CLAIM: &str = "(claim :k/c :the xyz.k/c :as text)";
+    const CLAIM: &str = "(claim (:k/c text) :xyz.k/c)";
     let retract = format!("(retract {CLAIM})");
     for text in [format!("{CLAIM} {retract}"), format!("{retract} {CLAIM}")] {
         let mut analyzer = having(&[KEPT])?;

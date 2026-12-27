@@ -18,9 +18,9 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// The relation the chains start from, and a concept every link reads.
 const BASE: &str = r#"
-(claim :chain/base :the xyz.chain/base :as text)
+(claim (:chain/base text) :xyz.chain/base)
 (assert (node:a :chain/base "one"))
-(claim :chain/tag* :the xyz.chain/tag :as {:t text})
+(claim (:chain/tag* {:t text}) :xyz.chain/tag)
 (concept (?x :chain/tag* {:t ?t}) (?x :chain/base ?t))
 "#;
 
@@ -104,7 +104,7 @@ async fn a_wide_self_join_under_a_deep_chain_answers() -> Result<()> {
             .map(|k| format!("(?x :chain/tag* {{:t ?t{k}}})"))
             .collect();
         text.push_str(&format!(
-            "(claim :chain/wide* :the xyz.chain/wide :as {{:v text}})\n(concept (?x :chain/wide* {{:v ?v}}) (?x :chain/c{}* {{:v ?v}}) {})\n",
+            "(claim (:chain/wide* {{:v text}}) :xyz.chain/wide)\n(concept (?x :chain/wide* {{:v ?v}}) (?x :chain/c{}* {{:v ?v}}) {})\n",
             depth - 1,
             reads.join(" ")
         ));
@@ -159,7 +159,7 @@ async fn a_wide_merge_of_reads_through_a_chain_answers() -> Result<()> {
         let mut reads = Vec::new();
         for k in 0..width {
             text.push_str(&format!(
-                "(claim :chain/f{k}* :the xyz.chain/f{k} :as text)\n(deduce (?x :chain/f{k}* ?v) (?x :chain/c19* {{:v ?v}}))\n"
+                "(claim (:chain/f{k}* text) :xyz.chain/f{k})\n(deduce (?x :chain/f{k}* ?v) (?x :chain/c19* {{:v ?v}}))\n"
             ));
             fields.push(format!(":f{k}"));
             reads.push(format!("(?x :chain/f{k}* ?v{k})"));
@@ -230,8 +230,8 @@ fn one(depth: usize, value: &str) -> Vec<String> {
 #[dialog_common::test]
 async fn a_recursive_concept_under_a_deep_chain_answers() -> Result<()> {
     let graph = r#"
-(claim :g/edge* :the xyz.g/edge :as entity)
-(claim :g/reach* :the xyz.g/reach :as {:to entity})
+(claim (:g/edge* entity) :xyz.g/edge)
+(claim (:g/reach* {:to entity}) :xyz.g/reach)
 (assert (node:a :g/edge* node:b))
 (assert (node:b :g/edge* node:c))
 (concept (?x :g/reach* {:to ?y}) (?x :g/edge* ?y))
@@ -271,7 +271,7 @@ async fn a_recursive_concept_under_a_deep_chain_answers() -> Result<()> {
 /// are the ones that fail without it.
 #[dialog_common::test]
 async fn a_chain_negating_one_concept_at_every_link_answers() -> Result<()> {
-    let flag = r#"(claim :chain/flag* :the xyz.chain/flag :as text)
+    let flag = r#"(claim (:chain/flag* text) :xyz.chain/flag)
 (deduce (?x :chain/flag* "f") (?x :chain/tag* {:t "nope"}))"#;
     for depth in [10usize, 60] {
         assert_eq!(
@@ -329,8 +329,8 @@ async fn diamonds_under_a_deep_chain_answer() -> Result<()> {
 #[dialog_common::test]
 async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
     let keyed = r#"
-(claim :list/item* :the xyz.list.item :as {text entity})
-(claim :todo/title :the xyz.todo/title :as text)
+(claim (:list/item* {text entity}) :xyz.list.item)
+(claim (:todo/title text) :xyz.todo/title)
 (assert (todo:a :todo/title "a"))
 (deduce (list:todos :list/item* {?title ?t}) (?t :todo/title ?title))
 (concept (?l :list/keyed* {:key ?k :member ?r}) (?l :list/item* {?k ?r}))
@@ -377,7 +377,7 @@ async fn a_keyed_read_at_every_link_of_a_deep_chain_answers() -> Result<()> {
 #[dialog_common::test]
 async fn a_shallow_definition_beside_a_wide_deep_merge_answers() -> Result<()> {
     let base = r#"
-(claim :chain/base :the xyz.chain/base :as text)
+(claim (:chain/base text) :xyz.chain/base)
 (assert (node:a :chain/base "one"))
 (assert (node:b :chain/base "two"))
 (assert (node:c :chain/base "three"))
@@ -387,7 +387,7 @@ async fn a_shallow_definition_beside_a_wide_deep_merge_answers() -> Result<()> {
     for variant in 0..4usize {
         let mut text = links(20, "(?x :chain/base ?v)", "");
         text.push_str(&format!(
-            "(claim :chain/k{variant} :the xyz.chain/k{variant} :as text)\n"
+            "(claim (:chain/k{variant} text) :xyz.chain/k{variant})\n"
         ));
         for node in ["a", "b", "c", "d"] {
             text.push_str(&format!("(assert (node:{node} :chain/k{variant} \"k\"))\n"));
@@ -396,7 +396,7 @@ async fn a_shallow_definition_beside_a_wide_deep_merge_answers() -> Result<()> {
         let mut reads = Vec::new();
         for k in 0..width {
             text.push_str(&format!(
-                "(claim :chain/f{k}* :the xyz.chain/f{k} :as text)\n(deduce (?x :chain/f{k}* ?v) (?x :chain/c19* {{:v ?v}}))\n"
+                "(claim (:chain/f{k}* text) :xyz.chain/f{k})\n(deduce (?x :chain/f{k}* ?v) (?x :chain/c19* {{:v ?v}}))\n"
             ));
             fields.push(format!(":f{k}"));
             reads.push(format!("(?x :chain/f{k}* ?v{k})"));
@@ -446,11 +446,11 @@ async fn a_shallow_definition_beside_a_wide_deep_merge_answers() -> Result<()> {
 #[dialog_common::test]
 async fn a_relation_whose_rule_reads_a_derived_concept_at_every_link_answers() -> Result<()> {
     let defs = r#"
-(claim :chain/base :the xyz.chain/base :as text)
+(claim (:chain/base text) :xyz.chain/base)
 (assert (node:a :chain/base "one"))
-(claim :chain/d* :the xyz.chain/d :as {:v text})
+(claim (:chain/d* {:v text}) :xyz.chain/d)
 (concept (?x :chain/d* {:v ?v}) (?x :chain/base ?v))
-(claim :chain/tag2* :the xyz.chain/tag2 :as {:t text})
+(claim (:chain/tag2* {:t text}) :xyz.chain/tag2)
 (concept (?x :chain/tag2* {:t ?t}) (?x :chain/d* {:v ?t}))
 (concept (?x :chain/e* {:v ?v}) (?x :chain/base ?v))
 (concept (?x :chain/tag3* {:t ?t}) (?x :chain/e* {:v ?t}))

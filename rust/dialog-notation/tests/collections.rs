@@ -58,9 +58,9 @@ async fn planted(notebook: &Notebook, the: &str, of: &str, is: dialog_query::Val
 async fn it_refuses_a_collection_claim_naming_an_attribute() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for claim in [
-        "(claim :list/item :the app.list/item :as {text entity})",
-        "(claim :list/item* :the app.list/item :as {position entity})",
-        "(claim :list/item :the app.list/item :as {keyword entity})",
+        "(claim (:list/item {text entity}) :app.list/item)",
+        "(claim (:list/item* {position entity}) :app.list/item)",
+        "(claim (:list/item {keyword entity}) {:the :app.list/item})",
     ] {
         let error = refused(&mut notebook, claim).await;
         assert!(
@@ -88,9 +88,9 @@ async fn it_refuses_a_collection_claim_naming_an_attribute() -> Result<()> {
 async fn it_refuses_a_claim_naming_a_bare_domain() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     for claim in [
-        "(claim :todo/title :the app.todo :as text)",
-        "(claim :todo/tag* :the app.todo.tag :as text)",
-        "(claim :todo/model :the app.todo.model :as {:title text})",
+        "(claim (:todo/title text) :app.todo)",
+        "(claim (:todo/tag* text) {:the :app.todo.tag})",
+        "(claim (:todo/model {:title text}) :app.todo.model)",
     ] {
         let error = refused(&mut notebook, claim).await;
         assert!(
@@ -104,9 +104,9 @@ async fn it_refuses_a_claim_naming_a_bare_domain() -> Result<()> {
 /// The claims over one domain, `app.todo`: two ordinary attributes and a
 /// dictionary of text over the same domain.
 const SHARED: &str = r#"
-(claim :todo/title :the app.todo/title :as text)
-(claim :todo/done :the app.todo/done :as boolean)
-(claim :todo/field :the app.todo :as {text text})"#;
+(claim (:todo/title text) :app.todo/title)
+(claim (:todo/done boolean) :app.todo/done)
+(claim (:todo/field {text text}) :app.todo)"#;
 
 /// A keyed read over a domain an ordinary attribute shares reads that
 /// attribute as an entry where its value fits the entry's type, and skips
@@ -152,9 +152,9 @@ async fn a_positional_read_over_a_shared_domain_reads_positions_only() -> Result
     let mut notebook = Notebook::open().await?;
     notebook
         .submit(
-            r#"(claim :list/item* :the app.list.item :as {position entity})
-(claim :list/note :the app.list.item/note :as text)
-(claim :list/append :the app.list/append :as {:list entity :item entity})
+            r#"(claim (:list/item* {position entity}) :app.list.item)
+(claim (:list/note text) :app.list.item/note)
+(claim (:list/append {:list entity :item entity}) :app.list/append)
 (induce {:when   #{(_ :list/append! {:list ?l :item ?t})
                    ({:member ?t :after "" :before ""} position ?at)}
          :assert #{(?l :list/item* {?at ?t})}})"#,

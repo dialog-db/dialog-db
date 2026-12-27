@@ -9,8 +9,8 @@
 ; collection, each member under its order key, which a rule of the
 ; list's own concludes, and the list names the view that draws its
 ; members. A key is a name, so a list orders by text.
-(claim :list/item* :the xyz.list.item :as {text entity})
-(claim :list/view :the xyz.list/view :as text)
+(claim (:list/item* {text entity}) :xyz.list.item)
+(claim (:list/view text) :xyz.list/view)
 
 ; A window: which list, and the range of its keys shown, `from`
 ; included, `to` excluded. The renderer keeps it and moves it: it is
@@ -18,14 +18,14 @@
 ; `session:`: written through a stack, in the stack's session layer;
 ; written through a branch alone, in the branch's own overlay. Neither
 ; is committed or synced. Every fact of a window says `:in :session`.
-(claim :window/list :the xyz.window/list :as entity)
-(claim :window/from :the xyz.window/from :as any)
-(claim :window/to :the xyz.window/to :as any)
+(claim (:window/list entity) :xyz.window/list)
+(claim (:window/from any) :xyz.window/from)
+(claim (:window/to any) :xyz.window/to)
 
 ; The window's page: a place for each member of its list whose key is
 ; in the window, in key order, which says the member and the view that
 ; draws it. The renderer fills it.
-(claim :list/page :the xyz.list/page :as {:html any})
+(claim (:list/page {:html any}) :xyz.list/page)
 (view/html (?w :list/page ?page)
   (?w :window/list ?l :in :session)
   (?w :window/from ?lo :in :session)

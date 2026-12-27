@@ -41,9 +41,9 @@ const KEPT: [&str; 8] = [
 /// The claims every document below writes through.
 fn claims(attribute: &str) -> String {
     format!(
-        "(claim :t/n :the xyz.t/n :as text)
-         (claim :kept/v :the {attribute} :as text)
-         (claim :t/go :the xyz.t/go :as {{:n text}})"
+        "(claim (:t/n text) :xyz.t/n)
+         (claim (:kept/v text) :{attribute})
+         (claim (:t/go {{:n text}}) :xyz.t/go)"
     )
 }
 
@@ -66,8 +66,7 @@ fn writes() -> [(&'static str, &'static str); 3] {
 
 /// What `notebook` holds of `:t/n` and of the kept name.
 async fn held(notebook: &mut Notebook, attribute: &str) -> Result<(Vec<String>, Vec<String>)> {
-    let claims =
-        format!("(claim :t/n :the xyz.t/n :as text) (claim :kept/v :the {attribute} :as text)");
+    let claims = format!("(claim (:t/n text) :xyz.t/n) (claim (:kept/v text) :{attribute})");
     Ok((
         notebook
             .submit(&format!("{claims} (select (?t :t/n ?n))"))
@@ -124,7 +123,7 @@ fn it_reads_a_name_the_engine_keeps() -> Result<()> {
     for attribute in KEPT {
         let read = dialog_notation::compiler::check(
             &dialog_notation::Analyzer::new()?.with_policies(dialog_html::policies()),
-            &format!("(claim :kept/v :the {attribute} :as text) (select (?r :kept/v ?v))"),
+            &format!("(claim (:kept/v text) :{attribute}) (select (?r :kept/v ?v))"),
         );
         assert!(
             read.refusals().next().is_none(),
@@ -145,7 +144,7 @@ async fn it_takes_the_declarations_an_application_still_writes() -> Result<()> {
         ("dialog.site.param/todo", "text", "site:1", r#""milk""#),
     ] {
         let mut notebook = Notebook::open().await?;
-        let claim = format!("(claim :kept/v :the {attribute} :as {kind})");
+        let claim = format!("(claim (:kept/v {kind}) :{attribute})");
         notebook
             .submit(&format!("{claim} (assert ({of} :kept/v {value}))"))
             .await?;
@@ -170,13 +169,13 @@ async fn it_takes_the_declarations_an_application_still_writes() -> Result<()> {
 async fn it_refuses_a_claim_and_a_concept_of_a_name_that_is_dialogs() -> Result<()> {
     for name in ["title", "title*", "dialog/title"] {
         for document in [
-            format!("(claim :{name} :the xyz.t/title :as text)"),
+            format!("(claim (:{name} text) :xyz.t/title)"),
             format!("(concept (?t :{name} {{:n ?n}}) (?t :t/n ?n))"),
         ] {
             let mut notebook = Notebook::open().await?;
             let refused = notebook
                 .submit(&format!(
-                    "(claim :t/n :the xyz.t/n :as text) {document} (assert (x:1 :t/n \"beside\"))"
+                    "(claim (:t/n text) :xyz.t/n) {document} (assert (x:1 :t/n \"beside\"))"
                 ))
                 .await
                 .map_err(|error| error.downcast::<Error>());

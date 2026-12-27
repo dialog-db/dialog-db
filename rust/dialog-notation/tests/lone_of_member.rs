@@ -41,7 +41,7 @@ async fn refused(notebook: &mut Notebook, text: &str) -> Result<Error> {
 
 #[dialog_common::test]
 async fn it_stores_a_record_of_one_of_member_as_written() -> Result<()> {
-    let mut notebook = declared("(claim :app/sum :the demo.app/sum :as {:of integer})").await?;
+    let mut notebook = declared("(claim (:app/sum {:of integer}) :demo.app/sum)").await?;
     notebook.submit("(assert (:app/sum {:of 3}))").await?;
     notebook.submit("(assert (t:1 :app/sum {:of 4}))").await?;
     assert_eq!(
@@ -63,7 +63,7 @@ async fn it_stores_a_record_of_one_of_member_as_written() -> Result<()> {
 /// Under a claim of a number the record is refused, and is not the number.
 #[dialog_common::test]
 async fn it_refuses_the_record_where_its_member_would_stand() -> Result<()> {
-    let mut notebook = declared("(claim :app/sum :the demo.app/sum :as integer)").await?;
+    let mut notebook = declared("(claim (:app/sum integer) :demo.app/sum)").await?;
     let error = refused(&mut notebook, "(assert (:app/sum {:of 3}))").await?;
     assert!(
         matches!(&error, Error::Refused(said) if said.contains("{:of 3} where integer stands")),
@@ -76,7 +76,7 @@ async fn it_refuses_the_record_where_its_member_would_stand() -> Result<()> {
 /// The record and what it holds are two values, whatever the depth.
 #[dialog_common::test]
 async fn it_tells_the_record_from_its_member() -> Result<()> {
-    let mut notebook = declared("(claim :app/sum :the demo.app/sum :as any)").await?;
+    let mut notebook = declared("(claim (:app/sum any) :demo.app/sum)").await?;
     for value in ["{:of 4}", "4", "{:of {:of 1}}", "{:of 1}", "{:by 2 :of 4}"] {
         notebook
             .submit(&format!("(assert (:app/sum {value}))"))
@@ -93,8 +93,8 @@ async fn it_tells_the_record_from_its_member() -> Result<()> {
 #[dialog_common::test]
 async fn it_sends_and_receives_the_record() -> Result<()> {
     let mut notebook = declared(
-        "(claim :app/sum :the demo.app/sum :as {:of integer})
-         (claim :app/told* :the demo.app/told :as integer)
+        "(claim (:app/sum {:of integer}) :demo.app/sum)
+         (claim (:app/told* integer) :demo.app/told)
          (effect (_ :app/sum! {:of ?v}) @name :app/tell (assert (t:9 :app/told* ?v)))",
     )
     .await?;
@@ -107,9 +107,9 @@ async fn it_sends_and_receives_the_record() -> Result<()> {
 #[dialog_common::test]
 async fn it_concludes_and_writes_the_record_in_a_rule() -> Result<()> {
     let mut notebook = declared(
-        "(claim :app/n :the demo.app/n :as integer)
-         (claim :app/two :the demo.app/two :as {:of integer})
-         (claim :app/sum :the demo.app/sum :as {:of integer})
+        "(claim (:app/n integer) :demo.app/n)
+         (claim (:app/two {:of integer}) :demo.app/two)
+         (claim (:app/sum {:of integer}) :demo.app/sum)
          (deduce (?t :app/two {:of ?n}) (?t :app/n ?n))
          (induce {:when #{(?t :app/n ?n)} :assert #{(:app/sum {:of ?n})}})",
     )
@@ -124,7 +124,7 @@ async fn it_concludes_and_writes_the_record_in_a_rule() -> Result<()> {
 /// where it is given one, and takes the record apart.
 #[dialog_common::test]
 async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
-    let claims = "(claim :app/sum :the demo.app/sum :as any)";
+    let claims = "(claim (:app/sum any) :demo.app/sum)";
     for (pattern, template, call, stored) in [
         (
             "(app/keep ?v)",
@@ -174,7 +174,7 @@ async fn it_keeps_the_record_in_a_rule_about_syntax() -> Result<()> {
 /// What a rule about syntax with `pattern` and `template` makes of `call`:
 /// the values stored, or `None` where the call is refused.
 async fn made(pattern: &str, template: &str, call: &str) -> Result<Option<Vec<String>>> {
-    let mut notebook = declared("(claim :app/sum :the demo.app/sum :as any)").await?;
+    let mut notebook = declared("(claim (:app/sum any) :demo.app/sum)").await?;
     for rule in [
         format!("(deduce (?f :syntax-expansion* `{template}) (?f :syntax-form `{pattern}))"),
         "(deduce (?f :syntax-expansion* `(assert (:app/sum {:by ?v})))
@@ -253,7 +253,7 @@ async fn it_refuses_a_call_of_one_of_part_that_each_part_is_told_by() -> Result<
             "(deduce (?f :syntax-expansion* `(assert (:app/sum {{:by 1}})))
                      (?f :syntax-form `{pattern}))"
         );
-        let mut notebook = declared("(claim :app/sum :the demo.app/sum :as any)").await?;
+        let mut notebook = declared("(claim (:app/sum any) :demo.app/sum)").await?;
         let error = match notebook.submit(&rule).await {
             Ok(_) => panic!("{rule} is accepted"),
             Err(error) => error,

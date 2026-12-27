@@ -21,14 +21,14 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :a/t :the xyz.a/t :as text)
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/i :the xyz.a/i :as integer)
-(claim :b/n :the xyz.b/n :as natural)
-(claim :b/t :the xyz.b/t :as text)
-(claim :a/b :the xyz.a/b :as boolean)
-(claim :dst/any :the xyz.dst/any :as any)
-(claim :app/page :the xyz.app/page :as {:html any})"#;
+(claim (:a/t text) :xyz.a/t)
+(claim (:a/n natural) :xyz.a/n)
+(claim (:a/i integer) :xyz.a/i)
+(claim (:b/n natural) :xyz.b/n)
+(claim (:b/t text) :xyz.b/t)
+(claim (:a/b boolean) :xyz.a/b)
+(claim (:dst/any any) :xyz.dst/any)
+(claim (:app/page {:html any}) :xyz.app/page)"#;
 
 /// z:1 has a text and a natural `3`; z:2 has a text and no natural; y:1
 /// has the natural `3` under `:b/n`, y:2 the text "one" under `:b/t`.

@@ -16,8 +16,8 @@ use session::Notebook;
 /// Claims of a title and a flag, and a concept in which the flag may be
 /// missing.
 const DEFINED: &str = "
-    (claim :todo/title :the app.todo/title :as text)
-    (claim :todo/flag :the app.todo/flag :as text)
+    (claim (:todo/title text) :app.todo/title)
+    (claim (:todo/flag text) :app.todo/flag)
     (concept (?t :c/opt {:x ?x :y (option ?y)})
       (?t :todo/title ?x) (?t :todo/flag (option ?y)))";
 
@@ -156,10 +156,10 @@ async fn it_keeps_a_row_missing_a_field_a_rule_leaves_out() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            r#"(claim :todo/raw :the app.todo/raw :as any)
-             (claim :todo/up :the app.todo/up :as text)
-             (claim :todo/plain :the app.todo/plain :as text)
-             (claim :todo/seen :the app.todo/seen :as text)
+            r#"(claim (:todo/raw any) :app.todo/raw)
+             (claim (:todo/up text) :app.todo/up)
+             (claim (:todo/plain text) :app.todo/plain)
+             (claim (:todo/seen text) :app.todo/seen)
              (assert (t:1 :todo/raw {:x "with" :y "f"}))
              (assert (t:2 :todo/raw {:x "without"}))
              (deduce (?t :todo/up ?x) (?t :c/opt {:x ?x :y (option ?y)}))
@@ -201,7 +201,7 @@ async fn it_leaves_out_a_row_missing_a_member_another_premise_reads() -> Result<
             notebook.submit(TODOS).await?;
             notebook
                 .submit(&format!(
-                    r#"(claim :todo/raw :the app.todo/raw :as any)
+                    r#"(claim (:todo/raw any) :app.todo/raw)
                        (assert (t:1 :todo/raw {{:x "a" :y "f"}}))
                        (assert (t:2 :todo/raw {{:x "b"}}))
                        (concept (?t :c/read {{:x ?x :y ?y}}) {body})"#
@@ -245,8 +245,8 @@ async fn it_requires_a_field_the_head_concludes_by_itself() -> Result<()> {
     notebook.submit(TODOS).await?;
     notebook
         .submit(
-            "(claim :todo/pair :the app.todo/pair :as any)
-             (claim :todo/copy :the app.todo/copy :as text)
+            "(claim (:todo/pair any) :app.todo/pair)
+             (claim (:todo/copy text) :app.todo/copy)
              (concept (?t :c/greatest {:x ?x :top (max ?y)}) (?t :c/opt {:x ?x :y (option ?y)}))
              (deduce (?t :todo/copy ?y)
                (?t :c/opt {:x ?x :y (option ?y)}) (?r = {:x ?x :y ?y}) (?t :todo/pair ?r))",
@@ -342,8 +342,8 @@ async fn it_writes_for_a_row_missing_the_field_an_effect_reads() -> Result<()> {
     notebook.submit(DEFINED).await?;
     notebook.submit(TODOS).await?;
     let installed = r#"
-        (claim :todo/seen :the app.todo/seen :as any)
-        (claim :todo/other :the app.todo/other :as text)
+        (claim (:todo/seen any) :app.todo/seen)
+        (claim (:todo/other text) :app.todo/other)
         (effect (?t :todo/title ?x)
           (?t :c/opt {:x ?x :y (option ?y)})
           (assert (?t :todo/seen {:x ?x :y ?y})))"#;
@@ -380,7 +380,7 @@ async fn it_writes_only_where_the_field_is_once_the_effect_requires_it() -> Resu
         let mut notebook = Notebook::open().await?;
         notebook.submit(DEFINED).await?;
         notebook
-            .submit("(claim :todo/seen :the app.todo/seen :as any)")
+            .submit("(claim (:todo/seen any) :app.todo/seen)")
             .await?;
         notebook.submit(&effect("(option ?y)")).await?;
         notebook.submit(retracted).await?;

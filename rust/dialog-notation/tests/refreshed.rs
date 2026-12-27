@@ -77,7 +77,7 @@ async fn it_gives_what_it_applied_where_the_branch_is_not_read_again() -> Result
     let mut analyzer = Analyzer::new()?;
     let checked = check(
         &analyzer,
-        r#"(claim :todo/title :the app.todo/title :as text)
+        r#"(claim (:todo/title text) :app.todo/title)
            (assert (todo:1 :todo/title "Buy milk"))
            (select (?t :todo/title ?x))"#,
     );

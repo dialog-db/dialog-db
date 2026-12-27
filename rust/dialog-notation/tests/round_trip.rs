@@ -48,9 +48,9 @@ const TODO: &str = include_str!("fixtures/haiku-todo.clj");
 const LISTED: &str = include_str!("fixtures/haiku-list.clj");
 
 /// The toggle written with its retraction.
-const TOGGLE: &str = "(claim :grocery/name :the demo.grocery/name :as text)
-(claim :grocery/done* :the demo.grocery/done :as boolean)
-(claim :grocery/toggle :the demo.grocery/toggle :as {:item entity})
+const TOGGLE: &str = "(claim (:grocery/name text) {:the :demo.grocery/name :cardinality :one})
+(claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
+(claim (:grocery/toggle {:item entity}) {:the :demo.grocery/toggle})
 (induce {:when    #{(_ :grocery/toggle! {:item ?item})
                     (?item :grocery/done* ?done)
                     (?done boolean-not ?flipped)}
@@ -58,30 +58,30 @@ const TOGGLE: &str = "(claim :grocery/name :the demo.grocery/name :as text)
          :assert  #{(?item :grocery/done* ?flipped)}})";
 
 /// A rule writing two entities from one match.
-const PAIR: &str = r#"(claim :pair/left* :the demo.pair/left :as text)
-(claim :pair/right* :the demo.pair/right :as text)
-(claim :pair/with* :the demo.pair/with :as entity)
+const PAIR: &str = r#"(claim (:pair/left* text) {:the :demo.pair/left :cardinality :many})
+(claim (:pair/right* text) {:the :demo.pair/right :cardinality :many})
+(claim (:pair/with* entity) {:the :demo.pair/with :cardinality :many})
 (induce {:when   #{(?a :pair/with* ?b)}
          :assert #{(?a :pair/right* "seen") (?b :pair/left* "seen")}})"#;
 
 /// A retraction of whatever a cell holds, in the layer it names.
-const CLEAR: &str = "(claim :grocery/done* :the demo.grocery/done :as boolean)
-(claim :grocery/clear :the demo.grocery/clear :as {:item entity})
+const CLEAR: &str = "(claim (:grocery/done* boolean) {:the :demo.grocery/done :cardinality :many})
+(claim (:grocery/clear {:item entity}) {:the :demo.grocery/clear})
 (induce {:when    #{(_ :grocery/clear! {:item ?item})}
          :retract #{(:memory claim-many {:the :demo.grocery/done :of ?item :is _})}})";
 
 /// A read of a keyed collection's entries, each by its key.
-const KEYED: &str = "(claim :list/item :the app.list.item :as {text entity})
-(claim :todo/listed* :the app.todo/listed :as text)
+const KEYED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
+(claim (:todo/listed* text) {:the :app.todo/listed :cardinality :many})
 (induce {:when   #{(?list :list/item {?position ?todo})}
          :assert #{(?todo :todo/listed* ?position)}})";
 
 /// A deduction folding its writes' values over each list's entries: the
 /// titles in the order of their positions, and how many there are.
-const FOLDED: &str = "(claim :list/item :the app.list.item :as {text entity})
-(claim :todo/title :the app.todo/title :as text)
-(claim :list/titles :the app.list/titles :as any)
-(claim :list/size :the app.list/size :as natural)
+const FOLDED: &str = "(claim (:list/item {text entity}) {:the :app.list.item :cardinality :one})
+(claim (:todo/title text) {:the :app.todo/title :cardinality :one})
+(claim (:list/titles any) {:the :app.list/titles :cardinality :one})
+(claim (:list/size natural) {:the :app.list/size :cardinality :one})
 (deduce {:when   #{(?list :list/item {?position ?todo}) (?todo :todo/title ?title)}
          :assert #{(?list :list/titles (list ?title by: ?position))
                    (?list :list/size (count ?todo))}})";
@@ -111,10 +111,10 @@ const SIZED: &str = r#"(induce {:when   #{(_ claim-many {:the :demo.grocery/item
 
 /// A command declared, sent from a rule, received, and sent from a
 /// handler.
-const PING: &str = r#"(claim :demo/ping :the demo.test/ping :as {:n text})
-(claim :demo/heard* :the demo.test/heard :as text)
-(claim :demo/go :the demo.test/go :as text)
-(claim :demo/button :the demo.test/button :as {:html any})
+const PING: &str = r#"(claim (:demo/ping {:n text}) {:the :demo.test/ping})
+(claim (:demo/heard* text) {:the :demo.test/heard :cardinality :many})
+(claim (:demo/go text) {:the :demo.test/go})
+(claim (:demo/button {:html any}) {:the :demo.test/button})
 (induce {:when   #{(?task :demo/ping! {:n ?n})}
          :assert #{(?task :demo/heard* ?n)}})
 (induce {:when   #{(?x :demo/go ?n)}
@@ -125,11 +125,11 @@ const PING: &str = r#"(claim :demo/ping :the demo.test/ping :as {:n text})
 
 /// A command whose payload holds a member that may be missing, sent from
 /// a rule and received under its invocation.
-const SCHEDULE: &str = r#"(claim :todo/due :the app.todo/due :as text)
-(claim :todo/plan :the app.todo/plan :as {:todo entity})
-(claim :todo/schedule :the app.todo/schedule
-  :as {:todo entity :due (option text)})
-(claim :todo/scheduled* :the app.todo/scheduled :as entity)
+const SCHEDULE: &str = r#"(claim (:todo/due text) {:the :app.todo/due :cardinality :one})
+(claim (:todo/plan {:todo entity}) {:the :app.todo/plan})
+(claim (:todo/schedule {:todo entity :due (option text)})
+  {:the :app.todo/schedule})
+(claim (:todo/scheduled* entity) {:the :app.todo/scheduled :cardinality :many})
 (induce {:when   #{(_ :todo/plan! {:todo ?todo})
                    (?todo :todo/due (option ?due))}
          :assert #{(:todo/schedule! {:todo ?todo :due (option ?due)})}})
@@ -654,9 +654,8 @@ fn it_refuses_a_write_of_an_open_record() -> Result<()> {
 }
 
 /// Every claim a fixture writes, read and shown back
-/// ([`phase::Claim::spelled`]), is the form written, compared whole: its
-/// name, type, attribute and description. The form it is known by
-/// ([`phase::Claim::form`]) reads as the same claim.
+/// ([`phase::Claim::form`]), is the form written, compared whole: its
+/// name, type, attribute, cardinality, layer and description.
 #[dialog_common::test]
 fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
     for (name, text, claims) in [
@@ -675,7 +674,7 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
         {
             let claim =
                 phase::Claim::read(tree).map_err(|(_, error)| anyhow!("{name}: {error}"))?;
-            let back = claim.spelled().to_string();
+            let back = claim.form.to_string();
             ensure!(!back.contains("(entity"), "{name}: {back}");
             let reparsed = |form: &Syntax| -> Result<Syntax> {
                 let text = form.to_string();
@@ -686,12 +685,9 @@ fn it_shows_each_fixtures_claims_back_as_they_were_written() -> Result<()> {
             };
             let written = reparsed(tree)?;
             ensure!(
-                !same(&written, &reparsed(&claim.spelled())?, Renaming::default()).is_empty(),
+                !same(&written, &reparsed(&claim.form)?, Renaming::default()).is_empty(),
                 "{name}: the claim is not shown as written:\n    written {written}\n    shown   {back}"
             );
-            let again = phase::Claim::read(&reparsed(&claim.form)?)
-                .map_err(|(_, error)| anyhow!("{name}: {error}"))?;
-            assert_eq!(again, claim, "{name}");
             shown += 1;
         }
         assert_eq!(shown, claims, "{name}");

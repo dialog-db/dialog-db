@@ -204,7 +204,7 @@ async fn a_rest_of_a_set_spreads_in_the_sets_own_order() -> Result<()> {
 #[dialog_common::test]
 async fn a_row_for_each_member_is_asked_for() -> Result<()> {
     comes_to(
-        "(claim :t/asserted* :the app.t/asserted :as any)
+        "(claim (:t/asserted* any) :app.t/asserted)
          (deduce (?f :t/asserted* ?a)
            (?f :syntax-form `(app/in #{... ?effects}))
            (?effects collection-member ?effect)
@@ -483,7 +483,7 @@ async fn a_variable_a_form_may_leave_out_is_one_form_or_nothing() -> Result<()> 
         .await?;
     }
     comes_to(
-        "(claim :app/skips* :the app.form/skips :as any)\n\
+        "(claim (:app/skips* any) :app.form/skips)\n\
          (deduce (?f :app/skips* ?s) (?f :syntax-form `(app/in {:skip ?s ... _})))\n\
          (deduce (?f :syntax-expansion* `(app/out :taken))\n  \
          (?f :syntax-form `(app/in {:a (option ?x) ... _}))\n  \
@@ -657,8 +657,8 @@ async fn what_may_be_missing_is_handed_on_to_another_form() -> Result<()> {
         ],
     )
     .await?;
-    let claims = "(claim :app/name :the demo.app/name :as text)\n\
-                  (claim :app/note :the demo.app/note :as (option text))\n";
+    let claims = "(claim (:app/name text) :demo.app/name)\n\
+                  (claim (:app/note (option text)) :demo.app/note)\n";
     let hand = "(deduce (?f :syntax-expansion* `(app/log ?p {:name ?n :note (option ?note)}))\n  \
                   (?f :syntax-form `(app/person ?p {:name ?n :note (option ?note)})))\n";
     let takes = |note: &str, writes: &str| {
@@ -763,7 +763,7 @@ async fn checked(text: &str) -> Result<(Vec<Error>, Vec<String>)> {
 /// is claimed so, and not what is claimed to be always there.
 #[dialog_common::test]
 async fn a_key_is_left_out_only_where_its_claim_is_optional() -> Result<()> {
-    let name = "(claim :app/name :the demo.app/name :as text)";
+    let name = "(claim (:app/name text) :demo.app/name)";
     let forms = "(app/person {:who person:ada :name \"Ada\"})\n\
                  (app/person {:who person:bob :name \"Bob\" :nick \"B\"})";
     let fact = person("(assert (?p :app/name ?name :app/nick (option ?nick)))");
@@ -771,14 +771,14 @@ async fn a_key_is_left_out_only_where_its_claim_is_optional() -> Result<()> {
     for (rules, optional, required, key) in [
         (
             &fact,
-            "(claim :app/nick :the demo.app/nick :as (option text))",
-            "(claim :app/nick :the demo.app/nick :as text)",
+            "(claim (:app/nick (option text)) :demo.app/nick)",
+            "(claim (:app/nick text) :demo.app/nick)",
             "app/nick",
         ),
         (
             &record,
-            "(claim :app/card :the demo.app/card :as {:name text :nick (option text)})",
-            "(claim :app/card :the demo.app/card :as {:name text :nick text})",
+            "(claim (:app/card {:name text :nick (option text)}) :demo.app/card)",
+            "(claim (:app/card {:name text :nick text}) :demo.app/card)",
             "nick",
         ),
     ] {
@@ -810,8 +810,8 @@ async fn a_key_is_left_out_only_where_its_claim_is_optional() -> Result<()> {
 async fn a_claim_of_an_optional_type_is_typed_as_one_of_the_type() -> Result<()> {
     let text = |kind: &str, term: &str| {
         format!(
-            "(claim :app/name :the demo.app/name :as text)\n\
-             (claim :app/nick :the demo.app/nick :as {kind})\n\
+            "(claim (:app/name text) :demo.app/name)\n\
+             (claim (:app/nick {kind}) :demo.app/nick)\n\
              (select (?p :app/name ?m :app/nick {term}))"
         )
     };
@@ -847,10 +847,10 @@ async fn a_claim_of_an_optional_type_is_typed_as_one_of_the_type() -> Result<()>
 async fn an_expansion_reads_an_optional_claim_by_its_mark() -> Result<()> {
     let text = |premises: &str| {
         format!(
-            "(claim :app/name :the demo.app/name :as text)\n\
-             (claim :app/nick :the demo.app/nick :as (option text))\n\
-             (claim :app/card :the demo.app/card :as {{:name text :nick (option text)}})\n\
-             (claim :app/shown :the demo.app/shown :as text)\n\
+            "(claim (:app/name text) :demo.app/name)\n\
+             (claim (:app/nick (option text)) :demo.app/nick)\n\
+             (claim (:app/card {{:name text :nick (option text)}}) :demo.app/card)\n\
+             (claim (:app/shown text) :demo.app/shown)\n\
              (deduce (?f :syntax-expansion* `(deduce (?p :app/shown ?n) {premises}))\n  \
              (?f :syntax-form `(app/show ?p ?n)))\n\
              (app/show ?who ?nick)"
@@ -891,10 +891,10 @@ async fn an_expansion_reads_an_optional_claim_by_its_mark() -> Result<()> {
 async fn a_mark_fits_a_claim_by_what_the_claim_says() -> Result<()> {
     let text = |kind: &str, fact: &str| {
         format!(
-            "(claim :app/name :the demo.app/name :as (option text))\n\
-             (claim :app/full :the demo.app/full :as text)\n\
-             (claim :app/tag* :the demo.app/tag :as text)\n\
-             (claim :app/card :the demo.app/card :as {{:name {kind} :nick (option text)}})\n\
+            "(claim (:app/name (option text)) :demo.app/name)\n\
+             (claim (:app/full text) :demo.app/full)\n\
+             (claim (:app/tag* text) :demo.app/tag)\n\
+             (claim (:app/card {{:name {kind} :nick (option text)}}) :demo.app/card)\n\
              (deduce (?f :syntax-expansion* `(assert {fact}))\n  \
              (?f :syntax-form `(app/person {{:who ?p :name ?name :nick (option ?nick)}})))\n\
              (app/person {{:who person:ada :name \"Ada\"}})"

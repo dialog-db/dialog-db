@@ -129,10 +129,10 @@ impl Random {
 async fn a_retracted_number_leaves_a_standing_recursion() -> Result<()> {
     for (kind, value) in [("integer", "2"), ("natural", "2"), ("float", "2.0")] {
         let mut replica = Replica::open(&format!(
-            "(claim :n/w* :the app.n/w :as {kind})
-(claim :n/z* :the app.n/z :as {kind})
-(claim :n/next* :the app.n/next :as entity)
-(claim :h/r* :the demo.h/r :as {kind})
+            "(claim (:n/w* {kind}) :app.n/w)
+(claim (:n/z* {kind}) :app.n/z)
+(claim (:n/next* entity) :app.n/next)
+(claim (:h/r* {kind}) :demo.h/r)
 (deduce (?t :h/r* ?x) (?t :n/w* ?x :in _))
 (deduce (?t :h/r* ?x) (?t :n/next* ?u :in _) (?u :h/r* ?x :in _) (?u :n/z* _ :in _))"
         ))
@@ -190,11 +190,11 @@ async fn a_standing_recursion_of_numbers_holds_what_is_read_anew() -> Result<()>
             ));
         }
         let text = format!(
-            "(claim :n/w* :the app.n/w :as {kind})
-(claim :n/v* :the app.n/v :as {kind})
-(claim :n/z* :the app.n/z :as {kind})
-(claim :n/next* :the app.n/next :as entity)
-(claim :h/r* :the demo.h/r :as {kind})
+            "(claim (:n/w* {kind}) :app.n/w)
+(claim (:n/v* {kind}) :app.n/v)
+(claim (:n/z* {kind}) :app.n/z)
+(claim (:n/next* entity) :app.n/next)
+(claim (:h/r* {kind}) :demo.h/r)
 {}",
             rules.join("\n")
         );

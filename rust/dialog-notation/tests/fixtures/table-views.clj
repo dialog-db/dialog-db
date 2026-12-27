@@ -30,7 +30,7 @@
 ; YAML 480-491.
 
 ; One sheet's row.
-(claim :table/sheet-row :the xyz.tonk.table.view/sheet-row :as {:html any})
+(claim (:table/sheet-row {:html any}) :xyz.tonk.table.view/sheet-row)
 
 (view/html (?s :table/sheet-row ?row)
   (?s :sheet/table ?table :sheet/name ?name :sheet/order ?order)
@@ -56,7 +56,7 @@
 ; GAP: an optional field, `data-style={style}`, as in table.clj. YAML 493.
 
 ; One cell's row.
-(claim :table/cell-row :the xyz.tonk.table.view/cell-row :as {:html any})
+(claim (:table/cell-row {:html any}) :xyz.tonk.table.view/cell-row)
 
 (view/html (?c :table/cell-row ?row)
   (?c :cell/sheet ?sheet :cell/at ?at :cell/content ?content)
@@ -69,7 +69,7 @@
                  :onclearcell (:table/clear-cell! {:cell ?c})}]))
 
 ; One sized column's row.
-(claim :table/column-row :the xyz.tonk.table.view/column-row :as {:html any})
+(claim (:table/column-row {:html any}) :xyz.tonk.table.view/column-row)
 
 (view/html (?k :table/column-row ?row)
   (?k :column/sheet ?sheet :column/at ?at :column/width ?width)
@@ -81,7 +81,7 @@
                  :onresizecolumn (:table/resize-column! {:column ?k :width .detail.width})}]))
 
 ; One sized row's row.
-(claim :table/rowsize-row :the xyz.tonk.table.view/rowsize-row :as {:html any})
+(claim (:table/rowsize-row {:html any}) :xyz.tonk.table.view/rowsize-row)
 
 (view/html (?r :table/rowsize-row ?row)
   (?r :row/sheet ?sheet :row/at ?at :row/height ?height)
@@ -96,7 +96,7 @@
 ; each, as the YAML's displays are. YAML 512-540.
 
 ; The live grid, and under it the four sets of rows it reads.
-(claim :table/ui :the xyz.tonk.table.view/ui :as {:html any})
+(claim (:table/ui {:html any}) :xyz.tonk.table.view/ui)
 
 (view/html (?t :table/ui ?ui)
   (?t :table/name ?name)
@@ -119,7 +119,7 @@
 ; the outer div and repeats the display inside it. YAML 543-549.
 
 ; Every workbook, each its page, in one directory.
-(claim :table/directory :the xyz.tonk.table.view/directory :as {:html any})
+(claim (:table/directory {:html any}) :xyz.tonk.table.view/directory)
 
 (view/html (tonk:table/directory :table/directory ?directory)
   (?t :table/ui {:html ?tables})

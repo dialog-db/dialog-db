@@ -16,21 +16,21 @@ use spellings::orders;
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 const CLAIMS: &str = r#"
-    (claim :c/n :the xyz.c/n :as integer)
-    (claim :c/m :the xyz.c/m :as integer)
-    (claim :c/f :the xyz.c/f :as float)
-    (claim :c/t :the xyz.c/t :as text)
-    (claim :c/tag :the xyz.c/tag :as entity)
-    (claim :c/any :the xyz.c/any :as any)
-    (claim :c/score* :the xyz.c/score :as integer)
-    (claim :out/n :the xyz.out/n :as integer)
-    (claim :out/t :the xyz.out/t :as text)
-    (claim :c/nick :the xyz.c/nick :as (option text))
-    (claim :c/pal :the xyz.c/pal :as (option entity))
-    (claim :c/alias :the xyz.c/alias :as (option text))
-    (claim :c/card :the xyz.c/card :as {:name text :nick (option text) :age (option integer)})
-    (claim :app/page :the xyz.app/page :as {:html any})
-    (claim :app/save :the xyz.app/save :as {:t text :n integer})"#;
+    (claim (:c/n integer) :xyz.c/n)
+    (claim (:c/m integer) :xyz.c/m)
+    (claim (:c/f float) :xyz.c/f)
+    (claim (:c/t text) :xyz.c/t)
+    (claim (:c/tag entity) :xyz.c/tag)
+    (claim (:c/any any) :xyz.c/any)
+    (claim (:c/score* integer) :xyz.c/score)
+    (claim (:out/n integer) :xyz.out/n)
+    (claim (:out/t text) :xyz.out/t)
+    (claim (:c/nick (option text)) :xyz.c/nick)
+    (claim (:c/pal (option entity)) :xyz.c/pal)
+    (claim (:c/alias (option text)) :xyz.c/alias)
+    (claim (:c/card {:name text :nick (option text) :age (option integer)}) :xyz.c/card)
+    (claim (:app/page {:html any}) :xyz.app/page)
+    (claim (:app/save {:t text :n integer}) :xyz.app/save)"#;
 
 /// What `document` is refused with: each refusal, and the part of the
 /// document it is said of, as it is written there.

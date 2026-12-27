@@ -14,12 +14,12 @@ use dialog_repository::Download;
 mod session;
 use session::Notebook;
 
-const CLAIMS: &str = "(claim :c/go :the xyz.c/go :as any)
-    (claim :c/v :the xyz.c/v :as any)
-    (claim :out/rule* :the xyz.out/rule :as any)
-    (claim :out/effect* :the xyz.out/effect :as any)
-    (claim :out/head* :the xyz.out/head :as any)
-    (claim :out/induce* :the xyz.out/induce :as any)";
+const CLAIMS: &str = "(claim (:c/go any) :xyz.c/go)
+    (claim (:c/v any) :xyz.c/v)
+    (claim (:out/rule* any) :xyz.out/rule)
+    (claim (:out/effect* any) :xyz.out/effect)
+    (claim (:out/head* any) :xyz.out/head)
+    (claim (:out/induce* any) :xyz.out/induce)";
 
 /// A value, and the kind its type is elected in.
 const VALUES: [(&str, &str); 10] = [
@@ -141,9 +141,9 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
             }
             for (from, to) in [("k/e", "k/x"), ("k/x", "k/e"), ("k/x", "k/y")] {
                 let mut text = String::from(
-                    "(claim :c/go :the xyz.c/go :as any) (claim :out/v* :the xyz.out/v :as any)
-                     (claim :k/e :the xyz.k/e :as any) (claim :k/x :the xyz.k/x :as any)
-                     (claim :k/y :the xyz.k/y :as any)
+                    "(claim (:c/go any) :xyz.c/go) (claim (:out/v* any) :xyz.out/v)
+                     (claim (:k/e any) :xyz.k/e) (claim (:k/x any) :xyz.k/x)
+                     (claim (:k/y any) :xyz.k/y)
                      (deduce (?x :k/e ?v) (?x :k/x ?v))
                      (deduce (?x :k/e ?v) (?x :k/y ?v))",
                 );
@@ -151,8 +151,7 @@ async fn it_elects_among_the_values_of_a_kind_where_a_rule_concludes() -> Result
                 for (at, term) in [first, second, one, other].into_iter().enumerate() {
                     let read = format!("(?t :k/e {term})");
                     for form in ["rule", "effect", "induce"] {
-                        text +=
-                            &format!("(claim :out/{form}{at}* :the xyz.out/{form}{at} :as any)");
+                        text += &format!("(claim (:out/{form}{at}* any) :xyz.out/{form}{at})");
                         selects.push(format!("(select (?t :out/{form}{at}* ?v))"));
                     }
                     text += &format!(

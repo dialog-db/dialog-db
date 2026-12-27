@@ -23,17 +23,17 @@ use session::Notebook;
 
 /// The claims every shape reads and writes.
 const CLAIMS: &str = r#"
-(claim :n/a :the xyz.n/a :as text)
-(claim :n/b :the xyz.n/b :as text)
-(claim :n/c :the xyz.n/c :as text)
-(claim :n/out :the xyz.n/out :as text)
-(claim :n/more :the xyz.n/more :as text)
-(claim :n/heard :the xyz.n/heard :as text)
-(claim :n/rank :the xyz.n/rank :as natural)
-(claim :n/pair :the xyz.n/pair :as {:x text :y text})
-(claim :n/go :the xyz.n/go :as {:x text})
-(claim :n/say :the xyz.n/say :as text)
-(claim :n/note :the xyz.n/note :as {:x text})
+(claim (:n/a text) :xyz.n/a)
+(claim (:n/b text) :xyz.n/b)
+(claim (:n/c text) :xyz.n/c)
+(claim (:n/out text) :xyz.n/out)
+(claim (:n/more text) :xyz.n/more)
+(claim (:n/heard text) :xyz.n/heard)
+(claim (:n/rank natural) :xyz.n/rank)
+(claim (:n/pair {:x text :y text}) {:the :xyz.n/pair})
+(claim (:n/go {:x text}) {:the :xyz.n/go})
+(claim (:n/say text) {:the :xyz.n/say})
+(claim (:n/note {:x text}) {:the :xyz.n/note})
 "#;
 
 /// A shape: what it is called, the ways it is written, and the rules
@@ -394,7 +394,7 @@ async fn it_answers_through_the_rules_an_older_build_stored() -> Result<()> {
     // Written again by this build, each is the rule that is stored.
     let stored = "(select (?rule :rule/source* ?body))";
     notebook
-        .submit("(claim :rule/source* :the dialog.rule/source :as any)")
+        .submit("(claim (:rule/source* any) :dialog.rule/source)")
         .await?;
     let before = notebook.submit(stored).await?.0;
     assert_eq!(before.len(), STORED.len());

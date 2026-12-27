@@ -24,7 +24,7 @@ use session::Notebook;
 
 /// Two things, one of size 3 and one of size 30.
 const SIZES: &str = r#"
-    (claim :thing/size :the xyz.thing/size :as integer)
+    (claim (:thing/size integer) :xyz.thing/size)
     (assert (thing:a :thing/size 3))
     (assert (thing:b :thing/size 30))
 "#;
@@ -246,9 +246,9 @@ fn it_installs_one_rule_of_definitions_apart_only_by_a_redundant_chain() -> Resu
 /// The rule of `definition`, beside claims of a todo's title and count
 /// and a configured layer, or the first refusal.
 fn layered(definition: &str) -> Result<Vec<DeductiveRule>, Error> {
-    let claims = "(claim :todo/title :the app.todo/title :as text)
-(claim :todo/count :the app.todo/count :as natural)
-(claim :app/layer :the app.cfg/layer :as entity)";
+    let claims = "(claim (:todo/title text) :app.todo/title)
+(claim (:todo/count natural) :app.todo/count)
+(claim (:app/layer entity) :app.cfg/layer)";
     let checked = check(
         &Analyzer::new().map_err(|error| Error::Refused(format!("{error}")))?,
         &format!("{claims}\n{definition}"),

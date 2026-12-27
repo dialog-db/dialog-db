@@ -18,29 +18,29 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/f2 :the xyz.src/f2 :as float)
-(claim :src/f :the xyz.src/f :as float)
-(claim :src/g :the xyz.src/g :as float)
-(claim :src/f3 :the xyz.src/f3 :as float)
-(claim :src/n :the xyz.src/n :as natural)
-(claim :src/n8 :the xyz.src/n8 :as natural8)
-(claim :dst/n8 :the xyz.dst/n8 :as natural8)
-(claim :x/rec8 :the xyz.x/rec8 :as {:a natural8 :b text})
-(claim :x/keyed8 :the xyz.x.keyed8 :as {text natural8})
-(claim :app/r8 :the xyz.app/r8 :as {:r natural8 :t text})
-(claim :src/any :the xyz.src/any :as any)
-(claim :src/t :the xyz.src/t :as text)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/any :the xyz.dst/any :as any)
-(claim :dst/f :the xyz.dst/f :as float)
-(claim :x/rec :the xyz.x/rec :as {:a float :b text})
-(claim :x/keyed :the xyz.x.keyed :as {text float})
-(claim :x/r :the xyz.x/r :as {:a natural :b text})
-(claim :p/a :the xyz.p/a :as float)
-(claim :hit/a :the xyz.hit/a :as natural)
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/r :the xyz.app/r :as {:r float :t text})"#;
+(claim (:src/f2 float) :xyz.src/f2)
+(claim (:src/f float) :xyz.src/f)
+(claim (:src/g float) :xyz.src/g)
+(claim (:src/f3 float) :xyz.src/f3)
+(claim (:src/n natural) :xyz.src/n)
+(claim (:src/n8 natural8) :xyz.src/n8)
+(claim (:dst/n8 natural8) :xyz.dst/n8)
+(claim (:x/rec8 {:a natural8 :b text}) :xyz.x/rec8)
+(claim (:x/keyed8 {text natural8}) :xyz.x.keyed8)
+(claim (:app/r8 {:r natural8 :t text}) :xyz.app/r8)
+(claim (:src/any any) :xyz.src/any)
+(claim (:src/t text) :xyz.src/t)
+(claim (:dst/f2 float) :xyz.dst/f2)
+(claim (:dst/any any) :xyz.dst/any)
+(claim (:dst/f float) :xyz.dst/f)
+(claim (:x/rec {:a float :b text}) :xyz.x/rec)
+(claim (:x/keyed {text float}) :xyz.x.keyed)
+(claim (:x/r {:a natural :b text}) :xyz.x/r)
+(claim (:p/a float) :xyz.p/a)
+(claim (:hit/a natural) :xyz.hit/a)
+(claim (:app/title text) :xyz.app/title)
+(claim (:app/page {:html any}) :xyz.app/page)
+(claim (:app/r {:r float :t text}) :xyz.app/r)"#;
 
 /// The refusals of `document` checked after [`CLAIMS`], views drawn by
 /// the html policies.
@@ -142,7 +142,7 @@ async fn it_refuses_a_declared_wider_number_into_a_sized_field_on_every_path() -
         "(deduce (?p :dst/n8 ?y) (?p :src/n ?n) (?p :src/f ?x) \
          ({:of ?n :by 2} math-quotient ?q) ({:of ?q :with ?x} math-sum ?y))",
         "(deduce (?p :dst/n8 ?x) (?p :src/any ?x) (?p :src/n ?x))",
-        "(claim :c/v :the app.c/v :as {:f natural}) (concept (?p :c/v {:f ?x}) (?p :src/n ?x)) \
+        "(claim (:c/v {:f natural}) :app.c/v) (concept (?p :c/v {:f ?x}) (?p :src/n ?x)) \
          (deduce (?p :dst/n8 ?y) (?p :c/v {:f ?y}))",
         r#"(view/html (?p :app/page [:button {:onclick (:app/r8! {:r ?y :t "a"})} "go"])
              (?p :src/n ?x) (?y = ?x))"#,

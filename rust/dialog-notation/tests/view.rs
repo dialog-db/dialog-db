@@ -33,19 +33,19 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 /// A list with a name, and its to-dos, each with a title and a state,
 /// and the claims a view reads them by.
 const CONCEPTS: &str = r#"
-    (claim :list/name :the xyz.list/name :as text)
-    (claim :todo/list :the xyz.todo/list :as entity)
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/state :the xyz.todo/state :as [:open :done])"#;
+    (claim (:list/name text) :xyz.list/name)
+    (claim (:todo/list entity) :xyz.todo/list)
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/state [:open :done]) :xyz.todo/state)"#;
 
 /// The card of a list: its name, and an item a to-do, each a view of its
 /// own, the card placing each item in a repeat.
 const CARD: &str = r#"
-    (claim :todo/item :the app.todo/item :as {:html any})
+    (claim (:todo/item {:html any}) :app.todo/item)
     (view/html (?t :todo/item ?item)
       (?t :todo/title ?title :todo/state ?s)
       (?item = [:li {:class ?s} ?title]))
-    (claim :list/card :the app.list/card :as {:html any})
+    (claim (:list/card {:html any}) :app.list/card)
     (view/html (?l :list/card ?card)
       (?l :list/name ?name)
       (?t :todo/list ?l)
@@ -648,13 +648,13 @@ async fn it_evaluates_each_level_of_the_card_whole_once() -> Result<()> {
 
 /// Tasks with a title, and tags of many values, and the claims a view reads them by.
 const TASKS: &str = r#"
-    (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)"#;
+    (claim (:task/title text) :xyz.task/title)
+    (claim (:task/tag* text) {:the :xyz.task/tag :cardinality :many})"#;
 
 /// The row takes all its tags, a chip each, in a repeat: none is no
 /// chip, and the row stays.
 const TAGGED: &str = r#"
-    (claim :task/row :the app.task/row :as {:html any})
+    (claim (:task/row {:html any}) :app.task/row)
     (view/html (?t :task/row ?row)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
@@ -662,7 +662,7 @@ const TAGGED: &str = r#"
 
 /// A row for each tag, the tag shown outside a repeat.
 const FLAT: &str = r#"
-    (claim :task/flat :the app.task/flat :as {:html any})
+    (claim (:task/flat {:html any}) :app.task/flat)
     (view/html (?t :task/flat ?row)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
@@ -809,18 +809,18 @@ async fn it_drives_a_view_with_a_collected_part_as_the_layers_do() -> Result<()>
 /// A board of lists, its lists each a card of lines, each line with its
 /// chips: a view nested two levels below its root.
 const BOARD: &str = r#"
-    (claim :task/list :the xyz.task/list :as entity)
-    (claim :task/title :the xyz.task/title :as text)
-    (claim :task/tag* :the xyz.task/tag :as text)
-    (claim :shelf/name :the xyz.shelf/name :as text)"#;
+    (claim (:task/list entity) :xyz.task/list)
+    (claim (:task/title text) :xyz.task/title)
+    (claim (:task/tag* text) {:the :xyz.task/tag :cardinality :many})
+    (claim (:shelf/name text) :xyz.shelf/name)"#;
 
 const BOARD_VIEWS: &str = r#"
-    (claim :task/line :the app.task/line :as {:html any})
+    (claim (:task/line {:html any}) :app.task/line)
     (view/html (?t :task/line ?line)
       (?t :task/title ?title)
       (?t :task/tag* ?g)
       (?line = [:li ?title ... #{[:span {:class "tag"} ?g]}]))
-    (claim :shelf/card :the app.shelf/card :as {:html any})
+    (claim (:shelf/card {:html any}) :app.shelf/card)
     (view/html (?l :shelf/card ?card)
       (?l :shelf/name ?name)
       (?t :task/list ?l)
@@ -891,7 +891,7 @@ async fn it_maintains_a_view_nested_two_levels_deep() -> Result<()> {
 
 /// The list card with a count of what is open, and an item a to-do.
 const SUMMARY: &str = r#"
-    (claim :list/summary :the app.list/summary :as {:html any})
+    (claim (:list/summary {:html any}) :app.list/summary)
     (view/html (?l :list/summary ?card)
       (?l :list/name ?name)
       (?t :todo/list ?l :todo/state :open)
@@ -942,7 +942,7 @@ async fn it_shows_a_count_in_a_view() -> Result<()> {
 #[dialog_common::test]
 async fn it_counts_in_a_concepts_field() -> Result<()> {
     const OPEN: &str = r#"
-        (claim :list/open :the app.list/open :as {:n any})
+        (claim (:list/open {:n any}) :app.list/open)
         (concept (?l :list/open {:n (count ?open)})
           (?l :list/name _)
           (?open :todo/list ?l :todo/state :open))"#;
@@ -1263,7 +1263,7 @@ async fn it_renames_a_sheet_through_the_tables_page() -> Result<()> {
 #[dialog_common::test]
 async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
     let link = r##"
-        (claim :list/link :the app.list/link :as {:html any})
+        (claim (:list/link {:html any}) :app.list/link)
         (view/html (?l :list/link ?link)
           (?l :list/name ?name)
           (?link = [:a {:href ["/lists/" ?name "#top"] :class "list"} ?name]))"##;
@@ -1291,7 +1291,7 @@ async fn it_joins_the_parts_of_an_attribute_written_as_a_list() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_markup_that_collects_a_query_no_document_defines() {
     let board = r#"
-        (claim :list/board :the app.list/board :as {:html any})
+        (claim (:list/board {:html any}) :app.list/board)
         (view/html (?l :list/board ?board)
           (?l :list/name ?name)
           (?t :todo/list ?l)
@@ -1349,8 +1349,8 @@ type Refuses = fn(&Error) -> bool;
 #[dialog_common::test]
 async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
     let command = r#"
-        (claim :todo/toggle :the app.todo/toggle :as {:todo entity})
-        (claim :list/x :the app.list/x :as {:html any})"#;
+        (claim (:todo/toggle {:todo entity}) :app.todo/toggle)
+        (claim (:list/x {:html any}) :app.list/x)"#;
     let cases: [(&str, Refuses); 5] = [
         (
             "(view/html todo :row [:li ?title] (?t :todo/title ?title))",
@@ -1402,7 +1402,7 @@ async fn it_refuses_what_a_view_may_not_say() -> Result<()> {
 /// the word written.
 #[dialog_common::test]
 fn a_view_in_a_template_is_what_any_other_word_is() -> Result<()> {
-    let command = "(claim :list/x :the app.list/x :as {:html any})";
+    let command = "(claim (:list/x {:html any}) :app.list/x)";
     let outcome = |word: &str, template: &str| -> (usize, Vec<String>) {
         let template = template.replace("WORD", word);
         let text = format!(
@@ -1467,7 +1467,7 @@ async fn a_document_may_define_a_macro_named_app_view() -> Result<()> {
     let mut notebook = Notebook::open().await?;
     let (report, diagnostics) = notebook
         .submit(
-            r#"(claim :card/title :the xyz.card/title :as text)
+            r#"(claim (:card/title text) :xyz.card/title)
                (deduce {:when #{(?f :syntax-form `(app/view ?head ?premise))}
                         :assert #{(?f :syntax-expansion* `(concept ?head ?premise))}
                         :name :app/view})
@@ -1529,20 +1529,20 @@ fn it_measures_how_far_the_notebook_and_the_table_get() -> Result<()> {
 
 /// To-dos with a title and authors of many values, and the claims a view reads them by.
 const AUTHORS: &str = r#"
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)"#;
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/author* text) {:the :xyz.todo/author :cardinality :many})"#;
 
 /// Each view holding the author in its own markup, in a repeat.
 const AUTHORED: &str = r#"
     ; Only the span holds the author: the span repeats.
-    (claim :todo/byline :the app.todo/byline :as {:html any})
+    (claim (:todo/byline {:html any}) :app.todo/byline)
     (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
       (?line = [:li ?title ... #{[:span ?name]}]))
 
     ; The li holds it too, in an attribute: the li repeats.
-    (claim :todo/each :the app.todo/each :as {:html any})
+    (claim (:todo/each {:html any}) :app.todo/each)
     (view/html (?t :todo/each ?line)
       (?t :todo/title _)
       (?t :todo/title ?title)
@@ -1550,7 +1550,7 @@ const AUTHORED: &str = r#"
       (?line = [:ul ... #{[:li {:data-for ?name} ?title [:span ?name]]}]))
 
     ; Two places apart hold it: each repeats, the li once.
-    (claim :todo/apart :the app.todo/apart :as {:html any})
+    (claim (:todo/apart {:html any}) :app.todo/apart)
     (view/html (?t :todo/apart ?line)
       (?t :todo/title _)
       (?t :todo/author* ?name)
@@ -1714,14 +1714,14 @@ async fn it_renders_the_same_for_both_orders_of_the_author_rows() -> Result<()> 
 /// values, and the claims a view reads them by, the label's of many
 /// values and the title's of one.
 const PEOPLE: &str = r#"
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/by* :the xyz.todo/by :as entity)
-    (claim :person/name :the xyz.person/name :as text)
-    (claim :todo/label* :the xyz.todo/label :as text)"#;
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/by* entity) {:the :xyz.todo/by :cardinality :many})
+    (claim (:person/name text) :xyz.person/name)
+    (claim (:todo/label* text) {:the :xyz.todo/label :cardinality :many})"#;
 
 const PEOPLE_VIEWS: &str = r#"
     ; The author is another entity, and the span shows its name.
-    (claim :todo/credits :the app.todo/credits :as {:html any})
+    (claim (:todo/credits {:html any}) :app.todo/credits)
     (view/html (?t :todo/credits ?line)
       (?t :todo/title ?title)
       (?t :todo/by* ?a)
@@ -1729,7 +1729,7 @@ const PEOPLE_VIEWS: &str = r#"
       (?line = [:li ?title ... #{[:span ?name]}]))
 
     ; A label read by its claim of many values.
-    (claim :todo/labels :the app.todo/labels :as {:html any})
+    (claim (:todo/labels {:html any}) :app.todo/labels)
     (view/html (?t :todo/labels ?line)
       (?t :todo/title ?title)
       (?t :todo/label* ?label)
@@ -1739,7 +1739,7 @@ const PEOPLE_VIEWS: &str = r#"
     (concept (?t :todo/top-label {:label (max ?label)})
       (?t :todo/title _)
       (?t :todo/label* ?label))
-    (claim :todo/top :the app.todo/top :as {:html any})
+    (claim (:todo/top {:html any}) :app.todo/top)
     (view/html (?t :todo/top ?line)
       (?t :todo/title ?title)
       (?t :todo/top-label {:label ?label})
@@ -1871,12 +1871,12 @@ async fn it_shows_one_value_of_a_field_read_by_max() -> Result<()> {
 /// read: `(min ?label)` and `(max ?label)` in a read term elect one value
 /// a subject, so the label is determined by the todo and shown once.
 const ELECTED: &str = r#"
-    (claim :todo/least :the app.todo/least :as {:html any})
+    (claim (:todo/least {:html any}) :app.todo/least)
     (view/html (?t :todo/least ?line)
       (?t :todo/title ?title)
       (?t :todo/label* (min ?label))
       (?line = [:li ?title [:em ?label]]))
-    (claim :todo/greatest :the app.todo/greatest :as {:html any})
+    (claim (:todo/greatest {:html any}) :app.todo/greatest)
     (view/html (?t :todo/greatest ?line)
       (?t :todo/title ?title)
       (?t :todo/label* (max ?label))
@@ -1925,7 +1925,7 @@ async fn it_shows_one_value_of_a_field_read_in_the_view_by_max() -> Result<()> {
 #[dialog_common::test]
 async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
     let whole = r#"
-        (claim :list/x :the app.list/x :as {:html any})
+        (claim (:list/x {:html any}) :app.list/x)
         (concept (?l :list/every {:todos [... #{?t}]}) (?l :list/name _) (?t :todo/list ?l))
         (view/html (?l :list/x ?x) (?l :list/every {:todos ?all}) (?x = [:ul ?all]))"#;
     let refused = refusal(&[CONCEPTS], whole);
@@ -1958,12 +1958,12 @@ async fn it_refuses_the_whole_of_a_read_put_in_markup() -> Result<()> {
 #[dialog_common::test]
 async fn it_moves_a_row_whose_lists_change_in_the_same_commit() -> Result<()> {
     let document = r#"
-        (claim :s/title :the xyz.s/title :as text)
-        (claim :s/has* :the xyz.s/has :as entity)
-        (claim :s/to* :the xyz.s/to :as entity)
-        (claim :s/block* :the xyz.s/block :as entity)
-        (claim :s/log :the xyz.s.log :as {text entity})
-        (claim :s/view :the xyz.s/view :as {:html any})"#;
+        (claim (:s/title text) {:the :xyz.s/title :cardinality :one})
+        (claim (:s/has* entity) :xyz.s/has)
+        (claim (:s/to* entity) :xyz.s/to)
+        (claim (:s/block* entity) :xyz.s/block)
+        (claim (:s/log {text entity}) {:the :xyz.s.log :cardinality :one})
+        (claim (:s/view {:html any}) {:the :xyz.s/view})"#;
     let cases = [
         // One of a second list of the row leaves.
         (

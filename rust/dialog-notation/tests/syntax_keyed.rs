@@ -224,14 +224,12 @@ fn it_counts_the_forms_that_have_keyword_pairs() -> Result<()> {
          of_those_apply_a_word={worded} a_keyword_twice={twice}"
     );
     // Every call with pairs is a fact, `(?e :name ?n)`: a keyword and its
-    // value after a subject that is no word. Or it is a claim, which names
-    // its parts, `(claim :a/b :the x.a/b :as text)`: the forms with pairs of
-    // their own, and the calls that apply a word. What is said of a form,
+    // value after a subject that is no word. What is said of a form,
     // `@name :app/flip`, is no part of the call. The `(option …)` around
     // a key a form may leave out is a call too.
     assert_eq!(
         (tops, top_paired, all, paired, worded, twice),
-        (381, 168, 1337, 679, 168, 0)
+        (381, 0, 1505, 511, 0, 0)
     );
     Ok(())
 }

@@ -41,13 +41,13 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 type Repository = dialog_repository::Repository<dialog_credentials::Credential>;
 
-const CLAIMS: &str = r#"(claim :c/done :the app.c/done :as text)
-(claim :c/note :the app.c/note :as text)
-(claim :o/v* :the app.o/v :as text)
-(claim :o/hold :the app.o/hold :as boolean)
-(claim :o/tag* :the app.o/tag :as text)
-(claim :o/out* :the app.o/out :as text)
-(claim :o/count :the app.o/count :as integer)
+const CLAIMS: &str = r#"(claim (:c/done text) :app.c/done)
+(claim (:c/note text) :app.c/note)
+(claim (:o/v* text) :app.o/v)
+(claim (:o/hold boolean) :app.o/hold)
+(claim (:o/tag* text) :app.o/tag)
+(claim (:o/out* text) :app.o/out)
+(claim (:o/count integer) :app.o/count)
 (concept (?t :c/ready {:done ?d :note ?n}) (?t :c/done ?d) (?t :c/note ?n))
 (concept (?t :o/open* ?v) (?t :o/v* ?v) (unless (?t :o/hold true)))"#;
 
@@ -470,10 +470,10 @@ async fn fires_when_the_second_of_two_comes<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let claims = "(claim :order/paid :the app.order/paid :as boolean)
-        (claim :order/address :the app.order/address :as text)
-        (claim :order/shipping :the app.order/shipping :as text)
-        (claim :order/shipped :the app.order/shipped :as integer)";
+    let claims = "(claim (:order/paid boolean) :app.order/paid)
+        (claim (:order/address text) :app.order/address)
+        (claim (:order/shipping text) :app.order/shipping)
+        (claim (:order/shipped integer) :app.order/shipped)";
     let on_paid = "(effect (?x :order/paid true) @name :app/ship
   (?x :order/address ?a)
   (assert (?x :order/shipping ?a)))";
@@ -639,7 +639,7 @@ where
         ("(?x :o/any* ?k :in _)", "app.o/tag"),
     ];
     let derives =
-        "(claim :o/any* :the app.o/any :as text)\n(deduce (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
+        "(claim (:o/any* text) :app.o/any)\n(deduce (?t :o/any* ?v) (?t :o/tag* ?v :in _))";
     for (head, the) in heads {
         for ours in ["none", "before", "after", "both"] {
             let case = format!("{head}, this replica writes the layer: {ours}");
@@ -739,8 +739,8 @@ where
 {
     use dialog_corpus::{Cardinality, Update as _, Value};
     use dialog_repository::{LayerDeclaration, LayerType};
-    let claims = "(claim :m/text :the app.m/v :as text)
-        (claim :o/any :the app.o/any :as text)
+    let claims = "(claim (:m/text text) :app.m/v)
+        (claim (:o/any text) :app.o/any)
         (deduce (?t :o/any ?v) (?t :m/text ?v :in _))";
     let written = |is: &str| Value::String(is.into());
     for head in ["(?x :m/text ?k :in _)", "(?x :o/any ?k :in _)"] {
@@ -826,7 +826,7 @@ async fn fires_as_a_pull_retracts_a_rule<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let claims = "(claim :o/blocked :the app.o/blocked :as text)";
+    let claims = "(claim (:o/blocked text) :app.o/blocked)";
     let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
     let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
@@ -877,7 +877,7 @@ async fn fires_as_a_pull_installs_a_rule<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let claims = "(claim :o/blocked :the app.o/blocked :as text)";
+    let claims = "(claim (:o/blocked text) :app.o/blocked)";
     let effect = "(effect (?x :o/blocked ?k) @name :app/blocked (assert (?x :o/out* ?k)))";
     let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
     let both = "(deduce (?t :o/blocked ?v) (?t :c/note ?v) (?t :o/v* ?v))";
@@ -1067,7 +1067,7 @@ async fn answers_with_a_rule_the_commit_retracts<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let claims = "(claim :o/blocked :the app.o/blocked :as text)";
+    let claims = "(claim (:o/blocked text) :app.o/blocked)";
     let noted = "(deduce (?t :o/blocked ?v) (?t :c/note ?v))";
     let done = "(deduce (?t :o/blocked ?v) (?t :c/done ?v))";
     let free = r#"(concept (?t :o/free* ?v) (?t :o/v* ?v) (unless (?t :o/blocked "blk")))
@@ -1161,8 +1161,7 @@ async fn reads_the_newer_side_until_they_merge<S: PeerSpace + 'static>(
 where
     Peer<S, Session>: Writer,
 {
-    let derived =
-        "(claim :o/any* :the app.o/any :as text)\n(deduce (?t :o/any* ?v) (?t :c/done ?v))";
+    let derived = "(claim (:o/any* text) :app.o/any)\n(deduce (?t :o/any* ?v) (?t :c/done ?v))";
     for head in ["(?x :c/done ?k :in _)", "(?x :o/any* ?k :in _)"] {
         // Either replica's side of the layer the newer. The side with more
         // commits is, by far enough: with about as many on each, the hash of

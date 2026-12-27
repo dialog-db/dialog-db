@@ -15,12 +15,12 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :a/any :the xyz.a/any :as any)
-(claim :r/f2 :the xyz.r/f2 :as float)
-(claim :one/f2 :the xyz.one/f2 :as float)
-(claim :k/t :the xyz.k/t :as text)
-(claim :a/n :the xyz.a/n :as natural)
-(claim :a/i :the xyz.a/i :as integer)"#;
+(claim (:a/any any) :xyz.a/any)
+(claim (:r/f2 float) :xyz.r/f2)
+(claim (:one/f2 float) :xyz.one/f2)
+(claim (:k/t text) :xyz.k/t)
+(claim (:a/n natural) :xyz.a/n)
+(claim (:a/i integer) :xyz.a/i)"#;
 
 /// The subject of each row, `(x:1 :a/any 0.1)`'s `x:1`.
 fn subjects(rows: &[String]) -> BTreeSet<String> {
@@ -114,12 +114,12 @@ async fn it_joins_through_a_rule_whose_variable_is_not_named_as_its_field() -> R
             vec!["y:1", "y:2"],
         ),
         (
-            "(claim :hit/v :the xyz.hit/v :as any) (deduce (?p :hit/v ?r) (?p :a/any ?r))",
+            "(claim (:hit/v any) :xyz.hit/v) (deduce (?p :hit/v ?r) (?p :a/any ?r))",
             "(select (?q :r/f2 ?v) (?p :hit/v ?v))",
             vec!["y:1", "y:2"],
         ),
         (
-            "(claim :hit/v :the xyz.hit/v :as any) (deduce (?p :hit/v ?r) (?p :a/any ?r))",
+            "(claim (:hit/v any) :xyz.hit/v) (deduce (?p :hit/v ?r) (?p :a/any ?r))",
             "(select (?p :hit/v ?v) (?q :r/f2 ?v))",
             vec!["x:2", "x:4"],
         ),

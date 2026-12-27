@@ -26,10 +26,10 @@ const LISTS: &str = include_str!("fixtures/paged-query-lists.clj");
 /// A to-do's title, its authors, and two views: the authors under the
 /// title, and the authors twice under one `li`, two sibling repeats.
 const AUTHORED: &str = r#"
-    (claim :todo/title :the xyz.todo/title :as text)
-    (claim :todo/author* :the xyz.todo/author :as text)
-    (claim :todo/byline :the xyz.todo/byline :as {:html any})
-    (claim :todo/apart :the xyz.todo/apart :as {:html any})
+    (claim (:todo/title text) :xyz.todo/title)
+    (claim (:todo/author* text) :xyz.todo/author)
+    (claim (:todo/byline {:html any}) :xyz.todo/byline)
+    (claim (:todo/apart {:html any}) :xyz.todo/apart)
     (view/html (?t :todo/byline ?line)
       (?t :todo/title ?title)
       (?t :todo/author* ?name)
@@ -237,9 +237,9 @@ async fn it_frames_one_state_when_a_commit_lands_between_two_chains() -> Result<
 #[dialog_common::test]
 fn it_refuses_a_hole_the_rows_key_does_not_settle() -> Result<()> {
     const CROSSED: &str = r#"
-        (claim :todo/title :the xyz.todo/title :as text)
-        (claim :list/name :the xyz.list/name :as text)
-        (claim :todo/crossed :the xyz.todo/crossed :as {:html any})
+        (claim (:todo/title text) :xyz.todo/title)
+        (claim (:list/name text) :xyz.list/name)
+        (claim (:todo/crossed {:html any}) :xyz.todo/crossed)
         (view/html (?t :todo/crossed ?line)
           (?t :todo/title ?title)
           (?l :list/name ?name)
@@ -353,10 +353,10 @@ async fn it_shows_an_overlay_write_in_the_next_frame() -> Result<()> {
 #[dialog_common::test]
 async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
     const PAGE: &str = r#"
-        (claim :site/at :the xyz.site/at :as entity)
-        (claim :doc/title :the xyz.doc/title :as text)
-        (claim :doc/ui :the xyz.doc/ui :as {:html any})
-        (claim :site/page :the xyz.site/page :as {:html any})
+        (claim (:site/at entity) :xyz.site/at)
+        (claim (:doc/title text) :xyz.doc/title)
+        (claim (:doc/ui {:html any}) :xyz.doc/ui)
+        (claim (:site/page {:html any}) :xyz.site/page)
         (view/html (?d :doc/ui ?v)
           (?d :doc/title ?t)
           (?v = [:article ?t]))
@@ -397,14 +397,14 @@ async fn it_sets_the_page_of_a_site_gone_to_another_document() -> Result<()> {
 /// place both blocks". A block is inserted between two positions at
 /// one `position` makes.
 const ORDER: &str = r#"
-    (claim :notebook/name :the xyz.example.notebook/name :as text)
-    (claim :notebook/blocks* :the xyz.example.notebook :as {position entity})
-    (claim :notebook/insert :the xyz.example.notebook/insert
-      :as {:notebook entity :block entity :after text :before text})
+    (claim (:notebook/name text) :xyz.example.notebook/name)
+    (claim (:notebook/blocks* {position entity}) :xyz.example.notebook)
+    (claim (:notebook/insert {:notebook entity :block entity :after text :before text})
+      :xyz.example.notebook/insert)
     (induce {:when   #{(_ :notebook/insert! {:notebook ?n :block ?b :after ?lo :before ?hi})
                        ({:member ?b :after ?lo :before ?hi} position ?at)}
              :assert #{(?n :notebook/blocks* {?at ?b})}})
-    (claim :notebook/order :the xyz.example.notebook/order :as {:html any})
+    (claim (:notebook/order {:html any}) :xyz.example.notebook/order)
     (view/html (?n :notebook/order ?h)
       (?n :notebook/name _)
       (?n :notebook/blocks* {?k ?b})
@@ -778,9 +778,9 @@ async fn it_folds_a_shared_level_once_per_sibling_chain() -> Result<()> {
 /// which the `span` inside the account's `li` mentions, in its text and
 /// in an attribute.
 const ACCOUNTS: &str = r#"
-    (claim :account/name :the xyz.account/name :as text)
-    (claim :account/retired-at :the xyz.account/retired-at :as text)
-    (claim :account/row :the xyz.account/row :as {:html any})
+    (claim (:account/name text) :xyz.account/name)
+    (claim (:account/retired-at text) :xyz.account/retired-at)
+    (claim (:account/row {:html any}) :xyz.account/row)
     (view/html (?a :account/row ?row)
       (?a :account/name ?n :account/retired-at (option ?r))
       (?row = [:li ?n [:span {:title ?r} ?r]]))"#;
@@ -840,7 +840,7 @@ async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()>
     for (year, lines) in [("1999", 0), ("2026", 1)] {
         let text = format!(
             "{ACCOUNTS}\n\
-             (claim :account/then :the xyz.account/then :as {{:html any}})\n\
+             (claim (:account/then {{:html any}}) :xyz.account/then)\n\
              (view/html (?a :account/then ?row)\n  \
                (?a :account/name ?n :account/retired-at \"{year}\")\n  \
                (?row = [:li ?n]))\n\
@@ -858,11 +858,11 @@ async fn it_draws_no_row_its_read_says_a_value_of_that_is_absent() -> Result<()>
 /// A notebook's blocks, each with a required label and an optional tag:
 /// an optional field of an entity a many-valued read reaches.
 const BLOCKS: &str = r#"
-    (claim :nb/name :the xyz.nb/name :as text)
-    (claim :nb/block* :the xyz.nb/block :as entity)
-    (claim :blk/label :the xyz.blk/label :as text)
-    (claim :blk/tag :the xyz.blk/tag :as text)
-    (claim :nb/item :the xyz.nb/item :as {:html any})
+    (claim (:nb/name text) :xyz.nb/name)
+    (claim (:nb/block* entity) :xyz.nb/block)
+    (claim (:blk/label text) :xyz.blk/label)
+    (claim (:blk/tag text) :xyz.blk/tag)
+    (claim (:nb/item {:html any}) :xyz.nb/item)
     (view/html (?n :nb/item ?item)
       (?n :nb/name _)
       (?n :nb/block* ?b)
@@ -945,7 +945,7 @@ async fn it_draws_the_row_its_outermost_element_mentions_an_optional_field_of_on
 fn tagged(element: &str) -> String {
     format!(
         "{BLOCKS}\n\
-         (claim :nb/tagged :the xyz.nb/tagged :as {{:html any}})\n\
+         (claim (:nb/tagged {{:html any}}) :xyz.nb/tagged)\n\
          (view/html (?n :nb/tagged ?item)\n  \
            (?n :nb/name _)
       (?n :nb/block* ?b)\n  \
@@ -1056,11 +1056,11 @@ async fn it_leaves_out_the_element_an_absent_optional_field_is_an_attribute_of()
 /// A notebook's blocks, each with notes, a many-valued field that may be
 /// empty, shown in a repeat inside the block's element.
 const NOTED: &str = r#"
-    (claim :nb/name :the xyz.nb/name :as text)
-    (claim :nb/block* :the xyz.nb/block :as entity)
-    (claim :blk/label :the xyz.blk/label :as text)
-    (claim :blk/note* :the xyz.blk/note :as text)
-    (claim :nb/noted :the xyz.nb/noted :as {:html any})
+    (claim (:nb/name text) :xyz.nb/name)
+    (claim (:nb/block* entity) :xyz.nb/block)
+    (claim (:blk/label text) :xyz.blk/label)
+    (claim (:blk/note* text) :xyz.blk/note)
+    (claim (:nb/noted {:html any}) :xyz.nb/noted)
     (view/html (?n :nb/noted ?item)
       (?n :nb/name _)
       (?n :nb/block* ?b)

@@ -17,19 +17,19 @@ mod session;
 use session::Notebook;
 
 const CLAIMS: &str = r#"
-(claim :src/n :the xyz.src/n :as natural)
-(claim :src/i :the xyz.src/i :as integer)
-(claim :src/f2 :the xyz.src/f2 :as float)
-(claim :dst/n :the xyz.dst/n :as natural)
-(claim :dst/f :the xyz.dst/f :as float)
-(claim :dst/f2 :the xyz.dst/f2 :as float)
-(claim :dst/any :the xyz.dst/any :as any)
-(claim :x/rec :the xyz.x/rec :as {:a float :b text})
-(claim :x/keyed :the xyz.x.keyed :as {text float})
-(claim :x/pair :the xyz.x/pair :as {:a any :b any})
-(claim :app/title :the xyz.app/title :as text)
-(claim :app/page :the xyz.app/page :as {:html any})
-(claim :app/f2 :the xyz.app/f2 :as {:n float})"#;
+(claim (:src/n natural) :xyz.src/n)
+(claim (:src/i integer) :xyz.src/i)
+(claim (:src/f2 float) :xyz.src/f2)
+(claim (:dst/n natural) :xyz.dst/n)
+(claim (:dst/f float) :xyz.dst/f)
+(claim (:dst/f2 float) :xyz.dst/f2)
+(claim (:dst/any any) :xyz.dst/any)
+(claim (:x/rec {:a float :b text}) :xyz.x/rec)
+(claim (:x/keyed {text float}) :xyz.x.keyed)
+(claim (:x/pair {:a any :b any}) :xyz.x/pair)
+(claim (:app/title text) :xyz.app/title)
+(claim (:app/page {:html any}) :xyz.app/page)
+(claim (:app/f2 {:n float}) :xyz.app/f2)"#;
 
 fn refusals(document: &str) -> Vec<Error> {
     let analyzer = Analyzer::new()
