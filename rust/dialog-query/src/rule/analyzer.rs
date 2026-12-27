@@ -850,9 +850,12 @@ pub(crate) fn analyze_head(
             }
             _ => {}
         }
+        // What orders the inputs says which types the fold takes, so the
+        // entry is whole before its type is asked.
         let mut entry = ReduceEntry::new(field.clone(), spec.apply, spec.of);
         entry.listed = spec.listed;
         entry.by = spec.by;
+        entry.with = spec.with;
         let output = entry
             .output_type(&input_type)
             .map_err(|error| AnalysisError::Reduce(Box::new(error)))?;
