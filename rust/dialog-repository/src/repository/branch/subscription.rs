@@ -129,6 +129,11 @@ use crate::{
 mod kept;
 use kept::Kept;
 
+/// Whether a poll asks after the rules of the layers that moved.
+pub(crate) static WATCH_ON: AtomicBool = AtomicBool::new(true);
+/// Whether a commit notes that it wrote a rule into a layer.
+pub(crate) static NOTE_ON: AtomicBool = AtomicBool::new(true);
+
 /// How many touched entities a maintained poll re-derives at once.
 /// Measured on the catch-up soak's hundred-entity poll (#646): a
 /// window of 16 comes within 2% of the best modeled time on mobile,
@@ -1755,7 +1760,10 @@ where
         Env: crate::OpenStackEnv + Provider<BlobRead> + 'static,
     {
         // An evaluation that recorded nothing looked for no rule either.
-        if self.stack.is_none() || self.demand.manifest().is_none() {
+        if self.stack.is_none()
+            || self.demand.manifest().is_none()
+            || !WATCH_ON.load(Ordering::SeqCst)
+        {
             return Ok((self.touched(env, current).await?, None));
         }
         let touched = pin!(self.touched(env, current));

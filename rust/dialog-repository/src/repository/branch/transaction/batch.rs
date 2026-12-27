@@ -3031,6 +3031,10 @@ where
 /// into is noted to have changed for ([`is_noted_attribute`],
 /// [`note_rules`]).
 fn writes_rules(share: &Changes) -> bool {
+    use crate::repository::branch::subscription::NOTE_ON;
+    if !NOTE_ON.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
     let named = share.iter().map(|(_, the, _)| the);
     let mut every = named.chain(share.iter_in().map(|(_, _, the, _)| the));
     every.any(is_noted_attribute)
