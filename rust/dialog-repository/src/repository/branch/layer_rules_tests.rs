@@ -31,7 +31,7 @@ use crate::placement::{
     branch_revision_attr, branch_rules_attr, branch_tree_attr, revision_entity, tree_value,
 };
 use crate::repository::caches::HeldCaches;
-use crate::{LayerDeclaration, LayerType, Revision};
+use crate::{LayerDeclaration, LayerType, Revision, TreeReference};
 
 type Site<S> = (Peer<S, Session>, Peer<S>);
 
@@ -59,6 +59,11 @@ fn derived(layer: Option<&Entity>) -> Result<PremiseQuery> {
 /// premise names the layer too: one that named none would read the facts of
 /// every layer, and so of the one the rule arrives in.
 fn rule() -> Result<DeductiveRule> {
+    rule_over("doc/base")
+}
+
+/// That rule, deducing from `base`.
+fn rule_over(base: &str) -> Result<DeductiveRule> {
     let concept = |the: &str| {
         let field = json!({ "the": the, "as": "boolean:", "in": "memory:notes" });
         json!({ "with": { "v": field } })
@@ -66,7 +71,7 @@ fn rule() -> Result<DeductiveRule> {
     let descriptor: DeductiveRuleDescriptor = serde_json::from_value(json!({
         "deduce": concept("doc/r"),
         "when": [{
-            "assert": concept("doc/base"),
+            "assert": concept(base),
             "where": { "this": { "?": { "name": "this" } }, "v": { "?": { "name": "v" } } }
         }]
     }))?;
@@ -402,7 +407,8 @@ async fn misled<S: PeerSpace>((env, peer): &Site<S>, note: Note) -> Result<()> {
         subscription.poll(env).await?;
         assert_eq!(subscription.results().len(), rows, "{at}: polled again");
         assert!(!subscription.check(env).await?, "{at}: checked again");
-        let read = stack.query().select(derived(Some(&notes))?).perform(env);
+        let asked = stack.query();
+        let read = asked.select(derived(Some(&notes))?).perform(env);
         let read: Vec<PremiseRow> = read.try_vec().await?;
         assert_eq!(read, subscription.results(), "{at}: read afresh");
     }
@@ -509,4 +515,109 @@ async fn it_settles_a_rule_a_writer_without_notes_left() -> Result<()> {
 async fn it_settles_a_rule_a_writer_without_notes_left_on_the_filesystem() -> Result<()> {
     let root = tempfile::tempdir()?;
     every_settle(&filesystem_session_with_peer(root.path()).await?).await
+}
+
+/// A peer points a layer the query reads no fact in at a tree nobody holds,
+/// with a note beside it (`noted`) or without. The rows stand, and further
+/// commits evaluate nothing for that layer while it stays so. A rule that
+/// arrives in it with a tree that reads is followed.
+async fn unread<S: PeerSpace>((env, peer): &Site<S>, noted: bool) -> Result<()> {
+    let repo = test_repo(env, peer).await;
+    let mut trees = Vec::new();
+    let mut held = fact("doc/base")?;
+    rule()?.assert(&mut held);
+    held.associate(
+        "doc/second".parse()?,
+        "doc:2".parse()?,
+        Value::Boolean(true),
+        Cardinality::One,
+    );
+    let mut second = Changes::new();
+    rule_over("doc/second")?.assert(&mut second);
+    for (name, changes) in [
+        ("first", held),
+        ("facts", fact("doc/other")?),
+        ("second", second),
+    ] {
+        let donor = repo.branch(name).open().perform(env).await?;
+        arrive(&donor, env, changes).await?;
+        donor.refresh(env).await?;
+        trees.push(donor.revision().expect("a revision"));
+    }
+    let notes: Entity = "memory:notes".parse()?;
+    let other: Entity = "memory:other".parse()?;
+    let branch = repo.branch("main").open().perform(env).await?;
+    for layer in [&notes, &other] {
+        let declaration = LayerDeclaration::new(layer.clone(), LayerType::Branch);
+        let declared = branch.transaction().assert(declaration);
+        declared.commit().publish().perform(env).await?;
+    }
+    arrive(&branch, env, moved(&notes, None, &trees[0])).await?;
+    arrive(&branch, env, moved(&other, None, &trees[1])).await?;
+    branch.refresh(env).await?;
+    let stack = branch.stack().perform(env).await?;
+    let mut subscription = stack.subscription(derived(Some(&notes))?);
+    subscription.poll(env).await?;
+    assert_eq!(subscription.results().len(), 1);
+
+    let mut nowhere = trees[1].clone();
+    nowhere.tree = TreeReference::from([7u8; 32]);
+    let mut pointer = moved(&other, Some(&trees[1]), &nowhere);
+    if noted {
+        pointer = with_note(pointer, &other, None, &trees[0]);
+    }
+    arrive(&branch, env, pointer).await?;
+    branch.refresh(env).await?;
+    let before = subscription.recomputes();
+    subscription.poll(env).await?;
+    assert_eq!(subscription.results().len(), 1, "noted {noted}: it stands");
+    assert!(!subscription.check(env).await?, "noted {noted}: no rule");
+    let once = subscription.recomputes();
+    assert!(once <= before + 1, "noted {noted}: evaluated once at most");
+    for the in ["zz/one", "zz/two"] {
+        arrive(&branch, env, fact(the)?).await?;
+        branch.refresh(env).await?;
+        subscription.poll(env).await?;
+        assert!(!subscription.check(env).await?, "noted {noted}, {the}");
+        assert_eq!(subscription.results().len(), 1, "noted {noted}, {the}");
+        assert_eq!(subscription.recomputes(), once, "noted {noted}, {the}");
+    }
+
+    let mut pointer = moved(&other, Some(&nowhere), &trees[2]);
+    if noted {
+        pointer = with_note(pointer, &other, Some(&trees[0]), &trees[2]);
+    }
+    arrive(&branch, env, pointer).await?;
+    branch.refresh(env).await?;
+    subscription.poll(env).await?;
+    if !noted {
+        subscription.check(env).await?;
+        subscription.poll(env).await?;
+    }
+    let asked = stack.query();
+    let read = asked.select(derived(Some(&notes))?).perform(env);
+    let read: Vec<PremiseRow> = read.try_vec().await?;
+    assert_eq!(read.len(), 2, "noted {noted}: read afresh");
+    assert_eq!(subscription.results().len(), 2, "noted {noted}: followed");
+    Ok(())
+}
+
+#[dialog_common::test]
+async fn it_keeps_its_rows_while_a_layer_does_not_read() -> Result<()> {
+    let site = test_session_with_peer().await;
+    for noted in [true, false] {
+        unread(&site, noted).await?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[dialog_common::test]
+async fn it_keeps_its_rows_while_a_layer_does_not_read_on_the_filesystem() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let site = filesystem_session_with_peer(root.path()).await?;
+    for noted in [true, false] {
+        unread(&site, noted).await?;
+    }
+    Ok(())
 }

@@ -226,7 +226,8 @@ async fn arrives<S: PeerSpace>(site: &Site<S>, second: Second, synced: bool) -> 
             from.deliver(env).await?;
             c.receive(env, synced).await?;
             live.poll(env).await?;
-            let read = c.stack.query().select(derived()?).perform(env);
+            let asked = c.stack.query();
+            let read = asked.select(derived()?).perform(env);
             let read: Vec<Claim> = read.try_vec().await?;
             let mut said: Vec<String> = read.iter().map(|row| format!("{:?}", row.of)).collect();
             let mut held: Vec<String> = (live.results().iter())
