@@ -344,8 +344,7 @@ async fn warm_source(
     let range = selector_range(selector, &manifest);
     let scope = [range.start().as_ref().to_vec()..=range.end().as_ref().to_vec()];
 
-    let sought = UnderAttribute::of(selector);
-    let visits = tree.traverse_available_for(&storage, &scope, sought);
+    let visits = tree.traverse_available_for(&storage, &scope, UnderAttribute::of(selector));
     futures_util::pin_mut!(visits);
     while let Some(visit) = visits.next().await {
         // A present node has landed in the caches, which is the whole

@@ -213,6 +213,9 @@ where
 {
     use futures_util::StreamExt as _;
 
+    // Boxed before the walk is made, so that a walk after every key in its
+    // scope is larger by one empty pointer only.
+    let sought = sought.selects().then(|| Box::new(sought));
     try_stream! {
         if let Some(root) = root {
             // A continuation queue rather than levels: the root goes out,
@@ -242,8 +245,8 @@ where
             // Beside each node, where its keys begin and end, as far as the
             // nodes above it say, for a walk that asks (see [`Relevance`]).
             type Extent = (Option<Vec<u8>>, Option<Vec<u8>>);
-            let mut queue: VecDeque<(Blake3Hash, Extent)> =
-                VecDeque::from([(root, (None, None))]);
+            let mut queue: VecDeque<(Blake3Hash, Option<Box<Extent>>)> =
+                VecDeque::from([(root, None)]);
             let mut reads = FuturesUnordered::new();
             loop {
                 while let Some((hash, extent)) = queue.pop_front() {
@@ -258,7 +261,7 @@ where
                         (hash, extent, node)
                     });
                 }
-                let Some((hash, (from, to), node)) = reads.next().await else {
+                let Some((hash, extent, node)) = reads.next().await else {
                     break;
                 };
                 let Some(node) = node? else {
@@ -270,7 +273,7 @@ where
                     match scope {
                         None => {
                             for link in index.links()? {
-                                queue.push_back((link.node, (None, None)));
+                                queue.push_back((link.node, None));
                             }
                         }
                         Some(scope) => {
@@ -301,24 +304,23 @@ where
                                 if !keep {
                                     continue;
                                 }
-                                let mut extent: Extent = (None, None);
-                                if sought.selects() {
-                                    extent = (
-                                        match at {
-                                            0 => from.clone(),
-                                            at => Some(index.separator(at)?),
-                                        },
-                                        match at + 1 < index.len() {
-                                            true => Some(index.separator(at + 1)?),
-                                            false => to.clone(),
-                                        },
-                                    );
-                                    let (from, to) = &extent;
+                                let mut child = None;
+                                if let Some(sought) = &sought {
+                                    let above = extent.as_deref();
+                                    let from = match at {
+                                        0 => above.and_then(|(from, _)| from.clone()),
+                                        at => Some(index.separator(at)?),
+                                    };
+                                    let to = match at + 1 < index.len() {
+                                        true => Some(index.separator(at + 1)?),
+                                        false => above.and_then(|(_, to)| to.clone()),
+                                    };
                                     if !sought.may_hold(from.as_deref(), to.as_deref()) {
                                         continue;
                                     }
+                                    child = Some(Box::new((from, to)));
                                 }
-                                queue.push_back((index.hash_at(at)?.clone(), extent));
+                                queue.push_back((index.hash_at(at)?.clone(), child));
                             }
                         }
                     }

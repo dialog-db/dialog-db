@@ -511,6 +511,9 @@ where
         Out: ScanKey + 'static,
         Sought: Relevance,
     {
+        // Boxed before the walk is made, so that a walk after every key in its
+        // range, as most are, is larger by one empty pointer only.
+        let sought = sought.selects().then(|| Box::new(sought));
         try_stream! {
             let Some(root) = self.root.clone() else {
                 return;
@@ -531,7 +534,6 @@ where
             // bound. Children past it hold only keys past the bound, and so
             // does every buffered op routed to them.
             const MAXIMUM_TREE_DEPTH: usize = 32;
-            let sought = sought.selects().then(|| Box::new(sought));
             let mut path: IndexedPath<Key, Value> = Vec::new();
             let mut next = root;
             loop {
@@ -681,6 +683,10 @@ where
         Out: ScanKey + 'static,
         Sought: Relevance,
     {
+        // Decided once for the walk, and boxed before it is made: most are
+        // after every key in their range, and carry one empty pointer and ask
+        // nothing.
+        let mut passing = sought.selects().then(|| Box::new(PassedOver::new(sought)));
         try_stream! {
             // Get the start key. Included/Excluded ranges are identical here,
             // the check if key is in range is below, and this will at most read
@@ -702,9 +708,6 @@ where
             let mut entered_range = false;
             let mut warming = FuturesUnordered::new();
             let mut queued = HashSet::new();
-            // Decided once for the walk: most are after every key in their
-            // range, and carry and ask nothing.
-            let mut passing = sought.selects().then(|| Box::new(PassedOver::new(sought)));
 
             'walk: while let Some((node, maybe_index)) = search_path.pop() {
                 let body = node.body();
