@@ -59,7 +59,7 @@ const BLANK: [(&str, &str); 18] = [
 
 /// An `=` neither side of which is ever a value: each holds a blank, at some
 /// depth. `?a` has a value and `?m` may have none.
-const PATTERNS: [&str; 18] = [
+const PATTERNS: [&str; 19] = [
     "([_ _] = _)",
     "(_ = [_ _])",
     "([_ _] = [_ _])",
@@ -72,6 +72,7 @@ const PATTERNS: [&str; 18] = [
     "([_ ... _] = _)",
     "([?a ... _] = _)",
     "([?a ...] = _)",
+    "([?a ...] = [3 ...])",
     "({:k _} = _)",
     "(_ = {:k _})",
     "({:k _} = {:k _})",
@@ -80,13 +81,34 @@ const PATTERNS: [&str; 18] = [
     "({:k 1 ... _} = _)",
 ];
 
-/// The same under `unless` alone, where a map is open and so holds a blank
-/// for the entries it does not name.
-const OPEN: [&str; 4] = [
-    "({:k ?a} = _)",
-    "({:k ?a} = {:k _})",
-    "({:k ?m} = _)",
-    "({:k (option ?m)} = _)",
+/// An `=` that runs asserted and is refused under `unless`, where a map is
+/// open: it stands for every map that holds its entries. Each with what the
+/// refusal says to write, under `?mm` where `?m` is used. `?m` may have no
+/// value.
+const OPEN: [(&str, &str); 8] = [
+    (
+        "({:k 3} = {:k ?a})",
+        "(?m = {:k 3}) (unless (?m = {:k ?a}))",
+    ),
+    (
+        "({:k ?a} = {:k 3})",
+        "(?m = {:k ?a}) (unless (?m = {:k 3}))",
+    ),
+    (
+        "({:k ?a} = {:k _})",
+        "(?m = {:k ?a}) (unless (?m = {:k _}))",
+    ),
+    (
+        "({:k _} = {:k ?a})",
+        "(?m = {:k ?a}) (unless (?m = {:k _}))",
+    ),
+    (
+        "([{:k 3}] = [{:k ?a}])",
+        "(?m = [{:k 3}]) (unless (?m = [{:k ?a}]))",
+    ),
+    ("({:k ?a} = _)", ""),
+    ("(_ = {:k ?a})", ""),
+    ("({:k (option ?m)} = _)", ""),
 ];
 
 /// What `text` is refused for, each with the text it is placed at.
@@ -134,7 +156,7 @@ fn it_refuses_a_blank_where_a_value_is_needed() -> Result<()> {
 #[dialog_common::test]
 fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
     let asserted = PATTERNS.iter().map(|premise| (*premise, false));
-    let unless = PATTERNS.iter().chain(&OPEN).map(|premise| (*premise, true));
+    let unless = PATTERNS.iter().map(|premise| (*premise, true));
     let mut wrong = Vec::new();
     for (premise, negated) in asserted.chain(unless) {
         for form in FORMS {
@@ -142,15 +164,48 @@ fn it_refuses_an_equality_with_a_blank_in_both_sides() -> Result<()> {
                 true => format!("(unless {premise})"),
                 false => premise.to_string(),
             };
-            // `?m` is read as a value that may be missing.
-            let written = match premise.contains("?m") {
-                true => format!("(?e :c/m (option ?m)) {written}"),
-                false => written,
-            };
             let text = form.replace('%', &written);
             let found = refusals(&text)?;
             if !names(&found, premise, "one of its sides") {
                 wrong.push(format!("{text}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A map under `unless` is no blank its author wrote, so the refusal says what
+/// the map stands for there, and what it says to write is accepted.
+#[dialog_common::test]
+fn it_says_that_a_map_under_unless_is_open() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (premise, instead) in OPEN {
+        for form in FORMS {
+            let beside = match premise.contains("?m") {
+                true => "(?e :c/m (option ?m)) ",
+                false => "",
+            };
+            let text = form.replace('%', &format!("{beside}(unless {premise})"));
+            let found = refusals(&text)?;
+            let any = instead.is_empty();
+            if !matches!(&found[..], [(error @ Error::OpenMap(said, _), at)]
+                if said == premise
+                    && at == premise
+                    && error.to_string().contains("stands for every map that holds its entries")
+                    && error.to_string().contains("and `_` for every value") == any
+                    && error.to_string().contains(instead))
+            {
+                wrong.push(format!("{text}: {found:?}"));
+            }
+            let written = match any {
+                true => format!("{beside}(unless {})", premise.replace('_', "?a")),
+                false => instead.to_string(),
+            };
+            let text = form.replace('%', &written);
+            let found = refusals(&text)?;
+            if !found.is_empty() {
+                wrong.push(format!("instead, {text}: {found:?}"));
             }
         }
     }

@@ -418,6 +418,7 @@ impl Error {
             }
             Error::Shape(refused) => Error::Shape(refused.said(say)),
             Error::BlankInput(premise, part) => Error::BlankInput(say(&premise), part),
+            Error::OpenMap(premise, instead) => Error::OpenMap(say(&premise), instead),
             // The trigger and the name are shown as written.
             Error::Untriggered(on) => Error::Untriggered(on),
             Error::EntryTrigger(on) => Error::EntryTrigger(on),
@@ -943,6 +944,22 @@ fn declaration(relation: &str) -> String {
             domain.rsplit('.').next().unwrap_or(domain)
         ),
         _ => format!("(claim {relation} :the domain.name/name :as text)"),
+    }
+}
+
+/// Why [`Error::OpenMap`] refuses, and what to do: write `instead`, or
+/// something in place of the `_` it holds.
+fn open_map(instead: Option<&str>) -> String {
+    let map = "a map there stands for every map that holds its entries";
+    let neither = "so neither side is one value to compare";
+    match instead {
+        Some(instead) => format!(
+            "{map}, {neither}; bind one side to a variable outside the `unless`: `{instead}`"
+        ),
+        None => format!(
+            "{map}, and `_` for every value, {neither}; write a value in place of the `_`, or a \
+             variable that a premise binds"
+        ),
     }
 }
 
@@ -1589,6 +1606,12 @@ pub enum Error {
          there, or a variable that a premise binds"
     )]
     BlankInput(String, String),
+    /// An `=` under `unless` with a map in each side, or a map in one and a
+    /// `_` as the other: the premise as written, and what to write instead,
+    /// which is none for a `_`. A map there is open, it stands for every map
+    /// that holds its entries, so neither side is a value to compare.
+    #[error("{0} can never be asked under `unless`: {why}", why = open_map(.1.as_deref()))]
+    OpenMap(String, Option<String>),
     /// An effect's trigger, its `:on` as written, that no premise under
     /// its `:when` reads: an effect fires when a fact of its trigger
     /// comes to hold, so it reads it there.

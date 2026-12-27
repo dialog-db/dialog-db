@@ -338,6 +338,8 @@ mod paged_query;
 mod pages;
 #[path = "passing_rule.rs"]
 mod passing_rule;
+#[path = "pattern_equality.rs"]
+mod pattern_equality;
 #[path = "phases.rs"]
 mod phases;
 #[path = "pick_of_one_value.rs"]

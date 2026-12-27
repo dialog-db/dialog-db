@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
+use std::mem::replace;
 
 use dialog_corpus::{Entity, Relation, Value};
 #[cfg(feature = "repository")]
@@ -4057,11 +4058,10 @@ impl Scope {
             "value" | "==" if result.is_none() => {
                 let this = subject()?;
                 let is = formula.at("is").ok_or_else(|| missing("`:is` field"))?;
-                // A pattern set equal to `_` is compared with it, as in a
-                // rule: read into a variable of its own, neither would give
-                // the other a value.
-                let facts = self.facts;
-                self.facts |= *this == Term::Blank || *is == Term::Blank;
+                // A pattern stands in its cell, as in a rule: read into a
+                // variable of its own, neither of two would give the other
+                // a value.
+                let facts = replace(&mut self.facts, true);
                 let this = self.term(this, None);
                 let is = self.term(is, None);
                 self.facts = facts;

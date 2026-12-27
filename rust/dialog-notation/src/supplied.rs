@@ -435,6 +435,7 @@ fn word(error: &Error) -> &str {
         Error::Unmarked(..) => "unmarked",
         Error::Circular(..) => "circular",
         Error::BlankInput(..) => "blank-input",
+        Error::OpenMap(..) => "open-map",
         Error::Untriggered(_) => "untriggered",
         Error::EntryTrigger(_) => "entry-trigger",
         Error::SeveralTriggers(_) => "several-triggers",

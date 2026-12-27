@@ -7,6 +7,8 @@
 //! the premise alone, on what stands in it and whether it must hold, so asking
 //! it of each premise as written finds the ones that are refused.
 
+use std::collections::BTreeSet;
+
 use crate::Error;
 use crate::syntax::Syntax;
 use crate::written::{Path, Segment};
@@ -63,8 +65,48 @@ fn refusal(item: &Syntax, negated: bool) -> Option<Error> {
     let read = crate::primitive::premise(&engine).ok()?;
     let mut bound = Vec::new();
     item.variables(&mut bound);
-    let cell = crate::compile::blank_input(&read, bound.into_iter().collect(), negated)?;
+    let bound: BTreeSet<String> = bound.into_iter().collect();
+    let cell = crate::compile::blank_input(&read, bound.clone(), negated)?;
+    // Refused under `unless` alone, it holds no `_` at fault: the maps of it
+    // are open there.
+    if negated
+        && let Premise::Constraint { left, right, .. } = &premise
+        && crate::compile::blank_input(&read, bound.clone(), false).is_none()
+    {
+        let instead = instead(left, right, &bound);
+        return Some(Error::OpenMap(item.to_string(), instead));
+    }
     Some(Error::BlankInput(item.to_string(), part(&premise, &cell)))
+}
+
+/// What to write in place of `left = right` under `unless`, each side a map or
+/// holding one: nothing where one of them is a `_`.
+fn instead(left: &Syntax, right: &Syntax, used: &BTreeSet<String>) -> Option<String> {
+    if [left, right].contains(&&Syntax::Blank) {
+        return None;
+    }
+    // The side that is one value outside the `unless`.
+    let (value, other) = match whole(left) {
+        true => (left, right),
+        false => (right, left),
+    };
+    let mut name = "m".to_string();
+    while used.contains(&name) {
+        name.push('m');
+    }
+    Some(format!("(?{name} = {value}) (unless (?{name} = {other}))"))
+}
+
+/// Whether `side` says a whole value: it holds no `_`, and no `(option ?a)`.
+fn whole(side: &Syntax) -> bool {
+    match side {
+        Syntax::Blank | Syntax::Application(..) => false,
+        Syntax::Map(entries) => entries
+            .iter()
+            .all(|(key, value)| whole(key) && whole(value)),
+        Syntax::Tuple(items) => items.iter().all(whole),
+        _ => true,
+    }
 }
 
 /// What an author calls the part of `premise` that is Dialog-DB's `cell`.
