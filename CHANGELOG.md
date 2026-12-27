@@ -1592,9 +1592,9 @@ What this changes for you:
   whatever a cell holds. Read the value in the body, bounded, and retract that.
 - In a head that folds, the bound is of each value folded: a count of values
   "at least 5" counts those.
-- A `ConceptQuery` or a `PremiseQuery` whose terms state a bound holds it too.
-  An attribute query you build in Rust and run by itself does not: the interval
-  of its type is the range it scans, and what lies outside is yours to filter.
+- A query whose terms state a bound holds it too: a `ConceptQuery`, a
+  `PremiseQuery`, and an attribute query run by itself, whose interval was the
+  range it scans and let some values outside it through.
 - A bound speaks of the values it can be ordered with. In a type of numbers and
   texts, `>= 5` holds back no text.
 - What the planner works out from a comparison stays its own, and the
